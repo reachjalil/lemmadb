@@ -11,7 +11,7 @@ CREATE TABLE n (a int, b decimal, UNIQUE (a, b))
 CREATE INDEX ON exact (b, a)
 SELECT '0x1F'::numeric
 SELECT * FROM generate_series(1.5, 3)
-SELECT 1::real
+SELECT 1::money
 CREATE TABLE n (a char(3))
 CREATE TABLE n (a interval)
 CREATE TABLE n (a time)

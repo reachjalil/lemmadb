@@ -284,9 +284,9 @@ impl Op {
                 let b = NUMERIC.number(more.first().unwrap_or(&Null));
                 numeric::call(math, NUMERIC.number(a), b, limits)?.keep()
             }
-            (Op::Math(math, Type::Float8), [Int(a), more @ ..]) => {
+            (Op::Math(math, kind @ (Type::Float4 | Type::Float8)), [Int(a), more @ ..]) => {
                 let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
-                Int(from_float(float::call(math, to_float(*a), other)?))
+                kind.fits(Int(from_float(float::call(math, to_float(*a), other)?)))?
             }
             (Op::Math(math, kind), [Int(a), more @ ..]) => {
                 on_integers(math, kind, *a, if let [Int(b)] = more { *b } else { 0 })?
@@ -524,7 +524,7 @@ fn is_endless(days: i64) -> bool {
 
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
 fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error> {
-    use Type::{Bool, Date, Float8, Int2, Int4, Int8, Numeric, Timestamp, Timestamptz};
+    use Type::{Bool, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Timestamp, Timestamptz};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Vec<u8>| if asked { Ok(to.cut(Value::Text(text))) } else { to.fits(Value::Text(text)) };
     match (value, from, to) {
@@ -538,9 +538,14 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error
         (_, Numeric(_), _) => to.parse(&from.number(value).to_string()),
         (Value::Flag(it), ..) => Ok(Value::Int((*it).into())),
         (Value::Int(it), _, Bool) => Ok(Value::Flag(*it != 0)),
-        // PostgreSQL goes by the 15 digits that any float has.
+        // PostgreSQL goes by the 15 digits that any float has, or by the 6 of a real.
+        (Value::Int(it), Float4, Numeric(_)) => to.parse(&float::rounded(to_float(*it), 6)),
         (Value::Int(it), Float8, Numeric(_)) => to.parse(&float::rounded(to_float(*it), 15)),
-        (Value::Int(it), Float8, _) => to.fits(Value::Int(whole(to_float(*it)).ok_or_else(|| to.out_of_range())?)),
+        (Value::Int(it), Float4 | Float8, Float4 | Float8) => to.fits(Value::Int(*it)),
+        (Value::Int(it), Float4 | Float8, _) => {
+            to.fits(Value::Int(whole(to_float(*it)).ok_or_else(|| to.out_of_range())?))
+        }
+        (Value::Int(it), _, Float4) => Ok(Value::Int(from_float((*it as f32).into()))),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
         (Value::Int(it), Date, Timestamp | Timestamptz) => Ok(Value::Int(midnight(*it)?)),
         (Value::Int(it), _, Date) => Ok(Value::Int(day_of(*it))),

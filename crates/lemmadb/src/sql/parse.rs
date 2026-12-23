@@ -98,9 +98,9 @@ const VALUES: &str = "all (|any (|array|current_role|current_time|grouping (|jso
 pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
 
 const TYPES: &str = "aclitem|bit|box|bpchar|char|character|cid|cidr|circle|datemultirange|daterange|\
-    float4|inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
+    inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
-    point|polygon|real|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
+    point|polygon|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
     regproc|regprocedure|regrole|regtype|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|varbit|xid|xid8|xml";
 
@@ -818,13 +818,16 @@ impl Parser<'_> {
         if kind == NUMERIC {
             return self.digits(at);
         }
+        if name == "float" {
+            return self.bits();
+        }
         if kind != Type::Varchar(None) {
             return match name.as_str() {
-                "float" | "timestamp" | "timestamptz" => {
+                "timestamp" | "timestamptz" => {
                     stop(Error::unsupported(format!("an argument of the type {name}")).at(at))
                 }
                 // These are words of PostgreSQL's grammar, which has no place for one behind them.
-                "bigint" | "boolean" | "int" | "integer" | "smallint" => Err(self.unexpected()),
+                "bigint" | "boolean" | "int" | "integer" | "real" | "smallint" => Err(self.unexpected()),
                 long if long.contains(' ') => Err(self.unexpected()),
                 _ => stop(Error::new("42601", format!("type modifier is not allowed for type \"{name}\"")).at(at)),
             };
@@ -836,6 +839,21 @@ impl Parser<'_> {
             ..=0 => "length for type varchar must be at least 1",
             1..=10_485_760 => return Ok(Type::Varchar(Some(length as u32))),
             _ => "length for type varchar cannot exceed 10485760",
+        };
+        stop(Error::new("22023", wrong).at(at))
+    }
+
+    /// How many bits a `float` has at least
+    fn bits(&mut self) -> Parsed<Type> {
+        self.expect("(")?;
+        let at = self.at();
+        let bits = if self.is("-") { return Err(self.unexpected()) } else { self.size()? };
+        self.expect(")")?;
+        let wrong = match bits {
+            ..=0 => "precision for type float must be at least 1 bit",
+            1..=24 => return Ok(Type::Float4),
+            25..=53 => return Ok(Type::Float8),
+            _ => "precision for type float must be less than 54 bits",
         };
         stop(Error::new("22023", wrong).at(at))
     }

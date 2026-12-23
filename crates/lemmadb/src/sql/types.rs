@@ -10,7 +10,7 @@
 //! | `boolean` | a flag | false is before true |
 //! | `smallint`, `integer`, `bigint` | an integer | the same order |
 //! | `numeric` | bytes | [`numeric`] has the sign first, then the size, and then the digits |
-//! | `double precision` | an integer | [`from_float`] flips the bits of negative numbers |
+//! | `real`, `double precision` | an integer | [`from_float`] flips the bits of negative numbers |
 //! | `text`, `varchar(n)`, `name`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
 //! | `date` | days since 2000-01-01 | the same order |
@@ -38,6 +38,7 @@ pub enum Type {
     Int8,
     /// With how many digits it may have, and how many of them are behind the point, if it says
     Numeric(Option<(u16, i16)>),
+    Float4,
     Float8,
     Text,
     /// With the most characters it may have, if it says
@@ -58,7 +59,7 @@ pub enum Type {
 pub const NUMERIC: Type = Type::Numeric(None);
 
 /// Each type with its number and its size in PostgreSQL's catalog, and its names. Messages use the first one.
-const TYPES: [(Type, u32, i16, &[&str]); 15] = [
+const TYPES: [(Type, u32, i16, &[&str]); 16] = [
     (Type::Bool, 16, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, -1, &["bytea"]),
     (Type::Name, 19, 64, &["name"]),
@@ -66,6 +67,7 @@ const TYPES: [(Type, u32, i16, &[&str]); 15] = [
     (Type::Int2, 21, 2, &["smallint", "int2"]),
     (Type::Int4, 23, 4, &["integer", "int", "int4"]),
     (Type::Text, 25, -1, &["text"]),
+    (Type::Float4, 700, 4, &["real", "float4"]),
     (Type::Float8, 701, 8, &["double precision", "float8", "float"]),
     (Type::Unknown, 705, -2, &["unknown"]),
     (Type::Varchar(None), 1043, -1, &["character varying", "varchar"]),
@@ -119,6 +121,14 @@ impl Type {
         matches!(self, Type::Text | Type::Varchar(_) | Type::Name)
     }
 
+    pub fn is_number(self) -> bool {
+        self.is_float() || matches!(self, Type::Int2 | Type::Int4 | Type::Int8 | Type::Numeric(_))
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, Type::Float4 | Type::Float8)
+    }
+
     /// Reads a value from text as PostgreSQL does, or gives its error.
     pub fn parse(self, text: &str) -> Result<Value, Error> {
         check_text(text.as_bytes())?;
@@ -127,7 +137,7 @@ impl Type {
             Type::Bool => Value::Flag(parse_bool(text).ok_or_else(invalid)?),
             Type::Int2 | Type::Int4 | Type::Int8 => Value::Int(self.parse_int(text)?),
             Type::Numeric(_) => self.keep(numeric::parse(text).ok_or_else(invalid)??)?,
-            Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
+            Type::Float4 | Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
             Type::Text | Type::Varchar(_) | Type::Name | Type::Unknown => self.fits(Value::Text(text.into()))?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
@@ -176,12 +186,13 @@ impl Type {
     /// A decimal, an infinity or NaN. PostgreSQL also takes what its C library does, such as `0x10`, and this doesn't.
     fn parse_float(self, text: &str) -> Result<f64, Error> {
         let word = trim(text);
-        let number: f64 = word.parse().map_err(|_| self.invalid(text))?;
+        let number = if self == Type::Float4 { word.parse().map(f32::into) } else { word.parse() };
+        let number: f64 = number.map_err(|_| self.invalid(text))?;
         // Rust makes infinity of what is too large and 0 of what is too small, and PostgreSQL refuses both.
         let digits = word.split(['e', 'E']).next().unwrap_or(word);
         let has_digit = |least| digits.bytes().any(|byte| (least..=b'9').contains(&byte));
         if number.is_infinite() && has_digit(b'0') || number == 0.0 && has_digit(b'1') {
-            return Err(Error::new("22003", format!("\"{word}\" is out of range for type double precision")));
+            return Err(Error::new("22003", format!("\"{word}\" is out of range for type {}", self.name())));
         }
         Ok(number)
     }
@@ -211,7 +222,7 @@ impl Type {
         Some(match (self, value) {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => if *yes { "t" } else { "f" }.to_string(),
-            (Type::Float8, Value::Int(kept)) => float::print(to_float(*kept)),
+            (Type::Float4 | Type::Float8, Value::Int(kept)) => float::print(to_float(*kept), self == Type::Float4),
             (Type::Date | Type::Timestamp | Type::Timestamptz, Value::Int(number)) => self.print_time(*number),
             (_, Value::Int(number)) => number.to_string(),
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
@@ -229,6 +240,7 @@ impl Type {
             Type::Int4 | Type::Date => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),
             Type::Int8 | Type::Timestamp | Type::Timestamptz => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
             Type::Numeric(_) => return self.keep(numeric::receive(bytes)?),
+            Type::Float4 => Value::Int(from_float(f32::from_be_bytes(exactly(bytes)?).into())),
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Bytea => Value::Text(bytes.to_vec()),
@@ -249,6 +261,7 @@ impl Type {
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
             (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
+            (Type::Float4, Value::Int(kept)) => (to_float(*kept) as f32).to_be_bytes().to_vec(),
             (Type::Float8, Value::Int(kept)) => to_float(*kept).to_be_bytes().to_vec(),
             (_, Value::Int(number)) => number.to_be_bytes().to_vec(),
         })
@@ -304,6 +317,7 @@ impl Type {
             (_, Value::Int(number)) if !self.range().contains(number) && !self.is_infinite(*number) => {
                 Err(self.out_of_range())
             }
+            (Type::Float4, Value::Int(kept)) => Ok(Value::Int(from_float(float::narrow(to_float(*kept))?))),
             (Type::Varchar(Some(most)), Value::Text(bytes)) => {
                 if bytes[end_of(bytes, most)..].iter().any(|byte| *byte != b' ') {
                     return Err(Error::new("22001", format!("value too long for type {self}")));

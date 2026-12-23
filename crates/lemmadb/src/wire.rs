@@ -757,9 +757,8 @@ fn no_portal(name: &str) -> Error {
 }
 
 /// Types that LemmaDB lacks and drivers send, for a `Decimal` or a list for one. An error can name them.
-const LACKING: [(u32, &str); 13] = [
+const LACKING: [(u32, &str); 12] = [
     (114, "json"),
-    (700, "real"),
     (1000, "boolean[]"),
     (1005, "smallint[]"),
     (1007, "integer[]"),

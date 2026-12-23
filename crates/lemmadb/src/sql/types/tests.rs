@@ -87,7 +87,7 @@ fn names_and_numbers() {
             assert_eq!(Type::named(name), Some(kind).filter(|kind| *kind != Type::Unknown));
         }
     }
-    for name in ["real", "char", "json", "jsonb", "interval", "time", "", "INT"] {
+    for name in ["char", "json", "jsonb", "interval", "time", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in
@@ -162,6 +162,13 @@ fn floats() {
     let own = |number: f64| if number.is_nan() { (true, 0.0) } else { (false, number) };
     let values: Vec<_> = numbers.iter().map(|number| (own(*number), Value::Int(from_float(*number)))).collect();
     check(Type::Float8, &values);
+
+    let mut numbers = vec![0.0, f32::MIN, f32::MAX, f32::MIN_POSITIVE, 1e-45, -1e-45, 1e23, f32::NAN, f32::INFINITY];
+    numbers.extend((-149..128).map(|power| 2f32.powi(power)));
+    numbers.extend((0..5000).map(|_| f32::from_bits(dice.next() as u32)));
+    numbers.extend((0..5000).map(|_| dice.between(-1 << 26, 1 << 26) as f32 / 2f32.powi(dice.between(0, 30) as i32)));
+    let numbers = numbers.into_iter().map(f64::from);
+    check(Type::Float4, &numbers.map(|number| (own(number), Value::Int(from_float(number)))).collect::<Vec<_>>());
 
     // The other zero and the other NaNs, which are equal to these
     for (number, shown) in [(-0.0, "0"), (f64::from_bits(u64::MAX), "NaN"), (f64::from_bits((0x7ff0 << 48) + 1), "NaN")]
@@ -346,7 +353,7 @@ fn any_bytes() {
             match received {
                 Ok(value) if kind == Type::Bool => assert!(same(&value, &Value::Flag(bytes != [0]))),
                 // Two zeros become one, and all NaNs do.
-                Ok(value) if [NUMERIC, Type::Float8].contains(&kind) => check(kind, &[((), value)]),
+                Ok(value) if kind == NUMERIC || kind.is_float() => check(kind, &[((), value)]),
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
                 Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
                 Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),

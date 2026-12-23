@@ -2,3 +2,8 @@
 # passed there and don't now, or PostgreSQL 18 gives another answer and didn't there. One line looks like this:
 # types/int4 31  It passed only because the table before it was refused.
 # A new record starts without them, so they have to leave this list with it.
+types/float4 2   -0 is kept as 0, which it is equal to, as in a double precision.
+types/float4 23  A float in another base than 10 is refused, as for a double precision.
+types/float4 67  The same -0.
+types/float4 69  The same.
+types/float4 71  The same.

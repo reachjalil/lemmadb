@@ -7,7 +7,7 @@ of those before it, from 0.1.0 on.
 ## Unreleased
 
 - **Types**: `numeric`, also as `decimal` and `dec`, for exact decimal numbers. A number with a point is one now, and
-  so are the mean of whole numbers and what `extract` gives.
+  so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`.
 - **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
   FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
 - **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's

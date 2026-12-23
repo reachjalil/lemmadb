@@ -264,7 +264,7 @@ impl fmt::Display for Numeric {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Finite(number) => number.fmt(out),
-            Other(other) => out.write_str(&float::print(*other)),
+            Other(other) => out.write_str(&float::print(*other, false)),
         }
     }
 }

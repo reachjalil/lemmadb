@@ -5,7 +5,7 @@ looked at first. So what is written here has one answer, whatever way a database
 
 - An expression either can't fail, or it is the only one of its statement that can.
 - LIMIT comes with an ORDER BY of everything that is shown.
-- A sum of doubles adds numbers that a double holds exactly.
+- A sum of doubles adds numbers that a double holds exactly, and one of reals is rounded.
 - 1.5 and 1.50 are equal, and only one of them is shown for a group. So where it could be either, `even` rounds it.
 """
 import datetime
@@ -21,6 +21,7 @@ VALUES = {
     "bigint": ["0", "1", "2", "3", "-1", "3000000000", "9223372036854775807", "-9223372036854775808"],
     "numeric": ["0", "1.5", "1.50", "-2.25", "100", "0.0001", "12345678901234567890.5", "NaN", "Infinity", "-Infinity"],
     "numeric(8,3)": ["0", "1.5", "-2.25", "100", "0.001", "-0.0005", "99999.999", "NaN"],
+    "real": ["0", "0.1", "1.5", "-2.25", "100", "NaN", "Infinity", "-Infinity"],
     "double precision": ["0", "0.5", "1.5", "-2.25", "100", "NaN", "Infinity", "-Infinity"],
     "text": ["", "a", "ab", "b", "B", "a ", "é", "%", "a_b", "it's", "日本", "NULL"],
     "varchar(4)": ["", "a", "ab", "b", "éé", "a  ", "abcd"],
@@ -34,7 +35,8 @@ VALUES = {
 }
 WHOLE = ["smallint", "integer", "bigint"]
 EXACT = ["numeric", "numeric(8,3)"]
-NUMBERS = WHOLE + EXACT + ["double precision"]
+FLOATS = ["real", "double precision"]
+NUMBERS = WHOLE + EXACT + FLOATS
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
 PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
@@ -188,7 +190,9 @@ class Writer:
             "numeric(8,3)": [lambda: f"(({some()} + {self.atom(kind)}) / 2)::{kind}",
                              lambda: f"({some()} * {rng.choice(['0.1', '0.999', '-1'])})::{kind}",
                              lambda: f"({self.atom('integer')} / 100000.0)::{kind}"],
-            "double precision": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})",
+            "real": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})", lambda: f"abs({some()})",
+                     lambda: f"{self.safe(rng.choice(['integer', *EXACT, 'double precision']), depth - 1)}::real"],
+            "double precision": [lambda: f"({some()} {rng.choice('+-')} {self.atom(rng.choice(FLOATS))})",
                                  lambda: f"{self.safe(rng.choice(EXACT), depth - 1)}::double precision",
                                  lambda: f"{self.safe('integer', depth - 1)}::double precision",
                                  lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs', 'trunc', 'sign'])}({some()})",
@@ -554,11 +558,11 @@ class Writer:
         if kind == "boolean":
             ways += [f"bool_and({name})", f"bool_or({name})"]
         if kind in NUMBERS:
-            ways += [f"sum({name})", f"avg({name})"]
-            ways.append(self.even(kind, f"{rng.choice(['sum', 'avg'])}(DISTINCT {name})"))
-            spread = f"{rng.choice(['stddev', 'stddev_pop', 'variance', 'var_pop'])}({name})"
-            # The last digit of a double depends on the order in which they come.
-            ways.append(f"round({spread}::numeric, 6)" if kind == "double precision" else spread)
+            sums = [f"sum({name})", f"avg({name})", self.even(kind, f"{rng.choice(['sum', 'avg'])}(DISTINCT {name})")]
+            spread = [f"{rng.choice(['stddev', 'stddev_pop', 'variance', 'var_pop'])}({name})"]
+            # The last digit of these depends on the order of the rows.
+            most = lambda sums: [f"round({it}::numeric, 3)" for it in sums]
+            ways += (most(sums) if kind == "real" else sums) + (most(spread) if kind in FLOATS else spread)
         return rng.choice(ways)
 
     def select_groups(self):
@@ -645,7 +649,7 @@ class Writer:
 
     def beside(self, kind):
         """An expression that can stand in the same column as one of this type."""
-        for alike in (WHOLE + ["double precision"], ["date", "timestamp", "timestamptz"], ["text", "varchar(4)"]):
+        for alike in (WHOLE + FLOATS, ["date", "timestamp", "timestamptz"], ["text", "varchar(4)"]):
             if kind in alike and self.some(0.3):
                 kind = self.rng.choice(alike)
         name = self.column([kind])
@@ -775,8 +779,8 @@ def binary(kind, value):
         return struct.pack({"smallint": "!h", "integer": "!i", "bigint": "!q"}[kind], int(value))
     if kind in EXACT:
         return groups(value)
-    if kind == "double precision":
-        return struct.pack("!d", float(value))
+    if kind in FLOATS:
+        return struct.pack("!f" if kind == "real" else "!d", float(value))
     if kind == "boolean":
         return b"\1" if value == "true" else b"\0"
     if kind == "bytea":

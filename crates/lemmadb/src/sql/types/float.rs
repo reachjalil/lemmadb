@@ -51,17 +51,30 @@ pub fn to_float(kept: i64) -> f64 {
     f64::from_bits(bits as u64)
 }
 
-/// As PostgreSQL prints it, with an exponent below 0.0001 and from 1e+15 on
-pub fn print(number: f64) -> String {
+/// The nearest number that a `real` can be. It is kept like a double precision, so the two compare as they are.
+pub fn narrow(number: f64) -> Result<f64, Error> {
+    match f64::from(number as f32) {
+        near if near.is_infinite() && number.is_finite() => Err(out_of_range("overflow")),
+        near if near == 0.0 && number != 0.0 => Err(out_of_range("underflow")),
+        near => Ok(near),
+    }
+}
+
+fn out_of_range(how: &str) -> Error {
+    Error::new("22003", format!("value out of range: {how}"))
+}
+
+/// As PostgreSQL prints it, with an exponent below 0.0001, and from 1e+15 on or 1e+06 for a `real`
+pub fn print(number: f64, is_real: bool) -> String {
     if number.is_nan() {
         return "NaN".to_string();
     }
     if number.is_infinite() {
         return if number > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
     }
-    let text = shortest(number);
+    let text = shortest(number, is_real);
     let (digits, exponent) = split_float(&text);
-    if !(-4..15).contains(&exponent) {
+    if !(-4..if is_real { 6 } else { 15 }).contains(&exponent) {
         return format!("{digits}e{exponent:+03}");
     }
     let places = (places_of(digits) as i32 - exponent).max(0) as usize;
@@ -126,38 +139,40 @@ pub fn call(math: Math, a: f64, b: f64) -> Result<f64, Error> {
         _ => true,
     };
     if a.is_finite() && b.is_finite() && result.is_infinite() {
-        return error("22003", "value out of range: overflow");
+        return Err(out_of_range("overflow"));
     }
     if a.is_finite() && b.is_finite() && result == 0.0 && !is_exact {
-        return error("22003", "value out of range: underflow");
+        return Err(out_of_range("underflow"));
     }
     Ok(result)
 }
 
 /// The fewest digits that a reader takes for this number, such as `-1.5e-7`, as PostgreSQL chooses them
-fn shortest(number: f64) -> String {
-    let short = format!("{number:e}");
+fn shortest(number: f64, is_real: bool) -> String {
+    let short = if is_real { format!("{:e}", number as f32) } else { format!("{number:e}") };
     let places = places_of(split_float(&short).0);
     let rounded = |places: usize| format!("{number:.places$e}");
     // Of two decimals that are as near, Rust writes the upper one and PostgreSQL the even one, which rounding
     // gives. Next to a power of two, rounding can give another number, and then Rust's is right.
     let texts = [rounded(places), short].into_iter().chain((places + 1..17).map(rounded));
-    let is_good = |text: &String| text.parse() == Ok(number) && !is_half_way(text);
+    let read = |text: &str| if is_real { text.parse().map(f32::into) } else { text.parse() };
+    let is_good = |text: &String| read(text) == Ok(number) && !is_half_way(text, if is_real { 24 } else { 53 });
     texts.into_iter().find(is_good).expect("17 digits are enough for any number")
 }
 
-/// Whether a decimal lies half way between two floats. Readers differ on those, so PostgreSQL doesn't write them.
-fn is_half_way(text: &str) -> bool {
+/// Whether a decimal lies half way between two floats, which have so many bits. Readers differ on those, so PostgreSQL
+/// doesn't write them.
+fn is_half_way(text: &str, bits: u32) -> bool {
     let (digits, exponent) = split_float(text);
-    // A float has 53 bits, so a decimal half way between two has 54, and 5^24 alone has more. With a digit after
-    // its point it has over 17 digits, or 17 where 16 are enough, so nobody asks about one of those.
+    // A decimal half way between two floats has one bit more than they, and 5^24 alone has 56. With a digit after its
+    // point it has more digits than are enough, so nobody asks about one of those.
     let tens = exponent - places_of(digits) as i32;
-    if !(0..24).contains(&tens) || exponent < 15 {
+    if !(0..24).contains(&tens) {
         return false;
     }
     let digits: u128 = digits.replace(['-', '.'], "").parse().expect("only digits are left");
     let odd = digits * 5u128.pow(tens as u32);
-    (odd >> odd.trailing_zeros()).ilog2() == 53
+    odd != 0 && (odd >> odd.trailing_zeros()).ilog2() == bits
 }
 
 /// How many digits come after the point

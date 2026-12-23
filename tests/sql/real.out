@@ -1,0 +1,360 @@
+-- Floating point of 32 bits: real, float4, and float(n) for up to 24 bits.
+SELECT 1.1::real, 1.1::float4, 1.1::float(24), 1.1::float(25), real '1.5', pg_typeof(1::float(1)), pg_typeof(1::float(53)), pg_typeof(1::float);
+ float4 | float4 | float4 | float8 | float4 | pg_typeof |    pg_typeof     |    pg_typeof     
+--------+--------+--------+--------+--------+-----------+------------------+------------------
+    1.1 |    1.1 |    1.1 |    1.1 |    1.5 | real      | double precision | double precision
+(1 row)
+
+SELECT 1::float(0);
+ERROR:  22023: precision for type float must be at least 1 bit
+LINE 1: SELECT 1::float(0);
+                        ^
+SELECT 1::float(54);
+ERROR:  22023: precision for type float must be less than 54 bits
+LINE 1: SELECT 1::float(54);
+                        ^
+SELECT 1::float(-1);
+ERROR:  42601: syntax error at or near "-"
+LINE 1: SELECT 1::float(-1);
+                        ^
+SELECT 1::real(5);
+ERROR:  42601: syntax error at or near "("
+LINE 1: SELECT 1::real(5);
+                      ^
+SELECT 1::float4(5);
+ERROR:  42601: type modifier is not allowed for type "float4"
+LINE 1: SELECT 1::float4(5);
+                  ^
+-- As many digits as it takes to read the same number again
+SELECT 999999::real, 1000000::real, 0.0001::real, 0.00001::real, 123456.7::real, 16777217::real, 0.1::real, 1e10::real, 8.5e9::real, 1e23::real;
+ float4 | float4 | float4 | float4 |  float4  |    float4     | float4 | float4 |    float4     | float4 
+--------+--------+--------+--------+----------+---------------+--------+--------+---------------+--------
+ 999999 |  1e+06 | 0.0001 |  1e-05 | 123456.7 | 1.6777216e+07 |    0.1 |  1e+10 | 8.4999997e+09 |  1e+23
+(1 row)
+
+SELECT '3.4028235e38'::real, '1.17549435e-38'::real, '1e-45'::real, '-inf'::real, 'NaN'::real, ' +.5 '::real;
+    float4     |    float4     | float4 |  float4   | float4 | float4 
+---------------+---------------+--------+-----------+--------+--------
+ 3.4028235e+38 | 1.1754944e-38 |  1e-45 | -Infinity |    NaN |    0.5
+(1 row)
+
+SELECT '3.5e38'::real;
+ERROR:  22003: "3.5e38" is out of range for type real
+LINE 1: SELECT '3.5e38'::real;
+               ^
+SELECT '1e-46'::real;
+ERROR:  22003: "1e-46" is out of range for type real
+LINE 1: SELECT '1e-46'::real;
+               ^
+SELECT 'one'::real;
+ERROR:  22P02: invalid input syntax for type real: "one"
+LINE 1: SELECT 'one'::real;
+               ^
+SELECT ''::real;
+ERROR:  22P02: invalid input syntax for type real: ""
+LINE 1: SELECT ''::real;
+               ^
+-- Casts. A whole number goes straight to the nearest real, and a numeric gets six digits.
+SELECT 9223372036854775807::real, 9007199791611905::real, 1.1::real::float8, 1.1::float8::real, 123456789::real::numeric, 0.1::real::numeric, 1.45::real::numeric(3, 1);
+    float4    |   float4   |      float8       | float4 |  numeric  | numeric | numeric 
+--------------+------------+-------------------+--------+-----------+---------+---------
+ 9.223372e+18 | 9.0072e+15 | 1.100000023841858 |    1.1 | 123457000 |     0.1 |     1.5
+(1 row)
+
+SELECT 1.5::real::int, 2.5::real::int, -2.5::real::smallint, 1e10::real::bigint, 1.5::real::text || '!', 1.5::real::varchar(2), concat(1.1::real, 1e10::real);
+ int4 | int4 | ?column? |    int8     | ?column? | varchar |  concat  
+------+------+----------+-------------+----------+---------+----------
+    2 |    2 |       -2 | 10000000000 | 1.5!     | 1.      | 1.11e+10
+(1 row)
+
+SELECT 1e10::real::int;
+ERROR:  22003: integer out of range
+SELECT 'NaN'::real::bigint;
+ERROR:  22003: bigint out of range
+SELECT 1e39::float8::real;
+ERROR:  22003: value out of range: overflow
+SELECT 1e-46::float8::real;
+ERROR:  22003: value out of range: underflow
+SELECT 1e39::real;
+ERROR:  22003: "1000000000000000000000000000000000000000" is out of range for type real
+SELECT 1e-46::real;
+ERROR:  22003: "0.0000000000000000000000000000000000000000000001" is out of range for type real
+SELECT true::real;
+ERROR:  42846: cannot cast type boolean to real
+LINE 1: SELECT true::real;
+                   ^
+SELECT 1.5::real::boolean;
+ERROR:  42846: cannot cast type real to boolean
+LINE 1: SELECT 1.5::real::boolean;
+                        ^
+-- Two reals give a real, and a real with any other number gives a double precision.
+SELECT 0.1::real + 0.2::real, 1::real / 3::real, 1.1::real * 3::real, 1.1::real - 1, 1.1::real * 1.5, 1.1::real + 1::float8, 1.5::real + '1', - 1.5::real;
+ ?column? |  ?column?  | ?column?  |      ?column?       |      ?column?      |     ?column?      | ?column? | ?column? 
+----------+------------+-----------+---------------------+--------------------+-------------------+----------+----------
+      0.3 | 0.33333334 | 3.3000002 | 0.10000002384185791 | 1.6500000357627869 | 2.100000023841858 |      2.5 |     -1.5
+(1 row)
+
+SELECT pg_typeof(1::real + 1::real), pg_typeof(1::real + 1), pg_typeof(1.5 * 1::real), pg_typeof(1::real + '1'), pg_typeof(- 1::real), pg_typeof(abs(1::real)), pg_typeof(sqrt(1::real));
+ pg_typeof |    pg_typeof     |    pg_typeof     | pg_typeof | pg_typeof | pg_typeof |    pg_typeof     
+-----------+------------------+------------------+-----------+-----------+-----------+------------------
+ real      | double precision | double precision | real      | real      | real      | double precision
+(1 row)
+
+SELECT 3e38::real + 3e38::real;
+ERROR:  22003: value out of range: overflow
+SELECT 1e-30::real * 1e-30::real;
+ERROR:  22003: value out of range: underflow
+SELECT 1e-30::real / 1e30::real;
+ERROR:  22003: value out of range: underflow
+SELECT 1::real / 0;
+ERROR:  22012: division by zero
+SELECT 1.5::real % 1;
+ERROR:  42883: operator does not exist: real % integer
+LINE 1: SELECT 1.5::real % 1;
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT abs(-1.1::real), sign(-1.1::real), floor(-1.1::real), round(2.5::real), sqrt(2::real), power(2::real, 3), exp(0::real);
+ abs | sign | floor | round |        sqrt        | power | exp 
+-----+------+-------+-------+--------------------+-------+-----
+ 1.1 |   -1 |    -2 |     2 | 1.4142135623730951 |     8 |   1
+(1 row)
+
+SELECT round(1.1::real, 1);
+ERROR:  42883: function round(real, integer) does not exist
+LINE 1: SELECT round(1.1::real, 1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT mod(3::real, 2);
+ERROR:  42883: function mod(real, integer) does not exist
+LINE 1: SELECT mod(3::real, 2);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- Beside another number it is compared as a double precision, and so 1.1 isn't equal.
+SELECT 1.1::real = 1.1, 1.1::real = 1.1::float8, 1.1::real = '1.1', 1.1::real = 1.1::real, 1.5::real = 1.5, 2::real = 2, 1.1::real > 1.1, 'NaN'::real = 'NaN', 'NaN'::real > 'inf';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------+----------+----------
+ f        | f        | t        | t        | t        | t        | t        | t        | t
+(1 row)
+
+SELECT 1.1::real IS DISTINCT FROM 1.1, 1.1::real BETWEEN 1.1 AND 2, CASE 1.1::real WHEN 1.1 THEN 1 WHEN '1.1' THEN 2 END;
+ ?column? | ?column? | case 
+----------+----------+------
+ t        | t        |    2
+(1 row)
+
+-- But two or more values in a list get one type.
+SELECT 1.1::real IN (1.1), 1.1::real IN (1.1, 2), 1.1::real IN (1.1, NULL), 1.1::real IN (1.1, 1::float8), 1.1::real NOT IN (1.1, 2);
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ f        | t        | t        | f        | f
+(1 row)
+
+SELECT 1.1 IN (1.1::real, 2), 1.1 IN (1.1::real), 1.1::float8 IN (1.1::real, 2), 2 IN (1.1::real, 2.0), 1.1::real IN (SELECT 1.1);
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ f        | f        | f        | t        | f
+(1 row)
+
+SELECT 'x' IN (1.1::real, 2);
+ERROR:  22P02: invalid input syntax for type real: "x"
+LINE 1: SELECT 'x' IN (1.1::real, 2);
+               ^
+SELECT 1.1::real IN (1.1, 'x'::text);
+ERROR:  42883: operator does not exist: real = text
+LINE 1: SELECT 1.1::real IN (1.1, 'x'::text);
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+CREATE TABLE sample (id int PRIMARY KEY, x real UNIQUE, y float4 DEFAULT 1.1 CHECK (y > 0.5), n numeric, d double precision);
+INSERT INTO sample VALUES (1, 1.1, 1.1, 1.1, 1.1), (2, 2.5, 1, 2.5, 2.5), (3, NULL, 3, 3, 3), (4, 3.14159274, DEFAULT, 3.14159274, 3.14159274), (5, 1e6, 0.6, 1e6, 1e6);
+INSERT INTO sample VALUES (6, 1e40);
+ERROR:  22003: "10000000000000000000000000000000000000000" is out of range for type real
+INSERT INTO sample VALUES (6, '1e40');
+ERROR:  22003: "1e40" is out of range for type real
+LINE 1: INSERT INTO sample VALUES (6, '1e40');
+                                      ^
+INSERT INTO sample VALUES (6, 1.10000001);
+ERROR:  23505: duplicate key value violates unique constraint "sample_x_key"
+DETAIL:  Key (x)=(1.1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  sample
+CONSTRAINT NAME:  sample_x_key
+INSERT INTO sample VALUES (6, 6, 0.5);
+ERROR:  23514: new row for relation "sample" violates check constraint "sample_y_check"
+DETAIL:  Failing row contains (6, 6, 0.5, null, null).
+SCHEMA NAME:  public
+TABLE NAME:  sample
+CONSTRAINT NAME:  sample_y_check
+SELECT * FROM sample ORDER BY x DESC;
+ id |     x     |  y  |     n      |     d      
+----+-----------+-----+------------+------------
+  3 |           |   3 |          3 |          3
+  5 |     1e+06 | 0.6 |    1000000 |    1000000
+  4 | 3.1415927 | 1.1 | 3.14159274 | 3.14159274
+  2 |       2.5 |   1 |        2.5 |        2.5
+  1 |       1.1 | 1.1 |        1.1 |        1.1
+(5 rows)
+
+SELECT id, x IN (1.1, y), x IN (1.1, 1.2, y), x IN (y, n), x IN (d, n), n IN (x, 1.1), n IN (x, 1.1, 2.5), d IN (x, n), n IN (d, 1.1, 5), id IN (x, 2.5, 1) FROM sample ORDER BY id;
+ id | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----+----------+----------+----------+----------+----------+----------+----------+----------+----------
+  1 | t        | t        | t        | f        | t        | t        | t        | t        | t
+  2 | f        | f        | t        | t        | t        | t        | t        | t        | f
+  3 |          |          |          |          |          |          | t        | t        | 
+  4 | f        | f        | f        | f        | f        | f        | t        | t        | f
+  5 | f        | f        | t        | t        | t        | t        | t        | t        | f
+(5 rows)
+
+SELECT id FROM sample WHERE x IN (1.1, 2.5) ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM sample WHERE x = 1.1 OR x = 2.5 OR x = 1000000 ORDER BY id;
+ id 
+----
+  2
+  5
+(2 rows)
+
+SELECT id FROM sample WHERE x < 3::float8 ORDER BY x;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM sample WHERE x = '1.1' OR x = 3.14159274::real ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+SELECT x, count(*) FROM sample GROUP BY x HAVING max(x) IN (1.1, count(*)) ORDER BY x;
+  x  | count 
+-----+-------
+ 1.1 |     1
+(1 row)
+
+SELECT x, count(*) FROM sample GROUP BY x HAVING max(x) IN (1.1, max(n)) ORDER BY x;
+   x   | count 
+-------+-------
+   2.5 |     1
+ 1e+06 |     1
+(2 rows)
+
+SELECT a.id, b.id FROM sample a JOIN sample b ON a.x = b.d ORDER BY 1, 2;
+ id | id 
+----+----
+  2 |  2
+  5 |  5
+(2 rows)
+
+SELECT a.id, b.id FROM sample a JOIN sample b ON a.x = b.n::real ORDER BY 1, 2;
+ id | id 
+----+----
+  1 |  1
+  2 |  2
+  4 |  4
+  5 |  5
+(4 rows)
+
+SELECT id FROM sample WHERE x = $1 \bind 1.1 \g
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM sample WHERE x IN ($1, $2) ORDER BY id \bind 1.1 2.5 \g
+ id 
+----
+  1
+  2
+(2 rows)
+
+UPDATE sample SET x = x * 1e39::float8 WHERE id = 1;
+ERROR:  22003: value out of range: overflow
+UPDATE sample SET x = d, y = y + y WHERE id < 3 RETURNING x, y;
+  x  |  y  
+-----+-----
+ 1.1 | 2.2
+ 2.5 |   2
+(2 rows)
+
+-- One type for many values
+SELECT pg_typeof(coalesce(x, 1)), pg_typeof(coalesce(1.5, x)), pg_typeof(coalesce(d, x)), pg_typeof(greatest(id, x)), pg_typeof(CASE WHEN true THEN 1 ELSE x END) FROM sample LIMIT 1;
+ pg_typeof | pg_typeof |    pg_typeof     | pg_typeof | pg_typeof 
+-----------+-----------+------------------+-----------+-----------
+ real      | real      | double precision | real      | real
+(1 row)
+
+SELECT pg_typeof(nullif(x, 1)), pg_typeof(nullif(1, x)), pg_typeof(nullif(x, d)), pg_typeof(nullif(n, x)), pg_typeof(nullif('1', x)), nullif(1.1::real, 1.1), nullif(1.5::real, 1.5) FROM sample LIMIT 1;
+ pg_typeof |    pg_typeof     | pg_typeof |    pg_typeof     | pg_typeof | nullif | nullif 
+-----------+------------------+-----------+------------------+-----------+--------+--------
+ real      | double precision | real      | double precision | real      |    1.1 |       
+(1 row)
+
+SELECT x FROM sample UNION SELECT 1.1 ORDER BY 1;
+     x     
+-----------
+       1.1
+       2.5
+ 3.1415927
+     1e+06
+          
+(5 rows)
+
+SELECT x FROM sample UNION SELECT 1.1::float8 ORDER BY 1;
+         x          
+--------------------
+                1.1
+  1.100000023841858
+                2.5
+ 3.1415927410125732
+            1000000
+                   
+(6 rows)
+
+SELECT x FROM sample INTERSECT SELECT 1.1;
+  x  
+-----
+ 1.1
+(1 row)
+
+VALUES (1), (1.1), (1.1::real);
+ column1 
+---------
+       1
+     1.1
+     1.1
+(3 rows)
+
+-- A sum of reals is one after each step, and a mean is a double precision.
+SELECT sum(x), avg(x), min(x), max(x), stddev(x), variance(x), sum(DISTINCT x) FROM sample WHERE id < 4;
+ sum |        avg        | min | max |       stddev       |      variance      | sum 
+-----+-------------------+-----+-----+--------------------+--------------------+-----
+ 3.6 | 1.800000011920929 | 1.1 | 2.5 | 0.9899494768024272 | 0.9799999666213992 | 3.6
+(1 row)
+
+SELECT pg_typeof(sum(x)), pg_typeof(avg(x)), pg_typeof(max(x)), pg_typeof(stddev(x)) FROM sample;
+ pg_typeof |    pg_typeof     | pg_typeof |    pg_typeof     
+-----------+------------------+-----------+------------------
+ real      | double precision | real      | double precision
+(1 row)
+
+SELECT sum(x), sum(x::float8), avg(x) FROM (VALUES (16777216::real), (1), (1)) AS few (x);
+      sum      |   sum    |   avg   
+---------------+----------+---------
+ 1.6777216e+07 | 16777218 | 5592406
+(1 row)
+
+SELECT sum(x) FROM (VALUES (3e38::real), (3e38)) AS few (x);
+ERROR:  22003: value out of range: overflow
+SELECT avg(x), stddev(x) FROM (VALUES (3e38::real), (3e38)) AS few (x);
+          avg           | stddev 
+------------------------+--------
+ 3.0000000054977558e+38 |      0
+(1 row)
+

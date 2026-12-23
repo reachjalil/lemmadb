@@ -210,6 +210,44 @@ float8 | infinit | 22P02 invalid input syntax for type double precision: "infini
 float8 | infinityy | 22P02 invalid input syntax for type double precision: "infinityy"
 float8 | x | 22P02 invalid input syntax for type double precision: "x"
 float8 | 1f | 22P02 invalid input syntax for type double precision: "1f"
+float4 | 0 | 0 | \x00000000
+float4 | 0.1 | 0.1 | \x3dcccccd
+float4 | 1.5 | 1.5 | \x3fc00000
+float4 | -2.25 | -2.25 | \xc0100000
+float4 | 100 | 100 | \x42c80000
+float4 | NaN | NaN | \x7fc00000
+float4 | Infinity | Infinity | \x7f800000
+float4 | 3.4028235e38 | 3.4028235e+38 | \x7f7fffff
+float4 | 1.17549435e-38 | 1.1754944e-38 | \x00800000
+float4 | 1e-45 | 1e-45 | \x00000001
+float4 | 1.4e-45 | 1e-45 | \x00000001
+float4 | 7e-46 | 22003 "7e-46" is out of range for type real
+float4 | 7.1e-46 | 1e-45 | \x00000001
+float4 | 16777216 | 1.6777216e+07 | \x4b800000
+float4 | 16777217 | 1.6777216e+07 | \x4b800000
+float4 | 16777219 | 1.677722e+07 | \x4b800002
+float4 | 33554434 | 3.3554432e+07 | \x4c000000
+float4 | 1e6 | 1e+06 | \x49742400
+float4 | 999999 | 999999 | \x497423f0
+float4 | 999999.9 | 999999.9 | \x497423fe
+float4 | 1234567 | 1.234567e+06 | \x4996b438
+float4 | 0.0001 | 0.0001 | \x38d1b717
+float4 | 0.00001 | 1e-05 | \x3727c5ac
+float4 | 0.00012345 | 0.00012345 | \x3901725b
+float4 | 8.5e9 | 8.4999997e+09 | \x4ffd51da
+float4 | 1e10 | 1e+10 | \x501502f9
+float4 | 1e23 | 1e+23 | \x65a96816
+float4 | -1e15 | -1e+15 | \xd8635fa9
+float4 | 3.5e38 | 22003 "3.5e38" is out of range for type real
+float4 | 1e-46 | 22003 "1e-46" is out of range for type real
+float4 | 3.4028236e38 | 22003 "3.4028236e38" is out of range for type real
+float4 | 3.40282357e38 | 22003 "3.40282357e38" is out of range for type real
+float4 | +.5 | 0.5 | \x3f000000
+float4 | 5. | 5 | \x40a00000
+float4 | one | 22P02 invalid input syntax for type real: "one"
+float4 | 1e | 22P02 invalid input syntax for type real: "1e"
+float4 |  | 22P02 invalid input syntax for type real: ""
+float4 | 1_0 | 22P02 invalid input syntax for type real: "1_0"
 numeric | 0 | 0 | \x0000000000000000
 numeric | -0 | 0 | \x0000000000000000
 numeric | 0.0 | 0.0 | \x0000000000000001

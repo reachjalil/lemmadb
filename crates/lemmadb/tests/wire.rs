@@ -894,11 +894,29 @@ fn a_numeric_says_how_many_digits_it_has() {
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C SELECT 1", wrong, "Z I"]].concat());
 }
 
+#[test]
+fn a_real_has_four_bytes() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE narrow (a real)");
+    let ask = [
+        parse("", "INSERT INTO narrow VALUES ($1) RETURNING a, a + 1::float8", &[]),
+        describe(b'S', ""),
+        bind("", "", &[1], &[Some(&1.5f32.to_be_bytes())], &[1]),
+        execute("", 0),
+        bind("", "", &[1], &[Some(&1.5f64.to_be_bytes())], &[1]),
+        sync(),
+    ];
+    let row = "D [63, 192, 0, 0]|[64, 4, 0, 0, 0, 0, 0, 0]";
+    let wrong = "E ERROR 22P03 incorrect binary data format in bind parameter 1";
+    let types = ["1", "t 700", "T a:700 ?column?:701", "2"];
+    assert_eq!(client.ask(&ask), [&types[..], &[row, "C INSERT 0 1", wrong, "Z I"]].concat());
+}
+
 /// psycopg sends an array for a list.
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
     let mut client = Client::connect(server());
-    for (oid, name) in [(700, "real"), (1009, "text[]"), (600, "with OID 600")] {
+    for (oid, name) in [(1083, "time"), (1009, "text[]"), (600, "with OID 600")] {
         let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
         assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
     }

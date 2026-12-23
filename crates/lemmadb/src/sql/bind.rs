@@ -11,7 +11,7 @@ use super::select::{self, Query};
 use super::types::{Math, NUMERIC, Type, check_text, day_of, from_float};
 use crate::{Column, Error, Value};
 use Type::{
-    Bool, Bytea, Date, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar,
+    Bool, Bytea, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar,
 };
 use lemmadb_core::lemma_row::copy_value;
 use std::mem;
@@ -210,7 +210,7 @@ const BROKEN: &[Type] = &[NUMERIC, Float8];
 /// The functions on numbers, how many arguments they have, and the types that they are there for. The arguments and
 /// the result are all of one type.
 const MATH: &[(&str, Math, usize, &[Type])] = &[
-    ("abs", Math::Abs, 1, &[Int2, Int4, Int8, NUMERIC, Float8]),
+    ("abs", Math::Abs, 1, &[Int2, Int4, Int8, NUMERIC, Float4, Float8]),
     ("ceil", Math::Ceil, 1, BROKEN),
     ("ceiling", Math::Ceil, 1, BROKEN),
     ("div", Math::Div, 2, EXACT),
@@ -285,10 +285,6 @@ pub const SERIES: &[Function] = &[
     ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
 ];
 
-fn is_number(kind: Type) -> bool {
-    matches!(kind, Int2 | Int4 | Int8 | Numeric(_) | Float8)
-}
-
 fn is_time(kind: Type) -> bool {
     matches!(kind, Date | Timestamp | Timestamptz)
 }
@@ -300,12 +296,24 @@ fn widens(from: Type, to: Type) -> bool {
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
     let is_same = from == to || from.is_text() && to.is_text();
-    is_same || goes(&[Int2, Int4, Int8, NUMERIC, Float8]) || goes(&[Date, Timestamp, Timestamptz])
+    is_same || goes(&[Int2, Int4, Int8, NUMERIC, Float4, Float8]) || goes(&[Date, Timestamp, Timestamptz])
+}
+
+/// The type that an operator takes two types as, if it has one for them. A real beside another number becomes a double
+/// precision.
+fn common(one: Type, other: Type) -> Option<Type> {
+    match (one.plain(), other.plain()) {
+        (one, other) if one == other => Some(one),
+        (one, other) if one.is_text() && other.is_text() => Some(Text),
+        (Float4, other) | (other, Float4) if other.is_number() => Some(Float8),
+        (one, other) if widens(one, other) => Some(other),
+        (one, other) => widens(other, one).then_some(one),
+    }
 }
 
 /// Whether PostgreSQL makes one type of another to store it in a column
 fn can_store(from: Type, to: Type) -> bool {
-    widens(from, to) || to.is_text() || is_number(from) && is_number(to) || is_time(from) && is_time(to)
+    widens(from, to) || to.is_text() || from.is_number() && to.is_number() || is_time(from) && is_time(to)
 }
 
 /// Whether an explicit cast is possible
@@ -355,7 +363,10 @@ impl Typed {
 /// Whether a value stays as it is when it becomes one of another type
 fn keeps(from: Type, to: Type) -> bool {
     let is_wider_integer = matches!(to, Int2 | Int4 | Int8) && widens(from, to);
-    from == to || is_wider_integer || from.is_text() && matches!(to, Text | Varchar(None))
+    from == to
+        || is_wider_integer
+        || from.is_float() && to == Float8
+        || from.is_text() && matches!(to, Text | Varchar(None))
 }
 
 /// Takes away the casts that change nothing. They only tell expressions from each other, and an index fits without.
@@ -623,7 +634,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 for item in list {
                     args.push(self.expr(item)?);
                 }
-                unless(*not, one_of(self.alike(args, if *not { "<>" } else { "=" }, at)?.0))
+                unless(*not, self.one_of(args, if *not { "<>" } else { "=" }, at)?)
             }
             Node::InQuery(left, select, not) => unless(*not, self.in_query(left, select, at)?),
             Node::Exists(select) => truth(self.exists(select, at)?),
@@ -803,7 +814,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         if inner.kind == Unknown {
             return Err(unclear_operator("", "-", "unknown", at));
         }
-        if !is_number(inner.kind) {
+        if !inner.kind.is_number() {
             return Err(no_operator(None, "-", &inner, at));
         }
         let kind = inner.kind.plain();
@@ -814,16 +825,13 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn alike(&mut self, args: Vec<Typed>, operator: &str, at: usize) -> Result<(Vec<Exp>, Type), Error> {
         let mut kind = Unknown;
         for arg in &args {
-            kind = match (kind, arg.kind.plain()) {
+            kind = match (kind, arg.kind) {
                 (_, Unknown) => kind,
-                (Unknown, other) => other,
-                (one, other) if one != other && one.is_text() && other.is_text() => Text,
-                (one, other) if widens(one, other) => other,
-                (one, other) if widens(other, one) => one,
-                _ => {
+                (Unknown, other) => other.plain(),
+                (one, other) => common(one, other).ok_or_else(|| {
                     let first = args.iter().find(|arg| arg.kind != Unknown).unwrap_or(arg);
-                    return Err(no_operator(Some(first), operator, arg, at));
-                }
+                    no_operator(Some(first), operator, arg, at)
+                })?,
             };
         }
         let kind = if matches!(kind, Unknown | Varchar(_)) { Text } else { kind };
@@ -836,6 +844,36 @@ impl<'a, 'w> Binder<'a, 'w> {
             _ => Ok(self.convert(arg, kind)?.exp),
         });
         Ok((exps.collect::<Result<_, Error>>()?, kind))
+    }
+
+    /// `x IN (a, b)`. PostgreSQL gives two or more values without a column one type, and compares each of the others on
+    /// its own. That only makes a difference if one is a float.
+    fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
+        let is_open = |arg: &Typed| arg.kind == Unknown || arg.kind.is_number();
+        if !args.iter().any(|arg| arg.kind.is_float()) || !args.iter().all(is_open) {
+            return Ok(one_of(self.alike(args, operator, at)?.0));
+        }
+        let first = args.remove(0);
+        let is_column = |part: &Exp| matches!(part, Exp::Column(_));
+        let has_column = |part: &Exp| match part {
+            Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
+            _ => is_column(part),
+        };
+        let (columns, mut values): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| arg.exp.has(&has_column));
+        if values.len() > 1 {
+            values.insert(0, self.copy(&first)?);
+            let (exps, kind) = self.same_type(values, "IN")?;
+            values = exps.into_iter().skip(1).map(|exp| Typed::new(exp, kind, at)).collect();
+        }
+        let mut groups: Vec<_> = columns.into_iter().map(|column| vec![column]).collect();
+        if !values.is_empty() {
+            groups.insert(0, values);
+        }
+        let tests = groups.into_iter().map(|mut group| {
+            group.insert(0, self.copy(&first)?);
+            Ok(one_of(self.alike(group, operator, at)?.0))
+        });
+        Ok(Exp::Call(Op::Or, tests.collect::<Result<_, Error>>()?))
     }
 
     fn convert_all(&mut self, args: impl IntoIterator<Item = Typed>, kind: Type) -> Result<Vec<Exp>, Error> {
@@ -885,10 +923,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             kinds => kinds,
         };
         let (op, kind, wanted) = match (how, kinds.0, kinds.1) {
-            // PostgreSQL has this for a numeric, and not for a double precision.
-            (Binary::Modulo, Float8, _) | (Binary::Modulo, _, Float8) => return Err(missing()),
-            (_, one, other) if is_number(one) && is_number(other) => {
-                let kind = if widens(one, other) { other.plain() } else { one.plain() };
+            // PostgreSQL has this for a numeric, and not for a float.
+            (Binary::Modulo, one, other) if one.is_float() || other.is_float() => return Err(missing()),
+            (_, one, other) if one.is_number() && other.is_number() => {
+                let kind = common(one, other).ok_or_else(missing)?;
                 (Op::Math(math, kind), kind, kind)
             }
             (Binary::Plus | Binary::Minus, Date, Int2 | Int4) => (Op::Math(math, Date), Date, Unknown),
@@ -1010,6 +1048,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 // PostgreSQL can compare most types of one sort as they are. Then the first one stays.
                 let stays = match first.kind {
                     Unknown | Varchar(_) => false,
+                    Float4 => true,
                     Numeric(_) => kind == NUMERIC,
                     _ => !matches!(kind, NUMERIC | Float8),
                 };
@@ -1138,8 +1177,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         if let (Some((_, what)), [kind]) = (SUMS.iter().find(|(own, _)| *own == name), &kinds[..]) {
             let (wanted, kind) = match (what, *kind) {
                 (Total::Sum, kind @ (Int2 | Int4)) => (kind, Int8),
+                (Total::Sum, Float4) => (Float4, Float4),
                 (_, kind @ (Int2 | Int4 | Int8 | Numeric(_))) => (kind, NUMERIC),
-                (_, Float8) | (Total::Spread(..), Unknown) => (Float8, Float8),
+                (_, Float4 | Float8) | (Total::Spread(..), Unknown) => (Float8, Float8),
                 (_, Unknown) => return Err(unclear_function(name, &args, at)),
                 _ => return Err(no_function(name, &args, at)),
             };
@@ -1216,6 +1256,7 @@ fn short_name(kind: Type) -> &'static str {
         Int2 => "int2",
         Int4 => "int4",
         Int8 => "int8",
+        Float4 => "float4",
         Float8 => "float8",
         Varchar(_) => "varchar",
         Timestamp => "timestamp",

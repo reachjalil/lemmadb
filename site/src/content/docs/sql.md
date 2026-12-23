@@ -177,7 +177,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `bigint` | `int8` | Whole numbers of 64 bits |
 | `numeric(p, s)` | `decimal(p, s)`, `dec(p, s)` | Decimal numbers that are exact, as for money. They have at most `p` digits, and `s` of these are behind the point. There is `NaN` too |
 | `numeric` | `decimal`, `dec` | The same, and each value keeps the digits that it comes with, up to 131072 before the point and 16383 behind it. There is `Infinity` of both signs too |
-| `double precision` | `float8`, `float` | Floating point of 64 bits, with `NaN`, and with `Infinity` of both signs |
+| `real` | `float4`, `float(24)` and less | Floating point of 32 bits, with `NaN`, and with `Infinity` of both signs |
+| `double precision` | `float8`, `float`, `float(25)` and more | The same with 64 bits |
 | `text` | | Characters in UTF-8 |
 | `varchar(n)` | `character varying(n)` | At most `n` characters. Without `(n)` it is like `text` |
 | `name` | | Characters of at most 63 bytes together. The rest is cut off. `current_user` and the like give it |
@@ -204,7 +205,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `'2026-12-22 10:00:00+02'::timestamptz` | `2026-12-22 08:00:00+00` |
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
 
-A number with a point or an exponent is a `numeric`, and so is one that is too large for a `bigint`. Together with a `double precision` it becomes one.
+A number with a point or an exponent is a `numeric`, and so is one that is too large for a `bigint`. Together with a `double precision` it becomes one. So does a `real`, also together with a `numeric` or an integer, and then `1.1::real = 1.1` is false: write `x = '1.1'` for a column of type `real`.
 
 ## Operators
 
@@ -290,8 +291,8 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and a `double precision` for `double precision` |
-| `avg(x)` | The mean: a `double precision` for `double precision`, and a `numeric` for the others |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real` and `double precision` |
+| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, and a `numeric` for the others |
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
@@ -352,7 +353,6 @@ Each of these is refused by name:
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
 | `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are |
-| `CREATE TABLE a (b real)` | `double precision` |
 | `CREATE TABLE a (b jsonb)` | `text` |
 | `CREATE TABLE a (b int[])` | A second table |
 | `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
@@ -377,8 +377,8 @@ These run, and do something else than in PostgreSQL:
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
 | The last digit of `power`, `exp`, `ln` and `log` of a `double precision` | From the C library of its system | From the C library that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
-| A `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
+| `-0` in a `real` or a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
+| A `real`, a `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
 | `CREATE INDEX` and `DROP INDEX` at the start of a pipeline, if a later statement in it fails | Are undone, as the rest is | Stay done |

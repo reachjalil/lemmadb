@@ -1273,7 +1273,7 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
         let kinds = [aggregate.kind, Type::Text];
         let mut rows = distinct(args, &kinds[..aggregate.args.len()], limits)?;
         // PostgreSQL finds equal values by sorting them. It shows in the order of texts, and in how a sum is rounded.
-        if aggregate.what == Total::Join || aggregate.kind == Type::Float8 {
+        if aggregate.what == Total::Join || aggregate.kind.is_float() {
             for column in (0..aggregate.args.len()).rev() {
                 rows = sort_by(rows, column, false);
             }
@@ -1295,7 +1295,7 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
         what @ (Total::Sum | Total::Average | Total::Spread(..)) => {
             let values = known().map(|row| &row[first]);
             match (what, aggregate.kind) {
-                (_, Type::Float8) => return sum_of(values.filter_map(as_float), what),
+                (_, kind) if kind.is_float() => return sum_of(values.filter_map(as_float), kind, what),
                 (_, Type::Numeric(_)) | (Total::Spread(..), _) => {
                     return sum_of_numerics(values, aggregate.kind, what, limits);
                 }
@@ -1378,12 +1378,13 @@ fn sum_of_integers(rows: &[Row], column: usize, kind: Type, what: Total) -> Resu
 ///
 /// Also for a mean, PostgreSQL adds up the squares of the distances from it. They can leave the range long before the
 /// sum does, and then it has no mean.
-fn sum_of(numbers: impl Iterator<Item = f64>, what: Total) -> Result<Value, Error> {
+fn sum_of(numbers: impl Iterator<Item = f64>, kind: Type, what: Total) -> Result<Value, Error> {
     let (mut count, mut sum, mut squares) = (0.0, 0.0, 0.0);
     for next in numbers {
         let before: f64 = sum;
         count += 1.0;
-        sum += next;
+        // The sum of reals is a real at each step.
+        sum = if kind == Type::Float4 { f64::from((sum + next) as f32) } else { sum + next };
         if what != Total::Sum && count > 1.0 {
             let distance: f64 = next * count - sum;
             squares += distance * distance / (count * (count - 1.0));
