@@ -1074,6 +1074,8 @@ fn what_makes_no_sense_is_refused_by_name() {
 fn explain_tells_which_index_is_used() {
     let db = fresh();
     let mut me = pets(&db);
+    run(&mut me, "CREATE VIEW grown AS SELECT * FROM person WHERE age > 3");
+    run(&mut me, "CREATE VIEW named AS SELECT id, name FROM grown");
     for (sql, wanted) in [
         ("SELECT * FROM person WHERE id = 1", "Index Scan using person_pkey on person\n  Index Cond: (id = 1)"),
         ("SELECT * FROM person WHERE age = 1", "Seq Scan on person\n  Filter: (age = 1)"),
@@ -1107,11 +1109,34 @@ fn explain_tells_which_index_is_used() {
             "Hash Full Join\n  Hash Cond: (person.name = pet.name)\n  Filter: (name > 'a')\n  \
              ->  Seq Scan on person\n  ->  Seq Scan on pet",
         ),
-        // Joins on the side that can be missing are made first.
+        // Joins on the side that can be missing are made first, or for each row if an index finds what it asks for.
         (
-            "SELECT 1 FROM pet LEFT JOIN (person p JOIN person q USING (age)) ON p.id = owner",
-            "Hash Left Join\n  Hash Cond: (p.id = owner)\n  ->  Seq Scan on pet\n  ->  Hash Join\n        \
+            "SELECT 1 FROM pet LEFT JOIN (person p JOIN person q USING (age)) ON p.name = kind",
+            "Hash Left Join\n  Hash Cond: (p.name = kind)\n  ->  Seq Scan on pet\n  ->  Hash Join\n        \
              Hash Cond: (p.age = q.age)\n        ->  Seq Scan on person p\n        ->  Seq Scan on person q",
+        ),
+        (
+            "SELECT 1 FROM pet LEFT JOIN (person p JOIN person q USING (age)) ON p.id = owner AND q.id = 1 WHERE owner = 0",
+            "Nested Loop Left Join\n  ->  Index Scan using pet_owner_idx on pet\n        Index Cond: (owner = 0)\n  \
+             ->  Nested Loop\n        ->  Index Scan using person_pkey on person p\n              Index Cond: (p.id = owner)\n        \
+             ->  Index Scan using person_pkey on person q\n              Index Cond: (q.id = 1)\n              Filter: (p.age = q.age)",
+        ),
+        // A condition about a query in FROM or a view goes into it.
+        (
+            "SELECT * FROM (SELECT name, id AS own FROM person WHERE age > 3) AS x WHERE own = 1 AND name > 'a'",
+            "Subquery Scan on x\n  ->  Index Scan using person_pkey on person\n        Index Cond: (own = 1)\n        \
+             Filter: ((age > 3) AND (name > 'a'))",
+        ),
+        (
+            "SELECT 1 FROM pet LEFT JOIN named ON named.id = owner",
+            "Nested Loop Left Join\n  ->  Seq Scan on pet\n  ->  Subquery Scan on named\n        \
+             ->  Subquery Scan on grown\n              ->  Index Scan using person_pkey on person\n                    \
+             Index Cond: (named.id = owner)\n                    Filter: (age > 3)",
+        ),
+        (
+            "SELECT * FROM (SELECT id FROM person UNION SELECT owner FROM pet) AS x WHERE id = 1",
+            "Subquery Scan on x\n  ->  Unique\n        Filter: (id = 1)\n        ->  Append\n              \
+             ->  Seq Scan on person\n              ->  Seq Scan on pet",
         ),
         // Behind LATERAL, each row on the left has rows of its own.
         (

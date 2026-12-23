@@ -59,9 +59,9 @@ pub fn add(found: Vec<Condition>, least: usize, inputs: &[Input], all: &mut Vec<
     }
 }
 
-/// Finds the use of all conditions, once no input moves any more.
-pub fn use_all(inputs: &[Input], conditions: &mut [Condition]) {
-    for condition in conditions {
+/// Finds the use of all conditions, once no input moves any more. Some go into the queries that they are about.
+pub fn use_all(inputs: &mut [Input], conditions: &mut Vec<Condition>) {
+    for condition in &mut *conditions {
         let Some(input) = inputs.get(condition.level) else { continue };
         condition.what = match &condition.exp {
             _ if condition.what == Use::After && input.is_left => Use::After,
@@ -70,6 +70,7 @@ pub fn use_all(inputs: &[Input], conditions: &mut [Condition]) {
             _ => Use::Pair,
         };
     }
+    inputs.iter_mut().enumerate().for_each(|(level, input)| input.takes(level, conditions));
 }
 
 /// The only column of this name on one side of a join, which from now on only the name of its table leads to
@@ -360,7 +361,7 @@ impl Tables {
             inside(&mut condition.exp, 0);
             condition.level -= start;
         }
-        use_all(&inputs, &mut own);
+        use_all(&mut inputs, &mut own);
         let kinds: Vec<Type> = inputs.iter().flat_map(|input| &input.kinds).copied().collect();
         let query = Query::of(inputs, own, &kinds);
         let mut nest = Input::new(Reads::Query(Box::new(query)), String::new(), first, kinds, args);

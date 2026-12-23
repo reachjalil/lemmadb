@@ -252,10 +252,13 @@ class Writer:
         """A subquery whose own columns have an i before their names, or one more than those around it"""
         outer, rng = self.scope, self.rng
         own = "i" * (1 + max(len(known) - len(known.lstrip("i")) for known, _ in outer))
-        here = [(own + column, kind) for column, kind in table.columns]
+        text, columns = self.derived(table) if self.some(0.3) else (table.name, table.columns)
+        if name not in dict(columns):
+            text, columns = table.name, table.columns
+        here = [(own + column, kind) for column, kind in columns]
         name = self.even(kind, own + name) if one else own + name
         self.scope = outer + here
-        words = f" FROM {table.name} {own} ({', '.join(column for column, _ in here)}) WHERE {self.pair(outer, here)}"
+        words = f" FROM {text} {own} ({', '.join(column for column, _ in here)}) WHERE {self.pair(outer, here)}"
         self.scope = outer
         if one and kind == "bigint" and self.some(0.7):
             return f"(SELECT count({rng.choice(['*', name])}){words})"
@@ -1422,21 +1425,35 @@ class Writer:
 
     def source(self, table, alias):
         """A table, a subquery that gives some of its rows, or other rows of its kind. Its columns may get new names."""
-        names, text, renamed = [name for name, _ in table.columns], table.name, 0
-        kinds = [kind for _, kind in table.columns]
+        columns, text, renamed = table.columns, table.name, 0
         if self.some(0.1):
-            text, renamed = f"({self.values(kinds, lambda kind: self.safe(kind, 1))})", len(names)
-        elif self.some(0.2):
-            outer, self.scope = self.scope, self.named(table)
-            text = f"SELECT * FROM {table.name}{self.filter(table)}"
-            if self.some(0.4):
-                text += f"{self.rng.choice(SETS)}SELECT * FROM {table.name}{self.filter(table)}"
-            self.scope, text = outer, f"({text})"
+            text = f"({self.values([kind for _, kind in columns], lambda kind: self.safe(kind, 1))})"
+            renamed = len(columns)
+        elif self.some(0.3):
+            text, columns = self.derived(table)
+        names, kinds = [name for name, _ in columns], [kind for _, kind in columns]
         if self.some(0.15):
             renamed = max(renamed, self.rng.randint(1, len(names)))
         names[:renamed] = [f"{name}{name}" for name in names[:renamed]]
         words = f" ({', '.join(names[:renamed])})" if renamed else ""
         return f"{text} {alias}{words}", list(zip(names, kinds))
+
+    def derived(self, table):
+        """A subquery in FROM: all columns of a table, or some that may be worked out, of all rows or of the first ones"""
+        outer, self.scope = self.scope, self.named(table)
+        columns, items = table.columns, "*"
+        if self.some(0.5):
+            columns = self.rng.sample(columns, self.rng.randint(1, len(columns)))
+            item = lambda name, kind: name if self.some(0.7) else f"{self.safe(kind, 1)} AS {name}"
+            items = ", ".join(item(name, kind) for name, kind in columns)
+        text = f"SELECT {items} FROM {table.name}{self.filter(table)}"
+        if self.some(0.3):
+            text += f"{self.rng.choice(SETS)}SELECT {items} FROM {table.name}{self.filter(table)}"
+        if self.some(0.4) and not any(kind in LOOSE for _, kind in columns):
+            text += self.order(len(columns), everything=True)[0]
+            text += f" LIMIT {self.rng.randint(1, 5)}" if self.some(0.5) else ""
+        self.scope = outer
+        return f"({text})", columns
 
     def select_sets(self):
         """What UNION and the like make of some queries. Their columns can have types that have to become one."""

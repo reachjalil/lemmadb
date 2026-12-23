@@ -68,7 +68,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 - To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. The values can come from a subquery, if they have no more than 1 MiB together. `LIKE` doesn't use an index.
 - To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`. `min` and `max` of a column are found in the same way, in a query with no `GROUP BY` and no other aggregates.
-- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows. With a `RIGHT JOIN`, that is the one on its right, and a `FULL JOIN` uses no index. For a subquery that uses columns of the query around it, the same goes for the first 1000 times that it runs.
+- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows. With a `RIGHT JOIN`, that is the one on its right, and a `FULL JOIN` uses no index. If joins in parentheses or a query in `FROM` stand in place of the next table, an index of the first table in there helps. For a subquery that uses columns of the query around it, the same goes for the first 1000 times that it runs.
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
@@ -200,7 +200,7 @@ SELECT country.name, seen.name AS city, visits
   ORDER BY 1, 2;
 ```
 
-Behind a `LEFT JOIN` or a `FULL JOIN`, what is in parentheses is joined first by itself, and so is what stands before a `RIGHT JOIN`. So no index finds its rows for the other side.
+Behind a `LEFT JOIN` or a `FULL JOIN`, what is in parentheses is joined by itself, and so is what stands before a `RIGHT JOIN`. So write the table first there that has [an index](#tables-and-indexes) for the condition behind `ON`.
 
 All tables are in the schema `public`. Its name can stand in front of a table's, and there in front of a column too, as many tools write it:
 
@@ -241,7 +241,7 @@ SELECT co.name, big.name AS city
   ORDER BY 1;
 ```
 
-Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
+A condition about a query in `FROM` works as if it stood in there, so an index can help with it. If the query has `GROUP BY`, `DISTINCT`, `LIMIT` or `UNION`, or if it comes from a `WITH`, put the condition inside yourself. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
 
 `UNION` gives the rows of several queries, `INTERSECT` those that are in both of two, and `EXCEPT` those of the first that aren't in the second:
 
@@ -313,7 +313,7 @@ A view keeps its columns. A `*` in it means those that the table had then, also 
 
 What a view uses can't be dropped, and the error names the view. With `CASCADE`, the views go too. So `DROP TABLE city CASCADE` drops all views that read the table, and `ALTER TABLE city DROP COLUMN people CASCADE` those that use the column. A column that a view uses can't get another type. Drop the view first, and make it again in the same transaction.
 
-LemmaDB runs the query of a view to its end, as it does for a query in `FROM`. A condition behind the name of a view doesn't use an index of the table. So put it into the view if the table is large.
+A condition about a view works as if it stood in there, as it does for a query in `FROM`, so an index of the table helps with it. A view with `GROUP BY`, `DISTINCT`, `LIMIT` or `UNION` runs to its end first. So put the condition into such a view if its table is large.
 
 Nobody can write to a view, and `INSERT`, `UPDATE` and `DELETE` are errors. In PostgreSQL, those for a simple view change the rows of its table. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
