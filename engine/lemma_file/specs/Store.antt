@@ -97,8 +97,10 @@ pub data Goes_on_with (log : List ℕ) : (good : ℕ) (db : Db) → Type 0 where
 
 -- From time to time the program makes another engine with a shorter log, and goes on with that one. `Same old new`
 -- stands for what it has seen before it does that. The Rust reads both, and compares every row of every table that the
--- catalog names (`read_back` in crates/lemmadb/src/sql/compact.rs). That is tested, and nothing here says that it is
--- enough. A program that doesn't look can lose everything here (`Lemmas.StoreNeeded.careless_loses`).
+-- catalog names (`read_back` in crates/lemmadb/src/sql/compact.rs). The catalog doesn't name itself or the table with
+-- the last numbers of sequences. Of these two the Rust only looks whether the catalog fits the tables, and how many
+-- rows there are in all. That is tested, and nothing here says that it is enough. A program that doesn't look can lose
+-- everything here (`Lemmas.StoreNeeded.careless_loses`).
 pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 where
   -- A call of the engine touches no file. The one with which the real engine lets go of its log, `cut_log`, is no step
   -- here, since this engine stands for one that has kept it.

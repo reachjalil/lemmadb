@@ -1,9 +1,9 @@
--- What the program does for statements that only read: `readers` and `Progress` in crates/lemmadb/src/store.rs.
+-- What the program does for statements that only read tables: `readers` and `Progress` in crates/lemmadb/src/store.rs.
 --
 -- The engine shows a commit before the disk has it. So the program keeps two transactions that never end, the readers.
 -- When a flush begins, one of them takes a snapshot. Once the flush is over, the disk has what it sees, and the two
--- change places. A statement that only reads, outside a transaction, uses the one that sees what the disk has, and
--- waits for nothing. All others use a transaction that sees more, and wait for the disk if they have to.
+-- change places. A statement that only reads tables, outside a transaction, uses the one that sees what the disk has,
+-- and waits for nothing. All others can see more, and wait for the disk if they have to.
 --
 -- `Store` has the steps of the program on its files, and knows nothing of readers. Here each step says what becomes of
 -- them too. A read is no step. It changes nothing, and as long as it has the engine nobody else calls it, so any number
@@ -11,13 +11,14 @@
 -- it back, and that it has all that anybody was told of before.
 --
 -- Two things are taken for granted. The Rust has a lock around the engine and a mutex around the files, and the steps
--- here are what somebody can see who has either of them. And the numbers of `serial` columns are in a table that no
--- statement shows which only reads (`Leaves_them`).
+-- here are what somebody can see who has either of them. And no statement that waits for nothing shows the last number
+-- of a sequence. These are in a table of their own (`Leaves_them`). Whoever asks a sequence for its last number waits
+-- for the whole log (`row_of` in crates/lemmadb/src/sql/sequence.rs), and so that is one of the others.
 --
--- One thing isn't here. A statement that does more than read rests on more than the rows that it shows: on a key that
--- is taken or free, on an index, on a number that is the last one, or on having waited for somebody. How far each of
--- them has to wait is up to the Rust (`rest_on` and `rest_on_all` in store.rs, and whoever calls them), and that is
--- tested. `Lemmas.ReadersSee.told_is_kept` says what holds if it waits for enough. Nothing here says that it does.
+-- One thing isn't here. An answer can rest on more than the rows that it shows: on a key that is taken or free, on an
+-- index, on the last number of a sequence, or on having waited for somebody. How far it has to wait is up to the Rust
+-- (`rest_on` and `rest_on_all` in store.rs, and whoever calls them), and that is tested.
+-- `Lemmas.ReadersSee.told_is_kept` says what holds if it waits for enough. Nothing here says that it does.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use abort, begin, hold
@@ -74,8 +75,8 @@ serving program folder = record {
 
 -- ---- What can happen next
 
--- `Reads t` says that a statement which only reads can show table `t`. In the program that is every table but one,
--- which has the last number of each `serial` column.
+-- `Reads t` says that a statement which waits for nothing can show table `t`. In the program that is every table but
+-- one, which has the last number of each sequence.
 abbrev pub Leaves_them : (Reads : ℕ → Type 0) → (db after : Db) → Call db after → Type 0
 Leaves_them Reads db after call = (t : ℕ) → Reads t → Leaves t db after call
 
@@ -113,8 +114,8 @@ pub data Serves (Same : (old new : Db) → Type 0) (Reads : ℕ → Type 0) (now
       })
 
   -- The first one goes too, if nobody has changed a table since that a statement can show. The program looks whether
-  -- all commits behind `durable` are only numbers for `serial` columns. The new reader sees these, and the disk may not
-  -- have them.
+  -- all commits behind `durable` are only numbers of sequences. The new reader sees these, and the disk may not have
+  -- them.
   Renews : now.coming ≡ none → Calls (Leaves_them Reads) now.seen now.program.db
       → Fits (length (abort now.reader now.program.db).0.status)
       → Serves Same Reads now (record now {

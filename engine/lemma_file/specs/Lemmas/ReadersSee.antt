@@ -1,7 +1,7 @@
--- A statement that only reads waits for nothing. It shows only what the disk has (`reads_what_is_kept`), and nothing is
--- missing there that anybody was told of before (`told_is_shown`). What the other statements show and wait for is in
--- `others_show`, `told_is_kept` and `from_one_moment`. `ReadersNeeded` has a run that all this is about, and what goes
--- wrong otherwise.
+-- A statement that only reads tables waits for nothing. It shows only what the disk has (`reads_what_is_kept`), and
+-- nothing is missing there that anybody was told of before (`told_is_shown`). What the other statements show and wait
+-- for is in `others_show`, `told_is_kept` and `from_one_moment`. `ReadersNeeded` has a run that all this is about, and
+-- what goes wrong otherwise.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use
@@ -726,15 +726,16 @@ mod _ {Reads : ℕ → Type 0} where
 
   -- What a statement finds in another transaction, one that looks again for each statement: what is committed in `was`,
   -- with its own changes on top. `was` is the engine of now, or an earlier one if nobody has changed a table since that
-  -- a statement can show. So the last numbers for `serial` columns can be left out. The answer waits until `durable`
-  -- has come to the end of `was` (`needed` in store.rs), and then `told_is_kept` and `told_is_shown` hold for it. Or it
-  -- goes out at once, if the readers give the same answer (`Readers.May_go`), and then `from_one_moment` holds.
+  -- a statement can show. So the last numbers of sequences can be left out. The answer waits until `durable` has come
+  -- to the end of `was` (`needed` in store.rs), and then `told_is_kept` and `told_is_shown` hold for it. Or it goes out
+  -- at once, if the readers give the same answer (`Readers.May_go`), and then `from_one_moment` holds.
   --
   -- A REPEATABLE READ transaction finds the same in all of its statements (`Isolation.repeatable` in lemma_core). There
   -- `was` is the engine as it was when it took its snapshot.
   --
   -- What the rest of the answers rest on, such as an error about a key that is there twice, is in `Telling` in
-  -- lemma_core. Each of these is about such a `was` too.
+  -- lemma_core. Each of these is about such a `was` too. For the last number of a sequence it is the engine of now,
+  -- with nothing left out.
   pub others_show : (t xid : ℕ) (was db : Db) → Reach was → Reads t → Calls (Leaves_them Reads) was db → {mine : Active}
       → who xid db.active ≡ some mine → stays mine ≡ false → {rows : Rows} → scan xid t db ≡ some rows
       → (id : ℕ) → look id rows ≡ with_ops mine.ops t id (look id (table_of was t).1)

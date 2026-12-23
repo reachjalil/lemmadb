@@ -7,9 +7,9 @@
 -- `Lemmas`. Two of them are about the whole program, and the others about its parts:
 --
 -- - `StoreKeeps.acknowledged_rows`: no commit is lost that somebody was told of
--- - `ReadersSee.reads_what_is_kept` and `told_is_shown`: a statement that only reads waits for nothing, shows only what
---   no crash takes back, and shows all that anybody was told of before. `from_one_moment` is about the others: all that
---   somebody is told who keeps a snapshot is from one moment, which no crash takes back
+-- - `ReadersSee.reads_what_is_kept` and `told_is_shown`: a statement that only reads tables waits for nothing, shows
+--   only what no crash takes back, and shows all that anybody was told of before. `from_one_moment` is about the
+--   others: all that somebody is told who keeps a snapshot is from one moment, which no crash takes back
 -- - `Histories.found_again`: whatever has happened, a start finds the log that was confirmed last.
 --   `Commits.confirmed_commits` says that of commits
 -- - `Commits.nothing_made_up` and `killed_in_start`: if the program is only killed, and no flush of this file has
