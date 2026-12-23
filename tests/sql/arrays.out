@@ -676,3 +676,65 @@ SELECT id FROM city WHERE id = ANY ();
 ERROR:  42601: syntax error at or near ")"
 LINE 1: SELECT id FROM city WHERE id = ANY ();
                                             ^
+-- A month and 30 days are equal here too, and look different.
+CREATE TABLE pause (id int, lengths interval ARRAY DEFAULT '{1 day}', shortest interval);
+INSERT INTO pause VALUES (1, ARRAY[interval '1 month', '30 days', NULL], '30 days'), (2, '{"1 day 02:03:04","-3 mons",24:00:00}', '1 day'), (3, NULL, NULL), (4, '{}', '24 hours');
+INSERT INTO pause (id) VALUES (5) RETURNING *;
+ id |  lengths  | shortest 
+----+-----------+----------
+  5 | {"1 day"} | 
+(1 row)
+
+SELECT lengths FROM pause ORDER BY lengths DESC, id;
+                lengths                
+---------------------------------------
+ 
+ {"1 mon","30 days",NULL}
+ {"1 day 02:03:04","-3 mons",24:00:00}
+ {"1 day"}
+ {}
+(5 rows)
+
+SELECT id FROM pause WHERE shortest = ANY (lengths) OR shortest <> ALL ('{1 month,1 day}') ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT ARRAY[interval '1 month'] = ARRAY[interval '30 days'], '{1 month}'::interval[] < '{31 days}', '{1 month}'::interval[] @> '{30 days}', '{1 month}'::interval[] && '{29 days}';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | t        | t        | f
+(1 row)
+
+SELECT DISTINCT lengths FROM (VALUES (ARRAY[interval '1 month']), (ARRAY[interval '30 days'])) AS t (lengths);
+  lengths  
+-----------
+ {"1 mon"}
+(1 row)
+
+SELECT array_agg(DISTINCT shortest), array_agg(shortest ORDER BY shortest, id), max(lengths) FROM pause;
+        array_agg         |               array_agg                |           max            
+--------------------------+----------------------------------------+--------------------------
+ {"1 day","30 days",NULL} | {"1 day",24:00:00,"30 days",NULL,NULL} | {"1 mon","30 days",NULL}
+(1 row)
+
+SELECT array_position(ARRAY[interval '1 month', '30 days'], '30 days'), array_remove(ARRAY[interval '1 month', '30 days', '1 day'], '720:00');
+ array_position | array_remove 
+----------------+--------------
+              1 | {"1 day"}
+(1 row)
+
+SET intervalstyle = 'iso_8601';
+SELECT lengths, lengths::text, lengths[1] FROM pause ORDER BY id;
+         lengths         |         lengths         |  lengths   
+-------------------------+-------------------------+------------
+ {P1M,P30D,NULL}         | {P1M,P30D,NULL}         | P1M
+ {P1DT2H3M4S,P-3M,PT24H} | {P1DT2H3M4S,P-3M,PT24H} | P1DT2H3M4S
+                         |                         | 
+ {}                      | {}                      | 
+ {P1D}                   | {P1D}                   | P1D
+(5 rows)
+
+RESET intervalstyle;

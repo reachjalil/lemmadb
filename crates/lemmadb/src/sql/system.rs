@@ -1,0 +1,933 @@
+//! PostgreSQL's catalog, which tools ask what tables there are before they do anything else.
+//!
+//! None of it is stored. `system.txt` has its tables with their columns, and a query gets their rows from the definitions
+//! that its transaction sees.
+//!
+//! In PostgreSQL everything has a number, its oid. Here it follows from the name. So it stays the same over a restart, a
+//! VACUUM and an ALTER TABLE, and nothing has to be written down for that. Only RENAME gives another one. The types and
+//! the catalog itself have PostgreSQL's numbers.
+
+use super::ast::{ColumnDef, Expr, Identity, Name, Node};
+use super::bind::{Login, is_function};
+use super::catalog::Table;
+use super::define::free_name;
+use super::eval::{internal, is_null};
+use super::parse::{BARE, asks_sequence, kind_of, names_in};
+use super::print::quoted_name;
+use super::run::{Row, Work};
+use super::sequence::next_of;
+use super::types::array::Array;
+use super::types::{NUMERIC, TIMESTAMPTZ, Type, check_text, named_number, number_in};
+use crate::databases::ALWAYS;
+use crate::{Column, Error, Value};
+use lemmadb_core::lemma_row::copy_value;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+/// A table of the catalog
+pub struct System {
+    name: &'static str,
+    number: u32,
+    pub columns: Vec<Column>,
+    /// The value of each column that has the same one in all rows
+    same: Vec<Option<Value>>,
+    /// The rows that every database has
+    rows: Vec<Row>,
+}
+
+/// The tables of the catalog, and the names of those that only PostgreSQL has
+static SYSTEMS: LazyLock<(Vec<System>, Vec<&str>)> = LazyLock::new(|| {
+    let (mut systems, mut missing) = (Vec::new(), Vec::new());
+    for part in include_str!("system.txt").trim_end().split("\n\n") {
+        let (first, lines) = part.split_once('\n').unwrap_or((part, ""));
+        match first.split_once(' ') {
+            Some((name, number)) => {
+                // The numbers of information_schema aren't the same everywhere, so the file has none.
+                let own = INFORMATION + 1 + systems.len() as u32;
+                let number = number.parse().ok().filter(|number| *number > 0).unwrap_or(own);
+                systems.push(System::read(name, number, lines));
+            }
+            None => missing = lines.split_whitespace().collect(),
+        }
+    }
+    (systems, missing)
+});
+
+/// What pg_attribute and pg_index repeat of each type: whether it is kept by value, its alignment, how it is stored, and
+/// its collation
+static TRAITS: LazyLock<HashMap<i64, [Value; 4]>> = LazyLock::new(|| {
+    let types = system(&Name::new("pg_type", 0)).expect("the file has it");
+    let place = |name| types.columns.iter().position(|column| column.name == name).expect("the file has it");
+    let places = ["typbyval", "typalign", "typstorage", "typcollation"].map(place);
+    types.rows.iter().map(|row| (number(&row[0]), places.map(|at| copy_value(&row[at])))).collect()
+});
+
+/// The number and the name of each schema, and the number of the role that it belongs to
+const SCHEMAS: [(u32, &str, u32); 4] = [
+    (11, "pg_catalog", OWNER),
+    (99, "pg_toast", OWNER),
+    (2200, "public", PUBLIC_OWNER),
+    (INFORMATION, "information_schema", OWNER),
+];
+const INFORMATION: u32 = 13000;
+/// The number of the user, whatever name he has. Everything else belongs to him.
+const OWNER: u32 = 10;
+const PUBLIC_OWNER: u32 = 6171;
+/// The numbers of the views in the catalog begin here.
+const VIEWS: u32 = 12000;
+/// The first number that isn't one of PostgreSQL's own
+const FIRST: u32 = 16384;
+
+/// What a function says about the catalog
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fact {
+    /// `pg_get_constraintdef`
+    Constraint,
+    /// `pg_get_indexdef`
+    Index,
+    /// Its first argument, which is a text already: `pg_get_expr`
+    Itself,
+    /// None at all. There are no comments, for example.
+    Nothing,
+    /// `to_regclass` and its kind, which give a value of this type or NULL
+    Number(Type),
+    /// `current_schemas`
+    Path,
+    /// `format_type`
+    Type,
+    /// `pg_get_userbyid`
+    User,
+    /// Whether a query finds something by its name alone, if that has a number of this type
+    Visible(Type),
+}
+
+fn text(text: &str) -> Value {
+    Value::Text(text.into())
+}
+
+fn int(number: impl TryInto<i64>) -> Value {
+    Value::Int(number.try_into().unwrap_or(0))
+}
+
+fn number(value: &Value) -> i64 {
+    if let Value::Int(number) = value { *number } else { 0 }
+}
+
+// ---- The file
+
+/// The type of a column. What LemmaDB doesn't have is shown as a text.
+fn kind(name: &str) -> Type {
+    match name {
+        "sql_identifier" => Type::Name,
+        "character_data" => Type::Varchar(None),
+        "yes_or_no" => Type::Varchar(Some(3)),
+        "cardinal_number" => Type::Int4,
+        "time_stamp" => TIMESTAMPTZ.keeping(2),
+        _ => Type::named(name).unwrap_or(if name.ends_with("[]") { Type::Text.array() } else { Type::Text }),
+    }
+}
+
+/// A value in a row, or behind the type of a column
+fn value(word: &str, kind: Type) -> Value {
+    let word = word.strip_prefix('\'').and_then(|word| word.strip_suffix('\'')).unwrap_or(word);
+    match word.split_once('/') {
+        _ if word == "NULL" => Value::Null,
+        Some((number, name)) if kind == Type::Regproc => named_number(number.parse().unwrap_or(0), name),
+        _ => kind.parse(word).expect("a value has the type of its column"),
+    }
+}
+
+impl System {
+    /// Reads a paragraph, whose parts `tests/system.py` explains.
+    fn read(name: &'static str, number: u32, lines: &str) -> System {
+        let (rows, columns): (Vec<&str>, Vec<&str>) = lines.lines().partition(|line| line.starts_with('|'));
+        let list = columns.iter().map(|line| line.trim_start()).collect::<Vec<_>>().join(" ");
+        let (mut columns, mut same, mut kinds) = (Vec::new(), Vec::new(), Vec::new());
+        for column in list.split(", ") {
+            let (name, rest) = column.split_once(' ').expect("a column has a type");
+            let (word, fixed) = rest.split_once('=').map_or((rest, None), |(word, fixed)| (word, Some(fixed)));
+            let kind = kind(word);
+            columns.push(Column { name: name.to_string(), kind });
+            same.push(fixed.map(|fixed| value(fixed, kind)));
+            kinds.extend(fixed.is_none().then_some(kind));
+        }
+        let mut system = System { name, number, columns, same, rows: Vec::new() };
+        let row =
+            |line: &&str| system.row(line[1..].split_whitespace().zip(&kinds).map(|(word, kind)| value(word, *kind)));
+        system.rows = rows.iter().map(row).collect();
+        system
+    }
+
+    /// The names of its schema and of itself
+    pub fn names(&self) -> (&'static str, &'static str) {
+        both(self.name)
+    }
+
+    /// A row with these values in the columns that don't have the same one in all rows
+    fn row(&self, values: impl IntoIterator<Item = Value>) -> Row {
+        let mut values = values.into_iter();
+        let mut next = || values.next().unwrap_or(Value::Null);
+        self.same.iter().map(|same| same.as_ref().map_or_else(&mut next, copy_value)).collect()
+    }
+}
+
+/// The names of the schema and of the table that a name in the file or in a query stands for. Without a schema, the
+/// catalog comes before the tables of the user.
+fn both(name: &str) -> (&str, &str) {
+    name.split_once('.').unwrap_or(("pg_catalog", name))
+}
+
+fn is_same(name: &Name, own: &str) -> bool {
+    both(own) == (name.schema.as_deref().unwrap_or("pg_catalog"), &name.text)
+}
+
+/// The table of the catalog that a query means
+pub fn system(name: &Name) -> Option<&'static System> {
+    SYSTEMS.0.iter().find(|system| is_same(name, system.name))
+}
+
+/// Whether PostgreSQL has this one in its catalog and LemmaDB doesn't
+pub fn is_missing(name: &Name) -> bool {
+    SYSTEMS.1.iter().any(|own| is_same(name, own))
+}
+
+/// The functions that the file names, with their numbers
+fn procedures() -> impl Iterator<Item = (u32, &'static str)> {
+    let words = include_str!("system.txt").split_whitespace().filter_map(|word| word.split_once('/'));
+    words.filter_map(|(number, name)| Some((number.parse().ok()?, name)))
+}
+
+// ---- What has a number
+
+/// What a part of a table is
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum What {
+    /// The table itself
+    Table,
+    Index,
+    /// One with an entry of its own in the place of a table, or the one behind a column
+    Sequence,
+    Check,
+    NotNull,
+    /// A primary key or a unique constraint
+    Key,
+    Default,
+}
+
+const RELATIONS: &[What] = &[What::Table, What::Index, What::Sequence];
+const CONSTRAINTS: &[What] = &[What::Check, What::NotNull, What::Key];
+
+struct Part {
+    what: What,
+    /// Which of the columns, the checks or the indexes of the table it is
+    at: usize,
+    name: String,
+    number: u32,
+}
+
+/// A table, which is the first of its own parts
+struct Listed {
+    schema: &'static str,
+    table: Arc<Table>,
+    parts: Vec<Part>,
+}
+
+/// The tables of the catalog, which it lists too
+static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
+    let listed = |system: &System| {
+        let (schema, name) = system.names();
+        let column = |Column { name, kind }: &Column| ColumnDef::new(Name::new(name, 0), *kind);
+        let columns = system.columns.iter().map(column).collect();
+        let table = Arc::new(Table { name: name.to_string(), columns, ..Table::default() });
+        Listed {
+            schema,
+            table,
+            parts: vec![Part { what: What::Table, at: 0, name: name.to_string(), number: system.number }],
+        }
+    };
+    SYSTEMS.0.iter().map(listed).collect()
+});
+
+/// All tables that a transaction sees, and the numbers of all that they consist of
+pub struct Listing {
+    tables: Vec<Listed>,
+    /// The place of a table and of one of its parts, by the number of that
+    places: HashMap<u32, (usize, usize)>,
+}
+
+/// The number that something gets if nothing else has it. Clients may keep numbers for as long as they like, so this has
+/// to stay as it is.
+fn wanted(what: What, table: &str, name: &str) -> u32 {
+    let key = match what {
+        // No two relations have the same name.
+        What::Table | What::Index | What::Sequence => name.to_string(),
+        What::Default => format!("{table}\0{name}\0default"),
+        _ => format!("{table}\0{name}"),
+    };
+    // This hash is known as FNV-1a.
+    let hash = key.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    FIRST + hash % (i32::MAX as u32 - FIRST)
+}
+
+/// What a table consists of, in the order in which PostgreSQL makes that
+fn parts(table: &Table) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut add = |what, at, name: &str| {
+        parts.push(Part { what, at, name: name.to_string(), number: wanted(what, &table.name, name) });
+    };
+    add(if table.sequence.is_some() { What::Sequence } else { What::Table }, 0, &table.name);
+    table.indexes.iter().enumerate().for_each(|(at, index)| add(What::Index, at, &index.name));
+    table.checks.iter().enumerate().for_each(|(at, check)| add(What::Check, at, &check.name.text));
+    let mut names = Vec::new();
+    for (at, column) in table.columns.iter().enumerate().filter(|(_, column)| column.not_null) {
+        let is_taken = |name: &str| table.has_constraint(name) || names.iter().any(|it| it == name);
+        let name = free_name(&table.name, &column.name.text, "not_null", is_taken);
+        add(What::NotNull, at, &name);
+        names.push(name);
+    }
+    let keys = table.indexes.iter().enumerate().filter(|(_, index)| index.is_key);
+    keys.for_each(|(at, index)| add(What::Key, at, &index.name));
+    for (at, column) in table.columns.iter().enumerate() {
+        if let Some(sequence) = table.counting(at) {
+            add(What::Sequence, at, &sequence.name);
+        }
+        if is_filled(column) {
+            add(What::Default, at, &column.name.text);
+        }
+    }
+    parts
+}
+
+/// Gives each of them the number that it wants, or the next free one. Where two want the same number, their names say who
+/// gets it, and not which of them was there first.
+fn numbered<T: Ord>(mut all: Vec<(u32, T)>) -> HashMap<u32, T> {
+    all.sort_unstable();
+    let mut numbered = HashMap::with_capacity(all.len());
+    for (mut number, it) in all {
+        while numbered.contains_key(&number) {
+            number += 1;
+        }
+        numbered.insert(number, it);
+    }
+    numbered
+}
+
+/// The rows of `pg_database`. Nobody can connect to a template here.
+fn databases(login: &Login) -> Result<Vec<Row>, Error> {
+    let mut all = vec![(1, "template1".to_string()), (4, "template0".to_string())];
+    for name in login.databases()? {
+        all.push((if name == ALWAYS { 5 } else { wanted(What::Table, &name, &name) }, name));
+    }
+    let mut all: Vec<_> = numbered(all).into_iter().map(|(number, name)| (name, number)).collect();
+    all.sort_unstable();
+    let row = |(name, number): (String, u32)| {
+        let is_template = number < 5;
+        vec![int(number), text(&name), Value::Flag(is_template), Value::Flag(!is_template)]
+    };
+    Ok(all.into_iter().map(row).collect())
+}
+
+impl Listing {
+    pub fn new(tables: Vec<Arc<Table>>) -> Listing {
+        let listed = |table: Arc<Table>| Listed { schema: "public", parts: parts(&table), table };
+        let mut tables: Vec<_> = tables.into_iter().map(listed).collect();
+        let mut all = Vec::new();
+        for (at, Listed { table, parts, .. }) in tables.iter().enumerate() {
+            all.extend(parts.iter().enumerate().map(|(n, part)| (part.number, (&part.name, &table.name, at, n))));
+        }
+        let places = numbered(all).into_iter().map(|(number, (.., at, part))| (number, (at, part)));
+        let places: HashMap<_, _> = places.collect();
+        places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
+        Listing { tables, places }
+    }
+
+    /// Whatever has this number
+    fn part(&self, number: u32) -> Option<(&Listed, &Part)> {
+        let own = || OWN.iter().find(|it| it.parts[0].number == number).map(|it| (it, &it.parts[0]));
+        let (at, part) = match self.places.get(&number) {
+            Some(place) => place,
+            None => return own(),
+        };
+        Some((&self.tables[*at], &self.tables[*at].parts[*part]))
+    }
+
+    /// The table, the index or the sequence with this name that isn't in the catalog. It has the number that it wants, or
+    /// one of those behind that.
+    fn named(&self, name: &str) -> Option<(&Listed, &Part)> {
+        let first = wanted(What::Table, name, name);
+        let places = (first..).map_while(|number| self.places.get(&number));
+        let mut all = places.map(|(at, part)| (&self.tables[*at], &self.tables[*at].parts[*part]));
+        all.find(|(_, part)| RELATIONS.contains(&part.what) && part.name == name)
+    }
+
+    /// The column that a sequence is dropped with, and whether that is an identity
+    fn owner<'l>(&'l self, it: &'l Listed, part: &Part) -> Option<(&'l Listed, usize, bool)> {
+        let Some(sequence) = &it.table.sequence else {
+            return Some((it, part.at, it.table.columns[part.at].identity != Some(Identity::Serial)));
+        };
+        let (table, column) = sequence.owner.as_ref()?;
+        let (owner, _) = self.named(&table.text)?;
+        let at = owner.table.column(&column.text)?;
+        Some((owner, at, owner.table.columns[at].called() == Some(&sequence.name)))
+    }
+
+    /// The rows of `pg_depend`: which constraint an index belongs to, and which column a sequence
+    fn links(&self, (it, part): (&Listed, &Part)) -> Option<Row> {
+        let (number, class, of, column, letter) = match part.what {
+            What::Key => (it.index_of(part)?.number, 2606, part.number, 0, "i"),
+            _ => {
+                let (table, at, is_identity) = self.owner(it, part)?;
+                (part.number, 1259, table.parts[0].number, at + 1, if is_identity { "i" } else { "a" })
+            }
+        };
+        Some(vec![int(1259), int(number), int(0), int(class), int(of), int(column), text(letter)])
+    }
+
+    /// All parts that are one of these
+    fn parts(&self, what: &'static [What]) -> impl Iterator<Item = (&Listed, &Part)> {
+        let all = OWN.iter().chain(&self.tables).flat_map(|it| it.parts.iter().map(move |part| (it, part)));
+        all.filter(|(_, part)| what.contains(&part.what))
+    }
+
+    /// The rows of a table of the catalog
+    fn rows<'l>(
+        &'l self,
+        system: &'static System,
+        login: &'l Login,
+    ) -> Result<Box<dyn Iterator<Item = Row> + 'l>, Error> {
+        let index = &[What::Index];
+        let made: Box<dyn Iterator<Item = Row>> = match system.name {
+            "pg_attrdef" => Box::new(self.parts(&[What::Default]).map(|(it, part)| it.default(part))),
+            "pg_attribute" => Box::new(self.parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
+            "pg_depend" => Box::new(self.parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
+            "pg_sequence" => Box::new(self.parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
+            "pg_class" => Box::new(self.parts(RELATIONS).map(|(it, part)| it.relation(part))),
+            "pg_constraint" => Box::new(self.parts(CONSTRAINTS).map(|(it, part)| it.constraint(part))),
+            "pg_database" => Box::new(databases(login)?.into_iter()),
+            "pg_index" => Box::new(self.parts(index).map(|(it, part)| it.index(part))),
+            "pg_indexes" => Box::new(
+                self.parts(index)
+                    .map(|(it, part)| vec![text(&it.table.name), text(&part.name), text(&it.index_text(part, true))]),
+            ),
+            "pg_namespace" => {
+                Box::new(SCHEMAS.iter().map(|(number, name, owner)| vec![int(*number), text(name), int(*owner)]))
+            }
+            "pg_tables" => {
+                Box::new(self.parts(&[What::Table]).filter(|(_, part)| part.letter() == "r").map(move |(it, _)| {
+                    vec![
+                        text(it.schema),
+                        text(&it.table.name),
+                        text(&login.user),
+                        Value::Flag(!it.table.indexes.is_empty()),
+                    ]
+                }))
+            }
+            _ => return Ok(Box::new(system.rows.iter().map(|row| row.iter().map(copy_value).collect()))),
+        };
+        Ok(Box::new(made.map(|values| system.row(values))))
+    }
+}
+
+// ---- The rows
+
+/// A list as an `int2vector` or an `oidvector`
+fn vector(entries: Vec<Value>) -> Value {
+    Array::vector(entries).map_or(Value::Null, |array| array.keep(Type::Int8))
+}
+
+/// The numbers of columns, of which the first is 1
+fn numbers(places: &[usize]) -> Vec<Value> {
+    places.iter().map(|at| int(at + 1)).collect()
+}
+
+fn traits(kind: Type) -> [Value; 4] {
+    TRAITS.get(&kind.oid().into()).map_or([const { Value::Null }; 4], |found| found.each_ref().map(copy_value))
+}
+
+/// The number of the operator class that an index on a column of this type uses
+fn class(kind: Type) -> Value {
+    let of = match kind {
+        Type::Varchar(_) => Type::Text.oid(),
+        // This one is for arrays of all types.
+        Type::Array(_) => 2277,
+        _ => kind.oid(),
+    };
+    let classes = system(&Name::new("pg_opclass", 0)).map_or(&[][..], |system| &system.rows);
+    // The type is behind the number, the method, the name, the schema, the owner and the family.
+    classes.iter().find(|row| number(&row[6]) == i64::from(of)).map_or(int(0), |row| copy_value(&row[0]))
+}
+
+impl Part {
+    /// Whether it is a table, a view or an index, as `relkind` says it
+    fn letter(&self) -> &'static str {
+        match self.what {
+            What::Index => "i",
+            What::Sequence => "S",
+            _ if (VIEWS..FIRST).contains(&self.number) => "v",
+            _ => "r",
+        }
+    }
+}
+
+impl Listed {
+    fn number(&self) -> Value {
+        int(self.parts[0].number)
+    }
+
+    /// The places of the columns that a part is about
+    fn places(&self, part: &Part) -> Vec<usize> {
+        match part.what {
+            What::Table => (0..self.table.columns.len()).collect(),
+            What::Index | What::Key => self.table.indexes[part.at].columns.clone(),
+            What::NotNull | What::Default | What::Sequence => vec![part.at],
+            What::Check => {
+                let (mut places, mut check) = (Vec::new(), self.table.checks[part.at].expr.clone());
+                check.each(&mut |part| {
+                    if let Node::Column(_, name) = &part.node {
+                        places.extend(self.table.column(&name.text).filter(|at| !places.contains(at)));
+                    }
+                });
+                places
+            }
+        }
+    }
+
+    /// The index behind a key
+    fn index_of(&self, part: &Part) -> Option<&Part> {
+        self.parts.iter().find(|it| part.what == What::Key && it.what == What::Index && it.at == part.at)
+    }
+
+    /// The sequence that this part is, as a table
+    fn sequence(&self, part: &Part) -> Option<Table> {
+        let own = || self.table.sequence.clone().or_else(|| self.table.counting(part.at));
+        (part.what == What::Sequence).then(own)?.map(Table::of)
+    }
+
+    fn counts(&self, part: &Part) -> Option<Row> {
+        let (kind, numbers, cycles) = self.sequence(part)?.sequence?.range();
+        let mut row = vec![int(part.number), int(kind.oid())];
+        row.extend(numbers.map(Value::Int));
+        row.push(Value::Flag(cycles));
+        Some(row)
+    }
+
+    fn relation(&self, part: &Part) -> Row {
+        let (letter, is_own) = (part.letter(), part.number < FIRST);
+        let is_table = letter == "r";
+        let method = match letter {
+            "r" => 2,
+            "i" => 403,
+            _ => 0,
+        };
+        let schema = SCHEMAS.iter().find(|it| it.1 == self.schema).map_or(0, |it| it.0);
+        let count = self.sequence(part).map_or_else(|| self.places(part).len(), |it| it.columns.len());
+        vec![
+            int(part.number),
+            text(&part.name),
+            int(schema),
+            int(method),
+            int(if is_own { 0 } else { part.number }),
+            Value::Flag(is_table && !self.table.indexes.is_empty()),
+            text(letter),
+            int(count),
+            int(if is_table { self.table.checks.len() } else { 0 }),
+            text(if is_table && !is_own { "d" } else { "n" }),
+        ]
+    }
+
+    /// The columns of a table, of an index or of a sequence
+    fn columns(&self, part: &Part) -> Vec<Row> {
+        let (is_table, sequence) = (part.what == What::Table, self.sequence(part));
+        let table = sequence.as_ref().unwrap_or(&self.table);
+        let places = if sequence.is_some() { (0..table.columns.len()).collect() } else { self.places(part) };
+        let row = |(place, at): (i64, usize)| {
+            let column = &table.columns[at];
+            let identity = match column.identity.filter(|_| is_table) {
+                Some(Identity::Always) => "a",
+                Some(Identity::ByDefault) => "d",
+                _ => "",
+            };
+            let [by_value, align, storage, mut collation] = traits(column.kind);
+            if part.number < FIRST && number(&collation) > 0 {
+                // That is the order of the locale C, for which every text in the catalog asks.
+                collation = int(950);
+            }
+            vec![
+                int(part.number),
+                text(&column.name.text),
+                int(column.kind.oid()),
+                int(column.kind.size()),
+                Value::Int(place),
+                int(column.kind.modifier()),
+                int(u8::from(column.kind.element().is_some())),
+                by_value,
+                align,
+                storage,
+                Value::Flag(is_table && column.not_null || sequence.is_some()),
+                Value::Flag(is_table && is_filled(column)),
+                text(identity),
+                collation,
+            ]
+        };
+        (1..).zip(places).map(row).collect()
+    }
+
+    fn index(&self, part: &Part) -> Row {
+        let index = &self.table.indexes[part.at];
+        let kinds = || index.columns.iter().map(|at| self.table.columns[*at].kind);
+        let count = index.columns.len();
+        vec![
+            int(part.number),
+            self.number(),
+            int(count),
+            int(count),
+            Value::Flag(index.unique),
+            Value::Flag(index.primary),
+            vector(numbers(&index.columns)),
+            vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
+            vector(kinds().map(class).collect()),
+            vector(index.columns.iter().map(|_| int(0)).collect()),
+        ]
+    }
+
+    fn constraint(&self, part: &Part) -> Row {
+        let is_key = part.what == What::Key;
+        let letter = match part.what {
+            What::Check => "c",
+            What::NotNull => "n",
+            _ if self.table.indexes[part.at].primary => "p",
+            _ => "u",
+        };
+        let places = numbers(&self.places(part));
+        let places = match Array::list(places) {
+            Ok(array) if !array.entries.is_empty() => array.keep(Type::Int2),
+            _ => Value::Null,
+        };
+        let condition = (part.what == What::Check).then(|| text(&condition(&self.table.checks[part.at].expr)));
+        vec![
+            int(part.number),
+            text(&part.name),
+            text(letter),
+            self.number(),
+            int(self.index_of(part).map_or(0, |index| index.number)),
+            Value::Flag(is_key),
+            places,
+            condition.unwrap_or(Value::Null),
+        ]
+    }
+
+    fn default(&self, part: &Part) -> Row {
+        let column = &self.table.columns[part.at];
+        let behind = || self.table.counting(part.at).map(|sequence| next_of(&sequence.name));
+        let mut default = column.default.clone().or_else(behind).unwrap_or(Expr { at: 0, node: Node::Null });
+        default.each(&mut |part| {
+            // For PostgreSQL this isn't a text but the number of the sequence.
+            if let Node::Call(call) = &mut part.node
+                && asks_sequence(&call.name.text)
+                && let Some(name) = call.args.first_mut()
+            {
+                *name = Expr { at: 0, node: Node::Cast(Box::new(name.clone()), Type::Regclass) };
+            }
+        });
+        vec![int(part.number), self.number(), int(part.at + 1), text(&written(&default, column.kind))]
+    }
+
+    // ---- As SQL
+
+    fn names(&self, places: &[usize]) -> String {
+        places.iter().map(|at| quoted_name(&self.table.columns[*at].name.text)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// CREATE INDEX for one of its indexes, with the schema of the table or without
+    fn index_text(&self, part: &Part, is_long: bool) -> String {
+        let index = &self.table.indexes[part.at];
+        let (unique, schema) = (if index.unique { "UNIQUE " } else { "" }, if is_long { "public." } else { "" });
+        let (name, table) = (quoted_name(&part.name), quoted_name(&self.table.name));
+        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({})", self.names(&index.columns))
+    }
+
+    /// A constraint as it stands behind its name. PostgreSQL leaves out some parentheses if it is to be pretty.
+    fn constraint_text(&self, part: &Part, is_pretty: bool) -> String {
+        let names = self.names(&self.places(part));
+        match part.what {
+            What::Check if is_pretty => format!("CHECK ({})", self.table.checks[part.at].expr),
+            What::Check => format!("CHECK ({})", condition(&self.table.checks[part.at].expr)),
+            What::NotNull => format!("NOT NULL {names}"),
+            _ if self.table.indexes[part.at].primary => format!("PRIMARY KEY ({names})"),
+            _ => format!("UNIQUE ({names})"),
+        }
+    }
+}
+
+/// A condition as PostgreSQL writes it, apart from casts that change nothing
+fn condition(expr: &Expr) -> String {
+    match expr.node {
+        Node::Column(..) | Node::Bool(_) => expr.to_string(),
+        _ => format!("({expr})"),
+    }
+}
+
+/// A default as PostgreSQL writes it. A literal there says its type, unless it is an integer or a boolean.
+fn written(expr: &Expr, kind: Type) -> String {
+    let literal = |text: &str, kind: Type| match kind.parse(text).ok().and_then(|value| kind.print(&value)) {
+        Some(text) if kind == Type::Bool => (if text == "t" { "true" } else { "false" }).to_string(),
+        Some(text) if kind == Type::Int4 && !text.starts_with('-') => text,
+        text => format!("{}::{kind}", Expr { at: 0, node: Node::Text(text.unwrap_or_default()) }),
+    };
+    match &expr.node {
+        Node::Null => format!("NULL::{}", kind.plain()),
+        Node::Text(text) => literal(text, kind.plain()),
+        Node::Cast(inner, kind) if matches!(inner.node, Node::Text(_)) => written(inner, *kind),
+        Node::Int(number) if i32::try_from(*number).is_err() => literal(&number.to_string(), Type::Int8),
+        Node::Int(number) => literal(&number.to_string(), Type::Int4),
+        Node::Decimal(number) if number.starts_with('-') => literal(number, NUMERIC),
+        Node::Call(call) if call.args.is_empty() && BARE.split('|').any(|bare| bare == call.name.text) => {
+            expr.to_string().to_uppercase()
+        }
+        Node::Binary(..) | Node::Not(_) => format!("({expr})"),
+        _ => expr.to_string(),
+    }
+}
+
+/// Whether PostgreSQL keeps a default for a column. It does for a `serial` one.
+fn is_filled(column: &ColumnDef) -> bool {
+    let is_other = |expr: &Expr| !is_only_null(expr, column.kind);
+    column.identity == Some(Identity::Serial) || column.default.as_ref().is_some_and(is_other)
+}
+
+/// Whether a default is no more than a NULL. It is more for `varchar(5)`, since that has to be made of a `varchar`.
+fn is_only_null(expr: &Expr, kind: Type) -> bool {
+    let is_null = match &expr.node {
+        Node::Cast(inner, other) => *other == kind && is_only_null(inner, kind),
+        node => *node == Node::Null,
+    };
+    is_null && kind == kind.plain()
+}
+
+// ---- Names and numbers
+
+impl Work<'_> {
+    fn listed(&self) -> Result<&Listing, Error> {
+        self.listing.as_deref().ok_or_else(|| internal("nobody has listed the tables"))
+    }
+
+    /// The rows of a table of the catalog
+    pub fn system_rows(&self, system: &'static System) -> Result<Box<dyn Iterator<Item = Row> + '_>, Error> {
+        self.listed()?.rows(system, &self.context.login)
+    }
+
+    /// The schema and the name of the table or the index with this number
+    fn relation(&self, number: u32) -> Result<Option<(&str, &str)>, Error> {
+        let found = self.listed()?.part(number).filter(|(_, part)| RELATIONS.contains(&part.what));
+        Ok(found.map(|(it, part)| (it.schema, &part.name[..])))
+    }
+
+    /// Whether a query finds something in this schema without naming that
+    fn is_visible(&self, schema: &str, name: &str) -> bool {
+        match schema {
+            "public" => self.context.settings.borrow().is_open() && system(&Name::new(name, 0)).is_none(),
+            _ => schema == "pg_catalog",
+        }
+    }
+
+    /// The name that a type such as `regclass` shows for a number
+    fn name_of(&self, number: u32, kind: Type) -> Result<String, Error> {
+        let found = match kind {
+            _ if number == 0 => Some("-".to_string()),
+            Type::Regclass => self.relation(number)?.map(|(schema, name)| match self.is_visible(schema, name) {
+                true => quoted_name(name),
+                false => format!("{schema}.{}", quoted_name(name)),
+            }),
+            Type::Regtype => Type::from_oid(number).map(|kind| kind.name().to_string()),
+            Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()),
+            Type::Regrole => (number == OWNER).then(|| quoted_name(&self.context.login.user)),
+            _ => procedures().find(|it| it.0 == number).map(|it| it.1.to_string()),
+        };
+        Ok(found.unwrap_or_else(|| number.to_string()))
+    }
+
+    /// The number that a text stands for as a type such as `regclass`
+    fn number_of(&self, text: &str, kind: Type) -> Result<u32, Error> {
+        if text == "-" {
+            return Ok(0);
+        }
+        if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Ok(number(&Type::Oid.parse(text)?) as u32);
+        }
+        let none = |code, what, name: &str| Error::new(code, format!("{what} \"{name}\" does not exist"));
+        let schema = |name: &str| {
+            SCHEMAS.iter().find(|it| it.1 == name).map(|it| it.0).ok_or_else(|| none("3F000", "schema", name))
+        };
+        let names = names_in(text);
+        if kind == Type::Regtype {
+            if let Some([.., of, _]) = names.as_deref() {
+                schema(of)?;
+            }
+            return kind_of(text).map(Type::oid).map_err(|error| Error { at: None, ..error });
+        }
+        let names = names.ok_or_else(|| Error::new("42602", "invalid name syntax"))?;
+        let whole = names.join(".");
+        match (kind, &names[..]) {
+            (Type::Regclass, [before @ .., of, name]) => {
+                self.check_database(before, &whole)?;
+                let name = Name::new(name, 0).of(Name::new(of, 0));
+                self.number_of_relation(&name)?.ok_or_else(|| none("42P01", "relation", &whole))
+            }
+            (Type::Regclass, [name]) => {
+                self.number_of_relation(&Name::new(name, 0))?.ok_or_else(|| none("42P01", "relation", name))
+            }
+            (Type::Regnamespace, [name]) => schema(name),
+            (Type::Regrole, [name]) if *name == self.context.login.user => Ok(OWNER),
+            (Type::Regrole, [name]) => Err(none("42704", "role", name)),
+            (Type::Regproc, [.., name]) => match procedures().find(|it| it.1 == name) {
+                Some((number, _)) => Ok(number),
+                None if is_function(name) => Err(Error::unsupported(format!("the number of the function {name}"))),
+                None => Err(none("42883", "function", &whole)),
+            },
+            _ => Err(Error::new("42602", "invalid name syntax")),
+        }
+    }
+
+    /// Refuses a name with another database in front of its schema, or with even more.
+    fn check_database(&self, before: &[String], whole: &str) -> Result<(), Error> {
+        match before {
+            [] => Ok(()),
+            [name] if *name == self.context.login.database => Ok(()),
+            [_] => Err(Error::new("0A000", format!("cross-database references are not implemented: \"{whole}\""))),
+            _ => Err(Error::new("42601", format!("improper relation name (too many dotted names): {whole}"))),
+        }
+    }
+
+    fn number_of_relation(&self, name: &Name) -> Result<Option<u32>, Error> {
+        if is_missing(name) {
+            return Err(Error::unsupported(format!("the catalog table {}", name.shown())));
+        }
+        if let Some(system) = system(name) {
+            return Ok(Some(system.number));
+        }
+        let is_open = || self.context.settings.borrow().is_open();
+        let is_public = name.schema.as_ref().map_or_else(is_open, |schema| schema == "public");
+        Ok(self.listed()?.named(&name.text).filter(|_| is_public).map(|(_, part)| part.number))
+    }
+
+    /// A value as `regclass` or as another type that shows a number by a name, or an array of values as an array of those
+    pub fn looked_up(&self, value: &Value, from: Type, to: Type) -> Result<Value, Error> {
+        let number = match value {
+            Value::Null => return Ok(Value::Null),
+            _ if to.element().is_some() => {
+                let (from, to) = (from.each(), to.each());
+                return Ok(Array::of(value).map(|entry| self.looked_up(entry, from, to))?.keep(to));
+            }
+            Value::Int(number) => *number as u32,
+            Value::Text(kept) if from.is_reg() => number_in(kept),
+            Value::Text(text) => self.number_of(check_text(text)?, to)?,
+            Value::Flag(_) => return Err(internal("a boolean can't be a number")),
+        };
+        Ok(named_number(number, &self.name_of(number, to)?))
+    }
+
+    /// What a function says about something in the catalog. It is NULL if there is no such thing.
+    pub fn asked(&self, fact: Fact, args: &[Value]) -> Result<Value, Error> {
+        let (first, is_known) = (args.first().map_or(0, number) as u32, !args.iter().any(is_null));
+        let flag = |at: usize| matches!(args.get(at), Some(Value::Flag(true)));
+        let part = || Ok::<_, Error>(self.listed()?.part(first));
+        let found = match fact {
+            Fact::Type if !is_null(&args[0]) => Some(self.type_text(first, &args[1])),
+            _ if !is_known => None,
+            Fact::Itself => {
+                let Value::Text(written) = &args[0] else { return Err(internal("a text has another type")) };
+                let is_seen = self.context.settings.borrow().is_open();
+                Some(check_text(written)?.replace("val('public.", if is_seen { "val('" } else { "val('public." }))
+            }
+            Fact::Nothing | Fact::Type => None,
+            Fact::Path => return self.path(flag(0)),
+            Fact::User => Some(self.role(first)),
+            Fact::Visible(Type::Regclass) => {
+                return Ok(self.relation(first)?.map_or(Value::Null, |it| Value::Flag(self.is_visible(it.0, it.1))));
+            }
+            Fact::Visible(_) => return Ok(Type::from_oid(first).map_or(Value::Null, |_| Value::Flag(true))),
+            Fact::Number(kind) => match self.looked_up(&args[0], Type::Text, kind) {
+                Err(error) if !["0A000", "42601"].contains(&error.code) => None,
+                found => return found,
+            },
+            Fact::Constraint => {
+                let found = part()?.filter(|(_, part)| CONSTRAINTS.contains(&part.what));
+                found.map(|(it, part)| it.constraint_text(part, flag(1)))
+            }
+            Fact::Index => part()?.filter(|(_, part)| part.what == What::Index).map(|(it, part)| {
+                let columns = &it.table.indexes[part.at].columns;
+                match args.get(1).map_or(0, number) {
+                    0 => it.index_text(part, !flag(2) || !self.is_visible("public", &it.table.name)),
+                    at => columns.get(at as usize - 1).map_or(String::new(), |at| it.names(&[*at])),
+                }
+            }),
+        };
+        Ok(found.map_or(Value::Null, |found| text(&found)))
+    }
+
+    /// The name of the user, or of the role that has the schema `public` in every database
+    fn role(&self, number: u32) -> String {
+        match number {
+            OWNER => self.context.login.user.clone(),
+            PUBLIC_OWNER => "pg_database_owner".to_string(),
+            _ => format!("unknown (OID={number})"),
+        }
+    }
+
+    /// `format_type`. Without a modifier it says `character` for what is `bpchar` with the modifier -1.
+    fn type_text(&self, number: u32, modifier: &Value) -> String {
+        match (Type::from_oid(number), modifier) {
+            (None, _) => (if number == 0 { "-" } else { "???" }).to_string(),
+            (Some(kind), Value::Int(modifier)) => kind.with(*modifier as i32).to_string(),
+            (Some(kind), _) => kind.name().to_string(),
+        }
+    }
+
+    /// The schemas where a name is looked for. The catalog always is, and this says so only if it is asked to.
+    fn path(&self, with_catalog: bool) -> Result<Value, Error> {
+        let mut path = self.context.settings.borrow().path();
+        if with_catalog && !path.contains(&"pg_catalog") {
+            path.insert(0, "pg_catalog");
+        }
+        Ok(Array::list(path.into_iter().map(text))?.keep(Type::Name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_catalog_has_every_type() {
+        for kind in (1..FIRST).filter_map(Type::from_oid).filter(|kind| *kind != Type::Unknown) {
+            assert!(TRAITS.contains_key(&kind.oid().into()), "add {kind} to pg_type in system.txt");
+            let is_kept = !kind.is_reg() && !kind.is_vector() && kind.element().is_none();
+            assert!(!is_kept || number(&class(kind)) > 0, "add an operator class for {kind} to system.txt");
+        }
+    }
+
+    /// Two names can want the same number. Then the first of them in their own order gets it, whichever was there first.
+    #[test]
+    fn names_that_meet_have_two_numbers() {
+        let mut seen = HashMap::new();
+        let mut meet = (0..1_000_000).filter_map(|at| {
+            let name = format!("t{at}");
+            seen.insert(wanted(What::Table, &name, &name), name.clone()).map(|other| [other, name])
+        });
+        let [one, other] = meet.next().expect("a million names are enough");
+        let listed = |names: &[&str]| {
+            let table = |name: &&str| Arc::new(Table { name: name.to_string(), ..Table::default() });
+            let listing = Listing::new(names.iter().map(table).collect());
+            let mut all: Vec<_> = listing.places.iter().map(|(number, at)| (*number, at.0)).collect();
+            all.sort();
+            all.into_iter().map(|(number, at)| (names[at].to_string(), number)).collect::<Vec<_>>()
+        };
+        let first = wanted(What::Table, &one, &one);
+        let mut both = [one.clone(), other.clone()];
+        both.sort();
+        let expected: Vec<_> = both.into_iter().zip([first, first + 1]).collect();
+        assert_eq!(listed(&[&one, &other]), expected);
+        assert_eq!(listed(&[&other, &one]), expected);
+        assert_eq!(listed(&[&other]), [(other, first)]);
+    }
+}

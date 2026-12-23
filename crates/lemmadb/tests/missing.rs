@@ -14,8 +14,10 @@ SELECT * FROM generate_series(1.5, 3)
 SELECT 1::money
 CREATE TABLE n (a bpchar UNIQUE)
 CREATE TABLE n (a bit(3))
-CREATE TABLE n (a \"char\")
-CREATE TABLE n (a interval)
+CREATE TABLE n (a regclass)
+CREATE TABLE n (a interval PRIMARY KEY)
+CREATE TABLE n (a interval day to second)
+CREATE TABLE n (a interval(3))
 CREATE TABLE n (a time)
 CREATE TABLE n (a timestamp(7))
 SELECT * FROM current_timestamp(3)
@@ -25,7 +27,6 @@ CREATE TABLE n (a jsonb)
 CREATE TABLE n (a numeric[] UNIQUE)
 CREATE TYPE mood AS ENUM ('fine')
 BEGIN ISOLATION LEVEL SERIALIZABLE
-SAVEPOINT s
 SELECT * FROM t FOR UPDATE
 LOCK TABLE t
 CREATE TABLE n (a int REFERENCES u (a))
@@ -45,13 +46,25 @@ ALTER TABLE t ADD COLUMN b int REFERENCES u
 ALTER TABLE t ADD CHECK (a > 0) NOT VALID
 ALTER TABLE t ADD NOT NULL a
 ALTER TABLE t VALIDATE CONSTRAINT c
-ALTER TABLE t ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY
-ALTER TABLE t ALTER COLUMN a DROP IDENTITY
+ALTER TABLE t ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY (OWNED BY t.a)
+ALTER TABLE t ALTER COLUMN a SET STATISTICS 100
 ALTER TABLE u_pkey ADD COLUMN b int
-ALTER TABLE t OWNER TO u
 ALTER TABLE t ENABLE ROW LEVEL SECURITY
 ALTER INDEX u_pkey SET (fillfactor = 70)
-ALTER SEQUENCE s RESTART
+ALTER SEQUENCE s SET SCHEMA u
+CREATE TEMP SEQUENCE n
+SELECT DISTINCT nextval('s')
+SELECT DISTINCT ON (a) nextval('s') FROM t
+SELECT nextval('s') FROM t ORDER BY a
+SELECT 1 FROM t WHERE a < nextval('s')
+SELECT max(nextval('s')) FROM t
+SELECT nextval('s') UNION SELECT 1
+SELECT * FROM (SELECT nextval('s')) AS x
+VALUES (nextval('s'))
+UPDATE t SET a = 1 WHERE a = setval('s', 1)
+UPDATE t SET a = nextval('s') WHERE a = currval('s')
+INSERT INTO t VALUES (1) RETURNING nextval('s')
+SELECT nextval(n) FROM (SELECT 's' AS n) AS x
 CREATE VIEW v AS SELECT 1
 CREATE DATABASE d
 ALTER DATABASE d OWNER TO me
@@ -63,7 +76,6 @@ CREATE SCHEMA public AUTHORIZATION u
 CREATE SCHEMA public CREATE TABLE n (a int)
 DROP SCHEMA public CASCADE
 DROP SCHEMA IF EXISTS n, information_schema
-CREATE SEQUENCE s
 CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'
 CREATE TRIGGER g BEFORE INSERT ON t EXECUTE FUNCTION f()
 CREATE USER u
@@ -71,7 +83,6 @@ GRANT SELECT ON t TO u
 CREATE INDEX ON t (lower(a))
 CREATE INDEX ON t (a) WHERE a > 1
 SELECT * FROM t, LATERAL (SELECT t.*) AS s
-SELECT DISTINCT ON (a) * FROM t
 SELECT (SELECT max(t.a)) FROM t
 SELECT (SELECT 1 FROM u WHERE u.a = count(t.a)) FROM t
 UPDATE t SET a = (SELECT 1 FROM u WHERE u.a = t.a AND gen_random_uuid() IS NULL)
@@ -90,9 +101,11 @@ SELECT t.ctid FROM t
 SELECT * FROM generate_series(1, 2) AS (a int)
 SELECT generate_series(1, 2)
 SELECT unnest('{1}'::int[]) + 1 FROM t
+SELECT width_bucket(5, '{1,3}'::int[])
+SELECT width_bucket(5, '{1,3}')
 SELECT 1 FROM t WHERE generate_subscripts('{1}'::int[], 1) = 1
 INSERT INTO t (a.b) VALUES (1)
-SELECT 1 OPERATOR(pg_catalog.+) 2
+SELECT 1 OPERATOR(mine.+) 2
 SELECT a.t.a.b FROM t
 SELECT * FROM extensions.f(1)
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
@@ -106,8 +119,8 @@ INSERT INTO u VALUES (1) ON CONFLICT (a int4_ops) DO NOTHING
 UPDATE t SET a = 1 RETURNING old.a, new.a
 UPDATE t SET a = 1 RETURNING old
 DELETE FROM t RETURNING WITH (old AS o) o.a
-SELECT * FROM pg_class
-SELECT * FROM pg_catalog.pg_class
+SELECT * FROM pg_stats
+SELECT * FROM pg_catalog.pg_stats
 SELECT * FROM information_schema.tables
 COPY t FROM STDIN
 LISTEN news
@@ -118,6 +131,7 @@ fn what_is_missing_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
     me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY); CREATE TABLE exact (a numeric, b int)")
         .unwrap();
+    me.run("CREATE SEQUENCE s").unwrap();
     for sql in MISSING.trim().lines() {
         let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");
@@ -135,6 +149,8 @@ fn a_missing_function_is_refused_by_its_name() {
         let name = call.split('(').next().unwrap();
         assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));
     }
+    let error = me.run("SELECT extract(julian FROM now())").err().unwrap();
+    assert_eq!(error.to_string(), "ERROR 0A000: the unit \"julian\" is not supported by LemmaDB yet");
     let error = me.run("SELECT date_trunk('day', now())").err().unwrap();
     assert_eq!(error.code, "42883", "{error}");
 }

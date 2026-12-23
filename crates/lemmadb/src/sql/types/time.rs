@@ -2,10 +2,11 @@
 //!
 //! ISO dates and dates with a month name are unambiguous.
 
+use super::interval::{Interval, Look, unit_name};
 use super::numeric::{self, Numeric};
 use super::zone::Zone;
-use super::{Type, trim};
-use crate::Error;
+use super::{Math, Type, to_float, trim};
+use crate::{Error, Value};
 use std::ops::RangeInclusive;
 
 /// How DateStyle orders the fields of a short date.
@@ -22,8 +23,10 @@ pub(crate) enum DateOrder {
 pub(crate) struct Style {
     pub order: DateOrder,
     pub zone: Zone,
-    /// When its transaction began, for texts such as `now`
+    pub look: Look,
+    /// When its transaction began, and when the client's message came
     pub now: i64,
+    pub came: i64,
 }
 
 /// The microseconds of a second, and of a day
@@ -38,8 +41,8 @@ pub const DATES: RangeInclusive<i64> = -2_451_545..=2_145_031_948;
 pub const MOMENTS: RangeInclusive<i64> = -2_451_545 * DAY..=106_751_983 * DAY - 1;
 
 /// The errors of a text that isn't a date, of a field that is out of range, and of a time zone that is
-const SYNTAX: &str = "22007";
-const FIELD: &str = "22008";
+pub(super) const SYNTAX: &str = "22007";
+pub(super) const FIELD: &str = "22008";
 const ZONE: &str = "22009";
 
 impl Type {
@@ -130,7 +133,7 @@ impl Type {
             return if number > 0 { "infinity" } else { "-infinity" }.to_string();
         }
         let (days, clock) = self.day_and_clock(number, session);
-        let clock = if self == Type::Date { String::new() } else { print_clock(clock) };
+        let clock = if self == Type::Date { String::new() } else { format!(" {}", print_clock(clock as u64, 2)) };
         let zone = if let Type::Timestamptz(_) = self { session.shown(number) } else { String::new() };
         let (year, month, day) = date_of(days);
         let (year, era) = if year > 0 { (year, "") } else { (1 - year, " BC") };
@@ -204,6 +207,12 @@ fn whole_part(name: &str, days: i64, clock: i64, ahead: i64) -> Option<i64> {
         "month" => month,
         "quarter" => (month + 2) / 3,
         "year" => counted(year),
+        // The first century and the first millennium begin with the year 1, and a decade with a year that ends with 0.
+        "decade" => year.div_euclid(10),
+        "century" | "millennium" => {
+            let size = if name == "century" { 100 } else { 1000 };
+            counted((year - 1).div_euclid(size) + 1)
+        }
         "isoyear" => counted(week_year),
         "dow" => (days - monday + 1) % 7,
         "isodow" => days - monday + 1,
@@ -215,25 +224,34 @@ fn whole_part(name: &str, days: i64, clock: i64, ahead: i64) -> Option<i64> {
     })
 }
 
+/// The parts of an infinite time that are known
+const ENDLESS: [&str; 7] = ["year", "isoyear", "decade", "century", "millennium", "julian", "epoch"];
+
 /// The Monday of the week that a day is in
 fn monday(days: i64) -> i64 {
     days - (days + 5).rem_euclid(7)
 }
 
-fn no_unit(name: &str) -> Error {
-    Error::unsupported(format!("the unit \"{name}\""))
+/// The error for a unit that a type doesn't have, or that nothing has
+pub(super) fn no_unit(is_known: bool, name: &str, kind: &str) -> Error {
+    let (code, what) = if is_known { ("0A000", "supported") } else { ("22023", "recognized") };
+    Error::new(code, format!("unit \"{name}\" not {what} for type {kind}"))
 }
 
 impl Type {
     /// A part that is a whole number, if the type has it
     fn whole(self, name: &str, value: i64, zone: Zone) -> Result<i64, Error> {
-        let is_of_clock = matches!(name, "microseconds" | "milliseconds" | "second" | "minute" | "hour");
-        let is_of_zone = matches!(name, "timezone" | "timezone_hour" | "timezone_minute");
+        let unit = unit_name(name);
+        let is_of_clock = matches!(unit, "microseconds" | "milliseconds" | "second" | "minute" | "hour");
+        let is_of_zone = matches!(unit, "timezone" | "timezone_hour" | "timezone_minute");
         if is_of_clock && self == Type::Date || is_of_zone && !matches!(self, Type::Timestamptz(_)) {
-            return Err(Error::new("0A000", format!("unit \"{name}\" not supported for type {}", self.name())));
+            return Err(no_unit(true, name, self.name()));
+        }
+        if unit == "julian" {
+            return Err(Error::unsupported("the unit \"julian\""));
         }
         let (days, clock) = self.day_and_clock(value, zone);
-        whole_part(name, days, clock, zone.ahead(value)).ok_or_else(|| no_unit(name))
+        whole_part(unit, days, clock, zone.ahead(value)).ok_or_else(|| no_unit(false, name, self.name()))
     }
 
     /// `date_part(name, value)`, or `None` for NULL. Of `infinity`, only the parts that grow with the time are known.
@@ -242,14 +260,15 @@ impl Type {
         let (_, clock) = self.day_and_clock(value, zone);
         let (second, fraction) = ((clock / SECOND % 60) as f64, (clock % SECOND) as f64);
         let since = |epoch: i64| value.checked_sub(epoch).map_or(value as f64 - epoch as f64, |since| since as f64);
-        let number = match name {
+        let unit = unit_name(name);
+        let number = match unit {
             "milliseconds" => second * 1e3 + fraction / 1e3,
             "second" => second + fraction / 1e6,
             "epoch" => since(EPOCH * DAY) / 1e6,
             _ => self.whole(name, value, zone)? as f64,
         };
-        Ok(match name {
-            "year" | "isoyear" | "epoch" if self.is_infinite(value) => Some(f64::INFINITY.copysign(value as f64)),
+        Ok(match unit {
+            unit if ENDLESS.contains(&unit) && self.is_infinite(value) => Some(f64::INFINITY.copysign(value as f64)),
             _ => (!self.is_infinite(value)).then_some(number),
         })
     }
@@ -259,7 +278,8 @@ impl Type {
         let zone = self.zone(session);
         let clock = i128::from(self.day_and_clock(value, zone).1 % (60 * SECOND));
         // How many digits are behind the point, and the part in units of the last one
-        let (places, units) = match name {
+        let unit = unit_name(name);
+        let (places, units) = match unit {
             "milliseconds" if self != Type::Date => (3, clock),
             "second" if self != Type::Date => (6, clock),
             "epoch" if self == Type::Date => (0, i128::from((value - EPOCH) * (DAY / SECOND))),
@@ -270,8 +290,8 @@ impl Type {
             }
             _ => (0, i128::from(self.whole(name, value, zone)?)),
         };
-        Ok(match name {
-            "year" | "isoyear" | "epoch" if self.is_infinite(value) => {
+        Ok(match unit {
+            unit if ENDLESS.contains(&unit) && self.is_infinite(value) => {
                 Some(Numeric::Other(f64::INFINITY.copysign(value as f64)))
             }
             _ => (!self.is_infinite(value)).then(|| numeric::of_units(units, places)),
@@ -283,7 +303,7 @@ impl Type {
         let zone = self.zone(zone);
         let (days, clock) = self.day_and_clock(moment, zone);
         let (year, month, _) = date_of(days);
-        let (day, step) = match name {
+        let (day, step) = match unit_name(name) {
             "microseconds" => (days, 1),
             "milliseconds" => (days, 1_000),
             "second" => (days, 1_000_000),
@@ -294,11 +314,10 @@ impl Type {
             "month" => (days_of(year, month, 1), DAY),
             "quarter" => (days_of(year, (month - 1) / 3 * 3 + 1, 1), DAY),
             "year" => (days_of(year, 1, 1), DAY),
-            "isoyear" | "dow" | "isodow" | "doy" | "epoch" => {
-                let message = format!("unit \"{name}\" not recognized for type {}", self.name());
-                return Err(Error::new("22023", message));
-            }
-            _ => return Err(no_unit(name)),
+            "decade" => (days_of(year.div_euclid(10) * 10, 1, 1), DAY),
+            "century" => (days_of((year - 1).div_euclid(100) * 100 + 1, 1, 1), DAY),
+            "millennium" => (days_of((year - 1).div_euclid(1000) * 1000 + 1, 1, 1), DAY),
+            unit => return Err(no_unit(unit.starts_with("timezone"), name, self.name())),
         };
         if self.is_infinite(moment) {
             return Ok(moment);
@@ -307,6 +326,104 @@ impl Type {
         // An hour can come twice in a day, and its minutes stay in the one that they are in.
         Ok(if step == DAY { zone.moment(begin) } else { begin - zone.ahead(moment) * SECOND })
     }
+}
+
+/// Counting with intervals
+impl Type {
+    /// What an operator gives for a moment and an interval, for two moments, for two intervals, or for one and a number
+    pub(crate) fn on_times(self, math: Math, a: &Value, b: &Value, session: Zone) -> Result<Value, Error> {
+        let (one, other) = (|| Interval::of(a), || Interval::of(b));
+        Ok(match (math, a, b) {
+            (Math::Negate, ..) => one().negated()?.keep(),
+            (Math::Plus, Value::Int(at), _) => Value::Int(self.later(*at, other(), session)?),
+            (_, Value::Int(at), Value::Int(from)) => self.since(*at, *from)?.keep(),
+            (_, Value::Int(at), _) => Value::Int(self.later(*at, other().negated()?, session)?),
+            (Math::Plus, ..) => one().plus(other())?.keep(),
+            (Math::Minus, ..) => one().minus(other())?.keep(),
+            (_, _, Value::Int(by)) => one().times(to_float(*by), math == Math::Divide)?.keep(),
+            _ => Value::Null,
+        })
+    }
+
+    /// The moment when the clocks of a zone show a day and a time, if the type has it
+    fn on_day(self, day: i64, clock: i64, zone: Zone) -> Result<i64, Error> {
+        let moment = day.checked_mul(DAY).and_then(|start| start.checked_add(clock)).map(|local| zone.moment(local));
+        moment.filter(|moment| self.range().contains(moment)).ok_or_else(|| self.out_of_range())
+    }
+
+    /// A moment that is so much later. The months count first, and then the days, both by the clocks of the zone. The 31st
+    /// becomes the last day of a month that has none.
+    fn later(self, at: i64, by: Interval, session: Zone) -> Result<i64, Error> {
+        match (self.is_infinite(at), by.is_infinite()) {
+            (true, true) if (at > 0) != (by.days > 0) => return Err(self.out_of_range()),
+            (true, _) => return Ok(at),
+            (_, true) => return Ok(if by.days > 0 { self.infinity() } else { !self.infinity() }),
+            _ => {}
+        }
+        let (mut at, zone) = (at, self.zone(session));
+        if by.months != 0 {
+            let (days, clock) = self.day_and_clock(at, session);
+            let (year, month, day) = date_of(days);
+            let months = year * 12 + month - 1 + i64::from(by.months);
+            let (year, month) = (months.div_euclid(12), months.rem_euclid(12) + 1);
+            at = self.on_day(days_of(year, month, day.min(days_in(year, month))), clock, zone)?;
+        }
+        if by.days != 0 {
+            let (days, clock) = self.day_and_clock(at, session);
+            at = self.on_day(days + i64::from(by.days), clock, zone)?;
+        }
+        let at = at.checked_add(by.micros).filter(|at| self.range().contains(at));
+        at.ok_or_else(|| self.out_of_range())
+    }
+
+    /// How long a moment is after another one, in days of 24 hours
+    fn since(self, at: i64, from: i64) -> Result<Interval, Error> {
+        if let Some(endless) = self.endless(at, from) {
+            return endless;
+        }
+        let micros = at.checked_sub(from).ok_or_else(|| Error::new(FIELD, "interval out of range"))?;
+        Ok(Interval { months: 0, days: (micros / DAY) as i32, micros: micros % DAY })
+    }
+
+    /// The same if one of them is infinite
+    fn endless(self, at: i64, from: i64) -> Option<Result<Interval, Error>> {
+        let interval = |at: i64| if self.is_infinite(at) { Interval::endless(at > 0) } else { Interval::default() };
+        let is_one = self.is_infinite(at) || self.is_infinite(from);
+        is_one.then(|| {
+            if at == from {
+                Err(Error::new(FIELD, "interval out of range"))
+            } else {
+                interval(at).minus(interval(from))
+            }
+        })
+    }
+
+    /// `age(at, from)`: how many months, days and microseconds are between two days and times, by the clocks of the zone
+    pub fn age(self, at: i64, from: i64, session: Zone) -> Result<Interval, Error> {
+        if let Some(endless) = self.endless(at, from) {
+            return endless;
+        }
+        if at < from {
+            return self.age(from, at, session)?.negated();
+        }
+        let ((day, clock), (first, start)) = (self.day_and_clock(at, session), self.day_and_clock(from, session));
+        let ((year, month, day), (first_year, first_month, first_day)) = (date_of(day), date_of(first));
+        let (mut months, mut days, mut micros) =
+            ((year - first_year) * 12 + month - first_month, day - first_day, clock - start);
+        if micros < 0 {
+            (days, micros) = (days - 1, micros + DAY);
+        }
+        // The month that isn't over is as long as the one of the earlier day.
+        if days < 0 {
+            (months, days) = (months - 1, days + days_in(first_year, first_month));
+        }
+        Ok(Interval { months: months as i32, days: days as i32, micros })
+    }
+}
+
+/// How many days a month has
+fn days_in(year: i64, month: i64) -> i64 {
+    days_of(year + month / 12, month % 12 + 1, 1) - days_of(year, month, 1)
 }
 
 /// The day, the microseconds since it began, and the time zone in a text such as `0044-03-15 12:30:00.5+01 BC`. An error
@@ -415,28 +532,38 @@ fn numbers(text: &str, separator: char, most: usize) -> Result<Vec<i64>, &'stati
     text.split(separator).map(|part| field(part, most)).collect()
 }
 
-fn read_clock(text: &str, pm: Option<bool>) -> Result<i64, &'static str> {
+/// The hours of a clock such as `12:30:45.5`, and the microseconds of the rest. PostgreSQL takes `12:30.5` for minutes
+/// and seconds.
+pub(super) fn clock(text: &str) -> Result<(i64, i64), &'static str> {
     let (clock, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let (hour, minute, second) = match numbers(clock, ':', 2)?[..] {
+    let (hour, minute, second) = match numbers(clock, ':', 18)?[..] {
         [hour, minute, second] => (hour, minute, second),
-        // PostgreSQL takes `12:30.5` for minutes and seconds.
-        [hour, minute] if clock == text => (hour, minute, 0),
+        [minute, second] if clock != text => (0, minute, second),
+        [hour, minute] => (hour, minute, 0),
         _ => return Err(SYNTAX),
-    };
-    let hour = match pm {
-        Some(_) if hour > 12 => return Err(FIELD),
-        Some(true) if hour < 12 => hour + 12,
-        Some(false) if hour == 12 => 0,
-        _ => hour,
     };
     if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SYNTAX);
     }
     // PostgreSQL rounds the fraction as a float, so this does too.
     let fraction: f64 = format!("0.{fraction}").parse().map_err(|_| SYNTAX)?;
-    let micros = ((hour * 60 + minute) * 60 + second) * 1_000_000 + (fraction * 1e6).round_ties_even() as i64;
+    if minute > 59 || second > 60 {
+        return Err(FIELD);
+    }
+    Ok((hour, (minute * 60 + second) * SECOND + (fraction * 1e6).round_ties_even() as i64))
+}
+
+fn read_clock(text: &str, pm: Option<bool>) -> Result<i64, &'static str> {
+    let (hour, rest) = clock(text)?;
+    let hour = match pm {
+        Some(_) if hour > 12 => return Err(FIELD),
+        Some(true) if hour < 12 => hour + 12,
+        Some(false) if hour == 12 => 0,
+        _ => hour,
+    };
     // 24:00 is the end of the day, and a second 60 is the next minute.
-    if minute > 59 || second > 60 || micros > DAY { Err(FIELD) } else { Ok(micros) }
+    let micros = hour.min(25) * 3600 * SECOND + rest;
+    if micros > DAY { Err(FIELD) } else { Ok(micros) }
 }
 
 /// How far ahead of UTC a time zone such as `+05:30` is
@@ -453,10 +580,15 @@ fn read_distance(text: &str) -> Result<i64, &'static str> {
     Ok(if sign == "-" { -1 } else { 1 } * ((parts[0] * 60 + parts[1]) * 60 + parts[2]) * SECOND)
 }
 
-/// A space and the time of day, with as many digits after the second as it needs
-fn print_clock(micros: i64) -> String {
-    let seconds = micros / 1_000_000;
-    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    let text = format!(" {hour:02}:{minute:02}:{second:02}.{:06}", micros % 1_000_000);
+/// Hours of at least so many digits, minutes and seconds
+pub(super) fn print_clock(micros: u64, width: usize) -> String {
+    let minutes = micros / (60 * SECOND as u64);
+    let seconds = print_seconds(micros % (60 * SECOND as u64), 2);
+    format!("{:0width$}:{:02}:{seconds}", minutes / 60, minutes % 60)
+}
+
+/// Seconds, with as many digits behind the point as they need
+pub(super) fn print_seconds(micros: u64, width: usize) -> String {
+    let text = format!("{:0width$}.{:06}", micros / SECOND as u64, micros % SECOND as u64);
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }

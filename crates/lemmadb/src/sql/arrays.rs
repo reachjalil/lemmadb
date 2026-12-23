@@ -70,7 +70,7 @@ impl Act {
         let array = match (self, args) {
             (Act::Make, entries) => Array::list(entries.iter().map(copy_value))?,
             (Act::Stack, rows) => {
-                let rows = arrays(rows).collect::<Result<Vec<_>, _>>()?;
+                let rows = arrays(rows.iter()).collect::<Result<Vec<_>, _>>()?;
                 let bounds = rows.iter().map(|row| &row.bounds).max().cloned().unwrap_or_default();
                 let fits = rows.iter().all(|row| row.bounds == bounds);
                 let array = stack(rows, &bounds)?;
@@ -131,6 +131,10 @@ impl Act {
                 let start = match start {
                     [] => i64::MIN,
                     [Value::Int(start)] => *start,
+                    // PostgreSQL only looks at this if there is something to find.
+                    _ if array.entries.iter().all(|entry| is_null(wanted) && !is_null(entry)) => {
+                        return Ok(Value::Null);
+                    }
                     _ => return Err(Error::new("22004", "initial position must not be null")),
                 };
                 let first = array.bounds.first().map_or(1, |(_, first)| i64::from(*first));
@@ -205,9 +209,9 @@ fn fill(entry: &Value, lists: &[Value]) -> Result<Array, Error> {
 }
 
 /// These arrays one after the other, as long as a single one has room for all of their entries
-fn arrays(values: &[Value]) -> impl Iterator<Item = Result<Array, Error>> {
+fn arrays<'v>(values: impl Iterator<Item = &'v Value>) -> impl Iterator<Item = Result<Array, Error>> {
     let mut count = 0;
-    values.iter().map(move |value| {
+    values.map(move |value| {
         let array = Array::of(value);
         count += array.entries.len() as i32;
         room(&[(count, 1)]).map(|_| array)
@@ -220,14 +224,19 @@ fn stack(rows: Vec<Array>, bounds: &[(i32, i32)]) -> Result<Array, Error> {
     Array::new(bounds, rows.into_iter().flat_map(|row| row.entries).collect())
 }
 
-/// What `ARRAY(SELECT ..)` makes of the values of its column, which has this type. Arrays become the rows of one.
-pub fn gather(values: Vec<Value>, kind: Type) -> Result<Value, Error> {
+/// What `array_agg` and `ARRAY(SELECT ..)` make of values of this type. Arrays become the rows of one.
+pub fn gather<'v>(values: impl Iterator<Item = &'v Value> + Clone, kind: Type) -> Result<Value, Error> {
+    check_size(values.clone().map(size).sum())?;
+    let kept = |array: Array| {
+        let array = array.keep(kind.each());
+        check_size(size(&array)).map(|()| array)
+    };
     if kind.element().is_none() {
-        return Ok(Array::list(values)?.keep(kind));
+        return kept(Array::list(values.map(copy_value))?);
     }
     let wrong = |code, what| Err(Error::new(code, format!("cannot accumulate {what}")));
     let mut rows: Vec<Array> = Vec::new();
-    for (value, row) in values.iter().zip(arrays(&values)) {
+    for (value, row) in values.clone().zip(arrays(values)) {
         let row = row?;
         match rows.first() {
             _ if is_null(value) => return wrong("22004", "null arrays"),
@@ -237,7 +246,7 @@ pub fn gather(values: Vec<Value>, kind: Type) -> Result<Value, Error> {
         }
     }
     let bounds = rows.first().map_or(Vec::new(), |row| row.bounds.clone());
-    Ok(stack(rows, &bounds)?.keep(kind.each()))
+    kept(stack(rows, &bounds)?)
 }
 
 /// Where the entry with these subscripts is. There is none outside of the bounds, and each dimension needs one.

@@ -94,7 +94,7 @@ The file `log` begins with a head of 20 bytes. Numbers have their highest byte f
 | 8 | 8 | How many bytes of frames were written in one piece when the file was made. It is 0 in a new database |
 | 16 | 4 | A checksum, CRC-32C, of the 16 bytes before |
 
-Behind that stands a row of frames. Each commit that changed something adds one. A new table, a new index and each new number of a `serial` column add frames of their own before that, which stay if the transaction is rolled back. A table can't get more or fewer columns. So `ALTER TABLE` makes a new one with all the rows, and the catalog gives it the name of the old one in the same commit:
+Behind that stands a row of frames. Each commit that changed something adds one. A new table, a new index and each new number of a sequence add frames of their own before that, which stay if the transaction is rolled back. A table can't get more or fewer columns. So `ALTER TABLE` makes a new one with all the rows, and the catalog gives it the name of the old one in the same commit:
 
 | Offset | Bytes | What |
 |---:|---:|---|
@@ -180,7 +180,7 @@ From the first byte of the frame to its last, they say:
 | `04 07 00 00 00 00 00 00 00` | The first is the whole number 7, |
 | `09 04 6c 61 6d 70` | and the second is a string of 4 bytes, `lamp` |
 
-Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Table 0 is the catalog, which you can read with `SELECT * FROM lemma_schema`. It has a row for each table and each index, with the statement that makes it. Only an index of a `PRIMARY KEY` or a `UNIQUE` has none, since the statement of its table makes it too. Table 1 has the counters of `serial` and identity columns.
+Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Table 0 is the catalog, which you can read with `SELECT * FROM lemma_schema`. It has a row for each table, each index and each sequence, with the statement that makes it. Only an index of a `PRIMARY KEY` or a `UNIQUE` has none, since the statement of its table makes it too. Table 1 has the counters: one for each sequence, and one for each `serial` and identity column, whose sequence has no row in the catalog.
 
 ## The log gets shorter
 
@@ -205,3 +205,4 @@ The engine knows only true and false, whole numbers and strings of bytes, and it
 | `uuid` | Its 16 bytes |
 | `date` | Days since the beginning of 2000 |
 | `timestamp`, `timestamptz` | Microseconds since the beginning of 2000 |
+| `interval` | Bytes: how many microseconds it has if a month has 30 days and a day 24 hours, then its months and its days. No comparison looks at these two |

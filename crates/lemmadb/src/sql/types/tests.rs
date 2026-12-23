@@ -1,4 +1,5 @@
-use super::time::{day_of, midnight};
+use super::interval::{Interval, Look};
+use super::time::{SECOND, day_of, midnight};
 use super::*;
 use crate::store::Limits;
 use lemmadb_core::lemma_row::compare;
@@ -102,7 +103,7 @@ fn names_and_numbers() {
         assert_eq!((array.oid(), array.size()), (of_array, -1));
         assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
-    for name in ["bit", "json", "jsonb", "interval", "time", "", "INT"] {
+    for name in ["bit", "json", "jsonb", "time", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in [
@@ -243,6 +244,33 @@ fn texts_and_bytes() {
         (*number, exact(Type::Uuid, &parts.join("-")))
     };
     check(Type::Uuid, &numbers.iter().map(uuid).collect::<Vec<_>>());
+}
+
+/// The own order is that of the lengths, with 30 days for a month and 24 hours for a day.
+#[test]
+fn intervals() {
+    let mut dice = Dice(8);
+    let of = |months: i32, days: i32, micros: i64| {
+        let length = (i128::from(months) * 30 + i128::from(days)) * i128::from(DAY) + i128::from(micros);
+        (length, Interval { months, days, micros }.keep())
+    };
+    let mut values = vec![of(i32::MIN, i32::MIN, i64::MIN), of(i32::MAX, i32::MAX, i64::MAX)];
+    values.extend([of(-i32::MAX, -i32::MAX, -i64::MAX), of(i32::MAX, i32::MAX, i64::MAX - 1), of(0, 0, 0)]);
+    for _ in 0..3000 {
+        // Few of each, so that some are equal, or as many as there can be
+        let few = [dice.between(-2, 2) as i32, dice.between(-2, 2) as i32 * 30, dice.between(-48, 48) as i32];
+        let many = [dice.next() as i32, dice.next() as i32 >> (dice.next() % 32)];
+        values.push(of(few[0], few[1], i64::from(few[2]) * 3600 * SECOND));
+        values.push(of(many[0], many[1], dice.next() as i64 >> (dice.next() % 64)));
+    }
+    check(Type::Interval, &values);
+    for look in [Look::Postgres, Look::Verbose, Look::Sql, Look::Iso] {
+        let style = Style { look, ..Style::default() };
+        for (_, value) in &values {
+            let text = Type::Interval.print_in(value, style).expect("not NULL");
+            assert!(same(&Type::Interval.parse_in(&text, style).expect("its own text"), value), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -396,10 +424,16 @@ fn any_bytes() {
             }
             match received {
                 Ok(value) if kind == Type::Bool => assert!(same(&value, &Value::Flag(bytes != [0]))),
+                // The catalog looks this number up.
+                Ok(value) if kind.is_reg() => {
+                    let number = u32::from_be_bytes(bytes.try_into().unwrap());
+                    assert!(same(&value, &Value::Text(number.to_string().into())));
+                }
                 // Two zeros become one, and all NaNs do.
                 Ok(value) if kind == NUMERIC || kind.is_float() => check(kind, &[((), value)]),
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
                 Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
+                Err(error) if kind == Type::Letter => assert_eq!((error.code, bytes[0].is_ascii()), ("0A000", false)),
                 Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),
             }
         }
@@ -445,17 +479,20 @@ fn arrays_sort_by_their_entries() {
     let mut dice = Dice(8);
     let texts =
         ["", "a", "b", "ab", "a\u{1}", "\u{1}", "NULL", "null", "{", "}", ",", "\"", "\\", " ", "a b", "é", "\u{ffff}"];
-    for (kind, ..) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Unknown) {
+    for (kind, ..) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Unknown && !kind.is_reg()) {
         let words: &[&str] = match kind {
             Type::Bool => &["f", "t"],
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
             Type::Uuid => &["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-00000000ff00"],
             Type::Date | TIMESTAMP | TIMESTAMPTZ => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
+            Type::Interval => &["-infinity", "-1 day", "0", "30 days", "1 mon", "24:00", "1 day", "infinity"],
             Type::Int2 | Type::Int4 | Type::Int8 => &["0", "1", "-1", "2", "-32768", "32767", "255", "256"],
             NUMERIC | Type::Float4 | Type::Float8 => {
                 &["1", "1.0", "1.00", "-1", "0", "0.0", "1e20", "NaN", "-Infinity"]
             }
             Type::Char(_) => &["", " ", "  ", "a", "a ", "a  ", "b", "a b", "\u{1}"],
+            Type::Oid => &["0", "1", "2", "255", "256", "4294967295"],
+            Type::Letter => &texts[..14],
             _ => &texts,
         };
         let values: Vec<Value> = words.iter().map(|word| kind.parse(word).unwrap()).collect();

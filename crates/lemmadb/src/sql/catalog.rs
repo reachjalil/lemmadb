@@ -1,8 +1,9 @@
-//! What tables and indexes there are, as rows of the engine like any others.
+//! What tables, indexes and sequences there are, as rows of the engine like any others.
 //!
 //! The text of a definition is the catalog, as in SQLite. The engine's table 0 has a row for each table and
-//! each index. A transaction reads it under its own snapshot and writes to it like to any table, so that
-//! CREATE TABLE and DROP TABLE are undone with the transaction that did them.
+//! each index. A sequence has one like a table's, so that older versions say that they can't read this one, and read all
+//! the others. A transaction reads it under its own snapshot and writes to it like to any table, so that CREATE TABLE and
+//! DROP TABLE are undone with the transaction that did them.
 //!
 //! The engine makes tables and indexes at once and can't drop them. So a name that is gone leaves a table
 //! that nobody can find, and the next compaction leaves it out.
@@ -11,11 +12,13 @@ use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, Key, Name, Node, St
 use super::eval::internal;
 use super::parse::parse;
 use super::run::Row;
-use super::types::Type;
+use super::sequence::{Given, Sequence};
+use super::system::Listing;
 use crate::store::Turn;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{Value::Int, Value::Null, encode_row};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -24,24 +27,32 @@ pub const SCHEMA: usize = 0;
 pub const SCHEMA_NAME: &str = "lemma_schema";
 const SCHEMA_SQL: &str = "CREATE TABLE lemma_schema (kind text NOT NULL, name text NOT NULL, \
     parent text NOT NULL, number bigint NOT NULL, sql text)";
-/// The hint for whoever asks PostgreSQL's catalog. Commands of psql such as \d do, and then their user sees this.
-pub const SCHEMA_HINT: &str = "SELECT * FROM lemma_schema shows the tables and indexes.";
 /// The indexes of that table: on the name, which is unique, and on the table that a row belongs to
 const BY_NAME: usize = 0;
 const BY_PARENT: usize = 1;
 
-/// The engine's table with the counters of identity columns: a table, a column, and the next value
+/// The engine's table with the counters: a table, a column, and the next number
 pub const COUNTERS: usize = 1;
+
+/// What a counter is found by: the engine's number of a table, and the place of a column in it. A sequence with an entry
+/// of its own has a table without rows for that, and there it is the first column.
+pub type Counter = (usize, usize);
+
+/// The next number of a counter, and whether that is also its last one, since nobody has got it yet
+pub type State = (i64, bool);
 
 /// What the sessions of a database share besides the engine. All of it can be read again from the engine.
 #[derive(Default)]
 pub struct Kept {
     /// Tables by the rows of the catalog that define them, so that no text is read twice
     pub tables: HashMap<Vec<u8>, Arc<Table>>,
-    /// The next value of each identity column that was used, by the engine's number of the table and the column
-    pub counters: HashMap<(usize, usize), i64>,
-    /// Those that have moved since they were written to the log
-    pub counted: Vec<(usize, usize)>,
+    /// All of them as they are since this position in the log
+    pub listing: Option<(u64, Arc<Listing>)>,
+    /// The counters that were used
+    pub counters: HashMap<Counter, State>,
+    /// Those that have moved since they were written to the log. There the second part of a state has a row of its own, at
+    /// the place of the column with all bits turned round.
+    pub counted: Vec<Counter>,
     /// How long the log may get before anybody looks again whether it could be shorter
     pub look: usize,
 }
@@ -56,6 +67,8 @@ pub struct Table {
     pub checks: Vec<Check>,
     /// In the engine's order
     pub indexes: Vec<Index>,
+    /// Set if this is a sequence. Then the columns are those that a query of it has.
+    pub sequence: Option<Sequence>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,34 +113,49 @@ pub fn row_named(db: &Db, xid: u64, name: &str) -> Option<(u64, Vec<Value>)> {
     db.index_scan(xid, SCHEMA, BY_NAME, &[Value::Text(name.into())])?.pop()
 }
 
-/// The tables that one session has looked up. It can take them from here as long as no definition changes.
+/// Whether a row of the catalog is about a table, an index or a sequence
+pub fn sort_of(row: &[Value]) -> &'static str {
+    match text_at(row, 0) {
+        "table" if text_at(row, 4).starts_with("CREATE SEQUENCE") => "sequence",
+        "table" => "table",
+        _ => "index",
+    }
+}
+
+/// The tables that one session has looked up, which it can take from here as long as no definition changes, and the
+/// numbers that sequences have given it
 #[derive(Default)]
 pub struct Known {
-    /// When one was changed last, as a position in the log
+    /// When a definition was changed last, as a position in the log
     at: u64,
     tables: HashMap<String, Arc<Table>>,
+    pub given: RefCell<Given>,
 }
 
 impl Known {
-    /// What is known from this position on. All else is forgotten.
+    /// The tables that are known from this position on. All others are forgotten.
     pub fn since(&mut self, at: u64) -> &mut HashMap<String, Arc<Table>> {
         if self.at != at {
-            *self = Known { at, ..Known::default() };
+            (self.at, self.tables) = (at, HashMap::new());
         }
         &mut self.tables
     }
 }
 
 impl Kept {
-    /// The next value of a counter, if it has given one
-    pub fn next(&self, db: &mut Db, counter: (usize, usize)) -> Option<i64> {
-        self.counters.get(&counter).copied().or_else(|| stored(db, counter.0, counter.1))
+    /// How far a counter is, if it was ever used. What this transaction doesn't see in the log yet is in `counters`.
+    pub fn state(&self, db: &Db, xid: u64, counter @ (table, column): Counter) -> Option<State> {
+        let stored = |column| stored(db, xid, (table, column)).map(|(_, number)| number);
+        self.counters.get(&counter).copied().or_else(|| Some((stored(column)?, stored(!column) == Some(1))))
     }
 
-    pub fn count(&mut self, counter: (usize, usize), next: i64) {
-        self.counters.insert(counter, next);
-        if !self.counted.contains(&counter) {
-            self.counted.push(counter);
+    pub fn count(&mut self, counter @ (table, column): Counter, state: State) {
+        let old = self.counters.insert(counter, state);
+        let flag = old.is_none_or(|old| old.1 != state.1).then_some((table, !column));
+        for moved in [Some(counter), flag].into_iter().flatten() {
+            if !self.counted.contains(&moved) {
+                self.counted.push(moved);
+            }
         }
     }
 
@@ -140,6 +168,21 @@ impl Kept {
             rows.push((0, entry("index", "lemma_schema_parent", name, BY_PARENT, Some(index_on("parent", "")))));
         }
         if rows.is_empty() { Ok(None) } else { self.read(&rows).map(Some) }
+    }
+
+    /// All tables that this transaction sees. `last` says when a definition was changed last, if it sees them as that has
+    /// left them, and then the next one gets the same.
+    pub fn listing(&mut self, db: &Db, xid: u64, last: Option<u64>) -> Result<Arc<Listing>, Error> {
+        if let Some((_, listing)) = self.listing.as_ref().filter(|(at, _)| Some(*at) == last) {
+            return Ok(listing.clone());
+        }
+        let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
+        rows.retain(|(_, row)| text_at(row, 0) == "table");
+        rows.sort_unstable_by_key(|(_, row)| number_at(row, 3));
+        let tables = rows.iter().map(|(_, row)| self.table(db, xid, text_at(row, 1)));
+        let listing = Arc::new(Listing::new(tables.filter_map(Result::transpose).collect::<Result<_, _>>()?));
+        self.listing = last.map(|last| (last, listing.clone()));
+        Ok(listing)
     }
 
     /// The table that these rows of the catalog define, its own first
@@ -170,6 +213,9 @@ impl Table {
         let wrong = || misfit(&format!("\"{name}\" has an index or a definition of another one"));
         let create = match statement(own)? {
             Some(Statement::CreateTable(create)) if create.name.text == name => create,
+            Some(Statement::CreateSequence(create)) if create.name.text == name => {
+                return Sequence::read(&create, number_at(own, 3)).map(Table::of);
+            }
             _ => return Err(wrong()),
         };
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
@@ -192,11 +238,17 @@ impl Table {
         }
         let mut checks = create.checks;
         checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
-        Ok(Table { name: name.to_string(), number: number_at(own, 3), columns: create.columns, checks, indexes })
+        let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
+        Ok(Table { name, number, columns, checks, indexes, sequence: None })
     }
 
     /// The rows of the catalog that `read` takes, the table's own first
     pub fn entries(&self) -> Vec<Row> {
+        let own =
+            |statement: Statement| entry("table", &self.name, &self.name, self.number, Some(statement.to_string()));
+        if let Some(sequence) = &self.sequence {
+            return vec![own(Statement::CreateSequence(sequence.definition()))];
+        }
         let named = |text: &str| Name::new(text, 0);
         let (name, columns, mut checks) = (named(&self.name), self.columns.clone(), self.checks.clone());
         // A table that gets another name keeps its checks, so they don't name it.
@@ -221,8 +273,7 @@ impl Table {
             };
             entries.push(entry("index", &index.name, &self.name, at, text));
         }
-        let text = Statement::CreateTable(create).to_string();
-        entries.insert(0, entry("table", &self.name, &self.name, self.number, Some(text)));
+        entries.insert(0, own(Statement::CreateTable(create)));
         entries
     }
 
@@ -280,30 +331,10 @@ pub fn prepare(turn: &mut Turn) -> Result<(), Error> {
     Ok(())
 }
 
-/// The next value of an identity column as the log has it, if there is one yet
-fn stored(db: &mut Db, table: usize, column: usize) -> Option<i64> {
-    let xid = db.begin(false);
-    let found = db.index_scan(xid, COUNTERS, 0, &[Int(table as i64), Int(column as i64)]);
-    db.abort(xid);
-    found?.pop().map(|(_, row)| number_at(&row, 2) as i64)
-}
-
-/// The next value for an identity column. As in PostgreSQL it is used up, whatever becomes of the statement.
-pub fn next_value(db: &mut Db, kept: &mut Kept, table: &Table, column: usize) -> Result<i64, Error> {
-    let key = (table.number, column);
-    let next = kept.next(db, key).unwrap_or(1);
-    let most = match table.columns[column].kind {
-        Type::Int2 => i16::MAX.into(),
-        Type::Int4 => i32::MAX.into(),
-        _ => i64::MAX - 1,
-    };
-    if next > most {
-        let name = format!("{}_{}_seq", table.name, table.columns[column].name.text);
-        let message = format!("nextval: reached maximum value of sequence \"{name}\" ({most})");
-        return Err(Error::new("2200H", message));
-    }
-    kept.count(key, next + 1);
-    Ok(next)
+/// The row of the log for a counter, if there is one yet: its number in the engine, and what it says
+fn stored(db: &Db, xid: u64, (table, column): Counter) -> Option<(u64, i64)> {
+    let (id, row) = db.index_scan(xid, COUNTERS, 0, &[Int(table as i64), Int(column as i64)])?.pop()?;
+    Some((id, number_at(&row, 2) as i64))
 }
 
 /// Writes the counters that have moved. Every statement does this at its end, so a value is in the log before
@@ -312,12 +343,14 @@ pub fn next_value(db: &mut Db, kept: &mut Kept, table: &Table, column: usize) ->
 pub fn write_counters(turn: &mut Turn, kept: &mut Kept) -> Result<usize, Error> {
     let moved = std::mem::take(&mut kept.counted);
     for &(table, column) in &moved {
-        let key = || vec![Int(table as i64), Int(column as i64)];
-        let mut new = key();
-        new.extend(kept.counters.get(&(table, column)).map(|next| Int(*next)));
+        let next = kept.counters.get(&(table, column)).map(|(next, _)| *next);
+        let is_fresh = kept.counters.get(&(table, !column)).is_some_and(|(_, is_fresh)| *is_fresh);
+        let new = vec![Int(table as i64), Int(column as i64), Int(next.unwrap_or(is_fresh.into()))];
         let xid = turn.db().begin(false);
-        let written = match turn.db().index_scan(xid, COUNTERS, 0, &key()).and_then(|mut rows| rows.pop()) {
+        let written = match stored(turn.db(), xid, (table, column)) {
             Some((id, _)) => turn.update(xid, COUNTERS, id, new),
+            // Few counters ever get a number that is still to be given.
+            None if next.is_none() && !is_fresh => Outcome::Done,
             None => turn.db().insert(xid, COUNTERS, new),
         };
         if !matches!((written, turn.commit_number(xid)), (Outcome::Done | Outcome::Row(_), Outcome::Done)) {

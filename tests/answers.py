@@ -30,7 +30,7 @@ def same_answer(step, theirs, ours):
     if theirs.error or ours.error:
         if not (theirs.error and ours.error):
             return False
-        if step.loose and theirs.error["C"] in ROW_ERRORS and ours.error["C"] in ROW_ERRORS:
+        if step.loose and is_about_a_row(theirs.error) and is_about_a_row(ours.error):
             return True
         if (theirs.error["M"], ours.error["M"]) == GONE:
             return True
@@ -40,6 +40,11 @@ def same_answer(step, theirs, ours):
     rows = [[unsigned(row, answer.columns) for row in answer.rows] for answer in (theirs, ours)]
     keys = [[[row[place] for place in step.keys] for row in some] for some in rows]
     return keys[0] == keys[1] and sorted(map(repr, rows[0])) == sorted(map(repr, rows[1]))
+
+
+def is_about_a_row(error):
+    """Also `cannot convert infinity to bigint`, whose code is otherwise for what a database doesn't have"""
+    return error["C"] in ROW_ERRORS or error["M"].startswith("cannot convert ")
 
 
 def unsigned(row, columns):

@@ -47,7 +47,7 @@ DROP INDEX city_name;
 | `NOT NULL` | As in PostgreSQL |
 | `CHECK` | On a column or on the table. The condition can use each column of the row |
 | `DEFAULT` | Any expression without columns |
-| `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again |
+| `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. An identity can have the options of a [sequence](#sequences), as in `GENERATED ALWAYS AS IDENTITY (START WITH 100)` |
 
 A server can have [several databases](/docs/connect#several-databases), each with tables of its own.
 
@@ -72,7 +72,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
-To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table and each index, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too. Of PostgreSQL's own catalog, `pg_catalog`, there is only `pg_database`, the list of [all databases](/docs/connect#several-databases).
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index and each sequence, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
 ## Changing tables
 
@@ -95,12 +95,49 @@ ALTER INDEX city_country_people_idx RENAME TO city_people;
 | `ADD COLUMN` | With all that `CREATE TABLE` takes for a column |
 | `DROP COLUMN` | Each index, key and check that has the column in it goes too |
 | `ALTER COLUMN` | `SET` and `DROP` of `DEFAULT` and `NOT NULL`, and `TYPE` with or without `USING` |
+| `ALTER COLUMN` for an identity | `ADD GENERATED ALWAYS AS IDENTITY` or `BY DEFAULT`, `DROP IDENTITY`, `SET GENERATED`, `RESTART WITH 100`, and `SET` with an option of its [sequence](#sequences), such as `SET INCREMENT BY 10` |
 | `ADD CONSTRAINT`, `DROP CONSTRAINT` | For `CHECK`, `UNIQUE` and `PRIMARY KEY`, also `USING INDEX` |
 | `RENAME` | For the table, a column or a constraint, and in `ALTER INDEX` for an index |
+| `OWNER TO` | Changes nothing. It takes the name of the user who is connected, since there is no other one |
 
 Dropping a column, a key or, in a transaction with other statements, an index writes all rows of the table again. So does a new column, a type that is kept in another way, another type for a column in one of several unique indexes, and an index or a key that is made in such a transaction. All of them have to fit into the [64 MiB](#limits) of one transaction. For a larger table there is an error, and it stays as it was. Then make a new table, copy the rows in several transactions, drop the old one, and rename the new one.
 
 A new name, default, check or `NOT NULL`, a type with more room, such as `bigint` for an `int`, and an index or a key that is made by itself leave the rows where they are. So they work for a table of any size.
+
+## Sequences
+
+A sequence gives one number after the other to whoever asks. LemmaDB makes one for each `serial` and each identity column, and you can make others:
+
+```sql run
+CREATE SEQUENCE ticket AS integer START WITH 1000 INCREMENT BY 10;
+CREATE TABLE visitor (
+  number int DEFAULT nextval('ticket') PRIMARY KEY,
+  name text
+);
+INSERT INTO visitor (name) VALUES ('Ann'), ('Ben') RETURNING number;
+SELECT currval('ticket'), lastval();
+SELECT nextval('ticket') AS number, name FROM city;
+SELECT setval('city_id_seq', coalesce(max(id), 1)) FROM city;
+ALTER SEQUENCE ticket OWNED BY visitor.number;
+ALTER SEQUENCE ticket RESTART WITH 2000;
+SELECT last_value, is_called FROM ticket;
+DROP TABLE visitor;
+```
+
+| Statement or function | What it does |
+|---|---|
+| `CREATE SEQUENCE`, `ALTER SEQUENCE` | They take `AS` with a type of whole numbers, `INCREMENT BY`, `MINVALUE`, `MAXVALUE`, `START WITH`, `CYCLE` and `OWNED BY`. `ALTER SEQUENCE` has `RESTART` and `RENAME TO` too |
+| `DROP SEQUENCE` | If the default of a column uses the sequence, it only goes with `CASCADE`, which takes that default away |
+| `nextval('ticket')` | Gives the next number |
+| `currval('ticket')`, `lastval()` | Give the last number that this session got from `nextval`, for one sequence or for any |
+| `setval('ticket', 50)` | Makes 50 the last number, so that the next one comes after it. With `false` behind the 50, it is the next one itself |
+| `pg_get_serial_sequence('city', 'id')` | Gives the name of the sequence behind a column, which is `public.city_id_seq` here |
+
+The sequence of a `serial` or an identity column has the names of its table and its column in its own, as in `city_id_seq`, and all of this works for it too. It goes together with the column. So does one that you have given to a column with `OWNED BY`.
+
+A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again. What `ALTER SEQUENCE` has done is undone by a `ROLLBACK`, and what `setval` has done isn't.
+
+`nextval` and `setval` can stand in `VALUES`, behind `SET` and `DEFAULT`, and in the list of a query without `ORDER BY` and `DISTINCT`. Elsewhere they are refused, since it would depend on LemmaDB's way through the rows who gets which number. The name of the sequence can be a text or a parameter, but can't come from a row.
 
 ## Changing rows
 
@@ -120,7 +157,9 @@ DELETE FROM city WHERE name LIKE 'Town%';
 
 `ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
 
-`TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or begin at 1 again if `RESTART IDENTITY` stands behind the names.
+A column with `GENERATED ALWAYS AS IDENTITY` takes no number of yours, unless `OVERRIDING SYSTEM VALUE` stands in front of `VALUES`. With `OVERRIDING USER VALUE`, each identity gets its next number instead of the one that you give.
+
+`TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or start over if `RESTART IDENTITY` stands behind the names.
 
 ## Queries
 
@@ -137,6 +176,13 @@ SELECT country, count(*) AS cities, sum(people) AS people
   HAVING count(*) > 0
   ORDER BY people DESC;
 EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
+```
+
+`DISTINCT ON` keeps the first row for each value of what stands in its parentheses. Which one is the first, `ORDER BY` says, and it has to begin with the same. So this gives the largest city of each country:
+
+```sql run
+SELECT DISTINCT ON (country) country, name FROM city
+  ORDER BY country, people DESC NULLS LAST;
 ```
 
 Tables are joined with `JOIN`, `LEFT JOIN`, `RIGHT JOIN` or `FULL JOIN` and a condition behind `ON`, with `CROSS JOIN` or with a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave. As in PostgreSQL, a `FULL JOIN` has to have such an equation, or a condition without any column.
@@ -267,6 +313,22 @@ VACUUM;
 
 After an error, a transaction only takes its end, as in PostgreSQL, with [one exception](#differences-from-postgresql). A `COMMIT` rolls it back then, just as a `ROLLBACK` does.
 
+If only a part of a transaction can go wrong, put a `SAVEPOINT` before it. `ROLLBACK TO` takes back everything that came after, also after an error, and then the transaction goes on:
+
+```sql run
+BEGIN;
+INSERT INTO country (code, name) VALUES ('PT', 'Portugal');
+SAVEPOINT cities;
+DELETE FROM city;
+SELECT count(*) FROM city;
+ROLLBACK TO cities;
+SELECT count(*) > 0 AS are_back FROM city;
+RELEASE cities;
+COMMIT;
+```
+
+That goes for rows, tables, indexes and settings, and whoever waited for one of them goes on at once. `RELEASE` keeps the changes and only forgets the savepoint, as `COMMIT` does with all of them. Names can repeat, and then the last one counts.
+
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
 ## Prepared statements
@@ -302,6 +364,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
 | `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is shown in the [time zone](#time-zones) of the session |
+| `interval` | | [How long something takes](#intervals): months, days and microseconds, and `infinity` of both signs |
 | `integer[]`, `text[]`, and so on for each type above | `integer ARRAY`, `integer[3]` | An array: any number of values of one type, also with `NULL` among them, and with up to 6 dimensions. A size in the brackets changes nothing, as in PostgreSQL |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
@@ -324,6 +387,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `'2026-12-22 10:00:00+02'::timestamptz` | `2026-12-22 08:00:00+00` |
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
 | `'2026-12-22 10:00:00.25'::timestamp(1)` | `2026-12-22 10:00:00.3` |
+| `timestamp '2026-03-01 10:00' - timestamp '2026-02-27 12:30'` | `1 day 21:30:00` |
+| `'1.5 hours'::interval` | `01:30:00` |
 | `'{sql, "two words", NULL}'::text[]` | `{sql,"two words",NULL}` |
 | `'{1.005, 2}'::numeric(10, 2)[]` | `{1.01,2.00}` |
 | `'{1.4,2.6}'::numeric[]::int[]` | `{1,3}` |
@@ -440,10 +505,15 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `localtimestamp` | `localtimestamp = now()::timestamp` | `t` |
 | Either of the two with fewer digits of a second | `current_timestamp(0) = now()::timestamptz(0)` | `t` |
+| `statement_timestamp` | `statement_timestamp() = now()` | `t` |
+| `clock_timestamp` | `clock_timestamp() >= now()` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
+| `date`, and the other short names of types | `date(timestamp '2026-12-22 10:20:30')` | `2026-12-22` |
 | `extract` | `extract(year FROM '2026-12-22'::date)` | `2026` |
 | `date_part` | `date_part('second', '2026-12-22 10:20:30.5'::timestamp)` | `30.5` |
 | `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
+| `age` | `age(date '2026-12-22', date '2024-02-29')` | `2 years 9 mons 22 days` |
+| `justify_days`, `justify_hours`, `justify_interval` | `justify_interval('36 hours')` | `1 day 12:00:00` |
 | `AT TIME ZONE`, `timezone` | `'2026-07-01 12:00:00+00'::timestamptz AT TIME ZONE 'Europe/Oslo'` | `2026-07-01 14:00:00` |
 | `cardinality` | `cardinality(ARRAY[[1, 2], [3, 4]])` | `4` |
 | `array_length` | `array_length(ARRAY[[1, 2, 3], [4, 5, 6]], 2)` | `3` |
@@ -470,24 +540,27 @@ A `bytea` can stand in place of a text in `length`, `octet_length`, `bit_length`
 
 An empty array has no dimension, so `array_length(tags, 1)` is `NULL` for `{}`, where `cardinality(tags)` is `0`. `array_to_string` leaves out each `NULL`, unless a third argument says what to write for it.
 
-`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. For a `timestamptz` the day is that of the session's [time zone](#time-zones), or of one that comes as a third argument, as in `date_trunc('day', added, 'Asia/Tokyo')`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`, and for a `timestamptz` also `timezone`, `timezone_hour` and `timezone_minute`. `extract` gives a `numeric`, and `date_part` a `double precision`.
+`now()` stays the same for a whole transaction, `statement_timestamp()` is when the statement came, and `clock_timestamp()` goes on while it runs. `date_trunc` goes back to the beginning of a `millennium`, `century`, `decade`, `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. For a `timestamptz` the day is that of the session's [time zone](#time-zones), or of one that comes as a third argument, as in `date_trunc('day', added, 'Asia/Tokyo')`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`, and for a `timestamptz` also `timezone`, `timezone_hour` and `timezone_minute`. Of an `interval`, only `week` can't be a beginning, and `isoyear`, `dow`, `isodow`, `doy` and the parts of a zone are missing. `extract` gives a `numeric`, and `date_part` a `double precision`.
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
 `pg_advisory_unlock_all()` does nothing, since there are no such locks. Connection pools call it. It gives an empty text, where PostgreSQL gives a `void`.
+
+`nextval`, `currval`, `lastval`, `setval` and `pg_get_serial_sequence` are for [sequences](#sequences).
 
 These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside of each, as in `string_agg(name, ', ' ORDER BY people DESC)`. `FILTER` behind one leaves rows out of it, as in `count(*) FILTER (WHERE people > 1000000)`:
 
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real` and `double precision` |
-| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, and a `numeric` for the others |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval` |
+| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for an `interval`, and a `numeric` for the others |
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |
+| `array_agg(x)` | An array of the values, in the same way. It has each `NULL` too. Arrays become the rows of one with a dimension more |
 
 These give many rows, and only stand in `FROM`:
 
@@ -497,9 +570,39 @@ These give many rows, and only stand in `FROM`:
 | `unnest(array)`, `unnest(array, other)` and so on | The entries of the arrays, with a column for each array |
 | `generate_subscripts(array, 1)` | The numbers that the entries of an array have. The second argument is the dimension, and with `true` behind it they come backwards |
 
+## The catalog
+
+Drivers, ORMs and tools for schemas ask PostgreSQL's catalog what tables there are. LemmaDB makes the rows of it from its own definitions, as the transaction sees them:
+
+```sql run
+SELECT attname, format_type(atttypid, atttypmod), attnotnull
+FROM pg_attribute WHERE attrelid = 'city'::regclass AND attnum > 0
+ORDER BY attnum;
+
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+WHERE conrelid = 'city'::regclass ORDER BY conname;
+```
+
+These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` is empty, although there are functions. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
+
+`information_schema` is missing, and so are some tables of `pg_catalog`, such as `pg_roles` and `pg_settings`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
+
+A name gives the number of a table with `'city'::regclass`, and a number gives the name with `number::regclass`. `regtype`, `regnamespace`, `regrole` and `regproc` do the same for types, schemas, users and functions. A table can't have a column of these types, but `oid`, `name` and `"char"` are types like any other.
+
+| Function | Example | Result |
+|---|---|---|
+| `format_type` | `format_type(1043, 24)` | `character varying(20)` |
+| `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef` | `pg_get_indexdef(0)` | `NULL` |
+| `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
+| `pg_table_is_visible`, `pg_type_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
+| `pg_get_userbyid` | `pg_get_userbyid(10) = current_user` | `t` |
+| `current_schemas` | `current_schemas(true)` | `{pg_catalog,public}` |
+| `obj_description`, `col_description`, `shobj_description` | `obj_description(1259, 'pg_class')` | `NULL` |
+| `pg_is_in_recovery` | `pg_is_in_recovery()` | `f` |
+
 ## Settings
 
-`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:
+`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`, and by a `ROLLBACK TO` a savepoint from before. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:
 
 | Setting | What it takes |
 |---|---|
@@ -510,10 +613,12 @@ These give many rows, and only stand in `FROM`:
 | `TimeZone` | The name of a [time zone](#time-zones), or how many hours one is ahead of UTC |
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
 | `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` for dates written with slashes. A date in a default or a check stays the day that it was for the session that wrote it |
-| `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`. Drivers receive this setting. The `interval` type is still missing |
+| `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`: how an [interval](#intervals) is shown |
 | `work_mem` | Defaults to `4MB`. Limits the answers cached for repeated subqueries in a read, up to 256 MiB. Sorts and joins stay in memory under the existing query limits. Writes keep the answers they need for a consistent view |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
-| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done |
+| `role`, `session_authorization` | The name with which you connected, since nobody can be somebody else here. `role` can also be `none` |
+| `check_function_bodies`, `default_table_access_method`, `default_tablespace`, `jit`, `plan_cache_mode`, `row_security`, `synchronize_seqscans`, `transaction_timeout`, `xmloption` | What the files of pg_dump and some drivers set. None of the values changes anything here, and those that would are errors |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, `idle_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done |
 
 ```sql run
 SET default_transaction_isolation = 'repeatable read';
@@ -551,6 +656,28 @@ RESET TIME ZONE;
 
 The rules of the zones aren't part of LemmaDB. It reads them from the files of the system in `/usr/share/zoneinfo`, or in the folder that the environment variable `TZDIR` names, when somebody asks for a zone for the first time. After an update of these files, start the server again. LemmaDB's container has them. Where they are missing, as in some small containers, UTC, the abbreviations and the numbers work, and each other zone is an error (`22023`), also for a client that asks for it as it connects. The package is mostly called `tzdata`.
 
+## Intervals
+
+An `interval` has months, days and microseconds. They stay apart, since a month has no certain number of days, and a day on which the clocks are changed doesn't have 24 hours. So a day later is the same time on the next day in the session's [time zone](#time-zones), and 24 hours later can be another one:
+
+```sql run
+SET TIME ZONE 'America/New_York';
+SELECT timestamptz '2026-03-07 12:00' + interval '1 day' AS a_day, timestamptz '2026-03-07 12:00' + interval '24 hours' AS hours,
+  date '2026-01-30' + interval '1 month 1 day' AS a_month_and_a_day;
+RESET TIME ZONE;
+```
+
+The months count first, then the days. A day that a month doesn't have becomes its last one. The difference of two dates is a number of days, and that of two timestamps an `interval` in days and hours. `age` gives it in years, months and days.
+
+| Written as | What it means |
+|---|---|
+| `'1 year 2 months 3 days 04:05:06'`, `'1.5 hours'`, `'3 days ago'` | Numbers with units, from `microseconds` to `millennia`, and one time of hours, minutes and seconds |
+| `'P1Y2M3DT4H5M6S'` | The same in ISO 8601. It needs a letter behind each number, so `'P0001-02-03'` is an error |
+| `'1-2'` | A year and two months |
+| `INTERVAL '90' MINUTE`, `INTERVAL '1-2' YEAR TO MONTH` | The unit stands behind the text |
+
+A comparison takes a month for 30 days, and a day for 24 hours. So `interval '1 month' = interval '30 days'` is true, though both look different and do different things, and no key and no index can have an `interval`. A sum, a product or a difference that is too large is an error (`22008`).
+
 ## What is missing
 
 Each of these is refused by name:
@@ -558,10 +685,10 @@ Each of these is refused by name:
 | Refused | What to do instead |
 |---|---|
 | `ALTER TABLE city ADD CHECK (people > 0) NOT VALID` | Leave out `NOT VALID`. Then all rows have to pass |
-| `ALTER TABLE city ALTER id DROP IDENTITY`, and what else is about the numbers of a column, or its default | A new column with what you want, and an `UPDATE` that fills it |
 | `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
+| `SELECT nextval('ticket'), name FROM city ORDER BY name` | `SELECT nextval('ticket'), name FROM (SELECT name FROM city ORDER BY name) AS c`. A query in `FROM` puts the rows in order before they get their numbers |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
 | `SELECT unnest(ARRAY[1, 2])` | `SELECT * FROM unnest(ARRAY[1, 2])`, and `FROM city, unnest(tags)` for the array in each row. The same goes for `generate_series` |
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
@@ -571,29 +698,27 @@ Each of these is refused by name:
 | `SELECT (WITH a AS (SELECT c.people) SELECT * FROM a) FROM city c` | `SELECT (SELECT * FROM (SELECT c.people) AS a) FROM city c`. A query of a `WITH` can't use a column of a query around it |
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
-| `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)` |
-| `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
-| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, and for arrays of both |
+| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
+| `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb)` | `text` |
-| `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
-| `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
+| `SELECT * FROM information_schema.tables` | `SELECT * FROM pg_tables` |
 | `BEGIN READ ONLY` | `BEGIN` |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
 | `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
 | `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
 
-There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`), and so is one with a name of your own, such as `shop.customer`.
 
@@ -617,20 +742,25 @@ These run, and do something else than in PostgreSQL:
 | An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, if another one has emptied the table with `TRUNCATE` since it began, or has [written all rows of it again](#changing-tables), as a `CREATE INDEX` with other statements in its transaction does | Works, but after a `TRUNCATE`, or if PostgreSQL has written the rows again too, those from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
 | `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there. Its name is taken all the same, so `CREATE TABLE IF NOT EXISTS` fails with `42P07` |
+| `CACHE 20` for a sequence, and `log_cnt` in `SELECT * FROM ticket` | A session takes 20 numbers at once, so those of two sessions don't come in order. `log_cnt` says how many are in the log before their use | Each number is taken alone, and written to the log by itself. So `CACHE` changes nothing, and `log_cnt` is `0` |
 | Two transactions that make a table with the same name at the same time | The second fails with `23505`, for a duplicate key in PostgreSQL's own catalog | The second fails with `42P07`, since the table exists |
 | Two `CREATE INDEX` for one table at the same time, with the same name or both without one | The second fails with `23505` too | The second runs once the first is done. So it fails with `42P07`, does nothing with `IF NOT EXISTS`, or chooses another name |
+| `DROP TABLE` or `TRUNCATE … RESTART IDENTITY`, if somebody else has taken a number of the table's `serial` column and gone back to a savepoint from before | Waits until that transaction has ended | Doesn't wait |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
 | An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
 | `CLOSE ALL` or `DISCARD TEMP` as the first statement of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
-| A `SELECT` from `information_schema`, or from `pg_catalog` apart from `pg_database`, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
+| The number of a table, an index or a constraint in the catalog, its `oid` | Is the next free one, and stays the same after a `RENAME` | Follows from the name. So it is the same after a restart, a `VACUUM` or an `ALTER TABLE`, and also if a table is dropped and made again. A `RENAME` gives another one |
+| A `CHECK` in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric` |
+| Whom a table belongs to, in the catalog | The user who made it | Whoever asks |
+| A `SELECT` from a table of the catalog that LemmaDB lacks, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for some words behind which somebody presses Tab |
+| `INSERT INTO pg_class` and other changes of the catalog | A superuser can make them | Are refused with `42501` |
 | An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it |
 | An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
-| An error inside of a query in `FROM` or in a `WITH`, in a row or a column that the query around it doesn't use | Often isn't met, since only what is used is worked out | Ends the statement |
+| An error in a row or a column that the rest of the statement doesn't use, such as one of a query in `FROM` or in a `WITH`, or of a table that is joined with an empty one | Often isn't met, since only what is used is worked out | Ends the statement, unless it is on the right side of a join, an `INTERSECT` or an `EXCEPT` that has no rows on its left |
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
-| `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
 Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ. So can what follows from it, such as the last digit of a `sum` of `double precision`, or whether `UPDATE t SET id = id + 1` meets a key that is still taken.

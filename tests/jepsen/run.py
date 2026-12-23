@@ -22,7 +22,7 @@ from machine import describe, said  # noqa: E402
 from servers import LemmaDB, Postgres, lemmadb_program, postgres_program  # noqa: E402
 
 LEVELS = ["read-committed", "repeatable-read"]
-# How a transaction adds to a list that may not be there yet. LemmaDB has no savepoints, so a refused INSERT ends it.
+# How a transaction adds to a list that may not be there yet. A refused INSERT ends it, since it sets no savepoints.
 WRITES = {"upsert": "on-conflict", "insert": "update-insert-update"}
 
 

@@ -2,7 +2,7 @@
 
 use super::ast::*;
 use super::lex::{Class, class};
-use super::parse::{AND, BARE, CAST, COMPARE, IS, MATCH, NOT, OR, OTHER, SIGN, is_special};
+use super::parse::{AND, BARE, CAST, COLLATE, COMPARE, IS, MATCH, NOT, OR, OTHER, SERIALS, SIGN, is_special};
 use super::types::{Math, Type};
 use std::fmt::{Display, Formatter, Result};
 
@@ -91,16 +91,21 @@ impl Display for Statement {
             Statement::SetIsolation(isolation) => write!(out, "SET TRANSACTION ISOLATION LEVEL {isolation}"),
             Statement::Commit => out.write_str("COMMIT"),
             Statement::Rollback => out.write_str("ROLLBACK"),
+            Statement::Savepoint(name) => write!(out, "SAVEPOINT {name}"),
+            Statement::RollbackTo(name) => write!(out, "ROLLBACK TO SAVEPOINT {name}"),
+            Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
             Statement::CreateTable(create) => create.fmt(out),
             Statement::CreateTableAs(create) => create.fmt(out),
             Statement::CreateIndex(create) => create.fmt(out),
+            Statement::CreateSequence(create) => {
+                write!(out, "CREATE SEQUENCE {}{}", when(create.if_not_exists, "IF NOT EXISTS "), create.name)?;
+                out.write_str(&told(&create.options))
+            }
             Statement::AlterTable(alter) => alter.fmt(out),
-            Statement::DropTable(drop) => write!(out, "DROP TABLE {drop}"),
-            Statement::DropIndex(drop) => write!(out, "DROP INDEX {drop}"),
+            Statement::Drop(drop) => drop.fmt(out),
             Statement::CreateSchema(lenient) => {
                 write!(out, "CREATE SCHEMA {}public", when(*lenient, "IF NOT EXISTS "))
             }
-            Statement::DropSchema(drop) => write!(out, "DROP SCHEMA {drop}"),
             Statement::Truncate(names, restarts) => {
                 write!(out, "TRUNCATE {}{}", list(names), when(*restarts, " RESTART IDENTITY"))
             }
@@ -180,7 +185,7 @@ impl CreateTable {
 
 impl Display for AlterTable {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        let what = if self.is_index { "INDEX" } else { "TABLE" };
+        let what = self.what.to_uppercase();
         write!(out, "ALTER {what} {}{} {}", when(self.if_exists, "IF EXISTS "), self.name, list(&self.actions))
     }
 }
@@ -194,7 +199,9 @@ impl Display for Action {
                 let parts = Vec::from_iter(columns.chain(part.constraints(!part.columns.is_empty())));
                 write!(out, "ADD {}{}", when(part.if_not_exists, "COLUMN IF NOT EXISTS "), parts.join(" "))
             }
-            Action::DropColumn(name, if_exists) => write!(out, "DROP COLUMN {}{name}", exists(*if_exists)),
+            Action::DropColumn(name, if_exists, cascades) => {
+                write!(out, "DROP COLUMN {}{name}{}", exists(*if_exists), when(*cascades, " CASCADE"))
+            }
             Action::DropConstraint(name, if_exists) => write!(out, "DROP CONSTRAINT {}{name}", exists(*if_exists)),
             Action::Default(name, None) => write!(out, "ALTER COLUMN {name} DROP DEFAULT"),
             Action::Default(name, Some(value)) => write!(out, "ALTER COLUMN {name} SET DEFAULT {value}"),
@@ -203,7 +210,24 @@ impl Display for Action {
             Action::Type(name, kind, using) => {
                 write!(out, "ALTER COLUMN {name} SET DATA TYPE {kind}{}", clause("USING", using))
             }
+            Action::Identify(name, identity, options) => {
+                write!(out, "ALTER COLUMN {name} ADD{}", generated(*identity, options))
+            }
+            Action::DropIdentity(name, if_exists) => {
+                write!(out, "ALTER COLUMN {name} DROP IDENTITY{}", when(*if_exists, " IF EXISTS"))
+            }
+            Action::Tell(name, identity, options) => {
+                write!(out, "ALTER COLUMN {name}")?;
+                identity.iter().try_for_each(|it| write!(out, " SET GENERATED {}", always(*it)))?;
+                options.iter().try_for_each(|option| {
+                    write!(out, " {}{option}", when(!matches!(option, Counting::Restart(_)), "SET "))
+                })
+            }
+            Action::Owner(role) => {
+                write!(out, "OWNER TO {}", role.as_ref().map_or("CURRENT_USER".to_string(), Name::to_string))
+            }
             Action::Rename(new) => write!(out, "RENAME TO {new}"),
+            Action::Count(options) => out.write_str(told(options).trim_start()),
             Action::RenameColumn(name, new) => write!(out, "RENAME COLUMN {name} TO {new}"),
             Action::RenameConstraint(name, new) => write!(out, "RENAME CONSTRAINT {name} TO {new}"),
         }
@@ -212,15 +236,57 @@ impl Display for Action {
 
 impl Display for ColumnDef {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        write!(out, "{} {}{}", self.name, self.kind, when(self.not_null, " NOT NULL"))?;
+        let serial = SERIALS.iter().find(|(_, kind)| self.identity == Some(Identity::Serial) && *kind == self.kind);
+        match serial {
+            Some((names, _)) => write!(out, "{} {}", self.name, names.split('|').next().unwrap_or_default())?,
+            None => write!(out, "{} {}", self.name, self.kind)?,
+        }
+        if self.not_null && (serial.is_none() || self.label.is_some()) {
+            write!(out, "{} NOT NULL", clause("CONSTRAINT", &self.label))?;
+        }
         if let Some(default) = &self.default {
             write!(out, " DEFAULT {}", Operand(default, COMPARE))?;
         }
-        out.write_str(match self.identity {
-            None => "",
-            Some(Identity::Always) => " GENERATED ALWAYS AS IDENTITY",
-            Some(Identity::ByDefault) => " GENERATED BY DEFAULT AS IDENTITY",
-        })
+        match self.identity {
+            None | Some(Identity::Serial) => Ok(()),
+            Some(identity) => out.write_str(&generated(identity, &self.options)),
+        }
+    }
+}
+
+/// What makes a column an identity, with a space in front
+fn generated(identity: Identity, options: &[Counting]) -> String {
+    let options = if options.is_empty() { String::new() } else { format!(" ({})", told(options).trim_start()) };
+    format!(" GENERATED {} AS IDENTITY{options}", always(identity))
+}
+
+fn always(identity: Identity) -> &'static str {
+    if identity == Identity::Always { "ALWAYS" } else { "BY DEFAULT" }
+}
+
+/// What a sequence is told, each with a space in front
+fn told(options: &[Counting]) -> String {
+    options.iter().map(|option| format!(" {option}")).collect()
+}
+
+impl Display for Counting {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        match self {
+            Counting::As(kind) => write!(out, "AS {kind}"),
+            Counting::By(by) => write!(out, "INCREMENT BY {by}"),
+            Counting::Least(None) => out.write_str("NO MINVALUE"),
+            Counting::Least(Some(least)) => write!(out, "MINVALUE {least}"),
+            Counting::Most(None) => out.write_str("NO MAXVALUE"),
+            Counting::Most(Some(most)) => write!(out, "MAXVALUE {most}"),
+            Counting::Start(start) => write!(out, "START WITH {start}"),
+            Counting::Cycles(yes) => write!(out, "{}CYCLE", when(!yes, "NO ")),
+            Counting::Cache(count) => write!(out, "CACHE {count}"),
+            Counting::Restart(None) => out.write_str("RESTART"),
+            Counting::Restart(Some(number)) => write!(out, "RESTART WITH {number}"),
+            Counting::Owner(None) => out.write_str("OWNED BY NONE"),
+            Counting::Owner(Some((table, column))) => write!(out, "OWNED BY {table}.{column}"),
+            Counting::Called(name) => write!(out, "SEQUENCE NAME {name}"),
+        }
     }
 }
 
@@ -236,13 +302,17 @@ impl Display for CreateIndex {
 
 impl Display for Drop {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        write!(out, "{}{}", when(self.if_exists, "IF EXISTS "), list(&self.names))
+        let (exists, cascade) = (when(self.if_exists, "IF EXISTS "), when(self.cascades, " CASCADE"));
+        write!(out, "DROP {} {exists}{}{cascade}", self.what.to_uppercase(), list(&self.names))
     }
 }
 
 impl Display for Insert {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         write!(out, "INSERT INTO {}{}{}", self.table, clause("AS", &self.alias), tuple(&self.columns))?;
+        if let Some(system) = self.overriding {
+            write!(out, " OVERRIDING {} VALUE", if system { "SYSTEM" } else { "USER" })?;
+        }
         match &self.rows {
             Rows::Defaults => out.write_str(" DEFAULT VALUES")?,
             Rows::Select(select) => write!(out, " {select}")?,
@@ -315,6 +385,9 @@ impl Select {
     /// `SELECT` with its clauses up to HAVING
     fn fmt_one(&self, out: &mut Formatter<'_>) -> Result {
         out.write_str(if self.distinct { "SELECT DISTINCT" } else { "SELECT" })?;
+        if !self.distinct_on.is_empty() {
+            write!(out, " DISTINCT ON{}", tuple(&self.distinct_on))?;
+        }
         if !self.items.is_empty() {
             write!(out, " {}", list(&self.items))?;
         }
@@ -413,6 +486,7 @@ fn level(expr: &Expr) -> u8 {
         Node::In(..) | Node::InQuery(..) | Node::Between(..) | Node::Like(..) => MATCH,
         Node::Prefix(..) | Node::Int(..0) => SIGN,
         Node::Decimal(number) if number.starts_with('-') => SIGN,
+        Node::Collate(..) => COLLATE,
         Node::Cast(..) => CAST,
         _ => u8::MAX,
     }
@@ -444,6 +518,7 @@ impl Display for Expr {
                 write!(out, "{}{}", if *math == Math::Not { "~" } else { "-" }, Operand(inner, CAST))
             }
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
+            Node::Collate(inner, name) => write!(out, "{} COLLATE {name}", Operand(inner, COLLATE)),
             Node::Binary(operator, left, right) => {
                 let (text, level) = operator.written();
                 let (before, behind) = match level {

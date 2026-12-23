@@ -115,6 +115,23 @@ func main() {
 	must(db.QueryRow(ctx, "SELECT count FROM item WHERE id = 1").Scan(&lamp.Count))
 	expect("count", lamp.Count, int32(7))
 
+	// A transaction inside of another one is a savepoint, and an error there takes back nothing else.
+	must(pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		for _, name := range []string{"lamp", "chair"} {
+			err := pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error {
+				if _, err := inner.Exec(ctx, "UPDATE item SET count = count + 1 WHERE id = 1"); err != nil {
+					return err
+				}
+				_, err := inner.Exec(ctx, "INSERT INTO item (name) VALUES ($1)", name)
+				return err
+			})
+			expect("whether the name "+name+" was taken", errors.As(err, &refused), name == "lamp")
+		}
+		return nil
+	}))
+	must(db.QueryRow(ctx, "SELECT count FROM item WHERE id = 1").Scan(&lamp.Count))
+	expect("count", lamp.Count, int32(8))
+
 	_, err = db.Exec(ctx, "DROP TABLE item")
 	must(err)
 	must(db.Close(ctx))

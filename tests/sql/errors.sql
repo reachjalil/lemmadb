@@ -37,6 +37,26 @@ SELECT prune(1);
 SELECT length(1, 2);
 SELECT length();
 
+-- If one or two columns are called nearly so, a hint names them.
+SELECT heigt FROM tree;
+SELECT t.hieght, t.kind FROM tree t;
+SELECT knd FROM tree a JOIN tree b USING (id);
+SELECT b.knd FROM tree a, tree b;
+SELECT knd FROM tree a, tree b, tree c;
+SELECT xxxheight FROM tree;
+SELECT xxxxheight FROM tree;
+SELECT kinder FROM tree;
+SELECT kinderx FROM tree;
+SELECT iid, i, idd FROM tree;
+SELECT i FROM tree;
+SELECT "Kind" FROM tree;
+SELECT (SELECT heigt FROM (SELECT 1 AS n) AS q) FROM tree;
+SELECT kin FROM (VALUES (1)) AS v (kind);
+UPDATE tree SET height = hight + 1;
+UPDATE tree SET hight = height + 1;
+DELETE FROM tree WHERE kinds = 'oak' RETURNING id;
+CREATE TABLE forest (id int, tree int CHECK (trees > 0));
+
 -- Case folds unless there are quotes.
 SELECT ID, "id", Tree.Kind FROM TREE;
 SELECT "ID" FROM tree;

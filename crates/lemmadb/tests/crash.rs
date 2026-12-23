@@ -417,6 +417,13 @@ fn everything(db: &Database) -> String {
         me.run("ROLLBACK").unwrap();
         all += &format!("{table:?} {indexes:?} {rows:?} {again:?}\n");
     }
+    // Whether the last number was given is written behind the number, and says nothing about the next one.
+    let next = "SELECT last_value + CASE WHEN is_called THEN 1 ELSE 0 END FROM";
+    let found = &me.run("SELECT name, sql FROM lemma_schema WHERE sql LIKE 'CREATE SEQUENCE%'").unwrap()[0];
+    for own in 0..found.rows.len() {
+        let [name, sql] = [0, 1].map(|column| found.text(own, column).unwrap());
+        all += &format!("{sql} {:?}\n", numbers(db, &format!("{next} {name}")));
+    }
     all
 }
 
@@ -447,6 +454,15 @@ fn a_crash_takes_back_only_the_numbers_of_open_transactions() {
         (true, "INSERT INTO t (n) VALUES (4) ON CONFLICT DO NOTHING", 8),
         (true, "BEGIN; INSERT INTO t (n) VALUES (6)", 8),
         (true, "INSERT INTO t (n) VALUES (7); COMMIT", 10),
+        (true, "SELECT nextval('t_id_seq')", 11),
+        (true, "BEGIN; SELECT nextval('t_id_seq')", 11),
+        // A new definition needs a table of the engine, which goes to the log with all that is before it.
+        (true, "ALTER SEQUENCE t_id_seq RESTART WITH 50", 12),
+        (true, "SELECT nextval('t_id_seq'); ROLLBACK", 12),
+        (true, "ALTER SEQUENCE t_id_seq RESTART WITH 50", 50),
+        (true, "SELECT setval('t_id_seq', 60, false)", 60),
+        (true, "BEGIN; SELECT nextval('t_id_seq'); TRUNCATE t RESTART IDENTITY", 61),
+        (true, "ROLLBACK", 61),
     ] {
         let done = if is_mine { &mut me } else { &mut other }.run(sql);
         assert_eq!(done.is_err(), is_mine && sql == insert, "{sql}");
@@ -544,7 +560,15 @@ fn a_crash_leaves_a_statement_whole_or_not_at_all() {
         "DROP INDEX b_n_idx",
         "VACUUM",
         "CREATE TABLE d AS SELECT id, s FROM a WHERE n = 5",
-        "TRUNCATE a, b",
+        "CREATE SEQUENCE s START WITH 5 OWNED BY b.n",
+        "SELECT nextval('s')",
+        "SELECT setval('s', 50, false)",
+        "ALTER TABLE b ALTER n SET DEFAULT nextval('s')",
+        "ALTER SEQUENCE b_k_seq MAXVALUE 99",
+        "ALTER SEQUENCE s RESTART WITH 7",
+        "ALTER SEQUENCE s RENAME TO r",
+        "VACUUM",
+        "TRUNCATE a, b RESTART IDENTITY",
         "DROP TABLE b, c",
         "INSERT INTO a (s) VALUES ('four')",
     ] {

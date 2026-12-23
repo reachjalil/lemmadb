@@ -18,9 +18,12 @@
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
 //! | `define` | CREATE, ALTER, DROP and TRUNCATE |
+//! | `sequence` | What counts for `nextval`, `serial` and identities |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
+//! | `savepoint` | SAVEPOINT, ROLLBACK TO and RELEASE |
 //! | `settings` | SET and SHOW |
+//! | `system` | PostgreSQL's catalog, made from this one |
 
 mod arrays;
 pub mod ast;
@@ -35,10 +38,13 @@ mod lex;
 pub mod parse;
 mod print;
 mod run;
+mod savepoint;
 mod select;
+mod sequence;
 mod settings;
 mod subquery;
 mod sums;
+mod system;
 mod text;
 pub mod types;
 mod with;
@@ -55,6 +61,7 @@ pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::{compare, copy_value};
 use run::{Transaction, Work};
+use savepoint::Savepoints;
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
 use std::mem;
@@ -76,7 +83,7 @@ pub enum Status {
     Idle,
     /// In a transaction
     Open,
-    /// In a transaction that has failed, and only ROLLBACK is taken
+    /// In a transaction that has failed, and only ROLLBACK and ROLLBACK TO are taken
     Failed,
 }
 
@@ -97,12 +104,14 @@ pub struct Connection {
     login: Arc<Login>,
     state: State,
     isolation: Isolation,
-    /// When the transaction began, which is what `now()` gives
+    /// When the transaction began, which is what `now()` gives, and when the client's message came
     now: i64,
+    came: i64,
     /// Once the transaction has taken a snapshot, its isolation can't change.
     has_begun: bool,
     /// The engine's transaction, if the next statement needs the same one
     transaction: Option<Transaction>,
+    pub(crate) savepoints: Savepoints,
     /// The tables that it has looked up
     known: Known,
     settings: Arc<Settings>,
@@ -192,8 +201,10 @@ impl Connection {
             state: State::Idle,
             isolation: Isolation::ReadCommitted,
             now: 0,
+            came: 0,
             has_begun: false,
             transaction: None,
+            savepoints: Savepoints::default(),
             before: Arc::default(),
             limits: Limits::default(),
             statements: HashMap::new(),
@@ -230,34 +241,45 @@ impl Connection {
     /// Like `run`, but hands out each answer as it comes, so those before an error aren't lost. The last
     /// one comes after the commit is durable.
     pub fn run_each(&mut self, sql: &str, each: &mut dyn FnMut(Answer)) -> Result<(), Error> {
-        self.limits.forget();
+        self.begin_message();
         let statements = self.read(sql)?;
         let count = statements.len();
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
             let call = Call { literals: None, params: &[], values: &[], columns: None, is_alone, is_last };
-            each(self.step(statement, call).map_err(|error| self.failed(error))?);
+            each(self.step(statement, call).map_err(|error| self.refused(sql, error))?);
         }
         Ok(())
     }
 
-    /// The statements of a text. If it can't be read, an open transaction fails as after any error, unless the text is
-    /// a query of PostgreSQL's catalog. `psql` sends one for each Tab and shows nothing of it, so nobody would know why
-    /// the transaction is lost. It changes nothing, so the transaction lacks nothing without it.
+    /// All that a message has us do is at the same time. A request to stop the one before comes too late now.
+    fn begin_message(&mut self) {
+        self.limits.forget();
+        self.came = now();
+    }
+
+    /// The statements of a text
     fn read(&mut self, sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
         self.notices.clear();
         let statements = parse::parse_with_notices(sql, &mut self.notices);
         self.settings.filter(&mut self.notices);
-        statements.map_err(|error| {
-            let goes_on = self.state == State::Open && parse::is_catalog_query(sql, &error);
-            if goes_on { error } else { self.failed(error) }
-        })
+        statements.map_err(|error| self.refused(sql, error))
+    }
+
+    /// Ends the transaction after this error as `failed` does, unless the text is a query of PostgreSQL's catalog that
+    /// LemmaDB refuses. `psql` sends one for each Tab and shows nothing of it, so nobody would know why the transaction
+    /// is lost. It changes nothing, so the transaction lacks nothing without it.
+    fn refused(&mut self, sql: &str, error: Error) -> Error {
+        let goes_on = self.state == State::Open && parse::is_catalog_query(sql, &error);
+        if goes_on { error } else { self.failed(error) }
     }
 
     /// Keeps notices that no answer has, for the next answer or for the error that comes instead.
     fn tell(&mut self, notices: Vec<Error>) {
-        self.notices.extend(notices);
-        self.settings.filter(&mut self.notices);
+        if !notices.is_empty() {
+            self.notices.extend(notices);
+            self.settings.filter(&mut self.notices);
+        }
     }
 
     /// Reads one statement and settles its types. A parameter without a type gets one from where it stands.
@@ -269,13 +291,13 @@ impl Connection {
     /// Like `prepare`, but gives `None` for a text without a statement. That is no error, which would end an
     /// open transaction: drivers send such a text at any time, to see if the server is there.
     pub fn prepare_any(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
-        self.limits.forget();
+        self.begin_message();
         let mut statements = self.read(sql)?;
         let several = Error::new("42601", "cannot insert multiple commands into a prepared statement");
         let last = statements.pop().map(|(_, statement)| statement);
         let prepared =
             if statements.is_empty() { last.map(|it| self.describe(it, params)) } else { Some(Err(several)) };
-        prepared.transpose().map_err(|error| self.failed(error))
+        prepared.transpose().map_err(|error| self.refused(sql, error))
     }
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
@@ -305,7 +327,7 @@ impl Connection {
                 if columns.is_err() {
                     turn.rest_on_all();
                 }
-                self.keep(&mut turn, transaction, columns.is_ok())?;
+                self.keep(&mut turn, transaction, is_whole_after(&statement, &columns))?;
                 turn.answer()?;
             }
             columns?
@@ -324,7 +346,7 @@ impl Connection {
     pub(crate) fn describe_again(&mut self, text: &PreparedText) -> Result<(), Error> {
         let is_old = |prepared: &&Prepared| prepared.seen.load(Ordering::Relaxed) != self.store.defined();
         let Some(prepared) = text.prepared.as_ref().filter(is_old) else { return Ok(()) };
-        self.limits.forget();
+        self.begin_message();
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();
         let now = self.describe(prepared.statement.clone(), &params);
         let now = now.and_then(|now| if now.columns == prepared.columns { Ok(now) } else { Err(other_columns()) });
@@ -353,7 +375,7 @@ impl Connection {
     }
 
     fn call(&mut self, prepared: &Prepared, params: &[Value], is_last: bool) -> Result<Answer, Error> {
-        self.limits.forget();
+        self.begin_message();
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
             let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
@@ -371,11 +393,12 @@ impl Connection {
 
     /// Ends the transaction as an error in a statement does, for an error that this session can't know of,
     /// such as a wrong message of the protocol. What `execute` started is rolled back, and after a BEGIN
-    /// only ROLLBACK is taken. Without a transaction this does nothing. An error says that the disk has failed. The next
-    /// start can give the numbers of `serial` columns again then that the transaction has got, so this error matters more.
+    /// only ROLLBACK and ROLLBACK TO are taken. Without a transaction this does nothing. An error says that the disk has
+    /// failed. The next start can give the numbers of `serial` columns again then that the transaction has got, so this
+    /// error matters more.
     pub fn fail(&mut self) -> Result<(), Error> {
         let is_open = matches!(self.state, State::Open | State::Failed);
-        let done = self.rollback();
+        let done = if self.savepoints.is_empty() { self.rollback() } else { self.go_back() };
         if is_open {
             self.state = State::Failed;
         }
@@ -403,9 +426,14 @@ impl Connection {
         Ok(tables)
     }
 
-    /// How long the client may do nothing, if a transaction is open.
-    pub(crate) fn patience(&self) -> Option<Duration> {
-        self.settings.time("idle_in_transaction_session_timeout").filter(|_| self.status() != Status::Idle)
+    /// How long the client may do nothing now, and the error with which its session ends after that.
+    pub(crate) fn patience(&self) -> Option<(Duration, Error)> {
+        let (name, code, idle) = match self.status() {
+            Status::Idle => ("idle_session_timeout", "57P05", "idle-session"),
+            _ => ("idle_in_transaction_session_timeout", "25P03", "idle-in-transaction"),
+        };
+        let time = self.settings.time(name)?;
+        Some((time, Error::new(code, format!("terminating connection due to {idle} timeout"))))
     }
 
     pub fn status(&self) -> Status {
@@ -432,9 +460,10 @@ impl Connection {
         &self.settings
     }
 
-    /// Once a transaction has failed, only the statement that ends it can run.
+    /// Once a transaction has failed, only a statement that ends it or takes back what has failed can run.
     pub(crate) fn check_state(&self, statement: Option<&Statement>) -> Result<(), Error> {
-        if self.state != State::Failed || matches!(statement, Some(Statement::Commit | Statement::Rollback)) {
+        let is_end = matches!(statement, Some(Statement::Commit | Statement::Rollback | Statement::RollbackTo(_)));
+        if self.state != State::Failed || is_end {
             return Ok(());
         }
         let message = "current transaction is aborted, commands ignored until end of transaction block";
@@ -443,9 +472,9 @@ impl Connection {
 
     /// How dates and times are read and printed now
     pub(crate) fn style(&self) -> Style {
-        // A transaction would begin at this moment.
-        let now = if self.state == State::Idle { now() } else { self.now };
-        Style { now, ..self.settings.style() }
+        // Without a transaction, one would begin with this message.
+        let now = if self.state == State::Idle { self.came } else { self.now };
+        Style { now, came: self.came, ..self.settings.style() }
     }
 
     /// What the expressions of a statement can ask for
@@ -469,6 +498,9 @@ impl Connection {
         let mut answer = match statement {
             Statement::Begin(words, isolation) => self.begin(words, *isolation)?,
             Statement::Commit | Statement::Rollback => self.end(*statement == Statement::Commit)?,
+            Statement::Savepoint(name) => self.set_savepoint(name)?,
+            Statement::RollbackTo(name) => self.rollback_to(name)?,
+            Statement::Release(name) => self.release(name)?,
             Statement::SetIsolation(isolation) => {
                 let notice = Error::new("25P01", "SET TRANSACTION can only be used in transaction blocks");
                 self.set_isolation(*isolation)?;
@@ -482,7 +514,7 @@ impl Connection {
             Statement::Reset(name) => {
                 match name {
                     Some(name) => self.set(&name.text, None)?,
-                    None => Arc::make_mut(&mut self.settings).reset(),
+                    None => Arc::make_mut(&mut self.settings).reset(false),
                 }
                 tagged("RESET", None)
             }
@@ -498,8 +530,15 @@ impl Connection {
                 self.take_snapshot()?;
                 self.deallocate(name.as_ref())?
             }
-            Statement::Nothing(_, tag) => tagged(tag, None),
-            Statement::CreateSchema(_) | Statement::DropSchema(_) => {
+            Statement::Nothing(text, tag) => {
+                match *text {
+                    "discard sequences" => drop(self.known.given.take()),
+                    "close all" => self.savepoints.close(0),
+                    _ => {}
+                }
+                tagged(tag, None)
+            }
+            Statement::CreateSchema(_) | Statement::Drop(ast::Drop { what: "schema", .. }) => {
                 self.take_snapshot()?;
                 define::schema(statement)?
             }
@@ -508,7 +547,8 @@ impl Connection {
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
             }
             Statement::DiscardAll => {
-                Arc::make_mut(&mut self.settings).reset();
+                Arc::make_mut(&mut self.settings).reset(true);
+                self.known.given.take();
                 self.deallocate(None)?;
                 // An error in the next statement of a pipeline doesn't take this back.
                 self.commit()?;
@@ -520,7 +560,7 @@ impl Connection {
                 self.tell(looked.notices);
                 vacuum(&self.store, &self.limits)?
             }
-            Statement::DropIndex(drop) if is_alone && is_last => {
+            Statement::Drop(drop) if drop.what == "index" && is_alone && is_last => {
                 let is_open = self.settings.is_open();
                 let notices = compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)?;
                 Answer { notices, ..tagged("DROP INDEX", None) }
@@ -549,7 +589,7 @@ impl Connection {
 
     fn start(&mut self) {
         self.state = State::Implicit;
-        self.now = now();
+        self.now = self.came;
         self.isolation = self.settings.isolation();
         self.has_begun = false;
         self.before = self.settings.clone();
@@ -631,6 +671,10 @@ impl Connection {
         if self.has_begun && isolation != self.isolation {
             return Err(settings::too_late());
         }
+        if !self.savepoints.is_empty() && isolation != self.isolation {
+            let message = "SET TRANSACTION ISOLATION LEVEL must not be called in a subtransaction";
+            return Err(Error::new("25001", message));
+        }
         self.isolation = isolation;
         Ok(())
     }
@@ -650,6 +694,7 @@ impl Connection {
 
     fn commit(&mut self) -> Result<(), Error> {
         self.state = State::Idle;
+        self.savepoints.end();
         let Some(transaction) = self.transaction.take() else { return Ok(()) };
         let store = self.store.clone();
         let turn = store.enter()?;
@@ -687,6 +732,7 @@ impl Connection {
             self.settings = self.before.clone();
         }
         self.state = State::Idle;
+        self.savepoints.end();
         let Some(transaction) = self.transaction.take() else { return Ok(()) };
         let store = self.store.clone();
         let mut turn = store.enter()?;
@@ -742,12 +788,20 @@ impl Connection {
         }
         turn.pass(&self.limits, &mut None)?;
         let repeatable = self.isolation == Isolation::RepeatableRead;
-        Ok(Transaction::begin(turn, repeatable))
+        let transaction = Transaction::begin(turn, repeatable);
+        self.savepoints.begin(&transaction, turn);
+        Ok(transaction)
     }
 
     /// Keeps a transaction for the next statement of the session, if there is one to come that needs it. Otherwise it
-    /// ends here. For as long as the client does nothing, it would only be in the way of whoever has to be alone.
+    /// ends here. For as long as the client does nothing, it would only be in the way of whoever has to be alone. After
+    /// an error it goes back to its newest savepoint, or ends if it has none.
     fn keep(&mut self, turn: &mut Turn, transaction: Transaction, goes_on: bool) -> Result<(), Error> {
+        if !goes_on && !self.savepoints.is_empty() {
+            self.transaction = Some(transaction);
+            turn.leave_others()?;
+            return self.go_back_in(turn);
+        }
         self.transaction = None;
         if goes_on && self.state != State::Idle && transaction.is_needed() {
             self.transaction = Some(transaction);
@@ -789,7 +843,7 @@ impl Connection {
         let Work { mut turn, transaction, known, context, notices, .. } = work;
         self.known = known;
         // EXPLAIN runs a query too, but only to say how.
-        if !matches!(statement, Statement::Explain(_)) {
+        if answer.is_ok() && !matches!(statement, Statement::Explain(_)) {
             self.settings = context.settings.into_inner();
         }
         // An answer has them already, and an error leaves them.
@@ -805,8 +859,9 @@ impl Connection {
             if answer.is_err() {
                 turn.rest_on_all();
             }
-            self.keep(&mut turn, transaction, answer.is_ok())?;
-            let is_due = answer.is_err() && compact::is_due(&store, &turn);
+            self.keep(&mut turn, transaction, is_whole_after(statement, &answer))?;
+            // A shorter log has to wait until no transaction is open, and this one can be behind a savepoint.
+            let is_due = answer.is_err() && self.transaction.is_none() && compact::is_due(&store, &turn);
             turn.answer()?;
             self.shorten(is_due);
         }
@@ -842,10 +897,16 @@ pub(crate) fn no_statement(name: &str) -> Error {
 /// Whether a statement can share the engine with others. EXPLAIN of a write waits for its table as the write does.
 fn only_reads(statement: &Statement) -> bool {
     match statement {
-        Statement::Select(_) => true,
+        Statement::Select(select) => !select.counts,
         Statement::Explain(explained) => only_reads(explained),
         _ => false,
     }
+}
+
+/// Whether a transaction can go on after this. A query that LemmaDB refuses has changed nothing, and `refused` says
+/// what becomes of the transaction then.
+fn is_whole_after<T>(statement: &Statement, outcome: &Result<T, Error>) -> bool {
+    outcome.as_ref().err().is_none_or(|error| error.code == "0A000" && matches!(statement, Statement::Select(_)))
 }
 
 /// An answer that is only a tag, and perhaps a notice
@@ -871,20 +932,21 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
         let counts = format!("{} parameters were given, but the statement has {}", values.len(), types.len());
         return Err(Error::new("08P01", counts));
     }
-    for (at, (kind, value)) in types.iter().zip(values).enumerate() {
+    for (at, (own, value)) in types.iter().zip(values).enumerate() {
+        let kind = &own.outside();
         let is_right = match value {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
-            // Only one string of bytes stands for each number and each array, and that is what its text gives.
-            Value::Text(_) if *kind == NUMERIC || kind.element().is_some() => {
+            // Only one string of bytes stands for each of these, and that is what its text gives.
+            Value::Text(_) if matches!(*kind, NUMERIC | Type::Interval | Type::Array(_)) => {
                 kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
             }
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,
             Value::Int(_) => matches!(kind.size(), 2 | 4 | 8),
         };
         if !is_right {
-            return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, kind.name())));
+            return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, own.name())));
         }
         kind.fits(copy_value(value))?;
     }

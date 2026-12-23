@@ -1,0 +1,551 @@
+-- DISTINCT ON keeps the first row of each group in the order of ORDER BY.
+CREATE TABLE visit (id int PRIMARY KEY, city text, day date, people int, cost numeric, code char(3));
+INSERT INTO visit VALUES (1, 'Rome', '2026-01-03', 4, 1.0, 'a'), (2, 'Oslo', '2026-01-01', 9, 1.00, 'a  '), (3, 'Rome', '2026-01-01', 4, 2.5, 'b'),
+    (4, 'Oslo', '2026-01-05', 1, NULL, NULL), (5, NULL, '2026-01-02', 7, 2.50, 'b'), (6, 'Bern', NULL, NULL, 1, 'c'),
+    (7, 'Rome', NULL, 2, NULL, 'a'), (8, NULL, '2026-01-02', 7, 0, NULL), (9, 'Bern', '2026-01-09', 3, 0.0, 'c');
+SELECT DISTINCT ON (city) * FROM visit ORDER BY city, id;
+ id | city |    day     | people | cost | code 
+----+------+------------+--------+------+------
+  6 | Bern |            |        |    1 | c  
+  2 | Oslo | 2026-01-01 |      9 | 1.00 | a  
+  1 | Rome | 2026-01-03 |      4 |  1.0 | a  
+  5 |      | 2026-01-02 |      7 | 2.50 | b  
+(4 rows)
+
+SELECT DISTINCT ON (city) * FROM visit ORDER BY city, id DESC;
+ id | city |    day     | people | cost | code 
+----+------+------------+--------+------+------
+  9 | Bern | 2026-01-09 |      3 |  0.0 | c  
+  4 | Oslo | 2026-01-05 |      1 |      | 
+  7 | Rome |            |      2 |      | a  
+  8 |      | 2026-01-02 |      7 |    0 | 
+(4 rows)
+
+SELECT DISTINCT ON (city) city, day, id FROM visit ORDER BY city DESC, day DESC NULLS LAST, id;
+ city |    day     | id 
+------+------------+----
+      | 2026-01-02 |  5
+ Rome | 2026-01-03 |  1
+ Oslo | 2026-01-05 |  4
+ Bern | 2026-01-09 |  9
+(4 rows)
+
+SELECT DISTINCT ON (city) city, day, id FROM visit ORDER BY city NULLS FIRST, day, id;
+ city |    day     | id 
+------+------------+----
+      | 2026-01-02 |  5
+ Bern | 2026-01-09 |  9
+ Oslo | 2026-01-01 |  2
+ Rome | 2026-01-01 |  3
+(4 rows)
+
+SELECT DISTINCT ON (city) city FROM visit;
+ city 
+------
+ Bern
+ Oslo
+ Rome
+ 
+(4 rows)
+
+SELECT DISTINCT ON (city) city FROM visit ORDER BY city DESC NULLS LAST;
+ city 
+------
+ Rome
+ Oslo
+ Bern
+ 
+(4 rows)
+
+SELECT DISTINCT ON (city) people FROM visit ORDER BY city, people;
+ people 
+--------
+      3
+      1
+      2
+      7
+(4 rows)
+
+SELECT DISTINCT ON (city, people) city, people, id FROM visit ORDER BY city, people, id;
+ city | people | id 
+------+--------+----
+ Bern |      3 |  9
+ Bern |        |  6
+ Oslo |      1 |  4
+ Oslo |      9 |  2
+ Rome |      2 |  7
+ Rome |      4 |  1
+      |      7 |  5
+(7 rows)
+
+SELECT DISTINCT ON (people, city) city, people, id FROM visit ORDER BY city, people, id;
+ city | people | id 
+------+--------+----
+ Bern |      3 |  9
+ Bern |        |  6
+ Oslo |      1 |  4
+ Oslo |      9 |  2
+ Rome |      2 |  7
+ Rome |      4 |  1
+      |      7 |  5
+(7 rows)
+
+SELECT DISTINCT ON (people, city) city, people, count(*) FROM visit GROUP BY city, people ORDER BY city;
+ city | people | count 
+------+--------+-------
+ Bern |      3 |     1
+ Bern |        |     1
+ Oslo |      1 |     1
+ Oslo |      9 |     1
+ Rome |      2 |     1
+ Rome |      4 |     2
+      |      7 |     2
+(7 rows)
+
+SELECT DISTINCT ON (city, city) city, id FROM visit ORDER BY city, id;
+ city | id 
+------+----
+ Bern |  6
+ Oslo |  2
+ Rome |  1
+      |  5
+(4 rows)
+
+SELECT DISTINCT ON (city) city, id FROM visit ORDER BY city, city DESC, id;
+ city | id 
+------+----
+ Bern |  6
+ Oslo |  2
+ Rome |  1
+      |  5
+(4 rows)
+
+-- By a place, by the name of an item and by an expression
+SELECT DISTINCT ON (1) city, id FROM visit ORDER BY 1, 2;
+ city | id 
+------+----
+ Bern |  6
+ Oslo |  2
+ Rome |  1
+      |  5
+(4 rows)
+
+SELECT DISTINCT ON (2) id, city FROM visit ORDER BY 2, 1;
+ id | city 
+----+------
+  6 | Bern
+  2 | Oslo
+  1 | Rome
+  5 | 
+(4 rows)
+
+SELECT DISTINCT ON (town) city AS town, id FROM visit ORDER BY town, id;
+ town | id 
+------+----
+ Bern |  6
+ Oslo |  2
+ Rome |  1
+      |  5
+(4 rows)
+
+SELECT DISTINCT ON (city) city AS town, id FROM visit ORDER BY town, id;
+ town | id 
+------+----
+ Bern |  6
+ Oslo |  2
+ Rome |  1
+      |  5
+(4 rows)
+
+SELECT DISTINCT ON (id) people AS id, city FROM visit ORDER BY id, city;
+ id | city 
+----+------
+  1 | Oslo
+  2 | Rome
+  3 | Bern
+  4 | Rome
+  7 | 
+  9 | Oslo
+    | Bern
+(7 rows)
+
+SELECT DISTINCT ON (visit.id) people AS id, city FROM visit ORDER BY visit.id, city LIMIT 3;
+ id | city 
+----+------
+  4 | Rome
+  9 | Oslo
+  4 | Rome
+(3 rows)
+
+SELECT DISTINCT ON (upper(city)) id FROM visit ORDER BY upper(city), id;
+ id 
+----
+  6
+  2
+  1
+  5
+(4 rows)
+
+SELECT DISTINCT ON (upper(city)) id, upper(city) FROM visit ORDER BY 2, 1;
+ id | upper 
+----+-------
+  6 | BERN
+  2 | OSLO
+  1 | ROME
+  5 | 
+(4 rows)
+
+SELECT DISTINCT ON (id % 3) id FROM visit ORDER BY id % 3, id;
+ id 
+----
+  3
+  1
+  2
+(3 rows)
+
+SELECT DISTINCT ON (id % 3, id % 2) id FROM visit ORDER BY id % 3, id % 2 DESC, id DESC;
+ id 
+----
+  9
+  6
+  7
+  4
+  5
+  8
+(6 rows)
+
+SELECT DISTINCT ON (people > 3) people > 3 AS many, id FROM visit ORDER BY people > 3, id;
+ many | id 
+------+----
+ f    |  4
+ t    |  1
+      |  6
+(3 rows)
+
+SELECT DISTINCT ON (NULL::int) id FROM visit ORDER BY NULL::int, id;
+ id 
+----
+  1
+(1 row)
+
+-- What is equal counts as one, however it is written.
+SELECT DISTINCT ON (cost) cost, id FROM visit ORDER BY cost, id;
+ cost | id 
+------+----
+    0 |  8
+  1.0 |  1
+  2.5 |  3
+      |  4
+(4 rows)
+
+SELECT DISTINCT ON (cost) cost, id FROM visit ORDER BY cost DESC NULLS LAST, id DESC;
+ cost | id 
+------+----
+ 2.50 |  5
+    1 |  6
+  0.0 |  9
+      |  7
+(4 rows)
+
+SELECT DISTINCT ON (code) code, id FROM visit ORDER BY code, id;
+ code | id 
+------+----
+ a    |  1
+ b    |  3
+ c    |  6
+      |  4
+(4 rows)
+
+SELECT DISTINCT ON (code, cost) code, cost, id FROM visit ORDER BY code, cost, id;
+ code | cost | id 
+------+------+----
+ a    |  1.0 |  1
+ a    |      |  7
+ b    |  2.5 |  3
+ c    |  0.0 |  9
+ c    |    1 |  6
+      |    0 |  8
+      |      |  4
+(7 rows)
+
+SELECT DISTINCT ON (x) x, y FROM (VALUES ('0'::float8, 1), (0.0, 2), ('NaN', 3), ('NaN', 4)) AS v (x, y) ORDER BY x, y;
+  x  | y 
+-----+---
+   0 | 1
+ NaN | 3
+(2 rows)
+
+-- LIMIT counts the rows that stay.
+SELECT DISTINCT ON (city) city, id FROM visit ORDER BY city, id LIMIT 2;
+ city | id 
+------+----
+ Bern |  6
+ Oslo |  2
+(2 rows)
+
+SELECT DISTINCT ON (city) city, id FROM visit ORDER BY city, id LIMIT 2 OFFSET 1;
+ city | id 
+------+----
+ Oslo |  2
+ Rome |  1
+(2 rows)
+
+SELECT DISTINCT ON (city) city, id FROM visit ORDER BY city, id OFFSET 3;
+ city | id 
+------+----
+      |  5
+(1 row)
+
+SELECT DISTINCT ON (city) city, id FROM visit ORDER BY city, id LIMIT 0;
+ city | id 
+------+----
+(0 rows)
+
+SELECT DISTINCT ON (city) city FROM visit ORDER BY city LIMIT 3;
+ city 
+------
+ Bern
+ Oslo
+ Rome
+(3 rows)
+
+SELECT DISTINCT ON (id) id FROM visit ORDER BY id DESC LIMIT 2 OFFSET 1;
+ id 
+----
+  8
+  7
+(2 rows)
+
+SELECT DISTINCT ON (city) city, id FROM visit WHERE people > 3 ORDER BY city, id;
+ city | id 
+------+----
+ Oslo |  2
+ Rome |  1
+      |  5
+(3 rows)
+
+SELECT DISTINCT ON (city) city, id FROM visit WHERE false ORDER BY city, id;
+ city | id 
+------+----
+(0 rows)
+
+-- With groups, and inside of other queries
+SELECT DISTINCT ON (count(*)) count(*), city FROM visit GROUP BY city ORDER BY count(*), city;
+ count | city 
+-------+------
+     2 | Bern
+     3 | Rome
+(2 rows)
+
+SELECT DISTINCT ON (max(people) > 5) city, max(people) FROM visit GROUP BY city HAVING count(*) > 1 ORDER BY max(people) > 5, city;
+ city | max 
+------+-----
+ Bern |   3
+ Oslo |   9
+(2 rows)
+
+SELECT * FROM (SELECT DISTINCT ON (city) * FROM visit ORDER BY city, day DESC NULLS LAST, id) AS last ORDER BY id;
+ id | city |    day     | people | cost | code 
+----+------+------------+--------+------+------
+  1 | Rome | 2026-01-03 |      4 |  1.0 | a  
+  4 | Oslo | 2026-01-05 |      1 |      | 
+  5 |      | 2026-01-02 |      7 | 2.50 | b  
+  9 | Bern | 2026-01-09 |      3 |  0.0 | c  
+(4 rows)
+
+SELECT v.id, last.id FROM visit v JOIN (SELECT DISTINCT ON (city) city, id FROM visit ORDER BY city, id DESC) last USING (city) ORDER BY 1;
+ id | id 
+----+----
+  1 |  7
+  2 |  4
+  3 |  7
+  4 |  4
+  6 |  9
+  7 |  7
+  9 |  9
+(7 rows)
+
+SELECT city FROM visit v WHERE id IN (SELECT DISTINCT ON (people) id FROM visit WHERE city = v.city ORDER BY people, id) ORDER BY id;
+ city 
+------
+ Rome
+ Oslo
+ Oslo
+ Bern
+ Rome
+ Bern
+(6 rows)
+
+SELECT (SELECT DISTINCT ON (city) id FROM visit WHERE city = v.city ORDER BY city, id DESC) FROM visit v ORDER BY v.id;
+ id 
+----
+  7
+  4
+  7
+  4
+   
+  9
+  7
+   
+  9
+(9 rows)
+
+SELECT EXISTS (SELECT DISTINCT ON (city) id FROM visit ORDER BY city), EXISTS (SELECT DISTINCT ON (city) id FROM visit ORDER BY city OFFSET 3),
+    EXISTS (SELECT DISTINCT ON (city) id FROM visit ORDER BY city OFFSET 4), EXISTS (SELECT DISTINCT ON (city) id FROM visit LIMIT 0);
+ exists | exists | exists | exists 
+--------+--------+--------+--------
+ t      | t      | f      | f
+(1 row)
+
+SELECT a.n, x.* FROM generate_series(1, 2) AS a (n), LATERAL (SELECT DISTINCT ON (city) city, id FROM visit WHERE id > a.n * 2 ORDER BY city, id) AS x
+    ORDER BY 1, 2;
+ n | city | id 
+---+------+----
+ 1 | Bern |  6
+ 1 | Oslo |  4
+ 1 | Rome |  3
+ 1 |      |  5
+ 2 | Bern |  6
+ 2 | Rome |  7
+ 2 |      |  5
+(7 rows)
+
+(SELECT DISTINCT ON (city) id FROM visit ORDER BY city, id) UNION (SELECT DISTINCT ON (people) id FROM visit ORDER BY people, id) ORDER BY 1;
+ id 
+----
+  1
+  2
+  4
+  5
+  6
+  7
+  9
+(7 rows)
+
+WITH last AS (SELECT DISTINCT ON (city) city, id FROM visit ORDER BY city, id DESC) SELECT count(*), max(id) FROM last;
+ count | max 
+-------+-----
+     4 |   9
+(1 row)
+
+SELECT DISTINCT ON (v.city) v.city, w.id FROM visit v JOIN visit w ON w.id = v.id + 1 ORDER BY v.city, w.id DESC;
+ city | id 
+------+----
+ Bern |  7
+ Oslo |  5
+ Rome |  8
+      |  9
+(4 rows)
+
+SELECT DISTINCT ON (n) n, m FROM generate_series(1, 3) AS n, generate_series(n, 4) AS m ORDER BY n, m DESC;
+ n | m 
+---+---
+ 1 | 4
+ 2 | 4
+ 3 | 4
+(3 rows)
+
+CREATE TABLE last AS SELECT DISTINCT ON (city) id, city FROM visit ORDER BY city, id DESC;
+INSERT INTO last SELECT DISTINCT ON (people) id + 10, '7' FROM visit WHERE people IS NOT NULL ORDER BY people, id;
+SELECT * FROM last ORDER BY id;
+ id | city 
+----+------
+  4 | Oslo
+  7 | Rome
+  8 | 
+  9 | Bern
+ 11 | 7
+ 12 | 7
+ 14 | 7
+ 15 | 7
+ 17 | 7
+ 19 | 7
+(10 rows)
+
+PREPARE first (int) AS SELECT DISTINCT ON (id % $1) id FROM visit WHERE id > $2 ORDER BY id % $1, id;
+EXECUTE first (4, 2);
+ id 
+----
+  4
+  5
+  6
+  3
+(4 rows)
+
+-- What is wrong
+SELECT DISTINCT ON (city) city, id FROM visit ORDER BY id;
+ERROR:  42P10: SELECT DISTINCT ON expressions must match initial ORDER BY expressions
+LINE 1: SELECT DISTINCT ON (city) city, id FROM visit ORDER BY id;
+                            ^
+SELECT DISTINCT ON (city) city, id FROM visit ORDER BY id, city;
+ERROR:  42P10: SELECT DISTINCT ON expressions must match initial ORDER BY expressions
+LINE 1: SELECT DISTINCT ON (city) city, id FROM visit ORDER BY id, c...
+                            ^
+SELECT DISTINCT ON (city, people) city, id FROM visit ORDER BY city, id;
+ERROR:  42P10: SELECT DISTINCT ON expressions must match initial ORDER BY expressions
+LINE 1: SELECT DISTINCT ON (city, people) city, id FROM visit ORDER ...
+                                  ^
+SELECT DISTINCT ON (city, people) city, id FROM visit ORDER BY city, id, people;
+ERROR:  42P10: SELECT DISTINCT ON expressions must match initial ORDER BY expressions
+LINE 1: SELECT DISTINCT ON (city, people) city, id FROM visit ORDER ...
+                                  ^
+SELECT DISTINCT ON (id % 2, city || 'a') city, id FROM visit ORDER BY city, id;
+ERROR:  42P10: SELECT DISTINCT ON expressions must match initial ORDER BY expressions
+LINE 1: SELECT DISTINCT ON (id % 2, city || 'a') city, id FROM visit...
+                            ^
+SELECT DISTINCT ON (3) city, id FROM visit;
+ERROR:  42P10: DISTINCT ON position 3 is not in select list
+LINE 1: SELECT DISTINCT ON (3) city, id FROM visit;
+                            ^
+SELECT DISTINCT ON (0) city, id FROM visit;
+ERROR:  42P10: DISTINCT ON position 0 is not in select list
+LINE 1: SELECT DISTINCT ON (0) city, id FROM visit;
+                            ^
+SELECT DISTINCT ON ('city') city, id FROM visit;
+ERROR:  42601: non-integer constant in DISTINCT ON
+LINE 1: SELECT DISTINCT ON ('city') city, id FROM visit;
+                            ^
+SELECT DISTINCT ON (nosuch) city, id FROM visit;
+ERROR:  42703: column "nosuch" does not exist
+LINE 1: SELECT DISTINCT ON (nosuch) city, id FROM visit;
+                            ^
+SELECT DISTINCT ON (id) city AS id, people AS id FROM visit;
+ERROR:  42702: DISTINCT ON "id" is ambiguous
+LINE 1: SELECT DISTINCT ON (id) city AS id, people AS id FROM visit;
+                            ^
+SELECT DISTINCT ON (people) city FROM visit GROUP BY city;
+ERROR:  42803: column "visit.people" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT DISTINCT ON (people) city FROM visit GROUP BY city;
+                            ^
+SELECT DISTINCT ON (count(*)) id FROM visit;
+ERROR:  42803: column "visit.id" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT DISTINCT ON (count(*)) id FROM visit;
+                                      ^
+SELECT DISTINCT ON () id FROM visit;
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT DISTINCT ON () id FROM visit;
+                            ^
+SELECT DISTINCT ON id FROM visit;
+ERROR:  42601: syntax error at or near "id"
+LINE 1: SELECT DISTINCT ON id FROM visit;
+                           ^
+SELECT DISTINCT ON (id) FROM visit;
+ERROR:  42601: syntax error at or near "FROM"
+LINE 1: SELECT DISTINCT ON (id) FROM visit;
+                                ^
+SELECT DISTINCT ON (id, ) id FROM visit;
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT DISTINCT ON (id, ) id FROM visit;
+                                ^
+SELECT ALL DISTINCT id FROM visit;
+ERROR:  42601: syntax error at or near "DISTINCT"
+LINE 1: SELECT ALL DISTINCT id FROM visit;
+                   ^
+SELECT DISTINCT city FROM visit ORDER BY id;
+ERROR:  42P10: for SELECT DISTINCT, ORDER BY expressions must appear in select list
+LINE 1: SELECT DISTINCT city FROM visit ORDER BY id;
+                                                 ^
+SELECT DISTINCT city FROM visit ORDER BY city NULLS FIRST, city IS NULL;
+ERROR:  42P10: for SELECT DISTINCT, ORDER BY expressions must appear in select list
+LINE 1: ...STINCT city FROM visit ORDER BY city NULLS FIRST, city IS NU...
+                                                             ^

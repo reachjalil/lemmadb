@@ -55,6 +55,15 @@ await assert.rejects(client.query("SELECT 1"), { code: "25P02" });
 await client.query("ROLLBACK");
 assert.equal((await client.query("SELECT count FROM item WHERE id = 1")).rows[0].count, 7);
 
+// Behind a savepoint it takes back only what came after that.
+await client.query("BEGIN");
+await client.query('SAVEPOINT "Before-1"');
+await assert.rejects(client.query("INSERT INTO item (name) VALUES ($1)", ["lamp"]), { code: "23505" });
+await client.query('ROLLBACK TO SAVEPOINT "Before-1"');
+await client.query("INSERT INTO item (name) VALUES ($1)", ["chair"]);
+await client.query("COMMIT");
+assert.equal((await client.query("SELECT name FROM item WHERE name = 'chair'")).rowCount, 1);
+
 // Several connections at once lose no update.
 const pool = new pg.Pool({ connectionString, max: 4 });
 await Promise.all(Array.from({ length: 40 }, () => pool.query("UPDATE item SET count = count + 1 WHERE id = $1", [1])));

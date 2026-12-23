@@ -29,7 +29,7 @@ use std::time::Duration;
 use std::{fs, ptr, thread};
 
 /// The database that is always there. Tools connect to it to make another one.
-const ALWAYS: &str = "postgres";
+pub const ALWAYS: &str = "postgres";
 /// Those that PostgreSQL copies for a new one. Here they are only names.
 const TEMPLATES: [&str; 2] = ["template0", "template1"];
 /// What CREATE DATABASE may ask for, since every database here is like that. An owner has to be the session's user.
@@ -42,6 +42,9 @@ const OPTIONS: &str = "allow_connections true|connection_limit -1|encoding 6|enc
 /// between. That makes five seconds, as in PostgreSQL.
 const LOOKS: usize = 250;
 const REST: Duration = Duration::from_millis(20);
+
+/// How many names a hint has at most
+const MOST_NAMES: usize = 10;
 
 /// How a server opens one of its databases
 type Open = fn(&Path) -> Result<Database, Error>;
@@ -202,11 +205,13 @@ impl Databases {
     /// PostgreSQL's error for a name that no database has
     fn unknown(&self, names: &Names, name: &str) -> Error {
         let all = match self.list(names) {
-            Ok(all) => Vec::from_iter(all.iter().map(|name| format!("\"{name}\""))).join(", "),
+            Ok(all) => all,
             Err(error) => return error,
         };
+        let some = Vec::from_iter(all.iter().take(MOST_NAMES).map(|name| format!("\"{name}\""))).join(", ");
+        let others = if all.len() > MOST_NAMES { " and others" } else { "" };
         let make = format!("To make this one, connect to \"{ALWAYS}\" and use CREATE DATABASE.");
-        let mut hint = format!("This server has {all}. {make}");
+        let mut hint = format!("This server has {some}{others}. {make}");
         if let Some(first) = &names.first {
             let rename = format!("ALTER DATABASE {} RENAME TO {}", Name::new(first, 0), Name::new(name, 0));
             hint += &format!(" If \"{first}\" got its name by mistake, {rename} sets that right.");
@@ -253,7 +258,8 @@ impl Databases {
         let folder = self.find(names, name)?;
         // Any name will do for an empty database without one, and `postgres` for one that nobody has asked for yet. So
         // both are there, and DROP has nothing to do.
-        if folder.is_none() && (new.is_some() || names.first.is_some() && name != ALWAYS) {
+        let is_unknown = folder.is_none() && names.users(name).is_empty();
+        if is_unknown && (new.is_some() || names.first.is_some() && name != ALWAYS) {
             return Err(self.unknown(names, name));
         }
         new.map_or(Ok(()), |new| self.check_new(names, new))?;
@@ -360,8 +366,8 @@ impl Seat {
         }
     }
 
-    /// Called before the session uses a table, and gives what to tell its client. `closes` is for a statement that drops
-    /// the table or changes it as a whole. That can't be the first use of an older database.
+    /// Called before the session uses a table or a sequence, and gives what to tell its client. `closes` is for a
+    /// statement that drops one or changes it as a whole. That can't be the first use of an older database.
     pub fn settle(&self, closes: bool) -> Result<Option<Error>, Error> {
         if self.is_settled.load(Ordering::Relaxed) {
             return Ok(None);
@@ -415,7 +421,13 @@ pub(crate) fn act(
                 done => done?,
             }
         }
-        DatabaseAction::RenameTo(new) => seat.all.change(seat, &name.text, Some(&new.text), false, limits)?,
+        DatabaseAction::RenameTo(new) => {
+            if seat.name == name.text {
+                // It can still have no name at all.
+                seat.settle(true)?;
+            }
+            seat.all.change(seat, &name.text, Some(&new.text), false, limits)?;
+        }
         DatabaseAction::SetUtc => {
             let names = seat.all.names();
             if seat.name != name.text && seat.all.find(&names, &name.text)?.is_none() {

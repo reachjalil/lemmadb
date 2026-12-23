@@ -11,23 +11,29 @@
 //! | `smallint`, `integer`, `bigint` | an integer | the same order |
 //! | `numeric` | bytes | [`numeric`] has the sign first, then the size, and then the digits |
 //! | `real`, `double precision` | an integer | [`from_float`] flips the bits of negative numbers |
-//! | `text`, `varchar(n)`, `name`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
+//! | `text`, `varchar(n)`, `name`, `"char"`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
 //! | `char(n)` | its bytes without the blanks at the end | PostgreSQL doesn't look at those when it compares |
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
+//! | `interval` | bytes | [`interval`] has the length first, and then the months and the days |
+//! | `oid` | an integer | the same order |
+//! | `regclass` and its kind | the 4 bytes of the number, and the name behind them | the number decides |
 //! | an array of any of these | bytes | [`mod@array`] has the entries first, and then the dimensions |
 
 pub mod array;
 pub mod float;
+pub mod interval;
 pub mod numeric;
 mod time;
 mod zone;
 
 use crate::{Error, Value};
 use array::Array;
+use interval::Interval;
 use lemmadb_core::lemma_row::{compare, copy_value};
 use numeric::Numeric;
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 use std::{fmt, mem, str};
@@ -63,6 +69,18 @@ pub enum Type {
     Timestamp(Option<u8>),
     /// A moment, which each session shows in its own time zone
     Timestamptz(Option<u8>),
+    /// So many months, days and microseconds
+    Interval,
+    /// The number of something in the catalog
+    Oid,
+    /// `"char"`, which is one byte or none
+    Letter,
+    // These are numbers from the catalog too, and each is shown as the name of what has it.
+    Regclass,
+    Regnamespace,
+    Regproc,
+    Regrole,
+    Regtype,
     /// An array with entries of one type. Each value has dimensions of its own.
     Array(Element),
     /// A literal or a parameter whose type nothing has settled. PostgreSQL calls it `unknown`.
@@ -82,16 +100,36 @@ pub const NUMERIC: Type = Type::Numeric(None);
 pub const TIMESTAMP: Type = Type::Timestamp(None);
 pub const TIMESTAMPTZ: Type = Type::Timestamptz(None);
 
+/// The modifier of an `int2vector` or an `oidvector`. Such a list in the catalog is an array whose first entry has the
+/// number 0, and only its text is another one.
+const VECTOR: i32 = -2;
+/// The two vectors with their numbers and names
+const VECTORS: [(Type, u32, &str); 2] = [(list(21, VECTOR), 22, "int2vector"), (list(26, VECTOR), 30, "oidvector")];
+/// An array of names
+pub const NAMES: Type = list(19, -1);
+
+/// The array with entries of the type with this number
+const fn list(oid: u32, modifier: i32) -> Type {
+    let mut place = 0;
+    while TYPES[place].1 != oid {
+        place += 1;
+    }
+    Type::Array(Element { place: place as u8, modifier })
+}
+
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 17] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 25] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
+    (Type::Letter, 18, 1002, 1, &["\"char\""]),
     (Type::Name, 19, 1003, 64, &["name"]),
     (Type::Int8, 20, 1016, 8, &["bigint", "int8"]),
     (Type::Int2, 21, 1005, 2, &["smallint", "int2"]),
     (Type::Int4, 23, 1007, 4, &["integer", "int", "int4"]),
+    (Type::Regproc, 24, 1008, 4, &["regproc"]),
     (Type::Text, 25, 1009, -1, &["text"]),
+    (Type::Oid, 26, 1028, 4, &["oid"]),
     (Type::Float4, 700, 1021, 4, &["real", "float4"]),
     (Type::Float8, 701, 1022, 8, &["double precision", "float8", "float"]),
     // It has no array, so this is its own number again.
@@ -101,8 +139,13 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 17] = [
     (Type::Date, 1082, 1182, 4, &["date"]),
     (TIMESTAMP, 1114, 1115, 8, &["timestamp without time zone", "timestamp"]),
     (TIMESTAMPTZ, 1184, 1185, 8, &["timestamp with time zone", "timestamptz"]),
+    (Type::Interval, 1186, 1187, 16, &["interval"]),
     (NUMERIC, 1700, 1231, -1, &["numeric", "decimal", "dec"]),
+    (Type::Regclass, 2205, 2210, 4, &["regclass"]),
+    (Type::Regtype, 2206, 2211, 4, &["regtype"]),
     (Type::Uuid, 2950, 2951, 16, &["uuid"]),
+    (Type::Regnamespace, 4089, 4090, 4, &["regnamespace"]),
+    (Type::Regrole, 4096, 4097, 4, &["regrole"]),
 ];
 
 /// What messages call an array of each type in the table
@@ -114,6 +157,9 @@ impl Type {
     pub fn named(name: &str) -> Option<Type> {
         if let Some(element) = name.strip_suffix("[]") {
             return Type::named(element).map(Type::array);
+        }
+        if let Some((kind, ..)) = VECTORS.iter().find(|(.., own)| *own == name) {
+            return Some(*kind);
         }
         let (kind, ..) = TYPES.iter().find(|(.., names)| names.contains(&name))?;
         // Nobody may ask for this one. A literal has it until its place settles what it is.
@@ -135,15 +181,22 @@ impl Type {
     /// The type of the entries of an array
     pub fn element(self) -> Option<Type> {
         let Type::Array(Element { place, modifier }) = self else { return None };
-        Some(match TYPES[usize::from(place)].0 {
-            kind if modifier < 0 => kind,
-            Type::Timestamp(_) => Type::Timestamp(Some(modifier as u8)),
-            Type::Timestamptz(_) => Type::Timestamptz(Some(modifier as u8)),
-            Type::Varchar(_) => Type::Varchar(Some(modifier as u32 - 4)),
-            Type::Char(_) => Type::Char(Some(modifier as u32 - 4)),
+        Some(TYPES[usize::from(place)].0.with(modifier))
+    }
+
+    /// The type with the length or the digits that this [`Type::modifier`] stands for
+    pub fn with(self, modifier: i32) -> Type {
+        match self {
+            Type::Timestamp(_) | Type::Timestamptz(_) if (0..=6).contains(&modifier) => self.keeping(modifier as u8),
+            Type::Varchar(_) if modifier > 4 => Type::Varchar(Some(modifier as u32 - 4)),
+            Type::Char(_) if modifier > 4 => Type::Char(Some(modifier as u32 - 4)),
             // The scale has the last 11 bits, and a sign among them.
-            _ => Type::Numeric(Some((((modifier - 4) >> 16) as u16, ((modifier - 4) << 21 >> 21) as i16))),
-        })
+            Type::Numeric(_) if modifier > 4 => {
+                Type::Numeric(Some((((modifier - 4) >> 16) as u16, ((modifier - 4) << 21 >> 21) as i16)))
+            }
+            Type::Array(element) if !self.is_vector() => Type::Array(Element { modifier, ..element }),
+            _ => self,
+        }
     }
 
     /// The type of the entries if this is an array, and otherwise the type itself
@@ -153,7 +206,11 @@ impl Type {
 
     /// The type without the length of a varchar or a char, and without the digits of a numeric or a timestamp
     pub fn plain(self) -> Type {
-        if let Type::Array(element) = self { Type::Array(Element { modifier: -1, ..element }) } else { self.entry().0 }
+        match self {
+            Type::Array(_) if self.is_vector() => self,
+            Type::Array(element) => Type::Array(Element { modifier: -1, ..element }),
+            _ => self.entry().0,
+        }
     }
 
     /// The length or the digits as the one number that PostgreSQL makes of them, or -1. An array has that of its entries.
@@ -162,9 +219,19 @@ impl Type {
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
             Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
             Type::Timestamp(Some(places)) | Type::Timestamptz(Some(places)) => places.into(),
-            Type::Array(element) => element.modifier,
+            Type::Array(element) => element.modifier.max(-1),
             _ => -1,
         }
+    }
+
+    /// Its line in the table of vectors, if it is one
+    fn as_vector(self) -> Option<&'static (Type, u32, &'static str)> {
+        VECTORS.iter().find(|(kind, ..)| *kind == self)
+    }
+
+    /// Whether it is `int2vector` or `oidvector`
+    pub fn is_vector(self) -> bool {
+        self.as_vector().is_some()
     }
 
     /// The line of the table for the type, or for the type of the entries of an array
@@ -175,19 +242,40 @@ impl Type {
 
     /// The name that PostgreSQL shows in its messages, such as `character varying`.
     pub fn name(self) -> &'static str {
-        if let Type::Array(element) = self { &ARRAYS[usize::from(element.place)] } else { self.entry().4[0] }
+        match (self.as_vector(), self) {
+            (Some((.., name)), _) => name,
+            (_, Type::Array(element)) => &ARRAYS[usize::from(element.place)],
+            _ => self.entry().4[0],
+        }
     }
 
     /// The number of the type in PostgreSQL's catalog, which drivers go by.
     pub fn oid(self) -> u32 {
         let (_, own, array, ..) = self.entry();
-        if let Type::Array(_) = self { *array } else { *own }
+        match (self.as_vector(), self) {
+            (Some((_, own, _)), _) => *own,
+            (_, Type::Array(_)) => *array,
+            _ => *own,
+        }
     }
 
     /// The type with this number, without a length
     pub fn from_oid(oid: u32) -> Option<Type> {
+        if let Some((kind, ..)) = VECTORS.iter().find(|(_, own, _)| *own == oid) {
+            return Some(*kind);
+        }
         let (kind, own, ..) = TYPES.iter().find(|(_, own, array, ..)| [*own, *array].contains(&oid))?;
         Some(if *own == oid { *kind } else { kind.array() })
+    }
+
+    /// The type of a value that comes from a literal or from a client. The catalog has to look up a `regclass` and its
+    /// kind, and until then they are texts.
+    pub fn outside(self) -> Type {
+        match self {
+            _ if !self.each().is_reg() => self,
+            Type::Array(_) => Type::Text.array(),
+            _ => Type::Text,
+        }
     }
 
     /// How many bytes a value has, or a negative number if that varies, as the protocol wants it.
@@ -197,7 +285,12 @@ impl Type {
 
     /// Whether the values are characters
     pub fn is_text(self) -> bool {
-        matches!(self, Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name)
+        matches!(self, Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Letter)
+    }
+
+    /// Whether it is a number that is shown as a name. Only the catalog knows which one belongs to the other.
+    pub fn is_reg(self) -> bool {
+        matches!(self, Type::Regclass | Type::Regnamespace | Type::Regproc | Type::Regrole | Type::Regtype)
     }
 
     pub fn is_number(self) -> bool {
@@ -238,10 +331,12 @@ impl Type {
         let invalid = || self.invalid(text);
         Ok(match self {
             Type::Bool => Value::Flag(parse_bool(text).ok_or_else(invalid)?),
-            Type::Int2 | Type::Int4 | Type::Int8 => Value::Int(self.parse_int(text)?),
+            Type::Int2 | Type::Int4 | Type::Int8 | Type::Oid => Value::Int(self.parse_int(text)?),
+            // The catalog has to look it up, and `Op::Cast` asks for that.
+            _ if self.is_reg() => Value::Text(text.into()),
             Type::Numeric(_) => self.keep(numeric::parse(text).ok_or_else(invalid)??)?,
             Type::Float4 | Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
-            Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Unknown => {
+            Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Letter | Type::Unknown => {
                 self.fits(Value::Text(text.into()))?
             }
             Type::Bytea => Value::Text(parse_bytes(text)?),
@@ -249,7 +344,12 @@ impl Type {
             Type::Date | Type::Timestamp(_) | Type::Timestamptz(_) => {
                 self.fits(Value::Int(self.parse_time(text, style)?))?
             }
-            Type::Array(_) => array::parse(self.each(), text, style)?.keep(self.each()),
+            Type::Interval => Interval::parse(text, style)?.keep(),
+            _ if self.is_vector() => {
+                let entries = text.split_ascii_whitespace().map(|entry| self.each().parse(entry));
+                Array::vector(entries.collect::<Result<_, _>>()?)?.keep(self.each())
+            }
+            _ => array::parse(self.each(), text, style)?.keep(self.each()),
         })
     }
 
@@ -267,17 +367,19 @@ impl Type {
             Some("0x" | "0X") => (16, &digits[2..]),
             Some("0o" | "0O") => (8, &digits[2..]),
             Some("0b" | "0B") => (2, &digits[2..]),
+            // PostgreSQL leaves an oid to C, where such a number has the base 8.
+            Some(first) if self == Type::Oid && first.starts_with('0') => return Err(self.invalid(text)),
             _ => (10, digits),
         };
         // PostgreSQL takes `0x_1` and not `_1`.
         let digits = if base == 10 { digits } else { digits.strip_prefix('_').unwrap_or(digits) };
-        let most = 1i128 << (8 * self.size() - 1);
+        let (least, most) = (i128::from(*self.range().start()), i128::from(*self.range().end()));
         let mut number = 0;
         let mut last = '_';
         for next in digits.chars() {
             if next != '_' || last == '_' {
                 let digit = next.to_digit(base).ok_or_else(|| self.invalid(text))?;
-                if number > most / base as i128 {
+                if number > (most + 1) / base as i128 {
                     return Err(too_large());
                 }
                 number = number * base as i128 + digit as i128;
@@ -288,7 +390,7 @@ impl Type {
             return Err(self.invalid(text));
         }
         let number = if word.starts_with('-') { -number } else { number };
-        if number < -most || number >= most { Err(too_large()) } else { Ok(number as i64) }
+        if number < least || number > most { Err(too_large()) } else { Ok(number as i64) }
     }
 
     /// A decimal, a hexadecimal integer, an infinity or NaN.
@@ -323,6 +425,7 @@ impl Type {
         match self {
             Type::Int2 => i16::MIN.into()..=i16::MAX.into(),
             Type::Int4 => i32::MIN.into()..=i32::MAX.into(),
+            Type::Oid => 0..=u32::MAX.into(),
             Type::Date => time::DATES,
             Type::Timestamp(_) | Type::Timestamptz(_) => time::MOMENTS,
             _ => i64::MIN..=i64::MAX,
@@ -334,6 +437,7 @@ impl Type {
         match self {
             Type::Date => Error::new("22008", "date out of range"),
             Type::Timestamp(_) | Type::Timestamptz(_) => Error::new("22008", "timestamp out of range"),
+            Type::Oid => Error::new("22003", "OID out of range"),
             _ => Error::new("22003", format!("{} out of range", self.name())),
         }
     }
@@ -356,10 +460,16 @@ impl Type {
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
+            (Type::Interval, _) => Interval::of(value).print(style.look),
             (Type::Char(Some(length)), Value::Text(bytes)) => {
                 let text = String::from_utf8_lossy(bytes);
                 let blanks = (length as usize).saturating_sub(text.chars().count());
                 text.into_owned() + &" ".repeat(blanks)
+            }
+            (_, Value::Text(bytes)) if self.is_reg() => name_in(bytes).to_string(),
+            _ if self.is_vector() => {
+                let entries = Array::of(value).entries;
+                entries.iter().map(|entry| self.each().print(entry).unwrap_or_default()).collect::<Vec<_>>().join(" ")
             }
             (Type::Array(_), _) => Array::of(value).print(self.each(), style),
             (_, Value::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
@@ -372,11 +482,16 @@ impl Type {
             Type::Bool => Value::Flag(exactly(bytes)? != [0]),
             Type::Int2 => Value::Int(i16::from_be_bytes(exactly(bytes)?).into()),
             Type::Int4 | Type::Date => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),
+            Type::Oid => Value::Int(u32::from_be_bytes(exactly(bytes)?).into()),
+            // As the text of the number, which the catalog can look up like a name
+            _ if self.is_reg() => Value::Text(u32::from_be_bytes(exactly(bytes)?).to_string().into()),
+            Type::Letter => self.fits(Value::Text(exactly::<1>(bytes)?.into()))?,
             Type::Int8 | Type::Timestamp(_) | Type::Timestamptz(_) => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
             Type::Numeric(_) => return self.keep(numeric::receive(bytes)?),
             Type::Float4 => Value::Int(from_float(f32::from_be_bytes(exactly(bytes)?).into())),
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
+            Type::Interval => Interval::receive(exactly(bytes)?).keep(),
             Type::Bytea => Value::Text(bytes.to_vec()),
             Type::Name if bytes.len() > 63 => {
                 let detail = "Identifier must be less than 64 characters.";
@@ -385,7 +500,7 @@ impl Type {
             Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Unknown => {
                 Value::Text(check_text(bytes)?.into())
             }
-            Type::Array(_) => Array::receive(self.each(), bytes)?.keep(self.each()),
+            _ => Array::receive(self.each(), bytes)?.keep(self.each()),
         })
     }
 
@@ -397,9 +512,12 @@ impl Type {
             (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
             (Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
             (Type::Array(_), _) => Array::of(value).send(self.each()),
+            (Type::Interval, _) => Interval::of(value).send(),
+            (Type::Letter, Value::Text(bytes)) => vec![bytes.first().copied().unwrap_or(0)],
+            (_, Value::Text(bytes)) if self.is_reg() => number_in(bytes).to_be_bytes().to_vec(),
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
-            (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
+            (Type::Int4 | Type::Date | Type::Oid, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
             (Type::Float4, Value::Int(kept)) => (to_float(*kept) as f32).to_be_bytes().to_vec(),
             (Type::Float8, Value::Int(kept)) => to_float(*kept).to_be_bytes().to_vec(),
             (_, Value::Int(number)) => number.to_be_bytes().to_vec(),
@@ -424,10 +542,10 @@ impl Type {
         }
     }
 
-    /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do. Then all that sorts values or
+    /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do, or 1 month and 30 days. Then all that sorts values or
     /// looks for equal ones has to go by what [`Type::bare`] gives.
     pub fn has_twins(self) -> bool {
-        matches!(self.each(), NUMERIC | Type::Char(None))
+        matches!(self.each(), NUMERIC | Type::Char(None) | Type::Interval)
     }
 
     /// The part of a value that counts when it is compared
@@ -435,6 +553,7 @@ impl Type {
         match self {
             NUMERIC => numeric::bare(kept),
             Type::Char(None) => without_blanks(kept),
+            Type::Interval => interval::bare(kept),
             Type::Array(_) if self.has_twins() => array::bare(kept),
             _ => kept,
         }
@@ -460,7 +579,7 @@ impl Type {
 
     /// Checks a value that is on its way into a column of this type, or that a calculation gave, and gives
     /// it as it is kept. Spaces past the end of a `varchar(n)` or a `char(n)` are cut and anything else there is
-    /// refused, while a `name` is always cut, and a `timestamp(n)` is rounded.
+    /// refused, while a `name` and a `"char"` are always cut, and a `timestamp(n)` is rounded.
     pub fn fits(self, value: Value) -> Result<Value, Error> {
         let value = match (self.places(), value) {
             (Some(places), Value::Int(number)) if !self.is_infinite(number) => Value::Int(time::round(number, places)),
@@ -478,6 +597,7 @@ impl Type {
                 Ok(self.cut(value))
             }
             (Type::Name, _) => Ok(self.cut(value)),
+            (Type::Letter, Value::Text(text)) => Ok(Value::Text(letter(text)?)),
             _ => Ok(value),
         }
     }
@@ -514,11 +634,40 @@ impl fmt::Display for Type {
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => write!(out, "{}({most})", self.name()),
             // A `character` alone has a length of 1.
             Type::Char(None) => out.write_str("bpchar"),
-            Type::Array(_) => write!(out, "{}[]", self.each()),
+            Type::Array(_) if !self.is_vector() => write!(out, "{}[]", self.each()),
             Type::Numeric(Some((precision, scale))) => write!(out, "{}({precision},{scale})", self.name()),
             _ => out.write_str(self.name()),
         }
     }
+}
+
+/// What a `"char"` keeps of a text: its first byte, which three octal digits behind a `\` can stand for
+fn letter(text: &[u8]) -> Result<Vec<u8>, Error> {
+    let byte = match text {
+        [b'\\', digits @ ..] if digits.len() == 3 && digits.iter().all(|digit| (b'0'..b'8').contains(digit)) => {
+            digits.iter().fold(0, |byte, digit| byte * 8 + u32::from(digit - b'0')) as u8
+        }
+        _ => text.first().copied().unwrap_or(0),
+    };
+    match byte {
+        0 => Ok(Vec::new()),
+        _ if byte.is_ascii() => Ok(vec![byte]),
+        _ => Err(Error::unsupported("a \"char\" that isn't an ASCII character")),
+    }
+}
+
+/// The value of a type such as `regclass`, for a number and what is shown of it
+pub fn named_number(number: u32, name: &str) -> Value {
+    Value::Text([&number.to_be_bytes(), name.as_bytes()].concat())
+}
+
+/// The number in such a value
+pub fn number_in(kept: &[u8]) -> u32 {
+    kept.first_chunk().map_or(0, |bytes| u32::from_be_bytes(*bytes))
+}
+
+fn name_in(kept: &[u8]) -> Cow<'_, str> {
+    String::from_utf8_lossy(kept.get(4..).unwrap_or_default())
 }
 
 /// C's idea of a space, which has one more than Rust's
@@ -530,7 +679,7 @@ fn trim(text: &str) -> &str {
 }
 
 /// The beginning of a word is enough, if no other word begins so.
-fn parse_bool(text: &str) -> Option<bool> {
+pub fn parse_bool(text: &str) -> Option<bool> {
     match trim(text).to_ascii_lowercase().as_str() {
         "t" | "tr" | "tru" | "true" | "y" | "ye" | "yes" | "on" | "1" => Some(true),
         "f" | "fa" | "fal" | "fals" | "false" | "n" | "no" | "of" | "off" | "0" => Some(false),

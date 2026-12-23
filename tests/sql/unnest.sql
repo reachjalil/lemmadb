@@ -46,6 +46,12 @@ UPDATE city SET tags = '{{a,b},{c,d}}' WHERE id = 2;
 UPDATE city SET tags = NULL WHERE id = 3;
 SELECT id FROM city WHERE id IN (SELECT x FROM unnest(ARRAY[4, 1, NULL, 9]) AS x) ORDER BY id;
 SELECT city.id, city.name, place FROM city JOIN unnest(ARRAY[4, 1]) WITH ORDINALITY AS wanted (id, place) ON wanted.id = city.id ORDER BY place;
+PREPARE many AS INSERT INTO city (name, people) SELECT * FROM unnest($1::text[], $2::int[]) RETURNING id, name, people;
+EXECUTE many ('{Bonn,Turin}', '{3}');
+PREPARE listed (int2[], text[]) AS SELECT id, place, word FROM unnest($1, $2) WITH ORDINALITY AS w (id, word, place) JOIN city USING (id) ORDER BY place DESC;
+EXECUTE listed ('{4,3,9,1}', '{a,b}');
+PREPARE unclear AS SELECT * FROM unnest($1, $2);
+DELETE FROM city WHERE name = ANY ('{Bonn,Turin}');
 
 -- It can take the array from the row on its left.
 SELECT id, tag FROM city, unnest(tags) AS tag ORDER BY id, tag;
@@ -59,6 +65,8 @@ SELECT id, ARRAY(SELECT b FROM unnest(ARRAY[0], tags) AS u (a, b)) FROM city ORD
 SELECT id FROM city WHERE EXISTS (SELECT 1 FROM unnest(tags) x WHERE x = 'sea');
 SELECT id, (SELECT count(*) FROM unnest(tags)), ARRAY(SELECT upper(x) FROM unnest(tags) WITH ORDINALITY AS u (x, n) ORDER BY n DESC) FROM city ORDER BY id;
 SELECT id FROM city WHERE 'c' IN (SELECT unnest FROM unnest(tags));
+SELECT c.id, ARRAY(SELECT o.name FROM unnest(ARRAY[c.id + 1, c.id - 1]) WITH ORDINALITY near(id, place) JOIN city AS o ON near.id = o.id
+    WHERE o.id < 4 ORDER BY near.place) AS near FROM city AS c ORDER BY c.id;
 SELECT tag FROM unnest(tags) AS tag, city;
 
 -- generate_subscripts gives the numbers that the entries have.

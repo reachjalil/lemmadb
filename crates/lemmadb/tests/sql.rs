@@ -43,10 +43,12 @@ fn reopened(db: &Database) -> Database {
     Database::on(Memory(db.log_bytes().unwrap())).unwrap()
 }
 
-/// The definition of each table and index, and all rows
+/// The definition of each table and index, all rows, and the numbers in PostgreSQL's catalog
 fn content(db: &Database) -> Vec<String> {
     let mut me = db.connect();
-    let mut all = Vec::new();
+    let numbers = "SELECT oid, relname FROM pg_class UNION ALL SELECT oid, conname FROM pg_constraint \
+                   UNION ALL SELECT oid, adbin FROM pg_attrdef ORDER BY 1, 2";
+    let mut all = vec![rows(&mut me, numbers)];
     for (table, indexes) in me.tables().unwrap() {
         all.push(table.to_string());
         all.extend(indexes.iter().map(|index| index.to_string()));
@@ -146,6 +148,36 @@ fn a_table_comes_and_goes() {
     assert_eq!(run(&mut me, "CREATE TABLE t (other int); INSERT INTO t VALUES (1)"), "INSERT 0 1");
 }
 
+/// Many programs make their tables and indexes each time they start, in one text or in a transaction.
+#[test]
+fn a_program_can_make_its_tables_at_each_start() {
+    let start = "CREATE TABLE IF NOT EXISTS t (a int, b text); CREATE INDEX IF NOT EXISTS i ON t (a); \
+        CREATE UNIQUE INDEX IF NOT EXISTS u ON t (b); DROP INDEX IF EXISTS old";
+    let mut db = reopened(&fresh());
+    for turn in 1..4 {
+        let mut me = db.connect();
+        let around = format!("INSERT INTO t VALUES ({turn}, 'before {turn}')");
+        let texts = [
+            start.to_string(),
+            format!("BEGIN; {start}; COMMIT"),
+            format!("BEGIN; {around}; {start}; INSERT INTO t VALUES ({turn}, 'behind {turn}'); COMMIT"),
+        ];
+        for text in texts {
+            let notices: Vec<Error> = me.run(&text).unwrap().into_iter().flat_map(|answer| answer.notices).collect();
+            let told: Vec<&str> = notices.iter().map(|notice| &notice.message[..]).collect();
+            let made = ["\"t\"", "\"i\"", "\"u\""].map(|name| format!("relation {name} already exists, skipping"));
+            if turn > 1 {
+                assert_eq!(told[..3], made);
+            }
+            assert_eq!(told.last(), Some(&"index \"old\" does not exist, skipping"));
+        }
+        assert_eq!(rows(&mut me, "SELECT count(*), count(DISTINCT b) FROM t"), format!("{0}|{0}", 2 * turn));
+        assert_eq!(rows(&mut me, &format!("SELECT b FROM t WHERE a = {turn} ORDER BY b")).lines().count(), 2);
+        drop(me);
+        db = reopened(&db);
+    }
+}
+
 #[test]
 fn a_key_gets_a_number_if_an_index_has_its_name() {
     let db = fresh();
@@ -178,6 +210,46 @@ fn the_catalog_is_a_table_with_the_text_of_each_statement() {
     let refused = "42501 permission denied: \"lemma_schema\" is a system catalog";
     assert_eq!(error(&mut me, "DELETE FROM lemma_schema"), refused);
     assert_eq!(error(&mut me, "DROP TABLE lemma_schema"), refused);
+}
+
+#[test]
+fn a_number_in_the_catalog_follows_from_the_name() {
+    let db = fresh();
+    let mut me = db.connect();
+    let make = "CREATE TABLE city (id int PRIMARY KEY, name text)";
+    let mut numbers = |sql: &str| {
+        run(&mut me, sql);
+        rows(&mut me, "SELECT relname, oid FROM pg_class WHERE relnamespace = 'public'::regnamespace ORDER BY 1")
+    };
+    // Programs can have kept these, so a later version has to give the same.
+    let first = "city|230998338\ncity_pkey|833231901";
+    assert_eq!(numbers(make), first);
+    // This writes all rows into another table of the engine.
+    assert_eq!(numbers("ALTER TABLE city ADD COLUMN people int NOT NULL DEFAULT 0"), first);
+    assert_eq!(numbers(&format!("DROP TABLE city; {make}")), first);
+    assert!(!numbers("ALTER TABLE city RENAME TO town").contains("230998338"));
+    assert_eq!(numbers("ALTER TABLE town RENAME TO city"), first);
+}
+
+#[test]
+fn the_catalog_shows_what_its_transaction_sees() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    let (count, name) = ("SELECT count(*) FROM pg_attribute WHERE attrelid >= 16384", "SELECT to_regclass('new')");
+    let seen = |who: &mut Connection| (rows(who, count), rows(who, name));
+    let (none, one) = (("0".to_string(), String::new()), ("2".to_string(), "new".to_string()));
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(seen(&mut other), none);
+    run(&mut me, "BEGIN; CREATE TABLE new (a int, b text)");
+    assert_eq!((seen(&mut me), seen(&mut other), seen(&mut db.connect())), (one.clone(), none.clone(), none.clone()));
+    run(&mut me, "COMMIT");
+    assert_eq!((seen(&mut me), seen(&mut other), seen(&mut db.connect())), (one.clone(), none.clone(), one.clone()));
+    run(&mut other, "COMMIT");
+    assert_eq!(seen(&mut other), one);
+    run(&mut me, "BEGIN; DROP TABLE new");
+    assert_eq!((seen(&mut me), seen(&mut other)), (none, one.clone()));
+    run(&mut me, "ROLLBACK");
+    assert_eq!(seen(&mut me), one);
 }
 
 #[test]
@@ -743,9 +815,9 @@ fn numbers_stay_in_their_type_or_are_refused() {
     }
 }
 
-/// A caller of the library makes a numeric from its text, and has to give it back as it is kept.
+/// A caller of the library makes a numeric or an interval from its text, and has to give it back as it is kept.
 #[test]
-fn a_parameter_beside_a_numeric_is_one() {
+fn a_parameter_is_a_value_of_its_type() {
     let mut me = Database::memory().connect();
     run(&mut me, "CREATE TABLE sale (id int, cents bigint, price numeric(8, 2)); INSERT INTO sale VALUES (1, 7, 1.5)");
     let numeric = Type::named("numeric").unwrap();
@@ -762,6 +834,14 @@ fn a_parameter_beside_a_numeric_is_one() {
     for wrong in [&[3, 16, 0, 0x9c, 0x40, 0, 0][..], &[3, 16, 0, 0, 0, 0, 0], &[3, 16, 0], &[]] {
         let error = me.execute(&sum, &[Value::Text(wrong.to_vec())]).err().unwrap();
         assert_eq!(error.to_string(), "ERROR 42804: parameter $1 is not a value of type numeric", "{wrong:?}");
+    }
+    // The first bytes of an interval follow from the others.
+    let later = me.prepare("SELECT date '2024-01-01' + $1::interval", &[]).unwrap();
+    let day = later.params[0].parse("1 day").unwrap();
+    assert_eq!(me.execute(&later, &[day]).unwrap().text(0, 0).as_deref(), Some("2024-01-02 00:00:00"));
+    for wrong in [&[][..], &[0; 10], &[0; 18]] {
+        let error = me.execute(&later, &[Value::Text(wrong.to_vec())]).err().unwrap();
+        assert_eq!(error.to_string(), "ERROR 42804: parameter $1 is not a value of type interval", "{wrong:?}");
     }
 }
 
@@ -806,31 +886,6 @@ fn a_char_is_found_through_its_index() {
     let land = me.execute(&find, &[Value::Text(b"DE  ".to_vec())]).unwrap();
     assert!(matches!(&land.rows[0][0], Value::Text(code) if code == b"DE"));
     assert_eq!(land.text(0, 0).as_deref(), Some("DE "));
-}
-
-/// PostgreSQL has more names for the parts of a time.
-#[test]
-fn some_parts_of_a_time_are_refused() {
-    let mut me = Database::memory().connect();
-    for (sql, wanted) in [
-        ("date_part('century', now())", "the unit \"century\""),
-        ("date_trunc('mins', now())", "the unit \"mins\""),
-        ("extract(julian FROM current_date)", "the unit \"julian\""),
-    ] {
-        let wanted = format!("0A000 {wanted} is not supported by LemmaDB yet");
-        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
-    }
-}
-
-/// A bare text beside a timestamp is an interval for PostgreSQL. Beside a date it could be other things too.
-#[test]
-fn what_needs_an_interval_says_so() {
-    let mut me = Database::memory().connect();
-    for sql in ["now() - now()", "now() + '1 day'", "'1 day' + now()", "'2024-02-29'::timestamp + NULL"] {
-        let wanted = "0A000 the type interval is not supported by LemmaDB yet";
-        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
-    }
-    assert_eq!(error(&mut me, "SELECT '2024-02-29'::date + '1'"), "42725 operator is not unique: date + unknown");
 }
 
 /// Where one of several values is the answer, all of them get the same type. So do two that are compared.
@@ -934,6 +989,11 @@ fn an_expression_cannot_use_up_the_memory() {
         ("array_fill(1, ARRAY[2000001])".to_string(), "54000 array size exceeds the maximum allowed (2000000)"),
         (
             "string_to_array(repeat('a', 2000001), NULL)".to_string(),
+            "54000 array size exceeds the maximum allowed (2000000)",
+        ),
+        (format!("array_agg({million}) FROM generate_series(1, 70)"), refused),
+        (
+            "array_agg(array_fill(1, ARRAY[500000])) FROM generate_series(1, 5)".to_string(),
             "54000 array size exceeds the maximum allowed (2000000)",
         ),
     ] {
@@ -1056,6 +1116,11 @@ fn explain_tells_which_index_is_used() {
             "SELECT 1 FROM person p LEFT JOIN LATERAL (SELECT 1 FROM pet WHERE owner = p.id LIMIT 1) q ON true",
             "Nested Loop Left Join\n  ->  Seq Scan on person p\n  ->  Subquery Scan on q\n        ->  Limit\n              \
              ->  Index Scan using pet_owner_idx on pet\n                    Index Cond: (owner = p.id)",
+        ),
+        (
+            "SELECT DISTINCT ON (owner) name FROM pet ORDER BY owner, name DESC LIMIT 1",
+            "Limit\n  ->  Unique\n        ->  Sort\n              Sort Key: owner, name DESC\n              \
+             ->  Seq Scan on pet",
         ),
         (
             "DELETE FROM person WHERE id = 1 AND age > 3",
@@ -1334,6 +1399,10 @@ fn a_union_runs_its_queries_one_after_the_other() {
                 Index Cond: (id = 2)";
     assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan);
     assert_eq!(rows(&mut me, sql), "1\n3\n4");
+    // It ends with a first query that has no rows, but the plan shows all of them.
+    let (sql, plan) = (sql.replace("< 5", "< 0"), plan.replace("< 5", "< 0"));
+    assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan);
+    assert_eq!(rows(&mut me, &sql), "");
     let many = vec!["SELECT 1"; 5000].join(" UNION ALL ");
     assert_eq!(rows(&mut me, &format!("SELECT count(*) FROM ({many}) AS x")), "5000");
     let six = "SELECT FROM generate_series(1, 6000000)";
@@ -1363,6 +1432,13 @@ fn a_join_uses_an_index_that_begins_with_its_columns() {
             "Aggregate\n  ->  Hash Join\n        Hash Cond: ((a.tenant = b.tenant) AND (b.place = a.place + 2))\n        \
              ->  Seq Scan on line a\n              Filter: (a.number = 7)\n        ->  Seq Scan on line b",
             "8000|44000",
+        ),
+        // Nothing reads the other side if there is nothing to join, but the plan shows it.
+        (
+            "SELECT b.place FROM line a JOIN line b ON b.place = a.place + 2 WHERE a.number = 1000",
+            "Hash Join\n  Hash Cond: (b.place = a.place + 2)\n  ->  Seq Scan on line a\n        \
+             Filter: (a.number = 1000)\n  ->  Seq Scan on line b",
+            "",
         ),
     ] {
         assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
@@ -1405,32 +1481,35 @@ fn only_a_query_of_the_catalog_can_fail_and_leave_the_transaction_open() {
         status
     };
     for sql in [
-        "SELECT relname FROM pg_catalog.pg_class",
-        "/* names */ select 'into; ', c.relname FROM t JOIN PG_CATALOG.pg_class c ON true; ;",
-        "SELECT count(*) FROM information_schema.tables WHERE table_name = 'into'",
-        "SELECT 1 FROM (SELECT relname FROM pg_catalog.pg_class) AS c",
+        "SELECT tablename FROM pg_catalog.pg_stats",
+        "/* names */ select 'into; ', c.tablename FROM t JOIN PG_CATALOG.pg_stats c ON true; ;",
+        "SELECT count(*) FROM information_schema.user_mappings WHERE foreign_server_name = 'into'",
+        "SELECT 1 FROM (SELECT tablename FROM pg_stats) AS c",
+        "SELECT tablename FROM \"pg_catalog\".\"pg_stats\"",
+        "SELECT pg_catalog.pg_stat_get_numscans(1)",
+        "SELECT relname FROM pg_class TABLESAMPLE SYSTEM (10)",
     ] {
         assert_eq!(status(sql), Status::Open, "{sql}");
     }
     for sql in [
-        "SELECT relname FROM pg_class",
+        "SELECT nothing FROM pg_class",
+        "SELECT * FROM pg_nothing",
         "SELECT * FROM other.t",
         "SELECT 'x FROM pg_catalog.pg_class', * FROM other.t",
         "SELECT relname, FROM pg_catalog.pg_class",
         "SELECT relname INTO names FROM pg_catalog.pg_class",
-        "SELECT pg_catalog.pg_get_userbyid(10)",
-        "SELECT relname FROM pg_catalog.pg_class; INSERT INTO t VALUES (2)",
-        "INSERT INTO t VALUES (2); SELECT relname FROM pg_catalog.pg_class",
-        "INSERT INTO t SELECT oid FROM pg_catalog.pg_class",
-        "WITH gone AS (DELETE FROM t) SELECT relname FROM pg_catalog.pg_class",
+        "SELECT tablename FROM pg_catalog.pg_stats; INSERT INTO t VALUES (2)",
+        "INSERT INTO t VALUES (2); SELECT tablename FROM pg_catalog.pg_stats",
+        "INSERT INTO t SELECT 1 FROM pg_catalog.pg_stats",
+        "WITH gone AS (DELETE FROM t) SELECT tablename FROM pg_catalog.pg_stats",
     ] {
         assert_eq!(status(sql), Status::Failed, "{sql}");
     }
     // Without a BEGIN there is nothing to keep, and one that has failed stays as it is.
-    assert!(me.run("SELECT relname FROM pg_catalog.pg_class").is_err());
+    assert!(me.run("SELECT tablename FROM pg_catalog.pg_stats").is_err());
     assert_eq!(me.status(), Status::Idle);
     assert!(me.run("BEGIN; SELECT 1 / 0").is_err());
-    assert!(me.run("SELECT relname FROM pg_catalog.pg_class").is_err());
+    assert!(me.run("SELECT tablename FROM pg_catalog.pg_stats").is_err());
     assert_eq!(me.status(), Status::Failed);
 }
 
@@ -2178,6 +2257,106 @@ fn many_sessions_move_money_around() {
             });
         }
     });
+}
+
+// ---- Savepoints
+
+/// What an error or a ROLLBACK TO takes back is free for others at once, while the transaction stays open.
+#[test]
+fn whoever_waits_goes_on_when_a_savepoint_gives_back_what_it_wants() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    for (mine, theirs, tag) in [
+        ("UPDATE account SET balance = 5 WHERE id = 1", "DELETE FROM account WHERE id = 1", "DELETE 1"),
+        ("INSERT INTO account VALUES (3, 5)", "INSERT INTO account VALUES (3, 6)", "INSERT 0 1"),
+        ("INSERT INTO account VALUES (3, 5)", "DROP TABLE account", "DROP TABLE"),
+        ("DROP TABLE account", "INSERT INTO account VALUES (3, 6)", "INSERT 0 1"),
+        ("CREATE TABLE new (a int)", "CREATE TABLE new (b int)", "CREATE TABLE"),
+    ] {
+        for back in ["ROLLBACK TO a", "SELECT 1 / 0"] {
+            run(&mut me, &format!("BEGIN; CREATE TABLE mine (a int); SAVEPOINT a; {mine}"));
+            run(&mut other, "BEGIN");
+            assert_eq!(waits(&mut other, theirs, || drop(me.run(back))), Ok(tag.to_string()), "{theirs} after {back}");
+            run(&mut other, "ROLLBACK");
+            run(&mut me, "ROLLBACK TO a; COMMIT; DROP TABLE mine");
+        }
+    }
+    // What it had before the savepoint is still its own, so the other one waits for the COMMIT and finds a 5.
+    run(&mut me, "BEGIN; UPDATE account SET balance = 5 WHERE id = 1; SAVEPOINT a; UPDATE account SET balance = 6");
+    let done = waits(&mut other, "UPDATE account SET balance = balance + 1 WHERE id = 1", || {
+        run(&mut me, "ROLLBACK TO a");
+        let free = "SET lock_timeout = '10s'; UPDATE account SET balance = balance + 2 WHERE id = 2";
+        assert_eq!(run(&mut db.connect(), free), "UPDATE 1");
+        run(&mut me, "COMMIT");
+    });
+    assert_eq!(done, Ok("UPDATE 1".to_string()));
+    assert_eq!(rows(&mut me, BALANCES), "6\n102");
+}
+
+/// Only what is behind the savepoint is lost with the error, and so the transaction can try that again.
+#[test]
+fn a_transaction_goes_on_after_a_deadlock_behind_a_savepoint() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let pay = |id: i32, sum: i32| format!("UPDATE account SET balance = balance + {sum} WHERE id = {id}");
+    run(&mut me, &format!("BEGIN; {}", pay(1, 1)));
+    run(&mut other, &format!("BEGIN; INSERT INTO account VALUES (3, 5); SAVEPOINT a; {}", pay(2, 10)));
+    let done = waits(&mut me, &pay(2, 1), || {
+        assert_eq!(error(&mut other, &pay(1, 10)), "40P01 deadlock detected");
+    });
+    assert_eq!(done, Ok("UPDATE 1".to_string()));
+    run(&mut me, "COMMIT");
+    run(&mut other, &format!("ROLLBACK TO a; {}; {}; COMMIT", pay(1, 10), pay(2, 10)));
+    assert_eq!(rows(&mut me, BALANCES), "111\n111\n5");
+}
+
+/// The engine gives a table no index as long as a transaction is open that has written to it, also if that was taken
+/// back. So the rows go into a new table that has the index, and nobody waits.
+#[test]
+fn an_index_waits_for_nothing_that_was_taken_back() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; CREATE TABLE mine (a int); SAVEPOINT a; INSERT INTO account VALUES (3, 5); ROLLBACK TO a");
+    run(&mut other, "SET lock_timeout = '10s'");
+    assert_eq!(run(&mut other, "CREATE UNIQUE INDEX i ON account (balance, id)"), "CREATE INDEX");
+    run(&mut me, "INSERT INTO account VALUES (4, 5); COMMIT");
+    assert_eq!(rows(&mut other, "SELECT id FROM account ORDER BY id"), "1\n2\n4");
+}
+
+/// Whoever changes a table keeps all others away from it, but not after going back. A new table made of the rows that a
+/// REPEATABLE READ transaction sees would then lose those of the others.
+#[test]
+fn a_table_is_free_again_once_its_change_was_taken_back() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SAVEPOINT a");
+    run(&mut me, "ALTER TABLE account ADD CHECK (balance > 0); ROLLBACK TO a");
+    run(&mut other, "SET lock_timeout = '10s'; INSERT INTO account VALUES (3, 6)");
+    assert!(error(&mut me, "ALTER TABLE account ADD c int").starts_with("0A000"));
+    run(&mut me, "ROLLBACK");
+    assert_eq!(rows(&mut other, BALANCES), "100\n100\n6");
+}
+
+/// The tables and indexes of the engine don't belong to a transaction. Those from behind a savepoint only have no name any
+/// more, and the next shorter log leaves them out.
+#[test]
+fn nothing_is_left_of_what_was_made_behind_a_savepoint() {
+    let (db, other) = (fresh(), fresh());
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (id serial, a int); INSERT INTO t (a) VALUES (1)");
+    run(&mut me, "BEGIN; INSERT INTO t (a) VALUES (2); SAVEPOINT a; CREATE TABLE new (b text UNIQUE)");
+    run(
+        &mut me,
+        "INSERT INTO new VALUES ('x'); CREATE UNIQUE INDEX i ON t (a); ALTER TABLE t ADD c int; ROLLBACK TO a",
+    );
+    run(&mut me, "DROP TABLE t; CREATE TABLE t (b text); ROLLBACK TO a; COMMIT");
+    run(&mut other.connect(), "CREATE TABLE t (id serial, a int); INSERT INTO t (a) VALUES (1), (2)");
+    assert_eq!((reopened(&db).recovered().cut, content(&db)), (0, content(&other)));
+    let short = |db: &Database| {
+        run(&mut db.connect(), "VACUUM");
+        db.log_bytes().unwrap().len()
+    };
+    assert_eq!(short(&db), short(&other));
 }
 
 // ---- The log

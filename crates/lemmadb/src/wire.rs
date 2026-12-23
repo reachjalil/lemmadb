@@ -23,6 +23,8 @@ use std::{mem, thread, vec};
 const CLIENTS: usize = 100;
 /// The largest message. One commit can't write more than this either.
 const LARGEST: usize = 64 << 20;
+/// A prepared statement or portal with less than this is always kept, since a connection can only have so many.
+const LITTLE: usize = 64 << 10;
 /// The largest row of an answer, as in PostgreSQL
 const LARGEST_ROW: usize = 1 << 30;
 /// The largest first message, as in PostgreSQL
@@ -149,7 +151,7 @@ fn talk(connect: &Connect, stream: TcpStream, place: Place) -> io::Result<()> {
         Ok(()) => Ok(()),
         Err(Stop::Gone(error)) => Err(error),
         Err(Stop::Fatal(error) | Stop::Error(error) | Stop::Sql(error)) => {
-            put_problem(&mut client.out, b'E', "FATAL", &error);
+            put_problem(&mut client.out, b'E', "FATAL", &error, None);
             client.flush()
         }
     }
@@ -248,13 +250,14 @@ impl Client {
 
     /// The next message: its kind and what is in it. All of it has to come in within this time, since a client that
     /// stops within a message would otherwise keep what its transaction has locked for good.
-    fn message(&mut self, patience: Option<Duration>) -> Result<(u8, Vec<u8>), Stop> {
-        self.wait_for(patience)?;
-        let message = self.next_message().map_err(|stop| match stop {
-            Stop::Gone(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                Stop::Fatal(Error::new("25P03", "terminating connection due to idle-in-transaction timeout"))
+    fn message(&mut self, patience: Option<(Duration, Error)>) -> Result<(u8, Vec<u8>), Stop> {
+        let (time, late) = patience.unzip();
+        self.wait_for(time)?;
+        let message = self.next_message().map_err(|stop| match (stop, late) {
+            (Stop::Gone(error), Some(late)) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                Stop::Fatal(late)
             }
-            _ => stop,
+            (stop, _) => stop,
         })?;
         self.wait_for(None)?;
         Ok(message)
@@ -465,8 +468,12 @@ struct Portal {
     params: Vec<Value>,
     /// Which columns the client wants in binary
     formats: Vec<bool>,
+    /// How many bytes its parameters and the text of its statement have
+    size: usize,
     /// The tag, the rows that weren't fetched yet, and how to print their dates and times. `None` until it runs.
     rest: Option<(String, vec::IntoIter<Vec<Value>>, Style)>,
+    /// How many savepoints there had been when it was made. ROLLBACK TO one of a higher number leaves it alone.
+    behind: u64,
 }
 
 /// The time after the startup, when a client sends queries.
@@ -481,12 +488,15 @@ struct Session<'a> {
     /// What still belongs to the statement that failed: a Bind of the statement with this name, and then an Execute
     /// of the portal with this name
     expected: (u8, String),
+    /// The parameter whose value can't be read, if that is the error
+    context: Option<String>,
 }
 
 impl<'a> Session<'a> {
     fn new(client: &'a mut Client, sql: Connection) -> Session<'a> {
         let known = sql.settings().clone();
-        Session { client, sql, known, portals: HashMap::new(), skipping: false, expected: (0, String::new()) }
+        let expected = (0, String::new());
+        Session { client, sql, known, portals: HashMap::new(), skipping: false, expected, context: None }
     }
 
     fn run(mut self) -> Result<(), Stop> {
@@ -502,16 +512,18 @@ impl<'a> Session<'a> {
             if kind == b'X' {
                 return Ok(());
             }
-            if self.skipping && kind != b'S' {
+            let is_skipped = self.skipping && kind != b'S';
+            if is_skipped {
                 self.skip(kind, Body(&bytes));
-                continue;
-            }
-            if let Err(stop) = self.handle(kind, Body(&bytes)) {
+            } else if let Err(stop) = self.handle(kind, Body(&bytes)) {
                 self.fail(stop)?;
                 self.skipping = b"PBDECH".contains(&kind);
                 self.expected = (b'B', Body(&bytes).string().unwrap_or_default().to_string());
             }
-            if b"QFS".contains(&kind) {
+            if let Some(number) = self.sql.savepoints.closed.take() {
+                self.portals.retain(|_, portal| portal.behind < number);
+            }
+            if b"QFS".contains(&kind) && !is_skipped {
                 self.ready()?;
             } else if self.client.out.len() >= ENOUGH {
                 self.client.flush()?;
@@ -571,11 +583,8 @@ impl<'a> Session<'a> {
             Stop::Error(error) => self.sql.failed(error),
             _ => return Err(stop),
         };
-        if self.sql.status() != Status::Open {
-            self.portals.clear();
-        }
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
-        put_problem(&mut self.client.out, b'E', "ERROR", &error);
+        put_problem(&mut self.client.out, b'E', "ERROR", &error, self.context.take().as_deref());
         Ok(self.client.flush()?)
     }
 
@@ -615,9 +624,6 @@ impl<'a> Session<'a> {
         }
         for answer in answers {
             self.answer(&answer)?;
-            if ends_portals(&answer.tag) {
-                self.portals.clear();
-            }
         }
         done.map_err(|error| Stop::within(text, error))
     }
@@ -646,6 +652,7 @@ impl<'a> Session<'a> {
         if name.is_empty() {
             self.sql.statements.remove("");
         }
+        self.check_kept(text.len())?;
         let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error))?;
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
         let unused = types.into_iter().map(|kind| kind.unwrap_or(Type::Text)).collect();
@@ -662,12 +669,25 @@ impl<'a> Session<'a> {
         self.sql.statements.get(name).cloned().ok_or_else(none)
     }
 
+    /// Refuses a large statement or portal if this connection keeps a lot already.
+    fn check_kept(&self, size: usize) -> Result<(), Error> {
+        let texts = self.sql.statements.values().map(|statement| statement.text.len());
+        let portals = self.portals.values().map(|portal| portal.size);
+        if size < LITTLE || texts.chain(portals).sum::<usize>() <= LARGEST {
+            return Ok(());
+        }
+        let hint = "This connection keeps more than 64 MiB of them. Close some.";
+        Err(Error::new("53400", "too many prepared statements and portals").hint(hint))
+    }
+
     fn bind(&mut self, mut body: Body) -> Result<(), Stop> {
+        let size = body.0.len();
         let (name, source) = (body.string()?, body.string()?);
         let statement = self.statement(source)?;
+        let size = size + statement.text.len();
         self.sql.check_state(statement.statement())?;
         self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
-        let params = body.params(source, statement.params(), self.sql.style())?;
+        let params = body.params(name, source, statement.params(), self.sql.style(), &mut self.context)?;
         let formats = body.formats()?;
         body.end()?;
         let columns = statement.columns().map_or(0, <[Column]>::len);
@@ -681,7 +701,9 @@ impl<'a> Session<'a> {
             return Err(Error::new("42P03", format!("cursor \"{name}\" already exists")).into());
         }
         check_room(self.portals.len(), "portals")?;
-        self.portals.insert(name.to_string(), Portal { statement, params, formats, rest: None });
+        self.check_kept(size)?;
+        let behind = self.sql.savepoints.count;
+        self.portals.insert(name.to_string(), Portal { statement, params, formats, size, rest: None, behind });
         message(&mut self.client.out, b'2', |_| {});
         Ok(())
     }
@@ -734,17 +756,17 @@ impl<'a> Session<'a> {
             let answer = answer.map_err(|error| Stop::within(&portal.statement.text, error))?;
             put_notices(out, &answer.notices);
             portal.rest = Some((answer.tag, answer.rows.into_iter(), answer.style));
-        } else if prepared.columns.is_none() {
-            return Err(Error::new("55000", format!("portal \"{name}\" cannot be run")).into());
+        } else {
+            self.sql.check_state(None)?;
+            if prepared.columns.is_none() {
+                return Err(Error::new("55000", format!("portal \"{name}\" cannot be run")).into());
+            }
         }
         let Some((tag, rows, style)) = &mut portal.rest else {
             return Ok(());
         };
         let Some(columns) = &prepared.columns else {
             put_tag(out, tag);
-            if ends_portals(tag) {
-                self.portals.clear();
-            }
             return Ok(());
         };
         let limit = if limit > 0 { limit as usize } else { usize::MAX };
@@ -776,12 +798,7 @@ impl<'a> Session<'a> {
     }
 }
 
-/// Whether a statement with this tag closes all portals. The end of a transaction is their end too.
-fn ends_portals(tag: &str) -> bool {
-    ["COMMIT", "ROLLBACK", "CLOSE CURSOR ALL", "DISCARD ALL"].contains(&tag)
-}
-
-/// The error for a portal that isn't there. A transaction that has failed is the reason then, since it closes them all.
+/// The error for a portal that isn't there. A transaction that has failed is the reason then, since that closes them.
 fn no_portal(sql: &Connection, name: &str) -> Error {
     let none = || Error::new("34000", format!("portal \"{name}\" does not exist"));
     sql.check_state(None).err().unwrap_or_else(none)
@@ -862,8 +879,16 @@ impl<'a> Body<'a> {
         Ok(formats)
     }
 
-    /// The parameters of the statement with this name, which has these types for them.
-    fn params(&mut self, statement: &str, types: &[Type], style: Style) -> Result<Vec<Value>, Error> {
+    /// The parameters of a portal, for the statement with this name, which has these types for them. If one can't be
+    /// read, `context` gets to know which.
+    fn params(
+        &mut self,
+        portal: &str,
+        statement: &str,
+        types: &[Type],
+        style: Style,
+        context: &mut Option<String>,
+    ) -> Result<Vec<Value>, Error> {
         let formats = self.formats()?;
         let count = self.int16()?;
         if formats.len() > 1 && formats.len() != count {
@@ -876,6 +901,7 @@ impl<'a> Body<'a> {
                 types.len()
             )));
         }
+        let portal = if portal.is_empty() { "unnamed portal".to_string() } else { format!("portal \"{portal}\"") };
         let mut params = Vec::new();
         for (i, kind) in types.iter().enumerate() {
             let size = self.int32()?;
@@ -884,16 +910,22 @@ impl<'a> Body<'a> {
                 continue;
             }
             let bytes = self.take(usize::try_from(size).map_err(|_| too_short())?)?;
-            params.push(if is_binary(&formats, i) {
+            // As in PostgreSQL, this says whether there is a text, and nothing of what stands in it.
+            let mut shown = "";
+            let value = if is_binary(&formats, i) {
                 kind.receive(bytes).map_err(|error| match &error.message[..] {
                     "incorrect binary data format" => {
                         Error::new("22P03", format!("incorrect binary data format in bind parameter {}", i + 1))
                     }
                     _ => error,
-                })?
+                })
             } else {
-                kind.parse_in(check_text(bytes)?, style)?
-            });
+                check_text(bytes).and_then(|text| {
+                    shown = if text.is_empty() { " = ''" } else { " = '...'" };
+                    kind.parse_in(text, style)
+                })
+            };
+            params.push(value.inspect_err(|_| *context = Some(format!("{portal} parameter ${}{shown}", i + 1)))?);
         }
         Ok(params)
     }
@@ -979,12 +1011,12 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
 
 fn put_notices(out: &mut Vec<u8>, notices: &[Error]) {
     for notice in notices {
-        put_problem(out, b'N', notice.severity(), notice);
+        put_problem(out, b'N', notice.severity(), notice, None);
     }
 }
 
 /// An error or a notice, as fields that each start with a letter.
-fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error) {
+fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, context: Option<&str>) {
     let place = error.at.map(|place| place.to_string());
     let names = error.names.as_deref();
     let fields = [
@@ -996,6 +1028,7 @@ fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error) {
         (b'D', error.detail.as_deref()),
         (b'H', error.hint.as_deref()),
         (b'P', place.as_deref()),
+        (b'W', context),
         (b's', names.map(|_| "public")),
         (b't', names.map(|names| names.table.as_str())),
         (b'c', names.and_then(|names| names.column.as_deref())),

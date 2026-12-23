@@ -101,6 +101,6 @@ that got lost after the last read of its list. The first three also differ in ho
 
 - **Crashes.** The server keeps running. [Other tests](../../crates/lemmadb/tests/crash.rs) kill it, and
   [`power.py`](../power.py) cuts the power in a model of the disk.
-- **Savepoints.** Jepsen can put one around each `INSERT`. LemmaDB doesn't have them yet, so that part is switched off,
-  on PostgreSQL too.
+- **Savepoints.** Jepsen can put one around each `INSERT`. LemmaDB had none at the time of these runs, so that part is
+  switched off, on PostgreSQL too.
 - **Proof.** A valid run found no problem in the histories that it made. It says nothing about others.

@@ -71,6 +71,18 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
         except errors.SerializationFailure:
             other.rollback()
 
+    # A transaction inside of another one is a savepoint, and an error there takes back nothing else.
+    with connection.transaction():
+        connection.execute("UPDATE item SET count = 10 WHERE id = 1")
+        for name in ("lamp", "chair"):
+            try:
+                with connection.transaction():
+                    connection.execute("UPDATE item SET count = count + 1 WHERE id = 1")
+                    connection.execute("INSERT INTO item (name) VALUES (%s)", [name])
+            except errors.UniqueViolation:
+                assert name == "lamp"
+    assert connection.execute("SELECT count FROM item WHERE id = 1").fetchone() == {"count": 11}
+
     # Once a table is gone, this driver forgets what it has prepared, and says so with DEALLOCATE ALL.
     connection.execute("SELECT count(*) FROM item", prepare=True)
     connection.execute("DROP TABLE item")

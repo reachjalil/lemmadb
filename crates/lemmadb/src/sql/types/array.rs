@@ -132,6 +132,13 @@ impl Array {
         Array::new(vec![(entries.len() as i32, 1)], entries)
     }
 
+    /// An `int2vector` or an `oidvector`, whose first entry has the number 0
+    pub fn vector(entries: Vec<Value>) -> Result<Array, Error> {
+        let Array { mut bounds, entries } = Array::list(entries)?;
+        bounds.iter_mut().for_each(|(_, first)| *first = 0);
+        Ok(Array { bounds, entries })
+    }
+
     /// The parts of a value. A caller of the library can bring bytes that are no array, and these are an empty one.
     pub fn of(value: &Value) -> Array {
         if let Value::Text(kept) = value { read(kept).unwrap_or_default() } else { Array::default() }

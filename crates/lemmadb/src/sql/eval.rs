@@ -5,16 +5,20 @@
 
 use super::arrays::Act;
 use super::ast::Binary;
+use super::bind::now;
 use super::print::quoted_name;
 use super::run::Work;
+use super::sequence::Ask;
 use super::settings::plain_encoding;
 use super::subquery::Sub;
 use super::sums::{md5, sha};
-use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
+use super::system::Fact;
+use super::text::{at_place, encoding, formatted, like_escape, quoted_text, simple_pattern, translate};
 use super::types::array::Array;
+use super::types::interval::Interval;
 use super::types::{
-    Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, numeric,
-    to_float,
+    Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, number_in,
+    numeric, to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -136,7 +140,7 @@ pub enum Op {
     Bare(Type),
     /// The value as PostgreSQL prints it
     Show(Type),
-    /// On one number or two of this type, or on a date and a number of days
+    /// On one number or two of this type, on a date and a number of days, or on a time and an interval
     Math(Math, Type),
     /// The days between two dates
     Days,
@@ -147,6 +151,10 @@ pub enum Op {
     Begin(Type),
     /// `AT TIME ZONE`, for a value of this type
     Zone(Type),
+    /// `age`, since today began or since the second argument
+    Age(Type),
+    /// `justify_days`, `justify_hours`, or both
+    Justify(bool, bool),
     Join,
     Ascii,
     Chr,
@@ -182,6 +190,8 @@ pub enum Op {
     QuoteText,
     /// `like_escape`
     Escape,
+    /// A regular expression as a pattern for LIKE
+    Simple,
     Encode,
     Decode,
     /// `convert_from` and `convert_to`
@@ -197,12 +207,18 @@ pub enum Op {
     Bucket(Type),
     Random,
     RandomUuid,
+    /// `clock_timestamp()`, which goes on while a statement runs
+    Clock,
     /// `current_setting`
     Setting,
     /// `set_config`
     Configure,
     /// `current_schema`
     Schema,
+    /// A function on a sequence. `sequence` puts the place of that among those of the statement before the arguments.
+    Count(Ask),
+    /// What the catalog says about something
+    System(Fact),
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
     /// It gives many rows, so `select` reads them as it reads a table.
@@ -233,7 +249,7 @@ pub fn is_outer(part: &Exp) -> bool {
 
 /// Whether it gives another value each time, or changes something
 pub fn is_random(part: &Exp) -> bool {
-    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Configure, _))
+    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Clock | Op::Configure | Op::Count(_), _))
         || matches!(part, Exp::Sub(sub, _) if sub.is_random)
 }
 
@@ -280,11 +296,12 @@ impl Exp {
         let Exp::Call(op, args) = &self else { return self };
         let value = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
-        // What these give goes by the settings that the session has when the statement runs.
-        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_));
+        // What these give goes by the settings that the session has when the statement runs, or by its definitions.
+        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval);
         let has_style = match op {
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && to.each().is_time(),
             Op::Moment(kind) | Op::Array(Act::Text, kind) => is_moment(kind),
+            Op::System(_) => true,
             _ => false,
         };
         if has_style {
@@ -389,7 +406,12 @@ impl Op {
                 room = room.beside(text.len())?;
             }
         }
-        let value = self.apply(values, &room.work.limits, room.work.context.style.get())?;
+        let value = match self {
+            Op::Count(ask) => room.work.count(ask, values)?,
+            Op::System(fact) => room.work.asked(fact, values)?,
+            Op::Cast(from, to, _) if to.each().is_reg() => room.work.looked_up(&values[0], from, to)?,
+            _ => self.apply(values, &room.work.limits, room.work.context.style.get())?,
+        };
         // A bytea is twice as long when it is a text.
         check_size(size(&value))?;
         Ok(value)
@@ -428,6 +450,17 @@ impl Op {
                 let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
                 kind.fits(Int(from_float(float::call(math, to_float(*a), other)?)))?
             }
+            (Op::Math(math, kind), [a, more @ ..])
+                if kind == Type::Interval || kind.is_time() && kind != Type::Date =>
+            {
+                kind.on_times(math, a, more.first().unwrap_or(&Null), style.zone)?
+            }
+            (Op::Age(kind), [Int(from)]) => {
+                let today = Type::Date.turn(kind, TIMESTAMPTZ.turn(Type::Date, style.now, style.zone)?, style.zone)?;
+                kind.age(today, *from, style.zone)?.keep()
+            }
+            (Op::Age(kind), [Int(to), Int(from)]) => kind.age(*to, *from, style.zone)?.keep(),
+            (Op::Justify(days, hours), [it]) => Interval::of(it).justified(days, hours)?.keep(),
             (Op::Math(math, kind), [Int(a), more @ ..]) => {
                 on_integers(math, kind, *a, if let [Int(b)] = more { *b } else { 0 })?
             }
@@ -444,6 +477,17 @@ impl Op {
                     (kind, *value)
                 };
                 kind.date_part(&name, value, style.zone)?.map_or(Null, |number| Int(from_float(number)))
+            }
+            (Op::Part(_), [Text(name), it]) => {
+                let part = Interval::of(it).date_part(&check_text(name)?.to_ascii_lowercase())?;
+                part.map_or(Null, |number| Int(from_float(number)))
+            }
+            (Op::Extract(_), [Text(name), it @ Text(_)]) => {
+                let part = Interval::of(it).extract(&check_text(name)?.to_ascii_lowercase())?;
+                part.map_or(Null, |number| number.keep())
+            }
+            (Op::Begin(_), [Text(name), it @ Text(_)]) => {
+                Interval::of(it).begin(&check_text(name)?.to_ascii_lowercase())?.keep()
             }
             (Op::Extract(kind), [Text(name), Int(value)]) => {
                 let name = check_text(name)?.to_ascii_lowercase();
@@ -467,6 +511,7 @@ impl Op {
             }
             (Op::Random, [Int(least), Int(most)]) => Int(least + (chance() * (most - least + 1) as f64) as i64),
             (Op::RandomUuid, []) => random_uuid()?,
+            (Op::Clock, []) => Int(now()),
             (Op::Ascii, [Text(it)]) => Int(check_text(it)?.chars().next().map_or(0, |c| c as i64)),
             (Op::Chr, [Int(code)]) => Text(character(*code)?.to_string().into()),
             (Op::Size(unit), [Text(it)]) => Int(it.len() as i64 * unit),
@@ -555,6 +600,7 @@ impl Op {
             (Op::QuoteName, []) => Text(quoted_name(text).into()),
             (Op::QuoteText, []) => Text(quoted_text(text).into()),
             (Op::Escape, [Text(sign)]) => Text(like_escape(text, check_text(sign)?)?.into()),
+            (Op::Simple, []) => Text(simple_pattern(text)?.into()),
             (Op::Decode, [Text(name)]) => Text(encoding(check_text(name)?)?.2(text)?),
             (Op::Translate, [Text(old), Text(new)]) => {
                 Text(translate(text, check_text(old)?, check_text(new)?)?.into())
@@ -758,10 +804,11 @@ fn holds(how: Binary, order: u8) -> bool {
 
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
 fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Result<Value, Error> {
-    use Type::{Bool, Float4, Float8, Int2, Int4, Int8, Numeric};
+    use Type::{Bool, Float4, Float8, Int2, Int4, Int8, Numeric, Oid};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };
     match (value, from, to) {
+        _ if to.each().is_reg() => Err(internal("a name wasn't looked up")),
         (_, Type::Array(_), Type::Array(_)) => {
             let (from, to) = (from.each(), to.each());
             Ok(Array::of(value).map(|entry| cast(entry, from, to, asked, style))?.keep(to))
@@ -772,6 +819,10 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         (Value::Text(_), ..) if from.is_text() && to.is_text() && to != Type::Char(None) => text(from.bare(value)),
         _ if to.is_text() => text(Value::Text(from.print_in(value, style).unwrap_or_default().into())),
         (Value::Text(_), ..) if from.is_text() => to.parse_in(&from.print(value).unwrap_or_default(), style),
+        (Value::Text(kept), ..) if from.is_reg() => cast(&Value::Int(number_in(kept).into()), Oid, to, asked, style),
+        // These two have the same bits, so a negative integer is another name of a large oid.
+        (Value::Int(it), Int2 | Int4, Oid) => Ok(Value::Int((*it as u32).into())),
+        (Value::Int(it), Oid, Int4) => Ok(Value::Int((*it as i32).into())),
         (_, Numeric(_) | Int2 | Int4 | Int8, Numeric(_)) => to.keep(from.number(value)),
         (_, Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(value).whole(to)?)),
         (_, Numeric(_), _) => to.parse(&from.number(value).to_string()),

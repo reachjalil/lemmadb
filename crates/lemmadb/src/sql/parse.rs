@@ -4,10 +4,11 @@
 
 use super::ast::*;
 use super::bind::short_name;
-use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
-use super::types::{Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
+use super::sequence::check_counts;
+use super::types::interval::Interval;
+use super::types::{Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
 use crate::Error;
 use std::mem;
 
@@ -37,10 +38,11 @@ pub(super) const MULTIPLY: u8 = 9;
 const POWER: u8 = 10;
 /// AT TIME ZONE
 const ZONE: u8 = 11;
-pub(super) const SIGN: u8 = 12;
-pub(super) const CAST: u8 = 13;
+pub(super) const COLLATE: u8 = 12;
+pub(super) const SIGN: u8 = 13;
+pub(super) const CAST: u8 = 14;
 
-static OPERATORS: [(&str, Binary, u8); 24] = [
+static OPERATORS: [(&str, Binary, u8); 28] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -54,6 +56,10 @@ static OPERATORS: [(&str, Binary, u8); 24] = [
     ("@>", Binary::Contains, OTHER),
     ("<@", Binary::Within, OTHER),
     ("&&", Binary::Overlaps, OTHER),
+    ("~", Binary::Match(false, false), OTHER),
+    ("!~", Binary::Match(true, false), OTHER),
+    ("~*", Binary::Match(false, true), OTHER),
+    ("!~*", Binary::Match(true, true), OTHER),
     ("&", Binary::Math(Math::And), OTHER),
     ("|", Binary::Math(Math::Or), OTHER),
     ("#", Binary::Math(Math::Xor), OTHER),
@@ -79,35 +85,44 @@ impl Binary {
 
 const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
     declare|discard|do|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    reassign|refresh|reindex|release|revoke|savepoint|security label|table|unlisten";
+    reassign|refresh|reindex|revoke|security label|table|unlisten";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
-const NOTHING: [(&str, &str); 7] = [
+const NOTHING: [(&str, &str); 6] = [
     ("close all", "CLOSE CURSOR ALL"),
     ("unlisten *", "UNLISTEN"),
     ("discard plans", "DISCARD PLANS"),
     ("discard sequences", "DISCARD SEQUENCES"),
     ("discard temp", "DISCARD TEMP"),
     ("discard temporary", "DISCARD TEMP"),
-    ("set session authorization default", "SET"),
 ];
 
 /// What ALTER TABLE could do
 const ACTIONS: &str = "attach partition|cluster on|detach partition|disable|enable|force|inherit|no force|no inherit|not of|\
-    of|options (|owner to|replica identity|reset (|set|validate constraint";
+    of|options (|replica identity|reset (|set|validate constraint";
+
+/// Behind ALTER COLUMN and its name
+const OF_COLUMNS: &str = "set default|drop default|set not null|drop not null|set data type|type|add generated|\
+    drop identity";
 
 /// Behind CREATE and DROP
 const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger|conversion|database|\
     default conversion|domain|event trigger|extension|foreign|function|global temp|global temporary|group|language|\
     local temp|local temporary|materialized view|operator|or replace|owned|policy|procedural language|procedure|\
-    publication|recursive view|role|routine|rule|sequence|server|statistics|subscription|temp|temporary|\
+    publication|recursive view|role|routine|rule|server|statistics|subscription|temp|temporary|\
     text search|transform|trigger|trusted|type|user|view";
+
+/// What a sequence can be told
+const COUNTING: &str = "as|cache|cycle|increment by|increment|maxvalue|minvalue|no cycle|no maxvalue|no minvalue|\
+    owned by none|owned by|restart with|restart|sequence name|start with|start";
+
+const REDUNDANT: &str = "conflicting or redundant options";
 
 /// Behind something that could have ended there
 const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
     for no key update|for share|for update|foreign key|include (|inherits (|initially|\
-    no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
+    no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|\
     partition|references|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
     with (|with ties|within group|without oids";
 
@@ -122,12 +137,16 @@ const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json_arra
 pub(super) const BARE: &str =
     "current_date|current_timestamp|localtimestamp|current_catalog|current_schema|current_user|session_user";
 
-const TYPES: &str = "\"char\"|aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
-    inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
-    macaddr|macaddr8|money|national|nchar|nummultirange|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
-    point|polygon|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
-    regproc|regprocedure|regrole|regtype|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
+const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
+    inet|int4multirange|int4range|int8multirange|int8range|json|jsonb|jsonpath|line|lseg|\
+    macaddr|macaddr8|money|national|nchar|nummultirange|numrange|path|pg_lsn|pg_snapshot|\
+    point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
+    regprocedure|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|varbit|xid|xid8|xml";
+
+/// The fields that an interval can have
+const SPANS: &str = "year to month|day to hour|day to minute|day to second|hour to minute|hour to second|\
+    minute to second|year|month|day|hour|minute|second";
 
 /// A label can't be one of these words without AS, since the query could go on with them.
 const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|for|from|grant|group|having|hour|\
@@ -140,12 +159,15 @@ const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
 /// Where types and functions can be. Nobody can make one, so there is none in `public`.
 const OWN: &str = "pg_catalog|public";
 
-/// The schemas with PostgreSQL's catalog
-pub(super) const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
+/// Where tables can be: those that somebody has made, and the two schemas of the catalog
+pub(super) const SCHEMAS: &str = "public|pg_catalog|information_schema";
+
+/// The names of the order that every text has here
+const ORDERS: [&str; 4] = ["C", "POSIX", "default", "ucs_basic"];
 
 const LONG_TYPES: [&str; 3] = ["character varying", "char varying", "double precision"];
 
-const SERIALS: [(&str, Type); 3] =
+pub(super) const SERIALS: [(&str, Type); 3] =
     [("serial|serial4", Type::Int4), ("bigserial|serial8", Type::Int8), ("smallserial|serial2", Type::Int2)];
 
 /// All statements in a text, each with the byte offset where it starts.
@@ -172,20 +194,65 @@ pub(super) fn parse_with_notices(sql: &str, notices: &mut Vec<Error>) -> Result<
     statements
 }
 
+/// The type that a text names, as a cast to `regtype` reads it
+pub(super) fn kind_of(text: &str) -> Result<Type, Error> {
+    let mut parser = Parser::new(text);
+    let kind = parser.kind().map_err(|error| *error)?;
+    if parser.word(0).kind == Kind::End { Ok(kind) } else { Err(*parser.unexpected()) }
+}
+
+/// The names in a text such as `public."Order Item"`. PostgreSQL doesn't read it as SQL: without quotes every sign but a dot
+/// and a blank belongs to one.
+pub(super) fn names_in(text: &str) -> Option<Vec<String>> {
+    let mut is_quoted = false;
+    let parts = text.split(|sign| {
+        is_quoted ^= sign == '"';
+        sign == '.' && !is_quoted
+    });
+    let name = |part: &str| {
+        let part = part.trim_matches(|sign: char| sign.is_ascii_whitespace());
+        let inner = part.strip_prefix('"').map(|part| part.strip_suffix('"').unwrap_or_default());
+        let is_whole = inner.map_or(!part.contains(|sign: char| sign.is_ascii_whitespace()), |_| true);
+        let name = inner.map_or(part.to_ascii_lowercase(), |inner| inner.replace("\"\"", "\""));
+        (is_whole && !name.is_empty()).then(|| clip(&name, LONGEST).to_string())
+    };
+    parts.map(name).collect()
+}
+
 /// Whether this error refused one SELECT from PostgreSQL's catalog and nothing else
 pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
     let (words, bad) = words(sql);
-    let mut text = String::from(" ");
-    for word in &words {
-        // What is in quotes can look like a key word.
-        text += if matches!(word.kind, Kind::Word | Kind::Sign | Kind::End) { &word.text } else { "?" };
-        text += " ";
+    let is = |word: &Word, own: &[&str]| matches!(word.kind, Kind::Word | Kind::Sign) && own.contains(&&word.text[..]);
+    let ending = words.iter().rev().take_while(|word| word.kind == Kind::End || is(word, &[";"])).count();
+    let words = &words[..words.len() - ending];
+    // All names of the catalog begin alike, those of its functions too.
+    let is_its = |word: &Word| matches!(word.kind, Kind::Word | Kind::Quoted) && is_catalog_name(&word.text);
+    // SELECT INTO makes a table, and a WITH can have a change in it.
+    let changes = |word| is(word, &["into", "insert", "update", "delete", "merge", ";"]);
+    let begins = words.first().is_some_and(|word| is(word, &["select", "with"]));
+    error.code == "0A000" && bad.is_none() && begins && words.iter().any(is_its) && !words.iter().any(changes)
+}
+
+fn is_catalog_name(name: &str) -> bool {
+    name.starts_with("pg_") || name == "information_schema"
+}
+
+/// Whether a function takes the name of a sequence as its first argument
+pub fn asks_sequence(function: &str) -> bool {
+    matches!(function, "currval" | "nextval" | "setval")
+}
+
+/// The name of a relation in another text, as in `nextval('public."Numbers"')`, which stands at this place
+pub fn relation_name(text: &str, at: usize) -> Result<Name, Error> {
+    match &names_in(text).ok_or_else(|| Error::new("42602", "invalid name syntax").at(at))?[..] {
+        [name] => Ok(Name::new(name, at)),
+        [schema, name] => {
+            let name = Name::new(name, at).of(Name::new(schema, at));
+            let none = || Error::new("42P01", format!("relation \"{}\" does not exist", name.shown())).at(at);
+            if name.is_in("public") { Ok(name) } else { Err(none()) }
+        }
+        _ => Err(Error::unsupported("a database in front of a schema").at(at)),
     }
-    let text = text.trim_end_matches([' ', ';']);
-    let has = |phrase: &str| text.contains(&format!(" {phrase} "));
-    let asks = CATALOGS.iter().any(|name| has(&format!("from {name} .")) || has(&format!("join {name} .")));
-    // SELECT INTO makes a table.
-    error.code == "0A000" && bad.is_none() && text.starts_with(" select ") && asks && !has("into") && !has(";")
 }
 
 /// Whether a call of a function with this name needs quotes, because the word has a grammar of its own
@@ -216,13 +283,15 @@ struct Parser<'a> {
     depth: usize,
     /// The height of the highest tree that was read since the innermost of them began
     height: usize,
+    /// Whether a sequence counts for the query that was read last
+    counts: bool,
 }
 
 /// Words and names
 impl<'a> Parser<'a> {
     fn new(sql: &'a str) -> Parser<'a> {
         let (words, bad) = words(sql);
-        Parser { sql, words, bad, next: 0, depth: 0, height: 0 }
+        Parser { sql, words, bad, next: 0, depth: 0, height: 0, counts: false }
     }
 
     /// The word that far ahead, which is the end for whoever looks too far
@@ -351,9 +420,7 @@ impl<'a> Parser<'a> {
             return Ok(name);
         }
         if schemas.split('|').all(|schema| schema != name.text) {
-            let error = Error::unsupported("a schema other than public").at(name.at);
-            let is_catalog = CATALOGS.contains(&&name.text[..]);
-            return stop(if is_catalog { error.hint(SCHEMA_HINT) } else { error });
+            return stop(Error::unsupported("a schema other than public").at(name.at));
         }
         Ok(self.take_name(Class::Reserved)?.of(name))
     }
@@ -401,32 +468,40 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
-        if self.is("(") {
-            return Ok(Statement::Select(Box::new(self.select()?)));
+        if self.is("(|select|values") {
+            return self.whole_query().map(Statement::Select);
         }
         if let Some((text, tag)) = NOTHING.iter().find(|(text, _)| self.eat(text)) {
             return Ok(Statement::Nothing(text, tag));
         }
         let first = self.phrase(
-            "select|values|with|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|\
-            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter database|truncate",
+            "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
+            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter database|\
+            truncate",
         );
         match first {
-            Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
             Some("with") => {
                 let (at, with) = (self.at(), self.with()?);
                 if self.is("insert|update|delete|merge") {
                     return Ok(Statement::With(with, Box::new(self.statement()?)));
                 }
-                self.select_with(with, at).map(|select| Statement::Select(Box::new(select)))
+                self.whole_query_with(with, at).map(Statement::Select)
             }
             Some("insert") => self.insert().map(Statement::Insert),
             Some("update") => self.update().map(Statement::Update),
             Some("delete") => self.delete().map(Statement::Delete),
             Some("begin" | "start") => self.begin(),
+            Some("savepoint") => {
+                self.expect("savepoint")?;
+                self.name().map(Statement::Savepoint)
+            }
+            Some("release") => {
+                self.expect("release")?;
+                self.name_behind("savepoint").map(Statement::Release)
+            }
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
-            Some("alter table" | "alter index") => self.alter().map(Statement::AlterTable),
+            Some("alter table" | "alter index" | "alter sequence") => self.alter().map(Statement::AlterTable),
             Some("alter database") => self.alter_database(),
             Some("truncate") => self.truncate(),
             Some("set") => self.set(),
@@ -455,10 +530,11 @@ impl Parser<'_> {
 
     fn finish(&mut self) -> Parsed<Statement> {
         let end = if self.is("commit|end") { Statement::Commit } else { Statement::Rollback };
+        let is_rollback = self.is("rollback");
         self.next += 1;
         self.eat("work|transaction");
-        if self.is("to") {
-            return self.refuse("ROLLBACK TO");
+        if is_rollback && self.eat("to") {
+            return self.name_behind("savepoint").map(Statement::RollbackTo);
         }
         self.without("and chain|prepared")?;
         self.begins("and no chain")?;
@@ -503,8 +579,13 @@ impl Parser<'_> {
         if !default && self.is("local") {
             return self.refuse("SET LOCAL");
         }
-        self.eat("session");
-        self.without("authorization|constraints|role|schema")?;
+        if !self.is("session authorization") {
+            self.eat("session");
+        }
+        self.without("constraints|schema")?;
+        if let Some(set) = self.set_user()? {
+            return Ok(set);
+        }
         if default || self.is("transaction") {
             self.expect("transaction")?;
             let Some(isolation) = self.modes()? else {
@@ -529,6 +610,21 @@ impl Parser<'_> {
             false => self.list(Self::setting)?,
         };
         Ok(Statement::Set(name, Some(values)))
+    }
+
+    /// `SET ROLE postgres` and `SET SESSION AUTHORIZATION postgres`, which have no sign in front of the name
+    fn set_user(&mut self) -> Parsed<Option<Statement>> {
+        let at = self.at();
+        let is_role = !self.is("role =|role to") && self.eat("role");
+        if !is_role && !self.eat("session authorization") {
+            return Ok(None);
+        }
+        let name = Name::new(if is_role { "role" } else { "session_authorization" }, at);
+        if !is_role && self.eat("default") {
+            return Ok(Some(Statement::Set(name, None)));
+        }
+        let role = if self.word(0).kind == Kind::Text { self.setting()? } else { self.name()?.text };
+        Ok(Some(Statement::Set(name, Some(vec![role]))))
     }
 
     /// How far a time zone is ahead of UTC, as in `INTERVAL '+05:30' HOUR TO MINUTE`
@@ -588,11 +684,16 @@ impl Parser<'_> {
 
     fn deallocate(&mut self) -> Parsed<Statement> {
         self.expect("deallocate")?;
-        // This word can also be the name of a statement.
-        if self.is("prepare") && matches!(self.word(1).kind, Kind::Word | Kind::Quoted) {
+        let is_all = self.eat("all|prepare all");
+        Ok(Statement::Deallocate(if is_all { None } else { Some(self.name_behind("prepare")?) }))
+    }
+
+    /// A name with a word in front of it that can be left out, and that can also be the name.
+    fn name_behind(&mut self, word: &str) -> Parsed<Name> {
+        if self.is(word) && matches!(self.word(1).kind, Kind::Word | Kind::Quoted) {
             self.next += 1;
         }
-        Ok(Statement::Deallocate(if self.eat("all") { None } else { Some(self.name()?) }))
+        self.name()
     }
 
     fn vacuum(&mut self) -> Parsed<Statement> {
@@ -618,6 +719,18 @@ impl Parser<'_> {
             return self.refuse(&format!("EXPLAIN {}", what.to_uppercase()));
         }
         self.query_or_change().map(Statement::Explain)
+    }
+
+    /// The query that a statement is about, or that gives its rows
+    fn whole_query(&mut self) -> Parsed<Box<Select>> {
+        let (at, with) = (self.at(), self.with()?);
+        self.whole_query_with(with, at)
+    }
+
+    fn whole_query_with(&mut self, with: With, at: usize) -> Parsed<Box<Select>> {
+        self.counts = false;
+        let select = self.select_with(with, at)?;
+        Ok(Box::new(Select { counts: self.counts, ..select }))
     }
 
     /// What can stand behind EXPLAIN and PREPARE
@@ -652,7 +765,7 @@ impl Parser<'_> {
     }
 }
 
-/// Tables and indexes
+/// Tables, indexes and sequences
 impl Parser<'_> {
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
@@ -662,6 +775,11 @@ impl Parser<'_> {
         }
         if self.eat("database") {
             return self.create_database();
+        }
+        if self.eat("sequence|unlogged sequence") {
+            let if_not_exists = self.eat("if not exists");
+            let (name, options) = (self.table()?, self.counting(Vec::new())?);
+            return Ok(Statement::CreateSequence(CreateSequence { name, if_not_exists, options }));
         }
         let unique = self.eat("unique");
         if self.eat("index") {
@@ -731,20 +849,103 @@ impl Parser<'_> {
         if self.eat("database") {
             return self.drop_database();
         }
-        let Some(what) = self.phrase("table|index|schema") else {
+        let Some(what) = self.phrase("table|index|schema|sequence") else {
             return self.without(OBJECTS).and(Err(self.unexpected()));
         };
-        self.next += 1;
+        self.eat(what);
         let if_exists = self.eat("if exists");
         let names = self.list(|parser| if what == "schema" { parser.name() } else { parser.table() })?;
-        // Nothing can depend on a table yet, so these do the same.
-        self.eat("cascade|restrict");
-        let drop = Drop { names, if_exists };
-        Ok(match what {
-            "table" => Statement::DropTable(drop),
-            "index" => Statement::DropIndex(drop),
-            _ => Statement::DropSchema(drop),
-        })
+        Ok(Statement::Drop(Drop { what, names, if_exists, cascades: self.cascades() }))
+    }
+
+    /// Whether CASCADE comes next. RESTRICT is what happens without it.
+    fn cascades(&mut self) -> bool {
+        self.phrase("cascade|restrict").is_some_and(|word| self.eat(word) && word == "cascade")
+    }
+
+    /// What a sequence is told besides these, none of which can stand there again
+    fn counting(&mut self, mut all: Vec<Counting>) -> Parsed<Vec<Counting>> {
+        let is_identity = !all.is_empty();
+        while self.told(&mut all, is_identity)? {}
+        Ok(all)
+    }
+
+    /// Takes one more thing that a sequence is told, if one comes next.
+    fn told(&mut self, all: &mut Vec<Counting>, is_identity: bool) -> Parsed<bool> {
+        let at = self.at();
+        let Some(phrase) = self.phrase(COUNTING) else { return Ok(false) };
+        self.eat(phrase);
+        let option = match phrase {
+            "as" => Counting::As(self.kind()?),
+            "cache" => Counting::Cache(self.long()?),
+            "cycle" | "no cycle" => Counting::Cycles(phrase == "cycle"),
+            "increment by" | "increment" => Counting::By(self.long()?),
+            "minvalue" => Counting::Least(Some(self.long()?)),
+            "maxvalue" => Counting::Most(Some(self.long()?)),
+            "no minvalue" => Counting::Least(None),
+            "no maxvalue" => Counting::Most(None),
+            "owned by none" | "owned by" if is_identity => {
+                return stop(Error::unsupported("another owner of an identity").at(at));
+            }
+            "owned by none" => Counting::Owner(None),
+            "owned by" => Counting::Owner(Some(self.column_of()?)),
+            "restart" if self.word(0).kind != Kind::Number && !self.is("+|-") => Counting::Restart(None),
+            "restart" | "restart with" => Counting::Restart(Some(self.long()?)),
+            "sequence name" if is_identity => Counting::Called(self.table()?),
+            "start" | "start with" => Counting::Start(self.long()?),
+            _ => return stop(Error::new("42601", "invalid sequence option SEQUENCE NAME").at(at)),
+        };
+        if all.iter().any(|other| mem::discriminant(other) == mem::discriminant(&option)) {
+            return stop(Error::new("42601", REDUNDANT).at(at));
+        }
+        all.push(option);
+        Ok(true)
+    }
+
+    /// What an identity is told: RESTART, and anything else behind a SET of its own
+    fn identity_changes(&mut self, name: Name) -> Parsed<Action> {
+        let (mut kind, mut options) = (None, Vec::new());
+        while self.is("restart|set") {
+            if self.eat("set generated") {
+                if kind.replace(self.always()?).is_some() {
+                    return stop(Error::new("42601", REDUNDANT));
+                }
+                continue;
+            }
+            if self.eat("set")
+                && let Some(option) = self.phrase("as|owned by|restart")
+            {
+                let message = format!("sequence option \"{}\" not supported here", option.replace(' ', "_"));
+                return stop(Error::new("42601", message).at(self.at()));
+            }
+            if !self.told(&mut options, false)? {
+                return Err(self.unexpected());
+            }
+        }
+        Ok(Action::Tell(name, kind, options))
+    }
+
+    /// An integer with its sign
+    fn long(&mut self) -> Parsed<i64> {
+        let sign = if self.eat("-") { "-" } else { "" };
+        self.eat("+");
+        if self.word(0).kind != Kind::Number {
+            return Err(self.unexpected());
+        }
+        let text = format!("{sign}{}", self.word(0).text);
+        self.next += 1;
+        // This gives PostgreSQL's error for a number that isn't one of these.
+        Type::Int8.parse(&text)?;
+        Ok(text.parse().unwrap_or_default())
+    }
+
+    /// The table and the column behind OWNED BY
+    fn column_of(&mut self) -> Parsed<(Name, Name)> {
+        let table = self.owner()?.ok_or_else(|| {
+            let hint = "Specify OWNED BY table.column or OWNED BY NONE.";
+            Error::new("42601", "invalid OWNED BY option").hint(hint)
+        })?;
+        Ok((table, self.take_name(Class::Reserved)?))
     }
 
     fn create_index(&mut self, unique: bool) -> Parsed<CreateIndex> {
@@ -796,7 +997,7 @@ impl Parser<'_> {
         if self.is("execute") {
             return self.refuse("CREATE TABLE AS EXECUTE");
         }
-        let select = Box::new(self.select()?);
+        let select = self.whole_query()?;
         let mut is_empty = false;
         if self.eat("with") {
             is_empty = self.eat("no");
@@ -827,20 +1028,29 @@ impl Parser<'_> {
     }
 
     fn alter(&mut self) -> Parsed<AlterTable> {
-        let is_index = self.eat("alter index");
-        if !is_index {
-            self.expect("alter table")?;
-        }
+        self.expect("alter")?;
+        let what = self.phrase("table|index|sequence").ok_or_else(|| self.unexpected())?;
+        self.eat(what);
         let if_exists = self.eat("if exists");
         let name = self.only_table()?;
-        let actions = if self.eat("rename") {
-            vec![self.rename()?]
-        } else if is_index {
-            return self.refuse("ALTER INDEX with anything but RENAME TO");
-        } else {
-            self.list(|parser| parser.action(&name))?
+        let actions = match what {
+            "table" if self.eat("rename") => vec![self.rename()?],
+            _ if self.eat("rename to") => vec![Action::Rename(self.name()?)],
+            "index" => return self.refuse("ALTER INDEX with anything but RENAME TO"),
+            "sequence" if self.is("owner") => vec![self.new_owner()?],
+            "sequence" => match self.counting(Vec::new())? {
+                options if options.is_empty() => return self.without(ACTIONS).and(Err(self.unexpected())),
+                options => vec![Action::Count(options)],
+            },
+            _ => self.list(|parser| parser.action(&name))?,
         };
-        Ok(AlterTable { is_index, if_exists, name, actions })
+        Ok(AlterTable { what, if_exists, name, actions })
+    }
+
+    fn new_owner(&mut self) -> Parsed<Action> {
+        self.expect("owner to")?;
+        let is_own = self.eat("current_role|current_user|session_user");
+        Ok(Action::Owner(if is_own { None } else { Some(self.name()?) }))
     }
 
     /// The name of a table without those that inherit from it. No table has such ones, so ONLY and the star do nothing.
@@ -893,13 +1103,18 @@ impl Parser<'_> {
             return Ok(Action::Add(part));
         }
         if self.eat("drop") {
-            let action = if self.eat("constraint") { Action::DropConstraint } else { Action::DropColumn };
+            let is_constraint = self.eat("constraint");
             self.eat("column");
             let if_exists = self.eat("if exists");
-            let name = self.name()?;
-            // Nothing outside of a table can depend on a part of it yet, so these do the same.
-            self.eat("cascade|restrict");
-            return Ok(action(name, if_exists));
+            let (name, cascades) = (self.name()?, self.cascades());
+            // Nothing outside of a table can depend on a constraint yet.
+            return Ok(match is_constraint {
+                true => Action::DropConstraint(name, if_exists),
+                false => Action::DropColumn(name, if_exists, cascades),
+            });
+        }
+        if self.is("owner") {
+            return self.new_owner();
         }
         self.without("alter constraint")?;
         if !self.eat("alter") {
@@ -907,22 +1122,24 @@ impl Parser<'_> {
         }
         self.eat("column");
         let name = self.name()?;
-        Ok(match self.phrase("set default|drop default|set not null|drop not null|set data type|type") {
-            Some(phrase) => {
-                self.eat(phrase);
-                match phrase {
-                    "set default" => Action::Default(name, Some(self.expr()?)),
-                    "drop default" => Action::Default(name, None),
-                    "set not null" => Action::NotNull(name, true),
-                    "drop not null" => Action::NotNull(name, false),
-                    _ => Action::Type(name, self.kind()?, self.optional("using")?),
-                }
+        let Some(phrase) = self.phrase(OF_COLUMNS) else {
+            self.without(
+                "drop expression|options (|reset (|set (|set compression|set expression|set statistics|set storage",
+            )?;
+            return if self.is("restart|set") { self.identity_changes(name) } else { Err(self.unexpected()) };
+        };
+        self.eat(phrase);
+        Ok(match phrase {
+            "set default" => Action::Default(name, Some(self.expr()?)),
+            "drop default" => Action::Default(name, None),
+            "set not null" => Action::NotNull(name, true),
+            "drop not null" => Action::NotNull(name, false),
+            "drop identity" => Action::DropIdentity(name, self.eat("if exists")),
+            "add generated" => {
+                let (kind, options) = self.identity()?;
+                Action::Identify(name, kind, options)
             }
-            None => {
-                return self
-                    .without("add generated|drop expression|drop identity|options (|reset (|restart|set")
-                    .and(Err(self.unexpected()));
-            }
+            _ => Action::Type(name, self.kind()?, self.optional("using")?),
         })
     }
 
@@ -976,8 +1193,8 @@ impl Parser<'_> {
             return stop(Error::new("0A000", "array of serial is not implemented").at(at));
         }
         let kind = if let Some((_, kind)) = serial { *kind } else { self.kind()? };
-        let identity = serial.map(|_| Identity::ByDefault);
-        let mut column = ColumnDef { name, kind, not_null: serial.is_some(), default: None, identity };
+        let (is_serial, identity) = (serial.is_some(), serial.map(|_| Identity::Serial));
+        let mut column = ColumnDef { not_null: is_serial, identity, ..ColumnDef::new(name, kind) };
         let mut null = false;
         loop {
             let name = self.constraint_name()?;
@@ -985,28 +1202,32 @@ impl Parser<'_> {
             let mut wrong = None;
             if self.begins("not null")? {
                 column.not_null = true;
+                column.label = Some(name).filter(|name| !name.text.is_empty());
             } else if self.eat("null") {
                 null = true;
             } else if self.eat("default") {
-                let twice = column.default.replace(self.default()?).is_some();
+                let twice = column.default.replace(self.default()?).is_some() || is_serial;
                 wrong = twice.then_some("multiple default values specified");
             } else if self.eat("generated") {
-                let twice = column.identity.replace(self.identity(kind)?).is_some();
-                wrong = twice.then_some("multiple identity specifications");
-                column.not_null = true;
+                let (identity, options) = self.identity()?;
+                check_counts(kind)?;
+                wrong = column.identity.replace(identity).is_some().then_some("multiple identity specifications");
+                (column.options, column.not_null) = (options, true);
             } else if !self.constraint(table, name, Some(&mut column))? {
                 table.columns.push(column);
                 return Ok(());
             }
-            if column.default.is_some() && column.identity.is_some() {
+            if (is_serial || column.default.is_some()) && column.is_identity() {
                 wrong = Some("both default and identity specified");
             }
+            // For PostgreSQL the default of a serial column has no place.
+            let mut place = (!is_serial).then_some(at);
             if null && column.not_null {
-                wrong = Some("conflicting NULL/NOT NULL declarations");
+                (wrong, place) = (Some("conflicting NULL/NOT NULL declarations"), Some(at));
             }
             if let Some(wrong) = wrong {
-                let place = format!("for column \"{}\" of table \"{}\"", column.name.text, table.name.text);
-                return stop(Error::new("42601", format!("{wrong} {place}")).at(at));
+                let of = format!("for column \"{}\" of table \"{}\"", column.name.text, table.name.text);
+                return stop(Error { at: place, ..Error::new("42601", format!("{wrong} {of}")) });
             }
         }
     }
@@ -1023,23 +1244,28 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    fn identity(&mut self, kind: Type) -> Parsed<Identity> {
-        let always = self.eat("always");
-        if !always {
-            self.expect("by default")?;
-        }
+    /// What stands behind GENERATED, with the options in parentheses
+    fn identity(&mut self) -> Parsed<(Identity, Vec<Counting>)> {
+        let kind = self.always()?;
         self.expect("as")?;
         if self.is("(") {
             return self.refuse("a generated column");
         }
         self.expect("identity")?;
-        if self.is("(") {
-            return self.refuse("an option of an identity");
+        if !self.eat("(") {
+            return Ok((kind, Vec::new()));
         }
-        if !matches!(kind, Type::Int2 | Type::Int4 | Type::Int8) {
-            return stop(Error::new("22023", "identity column type must be smallint, integer, or bigint"));
+        // Its type is the one of its column, so it can't be told another.
+        let options = self.counting(vec![Counting::As(Type::Int8)])?.split_off(1);
+        if options.is_empty() { Err(self.unexpected()) } else { self.expect(")").map(|_| (kind, options)) }
+    }
+
+    fn always(&mut self) -> Parsed<Identity> {
+        if self.eat("always") {
+            return Ok(Identity::Always);
         }
-        Ok(if always { Identity::Always } else { Identity::ByDefault })
+        self.expect("by default")?;
+        Ok(Identity::ByDefault)
     }
 
     /// A type, or an array of one, as in `int[]`, `int[3][3]` and `int ARRAY[3]`. No size changes anything, as in PostgreSQL.
@@ -1081,7 +1307,7 @@ impl Parser<'_> {
         let brackets = if self.is("[|array") { "[]" } else { "" };
         let (shown, is_there) = (name.shown() + brackets, !name.is_in("public"));
         let name = if name.text == "char" && !is_word { "\"char\"" } else { &name.text };
-        let is_it = |kind: &Type| is_there && (is_word || short_name(*kind) == name);
+        let is_it = |kind: &Type| is_there && (is_word || short_name(*kind) == name.trim_matches('"'));
         let Some(kind) = Type::named(name).filter(is_it) else {
             if is_there && TYPES.split('|').any(|other| other == name) {
                 return stop(Error::unsupported(format!("the type {name}")).at(at));
@@ -1090,6 +1316,9 @@ impl Parser<'_> {
         };
         if is_word && name == "timestamp" {
             return self.timestamp();
+        }
+        if kind == Type::Interval && (self.is("(") || self.is(SPANS)) {
+            return self.refuse("an interval type with fields or digits");
         }
         if !self.is("(") {
             return Ok(if kind == Type::Char(None) && name != "bpchar" { Type::Char(Some(1)) } else { kind });
@@ -1308,13 +1537,13 @@ impl Parser<'_> {
             return Ok(Select::around(From::Values(self.list(|parser| parser.tuple(Self::no_default))?), at));
         }
         self.expect("select")?;
-        let distinct = self.eat("distinct");
-        if distinct && self.is("on") {
-            return self.refuse("DISTINCT ON");
-        }
+        let is_distinct = self.eat("distinct");
+        let compared = if is_distinct && self.eat("on") { self.tuple(Self::expr)? } else { Vec::new() };
+        let distinct_on: Vec<Order> =
+            compared.into_iter().map(|expr| Order { expr, descending: false, nulls_first: None }).collect();
         // A query without columns gives rows with nothing in them.
         let ends = self.at_end() || self.is(";|)|from|where|group|having") || self.is(BEHIND);
-        let none = !distinct && !self.eat("all") && ends;
+        let none = !is_distinct && !self.eat("all") && ends;
         let items = if none { Vec::new() } else { self.list(Self::item)? };
         if self.is("into") {
             return self.refuse("SELECT INTO");
@@ -1323,7 +1552,8 @@ impl Parser<'_> {
         let filter = self.optional("where")?;
         let group = if self.begins("group by")? { self.list(Self::group)? } else { Vec::new() };
         let having = self.optional("having")?;
-        Ok(Select { distinct, items, from, filter, group, having, ..Select::default() })
+        let distinct = is_distinct && distinct_on.is_empty();
+        Ok(Select { distinct, distinct_on, items, from, filter, group, having, ..Select::default() })
     }
 
     fn item(&mut self) -> Parsed<Item> {
@@ -1421,10 +1651,7 @@ impl Parser<'_> {
         } else if is_lateral || self.opens_call() || self.is(BARE) || self.is(VALUES) {
             From::Call(self.called()?, self.eat("with ordinality"))
         } else {
-            // The only one of the catalog that is there
-            let is_catalog = [self.word(0), self.word(2)].map(|word| &word.text[..]) == ["pg_catalog", "pg_database"];
-            let schema = if is_catalog { "pg_catalog" } else { "public" };
-            let table = self.name_in(schema, Class::Name)?;
+            let table = self.name_in(SCHEMAS, Class::Name)?;
             // With the tables that inherit from it, of which there are none here
             self.eat("*");
             From::Table(table)
@@ -1531,15 +1758,21 @@ impl Parser<'_> {
         let alias = if self.eat("as") { Some(self.name()?) } else { None };
         let is_list = self.is("(") && !self.opens_query();
         let columns = if is_list { self.tuple(Self::insert_column)? } else { Vec::new() };
-        let rows = if self.begins("default values")? {
+        let mut overriding = None;
+        if self.eat("overriding") {
+            let is_system = self.eat("system") || self.expect("user").map(|_| false)?;
+            self.expect("value")?;
+            overriding = Some(is_system);
+        }
+        let rows = if overriding.is_none() && self.begins("default values")? {
             Rows::Defaults
         } else if let Some(rows) = self.rows()? {
             Rows::Values(rows)
         } else {
-            Rows::Select(Box::new(self.select()?))
+            Rows::Select(self.whole_query()?)
         };
         let conflict = if self.is("on") { Some(self.conflict()?) } else { None };
-        Ok(Insert { table, alias, columns, rows, conflict, returning: self.returning()? })
+        Ok(Insert { table, alias, columns, overriding, rows, conflict, returning: self.returning()? })
     }
 
     fn insert_column(&mut self) -> Parsed<Name> {
@@ -1696,21 +1929,34 @@ impl Parser<'_> {
         }
     }
 
+    /// The word that could be an operator, and how many words it takes to say it: psql writes `=` as
+    /// `OPERATOR(pg_catalog.=)`.
+    fn sign(&self) -> (&Word<'_>, usize) {
+        let is_long = self.is("operator ( pg_catalog .") && self.is_sign(5, ")");
+        if is_long { (self.word(4), 6) } else { (self.word(0), 1) }
+    }
+
     fn next_operator(&self) -> Option<&'static (&'static str, Binary, u8)> {
-        let word = self.word(0);
+        let word = self.sign().0;
         OPERATORS.iter().find(|entry| entry.0 == word.text && word.kind != Kind::Quoted)
     }
 
     /// How tightly the operator that comes next binds, or 0 if there is none
     fn level(&self) -> Parsed<u8> {
-        if let Some(entry) = self.next_operator() {
-            return Ok(entry.2);
+        let (word, size) = self.sign();
+        let is_like = word.kind == Kind::Sign && matches!(&word.text[..], "~~" | "~~*" | "!~~" | "!~~*");
+        match self.next_operator() {
+            // In the long form, all of them bind alike.
+            Some(entry) if size == 1 => return Ok(entry.2),
+            None if !is_like => {}
+            _ => return Ok(OTHER),
         }
-        self.without("collate|operator (|overlaps|similar to|not similar to")?;
-        let others = "::|at time zone|at local|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|not between|\
-            not in|not like|not ilike";
+        self.without("operator (|overlaps|similar to|not similar to")?;
+        let others = "::|collate|at time zone|at local|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|\
+            not between|not in|not like|not ilike";
         Ok(match self.phrase(others) {
             Some("::") => CAST,
+            Some("collate") => COLLATE,
             Some("at time zone" | "at local") => ZONE,
             Some("~~" | "~~*" | "!~~" | "!~~*") => OTHER,
             Some("is" | "isnull" | "notnull") => IS,
@@ -1727,6 +1973,7 @@ impl Parser<'_> {
             MATCH => self.matching(left),
             CAST => self.cast_behind(left),
             ZONE => self.zone_behind(left),
+            COLLATE => self.collate(left),
             OTHER if self.next_operator().is_none() => self.like_sign(left),
             _ => self.binary(left, level),
         }
@@ -1752,8 +1999,8 @@ impl Parser<'_> {
     fn binary(&mut self, left: Expr, level: u8) -> Parsed<Expr> {
         let at = self.at();
         let entry = self.next_operator().expect("the level says that one comes next");
-        self.next += 1;
-        if level == COMPARE
+        self.next += self.sign().1;
+        if entry.2 == COMPARE
             && let Some(word) = self.phrase("any|some|all")
         {
             self.next += 1;
@@ -1767,6 +2014,12 @@ impl Parser<'_> {
     fn cast_behind(&mut self, left: Expr) -> Parsed<Expr> {
         let at = self.at();
         self.expect("::")?;
+        // `nextval('s'::regclass)`, as PostgreSQL's own tools write it. LemmaDB finds the sequence by the text.
+        let is_name =
+            self.next > 3 && asks_sequence(&self.words[self.next - 4].text) && matches!(left.node, Node::Text(_));
+        if is_name && self.eat("regclass") {
+            return Ok(left);
+        }
         let kind = self.kind()?;
         self.node(at, Node::Cast(Box::new(left), kind))
     }
@@ -1781,6 +2034,16 @@ impl Parser<'_> {
             vec![self.operators(ZONE + 1)?, value]
         };
         self.function(Name::special("timezone", at), args)
+    }
+
+    fn collate(&mut self, left: Expr) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("collate")?;
+        let name = self.name_in("pg_catalog", Class::Name)?;
+        if !ORDERS.contains(&&name.text[..]) {
+            return stop(Error::unsupported(format!("the collation \"{}\"", name.text)).at(name.at));
+        }
+        self.node(at, Node::Collate(Box::new(left), name))
     }
 
     /// IS and what can be behind it
@@ -1861,8 +2124,9 @@ impl Parser<'_> {
 
     /// `a ~~ b`, which is `a LIKE b` as a dump has it. With a `!` it is NOT LIKE, and with a `*` it is ILIKE.
     fn like_sign(&mut self, left: Expr) -> Parsed<Expr> {
-        let (at, not, any_case) = (self.at(), self.is("!~~|!~~*"), self.is("~~*|!~~*"));
-        self.next += 1;
+        let (at, (word, size)) = (self.at(), self.sign());
+        let (not, any_case) = (word.text.starts_with('!'), word.text.ends_with('*'));
+        self.next += size;
         let pattern = Box::new(self.operators(OTHER + 1)?);
         self.node(at, Node::Like(Box::new(left), pattern, not, any_case))
     }
@@ -2110,8 +2374,34 @@ impl Parser<'_> {
         let kind = self.kind()?;
         // In front of a literal, a `char` that says no length has any.
         let kind = if kind == Type::Char(Some(1)) && !has_length { Type::Char(None) } else { kind };
-        let literal = Box::new(self.value_or_name()?);
-        self.node(at, Node::Cast(literal, kind))
+        let mut literal = self.value_or_name()?;
+        if kind == Type::Interval {
+            self.fields(&mut literal)?;
+        }
+        self.node(at, Node::Cast(Box::new(literal), kind))
+    }
+
+    /// The fields behind an interval, as in `interval '1' day` or `interval '2:30' hour to minute`. The last one says what
+    /// a number counts that has no unit.
+    fn fields(&mut self, literal: &mut Expr) -> Parsed<()> {
+        let at = self.at();
+        let Some(fields) = self.phrase(SPANS) else { return Ok(()) };
+        self.next += fields.split(' ').count();
+        if self.is("(") {
+            return self.refuse("an interval type with fields or digits");
+        }
+        let Node::Text(text) = &mut literal.node else { return Ok(()) };
+        let whole = |text: &str| Interval::parse(text, Style::default()).ok();
+        let last = fields.rsplit(' ').next().unwrap_or(fields);
+        let named = [text.clone(), format!("{text} {last}")].into_iter().rev().find(|text| whole(text).is_some());
+        if let Some(named) = named {
+            // PostgreSQL leaves out what is smaller than the last field, and reads `1:02` as minutes and seconds there.
+            if fields == "minute to second" || whole(&named).is_some_and(|it| it.begin(last) != Ok(it)) {
+                return stop(Error::unsupported(format!("the interval '{text}' {fields}")).at(at));
+            }
+            *text = named;
+        }
+        Ok(())
     }
 
     fn exists(&mut self) -> Parsed<Expr> {
@@ -2268,6 +2558,7 @@ impl Parser<'_> {
             self.expect(")")?;
         }
         self.without("over")?;
+        self.counts |= matches!(&call.name.text[..], "nextval" | "setval");
         self.node(at, Node::Call(call))
     }
 }

@@ -89,6 +89,9 @@ const NEWS: &[(&str, &str)] = &[
         "23505 duplicate key value violates unique constraint \"every_type_pkey\"",
     ),
     ("UPDATE every_type SET short = 'sixsix' WHERE id = 1", "22001 value too long for type character varying(5)"),
+    ("SELECT pg_get_serial_sequence('city', 'id'), currval('city_id_seq')", "public.city_id_seq|15"),
+    ("ALTER SEQUENCE city_id_seq INCREMENT BY 5", "ALTER SEQUENCE"),
+    ("SELECT nextval('city_id_seq')", "20"),
 ];
 
 /// What both logs of 0.2.0 have

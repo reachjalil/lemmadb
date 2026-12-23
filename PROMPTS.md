@@ -8,7 +8,7 @@ What makes them hard is written down, since an agent that doesn't know it gives 
 You answer for what you send, so read the change before you do. [CONTRIBUTING.md](CONTRIBUTING.md) says how it
 is judged, and an issue first saves two people from doing the same.
 
-Somebody is at work on 2, 8 and 10 right now, so take another one.
+Somebody is at work on 2 and 8 right now, so take another one.
 
 | | Gap | Where the work is |
 |---|---|---|
@@ -21,7 +21,7 @@ Somebody is at work on 2, 8 and 10 right now, so take another one.
 | [7](#7-passwords) | Passwords | Protocol |
 | [8](#8-for-update) | `SELECT .. FOR UPDATE` | SQL. The engine has the lock |
 | [9](#9-like-through-an-index) | `LIKE 'ab%'` without reading the table | SQL, with a theorem |
-| [10](#10-savepoints-in-sql) | `SAVEPOINT` | SQL. The engine has it |
+| [10](#10-explain-analyze) | `EXPLAIN ANALYZE` | SQL |
 
 ## 1. json
 
@@ -194,23 +194,20 @@ for patterns with \, with _ and with characters of several bytes, and for NULL. 
 ./check postgres pass.
 ```
 
-## 10. Savepoints in SQL
+## 10. EXPLAIN ANALYZE
 
 ```text
-Read AGENTS.md and engine/DESIGN.md. Add SAVEPOINT, ROLLBACK TO and RELEASE to LemmaDB's SQL, since several
-drivers and ORMs use them for nested transactions.
+Read AGENTS.md and skills/add-a-statement/SKILL.md. Add EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF,
+BUFFERS OFF) to LemmaDB. It runs the statement, and its plan says how many rows came out of each step, as in
+Seq Scan on city (actual rows=2.00 loops=1), with Rows Removed by Filter: 1 below it. Then somebody with a slow query
+sees where the work is. Refuse ANALYZE with other options, since they ask for times and for pages.
 
-The engine has them already, with theorems. `Db::mark` gives a number for this place in a transaction, and
-`Db::undo_to` takes back every change after it, also after an error. What is missing is in crates/lemmadb: the
-statements, the names and the session's state.
+What is hard: an INSERT, UPDATE or DELETE behind EXPLAIN ANALYZE changes the table, while the answer is still the plan.
+So the first word no longer says whether a statement only reads. A subquery that runs again for each row counts how
+often, and its rows are the mean of all runs. A step that ends early, below a LIMIT or an EXISTS, counts only what it
+gave. A query without EXPLAIN may not get slower by the counting.
 
-What is hard: an error behind a savepoint fails the transaction only until ROLLBACK TO. Tables and indexes that
-were made behind the savepoint have to go too, and those that were dropped have to come back, since the engine
-doesn't take those back. Another session that waits for a row that was changed behind the savepoint goes on as
-soon as ROLLBACK TO has run, and not only at the end of the transaction. Names can repeat, and the last one
-counts.
-
-Done means: the random histories in tests/random_schedules.py use savepoints, and tests/sql/savepoints.sql has
-PostgreSQL's own answers, with 25P01 outside of a transaction and 3B001 for a name that isn't there. A planted
-bug that forgets a table made behind the savepoint is caught. ./check and ./check postgres pass.
+Done means: tests/sql/explain_analyze.sql has PostgreSQL's own answers for all plans that are the same in both, and
+tests/random_statements.py checks that the first line of a plan has as many rows as the query gives. A change behind
+EXPLAIN ANALYZE is undone by ROLLBACK and is still there after a crash. ./check and ./check postgres pass.
 ```

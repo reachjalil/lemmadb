@@ -598,7 +598,7 @@
       "area": "isolation",
       "label": "proved-design",
       "says": "Nobody else notices when a transaction goes back to a savepoint.",
-      "means": "In any state at all in which that transaction hasn't committed, and after any number of changes, every other transaction reads the same rows before and after. It speaks of rows only: whoever waited for one of the changed rows can go on. The engine has savepoints, and the SQL around it doesn't yet.",
+      "means": "In any state at all in which that transaction hasn't committed, and after any number of changes, every other transaction reads the same rows before and after. It speaks of rows only: whoever waited for one of the changed rows can go on.",
       "theorems": [
         {"name": "others_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
         {"name": "gets_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"}
@@ -882,7 +882,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.",
-      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form, with slashes, with the English name of a month in front, or as epoch or infinity, and in no other, time zones have the rules of the system's files, and text sorts by its bytes.",
+      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form, with slashes, with the English name of a month in front, or as epoch or infinity, and in no other, intervals in all forms but those of ISO 8601 without letters, time zones have the rules of the system's files, and text sorts by its bytes.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
     },
@@ -1011,10 +1011,25 @@
       "tests": []
     },
     {
+      "id": "sql-savepoints",
+      "area": "sql",
+      "label": "tested",
+      "says": "ROLLBACK TO takes back what came after its savepoint, also after an error, and the transaction goes on.",
+      "means": "For rows, tables, indexes, settings and locks, as PostgreSQL 18 does it in a script and in random histories of up to three sessions, with LemmaDB killed now and then. Whoever waited for something that was taken back goes on at once. What the engine does for this has theorems, and the SQL around it has these tests.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/savepoints.sql",
+        "crates/lemmadb/tests/sql.rs",
+        "crates/lemmadb/tests/wire.rs",
+        "sql-scripts",
+        "sql-random"
+      ]
+    },
+    {
       "id": "sql-serializable",
       "area": "sql",
       "label": "missing",
-      "says": "SERIALIZABLE is refused, and so are FOR UPDATE, LOCK TABLE and savepoints.",
+      "says": "SERIALIZABLE is refused, and so are FOR UPDATE and LOCK TABLE.",
       "means": "The engine compares what transactions write and not what they read, so REPEATABLE READ allows write skew; a program that can't have that has to let both transactions change the same row.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
@@ -1032,17 +1047,26 @@
       "id": "sql-queries",
       "area": "sql",
       "label": "missing",
-      "says": "There is no window function and no DISTINCT ON.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries, WITH, UNION, INTERSECT, EXCEPT, VALUES, all kinds of joins, LATERAL, GROUP BY, HAVING and DISTINCT work.",
+      "says": "There is no window function.",
+      "means": "OVER is refused by its name with SQLSTATE 0A000; subqueries, WITH, UNION, INTERSECT, EXCEPT, VALUES, all kinds of joins, LATERAL, GROUP BY, HAVING, DISTINCT and DISTINCT ON work.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "sql-catalog-rows",
+      "area": "sql",
+      "label": "tested",
+      "says": "What pg_catalog says about tables, columns, indexes, constraints and types is what PostgreSQL 18 says.",
+      "means": "For the tables of pg_catalog that LemmaDB has, with all of their columns, and for the questions in the test's script; the numbers of tables, indexes and constraints are LemmaDB's own, and the text of a check lacks the casts that PostgreSQL adds.",
+      "theorems": [],
+      "tests": ["tests/sql/catalog.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-catalog",
       "area": "sql",
       "label": "missing",
-      "says": "Of pg_catalog there is only pg_database, and there is no information_schema, so tools that read them don't work.",
-      "means": "That includes \\d in psql, since it asks the server's catalog; the shell of the lemmadb program shows tables by itself.",
+      "says": "There is no information_schema, and pg_catalog lacks some tables, so tools that read those don't work.",
+      "means": "That includes \\d in psql; the shell of the lemmadb program shows tables by itself.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -1094,10 +1118,19 @@
       "tests": ["tests/sql/numeric.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
     },
     {
+      "id": "sql-times",
+      "area": "sql",
+      "label": "tested",
+      "says": "Counting with dates, timestamps, intervals and time zones gives what PostgreSQL 18 gives.",
+      "means": "For the tests' cases and random ones: sums, differences, products, ages, parts and beginnings, at the ends of the ranges and on days when clocks are changed. An interval can't be in a key or an index, and is refused there by name. The rules of the zones are those of the system's files, and nothing here says that these are right.",
+      "theorems": [],
+      "tests": ["tests/sql/intervals.sql", "tests/sql/zones.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
+    },
+    {
       "id": "sql-more-types",
       "area": "sql",
       "label": "missing",
-      "says": "There is no bit(n), time, interval, json or enum.",
+      "says": "There is no bit(n), time, json or enum.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken for another type.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
@@ -1106,11 +1139,20 @@
       "id": "sql-definitions",
       "area": "sql",
       "label": "tested",
-      "says": "What makes, changes or drops a table or an index is undone with the transaction that did it.",
-      "means": "For CREATE, ALTER, DROP and TRUNCATE TABLE and for CREATE and DROP INDEX, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
+      "says": "What makes, changes or drops a table, an index or a sequence is undone with the transaction that did it.",
+      "means": "For CREATE, ALTER, DROP and TRUNCATE TABLE, for CREATE and DROP INDEX and for CREATE, ALTER and DROP SEQUENCE, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
       "theorems": [],
-      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "crates/lemmadb/tests/sql.rs",
+      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "tests/sql/sequences.sql", "tests/sql/identity.sql", "crates/lemmadb/tests/sql.rs",
                 "crates/lemmadb/tests/crash.rs", "sql-scripts", "sql-random"]
+    },
+    {
+      "id": "sql-dumps",
+      "area": "sql",
+      "label": "tested",
+      "says": "psql loads what pg_dump --inserts writes about tables that have only what LemmaDB has.",
+      "means": "For five tables of a PostgreSQL 18 with each type that LemmaDB has, keys, indexes, checks, defaults, serial and identity columns, renamed ones and sequences of their own, by three ways to call pg_dump, all of a file in one transaction. Afterwards both databases give the same rows, errors and next numbers. Not about foreign keys, views, types or functions that LemmaDB refuses.",
+      "theorems": [],
+      "tests": ["tests/dumps.py"]
     },
     {
       "id": "protocol-messages",
@@ -1189,7 +1231,7 @@
       "area": "protocol",
       "label": "tested",
       "says": "The drivers psycopg 3, node-postgres, pgx and tokio-postgres each work in a small program, as with PostgreSQL 18.",
-      "means": "The programs make a table, send values of most types and NULL as parameters, use prepared statements and meet an error inside a transaction. A driver can do much more than that, and the rest isn't tested.",
+      "means": "The programs make a table, send values of most types and NULL as parameters, use prepared statements, meet an error inside a transaction, and take back only a part of one. A driver can do much more than that, and the rest isn't tested.",
       "theorems": [],
       "tests": ["tests/drivers/psycopg/test.py", "tests/drivers/node-postgres/test.js", "tests/drivers/pgx/main.go", "tests/drivers/tokio-postgres/src/main.rs"]
     },

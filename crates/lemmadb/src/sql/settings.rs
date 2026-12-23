@@ -5,44 +5,56 @@
 
 use super::ast::{Isolation, Name, Statement};
 use super::bind::{Context, Login, OWN_NAME, SERVER_VERSION};
-use super::types::{DateOrder, Style, Type, Zone};
+use super::types::interval::Look;
+use super::types::{DateOrder, Style, Type, Zone, parse_bool};
 use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `encoding`
-/// is an encoding, `path` is a list of schemas, `zone` is a time zone, and `!` is none: it can't be set. Behind a `=` is
-/// how PostgreSQL shows a value.
-const SETTINGS: [(&str, &str, &str); 28] = [
+/// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `bool` is on or
+/// off, `encoding` is an encoding, `path` is a list of schemas, `zone` is a time zone, `user` is who is connected, and
+/// `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
+const SETTINGS: [(&str, &str, &str); 39] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
+    ("check_function_bodies", "on", "bool"),
     ("client_encoding", "UTF8", "encoding"),
     ("client_min_messages", "notice", "debug5|debug4|debug3|debug=debug2|debug2|debug1|log|info|warning|error"),
     ("DateStyle", "ISO, MDY", "MDY=ISO, MDY|ISO, DMY|DMY=ISO, DMY|ISO, YMD|YMD=ISO, YMD"),
+    ("default_table_access_method", "heap", ""),
+    ("default_tablespace", "", "=|pg_default"),
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
     ("default_transaction_read_only", "off", "false=off"),
     ("extra_float_digits", "1", "2|3"),
     ("idle_in_transaction_session_timeout", "0", "ms"),
+    ("idle_session_timeout", "0", "ms"),
     ("in_hot_standby", "off", "!"),
     ("integer_datetimes", "on", "!"),
     ("IntervalStyle", "postgres", "postgres_verbose|sql_standard|iso_8601"),
     ("is_superuser", "off", "!"),
+    ("jit", "on", "bool"),
     ("lc_monetary", "C", ""),
     ("lock_timeout", "0", "ms"),
     ("max_identifier_length", "63", "!"),
+    ("plan_cache_mode", "auto", "force_generic_plan|force_custom_plan"),
+    (ROLE, "none", "user"),
+    ("row_security", "on", "bool"),
     (PATH, "\"$user\", public", "path"),
     ("server_encoding", "UTF8", "!"),
     ("server_version", SERVER_VERSION, "!"),
     ("server_version_num", "180000", "!"),
-    (USER, OWN_NAME, "!"),
+    (USER, OWN_NAME, "user"),
     ("standard_conforming_strings", "on", "true=on"),
     ("statement_timeout", "0", "ms"),
+    ("synchronize_seqscans", "on", "bool"),
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
     ("TimeZone", "UTC", "zone"),
     ("work_mem", "4MB", "kB"),
     *ISOLATION,
     ("transaction_read_only", "off", "false=off"),
+    (TRANSACTION, "0", "ms"),
+    ("xmloption", "content", "document"),
 ];
 
 /// What the protocol tells a client at the start, and again whenever it changes. PostgreSQL has one more, which is
@@ -65,6 +77,8 @@ const REPORTED: [&str; 14] = [
 ];
 
 const USER: &str = "session_authorization";
+const ROLE: &str = "role";
+const TRANSACTION: &str = "transaction_timeout";
 const PATH: &str = "search_path";
 
 /// This one belongs to the transaction, and not to the session as the others do.
@@ -98,12 +112,10 @@ fn entry(name: &str) -> Result<Entry, Error> {
 fn changed(entry: Entry, value: Option<&str>) -> Result<Option<String>, Error> {
     let (name, _, others) = entry;
     match value {
-        // A client can't be somebody else, but it can always go back to who it is.
-        None if *name == USER => Ok(None),
         _ if *others == "!" => Err(Error::new("55P02", format!("parameter \"{name}\" cannot be changed"))),
         Some(value) => accepted(entry, value).map(Some),
         // A transaction doesn't go back to how another one began.
-        None if name.starts_with("transaction_") => {
+        None if [ISOLATION.0, "transaction_read_only"].contains(name) => {
             Err(Error::new("0A000", format!("parameter \"{name}\" cannot be reset")))
         }
         None => Ok(None),
@@ -125,6 +137,13 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     if *others == "ms" {
         return time(name, value);
     }
+    if *others == "bool" {
+        let wrong = || Error::new("22023", format!("parameter \"{name}\" requires a Boolean value"));
+        return Ok(if parse_bool(value).ok_or_else(wrong)? { "on" } else { "off" }.to_string());
+    }
+    if *others == "user" {
+        return Ok(value.to_string());
+    }
     if *others == "encoding" {
         return encoding(value);
     }
@@ -143,16 +162,20 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         return Err(Error::unsupported("the isolation level SERIALIZABLE"));
     }
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
-    Err(error.hint(if *name == "IntervalStyle" {
-        "Available values: postgres, postgres_verbose, sql_standard, iso_8601.".to_string()
-    } else if is_level {
-        "Available values: serializable, repeatable read, read committed, read uncommitted.".to_string()
-    } else {
-        let mut all: Vec<String> = [*first].into_iter().chain(others.split('|')).map(shown).collect();
-        all.retain(|one| !one.is_empty());
-        all.dedup();
-        format!("LemmaDB only takes: {}.", all.join("; "))
-    }))
+    let mut all: Vec<String> = [*first].into_iter().chain(others.split('|')).map(shown).collect();
+    all.retain(|one| !one.is_empty());
+    all.dedup();
+    Err(match *name {
+        "default_tablespace" => error.detail(format!("Tablespace \"{value}\" does not exist.")),
+        "default_table_access_method" => error.detail(format!("Table access method \"{value}\" does not exist.")),
+        "IntervalStyle" | "plan_cache_mode" | "xmloption" => {
+            error.hint(format!("Available values: {}.", all.join(", ")))
+        }
+        _ if is_level => {
+            error.hint("Available values: serializable, repeatable read, read committed, read uncommitted.")
+        }
+        _ => error.hint(format!("LemmaDB only takes: {}.", all.join("; "))),
+    })
 }
 
 /// The schemas that are there, in the order of a search_path, which has names as SQL does. `None` if it has another one.
@@ -259,6 +282,9 @@ fn time(name: &str, value: &str) -> Result<String, Error> {
     if ms > 0.0 && cfg!(target_os = "unknown") {
         return Err(Error::unsupported("a time limit where there is no clock"));
     }
+    if ms > 0.0 && name == TRANSACTION {
+        return Err(Error::unsupported("a time limit for a transaction"));
+    }
     let fits = |(_, size): &&(&str, f64)| ms * 1e3 % size == 0.0;
     let (unit, size) = UNITS.iter().find(fits).expect("a whole number of ms");
     Ok(if ms == 0.0 { "0".to_string() } else { format!("{}{unit}", ms * 1e3 / size) })
@@ -314,18 +340,28 @@ impl Settings {
         self.now.get(name).map_or(first, |value| value)
     }
 
-    /// Takes each setting back to what it was at the start.
-    pub fn reset(&mut self) {
+    /// Takes each setting back to what it was at the start. In PostgreSQL, RESET ALL leaves the role alone.
+    pub fn reset(&mut self, with_role: bool) {
+        let role = self.now.remove(ROLE).filter(|_| !with_role);
         self.now = self.start.clone();
+        self.now.extend(role.map(|role| (ROLE, role)));
         self.settle();
     }
 
     /// Changes a setting, or takes it back to what it was at the start.
     pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
-        let entry = entry(name)?;
+        let (entry, own) = (entry(name)?, self.get(entry(USER)?));
         // ISO alone changes only the output format, which is already ISO here.
         if entry.0 == "DateStyle" && value.is_some_and(|v| v.trim().eq_ignore_ascii_case("iso")) {
             return Ok(());
+        }
+        // Nobody can be somebody else here, so there is no role but one's own.
+        let is_none = |role: &str| entry.0 == ROLE && role == "none";
+        if let Some(role) = value.filter(|role| entry.2 == "user" && *role != own && !is_none(role)) {
+            return Err(Error::new("22023", format!("role \"{role}\" does not exist")));
+        }
+        if entry.0 == USER {
+            self.now.remove(ROLE);
         }
         match changed(entry, value)?.or_else(|| self.start.get(entry.0).cloned()) {
             Some(value) => self.now.insert(entry.0, value),
@@ -343,7 +379,14 @@ impl Settings {
             _ => DateOrder::Mdy,
         };
         let zone = self.now.get("TimeZone").and_then(|name| Zone::setting(name).ok());
-        self.style = Style { order, zone: zone.map_or(Zone::default(), |(_, zone)| zone), now: 0 };
+        let look = match self.now.get("IntervalStyle").map(String::as_str) {
+            Some("postgres_verbose") => Look::Verbose,
+            Some("sql_standard") => Look::Sql,
+            Some("iso_8601") => Look::Iso,
+            _ => Look::Postgres,
+        };
+        let zone = zone.map_or(Zone::default(), |(_, zone)| zone);
+        self.style = Style { order, zone, look, ..Style::default() };
     }
 
     /// How dates and times are read and printed. When the transaction began is for the caller to say.
@@ -404,7 +447,7 @@ impl Settings {
         let columns = columns(&Statement::Show(super::ast::Name::new(name, 0))).transpose()?;
         let rows = if name == "all" {
             // As in PostgreSQL, without what is about the user
-            let all = SETTINGS.iter().filter(|it| ![USER, "is_superuser"].contains(&it.0));
+            let all = SETTINGS.iter().filter(|it| ![USER, ROLE, "is_superuser"].contains(&it.0));
             all.map(|it| vec![text(it.0), value(it), text("")]).collect()
         } else {
             vec![vec![value(entry(name)?)]]
@@ -445,7 +488,8 @@ impl Context {
         if is_local && new != old {
             return Err(Error::unsupported("set_config for one transaction only"));
         }
-        self.style.set(Style { now: self.style.get().now, ..self.settings.borrow().style() });
+        let Style { now, came, .. } = self.style.get();
+        self.style.set(Style { now, came, ..self.settings.borrow().style() });
         Ok(new)
     }
 }

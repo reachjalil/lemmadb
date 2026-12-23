@@ -2,7 +2,7 @@
 //!
 //! The engine locks rows and keys, and nobody can ask it for a whole table. DROP TABLE and CREATE INDEX need one
 //! that nobody writes to. So each transaction says here what it is about to do to a table, and that holds until
-//! it ends, as PostgreSQL's table locks do.
+//! it ends or goes back to a savepoint from before, as PostgreSQL's table locks do.
 //!
 //! The engine finds transactions that wait for each other in a circle, but it can't see a wait for a table. So
 //! every wait is noted here, also one for a row, and a circle that goes through a table is found here.
@@ -17,14 +17,21 @@ struct Claim {
     closes: bool,
     /// Whether it may go on, or still waits for others
     holds: bool,
+    /// How many claims there were before it
+    number: u64,
 }
 
 #[derive(Default)]
 pub struct Tables {
     /// In the order in which they came, which is the order in which they get their turn
     claims: Vec<Claim>,
+    /// How many there have been
+    count: u64,
     /// Who waits for whom to get a row or a key
     rows: Vec<(u64, u64)>,
+    /// Transactions that have given up a claim before their end, each with the table. The engine lets nobody build an
+    /// index on that before they end.
+    left: Vec<(u64, usize)>,
 }
 
 impl Tables {
@@ -37,8 +44,20 @@ impl Tables {
         // Those who wait to close a table that this one writes to wait for its end in any case. So it goes first.
         let writes = self.claims.iter().any(is_own);
         let next = self.claims.iter().position(|claim| writes && claim.table == table && claim.closes);
-        self.claims.insert(next.unwrap_or(self.claims.len()), Claim { xid, table, closes, holds: false });
+        let claim = Claim { xid, table, closes, holds: false, number: self.count };
+        self.claims.insert(next.unwrap_or(self.claims.len()), claim);
+        self.count += 1;
         self.let_in();
+    }
+
+    /// How many claims there have been, which is a place for `go_back`
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// Whether the engine still has a lock on this table for a transaction that has given up its claim
+    pub fn is_left(&self, table: usize) -> bool {
+        self.left.iter().any(|(_, left)| *left == table)
     }
 
     /// Says that a transaction waits for this other one, which has a row or a key that it wants.
@@ -53,9 +72,25 @@ impl Tables {
 
     /// Forgets a transaction that has ended, and says whether somebody can go on now.
     pub fn end(&mut self, xid: u64) -> bool {
+        self.left.retain(|(other, _)| *other != xid);
+        self.free(xid, 0)
+    }
+
+    /// Gives up what a transaction has claimed since there were `count` claims, and says whether somebody can go on now.
+    pub fn go_back(&mut self, xid: u64, count: u64) -> bool {
+        for claim in self.claims.iter().filter(|claim| claim.xid == xid && claim.number >= count) {
+            if !self.left.contains(&(xid, claim.table)) {
+                self.left.push((xid, claim.table));
+            }
+        }
+        self.free(xid, count)
+    }
+
+    /// Whoever waits for a row of this transaction has to ask again, since that can be free now.
+    fn free(&mut self, xid: u64, count: u64) -> bool {
         let is_wanted = self.rows.iter().any(|wait| wait.1 == xid);
         self.rows.retain(|wait| wait.0 != xid && wait.1 != xid);
-        self.claims.retain(|claim| claim.xid != xid);
+        self.claims.retain(|claim| claim.xid != xid || claim.number < count);
         self.let_in() || is_wanted
     }
 
@@ -167,6 +202,26 @@ mod tests {
         tables.claim(2, 5, CLOSES);
         assert!(tables.is_stuck(2) && !tables.let_pass());
         assert!(tables.end(2));
+        assert_eq!(waiting(&tables), []);
+    }
+
+    /// A table that was only closed behind the savepoint is one that the transaction writes to again.
+    #[test]
+    fn whoever_goes_back_gives_up_the_later_claims_alone() {
+        let mut tables = Tables::default();
+        tables.claim(1, 5, WRITES);
+        let place = tables.count();
+        tables.claim(1, 5, CLOSES);
+        tables.claim(1, 6, WRITES);
+        tables.claim(2, 5, WRITES);
+        tables.claim(3, 6, CLOSES);
+        tables.claim(4, 5, CLOSES);
+        assert_eq!(waiting(&tables), [2, 3, 4]);
+        assert!(tables.go_back(1, place));
+        assert_eq!(waiting(&tables), [4]);
+        assert!(!tables.go_back(1, place) && tables.is_left(6), "the engine still has its lock on the table");
+        assert!(!tables.end(2));
+        assert!(tables.end(1) && !tables.is_left(6));
         assert_eq!(waiting(&tables), []);
     }
 

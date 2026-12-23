@@ -275,12 +275,27 @@ fn every_use_counts() {
     }
 }
 
+/// Whatever has a name of its own can be the first thing in a new folder.
+#[test]
+fn whatever_is_made_first_gives_a_database_its_name() {
+    for sql in ["CREATE TABLE a (id int)", "CREATE TABLE a AS SELECT 1 AS id", "CREATE SEQUENCE a"] {
+        let folder = place("first thing");
+        let server = Server::start(&folder);
+        let (mut shop, mut test) = (server.connect("shop"), server.connect("test"));
+        assert!(!shop.ask(sql).contains("ERROR"), "{sql}");
+        assert_eq!(name(&folder).as_deref(), Some("shop\n"), "{sql}");
+        assert_eq!(test.ask("SELECT * FROM a"), GONE, "{sql}");
+        assert_eq!(server.refusal("test"), no("test"), "{sql}");
+    }
+}
+
 /// Test runs begin with taking all tables away, under a name of their own. If one is the first to come to a database
 /// that is older than names, that must not be its first use.
 #[test]
 fn an_older_database_is_not_taken_apart_under_its_first_name() {
     let folder = place("older");
-    shell(&folder, &format!("{TABLE}; CREATE INDEX item_name ON item (name); INSERT INTO item VALUES (1, 'lamp')"));
+    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket";
+    shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp'); {others}"));
     let server = Server::start(&folder);
     let mut test = server.connect("shop_test");
     for sql in [
@@ -292,6 +307,8 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
         "BEGIN; DROP INDEX item_name",
         "ALTER INDEX item_name RENAME TO other",
         "CREATE INDEX ON item (id)",
+        "ALTER SEQUENCE ticket RESTART",
+        "DROP SEQUENCE ticket",
     ] {
         let said = test.ask(sql);
         assert!(said.ends_with(&unclear("shop_test")), "{sql}: {said}");
@@ -669,6 +686,12 @@ fn a_wrong_name_hears_which_databases_there_are() {
     let hint = Client::hello(&server.address, "SHOP").unwrap().hint();
     assert_eq!(hint, format!("This server has {all}. {make} {rename}"));
     assert_eq!(boss.ask(every), "..\n50%\nShop\nc/d\npostgres\nshop\né\nSELECT 7");
+    // Ten names are in the hint, and no more.
+    for (number, last) in [(1, "\"é\". To"), (2, "\"é\". To"), (3, "\"é\". To"), (4, "\"shop\" and others. To")] {
+        assert_eq!(boss.ask(&format!("CREATE DATABASE more_{number}")), "CREATE DATABASE");
+        let hint = Client::hello(&server.address, "SHOP").unwrap().hint();
+        assert!(hint.contains(last), "{hint}");
+    }
 }
 
 /// Whoever looks into an older database with a tool can give it a wrong name, and is in there then.
@@ -697,6 +720,24 @@ fn whoever_is_alone_in_a_database_can_rename_it() {
     assert_eq!(server.connect("shop").ask("SELECT name FROM item"), "lamp\nSELECT 1");
     assert_eq!(server.connect("more").ask("SELECT name FROM item"), "SELECT 0");
     assert_eq!(server.connect("postgres").ask("SELECT * FROM lemma_schema"), "SELECT 0");
+}
+
+/// In a new folder somebody can be in a database that has no name yet. It is there for whoever renames it.
+#[test]
+fn a_database_can_be_renamed_before_its_first_use() {
+    let folder = place("new name");
+    let server = Server::start(&folder);
+    let (mut me, mut you) = (server.connect("me"), server.connect("you"));
+    let error = "ERROR 55006 database \"me\" is being accessed by other users";
+    assert_eq!(you.ask("ALTER DATABASE me RENAME TO shop"), error);
+    assert_eq!(you.ask("ALTER DATABASE nothing RENAME TO shop"), no("nothing").replace("FATAL", "ERROR"));
+    assert_eq!(me.ask("ALTER DATABASE me RENAME TO shop"), "ALTER DATABASE");
+    assert_eq!(name(&folder).as_deref(), Some("shop\n"));
+    assert_eq!((me.ask("SELECT 1"), you.ask("SELECT 1")), (GONE.to_string(), GONE.to_string()));
+    for database in ["me", "you"] {
+        assert_eq!(server.refusal(database), no(database));
+    }
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
 }
 
 /// Whatever a session is at, it ends, and its client hears why without asking.

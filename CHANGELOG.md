@@ -11,8 +11,9 @@ of those before it, from 0.1.0 on.
   they tell of something that isn't there yet.
 - **Queries**: `WITH`, also `RECURSIVE`, before a query and before a statement that writes. `RIGHT JOIN`, `FULL JOIN`,
   `NATURAL JOIN` and `USING`, and joins in parentheses, also with a name of their own. `LATERAL`, for a query in FROM
-  that uses the columns on its left. Any function can stand in FROM, as in `FROM current_schema()`. It can use the
-  columns on its left without that word, and `WITH ORDINALITY` numbers its rows.
+  that uses the columns on its left. `DISTINCT ON`, for the first row of each group. Any function can stand in FROM, as
+  in `FROM current_schema()`. It can use the columns on its left without that word, and `WITH ORDINALITY` numbers its
+  rows.
 - **Arrays** of every type, such as `text[]`, `numeric(10, 2)[]` and `int ARRAY`: as columns, as parameters in the text
   and the binary format, in casts and comparisons, and in keys and indexes. `= ANY (array)`, `<> ALL (array)` and the
   other comparisons with each entry. A list in a parameter is looked up in an index, as one behind `IN` is.
@@ -20,10 +21,28 @@ of those before it, from 0.1.0 on.
   Functions such as `array_length`, `cardinality`, `array_position`, `array_append`, `array_remove`, `array_fill`,
   `array_to_string` and `string_to_array`. In FROM, `unnest` makes rows of one array or of several side by side, so an
   INSERT can add any number of rows with a few parameters, and `generate_subscripts` gives the numbers of the entries.
+  `array_agg` makes an array of the values in a group, also with `DISTINCT`, `ORDER BY` and `FILTER`.
 - **Aggregates**: `ORDER BY` inside of each, as in `string_agg(name, ', ' ORDER BY id DESC)`, and `FILTER (WHERE ..)`
   behind it.
 - **Parameters** in a list have the type of the column in front of `IN`, as in PostgreSQL. Beside a `varchar` they were
   described as `text`, and with another column in the list they could have the type of that one.
+- **Sequences**: `CREATE`, `ALTER` and `DROP SEQUENCE`, `nextval`, `currval`, `lastval` and `setval`, and defaults such as
+  `nextval('ticket')`. The sequence behind a `serial` or an identity column has PostgreSQL's name for it, such as
+  `city_id_seq`, and works like any other. `pg_get_serial_sequence` gives that name. An identity can have options, as in
+  `GENERATED ALWAYS AS IDENTITY (START WITH 100)`. `ALTER TABLE` can make a column an identity and a plain one again, and
+  change how it counts. `INSERT` takes `OVERRIDING SYSTEM VALUE` and `OVERRIDING USER VALUE`.
+- **Files of `pg_dump`**: `psql` loads what `pg_dump --inserts` writes, with its keys, checks, defaults and next numbers.
+  [Connect](https://lemmadb.com/docs/connect#tables-from-postgresql) shows how. `ALTER TABLE … OWNER TO` is there for that,
+  and changes nothing.
+- **Savepoints**: `SAVEPOINT`, `ROLLBACK TO` and `RELEASE`, so that a part of a transaction can be taken back, also
+  after an error. Drivers and ORMs use them for a transaction inside of another one, and so does `psql` for
+  `ON_ERROR_ROLLBACK`. Rows, tables, indexes and settings are as they were, and whoever waited for them goes on at once.
+- **The catalog** that tools ask before they do anything: `pg_class`, `pg_attribute`, `pg_type`, `pg_index`,
+  `pg_constraint`, `pg_attrdef`, `pg_namespace` and the smaller ones beside them, with the columns that PostgreSQL 18 has
+  and the rows that a transaction sees. `'city'::regclass` and its kind, and functions such as `format_type`,
+  `pg_get_constraintdef` and `pg_get_indexdef`. So the Tab key completes names in `psql`. If LemmaDB refuses a query of
+  the rest, an open transaction stays open, however the query is written. `information_schema` isn't there yet.
+- **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,
@@ -31,7 +50,8 @@ of those before it, from 0.1.0 on.
   `get_byte`, `set_byte`, `get_bit`, `set_bit`, `convert_to` and `convert_from`. `substring`, `position`, `overlay`,
   `reverse`, `trim`, `string_agg` and `LIKE` take a `bytea` too.
 - **Operators**: `LIKE` and `ILIKE` take `ESCAPE`, with another character than the backslash or with none, and can be
-  written as `~~` and `~~*`, which is what `pg_dump` does.
+  written as `~~` and `~~*`, which is what `pg_dump` does. An operator can stand in `OPERATOR(pg_catalog.=)`, and
+  `COLLATE "C"` asks for the order that every text has. `~` takes the simple patterns that tools send, such as `^pg_`.
 - **Types**: `timestamp(p)` and `timestamptz(p)` keep `p` digits of a second, from 0 to 6, and a driver hears how many a
   column has. `current_timestamp(p)` and `localtimestamp` work too, also as defaults.
 - **Time zones**: a session has the zone that its client asks for, or that `SET TIME ZONE 'Europe/Oslo'` names. 0.2.0
@@ -39,12 +59,22 @@ of those before it, from 0.1.0 on.
   from a moment to the time that the clocks of a zone show and back, a text can name a zone, and `date_trunc` and
   `extract` go by the clocks of the session. The rules come from the files of the system, and the container has them. A
   zone without rules is an error, also as a client connects.
+- **Intervals**: the type `interval`, in the text and the binary format and in all four forms that `IntervalStyle` names.
+  `now() - interval '1 day'`, the difference of two timestamps, an interval times a number, `sum` and `avg`, `age`,
+  `justify_days`, `justify_hours` and `justify_interval`. A month after 31 January is the last day of February, and a day
+  later is the same time on the next day in the session's zone, also if the clocks are changed in between.
+- **Times**: `statement_timestamp()`, `clock_timestamp()`, and casts such as `date(added)`. `extract`, `date_part` and
+  `date_trunc` know `decade`, `century` and `millennium`, and short names of units such as `mins`.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
   for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
-  A program that names them has to be changed. `Connection::fail` gives a `Result`, which says if the disk has failed.
+  A program that names them has to be changed. `Type::Interval` is new. `Connection::fail` gives a `Result`, which says
+  if the disk has failed.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
-  as in the files that pg_dump writes, and then only a name such as `public.city` finds a table.
+  as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
+  which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and
+  `SET SESSION AUTHORIZATION` with the name of the one who has connected. `idle_session_timeout` ends a session whose
+  client says nothing for that long, for example since its machine is gone.
 - **Several databases** in one server. Until now every name reached the same tables, so a test run on `shop_test` would
   have emptied `shop`. Now the first client that uses a table gives the database its name, and each other name is
   another one. `CREATE DATABASE`, `DROP DATABASE` and `ALTER DATABASE … RENAME TO` work as in PostgreSQL, and `postgres`
@@ -59,13 +89,21 @@ of those before it, from 0.1.0 on.
   has begun, as with PostgreSQL. If the columns of a prepared statement have changed, the error comes before the first
   answer too, and names PostgreSQL's routine. That name is how some drivers, such as asyncpg and pgjdbc, know that they
   have to prepare the statement again.
+- **Hints**: if a column isn't there and another one is called nearly so, the error names it, as in `Perhaps you meant to
+  reference the column "city.name".` An error in the value of a parameter says which of them it is, such as
+  `unnamed portal parameter $2`, and never what stands in it.
+- **Nothing to join**: if there are no rows on the left of a join, or in the first query of an `INTERSECT` or `EXCEPT`,
+  nobody reads the other side any more. An error in it no longer ends the statement either, as in PostgreSQL.
 - **Time limits**: an `UPDATE` or `INSERT` that asks a subquery for each of many rows ends once its `statement_timeout`
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
 - **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
-  after the next start another row could get the same numbers.
+  after the next start another row could get the same numbers. A server that can't write its log ends at once, also if
+  nobody reads what it says. Until now it could wait forever for room in the pipe behind its stderr.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
-  [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0.
+  [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0. Once the prepared statements
+  and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one. Until now it
+  could keep 1000 with 64 MiB each.
 - **Speed**: a database opens in little more than half the time, with a million rows in 0.8 instead of 1.3 seconds. An
   `INSERT` into a table with two indexes on texts takes a fifth less time, and a `SELECT` by such a key a seventh less.
 - **Long transactions** with `REPEATABLE READ` hold back the old versions of rows. When one of them had ended and another

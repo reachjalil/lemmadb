@@ -124,7 +124,9 @@ def shrink(script, is_enough, seconds=60):
     for step in script.steps if isinstance(script, Script) else ():
         if step.params is not None:
             before = dataclasses.replace(step)
-            step.sql, step.params = re.sub(r"\$(\d+)", lambda n: quoted(step.plain[int(n[1]) - 1]), step.sql), None
+            # PREPARE has parameters of its own.
+            value = lambda n: quoted(step.plain[int(n[1]) - 1]) if step.plain else n[0]
+            step.sql, step.params = re.sub(r"\$(\d+)", value, step.sql), None
             if not is_enough():
                 step.sql, step.params = before.sql, before.params
                 continue

@@ -40,6 +40,8 @@ VALUES = {
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00",
                     "2024-11-03 06:30:00+00"],
     "timestamptz(0)": ["2024-02-29 12:34:56.500000+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.500000+00"],
+    "interval": ["1 day", "24:00:00", "-1 mon", "00:00:00", "30 days", "1 mon", "1 year 2 mons 3 days 04:05:06.789",
+                 "-1 2:03:04.000001"],
     "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
     "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
     "numeric[]": ["{}", "{1.5}", "{1.50,2}", "{NULL}", "{1.5,2.0}", "{NaN,-0.25}"],
@@ -52,7 +54,7 @@ PADDED = ["character(4)", "bpchar"]
 TEXTS = ["text", "varchar(4)", "name"] + PADDED
 TIMES = ["date", "timestamp", "timestamp(3)", "timestamptz", "timestamptz(0)"]
 # Their equal values can differ in what is shown, and so no index holds them.
-LOOSE = ["numeric", "bpchar", "numeric[]"]
+LOOSE = ["numeric", "bpchar", "interval", "numeric[]"]
 ARRAYS = ["integer[]", "text[]", "numeric[]"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
@@ -71,8 +73,38 @@ SETTINGS = {
     "work_mem": ["8192", "'8MB'", "much"],
     "DateStyle": ["ISO, DMY", "ymd", "ISO"],
     "TimeZone": ["utc", "'Etc/GMT'", "'america/new_york'", "'Europe/Dublin'", "'Asia/Kolkata'", "'-3.5'", "'+00:00'"],
+    "IntervalStyle": ["postgres_verbose", "'SQL_standard'", "iso_8601", "postgres"],
     "search_path": ["public", '"$user", public', "PUBLIC, pg_catalog", "DEFAULT"],
+    "row_security": ["off", "'yes'", "0", "DEFAULT"],
+    "xmloption": ["document", "'Content'", "text"],
+    "plan_cache_mode": ["auto", "force_generic_plan", "'force_custom_plan'"],
+    "default_tablespace": ["''", "pg_default", "other"],
+    "role": ["postgres", "'none'", "other"],
 }
+# Questions about all tables, as tools ask them
+CATALOG = [
+    """SELECT c.relname, c.relkind, c.relchecks, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+    a.atthasdef, a.attidentity, a.attlen, a.attbyval, a.attalign, a.attstorage, a.attcollation, a.attndims
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+    WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
+    AND (c.relkind <> 'i' OR a.atttypid NOT IN ('name'::regtype, 2275))""",
+    """SELECT i.relname, i.oid::regclass::text, x.indrelid::regclass::text, x.indisunique, x.indisprimary, x.indnkeyatts,
+    x.indoption, x.indclass, x.indcollation, pg_get_indexdef(i.oid), pg_get_indexdef(i.oid, 1, true)
+    FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid WHERE i.relnamespace = 'public'::regnamespace""",
+    """SELECT c.relname, CASE WHEN contype <> 'n' THEN conname END, contype, cardinality(conkey), conindid::regclass::text,
+    CASE WHEN contype <> 'c' THEN pg_get_constraintdef(o.oid) END
+    FROM pg_constraint o LEFT JOIN pg_class c ON c.oid = o.conrelid WHERE connamespace = 'public'::regnamespace""",
+    """SELECT t.oid, t.typname, t.typlen, t.typelem, t.typarray, t.typinput, t.typcategory, e.typname
+    FROM pg_type t LEFT JOIN pg_type e ON e.oid = t.typelem WHERE t.oid IN (SELECT atttypid FROM pg_attribute
+    WHERE attnum > 0 AND attrelid IN (SELECT oid FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace))""",
+    """SELECT seqrelid::regclass::text, seqtypid::regtype::text, seqstart, seqincrement, seqmax, seqmin, seqcycle, deptype,
+    refobjid::regclass::text, attname FROM pg_sequence LEFT JOIN pg_depend ON classid = 'pg_class'::regclass
+    AND objid = seqrelid AND refobjsubid > 0 LEFT JOIN pg_attribute ON attrelid = refobjid AND attnum = refobjsubid""",
+    """SELECT i.relname, o.conname, deptype FROM pg_depend JOIN pg_class i ON i.oid = objid JOIN pg_constraint o ON o.oid = refobjid
+    WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_constraint'::regclass AND conrelid >= 16384""",
+    "SELECT * FROM pg_indexes WHERE schemaname = 'public'",
+    "SELECT schemaname, tablename, tableowner, rowsecurity FROM pg_tables WHERE schemaname NOT LIKE '%\\_%'",
+]
 # What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
 WIDER = {"smallint": ["integer", "bigint"], "integer": ["bigint"], "varchar(4)": ["text"]}
 
@@ -94,7 +126,7 @@ class Table:
         self.columns = []  # Pairs of a name and a type
         self.keys = []  # Lists of the columns that are unique together
         self.indexes = []  # The same for the other indexes
-        self.counted = set()  # Columns that the database numbers
+        self.counted = set()  # Columns that the database numbers, or that own a sequence
         self.checked = set()  # Columns that are in a check
         # Whether PostgreSQL still has the rows in the order in which they were inserted.
         self.in_order = True
@@ -111,6 +143,7 @@ class Writer:
         self.rng = rng
         self.tables = []
         self.queries = []  # Those of the WITH before a statement, which it can read like tables
+        self.sequences = []  # Every name that one has had. Some are gone, and then both databases say so.
         self.indexes = 0
         self.renames = 0
         self.scope = []  # Columns that an expression may name, with their types
@@ -228,7 +261,7 @@ class Writer:
     def even(self, kind, text):
         """An expression that shows equal values alike"""
         ways = {"numeric": f"round({text}, 3)", "bpchar": f"CAST({text} AS character(4))",
-                "numeric[]": f"CAST({text} AS numeric(12, 3)[])"}
+                "interval": f"justify_interval({text})", "numeric[]": f"CAST({text} AS numeric(12, 3)[])"}
         return ways.get(kind, text)
 
     # ---- Expressions that can't fail
@@ -283,7 +316,8 @@ class Writer:
                                  lambda: f"(sqrt(abs({some()})) ^ {rng.randint(0, 2)})",
                                  lambda: f"({self.atom(rng.choice(WHOLE))} ^ {rng.randint(0, 2)})",
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})",
-                                 lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})"],
+                                 lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})",
+                                 lambda: f"date_part('{rng.choice([*UNITS, *FINER, 'epoch'])}', {self.safe('interval', depth - 1)})"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
                              f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
@@ -327,10 +361,19 @@ class Writer:
                      lambda: f"{self.atom('timestamp')}::date"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
                           lambda: f"({self.safe(rng.choice(TIMES[3:]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')",
-                          lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
+                          lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})",
+                          lambda: f"({self.atom(rng.choice(['date', kind]))} {rng.choice('+-')} {self.safe('interval', depth - 1)})"],
             "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})",
                             lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()}, '{rng.choice(ZONES)}')",
-                            lambda: f"({self.safe(rng.choice(TIMES[1:3]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')"],
+                            lambda: f"({self.safe(rng.choice(TIMES[1:3]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')",
+                            lambda: f"({self.atom(kind)} {rng.choice('+-')} {self.safe('interval', depth - 1)})"],
+            # None of these is much longer than what is in it.
+            "interval": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})", lambda: f"-({some()})",
+                         lambda: f"({some()} {rng.choice(['* 0.5', '* -1', '/ 3', '/ 0.9'])})",
+                         lambda: f"justify_{rng.choice(['days', 'hours', 'interval'])}({some()})",
+                         lambda: f"date_trunc('{rng.choice(['year', 'quarter', 'month', 'day', *FINER])}', {some()})",
+                         lambda: f"({self.time(depth - 1)} - {self.safe(rng.choice(TIMES[1:]), depth - 1)})",
+                         lambda: f"age({self.time(depth - 1)}, {self.time(depth - 1)})"],
             "timestamp(3)": [lambda: f"{self.time(depth - 1)}::{kind}"],
             "timestamptz(0)": [lambda: f"{self.time(depth - 1)}::{kind}"],
         }
@@ -520,11 +563,13 @@ class Writer:
         rest = ["b", "c", "d", "e"][: rng.randint(1, 4)]
         table.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in rest]
         first = rng.choice(["a integer PRIMARY KEY", "a integer PRIMARY KEY", "a serial PRIMARY KEY", "a integer",
-                            "a integer NOT NULL", "a integer GENERATED BY DEFAULT AS IDENTITY"])
+                            "a integer NOT NULL", "a integer GENERATED BY DEFAULT AS IDENTITY",
+                            "a integer GENERATED BY DEFAULT AS IDENTITY (START WITH 3 INCREMENT BY 2)"])
         if "PRIMARY" in first:
             table.keys.append(["a"])
         if "serial" in first or "IDENTITY" in first:
             table.counted.add("a")
+            self.sequences.append(f"{table.name}_a_seq")
         words = [first] + [self.column_words(table, name, kind) for name, kind in table.columns[1:]]
         words += self.table_words(table)
         self.tables.append(table)
@@ -533,7 +578,10 @@ class Writer:
     def column_words(self, table, name, kind):
         words = f"{name} {kind}"
         self.scope = []
-        if self.some(0.25):
+        if kind in WHOLE and self.sequences and table.in_order and self.some(0.2):
+            words += f" DEFAULT {self.next()}"
+            table.counted.add(name)
+        elif self.some(0.25):
             words += f" DEFAULT {self.safe(kind, 1)}"
         self.scope = [(name, kind)]
         if self.some(0.15):
@@ -591,7 +639,21 @@ class Writer:
         afterwards is known."""
         rng = self.rng
         place = rng.randrange(len(self.tables))
-        old = self.tables[place]
+        old, steps = self.tables[place], [Step("BEGIN")]
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            before, is_undone = self.tables[place], self.some(0.4)
+            steps += [Step("SAVEPOINT s")] * is_undone + self.other_table(place)
+            if is_undone:
+                self.tables[place] = before
+                steps += [Step("ROLLBACK TO s"), self.everything(before)]
+        end = rng.choice([[Step("COMMIT")], [Step("COMMIT")], [Step("ROLLBACK")], self.crash(True)])
+        if end[0].sql != "COMMIT":
+            self.tables[place] = old
+        return steps + [*end, self.everything(self.tables[place])]
+
+    def other_table(self, place):
+        """Changes the table at this place, or puts another one there."""
+        rng, old = self.rng, self.tables[place]
         if self.some(0.6):
             new = copy.deepcopy(old)
             steps = [self.change(new) for _ in range(rng.randint(1, 3))]
@@ -600,18 +662,18 @@ class Writer:
             new.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bcd"[: rng.randint(1, 3)]]
             others = [table for table in self.tables if table is not old]
             make = self.create_as(new, rng.choice(others)) if others and self.some(0.5) else self.create_bare(new)
-            steps = [Step(f"DROP TABLE {old.name}"), make]
+            steps = [Step(f"DROP TABLE {old.name} CASCADE"), make]
             steps += [self.insert(new) for _ in range(rng.randint(0, 3))]
         self.tables[place] = new
         if self.some(0.3):
             steps.append(self.create_index_on(new, unique=False))
         if self.some(0.2):
             steps.append(self.drop_index())
-        steps = [Step("BEGIN"), *steps, self.everything(new)]
-        end = rng.choice([Step("COMMIT"), Step("COMMIT"), Step("ROLLBACK"), Step("", crash=True)])
-        if end.sql != "COMMIT":
-            self.tables[place] = old
-        return steps + [end, self.everything(self.tables[place])]
+        return [*steps, self.everything(new)]
+
+    def crash(self, is_open):
+        """After a crash the numbers of a transaction that was open can come again. So if it can have some, it ends before."""
+        return [Step("ROLLBACK")] * (is_open and bool(self.sequences)) + [Step("", crash=True)]
 
     def create_bare(self, table):
         return Step(f"CREATE TABLE {table.name} ({', '.join(f'{name} {kind}' for name, kind in table.columns)})")
@@ -686,8 +748,10 @@ class Writer:
             return ", ".join(f"ALTER {name} {word}" for word in words)
         del table.columns[place]
         table.keys, table.indexes = ([key for key in keys if name not in key] for keys in (table.keys, table.indexes))
+        # Another table can have a default with the sequence of this column.
+        ends = [" CASCADE"] if name in table.counted else ["", " CASCADE", " RESTRICT"]
         table.counted.discard(name)
-        return f"DROP {rng.choice(['', 'COLUMN ', 'COLUMN IF EXISTS '])}{name}{rng.choice(['', ' CASCADE', ' RESTRICT'])}"
+        return f"DROP {rng.choice(['', 'COLUMN ', 'COLUMN IF EXISTS '])}{name}{rng.choice(ends)}"
 
     def add_column(self, table):
         name, kind = self.new_name(table), self.rng.choice(KINDS)
@@ -698,6 +762,7 @@ class Writer:
         if table.in_order and self.some(0.2):
             words, kind = "serial", "integer"
             table.counted.add(name)
+            self.sequences.append(f"{table.name}_{name}_seq")
         table.columns = [*table.columns, (name, kind)]
         return f"ADD {self.rng.choice(['', 'COLUMN ', 'COLUMN IF NOT EXISTS '])}{name} {words}"
 
@@ -726,6 +791,83 @@ class Writer:
         loose = any(ways.get(action) for action in actions) or not table.in_order
         return Step(f"ALTER TABLE {table.name} {', '.join(actions)}", loose=loose)
 
+    # ---- Sequences. An earlier release refuses each of these, so that upgrade.py can put them aside.
+
+    def next(self):
+        return f"nextval('{self.rng.choice(self.sequences)}')"
+
+    def counting(self, before=" "):
+        """What a sequence is told, each with this in front. It may not take that."""
+        rng = self.rng
+        ways = [f"START WITH {rng.randint(1, 9)}", f"INCREMENT BY {rng.choice([2, 5, -1])}", "CYCLE", "AS smallint",
+                f"MINVALUE {rng.randint(-5, 3)}", f"MAXVALUE {rng.randint(9, 30)}", "NO MAXVALUE"]
+        told = rng.sample(ways[:-1] if self.some(0.5) else ways[:-2] + ways[-1:], rng.choice([0, 1, 1, 2, 3]))
+        return "".join(before + one for one in told)
+
+    def define_sequence(self):
+        """Makes a sequence, changes one, or drops it. Any of this can fail."""
+        rng, new = self.rng, f"s{len(self.sequences)}"
+        if not self.sequences or self.some(0.3):
+            self.sequences.append(new)
+            return Step(f"CREATE SEQUENCE {new}{self.counting()}")
+        name, table = rng.choice(self.sequences), rng.choice(self.tables)
+        column, kind = rng.choice(table.columns)
+        if self.some(0.15):
+            return Step(f"DROP SEQUENCE {rng.choice(['', 'IF EXISTS '])}{name}{rng.choice(['', ' CASCADE'])}")
+        if self.some(0.2):
+            self.sequences.append(new)
+            return Step(f"ALTER SEQUENCE {name} RENAME TO {new}")
+        if self.some(0.2):
+            table.counted.add(column)
+            return Step(f"ALTER SEQUENCE {name} OWNED BY {table.name}.{column}")
+        if self.some(0.3) and kind in WHOLE and column not in table.counted:
+            table.counted.add(column)
+            return Step(f"ALTER TABLE {table.name} ALTER {column} SET DEFAULT {self.next()}")
+        restart = rng.choice(["", " RESTART", f" RESTART WITH {rng.randint(1, 30)}"])
+        return Step(f"ALTER SEQUENCE {name}{(restart + self.counting()) or ' RESTART'}")
+
+    def identify(self):
+        """Makes a column an identity, tells it how to count, or makes it a plain one again. Any of this can fail."""
+        rng, table = self.rng, self.rng.choice(self.tables)
+        name, _ = rng.choice([column for column in table.columns if column[1] in WHOLE])
+        start = lambda: rng.choice(["", " RESTART", f" RESTART {rng.randint(1, 30)}"])
+        # With AS an identity is refused in any case, and each database can find another mistake before that.
+        options = (start() + self.counting().replace(" AS smallint", "")).strip()
+        ways = {f"ADD GENERATED BY DEFAULT AS IDENTITY{options and f' ({options})'}": 4, "DROP IDENTITY": 1,
+                "DROP IDENTITY IF EXISTS": 1, f"SET GENERATED BY DEFAULT{start()}{self.counting(' SET ')}": 2}
+        change = rng.choices(list(ways), ways.values())[0]
+        if change.startswith("ADD"):
+            table.counted.add(name)
+            self.sequences.append(f"{table.name}_{name}_seq")
+            change = f"{rng.choice(['DROP DEFAULT', 'SET NOT NULL'])}, ALTER {name} {change}" if self.some(0.7) else change
+        steps = [Step(f"ALTER TABLE {table.name} ALTER {name} {change}")]
+        if self.some(0.3):
+            always = f"ALTER TABLE {table.name} ALTER {name} SET GENERATED"
+            steps += [Step(f"{always} ALWAYS"), self.insert(table), self.insert(table), Step(f"{always} BY DEFAULT")]
+        return steps
+
+    def count(self):
+        """What a session asks of a sequence"""
+        rng, name, table = self.rng, self.rng.choice(self.sequences), self.rng.choice(self.tables)
+        self.scope = self.named(table)
+        number, is_called = rng.randint(-1, 30), rng.choice(["", ", true", ", false"])
+        column, kind = rng.choice(table.columns)
+        owner = f"pg_get_serial_sequence('{table.name}', '{column}')"
+        # LemmaDB refuses a query that takes numbers beside a default that takes them from the same sequence. And it works
+        # out all rows of a query first, so it has used more numbers than PostgreSQL if the first row can't be stored.
+        if not table.counted - {"a"} and self.some(0.15):
+            return Step(f"INSERT INTO {table.name} (a) SELECT {self.next()} RETURNING a")
+        if kind in WHOLE and table.in_order and self.some(0.15):
+            table.in_order = False
+            return Step(f"UPDATE {table.name} SET {column} = {self.next()} WHERE a > {number} RETURNING {column}")
+        return Step(rng.choice([
+            f"SELECT {self.next()}, {self.next()}", f"SELECT {self.next()}, currval('{name}'), {self.next()}, lastval()",
+            f"SELECT currval('{name}')", "SELECT lastval()", f"SELECT setval('{name}', {number}{is_called})",
+            f"SELECT setval('{name}', max(a){is_called}), count(*) FROM {table.name}",
+            f"SELECT {owner}, (SELECT last_value FROM {name}), (SELECT is_called FROM {name})",
+            f"SELECT {self.next()} FROM {table.name}{self.filter(table)}{rng.choice(['', ' LIMIT 2 OFFSET 1'])}",
+        ]))
+
     # ---- Statements
 
     def returning(self):
@@ -747,6 +889,7 @@ class Writer:
         self.scope = []
         rows = ", ".join(f"({', '.join(self.cell(name, kind) for name, kind in columns)})" for _ in range(count))
         self.scope = self.named(table)
+        named += f" OVERRIDING {rng.choice(['SYSTEM', 'USER'])} VALUE" if self.some(0.05) else ""
         return Step(f"INSERT INTO {table.name}{named} VALUES {rows}{self.conflict(table)}{self.returning()}")
 
     def cell(self, name, kind):
@@ -754,6 +897,8 @@ class Writer:
             return str(self.rng.randint(1, 15))
         if self.some(0.05):
             return "DEFAULT"
+        if kind in WHOLE and self.sequences and self.some(0.05):
+            return self.next()
         return self.literal(kind, 0.15, settled=True) if self.some(0.8) else self.safe(kind, 1)
 
     def conflict(self, table):
@@ -850,6 +995,12 @@ class Writer:
         words = [f"{n + 1}{self.rng.choice(['', '', ' DESC', ' NULLS FIRST', ' DESC NULLS LAST'])}" for n in places]
         return f" ORDER BY {', '.join(words)}", tuple(places)
 
+    def first_of(self, places):
+        """DISTINCT ON with the first of these places, which ORDER BY names. As those are all places, it's clear which
+        row of a group is the first."""
+        numbers = [str(place + 1) for place in places[: self.rng.randint(1, len(places))]]
+        return f"DISTINCT ON ({', '.join(self.rng.sample(numbers, len(numbers)))}) "
+
     def select(self):
         """One table, with one expression that can fail or with a LIMIT."""
         rng = self.rng
@@ -870,6 +1021,8 @@ class Writer:
             limit = f" LIMIT {rng.randint(0, 6)}" + (f" OFFSET {rng.randint(0, 3)}" if self.some(0.3) else "")
         # If all rows are the same, PostgreSQL may stop at the first, and never see one that can fail.
         distinct = "DISTINCT " if special != "where" and self.some(0.15) else ""
+        if special == "limit" and self.some(0.2):
+            distinct = self.first_of(keys)
         return Step(f"SELECT {distinct}{', '.join(items)} FROM {table.name}{where}{order}{limit}", keys=keys,
                     loose=not table.in_order)
 
@@ -903,10 +1056,17 @@ class Writer:
             ways += [self.even(kind, f"min({name}){some}"), self.even(kind, f"max({name}){some}")]
         if kind == "boolean":
             ways += [f"bool_and({name}){some}", f"bool_or({name}){some}"]
+        if kind not in ARRAYS:
+            entry = self.even(kind, name)
+            order = f" ORDER BY {entry}{self.end()}"
+            ways.append(f"array_agg({rng.choice([entry + order, 'DISTINCT ' + entry, f'DISTINCT {entry}{order}'])}){some}")
         if kind in WHOLE:
             ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind in [*TEXTS, "bytea"]:
             ways += [f"string_agg(DISTINCT {name}, ',')" + some]  # To find equal ones, they are sorted.
+        if kind == "interval":
+            ways += [f"sum({name}){some}", f"avg({name}){some}", self.even(kind, f"sum(DISTINCT {name}){some}"),
+                     f"{rng.choice(['min', 'max'])}({name} ORDER BY {name}{self.end()}, {name}::text){some}"]
         if kind in NUMBERS:
             distinct = f"{rng.choice(['sum', 'avg'])}(DISTINCT {name}){some}"
             sums = [f"sum({name}){some}", f"avg({name}){some}", self.even(kind, distinct)]
@@ -938,10 +1098,11 @@ class Writer:
         self.scope = self.named(table)
         groups = [self.even(kind, self.safe(kind, rng.randint(0, 1)))
                   for _, kind in rng.choices(table.columns, k=rng.randint(0, 2))]
-        exact = self.column(["numeric"])
+        loose = [(kind, name) for name, kind in self.scope if kind in ("numeric", "interval")]
         by = [str(n + 1) for n in range(len(groups))]
-        if exact and self.some(0.5):
-            groups, by = [self.even("numeric", exact), *groups], [exact, *(str(n + 2) for n in range(len(groups)))]
+        if loose and self.some(0.5):
+            kind, name = rng.choice(loose)
+            groups, by = [self.even(kind, name), *groups], [name, *(str(n + 2) for n in range(len(groups)))]
         items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
         ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid", "bpchar")]
         if ends and not groups and self.some(0.5):  # An index may have these at its ends.
@@ -951,9 +1112,10 @@ class Writer:
         having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
         having = having or (" HAVING count(*) > 1" if self.some(0.2) else "")
         limit = f" LIMIT {rng.randint(1, 4)}" if order and self.some(0.4) else ""
+        first = self.first_of(keys) if order and self.some(0.1) else ""
         # An aggregate shows more if it has many rows.
         where = self.filter(table) if self.some(0.6) else ""
-        return Step(f"SELECT {', '.join(items)} FROM {table.name}{where}{by}{having}{order}{limit}", keys=keys)
+        return Step(f"SELECT {first}{', '.join(items)} FROM {table.name}{where}{by}{having}{order}{limit}", keys=keys)
 
     def select_join(self):
         rng = self.rng
@@ -975,7 +1137,9 @@ class Writer:
         order, keys = self.order(len(shown), everything=True) if self.some(0.6) else ("", ())
         limit = f" LIMIT {rng.randint(1, 9)}" if order and self.some(0.4) else ""
         where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
-        return Step(f"SELECT {items} FROM {', '.join(part[0] for part in parts)}{where}{order}{limit}", keys=keys)
+        first = self.first_of(keys) if order and self.some(0.2) else ""
+        return Step(f"SELECT {first}{items} FROM {', '.join(part[0] for part in parts)}{where}{order}{limit}",
+                    keys=keys)
 
     def joined(self, tables, before):
         """Some tables that are joined, with the columns that the name of a table leads to, and those that * shows.
@@ -1192,8 +1356,24 @@ class Writer:
                 f"SELECT current_setting('{name}'), set_config('{name}', {text}, false), current_setting('{name}')",
                 f"SELECT set_config('{name}', {text}, false), (SELECT current_setting('{name}', true))",
                 f"SELECT (SELECT set_config('{name}', {text}, NULL)) FROM generate_series(1, {self.rng.randint(0, 2)})",
-                "CREATE SCHEMA IF NOT EXISTS public", "DROP SCHEMA IF EXISTS other CASCADE", "DROP SCHEMA other"]
+                "CREATE SCHEMA IF NOT EXISTS public", "DROP SCHEMA IF EXISTS other CASCADE", "DROP SCHEMA other",
+                self.misspelled()]
         return Step(self.rng.choice(ways))
+
+    def misspelled(self):
+        """A column of one or two tables with another letter in its name, for the hint which one was meant"""
+        tables = list(zip("xy", self.rng.choices(self.tables, k=self.rng.randint(1, 2))))
+        name = self.rng.choice([name for _, table in tables for name, _ in table.columns])
+        at = self.rng.randint(0, len(name))
+        name = name[:at] + self.rng.choice("abcdem") + name[at + self.rng.randint(0, 1):]
+        front = self.rng.choice(["", "", *(f"{alias}." for alias, _ in tables)])
+        return f"SELECT {front}{name} FROM {', '.join(f'{table.name} {alias}' for alias, table in tables)} LIMIT 0"
+
+    def catalog(self):
+        """What the catalog says about all tables. The numbers there differ between two databases, a dropped column keeps
+        its number in PostgreSQL, and the name of a NOT NULL stays there if the column gets another one. An index
+        has a name as a cstring there."""
+        return Step(self.rng.choice(CATALOG))
 
     def hidden(self):
         """A statement while a table is only found if its schema is in front of its name"""
@@ -1207,7 +1387,7 @@ class Writer:
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
         ways += [self.select_groups] * 4 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
-        ways += [self.calculate]
+        ways += [self.calculate] + [self.count] * 3 * bool(self.sequences)
         extended = self.some(0.35)
         self.params = [] if extended else None
         self.can_ask = True
@@ -1277,13 +1457,16 @@ class Writer:
     def script(self, size):
         steps = [self.create_table() for _ in range(self.rng.randint(1, 3))]
         steps += [self.insert(table) for table in self.tables for _ in range(6)]
-        is_open = False
+        is_open, names, level = False, [], ""
         while len(steps) < size:
+            if is_open and self.some(0.2):
+                steps.append(Step(saving(self.rng, names)))
+                continue
             choice = self.rng.random()
-            if choice < (0.2 if is_open else 0.06):
+            if choice < (0.15 if is_open else 0.06):
                 level = self.rng.choice(["", "", " ISOLATION LEVEL REPEATABLE READ"])
                 steps.append(Step(self.rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open else f"BEGIN{level}"))
-                is_open = not is_open
+                is_open, names = not is_open, []
             elif choice < 0.11 and not is_open:
                 steps.append(self.create_index())
             elif choice < 0.12 and not is_open:
@@ -1291,27 +1474,46 @@ class Writer:
                 steps += [self.forget(), *self.redefine()] if self.some(0.6) else [self.drop_index()]
             elif choice < 0.15 and not is_open:
                 steps += [self.forget(), *self.alter()]
-            elif choice < 0.17 and not is_open:
+            elif choice < 0.17 and not (is_open and level):
+                # Under REPEATABLE READ LemmaDB refuses another definition of what the transaction has changed.
+                steps += [self.forget(), *([self.define_sequence()] if self.some(0.6) else self.identify())]
+            elif choice < 0.19 and not is_open:
                 steps.append(Step("VACUUM"))
                 for table in self.tables:
                     table.in_order = False  # New rows can now take the places of dead ones
-            elif choice < 0.19:
-                steps.append(Step("", crash=True))
+            elif choice < 0.21:
+                steps += self.crash(is_open)
                 steps += [self.everything(table) for table in self.tables]
                 is_open, self.prepared = False, []
-            elif choice < 0.2 and self.prepared:
+            elif choice < 0.22 and self.prepared:
                 steps.append(self.execute_again())
             elif choice < 0.22:
                 steps.append(self.aside())
             elif choice < 0.23:
                 steps += self.hidden()
+            elif choice < 0.25:
+                steps.append(self.catalog())
             else:
                 steps += self.statement()
-        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables]
+        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables] + [self.catalog()]
         for step in steps:
             if step.params is None and self.some(0.3):
                 step.params = []
         return steps
+
+
+def saving(rng, names):
+    """A savepoint, or what becomes of one. `names` are those that the session has by now, if nothing failed."""
+    if not names or rng.random() < 0.4:
+        names.append(rng.choice("ab"))
+        return f"SAVEPOINT {names[-1]}"
+    name, is_undone = rng.choice(names), rng.random() < 0.75
+    while names[-1] != name:
+        names.pop()
+    if is_undone:
+        return f"ROLLBACK TO {name}"
+    names.pop()
+    return f"RELEASE {name}"
 
 
 def binary(kind, value):
@@ -1332,8 +1534,8 @@ def binary(kind, value):
         return bytes.fromhex(value.replace("-", ""))
     if kind == "date":
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
-    if kind.endswith("[]"):
-        return value  # As a text. The tests of the types send arrays in binary.
+    if kind == "interval" or kind.endswith("[]"):
+        return value  # As a text. The tests of the types send these in binary.
     if kind in TIMES:
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
         return struct.pack("!q", since // datetime.timedelta(microseconds=1))

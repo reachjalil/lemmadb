@@ -99,7 +99,9 @@ fn show(kind: u8, body: &[u8]) -> String {
             let place = if field('P').is_empty() { String::new() } else { format!("@{}", field('P')) };
             // The only routine that drivers know by its name
             let routine = Some(field('R')).filter(|name| *name == "RevalidateCachedQuery").unwrap_or_default();
-            let words = [field('S'), field('C'), field('M'), &place, routine];
+            // Where PostgreSQL was, which is left out unless it is about a parameter
+            let context = if field('W').contains(" parameter $") { format!("[{}]", field('W')) } else { String::new() };
+            let words = [field('S'), field('C'), field('M'), &place, routine, &context];
             words.iter().filter(|word| !word.is_empty()).map(|word| word.to_string()).collect()
         }
         b'v' => {
@@ -374,6 +376,14 @@ fn a_client_hears_of_each_setting_that_changes() {
     assert_eq!(query("BEGIN; SET application_name = 'three'"), "S application_name three, Z T");
     assert_eq!(query("SELECT 1 / 0"), "S application_name, Z E");
     assert_eq!(query("ROLLBACK"), "Z I");
+    // Behind a savepoint they take back only what came after it.
+    assert_eq!(query("BEGIN; SET application_name = 'a'; SAVEPOINT a"), "S application_name a, Z T");
+    assert_eq!(query("SET application_name = 'b'; SAVEPOINT b"), "S application_name b, Z T");
+    assert_eq!(query("SET application_name = 'c'"), "S application_name c, Z T");
+    assert_eq!(query("SELECT 1 / 0"), "S application_name b, Z E");
+    assert_eq!(query("ROLLBACK TO b"), "Z T");
+    assert_eq!(query("ROLLBACK TO a"), "S application_name a, Z T");
+    assert_eq!(query("ROLLBACK"), "S application_name, Z I");
     assert_eq!(query("SET application_name = 'four'; SELECT 1 / 0"), "Z I");
     // The name of a program goes to terminals, so it has no other characters than these.
     assert_eq!(query("SET application_name = 'é\n~'"), "S application_name \\xc3\\xa9\\x0a~, Z I");
@@ -406,6 +416,8 @@ fn lemmadb_takes_any_user_and_any_database() {
         client.send(&startup(3 << 16, settings));
         client.answers();
         assert_eq!(client.query("SELECT current_user, current_database()")[1], expected);
+        assert_eq!(client.query("SET ROLE me; SET SESSION AUTHORIZATION 'me'"), ["C SET", "C SET", "Z I"]);
+        assert_eq!(client.query("SET ROLE postgres")[0], "E ERROR 22023 role \"postgres\" does not exist");
     }
 }
 
@@ -624,6 +636,10 @@ fn each_statement_has_its_tag() {
         assert_eq!(client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), ["C SET", "Z T"]);
         assert_eq!(client.query(end), [format!("C {ended}"), "Z I".to_string()], "{end}");
     }
+    client.query("BEGIN");
+    assert_eq!(client.query("SAVEPOINT a"), ["C SAVEPOINT", "Z T"]);
+    // Some tools send these two in one text.
+    assert_eq!(client.query("ROLLBACK TO SAVEPOINT a;RELEASE SAVEPOINT a"), ["C ROLLBACK", "C RELEASE", "Z T"]);
 }
 
 #[test]
@@ -637,6 +653,13 @@ fn ready_for_query_says_how_the_transaction_is() {
     );
     assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);
     assert_eq!(client.query("ROLLBACK"), ["N WARNING 25P01 there is no transaction in progress", "C ROLLBACK", "Z I"]);
+    client.query("BEGIN; SAVEPOINT a");
+    assert_eq!(client.query("nonsense")[1..], ["Z E"]);
+    let gone = "E ERROR 3B001 savepoint \"b\" does not exist";
+    assert_eq!(client.query("ROLLBACK TO b"), [gone, "Z E"]);
+    assert_eq!(client.query("ROLLBACK TO a"), ["C ROLLBACK", "Z T"]);
+    assert_eq!(client.query("ROLLBACK TO b"), [gone, "Z E"]);
+    assert_eq!(client.query("ROLLBACK TO a; COMMIT"), ["C ROLLBACK", "C COMMIT", "Z I"]);
     // A BEGIN that fails begins nothing.
     let late = "E ERROR 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
     assert_eq!(client.query("SELECT 1; BEGIN ISOLATION LEVEL REPEATABLE READ")[3..], [late, "Z I"]);
@@ -825,6 +848,7 @@ fn a_statement_can_be_canceled() {
     for long in [
         format!("SELECT count(*) FROM {a}, {b}"),
         format!("SELECT count(*) FROM {a} WHERE EXISTS (SELECT 1 FROM {b})"),
+        format!("SELECT count(*) FROM {a}, unnest(array_fill(a, ARRAY[9000])) b WHERE a > b"),
         "WITH RECURSIVE x AS (SELECT 1 UNION ALL SELECT 1 FROM x) SELECT count(*) FROM x".to_string(),
     ] {
         client.send(&query(&long));
@@ -904,6 +928,12 @@ fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
         assert_eq!(client.answers(), [ended], "after {end} bytes");
         assert_eq!(other.query("UPDATE idle SET id = 1"), ["C UPDATE 1", "Z I"]);
     }
+    // Outside of a transaction another setting counts, and only there.
+    let mut client = Client::connect(address);
+    client.query("SET idle_session_timeout = '60ms'; BEGIN");
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(client.query("COMMIT"), ["C COMMIT", "Z I"]);
+    assert_eq!(client.answers(), ["E FATAL 57P05 terminating connection due to idle-session timeout"]);
 }
 
 #[test]
@@ -1006,12 +1036,13 @@ fn a_numeric_says_how_many_digits_it_has() {
         sync(),
     ];
     let row = "D [0, 3, 0, 1, 64, 0, 0, 2, 0, 1, 9, 41, 26, 144]|[0, 1, 255, 255, 0, 0, 0, 1, 19, 136]";
-    let wrong = "E ERROR 22P03 invalid digit in external \"numeric\" value";
+    let wrong = "E ERROR 22P03 invalid digit in external \"numeric\" value [unnamed portal parameter $1]";
     let types = ["1", "t 1700", "T a:1700(10,2) b:1700", "2"];
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C SELECT 1", wrong, "Z I"]].concat());
     // PostgreSQL looks at the sign before it misses what comes behind.
     let ask = [parse("", "SELECT $1::numeric", &[]), bind("", "", &[1], &[Some(&[0, 1, 0, 0, 0, 1])], &[]), sync()];
-    assert_eq!(client.ask(&ask), ["1", "E ERROR 22P03 invalid sign in external \"numeric\" value", "Z I"]);
+    let wrong = "E ERROR 22P03 invalid sign in external \"numeric\" value [unnamed portal parameter $1]";
+    assert_eq!(client.ask(&ask), ["1", wrong, "Z I"]);
 }
 
 #[test]
@@ -1027,7 +1058,7 @@ fn a_real_has_four_bytes() {
         sync(),
     ];
     let row = "D [63, 192, 0, 0]|[64, 4, 0, 0, 0, 0, 0, 0]";
-    let wrong = "E ERROR 22P03 incorrect binary data format in bind parameter 1";
+    let wrong = "E ERROR 22P03 incorrect binary data format in bind parameter 1 [unnamed portal parameter $1]";
     let types = ["1", "t 700", "T a:700 ?column?:701", "2"];
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C INSERT 0 1", wrong, "Z I"]].concat());
 }
@@ -1092,7 +1123,7 @@ fn an_array_goes_both_ways() {
     assert_eq!(client.ask(&ask), ["1", "2", "D {7,8}", "C INSERT 0 1", "Z I"]);
     let mut wrong = |bytes: &[u8]| {
         let ask = [parse("", "SELECT $1", &[1007]), bind("", "", &[1], &[Some(bytes)], &[]), sync()];
-        client.ask(&ask)[1].clone()
+        client.ask(&ask)[1].strip_suffix(" [unnamed portal parameter $1]").unwrap().to_string()
     };
     assert_eq!(
         wrong(&small),
@@ -1152,7 +1183,7 @@ fn a_name_has_at_most_63_bytes() {
     for (bytes, format) in [(63, 0), (64, 0), (63, 1)] {
         assert_eq!(ask(bytes, format), ["1", "2", "D 63", "C SELECT 1", "Z I"], "{bytes} bytes");
     }
-    assert_eq!(ask(64, 1), ["1", "E ERROR 42622 identifier too long", "Z I"]);
+    assert_eq!(ask(64, 1), ["1", "E ERROR 42622 identifier too long [unnamed portal parameter $1]", "Z I"]);
 }
 
 /// Two long names can become the same one, so whoever writes them hears of it.
@@ -1228,7 +1259,7 @@ fn an_error_skips_everything_until_sync() {
     let insert = "INSERT INTO pipeline VALUES ($1)";
     let first = [run(insert, &["1"]), run(insert, &["no"]), run(insert, &["2"]), query("SELECT 1"), sync()].concat();
     let second = [run(insert, &["3"]), sync()].concat();
-    let wrong = "E ERROR 22P02 invalid input syntax for type integer: \"no\"";
+    let wrong = "E ERROR 22P02 invalid input syntax for type integer: \"no\" [unnamed portal parameter $1 = '...']";
     client.send(&[first, second].concat());
     // The query is skipped too, and the first insert is undone, since they were one transaction.
     assert_eq!(client.answers(), ["1", "2", "C INSERT 0 1", "1", wrong, "Z I"]);
@@ -1247,24 +1278,19 @@ fn an_error_in_a_message_fails_the_open_transaction() {
     assert_eq!(client.query("SELECT id FROM opened"), ["T id:23", "C SELECT 0", "Z I"]);
 }
 
-/// What `psql` 18 sends without a word if somebody presses Tab behind `SELECT * FROM sh`, `UPDATE shop SET ` and `SHOW `
-const TABS: [&str; 3] = [
-    "SELECT c.relname, NULL::pg_catalog.text FROM pg_catalog.pg_class c WHERE c.relkind IN ('r', 'S', 'v', 'm', 'f', \
-     'p') AND (c.relname) LIKE 'sh%' AND pg_catalog.pg_table_is_visible(c.oid) AND c.relnamespace <> (SELECT oid FROM \
-     pg_catalog.pg_namespace WHERE nspname = 'pg_catalog')\nUNION ALL\nSELECT NULL::pg_catalog.text, n.nspname FROM \
-     pg_catalog.pg_namespace n WHERE n.nspname LIKE 'sh%' AND n.nspname NOT LIKE E'pg\\\\_%'\nLIMIT 1000",
-    "SELECT a.attname, NULL::pg_catalog.text FROM pg_catalog.pg_attribute a, pg_catalog.pg_class c WHERE c.oid = \
-     a.attrelid and a.attnum > 0 and not a.attisdropped AND (a.attname) LIKE '%' AND c.relname = 'shop' AND \
-     pg_catalog.pg_table_is_visible(c.oid)\nLIMIT 1000",
-    "SELECT pg_catalog.lower(name) FROM pg_catalog.pg_settings  WHERE pg_catalog.lower(name) LIKE \
-     pg_catalog.lower('%')\nLIMIT 1000",
+/// What LemmaDB refuses as it reads the text, and as it looks for a table and for a function. `psql` sends such a
+/// query for each Tab and shows nothing of it.
+const REFUSED: [&str; 3] = [
+    "SELECT relname FROM pg_catalog.pg_class TABLESAMPLE SYSTEM (10)",
+    "SELECT tablename FROM pg_catalog.pg_stats",
+    "SELECT pg_catalog.pg_stat_get_numscans(oid) FROM pg_class",
 ];
 
 #[test]
 fn lemmadb_leaves_a_transaction_open_behind_a_query_of_the_catalog() {
     let mut client = Client::connect(server());
     client.query("CREATE TABLE shop (id int)");
-    for sql in TABS {
+    for sql in REFUSED {
         let bound = [bind("p", "s", &[], &[], &[]), describe(b'P', "p"), execute("p", 0), close(b'P', "p")].concat();
         for asked in [
             query(sql),
@@ -1274,8 +1300,7 @@ fn lemmadb_leaves_a_transaction_open_behind_a_query_of_the_catalog() {
         ] {
             client.query("BEGIN; INSERT INTO shop VALUES (1)");
             let answers = client.ask(&[asked]);
-            let refused = "E ERROR 0A000 a schema other than public is not supported by LemmaDB yet @";
-            assert!(answers[0].starts_with(refused), "{answers:?}");
+            assert!(answers[0].starts_with("E ERROR 0A000"), "{answers:?}");
             assert_eq!(answers[1..], ["Z T"], "{sql}");
             assert_eq!(client.query("COMMIT"), ["C COMMIT", "Z I"]);
         }
@@ -1302,7 +1327,7 @@ fn lemmadb_fails_a_transaction_that_lacks_what_was_behind_a_query_of_the_catalog
     ] {
         client.query("BEGIN");
         client.ask(&[bind("before", "insert", &[], &[], &[]), sync()]);
-        let answers = client.ask(&[parse("", TABS[0], &[]), rest, sync()]);
+        let answers = client.ask(&[parse("", REFUSED[0], &[]), rest, sync()]);
         assert!(answers[0].starts_with("E ERROR 0A000"), "{answers:?}");
         assert_eq!(answers[1..], ["Z E"]);
         assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);
@@ -1379,6 +1404,58 @@ fn a_portal_lasts_as_long_as_its_transaction() {
     assert_eq!(client.ask(&open), ["1", "2", "Z T"]);
     client.query("SELECT 2");
     assert_eq!(client.ask(&[execute("", 0), sync()]), ["E ERROR 34000 portal \"\" does not exist", "Z E"]);
+}
+
+/// A cursor that was open before a savepoint goes on where it was, also after an error.
+#[test]
+fn a_portal_from_behind_a_savepoint_ends_with_it() {
+    let mut client = Client::connect(server());
+    let open = |name| {
+        let sql = parse("", "SELECT * FROM generate_series(1, 9)", &[]);
+        [sql, bind(name, "", &[], &[], &[]), execute(name, 1), sync()].concat()
+    };
+    let next = |name| [execute(name, 1), sync()].concat();
+    let gone = |name| [format!("E ERROR 34000 portal \"{name}\" does not exist"), "Z E".to_string()];
+    let failed = "E ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block";
+    client.query("BEGIN");
+    client.ask(&[open("before")]);
+    client.query("SAVEPOINT a");
+    client.ask(&[open("behind")]);
+    client.query("SAVEPOINT b");
+    client.ask(&[open("last")]);
+    // What is released belongs to the savepoint before it.
+    client.query("RELEASE b; SAVEPOINT c");
+    assert_eq!(client.ask(&[next("last")]), ["D 2", "s", "Z T"]);
+    client.query("SELECT 1 / 0");
+    assert_eq!(client.ask(&[next("behind")]), [failed, "Z E"]);
+    client.query("ROLLBACK TO c");
+    assert_eq!(client.ask(&[next("behind")]), ["D 2", "s", "Z T"]);
+    assert_eq!(client.ask(&[run("ROLLBACK TO a", &[]), sync()]), ["1", "2", "C ROLLBACK", "Z T"]);
+    for name in ["behind", "last"] {
+        assert_eq!(client.ask(&[next(name)]), gone(name));
+        client.query("ROLLBACK TO a");
+    }
+    assert_eq!(client.ask(&[next("before")]), ["D 2", "s", "Z T"]);
+}
+
+/// Drivers prepare these too, and the way back also when the transaction has failed.
+#[test]
+fn a_savepoint_can_be_prepared() {
+    let mut client = Client::connect(server());
+    client.query("BEGIN");
+    let back = "ROLLBACK TO SAVEPOINT \"a-B\"";
+    assert_eq!(client.ask(&[run("SAVEPOINT \"a-B\"", &[]), sync()]), ["1", "2", "C SAVEPOINT", "Z T"]);
+    client.query("SELECT 1 / 0");
+    let again =
+        [parse("back", back, &[]), describe(b'S', "back"), bind("", "back", &[], &[], &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&again), ["1", "t", "n", "2", "C ROLLBACK", "Z T"]);
+    // A pipeline leaves out what is behind an error, and so the way back too.
+    let missed = client.ask(&[run("SELECT * FROM nothing", &[]), run(back, &[]), sync()]);
+    assert_eq!(missed, ["E ERROR 42P01 relation \"nothing\" does not exist @15", "Z E"]);
+    assert_eq!(
+        client.ask(&[run(back, &[]), run("SELECT 1", &[]), sync()])[2..],
+        ["C ROLLBACK", "1", "2", "D 1", "C SELECT 1", "Z T"]
+    );
 }
 
 #[test]
@@ -1594,19 +1671,30 @@ fn wrong_messages_are_named() {
         ),
         (bind("", "s", &[0, 0, 0], &both, &[]), "08P01 bind message has 3 parameter formats but 2 parameters"),
         (bind("", "s", &[], &both, &[0, 0, 0]), "08P01 bind message has 3 result formats but query has 2 columns"),
-        (bind("", "s", &[7], &both, &[]), "22023 unsupported format code: 7"),
-        (bind("", "s", &[1], &[Some(b"123"), Some(b"b")], &[]), "08P01 insufficient data left in message"),
+        // An error in a value says which parameter it is.
         (
-            bind("", "s", &[1], &[Some(b"12345"), Some(b"b")], &[]),
-            "22P03 incorrect binary data format in bind parameter 1",
+            bind("", "s", &[1], &[Some(b"123"), Some(b"b")], &[]),
+            "08P01 insufficient data left in message [unnamed portal parameter $1]",
+        ),
+        (
+            bind("p", "s", &[1], &[Some(b"12345"), Some(b"b")], &[]),
+            "22P03 incorrect binary data format in bind parameter 1 [portal \"p\" parameter $1]",
+        ),
+        (
+            bind("p", "s", &[], &[Some(b"x"), Some(b"b")], &[]),
+            "22P02 invalid input syntax for type integer: \"x\" [portal \"p\" parameter $1 = '...']",
+        ),
+        (
+            bind("", "s", &[], &[Some(b""), Some(b"b")], &[]),
+            "22P02 invalid input syntax for type integer: \"\" [unnamed portal parameter $1 = '']",
         ),
         (
             bind("", "s", &[], &[Some(b"1"), Some(b"a\0b")], &[]),
-            "22021 invalid byte sequence for encoding \"UTF8\": 0x00",
+            "22021 invalid byte sequence for encoding \"UTF8\": 0x00 [unnamed portal parameter $2]",
         ),
         (
             bind("", "s", &[], &[Some(b"1"), Some(b"\xe2\x82")], &[]),
-            "22021 invalid byte sequence for encoding \"UTF8\": 0xe2 0x82",
+            "22021 invalid byte sequence for encoding \"UTF8\": 0xe2 0x82 [unnamed portal parameter $2]",
         ),
         (message(b'B', &[b"\0s\0", &[0; 1]]), "08P01 insufficient data left in message"),
         (describe(b'X', ""), "08P01 invalid DESCRIBE message subtype 88"),
@@ -1616,6 +1704,9 @@ fn wrong_messages_are_named() {
     ] {
         assert_eq!(client.ask(&[wrong, sync()]), [format!("E ERROR {expected}"), "Z I".to_string()]);
     }
+    // PostgreSQL says for which parameter that is.
+    let wrong = client.ask(&[bind("", "s", &[7], &both, &[]), sync()]);
+    assert!(wrong[0].starts_with("E ERROR 22023 unsupported format code: 7"), "{wrong:?}");
 }
 
 // ---- Too much of everything
@@ -1656,6 +1747,24 @@ fn lemmadb_limits_what_a_client_keeps() {
     let answers = client.ask(&[portals.concat(), sync()]);
     assert_eq!(answers[1000], "E ERROR 53400 too many portals");
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+
+    // The texts of the statements and the parameters of the portals have one limit together.
+    let mut client = Client::connect(server());
+    let (large, small) = ("x".repeat(33 << 20), 1 << 16);
+    let portal = |name: &str, size: usize| bind(name, "echo", &[], &[Some(&large.as_bytes()[..size])], &[]);
+    let comment = |name: &str, size: usize| parse(name, &format!("--{}", &large[..size]), &[]);
+    let refused = "E ERROR 53400 too many prepared statements and portals";
+    let echo = parse("echo", "SELECT length($1)", &[TEXT]);
+    let both = [echo, comment("long", large.len()), portal("a", large.len())];
+    let more = [portal("b", 100), portal("c", small), sync()];
+    assert_eq!(client.ask(&[both.concat(), more.concat()]), ["1", "1", "2", "2", refused, "Z I"]);
+    // The portals are gone now, and the statements are still there.
+    let again = [portal("a", large.len()), comment("short", small), sync()];
+    assert_eq!(client.ask(&again), ["2", refused, "Z I"]);
+    // A portal keeps the text of its statement, also once that is closed.
+    let closed = [bind("d", "long", &[], &[], &[]), close(b'S', "long")].concat();
+    assert_eq!(client.ask(&[closed, again.concat()]), ["2", "3", "2", refused, "Z I"]);
+    assert_eq!(client.ask(&again), ["2", "1", "Z I"]);
 }
 
 #[test]

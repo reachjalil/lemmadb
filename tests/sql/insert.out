@@ -184,3 +184,21 @@ INSERT INTO shelf VALUES (1);
 ERROR:  42P01: relation "shelf" does not exist
 LINE 1: INSERT INTO shelf VALUES (1);
                     ^
+-- The values of a query become those of the columns in the order of the table, and a serial counts there too.
+CREATE TABLE label (id serial, name varchar(3), size smallint);
+CREATE TABLE raw (name text, size int);
+INSERT INTO raw VALUES ('long', 100000), ('b', 1);
+INSERT INTO label (size, name) SELECT size, name FROM raw;
+ERROR:  22001: value too long for type character varying(3)
+INSERT INTO label (size, name) SELECT size, 'a' FROM raw;
+ERROR:  22003: smallint out of range
+INSERT INTO label (size, name) SELECT size, name FROM raw WHERE size = 1 RETURNING *;
+ id | name | size 
+----+------+------
+  3 | b    |    1
+(1 row)
+
+INSERT INTO label (size, name) VALUES (100000, 'long');
+ERROR:  22001: value too long for type character varying(3)
+INSERT INTO label (size, name) VALUES (100000, 'long'), (1, 'a');
+ERROR:  22003: smallint out of range

@@ -1,0 +1,347 @@
+pg_aggregate 2600
+  aggfnoid regproc, aggkind "char", aggnumdirectargs smallint, aggtransfn regproc, aggfinalfn regproc, aggcombinefn
+  regproc, aggserialfn regproc, aggdeserialfn regproc, aggmtransfn regproc, aggminvtransfn regproc, aggmfinalfn
+  regproc, aggfinalextra boolean, aggmfinalextra boolean, aggfinalmodify "char", aggmfinalmodify "char", aggsortop
+  oid, aggtranstype oid, aggtransspace integer, aggmtranstype oid, aggmtransspace integer, agginitval text,
+  aggminitval text
+
+pg_am 2601
+  oid oid, amname name, amhandler regproc, amtype "char"
+| 2 heap 3/heap_tableam_handler t
+| 403 btree 330/bthandler i
+
+pg_attrdef 2604
+  oid oid, adrelid oid, adnum smallint, adbin pg_node_tree
+
+pg_attribute 1249
+  attrelid oid, attname name, atttypid oid, attlen smallint, attnum smallint, atttypmod integer, attndims smallint,
+  attbyval boolean, attalign "char", attstorage "char", attcompression "char"='', attnotnull boolean, atthasdef
+  boolean, atthasmissing boolean=f, attidentity "char", attgenerated "char"='', attisdropped boolean=f, attislocal
+  boolean=t, attinhcount smallint=0, attcollation oid, attstattarget smallint=NULL, attacl aclitem[]=NULL, attoptions
+  text[]=NULL, attfdwoptions text[]=NULL, attmissingval anyarray=NULL
+
+pg_auth_members 1261
+  oid oid, roleid oid, member oid, grantor oid, admin_option boolean, inherit_option boolean, set_option boolean
+
+pg_class 1259
+  oid oid, relname name, relnamespace oid, reltype oid=0, reloftype oid=0, relowner oid=10, relam oid, relfilenode
+  oid, reltablespace oid=0, relpages integer=0, reltuples real=-1, relallvisible integer=0, relallfrozen integer=0,
+  reltoastrelid oid=0, relhasindex boolean, relisshared boolean=f, relpersistence "char"=p, relkind "char", relnatts
+  smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean=f, relhassubclass boolean=f,
+  relrowsecurity boolean=f, relforcerowsecurity boolean=f, relispopulated boolean=t, relreplident "char",
+  relispartition boolean=f, relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions
+  text[]=NULL, relpartbound pg_node_tree=NULL
+
+pg_collation 3456
+  oid oid, collname name, collnamespace oid=11, collowner oid=10, collprovider "char", collisdeterministic boolean=t,
+  collencoding integer, collcollate text, collctype text, colllocale text=NULL, collicurules text=NULL, collversion
+  text=NULL
+| 100 default d -1 '' ''
+| 950 C c -1 C C
+| 951 POSIX c -1 POSIX POSIX
+
+pg_constraint 2606
+  oid oid, conname name, connamespace oid=2200, contype "char", condeferrable boolean=f, condeferred boolean=f,
+  conenforced boolean=t, convalidated boolean=t, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0,
+  confrelid oid=0, confupdtype "char"=' ', confdeltype "char"=' ', confmatchtype "char"=' ', conislocal boolean=t,
+  coninhcount smallint=0, connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[]=NULL,
+  conpfeqop oid[]=NULL, conppeqop oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[]=NULL, conexclop
+  oid[]=NULL, conbin pg_node_tree
+
+pg_conversion 2607
+  oid oid, conname name, connamespace oid, conowner oid, conforencoding integer, contoencoding integer, conproc
+  regproc, condefault boolean
+
+pg_database 1262
+  oid oid, datname name, datdba oid=10, encoding integer=6, datlocprovider "char"=c, datistemplate boolean,
+  datallowconn boolean, dathasloginevt boolean=f, datconnlimit integer=-1, datfrozenxid xid=0, datminmxid xid=0,
+  dattablespace oid=1663, datcollate text=C, datctype text=C, datlocale text=NULL, daticurules text=NULL,
+  datcollversion text=NULL, datacl aclitem[]=NULL
+
+pg_db_role_setting 2964
+  setdatabase oid, setrole oid, setconfig text[]
+
+pg_default_acl 826
+  oid oid, defaclrole oid, defaclnamespace oid, defaclobjtype "char", defaclacl aclitem[]
+
+pg_depend 2608
+  classid oid, objid oid, objsubid integer, refclassid oid, refobjid oid, refobjsubid integer, deptype "char"
+
+pg_description 2609
+  objoid oid, classoid oid, objsubid integer, description text
+
+pg_enum 3501
+  oid oid, enumtypid oid, enumsortorder real, enumlabel name
+
+pg_event_trigger 3466
+  oid oid, evtname name, evtevent name, evtowner oid, evtfoid oid, evtenabled "char", evttags text[]
+
+pg_foreign_data_wrapper 2328
+  oid oid, fdwname name, fdwowner oid, fdwhandler oid, fdwvalidator oid, fdwacl aclitem[], fdwoptions text[]
+
+pg_foreign_server 1417
+  oid oid, srvname name, srvowner oid, srvfdw oid, srvtype text, srvversion text, srvacl aclitem[], srvoptions text[]
+
+pg_foreign_table 3118
+  ftrelid oid, ftserver oid, ftoptions text[]
+
+pg_index 2610
+  indexrelid oid, indrelid oid, indnatts smallint, indnkeyatts smallint, indisunique boolean, indnullsnotdistinct
+  boolean=f, indisprimary boolean, indisexclusion boolean=f, indimmediate boolean=t, indisclustered boolean=f,
+  indisvalid boolean=t, indcheckxmin boolean=f, indisready boolean=t, indislive boolean=t, indisreplident boolean=f,
+  indkey int2vector, indcollation oidvector, indclass oidvector, indoption int2vector, indexprs pg_node_tree=NULL,
+  indpred pg_node_tree=NULL
+
+pg_inherits 2611
+  inhrelid oid, inhparent oid, inhseqno integer, inhdetachpending boolean
+
+pg_init_privs 3394
+  objoid oid, classoid oid, objsubid integer, privtype "char", initprivs aclitem[]
+
+pg_matviews 12038
+  schemaname name, matviewname name, matviewowner name, tablespace name, hasindexes boolean, ispopulated boolean,
+  definition text
+
+pg_namespace 2615
+  oid oid, nspname name, nspowner oid, nspacl aclitem[]=NULL
+
+pg_opclass 2616
+  oid oid, opcmethod oid=403, opcname name, opcnamespace oid=11, opcowner oid=10, opcfamily oid, opcintype oid,
+  opcdefault boolean=t, opckeytype oid
+| 10000 array_ops 397 2277 0
+| 10003 bool_ops 424 16 0
+| 10004 bpchar_ops 426 1042 0
+| 10006 bytea_ops 428 17 0
+| 10007 char_ops 429 18 0
+| 3122 date_ops 434 1082 0
+| 10012 float4_ops 1970 700 0
+| 3123 float8_ops 1970 701 0
+| 1979 int2_ops 1976 21 0
+| 1978 int4_ops 1976 23 0
+| 3124 int8_ops 1976 20 0
+| 10022 interval_ops 1982 1186 0
+| 10028 name_ops 1994 19 2275
+| 3125 numeric_ops 1988 1700 0
+| 1981 oid_ops 1989 26 0
+| 10032 oidvector_ops 1991 30 0
+| 3126 text_ops 1994 25 0
+| 3127 timestamptz_ops 434 1184 0
+| 3128 timestamp_ops 434 1114 0
+| 10065 uuid_ops 2968 2950 0
+
+pg_partitioned_table 3350
+  partrelid oid, partstrat "char", partnatts smallint, partdefid oid, partattrs int2vector, partclass oidvector,
+  partcollation oidvector, partexprs pg_node_tree
+
+pg_policies 12018
+  schemaname name, tablename name, policyname name, permissive text, roles name[], cmd text, qual text, with_check
+  text
+
+pg_policy 3256
+  oid oid, polname name, polrelid oid, polcmd "char", polpermissive boolean, polroles oid[], polqual pg_node_tree,
+  polwithcheck pg_node_tree
+
+pg_proc 1255
+  oid oid, proname name, pronamespace oid, proowner oid, prolang oid, procost real, prorows real, provariadic oid,
+  prosupport regproc, prokind "char", prosecdef boolean, proleakproof boolean, proisstrict boolean, proretset boolean,
+  provolatile "char", proparallel "char", pronargs smallint, pronargdefaults smallint, prorettype oid, proargtypes
+  oidvector, proallargtypes oid[], proargmodes "char"[], proargnames text[], proargdefaults pg_node_tree, protrftypes
+  oid[], prosrc text, probin text, prosqlbody pg_node_tree, proconfig text[], proacl aclitem[]
+
+pg_publication 6104
+  oid oid, pubname name, pubowner oid, puballtables boolean, pubinsert boolean, pubupdate boolean, pubdelete boolean,
+  pubtruncate boolean, pubviaroot boolean, pubgencols "char"
+
+pg_publication_namespace 6237
+  oid oid, pnpubid oid, pnnspid oid
+
+pg_publication_rel 6106
+  oid oid, prpubid oid, prrelid oid, prqual pg_node_tree, prattrs int2vector
+
+pg_publication_tables 12068
+  pubname name, schemaname name, tablename name, attnames name[], rowfilter text
+
+pg_range 3541
+  rngtypid oid, rngsubtype oid, rngmultitypid oid, rngcollation oid, rngsubopc oid, rngcanonical regproc, rngsubdiff
+  regproc
+
+pg_rewrite 2618
+  oid oid, rulename name, ev_class oid, ev_type "char", ev_enabled "char", is_instead boolean, ev_qual pg_node_tree,
+  ev_action pg_node_tree
+
+pg_rules 12023
+  schemaname name, tablename name, rulename name, definition text
+
+pg_seclabel 3596
+  objoid oid, classoid oid, objsubid integer, provider text, label text
+
+pg_seclabels 12099
+  objoid oid, classoid oid, objsubid integer, objtype text, objnamespace oid, objname text, provider text, label text
+
+pg_sequence 2224
+  seqrelid oid, seqtypid oid, seqstart bigint, seqincrement bigint, seqmax bigint, seqmin bigint, seqcache bigint=1,
+  seqcycle boolean
+
+pg_shdescription 2396
+  objoid oid, classoid oid, description text
+
+pg_statistic_ext 3381
+  oid oid, stxrelid oid, stxname name, stxnamespace oid, stxowner oid, stxkeys int2vector, stxstattarget smallint,
+  stxkind "char"[], stxexprs pg_node_tree
+
+pg_statistic_ext_data 3429
+  stxoid oid, stxdinherit boolean, stxdndistinct pg_ndistinct, stxddependencies pg_dependencies, stxdmcv pg_mcv_list,
+  stxdexpr pg_statistic[]
+
+pg_subscription 6100
+  oid oid, subdbid oid, subskiplsn pg_lsn, subname name, subowner oid, subenabled boolean, subbinary boolean,
+  substream "char", subtwophasestate "char", subdisableonerr boolean, subpasswordrequired boolean, subrunasowner
+  boolean, subfailover boolean, subconninfo text, subslotname name, subsynccommit text, subpublications text[],
+  suborigin text
+
+pg_subscription_rel 6102
+  srsubid oid, srrelid oid, srsubstate "char", srsublsn pg_lsn
+
+pg_tablespace 1213
+  oid oid, spcname name, spcowner oid=10, spcacl aclitem[]=NULL, spcoptions text[]=NULL
+| 1663 pg_default
+| 1664 pg_global
+
+pg_transform 3576
+  oid oid, trftype oid, trflang oid, trffromsql regproc, trftosql regproc
+
+pg_trigger 2620
+  oid oid, tgrelid oid, tgparentid oid, tgname name, tgfoid oid, tgtype smallint, tgenabled "char", tgisinternal
+  boolean, tgconstrrelid oid, tgconstrindid oid, tgconstraint oid, tgdeferrable boolean, tginitdeferred boolean,
+  tgnargs smallint, tgattr int2vector, tgargs bytea, tgqual pg_node_tree, tgoldtable name, tgnewtable name
+
+pg_ts_config 3602
+  oid oid, cfgname name, cfgnamespace oid, cfgowner oid, cfgparser oid
+
+pg_ts_dict 3600
+  oid oid, dictname name, dictnamespace oid, dictowner oid, dicttemplate oid, dictinitoption text
+
+pg_ts_parser 3601
+  oid oid, prsname name, prsnamespace oid, prsstart regproc, prstoken regproc, prsend regproc, prsheadline regproc,
+  prslextype regproc
+
+pg_ts_template 3764
+  oid oid, tmplname name, tmplnamespace oid, tmplinit regproc, tmpllexize regproc
+
+pg_type 1247
+  oid oid, typname name, typnamespace oid=11, typowner oid=10, typlen smallint, typbyval boolean, typtype "char",
+  typcategory "char", typispreferred boolean, typisdefined boolean=t, typdelim "char"=',', typrelid oid=0,
+  typsubscript regproc, typelem oid, typarray oid, typinput regproc, typoutput regproc, typreceive regproc, typsend
+  regproc, typmodin regproc, typmodout regproc, typanalyze regproc, typalign "char", typstorage "char", typnotnull
+  boolean=f, typbasetype oid=0, typtypmod integer=-1, typndims integer=0, typcollation oid, typdefaultbin
+  pg_node_tree=NULL, typdefault text=NULL, typacl aclitem[]=NULL
+| 16 bool 1 true b B true 0/- 0 1000 1242/boolin 1243/boolout 2436/boolrecv 2437/boolsend 0/- 0/- 0/- c p 0
+| 17 bytea -1 false b U false 0/- 0 1001 1244/byteain 31/byteaout 2412/bytearecv 2413/byteasend 0/- 0/- 0/- i x 0
+| 18 char 1 true b Z false 0/- 0 1002 1245/charin 33/charout 2434/charrecv 2435/charsend 0/- 0/- 0/- c p 0
+| 19 name 64 false b S false 6180/raw_array_subscript_handler 18 1003 34/namein 35/nameout 2422/namerecv 2423/namesend 0/- 0/- 0/- c p 950
+| 20 int8 8 true b N false 0/- 0 1016 460/int8in 461/int8out 2408/int8recv 2409/int8send 0/- 0/- 0/- d p 0
+| 21 int2 2 true b N false 0/- 0 1005 38/int2in 39/int2out 2404/int2recv 2405/int2send 0/- 0/- 0/- s p 0
+| 22 int2vector -1 false b A false 6179/array_subscript_handler 21 1006 40/int2vectorin 41/int2vectorout 2410/int2vectorrecv 2411/int2vectorsend 0/- 0/- 0/- i p 0
+| 23 int4 4 true b N false 0/- 0 1007 42/int4in 43/int4out 2406/int4recv 2407/int4send 0/- 0/- 0/- i p 0
+| 24 regproc 4 true b N false 0/- 0 1008 44/regprocin 45/regprocout 2444/regprocrecv 2445/regprocsend 0/- 0/- 0/- i p 0
+| 25 text -1 false b S true 0/- 0 1009 46/textin 47/textout 2414/textrecv 2415/textsend 0/- 0/- 0/- i x 100
+| 26 oid 4 true b N true 0/- 0 1028 1798/oidin 1799/oidout 2418/oidrecv 2419/oidsend 0/- 0/- 0/- i p 0
+| 30 oidvector -1 false b A false 6179/array_subscript_handler 26 1013 54/oidvectorin 55/oidvectorout 2420/oidvectorrecv 2421/oidvectorsend 0/- 0/- 0/- i p 0
+| 700 float4 4 true b N false 0/- 0 1021 200/float4in 201/float4out 2424/float4recv 2425/float4send 0/- 0/- 0/- i p 0
+| 701 float8 8 true b N true 0/- 0 1022 214/float8in 215/float8out 2426/float8recv 2427/float8send 0/- 0/- 0/- d p 0
+| 705 unknown -2 false p X false 0/- 0 0 109/unknownin 110/unknownout 2416/unknownrecv 2417/unknownsend 0/- 0/- 0/- c p 0
+| 1000 _bool -1 false b A false 6179/array_subscript_handler 16 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1001 _bytea -1 false b A false 6179/array_subscript_handler 17 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1002 _char -1 false b A false 6179/array_subscript_handler 18 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1003 _name -1 false b A false 6179/array_subscript_handler 19 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 950
+| 1005 _int2 -1 false b A false 6179/array_subscript_handler 21 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1007 _int4 -1 false b A false 6179/array_subscript_handler 23 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1008 _regproc -1 false b A false 6179/array_subscript_handler 24 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1009 _text -1 false b A false 6179/array_subscript_handler 25 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 100
+| 1014 _bpchar -1 false b A false 6179/array_subscript_handler 1042 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2913/bpchartypmodin 2914/bpchartypmodout 3816/array_typanalyze i x 100
+| 1015 _varchar -1 false b A false 6179/array_subscript_handler 1043 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2915/varchartypmodin 2916/varchartypmodout 3816/array_typanalyze i x 100
+| 1016 _int8 -1 false b A false 6179/array_subscript_handler 20 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze d x 0
+| 1021 _float4 -1 false b A false 6179/array_subscript_handler 700 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1022 _float8 -1 false b A false 6179/array_subscript_handler 701 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze d x 0
+| 1028 _oid -1 false b A false 6179/array_subscript_handler 26 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1042 bpchar -1 false b S false 0/- 0 1014 1044/bpcharin 1045/bpcharout 2430/bpcharrecv 2431/bpcharsend 2913/bpchartypmodin 2914/bpchartypmodout 0/- i x 100
+| 1043 varchar -1 false b S false 0/- 0 1015 1046/varcharin 1047/varcharout 2432/varcharrecv 2433/varcharsend 2915/varchartypmodin 2916/varchartypmodout 0/- i x 100
+| 1082 date 4 true b D false 0/- 0 1182 1084/date_in 1085/date_out 2468/date_recv 2469/date_send 0/- 0/- 0/- i p 0
+| 1114 timestamp 8 true b D false 0/- 0 1115 1312/timestamp_in 1313/timestamp_out 2474/timestamp_recv 2475/timestamp_send 2905/timestamptypmodin 2906/timestamptypmodout 0/- d p 0
+| 1115 _timestamp -1 false b A false 6179/array_subscript_handler 1114 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2905/timestamptypmodin 2906/timestamptypmodout 3816/array_typanalyze d x 0
+| 1182 _date -1 false b A false 6179/array_subscript_handler 1082 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1184 timestamptz 8 true b D true 0/- 0 1185 1150/timestamptz_in 1151/timestamptz_out 2476/timestamptz_recv 2477/timestamptz_send 2907/timestamptztypmodin 2908/timestamptztypmodout 0/- d p 0
+| 1185 _timestamptz -1 false b A false 6179/array_subscript_handler 1184 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2907/timestamptztypmodin 2908/timestamptztypmodout 3816/array_typanalyze d x 0
+| 1186 interval 16 false b T true 0/- 0 1187 1160/interval_in 1161/interval_out 2478/interval_recv 2479/interval_send 2903/intervaltypmodin 2904/intervaltypmodout 0/- d p 0
+| 1187 _interval -1 false b A false 6179/array_subscript_handler 1186 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2903/intervaltypmodin 2904/intervaltypmodout 3816/array_typanalyze d x 0
+| 1231 _numeric -1 false b A false 6179/array_subscript_handler 1700 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2917/numerictypmodin 2918/numerictypmodout 3816/array_typanalyze i x 0
+| 1700 numeric -1 false b N false 0/- 0 1231 1701/numeric_in 1702/numeric_out 2460/numeric_recv 2461/numeric_send 2917/numerictypmodin 2918/numerictypmodout 0/- i m 0
+| 2205 regclass 4 true b N false 0/- 0 2210 2218/regclassin 2219/regclassout 2452/regclassrecv 2453/regclasssend 0/- 0/- 0/- i p 0
+| 2206 regtype 4 true b N false 0/- 0 2211 2220/regtypein 2221/regtypeout 2454/regtyperecv 2455/regtypesend 0/- 0/- 0/- i p 0
+| 2210 _regclass -1 false b A false 6179/array_subscript_handler 2205 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 2211 _regtype -1 false b A false 6179/array_subscript_handler 2206 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 2950 uuid 16 false b U false 0/- 0 2951 2952/uuid_in 2953/uuid_out 2961/uuid_recv 2962/uuid_send 0/- 0/- 0/- c p 0
+| 2951 _uuid -1 false b A false 6179/array_subscript_handler 2950 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 4089 regnamespace 4 true b N false 0/- 0 4090 4084/regnamespacein 4085/regnamespaceout 4087/regnamespacerecv 4088/regnamespacesend 0/- 0/- 0/- i p 0
+| 4090 _regnamespace -1 false b A false 6179/array_subscript_handler 4089 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 4096 regrole 4 true b N false 0/- 0 4097 4098/regrolein 4092/regroleout 4094/regrolerecv 4095/regrolesend 0/- 0/- 0/- i p 0
+| 4097 _regrole -1 false b A false 6179/array_subscript_handler 4096 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+
+pg_user_mapping 1418
+  oid oid, umuser oid, umserver oid, umoptions text[]
+
+pg_user_mappings 12338
+  umid oid, srvid oid, srvname name, umuser oid, usename name, umoptions text[]
+
+pg_views 12028
+  schemaname name, viewname name, viewowner name, definition text
+
+pg_tables 12033
+  schemaname name, tablename name, tableowner name, tablespace name=NULL, hasindexes boolean, hasrules boolean=f,
+  hastriggers boolean=f, rowsecurity boolean=f
+
+pg_indexes 12043
+  schemaname name=public, tablename name, indexname name, tablespace name=NULL, indexdef text
+
+missing
+  information_schema._pg_foreign_data_wrappers information_schema._pg_foreign_servers
+  information_schema._pg_foreign_table_columns information_schema._pg_foreign_tables
+  information_schema._pg_user_mappings information_schema.administrable_role_authorizations
+  information_schema.applicable_roles information_schema.attributes information_schema.character_sets
+  information_schema.check_constraint_routine_usage information_schema.check_constraints
+  information_schema.collation_character_set_applicability information_schema.collations
+  information_schema.column_column_usage information_schema.column_domain_usage information_schema.column_options
+  information_schema.column_privileges information_schema.column_udt_usage information_schema.columns
+  information_schema.constraint_column_usage information_schema.constraint_table_usage
+  information_schema.data_type_privileges information_schema.domain_constraints information_schema.domain_udt_usage
+  information_schema.domains information_schema.element_types information_schema.enabled_roles
+  information_schema.foreign_data_wrapper_options information_schema.foreign_data_wrappers
+  information_schema.foreign_server_options information_schema.foreign_servers
+  information_schema.foreign_table_options information_schema.foreign_tables
+  information_schema.information_schema_catalog_name information_schema.key_column_usage information_schema.parameters
+  information_schema.referential_constraints information_schema.role_column_grants
+  information_schema.role_routine_grants information_schema.role_table_grants information_schema.role_udt_grants
+  information_schema.role_usage_grants information_schema.routine_column_usage information_schema.routine_privileges
+  information_schema.routine_routine_usage information_schema.routine_sequence_usage
+  information_schema.routine_table_usage information_schema.routines information_schema.schemata
+  information_schema.sequences information_schema.table_constraints information_schema.table_privileges
+  information_schema.tables information_schema.transforms information_schema.triggered_update_columns
+  information_schema.triggers information_schema.udt_privileges information_schema.usage_privileges
+  information_schema.user_defined_types information_schema.user_mapping_options information_schema.user_mappings
+  information_schema.view_column_usage information_schema.view_routine_usage information_schema.view_table_usage
+  information_schema.views pg_aios pg_amop pg_amproc pg_authid pg_available_extension_versions pg_available_extensions
+  pg_backend_memory_contexts pg_cast pg_config pg_cursors pg_extension pg_file_settings pg_group pg_hba_file_rules
+  pg_ident_file_mappings pg_language pg_largeobject pg_largeobject_metadata pg_locks pg_operator pg_opfamily
+  pg_parameter_acl pg_prepared_statements pg_prepared_xacts pg_replication_origin pg_replication_origin_status
+  pg_replication_slots pg_roles pg_sequences pg_settings pg_shadow pg_shdepend pg_shmem_allocations
+  pg_shmem_allocations_numa pg_shseclabel pg_stat_activity pg_stat_all_indexes pg_stat_all_tables pg_stat_archiver
+  pg_stat_bgwriter pg_stat_checkpointer pg_stat_database pg_stat_database_conflicts pg_stat_gssapi pg_stat_io
+  pg_stat_progress_analyze pg_stat_progress_basebackup pg_stat_progress_cluster pg_stat_progress_copy
+  pg_stat_progress_create_index pg_stat_progress_vacuum pg_stat_recovery_prefetch pg_stat_replication
+  pg_stat_replication_slots pg_stat_slru pg_stat_ssl pg_stat_subscription pg_stat_subscription_stats
+  pg_stat_sys_indexes pg_stat_sys_tables pg_stat_user_functions pg_stat_user_indexes pg_stat_user_tables pg_stat_wal
+  pg_stat_wal_receiver pg_stat_xact_all_tables pg_stat_xact_sys_tables pg_stat_xact_user_functions
+  pg_stat_xact_user_tables pg_statio_all_indexes pg_statio_all_sequences pg_statio_all_tables pg_statio_sys_indexes
+  pg_statio_sys_sequences pg_statio_sys_tables pg_statio_user_indexes pg_statio_user_sequences pg_statio_user_tables
+  pg_statistic pg_stats pg_stats_ext pg_stats_ext_exprs pg_timezone_abbrevs pg_timezone_names pg_ts_config_map pg_user
+  pg_wait_events

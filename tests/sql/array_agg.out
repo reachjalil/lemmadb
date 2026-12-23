@@ -1,0 +1,423 @@
+-- array_agg makes an array of the values in a group. It keeps NULLs, and gives NULL if there are no rows.
+CREATE TABLE sale (id int PRIMARY KEY, shop text, amount numeric, code char(3), tags text[], price numeric(6, 2), at date);
+INSERT INTO sale VALUES
+    (1, 'north', 5, 'a', '{x,y}', 1.5, '2026-01-01'),
+    (2, 'north', 5.0, 'b', '{x,z}', 1.5, NULL),
+    (3, 'south', NULL, 'a', NULL, NULL, '2026-01-03'),
+    (4, 'south', 1.5, NULL, '{x,y}', 20, '2026-01-01'),
+    (5, 'south', 1.50, 'c', '{}', 20, NULL),
+    (6, NULL, NULL, 'c', '{x}', 0.1, '2026-01-02');
+SELECT array_agg(id ORDER BY id) FROM sale;
+   array_agg   
+---------------
+ {1,2,3,4,5,6}
+(1 row)
+
+SELECT array_agg(id ORDER BY id DESC), array_agg(shop ORDER BY id), array_agg(amount ORDER BY id) FROM sale;
+   array_agg   |              array_agg               |         array_agg          
+---------------+--------------------------------------+----------------------------
+ {6,5,4,3,2,1} | {north,north,south,south,south,NULL} | {5,5.0,NULL,1.5,1.50,NULL}
+(1 row)
+
+SELECT shop, array_agg(id ORDER BY id), array_agg(amount ORDER BY id DESC), count(*) FROM sale GROUP BY shop ORDER BY shop;
+ shop  | array_agg |    array_agg    | count 
+-------+-----------+-----------------+-------
+ north | {1,2}     | {5.0,5}         |     2
+ south | {3,4,5}   | {1.50,1.5,NULL} |     3
+       | {6}       | {NULL}          |     1
+(3 rows)
+
+SELECT array_agg(id) FROM sale WHERE id > 9;
+ array_agg 
+-----------
+ 
+(1 row)
+
+SELECT array_agg(id ORDER BY id) FROM sale WHERE id > 9 GROUP BY shop;
+ array_agg 
+-----------
+(0 rows)
+
+SELECT array_agg(id) IS NULL, coalesce(array_agg(id), '{}') FROM sale WHERE false;
+ ?column? | coalesce 
+----------+----------
+ t        | {}
+(1 row)
+
+SELECT array_agg(1) FROM sale;
+   array_agg   
+---------------
+ {1,1,1,1,1,1}
+(1 row)
+
+SELECT array_agg(NULL::int) FROM sale;
+            array_agg            
+---------------------------------
+ {NULL,NULL,NULL,NULL,NULL,NULL}
+(1 row)
+
+-- ORDER BY with a key that is NULL
+SELECT array_agg(id ORDER BY amount, id), array_agg(id ORDER BY amount DESC, id) FROM sale;
+   array_agg   |   array_agg   
+---------------+---------------
+ {4,5,1,2,3,6} | {3,6,1,2,4,5}
+(1 row)
+
+SELECT array_agg(id ORDER BY amount NULLS FIRST, id), array_agg(id ORDER BY amount DESC NULLS LAST, id DESC) FROM sale;
+   array_agg   |   array_agg   
+---------------+---------------
+ {3,6,4,5,1,2} | {2,1,5,4,6,3}
+(1 row)
+
+SELECT array_agg(amount ORDER BY amount NULLS FIRST, id DESC), array_agg(amount ORDER BY amount DESC, id) FROM sale;
+         array_agg          |         array_agg          
+----------------------------+----------------------------
+ {NULL,NULL,1.50,1.5,5.0,5} | {NULL,NULL,5,5.0,1.5,1.50}
+(1 row)
+
+SELECT array_agg(at ORDER BY shop DESC NULLS LAST, at NULLS FIRST, id) FROM sale;
+                        array_agg                        
+---------------------------------------------------------
+ {NULL,2026-01-01,2026-01-03,NULL,2026-01-01,2026-01-02}
+(1 row)
+
+-- DISTINCT sorts the values, with NULL as the last one.
+SELECT array_agg(DISTINCT shop), array_agg(DISTINCT code), array_agg(DISTINCT at), array_agg(DISTINCT price) FROM sale;
+     array_agg      |        array_agg         |                array_agg                |       array_agg        
+--------------------+--------------------------+-----------------------------------------+------------------------
+ {north,south,NULL} | {"a  ","b  ","c  ",NULL} | {2026-01-01,2026-01-02,2026-01-03,NULL} | {0.10,1.50,20.00,NULL}
+(1 row)
+
+SELECT array_agg(DISTINCT amount)::float8[], array_agg(DISTINCT amount ORDER BY amount DESC)::float8[] FROM sale;
+  array_agg   |  array_agg   
+--------------+--------------
+ {1.5,5,NULL} | {NULL,5,1.5}
+(1 row)
+
+SELECT array_agg(DISTINCT shop ORDER BY shop DESC), array_agg(DISTINCT shop ORDER BY shop NULLS FIRST) FROM sale;
+     array_agg      |     array_agg      
+--------------------+--------------------
+ {NULL,south,north} | {NULL,north,south}
+(1 row)
+
+SELECT array_agg(DISTINCT id % 3), array_agg(DISTINCT id % 3 ORDER BY id % 3 DESC) FROM sale;
+ array_agg | array_agg 
+-----------+-----------
+ {0,1,2}   | {2,1,0}
+(1 row)
+
+SELECT array_agg(DISTINCT tags) FROM sale WHERE id IN (1, 2, 4);
+   array_agg   
+---------------
+ {{x,y},{x,z}}
+(1 row)
+
+SELECT array_agg(DISTINCT a) FROM (VALUES ('b '::char(4)), (E'b\tc'), ('a'), ('b'), (NULL), ('a')) AS v (a);
+        array_agg         
+--------------------------
+ {a,"b   ","b    c",NULL}
+(1 row)
+
+SELECT array_agg(DISTINCT a) FROM (VALUES ('b '), (E'b\tc'), ('a'), ('b'), (NULL), ('a')) AS v (a);
+       array_agg       
+-----------------------
+ {a,b,"b c","b ",NULL}
+(1 row)
+
+SELECT array_agg(DISTINCT a = 1) FROM (VALUES (2), (1), (NULL), (1)) AS v (a);
+ array_agg  
+------------
+ {f,t,NULL}
+(1 row)
+
+SELECT array_agg(DISTINCT shop ORDER BY id) FROM sale;
+ERROR:  42P10: in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list
+LINE 1: SELECT array_agg(DISTINCT shop ORDER BY id) FROM sale;
+                                                ^
+-- FILTER leaves rows out, and a NULL that it doesn't leave out stays.
+SELECT array_agg(amount ORDER BY id) FILTER (WHERE id > 2), array_agg(amount ORDER BY id) FROM sale;
+      array_agg       |         array_agg          
+----------------------+----------------------------
+ {NULL,1.5,1.50,NULL} | {5,5.0,NULL,1.5,1.50,NULL}
+(1 row)
+
+SELECT array_agg(amount ORDER BY id) FILTER (WHERE amount IS NULL) FROM sale;
+  array_agg  
+-------------
+ {NULL,NULL}
+(1 row)
+
+SELECT array_agg(amount ORDER BY id) FILTER (WHERE amount > 2) FROM sale;
+ array_agg 
+-----------
+ {5,5.0}
+(1 row)
+
+SELECT array_agg(amount ORDER BY id) FILTER (WHERE false), array_agg(amount ORDER BY id) FILTER (WHERE NULL) FROM sale;
+ array_agg | array_agg 
+-----------+-----------
+           | 
+(1 row)
+
+SELECT array_agg(id ORDER BY amount, id) FILTER (WHERE id > 1), array_agg(id ORDER BY amount DESC, id) FILTER (WHERE id < 6) FROM sale;
+  array_agg  |  array_agg  
+-------------+-------------
+ {4,5,2,3,6} | {3,1,2,4,5}
+(1 row)
+
+SELECT array_agg(id ORDER BY amount NULLS FIRST, id DESC) FILTER (WHERE shop IS NOT NULL) FROM sale;
+  array_agg  
+-------------
+ {3,5,4,2,1}
+(1 row)
+
+SELECT array_agg(DISTINCT shop) FILTER (WHERE id > 3), array_agg(DISTINCT shop) FILTER (WHERE id < 5) FROM sale;
+  array_agg   |   array_agg   
+--------------+---------------
+ {south,NULL} | {north,south}
+(1 row)
+
+SELECT array_agg(DISTINCT shop ORDER BY shop DESC) FILTER (WHERE id <> 1), array_agg(DISTINCT code) FILTER (WHERE id < 5) FROM sale;
+     array_agg      |     array_agg      
+--------------------+--------------------
+ {NULL,south,north} | {"a  ","b  ",NULL}
+(1 row)
+
+SELECT array_agg(tags ORDER BY id) FILTER (WHERE id < 3), array_agg(DISTINCT tags) FILTER (WHERE id IN (1, 2, 4)) FROM sale;
+   array_agg   |   array_agg   
+---------------+---------------
+ {{x,y},{x,z}} | {{x,y},{x,z}}
+(1 row)
+
+SELECT shop, array_agg(amount ORDER BY id) FILTER (WHERE id <> 3) AS some, array_agg(1 / (id - 3) ORDER BY id) FILTER (WHERE id <> 3) AS parts
+    FROM sale GROUP BY shop ORDER BY shop;
+ shop  |    some    | parts  
+-------+------------+--------
+ north | {5,5.0}    | {0,-1}
+ south | {1.5,1.50} | {1,0}
+       | {NULL}     | {0}
+(3 rows)
+
+SELECT array_agg(amount ORDER BY id) FILTER (WHERE id < 3), count(*) FILTER (WHERE id < 3), string_agg(code, '' ORDER BY id) FILTER (WHERE id < 3) FROM sale;
+ array_agg | count | string_agg 
+-----------+-------+------------
+ {5,5.0}   |     2 | ab
+(1 row)
+
+-- Arrays become the rows of one with a dimension more.
+SELECT array_agg(tags ORDER BY id) FROM sale WHERE id < 3;
+   array_agg   
+---------------
+ {{x,y},{x,z}}
+(1 row)
+
+SELECT array_agg(ARRAY[id, id * 2] ORDER BY id) FROM sale;
+                array_agg                
+-----------------------------------------
+ {{1,2},{2,4},{3,6},{4,8},{5,10},{6,12}}
+(1 row)
+
+SELECT array_agg(ARRAY[amount, price] ORDER BY id) FROM sale;
+                               array_agg                                
+------------------------------------------------------------------------
+ {{5,1.50},{5.0,1.50},{NULL,NULL},{1.5,20.00},{1.50,20.00},{NULL,0.10}}
+(1 row)
+
+SELECT array_agg(ARRAY[amount] ORDER BY id) = array_agg(ARRAY[id::numeric] ORDER BY id) AS other,
+    array_agg(ARRAY[amount] ORDER BY id) = array_agg(ARRAY[amount] ORDER BY id DESC) AS same FROM sale WHERE id < 3;
+ other | same 
+-------+------
+ f     | t
+(1 row)
+
+SELECT array_agg(ARRAY[ARRAY[id], ARRAY[0]] ORDER BY id), array_ndims(array_agg(ARRAY[ARRAY[id], ARRAY[0]])) FROM sale WHERE id < 3;
+       array_agg       | array_ndims 
+-----------------------+-------------
+ {{{1},{0}},{{2},{0}}} |           3
+(1 row)
+
+SELECT array_agg(a) FROM (VALUES ('[0:1]={1,2}'::int[]), ('[0:1]={3,4}')) AS v (a);
+        array_agg         
+--------------------------
+ [1:2][0:1]={{1,2},{3,4}}
+(1 row)
+
+SELECT array_agg(tags ORDER BY id) FROM sale;
+ERROR:  22004: cannot accumulate null arrays
+SELECT array_agg(tags ORDER BY id) FROM sale WHERE id IN (1, 6);
+ERROR:  2202E: cannot accumulate arrays of different dimensionality
+SELECT array_agg(tags ORDER BY id) FROM sale WHERE id IN (3, 5);
+ERROR:  22004: cannot accumulate null arrays
+SELECT array_agg(tags ORDER BY id) FROM sale WHERE id = 5;
+ERROR:  2202E: cannot accumulate empty arrays
+SELECT array_agg(tags ORDER BY id) FILTER (WHERE tags <> '{}') FROM sale WHERE id IN (1, 3, 4, 5);
+   array_agg   
+---------------
+ {{x,y},{x,y}}
+(1 row)
+
+SELECT array_agg(tags ORDER BY id) FILTER (WHERE id <> 3) FROM sale WHERE id IN (1, 3, 4);
+   array_agg   
+---------------
+ {{x,y},{x,y}}
+(1 row)
+
+-- The type of the result has no length.
+SELECT pg_typeof(array_agg(price)), pg_typeof(array_agg(code)), pg_typeof(array_agg(shop::varchar(9))), pg_typeof(array_agg(ARRAY[price])) FROM sale;
+ pg_typeof |  pg_typeof  |      pg_typeof      | pg_typeof 
+-----------+-------------+---------------------+-----------
+ numeric[] | character[] | character varying[] | numeric[]
+(1 row)
+
+SELECT array_agg(price ORDER BY id), array_agg(code ORDER BY id) FROM sale;
+             array_agg             |              array_agg               
+-----------------------------------+--------------------------------------
+ {1.50,1.50,NULL,20.00,20.00,0.10} | {"a  ","b  ","a  ",NULL,"c  ","c  "}
+(1 row)
+
+SELECT array_agg(price ORDER BY id) FILTER (WHERE id > 1), array_agg(code ORDER BY id) FILTER (WHERE id > 1) FROM sale;
+          array_agg           |           array_agg            
+------------------------------+--------------------------------
+ {1.50,NULL,20.00,20.00,0.10} | {"b  ","a  ",NULL,"c  ","c  "}
+(1 row)
+
+SELECT array_agg('a'::name), array_agg('\x00ff'::bytea), array_agg(true), array_agg('2026-01-01 10:00'::timestamp(0)), array_agg(1.5::real) FROM sale WHERE id = 1;
+ array_agg |  array_agg  | array_agg |        array_agg        | array_agg 
+-----------+-------------+-----------+-------------------------+-----------
+ {a}       | {"\\x00ff"} | {t}       | {"2026-01-01 10:00:00"} | {1.5}
+(1 row)
+
+-- In other expressions, and together with others
+SELECT array_length(array_agg(id), 1), (array_agg(id ORDER BY id))[2], 3 = ANY (array_agg(id)), array_agg(id ORDER BY id) || 7 FROM sale;
+ array_length | array_agg | ?column? |    ?column?     
+--------------+-----------+----------+-----------------
+            6 |         2 | t        | {1,2,3,4,5,6,7}
+(1 row)
+
+SELECT array_to_string(array_agg(shop ORDER BY id), ', ', '?') FROM sale;
+           array_to_string            
+--------------------------------------
+ north, north, south, south, south, ?
+(1 row)
+
+SELECT shop FROM sale GROUP BY shop HAVING array_agg(id) @> '{4}';
+ shop  
+-------
+ south
+(1 row)
+
+SELECT shop, array_agg(id ORDER BY id) AS ids FROM sale GROUP BY shop ORDER BY ids DESC;
+ shop  |   ids   
+-------+---------
+       | {6}
+ south | {3,4,5}
+ north | {1,2}
+(3 rows)
+
+SELECT array_agg(x ORDER BY x) FROM unnest('{3,1,2}'::int[]) AS x;
+ array_agg 
+-----------
+ {1,2,3}
+(1 row)
+
+SELECT id, (SELECT array_agg(x ORDER BY x DESC) FROM unnest(tags) AS x) FROM sale ORDER BY id;
+ id | array_agg 
+----+-----------
+  1 | {y,x}
+  2 | {z,x}
+  3 | 
+  4 | {y,x}
+  5 | 
+  6 | {x}
+(6 rows)
+
+SELECT id, (SELECT array_agg(x || sale.id ORDER BY x) FROM unnest(tags) AS x) FROM sale ORDER BY id;
+ id | array_agg 
+----+-----------
+  1 | {x1,y1}
+  2 | {x2,z2}
+  3 | 
+  4 | {x4,y4}
+  5 | 
+  6 | {x6}
+(6 rows)
+
+SELECT array_agg(id ORDER BY id) = ARRAY(SELECT id FROM sale ORDER BY id) FROM sale;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT array_agg(DISTINCT id) = array_agg(id ORDER BY id), array_agg(ALL id ORDER BY id) FROM sale;
+ ?column? |   array_agg   
+----------+---------------
+ t        | {1,2,3,4,5,6}
+(1 row)
+
+SELECT array_agg(s.ids ORDER BY s.ids) FROM (SELECT array_agg(id ORDER BY id) AS ids FROM sale WHERE id < 5 GROUP BY shop) AS s;
+   array_agg   
+---------------
+ {{1,2},{3,4}}
+(1 row)
+
+CREATE TABLE both_of AS SELECT shop, array_agg(id ORDER BY id) AS ids, array_agg(price ORDER BY id) AS prices FROM sale GROUP BY shop;
+SELECT * FROM both_of ORDER BY shop;
+ shop  |   ids   |       prices       
+-------+---------+--------------------
+ north | {1,2}   | {1.50,1.50}
+ south | {3,4,5} | {NULL,20.00,20.00}
+       | {6}     | {0.10}
+(3 rows)
+
+PREPARE ids (int[]) AS SELECT array_agg(name ORDER BY name) FROM (SELECT shop AS name FROM sale WHERE id = ANY ($1)) AS s;
+EXECUTE ids ('{1,3}');
+   array_agg   
+---------------
+ {north,south}
+(1 row)
+
+-- What PostgreSQL refuses
+SELECT array_agg(NULL) FROM sale;
+ERROR:  42725: function array_agg(unknown) is not unique
+LINE 1: SELECT array_agg(NULL) FROM sale;
+               ^
+HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+SELECT array_agg('a') FROM sale;
+ERROR:  42725: function array_agg(unknown) is not unique
+LINE 1: SELECT array_agg('a') FROM sale;
+               ^
+HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+SELECT array_agg(*) FROM sale;
+ERROR:  42883: function array_agg() does not exist
+LINE 1: SELECT array_agg(*) FROM sale;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT array_agg() FROM sale;
+ERROR:  42883: function array_agg() does not exist
+LINE 1: SELECT array_agg() FROM sale;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT array_agg(id, id) FROM sale;
+ERROR:  42883: function array_agg(integer, integer) does not exist
+LINE 1: SELECT array_agg(id, id) FROM sale;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT array_agg(array_agg(id)) FROM sale;
+ERROR:  42803: aggregate function calls cannot be nested
+LINE 1: SELECT array_agg(array_agg(id)) FROM sale;
+                         ^
+SELECT id FROM sale WHERE array_agg(id) IS NULL;
+ERROR:  42803: aggregate functions are not allowed in WHERE
+LINE 1: SELECT id FROM sale WHERE array_agg(id) IS NULL;
+                                  ^
+SELECT public.array_agg(id) FROM sale;
+ERROR:  42883: function public.array_agg(integer) does not exist
+LINE 1: SELECT public.array_agg(id) FROM sale;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_catalog.array_agg(id ORDER BY id) FROM sale;
+   array_agg   
+---------------
+ {1,2,3,4,5,6}
+(1 row)
+

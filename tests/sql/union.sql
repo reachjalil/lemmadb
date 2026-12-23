@@ -91,6 +91,10 @@ SELECT 1 AS n EXCEPT (SELECT 1 UNION SELECT 1);
 SELECT n FROM more EXCEPT SELECT 1 EXCEPT SELECT 2;
 SELECT n FROM more EXCEPT (SELECT 1 EXCEPT SELECT 1) ORDER BY n;
 SELECT n FROM more EXCEPT SELECT n FROM few INTERSECT SELECT 1 ORDER BY n DESC LIMIT 1;
+-- If the first query has no rows, nobody asks for the others. So these are no errors.
+SELECT n FROM few WHERE n < 0 INTERSECT SELECT 1 / (n - 1) FROM more;
+SELECT n FROM few WHERE n < 0 EXCEPT ALL SELECT 1 / (n - 1) FROM more;
+SELECT 1 / (n - 1) FROM more EXCEPT SELECT n FROM few WHERE n < 0;
 
 -- Types and names are settled as for UNION.
 SELECT id AS number, born FROM member INTERSECT SELECT id, seen FROM guest;

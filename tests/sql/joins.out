@@ -255,6 +255,17 @@ SELECT count(*) FROM author * AS a, book * b WHERE b.author = a.id;
      3
 (1 row)
 
+-- If there is nothing to join, nobody asks for the other side. So these are no errors.
+SELECT a.id, b.x FROM author a, (SELECT 1 / (year - 1815) AS x FROM book) b WHERE a.id < 0;
+ id | x 
+----+---
+(0 rows)
+
+SELECT a.id, b.x FROM author a LEFT JOIN (SELECT 1 / (year - 1815) AS x FROM book) b ON true WHERE a.id < 0;
+ id | x 
+----+---
+(0 rows)
+
 -- A function in FROM.
 SELECT * FROM generate_series(1, 3);
  generate_series 

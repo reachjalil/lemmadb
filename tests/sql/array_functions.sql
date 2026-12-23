@@ -21,6 +21,9 @@ SELECT array_position(ARRAY[1, 2], 2.0), array_position(ARRAY[1.0, 2.50], 2.5), 
 SELECT array_position(ARRAY[1, 2], 1, NULL);
 SELECT array_position(ARRAY[[1, 2]], 1);
 SELECT array_position(ARRAY[[1]], 1, NULL);
+SELECT array_position(ARRAY[1, 2], NULL, NULL), array_position('{}'::int[], 2, NULL), array_position('{}'::int[], NULL, NULL);
+SELECT array_position(ARRAY[1, NULL], NULL, NULL);
+SELECT array_position(ARRAY[NULL, 1], 1, NULL);
 SELECT array_positions(ARRAY[[1, 2]], 1);
 SELECT array_position(ARRAY[1, 2], 'a');
 SELECT array_position(ARRAY[1, 2], 'a'::text);

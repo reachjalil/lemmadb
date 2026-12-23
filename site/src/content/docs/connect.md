@@ -28,7 +28,7 @@ lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and t
 
 With `--anyone` it takes every address. That is for a container whose port only your machine can reach. If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
 
-The server doesn't ask by itself whether a client is still there. If a client's container loses its network without a word, its session stays, with all the rows that it has locked. With `idle_in_transaction_session_timeout`, [a setting](/docs/sql#settings), such a transaction ends after some time, and its locks are free again.
+The server doesn't ask by itself whether a client is still there. If a client's container loses its network without a word, its session stays, with all the rows that it has locked. With `idle_in_transaction_session_timeout`, [a setting](/docs/sql#settings), such a transaction ends after some time, and its locks are free again. `idle_session_timeout` does the same for a session outside of a transaction, which would otherwise keep one of the 100 places for clients. Both are off unless a client sets them.
 
 ## With psql
 
@@ -56,17 +56,28 @@ shop=> \q
 
 Any user name will do. Nobody looks at it, and `current_user` gives it back. The name of the database, here `shop`, says [which tables you get](#several-databases).
 
-`\d` doesn't work in `psql` yet, nor do the others that look up tables, since they read PostgreSQL's catalog. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
+The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
 
-The Tab key doesn't complete the names of tables and columns either. `psql` asks the catalog for them and doesn't show that it did, and in PostgreSQL an error would end your transaction there. So LemmaDB makes an exception: when it refuses a `SELECT` from `pg_catalog` or `information_schema`, an open transaction stays open. `psql -n` switches the Tab key off.
+`\d` doesn't work in `psql` yet, nor do the others that look up tables, since they ask for more than LemmaDB has there. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
-If your `.psqlrc` sets `ON_ERROR_ROLLBACK`, `psql` sends a `SAVEPOINT` before each statement of a transaction. LemmaDB doesn't have that yet, so the transaction fails at its first statement. `\unset ON_ERROR_ROLLBACK` helps, and so does `psql -X`, which doesn't read that file.
+## Tables from PostgreSQL
+
+`psql` loads what PostgreSQL's `pg_dump` writes, if it writes `INSERT` statements:
+
+```console
+$ pg_dump --rows-per-insert=1000 --no-owner --no-privileges -d old_shop > shop.sql
+$ psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -1 -f shop.sql shop
+```
+
+The tables come with their rows, keys, indexes, checks and defaults, and their columns go on with the next number. What LemmaDB doesn't have, such as a foreign key, a view or a `jsonb`, stops it with an error that says what that is.
+
+`-1` makes one transaction of the file, so either all of it is loaded or nothing. A transaction can write [64 MiB](/docs/sql#limits), and in this one each key and each index writes its table again. For more leave out the `-1`. Then what came before an error is there already, so drop those tables before you try again.
 
 ## Several databases
 
 Two names are never the same tables. So a test run that begins with dropping every table of `shop_test` leaves `shop` alone.
 
-The folder holds one database, and at first it has no name. The first client that uses a table gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
+The folder holds one database, and at first it has no name. The first client that uses a table or a sequence gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 shpo
@@ -106,7 +117,7 @@ $ psql -h 127.0.0.1 shop -c "SELECT count(*) FROM item"
 
 Both are on the disk before you get the answer, so no crash takes them back.
 
-In the folder `shop`, the files `log` and `name` belong to the first database. The others are in `databases`, each in a folder of its own. The server opens one of them when its first client comes, and keeps it in memory from then on. While the server is stopped, `lemmadb shop/databases/shop_test` opens the shell on one. In the name of such a folder, everything but a to z, digits, `_` and `-` is written as a number, so `Shop` is in `%53hop`.
+In the folder `shop`, the files `log` and `name` belong to the first database. The others are in `databases`, each in a folder of its own. The server opens one of them when its first client comes, and keeps it in memory from then on, with two open files. Where a program may have only 256 of those, as on a Mac, `ulimit -n 4096` before `lemmadb serve` makes room for more than a hundred databases. While the server is stopped, `lemmadb shop/databases/shop_test` opens the shell on one. In the name of such a folder, everything but a to z, digits, `_` and `-` is written as a number, so `Shop` is in `%53hop`.
 
 A database can be older than names, since 0.1.0 and 0.2.0 had none, and since the shell and the library give it none. It gets its name in the same way, and that client hears of it in a warning. Until then nobody knows which name is the right one. So `DROP TABLE`, `TRUNCATE`, `ALTER TABLE`, `CREATE DATABASE` and `DROP DATABASE` have to wait (`55000`), since a test run can come before your program does. After an update, let your program connect before its tests do, and before you look into the database with a tool.
 
@@ -118,7 +129,6 @@ What differs from PostgreSQL:
 - `ALTER DATABASE` has only `RENAME TO`, which can't be part of a transaction, and `SET timezone TO 'UTC'`, with which every session begins anyway.
 - PostgreSQL never renames the database that you are in. LemmaDB does if you are alone there, and your connection ends with the next statement (`57P01`).
 - Nobody can connect to `template1`, and `pg_database` says so.
-- `pg_database` lacks the columns `oid`, `datdba`, `datlocprovider`, `datfrozenxid`, `datminmxid`, `dattablespace` and `datacl`, since LemmaDB doesn't have their types. `*` gives the others.
 - If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
 - As long as the first database has no name and no tables, every name gets you in. So `DROP DATABASE` with any name has nothing to do then, and says `DROP DATABASE`.
 - The shell and the library have one database in each folder, so they refuse `CREATE DATABASE` and `DROP DATABASE`.
@@ -190,10 +200,9 @@ These are all the drivers that we have tried:
 
 Our tests run the first four. We tried each of the others by hand, with one small program that writes a few rows and reads them again. What such a program doesn't do can still fail. If something does, [we want to know](/docs/contributing).
 
-Three things are missing that many programs ask for:
+Two things are missing that many programs ask for:
 
-- `pg_catalog`, PostgreSQL's own tables about tables, apart from `pg_database`. Graphical clients read them, and so do most tools that make a schema for you.
-- `SAVEPOINT`. A library that puts one transaction inside of another needs it, as Django does for an `atomic()` within an `atomic()`.
+- `information_schema`, and some tables of `pg_catalog`. LemmaDB has [the others](/docs/sql#the-catalog), but most graphical clients and tools that make a schema for you want more of them.
 - `BEGIN READ ONLY`, which Go's `sql.TxOptions{ReadOnly: true}` sends, for example. Leave the option out, and it works.
 
 A pool keeps connections open and lends them to one part of your program after another. What pools send in between works: `DISCARD ALL`, `RESET ALL`, `DEALLOCATE ALL`, `CLOSE ALL`, `UNLISTEN *` and `SELECT pg_advisory_unlock_all()`.
@@ -217,4 +226,4 @@ A pool keeps connections open and lends them to one part of your program after a
 | Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
 | Replication | No |
 
-A message can have 64 MiB, and a connection can keep 1000 prepared statements.
+A message can have 64 MiB. A connection can keep 1000 prepared statements and 1000 portals. Once their texts and parameters have more than 64 MiB together, it takes no other one of 64 KiB or more until some are closed. The rows of a portal that the client hasn't fetched yet stay in memory beside that, until the portal is closed or the transaction ends.

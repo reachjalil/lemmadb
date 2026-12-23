@@ -1,4 +1,4 @@
--- Of PostgreSQL's catalog there is only the list of databases, where tools look for a name before they make it.
+-- The list of databases, where tools look for a name before they make it
 SELECT 1 FROM pg_database WHERE datname = 'postgres';
 SELECT 1 FROM pg_database WHERE datname = 'shop';
 SELECT FROM pg_database WHERE datname = 'postgres';
@@ -12,6 +12,7 @@ SELECT datname, encoding, datistemplate, dathasloginevt, datconnlimit, datcollat
   datcollversion FROM pg_database ORDER BY 1;
 SELECT pg_typeof(datname)::text, pg_typeof(encoding)::text, pg_typeof(datistemplate)::text, pg_typeof(datcollate)::text,
   pg_typeof(datlocale)::text FROM pg_database WHERE datname = current_database();
+SELECT oid, datdba, datlocprovider, dattablespace FROM pg_database ORDER BY 1;
 SELECT nothing FROM pg_database;
 SELECT d.nothing FROM pg_database AS d;
 SELECT d.oid FROM pg_database;

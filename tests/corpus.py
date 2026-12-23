@@ -127,8 +127,9 @@ def differences(rows, lemmadb, postgres):
         for row in them:
             code, answer = answer_of(ours, row["sql"])
             if code != "0A000":
-                # If only LemmaDB fails to do it, it may not stay in PostgreSQL either.
-                how = answer_undone if code and theirs.status == "I" else answer_of
+                # If only LemmaDB fails to do it, it may not stay in PostgreSQL either. For that it is asked in a transaction,
+                # but not if there being none is the error.
+                how = answer_undone if code not in (None, "25P01") and theirs.status == "I" else answer_of
                 their_code, their_answer = how(theirs, row["sql"])
                 if (answer, ours.status) != (their_answer, theirs.status):
                     found.append({**row, "sqlstate": code, "expected_state": their_code})

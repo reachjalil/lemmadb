@@ -3,20 +3,24 @@
 //! The engine reads tables, sorts and adds up, and its choice of an index can't change an answer. Joins, groups and
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
-use super::ast::{Binary, Expr, Item, Name, Node, Select, SetKind};
-use super::bind::{Aggregate, Binder, RECURSION, Source, Total, Typed, float, plain, sort_keys};
+use super::arrays::gather;
+use super::ast::{Binary, Expr, Item, Name, Node, Order, Select, SetKind};
+use super::bind::{Aggregate, Binder, RECURSION, Source, Total, Typed, float, plain, sort_keys, start};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::from::{Tables, add, name_of, use_all};
 use super::run::{Row, Work};
+use super::sequence::Phase;
 use super::subquery::{Args, Stack};
+use super::system::System;
 use super::types::array::Array;
-use super::types::{NUMERIC, Type, numeric, to_float};
+use super::types::interval::Interval;
+use super::types::{Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, plan};
 use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
-use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
+use lemmadb_core::lemma_row::{compare, compare_rows, copy_row, copy_value, encode_row};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
@@ -60,6 +64,8 @@ pub struct Query {
     items: Vec<Exp>,
     /// Which items decide the order, the first one first, and whether each is descending
     order: Vec<(usize, bool)>,
+    /// With so many of these keys DISTINCT ON compares the rows, and the first of those that are equal stays.
+    compared: usize,
     limit: Option<Exp>,
     offset: Option<Exp>,
     /// What EXPLAIN says of its groups and of its order
@@ -81,7 +87,7 @@ impl Query {
         if self.offset.is_none() {
             self.columns.clear();
             self.items.clear();
-            self.order.clear();
+            (self.order, self.compared) = (Vec::new(), 0);
         }
         self
     }
@@ -180,6 +186,8 @@ enum Others<'t> {
 
 pub enum Reads {
     Table(Arc<Table>),
+    /// A table of PostgreSQL's catalog
+    System(&'static System),
     /// The rows of the query of a WITH with this number. With the flag, these are only the ones of its last round, for
     /// the recursive query itself.
     With(usize, bool),
@@ -196,7 +204,7 @@ pub enum Reads {
 impl Reads {
     fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
         match self {
-            Reads::Table(_) => false,
+            Reads::Table(_) | Reads::System(_) => false,
             // A recursive query has other rows in each round, as if they were random.
             Reads::With(_, is_last) => *is_last && test(&Exp::Call(Op::Random, Vec::new())),
             Reads::Call(calls, _) => calls.iter().any(|call| call.has(&test)),
@@ -318,7 +326,12 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let Tables { sources, inputs, conditions: mut all, .. } = Tables::of(work, &select.from)?;
     let place = if inputs.iter().any(|it| matches!(it.from, Reads::With(_, true))) { RECURSION } else { "" };
     let mut binder = Binder::new(&sources, work, place);
+    // PostgreSQL works out the list once the rows have their order, unless that depends on the list.
+    let has_order = select.distinct || !select.distinct_on.is_empty() || !select.order.is_empty();
+    let is_last = select.counts && !has_order;
+    binder.phase = if is_last { Phase::List } else { Phase::Before };
     let mut outputs = outputs(&mut binder, &select.items)?;
+    binder.phase = Phase::Before;
     if let [Input { from: Reads::Set(_, _, parts), .. }] = &inputs[..] {
         // PostgreSQL points at the first query for a column of the whole.
         outputs.iter_mut().zip(&parts[0].places).for_each(|((_, it), at)| it.at = *at);
@@ -331,7 +344,10 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     use_all(&inputs, &mut all);
     let having = select.having.as_ref().map(|having| binder.condition(having, "HAVING")).transpose()?;
     let shown = outputs.len();
-    let order = order(&mut binder, select, &mut outputs)?;
+    let (entries, count) = entries(&mut binder, select, &mut outputs)?;
+    let mut order = keys_of(&entries[..count], &mut outputs)?;
+    let compared = order.len();
+    order.extend(keys_of(&entries[count..], &mut outputs)?);
     binder.place = "GROUP BY";
     let keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
     let (mut keys, kinds): (Vec<Exp>, _) = keys.into_iter().map(|key| (key.exp, key.kind)).unzip();
@@ -350,10 +366,10 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         settle(&mut binder, &mut outputs[..shown])?;
     }
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
-    let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
+    let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.of_query(at)).collect();
     let (mut aggregates, places) = (binder.aggregates, binder.places);
     let texts =
-        if work.plan.borrow().is_some() { [group_lines(select), sort_lines(select)] } else { Default::default() };
+        if work.plan.borrow().is_some() { [group_lines(select), sort_lines(&entries)] } else { Default::default() };
     let mut query = Query {
         columns,
         distinct: select.distinct,
@@ -362,6 +378,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         groups: None,
         having,
         order,
+        compared,
         limit: counts[0].take(),
         offset: counts[1].take(),
         inputs,
@@ -389,11 +406,11 @@ pub fn column(name: &str, kind: Type) -> Column {
 pub fn rename<'c>(
     columns: impl ExactSizeIterator<Item = &'c mut String>,
     names: &[Name],
-    what: &str,
+    what: impl Fn() -> String,
 ) -> Result<(), Error> {
     if names.len() > columns.len() {
         let counts = format!("{} columns available but {} columns specified", columns.len(), names.len());
-        return Err(Error::new("42P10", format!("{what} has {counts}")));
+        return Err(Error::new("42P10", format!("{} has {counts}", what())));
     }
     columns.zip(names).for_each(|(column, name)| column.clone_from(&name.text));
     Ok(())
@@ -511,7 +528,7 @@ pub fn outputs(binder: &mut Binder, items: &[Item]) -> Result<Vec<(String, Typed
 /// Makes a text of each entry that has no type. As in PostgreSQL that comes last, so what the rest of the query says
 /// about a parameter goes first.
 pub fn settle(binder: &mut Binder, outputs: &mut [(String, Typed)]) -> Result<(), Error> {
-    outputs.iter_mut().try_for_each(|(_, it)| {
+    outputs.iter_mut().filter(|(_, it)| it.kind == Type::Unknown).try_for_each(|(_, it)| {
         *it = binder.settled(it.clone())?;
         Ok(())
     })
@@ -565,46 +582,78 @@ fn place_named(outputs: &[(String, Typed)], expr: &Expr, clause: &str) -> Result
     }
 }
 
-/// Which items decide the order. An expression that isn't an item becomes one that the answer doesn't show.
-fn order(
+/// The item that an entry of ORDER BY or DISTINCT ON means. An expression that isn't one becomes one, behind those that
+/// the answer shows.
+fn item_of(
     binder: &mut Binder,
     select: &Select,
     outputs: &mut Vec<(String, Typed)>,
-) -> Result<Vec<(usize, bool)>, Error> {
+    shown: usize,
+    (expr, clause): (&Expr, &str),
+) -> Result<usize, Error> {
+    if let Some(place) = item_named(binder, &mut outputs[..shown], expr, clause)? {
+        return Ok(place);
+    }
+    let it = binder.value(expr)?;
+    if select.is_set() {
+        return Err(Error::new("0A000", "invalid UNION/INTERSECT/EXCEPT ORDER BY clause")
+            .detail("Only result column names can be used, not expressions or functions.")
+            .hint("Add the expression/function to every SELECT, or move the UNION into a FROM clause.")
+            .at(it.at));
+    }
+    let seen = if select.distinct { shown } else { outputs.len() };
+    if let Some(place) = outputs[..seen].iter().position(|(_, other)| other.exp == it.exp) {
+        return Ok(place);
+    }
+    if select.distinct {
+        let message = "for SELECT DISTINCT, ORDER BY expressions must appear in select list";
+        return Err(Error::new("42P10", message).at(it.at));
+    }
+    outputs.push((String::new(), it));
+    Ok(outputs.len() - 1)
+}
+
+/// Entries of ORDER BY and of DISTINCT ON, each with the item that it means
+type Entries<'s> = Vec<(usize, &'s Order)>;
+
+/// The entries of ORDER BY and then those of DISTINCT ON, and with how many of them DISTINCT ON compares the rows. These
+/// have to come first.
+fn entries<'s>(
+    binder: &mut Binder,
+    select: &'s Select,
+    outputs: &mut Vec<(String, Typed)>,
+) -> Result<(Entries<'s>, usize), Error> {
     let shown = outputs.len();
-    let (mut places, mut keys) = (Vec::new(), Vec::new());
-    for entry in &select.order {
-        let place = match item_named(binder, &mut outputs[..shown], &entry.expr, "ORDER BY")? {
-            Some(place) => place,
-            None => {
-                let it = binder.value(&entry.expr)?;
-                if select.is_set() {
-                    let hint = "Add the expression/function to every SELECT, or move the UNION into a FROM clause.";
-                    return Err(Error::new("0A000", "invalid UNION/INTERSECT/EXCEPT ORDER BY clause")
-                        .detail("Only result column names can be used, not expressions or functions.")
-                        .hint(hint)
-                        .at(it.at));
-                }
-                let known = outputs[..shown].iter().position(|(_, other)| other.exp == it.exp);
-                if known.is_none() && select.distinct {
-                    let message = "for SELECT DISTINCT, ORDER BY expressions must appear in select list";
-                    return Err(Error::new("42P10", message).at(it.at));
-                }
-                known.unwrap_or_else(|| {
-                    outputs.push((String::new(), it));
-                    outputs.len() - 1
-                })
+    let (mut all, mut compared) = (Entries::new(), Vec::new());
+    for (entries, clause) in [(&select.order, "ORDER BY"), (&select.distinct_on, "DISTINCT ON")] {
+        for entry in entries {
+            let place = item_of(binder, select, outputs, shown, (&entry.expr, clause))?;
+            if clause == "DISTINCT ON" {
+                compared.push((place, start(&entry.expr)));
             }
-        };
-        // Rows that tie in an item still tie if it is named again.
-        if places.contains(&place) {
-            continue;
+            // Rows that tie in an item still tie if it is named again.
+            if all.iter().all(|(other, _)| *other != place) {
+                all.push((place, entry));
+            }
         }
-        places.push(place);
-        let it = outputs[place].1.clone();
+    }
+    let is_compared = |(place, _): &(usize, _)| compared.iter().find(|(other, _)| other == place);
+    let count = all.iter().take_while(|entry| is_compared(entry).is_some()).count();
+    if let Some((_, at)) = all[count..].iter().find_map(is_compared) {
+        let message = "SELECT DISTINCT ON expressions must match initial ORDER BY expressions";
+        return Err(Error::new("42P10", message).at(*at));
+    }
+    Ok((all, count))
+}
+
+/// Which items the engine sorts by for these entries. Some need one more that the answer doesn't show.
+fn keys_of(entries: &[(usize, &Order)], outputs: &mut Vec<(String, Typed)>) -> Result<Vec<(usize, bool)>, Error> {
+    let mut keys = Vec::new();
+    for (place, entry) in entries {
+        let it = outputs[*place].1.clone();
         for (exp, descending) in sort_keys(entry, &it) {
             if exp == it.exp {
-                keys.push((place, descending));
+                keys.push((*place, descending));
             } else {
                 keys.push((outputs.len(), descending));
                 outputs.push((String::new(), Typed { exp, ..it.clone() }));
@@ -872,8 +921,9 @@ fn group_lines(select: &Select) -> Vec<String> {
     lines
 }
 
-fn sort_lines(select: &Select) -> Vec<String> {
-    vec!["Sort".to_string(), format!("  Sort Key: {}", list(&select.order))]
+fn sort_lines(entries: &[(usize, &Order)]) -> Vec<String> {
+    let keys: Vec<&Order> = entries.iter().map(|(_, entry)| *entry).collect();
+    vec!["Sort".to_string(), format!("  Sort Key: {}", list(&keys))]
 }
 
 fn list<T: Display>(all: &[T]) -> String {
@@ -1100,14 +1150,23 @@ impl Work<'_> {
         let uses = args.iter().map(|(arg, _)| arg.eval(left, self)).collect::<Result<Row, _>>()?;
         let alone = || conditions.iter().map(|it| shifted(&it.exp, *first)).collect::<Vec<Exp>>();
         let scan = |what| self.step(|| [vec![format!("{what} Scan on {label}")], line("Filter", conditions)].concat());
-        match from {
+        let rows: Result<Vec<Row>, Error> = match from {
             Reads::Table(table) => {
                 let rows = self.fetch(table, label, conditions, *first, most)?;
-                Ok(rows.into_iter().map(|(_, row)| row).collect())
+                return Ok(rows.into_iter().map(|(_, row)| row).collect());
+            }
+            Reads::System(system) => {
+                scan("Seq");
+                self.kept_rows(self.system_rows(system)?, |row| row, &alone(), most)
             }
             Reads::Call(calls, is_counted) => {
                 scan("Function");
-                self.called(calls, *is_counted, uses, &alone(), most)
+                return self.called(calls, *is_counted, uses, &alone(), most);
+            }
+            Reads::With(at, is_last) => {
+                let rows = self.read_with(*at, *is_last, &alone(), most)?;
+                scan(if *is_last { "WorkTable" } else { "CTE" });
+                return Ok(rows);
             }
             Reads::Query(inner) => {
                 let rows = self.given(uses, || self.query(inner))?;
@@ -1117,20 +1176,17 @@ impl Work<'_> {
                     let below = steps.iter().position(|step| step.starts_with("  ->")).unwrap_or(steps.len());
                     steps.splice(below..below, line("Filter", conditions));
                 }
-                self.kept_rows(rows, |row| row, &alone(), most)
-            }
-            Reads::With(at, is_last) => {
-                let rows = self.read_with(*at, *is_last, &alone(), most)?;
-                scan(if *is_last { "WorkTable" } else { "CTE" });
                 Ok(rows)
             }
             Reads::Set(kind, is_all, parts) => self.given(uses, || self.set(*kind, *is_all, parts, kinds)),
             Reads::Values(rows) => {
                 let step = if rows.len() == 1 { "Result" } else { "Values Scan on \"*VALUES*\"" };
-                self.step(|| vec![step.to_string()]);
+                self.step(|| [vec![step.to_string()], line("Filter", conditions)].concat());
                 self.given(uses, || rows.iter().map(|row| self.values(&Vec::new(), row)).collect())
             }
-        }
+        };
+        // All that gives its rows without a look at the conditions comes by here.
+        self.kept_rows(rows?, |row| row, &alone(), most)
     }
 
     /// The rows that UNION, INTERSECT or EXCEPT makes of those of its queries. Without ALL, each of them is there once.
@@ -1141,6 +1197,9 @@ impl Work<'_> {
         }];
         let mut rows = Vec::new();
         for (at, part) in parts.iter().enumerate() {
+            if at > 0 && kind != SetKind::Union && self.is_done(&rows) {
+                break;
+            }
             let before = self.queries.made.get();
             let found = self.part(part)?;
             self.keeps(&found, before)?;
@@ -1162,6 +1221,11 @@ impl Work<'_> {
             }
         }
         Ok(rows)
+    }
+
+    /// Whether nothing comes of these rows, since there are none. An EXPLAIN goes on, to show the whole plan.
+    fn is_done(&self, rows: &[Row]) -> bool {
+        rows.is_empty() && self.plan.borrow().is_none()
     }
 
     /// The rows of one part, as the whole has them
@@ -1207,6 +1271,9 @@ impl Work<'_> {
         input.looks.set(input.looks.get() + left.len());
         if at == 0 && (query.runs.get() == 1 || input.changes || self.finds(query)) {
             return self.read(query, at, &[], &query.conditions(at, &BEFORE), most);
+        }
+        if !input.is_full && self.is_done(&left) {
+            return Ok(left);
         }
         let steps = self.steps();
         let others = self.others(query, at, &left)?;
@@ -1478,18 +1545,29 @@ pub fn under(lines: Vec<String>) -> impl Iterator<Item = String> {
 /// The value of an aggregate for one group, whose rows have its arguments from this column on
 fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limits) -> Result<Value, Error> {
     limits.check()?;
+    let own = first..first + aggregate.args.len();
+    if aggregate.what == Total::Entries(true) {
+        let entry = |row: &Row| {
+            let mut row = copy_row(&row[own.clone()]);
+            row[0] = Array::of(&row[0]).entries.pop()?;
+            Some(row)
+        };
+        let mut rows = rows.iter().filter_map(entry).collect();
+        return total(&Aggregate { what: Total::Entries(false), ..aggregate.clone() }, &mut rows, 0, limits);
+    }
     if aggregate.distinct {
-        let args = rows.iter().map(|row| copy_row(&row[first..first + aggregate.args.len()])).collect();
+        let args = rows.iter().map(|row| copy_row(&row[own.clone()])).collect();
         // Only the first one can be a numeric.
         let kinds = [aggregate.kind, Type::Text];
         let count = if aggregate.what == Total::Join { 2 } else { 1 };
         let mut rows = distinct(args, &kinds[..count], limits)?;
-        let mut order = aggregate.order.clone();
-        // PostgreSQL finds equal values by sorting them. It shows in the order of texts, and in how a sum is rounded.
-        if aggregate.what == Total::Join || aggregate.kind.is_float() {
-            order.extend((0..count).map(|column| (column, false)));
+        // PostgreSQL finds equal values by sorting them. It shows in the order of texts and of entries, and in how a sum
+        // is rounded.
+        if matches!(aggregate.what, Total::Join | Total::Entries(_)) || aggregate.kind.is_float() {
+            let compare = |at: usize, one: &Row, other: &Row| kinds[at].compare(&one[at], &other[at]).cmp(&1);
+            rows.sort_by(|one, other| compare(0, one, other).then_with(|| compare(count - 1, one, other)));
         }
-        return total(&Aggregate { distinct: false, order, ..aggregate.clone() }, &mut rows, 0, limits);
+        return total(&Aggregate { distinct: false, ..aggregate.clone() }, &mut rows, 0, limits);
     }
     // An aggregate behind this one that asks for no order has the rows in this one too.
     for (key, descending) in aggregate.order.iter().rev() {
@@ -1502,7 +1580,7 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
         Total::Count => Value::Int(count_sum(rows, first).0 as i64),
         Total::Least | Total::Greatest if aggregate.kind.has_twins() => {
             // Of 1.0 and 1.00, PostgreSQL gives the one that comes last, and of two texts the one that comes first.
-            let (wins, last) = (if aggregate.what == Total::Least { 0 } else { 2 }, aggregate.kind == NUMERIC);
+            let (wins, last) = (if aggregate.what == Total::Least { 0 } else { 2 }, !aggregate.kind.is_text());
             let better = |best, next| match aggregate.kind.compare(next, best) {
                 order if order == wins || order == 1 && last => next,
                 _ => best,
@@ -1525,6 +1603,7 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
             let values = known().map(|row| &row[first]);
             match (what, aggregate.kind) {
                 (_, kind) if kind.is_float() => return sum_of(values.filter_map(as_float), kind, what),
+                (_, Type::Interval) => return sum_of_intervals(values, what),
                 (_, Type::Numeric(_)) | (Total::Spread(..), _) => {
                     return sum_of_numerics(values, aggregate.kind, what, limits);
                 }
@@ -1546,6 +1625,8 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
             }
             text.map_or(Value::Null, Value::Text)
         }
+        Total::Entries(_) if rows.is_empty() => Value::Null,
+        Total::Entries(_) => gather(rows.iter().map(|row| &row[first]), aggregate.kind)?,
     })
 }
 
@@ -1567,6 +1648,18 @@ fn distinct(rows: Vec<Row>, kinds: &[Type], limits: &Limits) -> Result<Vec<Row>,
 
 fn as_float(value: &Value) -> Option<f64> {
     if let Value::Int(kept) = value { Some(to_float(*kept)) } else { None }
+}
+
+fn sum_of_intervals<'v>(values: impl Iterator<Item = &'v Value>, what: Total) -> Result<Value, Error> {
+    let (mut sum, mut count) = (Interval::default(), 0);
+    for value in values {
+        (sum, count) = (sum.plus(Interval::of(value))?, count + 1);
+    }
+    Ok(match what {
+        _ if count == 0 => Value::Null,
+        Total::Average => sum.times(f64::from(count), true)?.keep(),
+        _ => sum.keep(),
+    })
 }
 
 /// The sum of numbers, their mean or how far they are spread. The answer is a numeric.
@@ -1831,7 +1924,7 @@ impl Work<'_> {
     fn by_plan(&self, query: &Query, end: usize) -> Option<Vec<Row>> {
         let [(item, down)] = query.order[..] else { return None };
         let Exp::Column(column) = query.items[item] else { return None };
-        if end == usize::MAX || query.groups.is_some() || query.distinct {
+        if end == usize::MAX || query.groups.is_some() || query.distinct || query.compared > 0 {
             return None;
         }
         let (table, pred) = self.question(query, None)?;
@@ -1927,6 +2020,8 @@ impl Work<'_> {
             rows = distinct(rows, &kinds_of(&query.columns), &self.limits)?;
             self.step(|| vec!["Unique".to_string()]);
         }
+        // The limit counts the rows that DISTINCT ON leaves.
+        let end = if query.compared == 0 { end } else { usize::MAX };
         // Sorting keeps the order of rows that tie, so the last key goes first.
         for (at, (item, descending)) in query.order.iter().enumerate().rev() {
             self.limits.check()?;
@@ -1937,6 +2032,11 @@ impl Work<'_> {
         }
         if !query.order.is_empty() {
             self.step(|| query.texts[1].clone());
+        }
+        if query.compared > 0 {
+            let keys = &query.order[..query.compared];
+            rows.dedup_by(|row, first| keys.iter().all(|(item, _)| compare(&row[*item], &first[*item]) == 1));
+            self.step(|| vec!["Unique".to_string()]);
         }
         Ok(rows)
     }

@@ -178,6 +178,12 @@ SELECT count(DISTINCT item), count(DISTINCT shop), sum(DISTINCT amount) FROM sal
      3 |     3 |  18
 (1 row)
 
+SELECT sum(DISTINCT x) FROM (VALUES (1e100::float8), (-1e100), (1)) AS v (x); -- It would be 1 in the order of the rows.
+ sum 
+-----
+   0
+(1 row)
+
 SELECT shop, count(DISTINCT item) FROM sale GROUP BY shop ORDER BY shop;
  shop  | count 
 -------+-------
@@ -574,3 +580,16 @@ SELECT count(*) FROM sale GROUP BY 2;
 ERROR:  42P10: GROUP BY position 2 is not in select list
 LINE 1: SELECT count(*) FROM sale GROUP BY 2;
                                            ^
+SELECT count() FROM sale;
+ERROR:  42809: count(*) must be used to call a parameterless aggregate function
+LINE 1: SELECT count() FROM sale;
+               ^
+SELECT pg_catalog.count() FROM sale;
+ERROR:  42809: pg_catalog.count(*) must be used to call a parameterless aggregate function
+LINE 1: SELECT pg_catalog.count() FROM sale;
+               ^
+SELECT sum() FROM sale;
+ERROR:  42883: function sum() does not exist
+LINE 1: SELECT sum() FROM sale;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.

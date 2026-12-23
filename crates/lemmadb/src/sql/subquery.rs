@@ -7,7 +7,7 @@
 use super::arrays::gather;
 use super::ast::Select;
 use super::bind::Source;
-use super::eval::{Exp, Set, check_size, internal, is_random, is_setting, size};
+use super::eval::{Exp, Set, internal, is_random, is_setting, size};
 use super::run::{Row, Work, failure};
 use super::select::Query;
 use super::types::Type;
@@ -230,11 +230,7 @@ impl Work<'_> {
                 }
                 Asks::Value => Exp::value(rows.pop().and_then(|mut row| row.pop()).unwrap_or(Value::Null)),
                 Asks::Exists => Exp::value(Value::Flag(!rows.is_empty())),
-                Asks::Array(kind) => {
-                    let array = gather(rows.into_iter().flatten().collect(), *kind)?;
-                    check_size(size(&array))?;
-                    Exp::value(array)
-                }
+                Asks::Array(kind) => Exp::value(gather(rows.iter().flatten(), *kind)?),
                 Asks::Set(own) => {
                     let values = rows.iter().map(|row| own.eval(row, self)).collect::<Result<Row, _>>()?;
                     Exp::Set(Arc::new(Set::new(values)))
