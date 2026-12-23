@@ -1,22 +1,5 @@
 -- Where LemmaDB answers unlike PostgreSQL on purpose. The two .out files beside this one show what each says.
 -- What LemmaDB doesn't have at all is not here. It says so by name, with the code 0A000.
--- There is no numeric. PostgreSQL gives that type to a number with a point, so LemmaDB refuses such a number
--- where nothing else says what it is, and doesn't read it as a double, which would be nearly right.
-SELECT 0.1 + 0.2;
-ERROR:  0A000: the type numeric is not supported by LemmaDB yet
-LINE 1: SELECT 0.1 + 0.2;
-               ^
-HINT:  A number with a point or of more than 64 bits is a numeric. Write 1.5::float8 for a double precision.
-SELECT 1::numeric;
-ERROR:  0A000: the type numeric is not supported by LemmaDB yet
-LINE 1: SELECT 1::numeric;
-                  ^
-SELECT 1.5::float8, 1.5 * 2::float8;
- float8 | ?column? 
---------+----------
-    1.5 |        3
-(1 row)
-
 -- -0 is stored as 0. The two are equal, and LemmaDB stores equal numbers alike, so that an index finds both.
 SELECT '-0'::float8, '-0'::float8 = 0 AS same;
  float8 | same 
@@ -29,28 +12,14 @@ SELECT '0x1.8p1'::float8;
 ERROR:  22P02: invalid input syntax for type double precision: "0x1.8p1"
 LINE 1: SELECT '0x1.8p1'::float8;
                ^
--- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it has at most 64 bits.
-CREATE TABLE much (small int, large bigint);
-INSERT INTO much VALUES (1, 9223372036854775807), (2, 1);
-SELECT avg(small) FROM much;
-ERROR:  0A000: avg(integer), which is a numeric in PostgreSQL, is not supported by LemmaDB yet
-LINE 1: SELECT avg(small) FROM much;
-               ^
-HINT:  Write avg(x::float8) for a double precision.
-SELECT avg(small::float8) FROM much;
- avg 
------
- 1.5
-(1 row)
-
-SELECT sum(large) FROM much WHERE small = 1;
-         sum         
----------------------
- 9223372036854775807
-(1 row)
-
-SELECT sum(large) FROM much;
-ERROR:  0A000: a numeric of more than 64 bits is not supported by LemmaDB yet
+-- An index looks at the bytes that a value is kept as. Those of 1.0 and 1.00 differ in a numeric without a scale.
+CREATE TABLE much (small int, exact numeric);
+INSERT INTO much VALUES (1, 1.0), (2, 1.00);
+CREATE INDEX much_exact ON much (exact);
+ERROR:  0A000: an index on column "exact", a numeric without a scale, is not supported by LemmaDB yet
+LINE 1: CREATE INDEX much_exact ON much (exact);
+                                         ^
+HINT:  Say how many digits it can have, such as numeric(20, 6).
 -- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
 -- that promise. PostgreSQL can.
 BEGIN ISOLATION LEVEL SERIALIZABLE;

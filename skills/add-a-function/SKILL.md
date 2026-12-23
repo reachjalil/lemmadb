@@ -25,9 +25,11 @@ python3 tests/compare.py text                 # shows where LemmaDB differs
 3. **Name it** in `FUNCTIONS` in `crates/lemmadb/src/sql/bind.rs`: the name, the types of its arguments, the type of
    its result, and an operation. One line for each signature. The list goes by the alphabet, and the rules that choose
    among several signatures are PostgreSQL's and are there already.
-4. **Do the work** in `crates/lemmadb/src/sql/eval.rs`: a new `Op`, and an arm in `on_text`, `on_numbers` or
-   `on_floats`. It gets values of the types that you named. If an argument is NULL, so is the result, and your arm
-   isn't asked. Only the operations up to `Concat` have their own idea of NULL.
+   A function of one number or two goes into `MATH` below it, with all types that it takes.
+4. **Do the work** in `crates/lemmadb/src/sql/eval.rs`: a new `Op`, and an arm in `on_text`. One of `MATH` gets a new
+   `Math` instead, and an arm in `call` in `sql/types/float.rs` or `sql/types/numeric.rs`. It gets values of the types
+   that you named. If an argument is NULL, so is the result, and your arm isn't asked. Only the operations up to
+   `Concat` have their own idea of NULL.
 5. **Tell others**: give it a line in the table of functions in `site/src/content/docs/sql.md`, whose examples `./check`
    tries, one in `tests/random_statements.py`, so that random questions use it, and a word in `CHANGELOG.md`.
 6. **Check** `python3 tests/compare.py text`, then `./check` and `./check postgres`.
@@ -36,7 +38,8 @@ What goes wrong most often:
 
 - A length or a place counts characters in PostgreSQL, and bytes in Rust's `len`.
 - Arithmetic on a number from outside can overflow. The answer is PostgreSQL's error and not a panic.
-- A function whose arguments take several types needs a line for each, or `f(1)` says that it doesn't exist.
+- A function in `FUNCTIONS` whose arguments take several types needs a line for each, or `f(1)` says that it doesn't
+  exist.
 - An aggregate, which takes many rows, is something else: look for `string_agg` in the same files.
 
 ## Example: split_part

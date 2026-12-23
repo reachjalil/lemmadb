@@ -12,7 +12,7 @@ is judged, and an issue first saves two people from doing the same.
 |---|---|---|
 | [1](#1-json) | The type `json` | SQL |
 | [2](#2-interval) | The type `interval` | SQL |
-| [3](#3-numeric) | Exact decimal numbers | SQL |
+| [3](#3-an-index-on-any-numeric) | An index on a `numeric` without a scale | SQL |
 | [4](#4-add-column) | `ALTER TABLE .. ADD COLUMN` | SQL and storage |
 | [5](#5-correlated-subqueries) | Subqueries that use the query around them | SQL |
 | [6](#6-copy) | `COPY` | SQL and protocol |
@@ -57,22 +57,23 @@ binary format is PostgreSQL's 16 bytes, and tests/sql/interval.sql has PostgreSQ
 negative parts, months of different lengths and the refusals. ./check and ./check postgres pass.
 ```
 
-## 3. numeric
+## 3. An index on any numeric
 
 ```text
-Read AGENTS.md and skills/add-a-type/SKILL.md. Add numeric(p, s) to LemmaDB for p up to 18, and make a
-literal with a point a numeric, as in PostgreSQL. Today 0.1 is refused, unless a double precision is beside it.
+Read AGENTS.md and skills/add-a-type/SKILL.md. Let a column of LemmaDB that is a numeric without a scale have an
+index, a UNIQUE and a PRIMARY KEY. Today `check_key` in crates/lemmadb/src/sql/catalog.rs refuses them, and a
+numeric(20, 6) can have all three.
 
-What is hard: 1.0 = 1.00 is true and the two print differently. In a column that is no problem, since its type
-says how many digits are behind the point: keep an integer that is 10^s times as large, which sorts right.
-Refuse numeric without p and s as the type of a column, and p above 18. In an expression each value has its
-own number of digits and has to carry it: + and - keep the larger one, * adds them, so 1.10 * 2.0 is 2.200,
-and / has a rule of its own, select_div_scale in PostgreSQL's numeric.c, by which 1.0 / 3 has 20 digits. So 64
-bits aren't enough in the middle of an expression. Never go through a double.
+What is hard: 1.0 and 1.00 are equal and print differently. So both are kept as the same bytes with two more behind
+them, which say how many digits to show, and `bare` in crates/lemmadb/src/sql/types.rs cuts those off before anything
+is compared. The engine does its own comparing in an index, and there it looks at all bytes. So a UNIQUE would take
+both, and a search for 1.0 would miss 1.00. The engine needs no change for this. A table can have a column more
+that holds the bare value, and the index is on that one. Then no * shows it, no INSERT and no message names it, UPDATE
+keeps it right, and VACUUM and a start still find it.
 
-Done means: 0.1 + 0.2 gives 0.3, sum and avg of integers have PostgreSQL's type and digits, a half is rounded
-away from zero, too many digits give 22003, and what is no longer a difference has moved from
-tests/differences.sql to tests/sql/numeric.sql. ./check and ./check postgres pass.
+Done means: a PRIMARY KEY refuses 1.00 beside 1.0 with 23505 and PostgreSQL's DETAIL, ON CONFLICT finds the row,
+ORDER BY with a LIMIT and a join use the index, a log from before is still read, and what is no longer a difference has
+moved from tests/differences.sql to tests/sql/numeric.sql. ./check and ./check postgres pass.
 ```
 
 ## 4. ADD COLUMN

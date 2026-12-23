@@ -418,7 +418,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT * FROM t JOIN u USING (a)", 23, "USING"),
         ("UPDATE t SET a = 1 FROM u", 19, "FROM"),
         ("CREATE TABLE t (a int REFERENCES u)", 22, "REFERENCES"),
-        ("CREATE TABLE t (a numeric(10, 2))", 18, "the type numeric"),
+        ("CREATE TABLE t (a time(3))", 18, "the type time"),
         ("SELECT 't'::regclass", 12, "the type regclass"),
         ("CREATE INDEX i ON t (a DESC)", 23, "DESC"),
         ("CREATE INDEX i ON t (lower(a))", 21, "an index on an expression"),

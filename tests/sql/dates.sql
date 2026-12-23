@@ -61,7 +61,11 @@ SELECT date_part('hour', leaves), date_part('minute', leaves), date_part('second
 SELECT day, date_part('week', day), date_part('ISOYEAR', day), extract('doy' FROM day) FROM (
     SELECT '2027-01-03'::date + n AS day FROM generate_series(-370, 370, 74) AS n) AS some ORDER BY day;
 SELECT extract(year FROM '0001-12-31 BC'::date), date_part('isoyear', '0001-01-01 BC'::date), date_part('epoch', '1970-01-02'::date);
+SELECT extract(second FROM leaves), extract(milliseconds FROM leaves), extract(microseconds FROM leaves),
+    extract(epoch FROM leaves), extract(epoch FROM lands), extract(epoch FROM day) FROM trip ORDER BY id;
+SELECT extract(epoch FROM '1969-12-31 23:59:59.75'::timestamp), extract(epoch FROM '4714-11-24 BC'::date), extract(epoch FROM now()) > 1.7e9;
 SELECT extract(hour FROM day) FROM trip;
+SELECT extract(second FROM day) FROM trip;
 SELECT pg_typeof(extract(year FROM now())), pg_typeof(date_part('year', now())), extract(year FROM now()) >= 2024;
 SELECT extract(year FROM day)::int AS year, count(*) FROM trip GROUP BY extract(year FROM day) ORDER BY year;
 SELECT id FROM trip WHERE extract(month FROM day) = 2 OR extract(year FROM day) BETWEEN 1 AND 1999 ORDER BY id;
@@ -80,7 +84,8 @@ SELECT date_trunc('day', '2024-01-01');
 
 -- Of infinity, only what grows with the time is known.
 SELECT date_part('year', 'infinity'::date), date_part('month', 'infinity'::timestamp), date_part('epoch', '-infinity'::timestamptz),
-    extract(day FROM 'infinity'::date), date_trunc('day', '-infinity'::timestamp);
+    extract(day FROM 'infinity'::date), date_trunc('day', '-infinity'::timestamp), extract(year FROM 'infinity'::date),
+    extract(epoch FROM '-infinity'::timestamp), extract(isoyear FROM '-infinity'::date), extract(second FROM 'infinity'::timestamp);
 
 -- The clock stands still inside a transaction.
 BEGIN;

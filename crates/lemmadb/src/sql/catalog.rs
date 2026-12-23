@@ -383,12 +383,13 @@ impl Work<'_> {
             let what = if key.primary { "primary key" } else { "unique" };
             let twice = check_twice(&key.columns, &format!("appears twice in {what} constraint"));
             twice.map_err(|error| error.at(key.name.at))?;
-            check_width(&key.columns)?;
             let mut columns = Vec::new();
             for name in &key.columns {
                 let none = || Error::new("42703", format!("column \"{}\" named in key does not exist", name.text));
                 columns.push(table.column(&name.text).ok_or_else(|| none().at(key.name.at))?);
             }
+            check_width(columns.len())?;
+            check_scales(&table, &columns, key.name.at)?;
             keys.push(columns);
         }
         Ok(keys)
@@ -482,12 +483,13 @@ impl Work<'_> {
         create: &CreateIndex,
         table: &Table,
     ) -> Result<Result<(Name, Vec<usize>), Answer>, Error> {
+        check_width(create.columns.len())?;
         let mut columns = Vec::new();
         for name in &create.columns {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text));
             columns.push(table.column(&name.text).ok_or_else(none)?);
         }
-        check_width(&create.columns)?;
+        check_scales(table, &columns, create.columns[0].at)?;
         if let Some(name) = &create.name {
             return match self.is_taken(&name.text) {
                 true if create.if_not_exists => Ok(Err(self.skip("CREATE INDEX", exists(&name.text)))),
@@ -555,11 +557,21 @@ impl Work<'_> {
     }
 }
 
-fn check_width(columns: &[Name]) -> Result<(), Error> {
-    if columns.len() <= MOST_KEYS {
+fn check_width(columns: usize) -> Result<(), Error> {
+    if columns <= MOST_KEYS {
         return Ok(());
     }
     Err(Error::new("54011", format!("cannot use more than {MOST_KEYS} columns in an index")))
+}
+
+/// Refuses an index on a numeric without a scale. There 1.0 and 1.00 are equal but not kept alike, and an index only
+/// knows what is alike.
+fn check_scales(table: &Table, columns: &[usize], at: usize) -> Result<(), Error> {
+    let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.has_twins()) else {
+        return Ok(());
+    };
+    let what = format!("an index on column \"{}\", a numeric without a scale,", column.name.text);
+    Err(Error::unsupported(what).hint("Say how many digits it can have, such as numeric(20, 6).").at(at))
 }
 
 #[cfg(test)]

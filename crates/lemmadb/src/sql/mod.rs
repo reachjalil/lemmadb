@@ -31,20 +31,21 @@ mod settings;
 pub mod types;
 
 use crate::store::{CancelToken, Limits, Store, Turn};
-use crate::{Answer, Column, Error, Type, Value};
+use crate::{Answer, Column, Error, Value};
 use ast::{CreateIndex, CreateTable, Isolation, Name, Statement};
 use bind::{Context, now};
 pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
 pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
-use lemmadb_core::lemma_row::copy_value;
+use lemmadb_core::lemma_row::{compare, copy_value};
 use run::{Transaction, Work};
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
 use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
+use types::{NUMERIC, Type};
 
 /// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.
 #[cfg(target_os = "unknown")]
@@ -604,8 +605,12 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
+            // Only one string of bytes stands for each number, and that is what its text gives.
+            Value::Text(_) if *kind == NUMERIC => {
+                kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
+            }
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,
-            Value::Int(_) => !kind.is_text() && !matches!(kind, Type::Bool | Type::Bytea | Type::Uuid),
+            Value::Int(_) => matches!(kind.size(), 2 | 4 | 8),
         };
         if !is_right {
             return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, kind.name())));

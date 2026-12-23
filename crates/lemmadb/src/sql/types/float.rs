@@ -1,6 +1,35 @@
-//! Floats: their image among the integers, and the text that PostgreSQL gives them.
+//! Floats: their image among the integers, the text that PostgreSQL gives them, and how to calculate with them.
 
 use crate::Error;
+
+/// What can be done with one number or two. `double precision` and `numeric` have most of it, and integers some.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Math {
+    Plus,
+    Minus,
+    Times,
+    Divide,
+    Modulo,
+    Negate,
+    Abs,
+    Sign,
+    Floor,
+    Ceil,
+    /// With so many digits behind the point if there is a second number, and only a `numeric` has that
+    Round,
+    Trunc,
+    /// The quotient without what is behind the point
+    Div,
+    Gcd,
+    Lcm,
+    Sqrt,
+    Power,
+    Exp,
+    Ln,
+    Log10,
+    /// The logarithm of the second number to the base of the first one
+    Log,
+}
 
 /// A number whose order among integers is the order of the numbers, as PostgreSQL sorts them: NaN is equal to itself
 /// and greater than all else. -0 becomes 0, since the two are equal and equal values have to be kept alike.
@@ -39,32 +68,70 @@ pub fn print(number: f64) -> String {
     format!("{number:.places$}")
 }
 
-/// PostgreSQL's error for a number at this place in the SQL, such as `1e400`, that is too large or too small. There it
-/// is a numeric first, so the message has all of its digits.
-pub fn beyond_float(text: &str, at: usize) -> Error {
-    match all_digits(text) {
-        Some(digits) => Error::new("22003", format!("\"{digits}\" is out of range for type double precision")),
-        None => Error::new("22003", "value overflows numeric format").at(at),
+/// A float with so many digits, without zeros at the end, such as `1.5e-7`
+pub fn rounded(number: f64, digits: usize) -> String {
+    let text = format!("{number:.*e}", digits - 1);
+    let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    if !digits.contains('.') {
+        return digits.to_string();
     }
+    format!("{}e{exponent}", digits.trim_end_matches('0').trim_end_matches('.'))
 }
 
-/// `-1.5e3` as `-1500`, or `None` if a numeric can't have so many digits
-fn all_digits(text: &str) -> Option<String> {
-    let sign = if text.starts_with('-') { "-" } else { "" };
-    let text = &text[sign.len()..];
-    let (digits, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
-    let (whole, places) = digits.split_once('.').unwrap_or((digits, ""));
-    let power = power.parse::<i32>().ok().filter(|power| power.abs() < 200_000)?;
-    let behind = places.len() as i32 - power;
-    let digits = format!("{whole}{places}{}", "0".repeat(-behind.min(0) as usize));
-    let digits = digits.trim_start_matches('0');
-    let behind = behind.max(0) as usize;
-    if behind > 16_383 || digits.len() > behind + 131_072 {
-        return None;
+/// What an operator or a function gives for two floats. For a function of one, the other one is 0.
+pub fn call(math: Math, a: f64, b: f64) -> Result<f64, Error> {
+    let error = |code, message| Err(Error::new(code, message));
+    let result = match math {
+        Math::Plus => a + b,
+        Math::Minus => a - b,
+        Math::Times => a * b,
+        Math::Divide | Math::Div | Math::Modulo if b == 0.0 && !a.is_nan() => {
+            return error("22012", "division by zero");
+        }
+        Math::Divide => a / b,
+        Math::Div => (a / b).trunc(),
+        Math::Modulo => a % b,
+        Math::Negate => -a,
+        Math::Abs => a.abs(),
+        Math::Sign if a == 0.0 || a.is_nan() => 0.0,
+        Math::Sign => a.signum(),
+        Math::Floor => a.floor(),
+        Math::Ceil => a.ceil(),
+        Math::Round => a.round_ties_even(),
+        Math::Trunc => a.trunc(),
+        Math::Sqrt if a < 0.0 => return error("2201F", "cannot take square root of a negative number"),
+        Math::Sqrt => a.sqrt(),
+        Math::Power if a == 0.0 && b < 0.0 => {
+            return error("2201F", "zero raised to a negative power is undefined");
+        }
+        Math::Power if a < 0.0 && b.is_finite() && b.fract() != 0.0 => {
+            return error("2201F", "a negative number raised to a non-integer power yields a complex result");
+        }
+        Math::Power => a.powf(b),
+        Math::Exp => a.exp(),
+        Math::Ln | Math::Log10 | Math::Log if a == 0.0 => return error("2201E", "cannot take logarithm of zero"),
+        Math::Ln | Math::Log10 | Math::Log if a < 0.0 => {
+            return error("2201E", "cannot take logarithm of a negative number");
+        }
+        Math::Ln => a.ln(),
+        Math::Log10 => a.log10(),
+        // Only a `numeric` has these, and where they come here, one number isn't finite.
+        Math::Log | Math::Gcd | Math::Lcm => f64::NAN,
+    };
+    // PostgreSQL refuses a result that is infinite or 0 only because it has no room for the right one.
+    let is_exact = match math {
+        Math::Times => a == 0.0 || b == 0.0,
+        Math::Divide | Math::Power => a == 0.0,
+        Math::Exp => false,
+        _ => true,
+    };
+    if a.is_finite() && b.is_finite() && result.is_infinite() {
+        return error("22003", "value out of range: overflow");
     }
-    let digits = "0".repeat((behind + 1).saturating_sub(digits.len())) + digits;
-    let (whole, places) = digits.split_at(digits.len() - behind);
-    Some(if behind == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{places}") })
+    if a.is_finite() && b.is_finite() && result == 0.0 && !is_exact {
+        return error("22003", "value out of range: underflow");
+    }
+    Ok(result)
 }
 
 /// The fewest digits that a reader takes for this number, such as `-1.5e-7`, as PostgreSQL chooses them

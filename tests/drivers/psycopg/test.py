@@ -2,6 +2,7 @@
 import datetime
 import os
 import uuid
+from decimal import Decimal
 
 import psycopg
 from psycopg import errors
@@ -11,7 +12,7 @@ URL = os.environ["DATABASE_URL"]
 ITEM = {
     "name": "lamp", "count": 7, "big": 2**53 + 1, "price": 19.5, "ok": True, "day": datetime.date(2024, 2, 29),
     "made": datetime.datetime(2024, 2, 29, 12, 34, 56, 789000, datetime.timezone.utc), "raw": b"\0\1\xff",
-    "tag": uuid.UUID("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+    "tag": uuid.UUID("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), "exact": Decimal("-12345678.90"),
 }
 INSERT = f"INSERT INTO item ({', '.join(ITEM)}) VALUES ({', '.join(f'%({name})s' for name in ITEM)}) RETURNING *"
 
@@ -20,13 +21,15 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
     connection.execute("""
         CREATE TABLE item (
             id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, big bigint,
-            price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid
+            price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2)
         )""")
 
     # This driver sends the types of most values, and the smallest integer type that a number fits.
     assert connection.execute(INSERT, ITEM).fetchone() == {"id": 1, **ITEM}
     with connection.cursor(binary=True) as binary:
         assert binary.execute("SELECT * FROM item WHERE id = %s", [1]).fetchone() == {"id": 1, **ITEM}
+        next_one = binary.execute("SELECT exact + %b AS it FROM item", [Decimal("0.0100")]).fetchone()["it"]
+        assert str(next_one) == "-12345678.8900"
 
     # NULL, many rows in one go, and a statement that is prepared once it has been used a few times.
     with connection.cursor() as cursor:

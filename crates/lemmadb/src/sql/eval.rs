@@ -4,7 +4,8 @@
 //! left for here is the work itself, the range of each type, and what NULL does.
 
 use super::ast::Binary;
-use super::types::{Type, check_text, day_of, from_float, midnight, moment, part, to_float};
+use super::types::numeric::{self, Numeric};
+use super::types::{Math, NUMERIC, Type, check_text, day_of, float, from_float, midnight, moment, part, to_float};
 use crate::store::Limits;
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_value};
@@ -91,7 +92,7 @@ pub enum Op {
     Is(bool),
     Distinct,
     /// The greatest argument, or the least if the flag isn't set
-    Most(bool),
+    Most(bool, Type),
     /// `concat_ws`
     Listed,
     Concat,
@@ -103,10 +104,12 @@ pub enum Op {
     Cast(Type, Type, bool),
     /// The start of a day, for a comparison with a timestamp
     Moment,
+    /// What a value of a type with twins is compared by
+    Bare(Type),
     /// The value as PostgreSQL prints it
     Show(Type),
-    /// On numbers of this type, or on a date and a number of days
-    Math(Binary, Type),
+    /// On one number or two of this type, or on a date and a number of days
+    Math(Math, Type),
     /// The days between two dates
     Days,
     /// `date_part`
@@ -114,8 +117,6 @@ pub enum Op {
     Extract(Type),
     /// `date_trunc`
     Begin(Type),
-    Negate(Type),
-    Abs(Type),
     Join,
     Lower,
     Upper,
@@ -139,13 +140,6 @@ pub enum Op {
     Trim(bool, bool),
     Replace,
     Find,
-    Floor,
-    Ceil,
-    Round,
-    Trunc,
-    Sign,
-    Sqrt,
-    Power,
     RandomUuid,
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
@@ -176,6 +170,15 @@ impl Exp {
     /// Whether this or a part of it passes the test
     pub fn has(&self, test: &impl Fn(&Exp) -> bool) -> bool {
         test(self) || matches!(self, Exp::Call(_, args) if args.iter().any(|arg| arg.has(test)))
+    }
+
+    /// The same, or its value if that is known by now. An error waits until a row asks for it.
+    pub fn known(self) -> Exp {
+        let is_known = matches!(&self, Exp::Call(_, args) if args.iter().all(|arg| matches!(arg, Exp::Const(_))));
+        match is_known.then(|| self.eval(&[], &Limits::default())) {
+            Some(Ok(value)) => Exp::value(value),
+            _ => self,
+        }
     }
 
     /// How many parts it has. A long text counts as several.
@@ -246,7 +249,7 @@ impl Op {
             Op::Coalesce => return coalesce(args, row, room),
             Op::Listed => return listed(args, row, room),
             Op::Concat | Op::Join => return joined(self == Op::Join, args, row, room),
-            Op::Most(greatest) => return most(greatest, args, row, room),
+            Op::Most(greatest, kind) => return most(greatest, kind, args, row, room),
             _ => {}
         }
         // None of the others has more arguments, and a list on the heap would take longer than most of them.
@@ -275,13 +278,30 @@ impl Op {
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked)?,
             (Op::Moment, [Int(days)]) => Int(moment(*days)),
             (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
-            (Op::Negate(_) | Op::Abs(_), [Int(a)]) => self.on_numbers(*a, 0)?,
-            (Op::Math(..) | Op::Days, [Int(a), Int(b)]) => self.on_numbers(*a, *b)?,
-            (Op::Power, [Int(a), Int(b)]) => self.on_floats(to_float(*a), to_float(*b))?,
+            (Op::Bare(kind), [it]) => kind.bare(it),
+            (Op::Math(math, NUMERIC), [Text(a), more @ ..]) => {
+                let other = match more {
+                    [Text(b)] => NUMERIC.number(b),
+                    [Int(b)] => Numeric::from(i128::from(*b)),
+                    _ => Numeric::from(0),
+                };
+                numeric::call(math, NUMERIC.number(a), other, limits)?.keep()
+            }
+            (Op::Math(math, Type::Float8), [Int(a), more @ ..]) => {
+                let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
+                Int(from_float(float::call(math, to_float(*a), other)?))
+            }
+            (Op::Math(math, kind), [Int(a), more @ ..]) => {
+                on_integers(math, kind, *a, if let [Int(b)] = more { *b } else { 0 })?
+            }
+            (Op::Days, [Int(a), Int(b)]) if is_endless(*a) || is_endless(*b) => {
+                return Err(Error::new("22008", "cannot subtract infinite dates"));
+            }
+            (Op::Days, [Int(a), Int(b)]) => on_integers(Math::Minus, Type::Int4, *a, *b)?,
             (Op::Part | Op::Extract(_) | Op::Begin(_), [Text(name), Int(moment)]) => {
                 let name = check_text(name)?.to_ascii_lowercase();
                 match self {
-                    Op::Extract(kind) => kind.extract(&name, *moment)?.map_or(Null, Int),
+                    Op::Extract(kind) => kind.extract(&name, *moment)?.map_or(Null, |number| number.keep()),
                     Op::Begin(kind) => kind.fits(Int(kind.begin(&name, *moment)?))?,
                     _ => part(&name, *moment)?.map_or(Null, |number| Int(from_float(number))),
                 }
@@ -289,57 +309,8 @@ impl Op {
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
-            (_, [Int(a)]) => self.on_floats(to_float(*a), 0.0)?,
             _ => return Err(internal("an operation got values that it doesn't take")),
         })
-    }
-
-    fn on_numbers(self, a: i64, b: i64) -> Result<Value, Error> {
-        let (kind, result) = match self {
-            Op::Math(how, Type::Float8) => return float_math(how, to_float(a), to_float(b)),
-            Op::Negate(Type::Float8) => return Ok(Value::Int(from_float(-to_float(a)))),
-            Op::Abs(Type::Float8) => return Ok(Value::Int(from_float(to_float(a).abs()))),
-            // An infinite date stays as it is, and there is no number of days between it and another one.
-            Op::Math(_, Type::Date) if is_endless(a) => return Ok(Value::Int(a)),
-            Op::Days if is_endless(a) || is_endless(b) => {
-                return Err(Error::new("22008", "cannot subtract infinite dates"));
-            }
-            Op::Days => (Type::Int4, a.checked_sub(b)),
-            Op::Math(Binary::Plus, kind) => (kind, a.checked_add(b)),
-            Op::Math(Binary::Minus, kind) => (kind, a.checked_sub(b)),
-            Op::Math(Binary::Times, kind) => (kind, a.checked_mul(b)),
-            Op::Math(..) if b == 0 => return Err(Error::new("22012", "division by zero")),
-            Op::Math(Binary::Divide, kind) => (kind, a.checked_div(b)),
-            Op::Math(_, kind) => (kind, Some(a.wrapping_rem(b))),
-            Op::Negate(kind) => (kind, a.checked_neg()),
-            Op::Abs(kind) => (kind, a.checked_abs()),
-            _ => return Err(internal("an operation got numbers")),
-        };
-        // A day so far away that its number stands for `infinity` is out of range too.
-        let result = result.filter(|result| kind != Type::Date || !is_endless(*result));
-        kind.fits(Value::Int(result.ok_or_else(|| kind.out_of_range())?))
-    }
-
-    fn on_floats(self, a: f64, b: f64) -> Result<Value, Error> {
-        let result = match self {
-            Op::Floor => a.floor(),
-            Op::Ceil => a.ceil(),
-            Op::Round => a.round_ties_even(),
-            Op::Trunc => a.trunc(),
-            Op::Sign if a == 0.0 || a.is_nan() => 0.0,
-            Op::Sign => a.signum(),
-            Op::Sqrt if a < 0.0 => return Err(Error::new("2201F", "cannot take square root of a negative number")),
-            Op::Sqrt => a.sqrt(),
-            _ if a == 0.0 && b < 0.0 => {
-                return Err(Error::new("2201F", "zero raised to a negative power is undefined"));
-            }
-            _ if a < 0.0 && b.is_finite() && b.fract() != 0.0 => {
-                let message = "a negative number raised to a non-integer power yields a complex result";
-                return Err(Error::new("2201F", message));
-            }
-            _ => return in_range(a.powf(b), a.is_finite() && b.is_finite(), a != 0.0),
-        };
-        Ok(Value::Int(from_float(result)))
     }
 
     fn on_text(self, text: &str, more: &[Value], limits: &Limits) -> Result<Value, Error> {
@@ -395,6 +366,35 @@ impl Op {
             _ => return Err(internal("an operation got a text")),
         })
     }
+}
+
+/// What an operator or a function gives for integers, or for a date and a number of days
+fn on_integers(math: Math, kind: Type, a: i64, b: i64) -> Result<Value, Error> {
+    let result = match math {
+        // An infinite date stays as it is.
+        _ if kind == Type::Date && is_endless(a) => return Ok(Value::Int(a)),
+        Math::Divide | Math::Modulo if b == 0 => return Err(Error::new("22012", "division by zero")),
+        Math::Plus => a.checked_add(b),
+        Math::Minus => a.checked_sub(b),
+        Math::Times => a.checked_mul(b),
+        Math::Divide => a.checked_div(b),
+        Math::Modulo => Some(a.wrapping_rem(b)),
+        Math::Negate => a.checked_neg(),
+        Math::Abs => a.checked_abs(),
+        Math::Gcd | Math::Lcm => {
+            let (a, b) = (i128::from(a).abs(), i128::from(b).abs());
+            let (mut one, mut other) = (a, b);
+            while other != 0 {
+                (one, other) = (other, one % other);
+            }
+            let multiple = (a * b).checked_div(one).unwrap_or(0);
+            if math == Math::Gcd { one } else { multiple }.try_into().ok()
+        }
+        _ => return Err(internal("an operation got integers")),
+    };
+    // A day so far away that its number stands for `infinity` is out of range too.
+    let result = result.filter(|result| kind != Type::Date || !is_endless(*result));
+    kind.fits(Value::Int(result.ok_or_else(|| kind.out_of_range())?))
 }
 
 /// OR, which ends at the first argument that is true, or AND, which ends at the first that is false
@@ -482,11 +482,11 @@ fn joined(is_strict: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Va
 }
 
 /// `greatest` or `least`. NULLs don't count here, unless there is nothing else.
-fn most(greatest: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+fn most(greatest: bool, kind: Type, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
     let (mut best, wins) = (Value::Null, if greatest { 2 } else { 0 });
     for arg in args {
         let value = arg.within(row, room.beside(size(&best))?)?;
-        if is_null(&best) || !is_null(&value) && compare(&value, &best) == wins {
+        if is_null(&best) || !is_null(&value) && kind.compare(&value, &best) == wins {
             best = value;
         }
     }
@@ -525,31 +525,9 @@ fn is_endless(days: i64) -> bool {
     matches!(midnight(days), Ok(i64::MIN | i64::MAX))
 }
 
-fn float_math(how: Binary, a: f64, b: f64) -> Result<Value, Error> {
-    let finite = a.is_finite() && b.is_finite();
-    match how {
-        Binary::Plus => in_range(a + b, finite, false),
-        Binary::Minus => in_range(a - b, finite, false),
-        Binary::Times => in_range(a * b, finite, a != 0.0 && b != 0.0),
-        _ if b == 0.0 && !a.is_nan() => Err(Error::new("22012", "division by zero")),
-        _ => in_range(a / b, finite, a != 0.0),
-    }
-}
-
-/// PostgreSQL refuses a result that is infinite or 0 only because it has no room for the right one.
-fn in_range(result: f64, finite: bool, not_zero: bool) -> Result<Value, Error> {
-    if finite && result.is_infinite() {
-        return Err(Error::new("22003", "value out of range: overflow"));
-    }
-    if finite && not_zero && result == 0.0 {
-        return Err(Error::new("22003", "value out of range: underflow"));
-    }
-    Ok(Value::Int(from_float(result)))
-}
-
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
 fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error> {
-    use Type::{Bool, Date, Float8, Timestamp, Timestamptz};
+    use Type::{Bool, Date, Float8, Int2, Int4, Int8, Numeric, Timestamp, Timestamptz};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Vec<u8>| if asked { Ok(to.cut(Value::Text(text))) } else { to.fits(Value::Text(text)) };
     match (value, from, to) {
@@ -558,8 +536,14 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error
         (Value::Text(it), ..) if from.is_text() && to.is_text() => text(it.clone()),
         _ if to.is_text() => text(from.print(value).unwrap_or_default().into()),
         (Value::Text(it), ..) if from.is_text() => to.parse(check_text(it)?),
+        (Value::Text(it), Numeric(_), Numeric(_)) => to.keep(from.number(it)),
+        (Value::Text(it), Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(it).whole(to)?)),
+        (Value::Text(it), Numeric(_), _) => to.parse(&from.number(it).to_string()),
         (Value::Flag(it), ..) => Ok(Value::Int((*it).into())),
         (Value::Int(it), _, Bool) => Ok(Value::Flag(*it != 0)),
+        // PostgreSQL goes by the 15 digits that any float has.
+        (Value::Int(it), Float8, Numeric(_)) => to.parse(&float::rounded(to_float(*it), 15)),
+        (Value::Int(it), _, Numeric(_)) => to.keep(numeric::Numeric::from(i128::from(*it))),
         (Value::Int(it), Float8, _) => to.fits(Value::Int(whole(to_float(*it)).ok_or_else(|| to.out_of_range())?)),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
         (Value::Int(it), Date, Timestamp | Timestamptz) => Ok(Value::Int(midnight(*it)?)),

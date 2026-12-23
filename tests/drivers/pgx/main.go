@@ -6,16 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
 	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const table = `CREATE TABLE item (
 	id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, big bigint,
-	price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid
+	price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2)
 )`
 
 type item struct {
@@ -29,6 +31,7 @@ type item struct {
 	Made  *time.Time
 	Raw   []byte
 	Tag   *string
+	Exact pgtype.Numeric
 }
 
 func must(err error) {
@@ -54,9 +57,10 @@ func main() {
 
 	// This driver asks the server for the types, and keeps each statement prepared.
 	made := time.Date(2024, 2, 29, 12, 34, 56, 789000000, time.UTC)
-	rows, err := db.Query(ctx, `INSERT INTO item (name, count, big, price, ok, day, made, raw, tag)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`, "lamp", 7, int64(1)<<60, 19.5, true,
-		"2024-02-29", made, []byte{0, 1, 255}, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
+	exact := pgtype.Numeric{Int: big.NewInt(-1234567890), Exp: -2, Valid: true}
+	rows, err := db.Query(ctx, `INSERT INTO item (name, count, big, price, ok, day, made, raw, tag, exact)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`, "lamp", 7, int64(1)<<60, 19.5, true,
+		"2024-02-29", made, []byte{0, 1, 255}, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", exact)
 	must(err)
 	lamp, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[item])
 	must(err)
@@ -69,6 +73,9 @@ func main() {
 	expect("made", lamp.Made.UTC(), made)
 	expect("raw", fmt.Sprint(lamp.Raw), "[0 1 255]")
 	expect("tag", *lamp.Tag, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
+	cents, err := lamp.Exact.MarshalJSON()
+	must(err)
+	expect("exact", string(cents), "-12345678.90")
 
 	// NULL, and several statements that are sent before the first answer is read.
 	batch := &pgx.Batch{}

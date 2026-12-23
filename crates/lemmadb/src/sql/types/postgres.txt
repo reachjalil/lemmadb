@@ -210,6 +210,74 @@ float8 | infinit | 22P02 invalid input syntax for type double precision: "infini
 float8 | infinityy | 22P02 invalid input syntax for type double precision: "infinityy"
 float8 | x | 22P02 invalid input syntax for type double precision: "x"
 float8 | 1f | 22P02 invalid input syntax for type double precision: "1f"
+numeric | 0 | 0 | \x0000000000000000
+numeric | -0 | 0 | \x0000000000000000
+numeric | 0.0 | 0.0 | \x0000000000000001
+numeric | -0.00 | 0.00 | \x0000000000000002
+numeric | 1 | 1 | \x00010000000000000001
+numeric | -1 | -1 | \x00010000400000000001
+numeric | +1 | 1 | \x00010000000000000001
+numeric | 1.0 | 1.0 | \x00010000000000010001
+numeric | 1.50 | 1.50 | \x000200000000000200011388
+numeric | -1.50 | -1.50 | \x000200004000000200011388
+numeric | .5 | 0.5 | \x0001ffff000000011388
+numeric | 5. | 5 | \x00010000000000000005
+numeric | -.5 | -0.5 | \x0001ffff400000011388
+numeric | 0001.2300 | 1.2300 | \x0002000000000004000108fc
+numeric | 9999 | 9999 | \x0001000000000000270f
+numeric | 10000 | 10000 | \x00010001000000000001
+numeric | 10000.0001 | 10000.0001 | \x0003000100000004000100000001
+numeric | 12345678 | 12345678 | \x000200010000000004d2162e
+numeric | 0.0001 | 0.0001 | \x0001ffff000000040001
+numeric | 0.00001 | 0.00001 | \x0001fffe0000000503e8
+numeric | -0.00001234 | -0.00001234 | \x0001fffe4000000804d2
+numeric | 0.00012 | 0.00012 | \x0002ffff00000005000107d0
+numeric | 1e5 | 100000 | \x0001000100000000000a
+numeric | 1E5 | 100000 | \x0001000100000000000a
+numeric | 1.50e1 | 15.0 | \x0001000000000001000f
+numeric | 1.5e-3 | 0.0015 | \x0001ffff00000004000f
+numeric | 1e+2 | 100 | \x00010000000000000064
+numeric | 0e-5 | 0.00000 | \x0000000000000005
+numeric | 0e7 | 0 | \x0000000000000000
+numeric | 12e-1 | 1.2 | \x0002000000000001000107d0
+numeric | 123456789.987654321 | 123456789.987654321 | \x0006000200000009000109291a852694153803e8
+numeric | 99999999999999999999999999999999999999 | 99999999999999999999999999999999999999 | \x000a0009000000000063270f270f270f270f270f270f270f270f270f
+numeric | -0.12345678901234567890123456789 | -0.12345678901234567890123456789 | \x0008ffff4000001d04d2162e23340d801ed204d2162e2328
+numeric | 1_000.5_5 | 1000.55 | \x000200000000000203e8157c
+numeric | 1e1_0 | 10000000000 | \x00010002000000000064
+numeric |  7  | 7 | \x00010000000000000007
+numeric | ␉-7␊ | -7 | \x00010000400000000007
+numeric | inf | Infinity | \x00000000d0000020
+numeric | Infinity | Infinity | \x00000000d0000020
+numeric | +INFINITY | Infinity | \x00000000d0000020
+numeric | -inf | -Infinity | \x00000000f0000020
+numeric | NaN | NaN | \x00000000c0000000
+numeric |  nan  | NaN | \x00000000c0000000
+numeric |  | 22P02 invalid input syntax for type numeric: ""
+numeric |   | 22P02 invalid input syntax for type numeric: " "
+numeric | . | 22P02 invalid input syntax for type numeric: "."
+numeric | - | 22P02 invalid input syntax for type numeric: "-"
+numeric | +-1 | 22P02 invalid input syntax for type numeric: "+-1"
+numeric | - 1 | 22P02 invalid input syntax for type numeric: "- 1"
+numeric | -nan | 22P02 invalid input syntax for type numeric: "-nan"
+numeric | infinit | 22P02 invalid input syntax for type numeric: "infinit"
+numeric | 1..2 | 22P02 invalid input syntax for type numeric: "1..2"
+numeric | 1.2.3 | 22P02 invalid input syntax for type numeric: "1.2.3"
+numeric | 1 2 | 22P02 invalid input syntax for type numeric: "1 2"
+numeric | 1e | 22P02 invalid input syntax for type numeric: "1e"
+numeric | 1e+ | 22P02 invalid input syntax for type numeric: "1e+"
+numeric | 1e5.5 | 22P02 invalid input syntax for type numeric: "1e5.5"
+numeric | 1__0 | 22P02 invalid input syntax for type numeric: "1__0"
+numeric | _1 | 22P02 invalid input syntax for type numeric: "_1"
+numeric | 1_ | 22P02 invalid input syntax for type numeric: "1_"
+numeric | 1_.5 | 22P02 invalid input syntax for type numeric: "1_.5"
+numeric | 1._5 | 22P02 invalid input syntax for type numeric: "1._5"
+numeric | 1e_1 | 22P02 invalid input syntax for type numeric: "1e_1"
+numeric | 12a | 22P02 invalid input syntax for type numeric: "12a"
+numeric | 1e131072 | 22003 value overflows numeric format
+numeric | 1e-16384 | 22003 value overflows numeric format
+numeric | 1e1073741824 | 22003 value overflows numeric format
+numeric | 0e9999999999999999999999 | 22003 value overflows numeric format
 text |  |  | \x
 text |  a  b  |  a  b  | \x206120206220
 text | it's | it's | \x69742773

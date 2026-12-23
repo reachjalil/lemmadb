@@ -8,14 +8,14 @@ use super::eval::{Const, Exp, Op, Set};
 use super::lex::{LONGEST, clip};
 use super::run::{Row, Work};
 use super::select::{self, Query};
-use super::types::{Type, beyond_float, check_text, day_of, from_float, to_float};
+use super::types::{Math, NUMERIC, Type, check_text, day_of, from_float};
 use crate::{Column, Error, Value};
 use Type::{
     Bool, Bytea, Date, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar,
 };
 use lemmadb_core::lemma_row::copy_value;
+use std::mem;
 use std::sync::Arc;
-use std::{mem, slice};
 
 pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
@@ -97,15 +97,14 @@ pub struct Typed {
     pub kind: Type,
     /// Where it begins in the text
     pub at: usize,
-    /// A literal with a point or an exponent. PostgreSQL makes a `numeric` of it, which LemmaDB doesn't have.
-    /// So it is only good beside a `double precision`, where PostgreSQL makes one of it too.
-    pub is_decimal: bool,
 }
 
 #[derive(Clone, PartialEq)]
 pub struct Aggregate {
     pub what: Total,
     pub args: Vec<Exp>,
+    /// The type of the first argument
+    pub kind: Type,
     pub distinct: bool,
 }
 
@@ -114,8 +113,7 @@ pub enum Total {
     /// `count(*)`
     Rows,
     Count,
-    Sum(Type),
-    /// The mean of `double precision` numbers
+    Sum,
     Average,
     /// Also `bool_and`, since false comes before true
     Least,
@@ -127,23 +125,17 @@ pub enum Total {
 
 type Function = (&'static str, &'static [Type], Type, Op);
 
+/// The types of a function's arguments, the type of its result, and what it does
+pub type Way = (Vec<Type>, Type, Op);
+
 /// The functions that give one value for one row: name, types of the arguments, type of the result
 ///
 /// Those that are missing are here too, since a call like `substring(name, '2')` would mean one of them. There the
 /// text is a regular expression, and not a number.
 const FUNCTIONS: &[Function] = &[
-    ("abs", &[Int2], Int2, Op::Abs(Int2)),
-    ("abs", &[Int4], Int4, Op::Abs(Int4)),
-    ("abs", &[Int8], Int8, Op::Abs(Int8)),
-    ("abs", &[Numeric], Numeric, Op::Abs(Numeric)),
-    ("abs", &[Float8], Float8, Op::Abs(Float8)),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
     ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
     ("btrim", &[Bytea, Bytea], Bytea, Op::Missing),
-    ("ceil", &[Float8], Float8, Op::Ceil),
-    ("ceil", &[Numeric], Numeric, Op::Missing),
-    ("ceiling", &[Float8], Float8, Op::Ceil),
-    ("ceiling", &[Numeric], Numeric, Op::Missing),
     ("char_length", &[Text], Int4, Op::Length),
     ("character_length", &[Text], Int4, Op::Length),
     ("current_catalog", &[], Type::Name, Op::Known),
@@ -157,11 +149,9 @@ const FUNCTIONS: &[Function] = &[
     ("date_trunc", &[Text, Timestamp], Timestamp, Op::Begin(Timestamp)),
     ("date_trunc", &[Text, Timestamptz], Timestamptz, Op::Begin(Timestamptz)),
     ("date_trunc", &[Text, Timestamptz, Text], Timestamptz, Op::Missing),
-    ("extract", &[Text, Date], Numeric, Op::Extract(Date)),
-    ("extract", &[Text, Timestamp], Numeric, Op::Extract(Timestamp)),
-    ("extract", &[Text, Timestamptz], Numeric, Op::Extract(Timestamptz)),
-    ("floor", &[Float8], Float8, Op::Floor),
-    ("floor", &[Numeric], Numeric, Op::Missing),
+    ("extract", &[Text, Date], NUMERIC, Op::Extract(Date)),
+    ("extract", &[Text, Timestamp], NUMERIC, Op::Extract(Timestamp)),
+    ("extract", &[Text, Timestamptz], NUMERIC, Op::Extract(Timestamptz)),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
     ("initcap", &[Text], Text, Op::Capitals),
     ("left", &[Text, Int4], Text, Op::Left),
@@ -174,39 +164,25 @@ const FUNCTIONS: &[Function] = &[
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Missing),
-    ("mod", &[Int2, Int2], Int2, Op::Math(Binary::Modulo, Int2)),
-    ("mod", &[Int4, Int4], Int4, Op::Math(Binary::Modulo, Int4)),
-    ("mod", &[Int8, Int8], Int8, Op::Math(Binary::Modulo, Int8)),
-    ("mod", &[Numeric, Numeric], Numeric, Op::Math(Binary::Modulo, Numeric)),
     ("now", &[], Timestamptz, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Missing),
-    ("pow", &[Float8, Float8], Float8, Op::Power),
-    ("pow", &[Numeric, Numeric], Numeric, Op::Missing),
-    ("power", &[Float8, Float8], Float8, Op::Power),
-    ("power", &[Numeric, Numeric], Numeric, Op::Missing),
     ("repeat", &[Text, Int4], Text, Op::Repeat),
     ("replace", &[Text, Text, Text], Text, Op::Replace),
     ("reverse", &[Text], Text, Op::Reverse),
     ("reverse", &[Bytea], Bytea, Op::Missing),
     ("right", &[Text, Int4], Text, Op::Right),
-    ("round", &[Float8], Float8, Op::Round),
-    ("round", &[Numeric], Numeric, Op::Missing),
-    ("round", &[Numeric, Int4], Numeric, Op::Missing),
+    ("round", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Round, NUMERIC)),
     ("rpad", &[Text, Int4], Text, Op::Pad(false)),
     ("rpad", &[Text, Int4, Text], Text, Op::Pad(false)),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("session_user", &[], Type::Name, Op::Known),
-    ("sign", &[Float8], Float8, Op::Sign),
-    ("sign", &[Numeric], Numeric, Op::Missing),
     ("split_part", &[Text, Text, Int4], Text, Op::Split),
-    ("sqrt", &[Float8], Float8, Op::Sqrt),
-    ("sqrt", &[Numeric], Numeric, Op::Missing),
     ("starts_with", &[Text, Text], Bool, Op::Starts),
     ("strpos", &[Text, Text], Int4, Op::Find),
     ("substr", &[Text, Int4], Text, Op::Substring),
@@ -220,11 +196,37 @@ const FUNCTIONS: &[Function] = &[
     ("substring", &[Bytea, Int4], Bytea, Op::Missing),
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Missing),
     ("transaction_timestamp", &[], Timestamptz, Op::Known),
-    ("trunc", &[Float8], Float8, Op::Trunc),
-    ("trunc", &[Numeric], Numeric, Op::Missing),
-    ("trunc", &[Numeric, Int4], Numeric, Op::Missing),
+    ("trunc", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Trunc, NUMERIC)),
     ("upper", &[Text], Text, Op::Upper),
     ("version", &[], Text, Op::Known),
+];
+
+const WHOLE: &[Type] = &[Int4, Int8, NUMERIC];
+const EXACT: &[Type] = &[NUMERIC];
+const BROKEN: &[Type] = &[NUMERIC, Float8];
+
+/// The functions on numbers, how many arguments they have, and the types that they are there for. The arguments and
+/// the result are all of one type.
+const MATH: &[(&str, Math, usize, &[Type])] = &[
+    ("abs", Math::Abs, 1, &[Int2, Int4, Int8, NUMERIC, Float8]),
+    ("ceil", Math::Ceil, 1, BROKEN),
+    ("ceiling", Math::Ceil, 1, BROKEN),
+    ("div", Math::Div, 2, EXACT),
+    ("exp", Math::Exp, 1, BROKEN),
+    ("floor", Math::Floor, 1, BROKEN),
+    ("gcd", Math::Gcd, 2, WHOLE),
+    ("lcm", Math::Lcm, 2, WHOLE),
+    ("ln", Math::Ln, 1, BROKEN),
+    ("log", Math::Log10, 1, BROKEN),
+    ("log", Math::Log, 2, EXACT),
+    ("log10", Math::Log10, 1, BROKEN),
+    ("mod", Math::Modulo, 2, &[Int2, Int4, Int8, NUMERIC]),
+    ("pow", Math::Power, 2, BROKEN),
+    ("power", Math::Power, 2, BROKEN),
+    ("round", Math::Round, 1, BROKEN),
+    ("sign", Math::Sign, 1, BROKEN),
+    ("sqrt", Math::Sqrt, 1, BROKEN),
+    ("trunc", Math::Trunc, 1, BROKEN),
 ];
 
 /// Whether each table of PostgreSQL has a column of this name, which `*` doesn't show
@@ -239,11 +241,17 @@ const AGGREGATES: [&str; 9] = ["avg", "bool_and", "bool_or", "count", "every", "
 
 /// Whether PostgreSQL has a function of this name and LemmaDB has none. tests/functions.py makes the list.
 fn is_missing(name: &str) -> bool {
-    let is_here = FUNCTIONS.iter().any(|(own, ..)| *own == name);
+    let is_here = FUNCTIONS.iter().any(|(own, ..)| *own == name) || MATH.iter().any(|(own, ..)| *own == name);
     !is_here
         && !OTHERS.contains(&name)
         && !AGGREGATES.contains(&name)
         && include_str!("functions.txt").split_whitespace().any(|other| other == name)
+}
+
+/// What a function of this name can be
+pub fn ways(functions: &'static [Function], name: &str) -> impl Iterator<Item = Way> {
+    let own = functions.iter().filter(move |function| function.0 == name);
+    own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op))
 }
 
 /// The only function that can stand in FROM
@@ -252,13 +260,15 @@ pub const SERIES: &[Function] = &[
     ("generate_series", &[Int4, Int4, Int4], Int4, Op::Series),
     ("generate_series", &[Int8, Int8], Int8, Op::Series),
     ("generate_series", &[Int8, Int8, Int8], Int8, Op::Series),
+    ("generate_series", &[NUMERIC, NUMERIC], NUMERIC, Op::Missing),
+    ("generate_series", &[NUMERIC, NUMERIC, NUMERIC], NUMERIC, Op::Missing),
     // The third one is an interval in PostgreSQL.
     ("generate_series", &[Timestamp, Timestamp, Unknown], Timestamp, Op::Missing),
     ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
 ];
 
 fn is_number(kind: Type) -> bool {
-    matches!(kind, Int2 | Int4 | Int8 | Numeric | Float8)
+    matches!(kind, Int2 | Int4 | Int8 | Numeric(_) | Float8)
 }
 
 fn is_time(kind: Type) -> bool {
@@ -268,11 +278,11 @@ fn is_time(kind: Type) -> bool {
 /// Whether PostgreSQL makes the second type of the first one without being asked
 fn widens(from: Type, to: Type) -> bool {
     let goes = |order: &[Type]| {
-        let place = |kind| order.iter().position(|it| *it == kind);
+        let place = |kind: Type| order.iter().position(|it| *it == kind.plain());
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
     let is_same = from == to || from.is_text() && to.is_text();
-    is_same || goes(&[Int2, Int4, Int8, Numeric, Float8]) || goes(&[Date, Timestamp, Timestamptz])
+    is_same || goes(&[Int2, Int4, Int8, NUMERIC, Float8]) || goes(&[Date, Timestamp, Timestamptz])
 }
 
 /// Whether PostgreSQL makes one type of another to store it in a column
@@ -294,7 +304,7 @@ const MOST_AGGREGATES: usize = 1664;
 
 impl Typed {
     fn new(exp: Exp, kind: Type, at: usize) -> Typed {
-        Typed { exp, kind, at, is_decimal: false }
+        Typed { exp, kind, at }
     }
 
     fn call(op: Op, args: Vec<Exp>, kind: Type, at: usize) -> Typed {
@@ -304,13 +314,7 @@ impl Typed {
     /// The same as this column of a query's rows. What has no type yet stays as it is, and gets one from the
     /// column that it goes into.
     pub fn of_query(self, column: usize) -> Typed {
-        let is_open = self.kind == Unknown || self.is_decimal;
-        if is_open { self } else { Typed { exp: Exp::Column(column), ..self } }
-    }
-
-    /// The name of the type in a message
-    fn type_name(&self) -> &'static str {
-        if self.is_decimal { "numeric" } else { self.kind.name() }
+        if self.kind == Unknown { self } else { Typed { exp: Exp::Column(column), ..self } }
     }
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
@@ -325,14 +329,14 @@ impl Typed {
             _ => self.kind == to,
         };
         let op = Op::Cast(self.kind, to, asked && has_length);
-        let exp = if is_same { self.exp } else { Exp::Call(op, vec![self.exp]) };
+        let exp = if is_same { self.exp } else { Exp::Call(op, vec![self.exp]).known() };
         Typed { exp, kind: to, ..self }
     }
 }
 
 /// Whether a value stays as it is when it becomes one of another type
 fn keeps(from: Type, to: Type) -> bool {
-    let is_wider_integer = is_number(from) && to != Float8 && widens(from, to);
+    let is_wider_integer = matches!(to, Int2 | Int4 | Int8) && widens(from, to);
     from == to || is_wider_integer || from.is_text() && matches!(to, Text | Varchar(None))
 }
 
@@ -348,37 +352,14 @@ pub fn plain(exp: &mut Exp) {
     }
 }
 
-/// An error for each literal with a point that has no `double precision` beside it
-fn settle_decimals(args: &mut [Typed]) -> Result<(), Error> {
-    let has_float = args.iter().any(|arg| arg.kind == Float8 && !arg.is_decimal);
-    for arg in args.iter_mut().filter(|arg| arg.is_decimal) {
-        if !has_float {
-            return Err(no_numeric(arg.at));
-        }
-        arg.is_decimal = false;
-    }
-    Ok(())
-}
-
-/// A number with a point. If it is too large for a double precision, that matters only where it has to be one.
-fn decimal(text: &str, at: usize) -> Typed {
-    let exp = Float8.parse(text).map_or_else(|_| Exp::Failed(Box::new(beyond_float(text, at))), Exp::value);
-    Typed { is_decimal: true, ..Typed::new(exp, Float8, at) }
-}
-
-fn no_numeric(at: usize) -> Error {
-    let hint = "A number with a point or of more than 64 bits is a numeric. Write 1.5::float8 for a double precision.";
-    Error::unsupported("the type numeric").hint(hint).at(at)
-}
-
 fn names(args: &[Typed]) -> String {
-    args.iter().map(Typed::type_name).collect::<Vec<_>>().join(", ")
+    args.iter().map(|arg| arg.kind.name()).collect::<Vec<_>>().join(", ")
 }
 
 /// PostgreSQL has no such operator, or it has several and nothing says which.
 fn no_operator(before: Option<&Typed>, operator: &str, after: &Typed, at: usize) -> Error {
-    let left = before.map_or(String::new(), |before| format!("{} ", before.type_name()));
-    let what = format!("{left}{operator} {}", after.type_name());
+    let left = before.map_or(String::new(), |before| format!("{} ", before.kind.name()));
+    let what = format!("{left}{operator} {}", after.kind.name());
     let types = if before.is_some() { "types" } else { "type" };
     let casts = if before.is_some() { "explicit type casts" } else { "an explicit type cast" };
     let hint = format!("No operator matches the given name and argument {types}. You might need to add {casts}.");
@@ -465,8 +446,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     /// A literal that nothing gives a type is a text.
-    pub fn settled(&mut self, mut it: Typed) -> Result<Typed, Error> {
-        settle_decimals(slice::from_mut(&mut it))?;
+    pub fn settled(&mut self, it: Typed) -> Result<Typed, Error> {
         self.settle(it, Text)
     }
 
@@ -485,7 +465,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     pub fn condition(&mut self, expr: &Expr, what: &str) -> Result<Exp, Error> {
         let it = self.expr(expr)?;
         if it.kind != Unknown && it.kind != Bool {
-            let message = format!("argument of {what} must be type boolean, not type {}", it.type_name());
+            let message = format!("argument of {what} must be type boolean, not type {}", it.kind.name());
             return Err(Error::new("42804", message).at(it.at));
         }
         Ok(self.settle(it, Bool)?.exp)
@@ -505,7 +485,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         if it.kind != Unknown {
             return Ok(it);
         }
-        let kind = if let Varchar(_) = kind { Varchar(None) } else { kind };
+        let kind = kind.plain();
         let exp = match it.exp {
             Exp::Const(Const(Value::Text(text))) => {
                 Exp::value(kind.parse(check_text(&text)?).map_err(|error| error.at(it.at))?)
@@ -517,8 +497,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                     let detail = format!("{} versus {}", known.name(), kind.name());
                     return Err(Error::new("42P08", message).detail(detail).at(it.at));
                 }
-                // PostgreSQL would take a numeric here, and what fits beside ours is a bigint.
-                self.work.context.params[number] = if kind == Numeric { Int8 } else { kind };
+                self.work.context.params[number] = kind;
                 it.exp
             }
             other => other,
@@ -531,17 +510,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     /// A value on its way into a column. `what` is "expression", or "default expression" for its definition.
-    pub fn assign(&mut self, mut it: Typed, column: &str, kind: Type, what: &str) -> Result<Exp, Error> {
-        if it.is_decimal {
-            match &it.exp {
-                _ if kind == Float8 => it.is_decimal = false,
-                // PostgreSQL's numeric would hold it, and then not fit into the column.
-                Exp::Const(Const(Value::Int(number))) if is_number(kind) && to_float(*number).abs() >= 9.3e18 => {
-                    return Err(kind.out_of_range());
-                }
-                _ => return Err(no_numeric(it.at)),
-            }
-        }
+    pub fn assign(&mut self, it: Typed, column: &str, kind: Type, what: &str) -> Result<Exp, Error> {
         if it.kind != Unknown && !can_store(it.kind, kind) {
             let types = format!("{} but {what} is of type {}", kind.name(), it.kind.name());
             let error = Error::new("42804", format!("column \"{column}\" is of type {types}"))
@@ -555,8 +524,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// The number in LIMIT or OFFSET, which `what` names. It can't depend on a row.
     pub fn count(&mut self, expr: &Expr, what: &str) -> Result<Exp, Error> {
-        let mut it = self.expr(expr)?;
-        settle_decimals(slice::from_mut(&mut it))?;
+        let it = self.expr(expr)?;
         if it.kind != Unknown && !can_store(it.kind, Int8) {
             let message = format!("argument of {what} must be type bigint, not type {}", it.kind.name());
             return Err(Error::new("42804", message).at(it.at));
@@ -585,7 +553,9 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let kind = if i32::try_from(*number).is_ok() { Int4 } else { Int8 };
                 Ok(Typed::new(Exp::value(Value::Int(*number)), kind, at))
             }
-            Node::Decimal(text) => Ok(decimal(text, at)),
+            Node::Decimal(text) => {
+                Ok(Typed::new(Exp::value(NUMERIC.parse(text).map_err(|error| error.at(at))?), NUMERIC, at))
+            }
             Node::Text(text) => Ok(Typed::new(Exp::value(Value::Text(text.clone().into())), Unknown, at)),
             Node::Param(number) => self.param(*number, at),
             Node::Column(table, name) => self.column(table.as_ref(), name),
@@ -645,7 +615,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Like(inner, pattern, not, any_case) => {
                 let args = [self.expr(inner)?, self.expr(pattern)?];
                 let operator = [["~~", "~~*"], ["!~~", "!~~*"]][*not as usize][*any_case as usize];
-                if args.iter().any(|arg| arg.is_decimal || arg.kind != Unknown && !arg.kind.is_text()) {
+                if args.iter().any(|arg| arg.kind != Unknown && !arg.kind.is_text()) {
                     return Err(no_operator(Some(&args[0]), operator, &args[1], at));
                 }
                 let [text, pattern] = args;
@@ -798,9 +768,6 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn minus(&mut self, inner: &Expr, at: usize) -> Result<Typed, Error> {
-        if let Node::Decimal(text) = &inner.node {
-            return Ok(decimal(&format!("-{text}"), at));
-        }
         let inner = self.expr(inner)?;
         if inner.kind == Unknown {
             return Err(unclear_operator("", "-", "unknown", at));
@@ -808,15 +775,15 @@ impl<'a, 'w> Binder<'a, 'w> {
         if !is_number(inner.kind) {
             return Err(no_operator(None, "-", &inner, at));
         }
-        let (kind, is_decimal) = (inner.kind, inner.is_decimal);
-        Ok(Typed { is_decimal, ..Typed::call(Op::Negate(kind), vec![inner.exp], kind, at) })
+        let kind = inner.kind.plain();
+        Ok(Typed::call(Op::Math(Math::Negate, kind), vec![inner.cast(kind, false).exp], kind, at))
     }
 
     /// Values that are compared with each other, all as one type
-    fn alike(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<(Vec<Exp>, Type), Error> {
+    fn alike(&mut self, args: Vec<Typed>, operator: &str, at: usize) -> Result<(Vec<Exp>, Type), Error> {
         let mut kind = Unknown;
         for arg in &args {
-            kind = match (kind, arg.kind) {
+            kind = match (kind, arg.kind.plain()) {
                 (_, Unknown) => kind,
                 (Unknown, other) => other,
                 (one, other) if one != other && one.is_text() && other.is_text() => Text,
@@ -828,9 +795,11 @@ impl<'a, 'w> Binder<'a, 'w> {
                 }
             };
         }
-        settle_decimals(&mut args)?;
         let kind = if matches!(kind, Unknown | Varchar(_)) { Text } else { kind };
         let exps = args.into_iter().map(|arg| match (arg.kind, kind) {
+            // What a numeric with a scale is kept as is all that counts here, and so an index on it is of use.
+            (Numeric(Some(_)), NUMERIC) => Ok(arg.exp),
+            _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(arg, kind)?.exp]).known()),
             // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
             (Date, Timestamp | Timestamptz) => Ok(Exp::Call(Op::Moment, vec![arg.exp])),
             _ => Ok(self.convert(arg, kind)?.exp),
@@ -860,13 +829,18 @@ impl<'a, 'w> Binder<'a, 'w> {
             _ if is_open(&left) || is_open(&right) => Text,
             _ => return Err(no_operator(Some(&left), "||", &right, at)),
         };
-        let mut args = [left, right];
-        settle_decimals(&mut args)?;
-        Ok(Typed::call(Op::Join, self.convert_all(args, kind)?, kind, at))
+        Ok(Typed::call(Op::Join, self.convert_all([left, right], kind)?, kind, at))
     }
 
     fn math(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
         let missing = || no_operator(Some(&left), sign(how), &right, at);
+        let math = match how {
+            Binary::Plus => Math::Plus,
+            Binary::Minus => Math::Minus,
+            Binary::Times => Math::Times,
+            Binary::Divide => Math::Divide,
+            _ => Math::Modulo,
+        };
         // What has no type takes the other's, except that a date has no sum with another date.
         let is_sum = how == Binary::Plus && (is_time(left.kind) || is_time(right.kind));
         let kinds = match (left.kind, right.kind) {
@@ -881,18 +855,14 @@ impl<'a, 'w> Binder<'a, 'w> {
         };
         let (op, kind, wanted) = match (how, kinds.0, kinds.1) {
             // PostgreSQL has this for a numeric, and not for a double precision.
-            (Binary::Modulo, Float8, _) | (Binary::Modulo, _, Float8) => {
-                let error = missing();
-                settle_decimals(&mut [left, right])?;
-                return Err(error);
-            }
+            (Binary::Modulo, Float8, _) | (Binary::Modulo, _, Float8) => return Err(missing()),
             (_, one, other) if is_number(one) && is_number(other) => {
-                let kind = if widens(one, other) { other } else { one };
-                (Op::Math(how, kind), kind, kind)
+                let kind = if widens(one, other) { other.plain() } else { one.plain() };
+                (Op::Math(math, kind), kind, kind)
             }
-            (Binary::Plus | Binary::Minus, Date, Int2 | Int4) => (Op::Math(how, Date), Date, Unknown),
+            (Binary::Plus | Binary::Minus, Date, Int2 | Int4) => (Op::Math(math, Date), Date, Unknown),
             (Binary::Plus, Int2 | Int4, Date) => {
-                return Ok(Typed::call(Op::Math(how, Date), vec![right.exp, left.exp], Date, at));
+                return Ok(Typed::call(Op::Math(math, Date), vec![right.exp, left.exp], Date, at));
             }
             (Binary::Minus, Date, Date) => (Op::Days, Int4, Date),
             (Binary::Minus, one, other) if is_time(one) && is_time(other) => {
@@ -900,41 +870,34 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             _ => return Err(missing()),
         };
-        if (how, kind) == (Binary::Divide, Numeric) {
-            let hint = "PostgreSQL gives a fraction here. Cast one side to double precision or to bigint.";
-            return Err(Error::unsupported("the division of a numeric").hint(hint).at(at));
-        }
-        let mut args = [left, right];
-        settle_decimals(&mut args)?;
         let mut exps = Vec::new();
-        for arg in args {
+        for arg in [left, right] {
             exps.push(if wanted == Unknown { arg.exp } else { self.convert(arg, wanted)?.exp });
         }
         Ok(Typed::call(op, exps, kind, at))
     }
 
     /// Values of which one is the answer, all as one type. PostgreSQL stays with the first type if it can.
-    pub fn same_type(&mut self, mut args: Vec<Typed>, what: &str) -> Result<(Vec<Exp>, Type), Error> {
+    pub fn same_type(&mut self, args: Vec<Typed>, what: &str) -> Result<(Vec<Exp>, Type), Error> {
         let mut kind = Unknown;
         for arg in &args {
-            kind = match (kind, arg.kind) {
+            kind = match (kind, arg.kind.plain()) {
                 (_, Unknown) => kind,
                 (Unknown, other) => other,
                 (Varchar(_), Type::Name) => Type::Name,
                 (one, other) if widens(other, one) => one,
                 (one, other) if widens(one, other) => other,
                 (one, _) => {
-                    let first = args.iter().find(|arg| arg.kind == one).unwrap_or(arg);
-                    let types = format!("{} and {}", first.type_name(), arg.type_name());
+                    let first = args.iter().find(|arg| arg.kind.plain() == one).unwrap_or(arg);
+                    let types = format!("{} and {}", first.kind.name(), arg.kind.name());
                     return Err(Error::new("42804", format!("{what} types {types} cannot be matched")).at(arg.at));
                 }
             };
         }
-        settle_decimals(&mut args)?;
         let kind = match kind {
             Unknown => Text,
-            // The length of a varchar(n) only stays if all of them have it.
-            Varchar(_) if args.iter().any(|arg| arg.kind != kind) => Varchar(None),
+            // The length of a varchar(n) and the digits of a numeric only stay if all of them have the same.
+            _ if args.iter().all(|arg| arg.kind == args[0].kind) => args[0].kind,
             _ => kind,
         };
         Ok((self.convert_all(args, kind)?, kind))
@@ -971,11 +934,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn cast(&mut self, inner: &Expr, kind: Type, at: usize) -> Result<Typed, Error> {
-        let mut inner = self.expr(inner)?;
-        if inner.is_decimal && kind == Float8 {
-            inner.is_decimal = false;
-        }
-        settle_decimals(slice::from_mut(&mut inner))?;
+        let inner = self.expr(inner)?;
         let inner = self.settle(inner, kind)?;
         if !can_cast(inner.kind, kind) {
             if matches!((inner.kind, kind), (Bytea, Int2 | Int4 | Int8) | (Int2 | Int4 | Int8, Bytea)) {
@@ -1007,21 +966,25 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok(it)
     }
 
-    fn function(&mut self, name: &str, mut args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
+    fn function(&mut self, name: &str, args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
         match (name, args.len()) {
             ("coalesce" | "greatest" | "least", 1..) => {
-                let op = if name == "coalesce" { Op::Coalesce } else { Op::Most(name == "greatest") };
                 let (args, kind) = self.same_type(args, &name.to_uppercase())?;
+                let op = if name == "coalesce" { Op::Coalesce } else { Op::Most(name == "greatest", kind) };
                 return Ok(Typed::call(op, args, kind, at));
             }
             ("nullif", 2) => {
                 let first = self.copy(&args[0])?;
                 let (args, kind) = self.alike(args, "=", at)?;
                 // PostgreSQL can compare most types of one sort as they are. Then the first one stays.
-                let stays = !matches!(first.kind, Unknown | Varchar(_)) && kind != Float8;
-                let (value, kind) = if stays { (first.exp, first.kind) } else { (args[0].clone(), kind) };
-                let args = vec![Exp::Call(Op::Compare(Binary::Equal), args), Exp::value(Value::Null), value];
-                return Ok(Typed::call(Op::Case, args, kind, at));
+                let stays = match first.kind {
+                    Unknown | Varchar(_) => false,
+                    Numeric(_) => kind == NUMERIC,
+                    _ => !matches!(kind, NUMERIC | Float8),
+                };
+                let value = if stays { first } else { self.settle(first, kind)?.cast(kind, false) };
+                let args = vec![Exp::Call(Op::Compare(Binary::Equal), args), Exp::value(Value::Null), value.exp];
+                return Ok(Typed::call(Op::Case, args, value.kind, at));
             }
             ("concat", 1..) | ("concat_ws", 2..) => {
                 let is_listed = name == "concat_ws";
@@ -1044,11 +1007,14 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             _ => {}
         }
-        settle_decimals(&mut args)?;
         if let ("pg_typeof", [it]) = (name, &args[..]) {
             return Ok(Typed::new(Exp::value(Value::Text(it.kind.name().into())), Text, at));
         }
-        let (args, (_, _, kind, op)) = self.choose(FUNCTIONS, name, args, at)?;
+        let on = |(_, math, count, kinds): &'static (_, Math, usize, &[Type])| {
+            kinds.iter().map(|kind| (vec![*kind; *count], *kind, Op::Math(*math, *kind)))
+        };
+        let numbers = MATH.iter().filter(|function| function.0 == name).flat_map(on);
+        let (args, (_, kind, op)) = self.choose(ways(FUNCTIONS, name).chain(numbers).collect(), name, args, at)?;
         Ok(match op {
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
             _ => Typed::call(op, args, kind, at),
@@ -1074,35 +1040,29 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// then text, double precision and timestamptz before others of their kind.
     pub fn choose(
         &mut self,
-        functions: &[Function],
+        mut ways: Vec<Way>,
         name: &str,
-        mut args: Vec<Typed>,
+        args: Vec<Typed>,
         at: usize,
-    ) -> Result<(Vec<Exp>, Function), Error> {
-        settle_decimals(&mut args)?;
-        let fits = |wanted: &[Type]| {
-            let fits = |(arg, kind): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *kind);
-            wanted.len() == args.len() && args.iter().zip(wanted).all(fits)
-        };
+    ) -> Result<(Vec<Exp>, Way), Error> {
         let score = |wanted: &[Type]| {
-            let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind == **kind).count();
+            let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind.plain() == **kind).count();
             (exact, wanted.iter().filter(|kind| matches!(kind, Text | Float8 | Timestamptz)).count())
         };
-        let found = || functions.iter().filter(|(other, wanted, ..)| *other == name && fits(wanted));
-        let best = found().map(|function| score(function.1)).max();
-        match found().filter(|function| Some(score(function.1)) == best).collect::<Vec<_>>()[..] {
-            [] => Err(no_function(name, &args, at)),
-            [(_, kinds, _, Op::Missing)] => {
-                let kinds: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
-                Err(Error::unsupported(format!("the function {name}({})", kinds.join(", "))).at(at))
-            }
-            [function] => {
-                let pairs = args.into_iter().zip(function.1);
-                let args = pairs.map(|(arg, kind)| Ok(self.convert(arg, *kind)?.exp));
-                Ok((args.collect::<Result<_, Error>>()?, *function))
-            }
-            _ => Err(unclear_function(name, &args, at)),
+        let fits = |(arg, kind): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *kind);
+        ways.retain(|(wanted, ..)| wanted.len() == args.len() && args.iter().zip(wanted).all(fits));
+        let best = ways.iter().map(|(wanted, ..)| score(wanted)).max();
+        ways.retain(|(wanted, ..)| Some(score(wanted)) == best);
+        let Some(way) = ways.pop() else { return Err(no_function(name, &args, at)) };
+        if !ways.is_empty() {
+            return Err(unclear_function(name, &args, at));
         }
+        if way.2 == Op::Missing {
+            let kinds: Vec<&str> = way.0.iter().map(|kind| kind.name()).collect();
+            return Err(Error::unsupported(format!("the function {name}({})", kinds.join(", "))).at(at));
+        }
+        let args = args.into_iter().zip(&way.0).map(|(arg, kind)| Ok(self.convert(arg, *kind)?.exp));
+        Ok((args.collect::<Result<_, Error>>()?, way))
     }
 
     fn aggregate(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
@@ -1118,8 +1078,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>();
         self.place = outside.0;
         self.places.truncate(outside.1);
-        let (what, args, kind) = self.total(call, args?, at)?;
-        let aggregate = Aggregate { what, args, distinct: call.distinct };
+        let (what, args, of, kind) = self.total(call, args?, at)?;
+        let aggregate = Aggregate { what, args, kind: of, distinct: call.distinct };
         // One that is there twice is only worked out once.
         let place = self.aggregates.iter().position(|other| *other == aggregate).unwrap_or_else(|| {
             self.aggregates.push(aggregate);
@@ -1129,28 +1089,27 @@ impl<'a, 'w> Binder<'a, 'w> {
             let what = format!("a query with more than {MOST_AGGREGATES} aggregates");
             return Err(Error::unsupported(what).at(at));
         }
-        Ok(Typed::new(Exp::Aggregate(place), kind, at))
+        // The least value of a numeric(p, s) is one of them, but its type has no digits any more.
+        Ok(Typed::new(Exp::Aggregate(place), kind, at).cast(kind.plain(), false))
     }
 
-    fn total(&mut self, call: &Call, mut args: Vec<Typed>, at: usize) -> Result<(Total, Vec<Exp>, Type), Error> {
+    /// What to work out of which values, their type, and the type of the result
+    fn total(&mut self, call: &Call, mut args: Vec<Typed>, at: usize) -> Result<(Total, Vec<Exp>, Type, Type), Error> {
         let name = &call.name.text[..];
         if call.star && name == "count" {
-            return Ok((Total::Rows, Vec::new(), Int8));
+            return Ok((Total::Rows, Vec::new(), Unknown, Int8));
         }
         if name == "count" && args.len() == 1 {
-            return Ok((Total::Count, vec![self.any(args.remove(0))?.exp], Int8));
+            let arg = self.any(args.remove(0))?;
+            return Ok((Total::Count, vec![arg.exp], arg.kind, Int8));
         }
-        settle_decimals(&mut args)?;
         let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
         let (what, wanted, kind) = match (name, &kinds[..]) {
-            ("sum", [Int2 | Int4]) => (Total::Sum(Int8), Int8, Int8),
-            ("sum", [Int8 | Numeric]) => (Total::Sum(Numeric), Numeric, Numeric),
-            ("sum", [Float8]) => (Total::Sum(Float8), Float8, Float8),
+            ("sum", [kind @ (Int2 | Int4)]) => (Total::Sum, *kind, Int8),
+            ("sum", [kind @ (Int8 | Numeric(_))]) => (Total::Sum, *kind, NUMERIC),
+            ("sum", [Float8]) => (Total::Sum, Float8, Float8),
             ("avg", [Float8]) => (Total::Average, Float8, Float8),
-            ("avg", [kind @ (Int2 | Int4 | Int8 | Numeric)]) => {
-                let what = format!("avg({}), which is a numeric in PostgreSQL,", kind.name());
-                return Err(Error::unsupported(what).hint("Write avg(x::float8) for a double precision.").at(at));
-            }
+            ("avg", [kind @ (Int2 | Int4 | Int8 | Numeric(_))]) => (Total::Average, *kind, NUMERIC),
             ("sum" | "avg", [Unknown]) => return Err(unclear_function(name, &args, at)),
             ("min" | "max", [kind]) if !matches!(kind, Bool | Uuid) => {
                 let kind = if *kind == Unknown { Text } else { *kind };
@@ -1163,7 +1122,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             _ => return Err(no_function(name, &args, at)),
         };
         let wanted = if wanted == Unknown { Text } else { wanted };
-        Ok((what, self.convert_all(args, wanted)?, kind))
+        Ok((what, self.convert_all(args, wanted)?, wanted, kind))
     }
 }
 

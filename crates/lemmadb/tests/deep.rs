@@ -71,7 +71,8 @@ fn long_lists_are_read_soon() {
     let (names, columns) = (list(""), list(" int"));
     let lists = [
         (format!("DROP TABLE IF EXISTS {names}"), "DROP TABLE"),
-        (format!("CREATE TABLE key (a int, UNIQUE ({names}))"), "cannot use more than 32 columns in an index"),
+        (format!("CREATE TABLE key (a int, UNIQUE ({names}))"), "column \"c0\" named in key does not exist"),
+        (format!("CREATE INDEX ON t ({names})"), "cannot use more than 32 columns in an index"),
         (format!("CREATE TABLE wide ({columns}, PRIMARY KEY ({names}))"), "tables can have at most 1600 columns"),
         (format!("SELECT a FROM t WHERE {}", vec!["(a = 1 OR a = 2) AND a < 9"; 50_000].join(" AND ")), "SELECT 1"),
         (format!("SET {} = 1", vec!["a"; 2_000_000].join(".")), "unrecognized configuration parameter"),

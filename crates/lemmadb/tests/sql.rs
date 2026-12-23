@@ -477,10 +477,6 @@ fn numbers_stay_in_their_type_or_are_refused() {
         ("70000::smallint", "22003 smallint out of range"),
         ("'2000-01-01'::date + (-2147483648)", "22008 date out of range"),
         ("1e300::float8 * 1e300::float8", "22003 value out of range: overflow"),
-        ("1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
-        ("1 + 1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
-        ("1 % 1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
-        ("1.5 % NULL", "0A000 the type numeric is not supported by LemmaDB yet"),
         ("2::float8 % 1.5", "42883 operator does not exist: double precision % numeric"),
         ("coalesce(true, 1.5)", "42804 COALESCE types boolean and numeric cannot be matched"),
         ("CASE WHEN true THEN true ELSE 1.5 END", "42804 CASE types numeric and boolean cannot be matched"),
@@ -489,43 +485,29 @@ fn numbers_stay_in_their_type_or_are_refused() {
     }
 }
 
-/// PostgreSQL's sum of bigints is a numeric. Here it has 64 bits, so what needs a fraction or more digits is refused.
+/// A caller of the library makes a numeric from its text, and has to give it back as it is kept.
 #[test]
-fn a_sum_of_bigints_is_a_numeric() {
+fn a_parameter_beside_a_numeric_is_one() {
     let mut me = Database::memory().connect();
-    run(&mut me, "CREATE TABLE sale (id int, cents bigint); INSERT INTO sale VALUES (1, 7), (2, 8)");
-    let types = "SELECT pg_typeof(sum(cents)), pg_typeof(sum(id)), pg_typeof(sum(cents) + 1), \
-        pg_typeof(coalesce(sum(cents), 0)), pg_typeof(sum(cents) * 1::float8) FROM sale";
-    assert_eq!(rows(&mut me, types), "numeric|bigint|numeric|numeric|double precision");
+    run(&mut me, "CREATE TABLE sale (id int, cents bigint, price numeric(8, 2)); INSERT INTO sale VALUES (1, 7, 1.5)");
+    let numeric = Type::named("numeric").unwrap();
+    let find = me.prepare("SELECT price FROM sale WHERE price = $1", &[]).unwrap();
     assert_eq!(
-        rows(&mut me, "SELECT sum(cents)::bigint / 2, sum(cents) / 2::float8, sum(id) / 2 FROM sale"),
-        "7|7.5|1"
+        (&find.params[..], find.columns.as_ref().unwrap()[0].kind.to_string()),
+        (&[numeric][..], "numeric(8,2)".into())
     );
-    // A parameter beside it is a bigint.
-    let find = me.prepare("SELECT sum(cents) FROM sale HAVING sum(cents) > $1", &[]).unwrap();
-    assert_eq!((&find.params[..], find.columns.unwrap()[0].kind), (&[Type::Int8][..], Type::Numeric));
-    let no_division = "0A000 the division of a numeric is not supported by LemmaDB yet";
-    for (sql, wanted) in [
-        ("sum(cents) / 2 FROM sale", no_division),
-        ("sum(cents) / count(*) FROM sale", no_division),
-        ("2 / (sum(cents) + 1) FROM sale", no_division),
-        ("s / 2 FROM (SELECT sum(cents) AS s FROM sale) AS x", no_division),
-        ("round(sum(cents)) FROM sale", "0A000 the function round(numeric) is not supported by LemmaDB yet"),
-        ("sqrt(sum(cents)) FROM sale", "0A000 the function sqrt(numeric) is not supported by LemmaDB yet"),
-        ("sum(cents) = '15.0' FROM sale", "0A000 a numeric in a text is not supported by LemmaDB yet"),
-        (
-            "sum(cents * 1000000000000000000) FROM sale",
-            "0A000 a numeric of more than 64 bits is not supported by LemmaDB yet",
-        ),
-        ("sum(cents)::boolean FROM sale", "42846 cannot cast type numeric to boolean"),
-        ("sum(cents) || 1 FROM sale", "42883 operator does not exist: numeric || integer"),
-        ("current_date + sum(cents) FROM sale", "42883 operator does not exist: date + numeric"),
-    ] {
-        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    let price = me.execute(&find, &[numeric.parse("1.50").unwrap()]).unwrap();
+    assert_eq!(price.text(0, 0).as_deref(), Some("1.50"));
+    let sum = me.prepare("SELECT sum(cents) FROM sale HAVING sum(cents) > $1", &[]).unwrap();
+    assert_eq!((&sum.params[..], sum.columns.as_ref().unwrap()[0].kind), (&[numeric][..], numeric));
+    // Digits that no group has, a zero in front, a number that lacks its places, and nothing at all
+    for wrong in [&[3, 16, 0, 0x9c, 0x40, 0, 0][..], &[3, 16, 0, 0, 0, 0, 0], &[3, 16, 0], &[]] {
+        let error = me.execute(&sum, &[Value::Text(wrong.to_vec())]).err().unwrap();
+        assert_eq!(error.to_string(), "ERROR 42804: parameter $1 is not a value of type numeric", "{wrong:?}");
     }
 }
 
-/// PostgreSQL has more names for the parts of a time, and gives a numeric with a fraction for some of them.
+/// PostgreSQL has more names for the parts of a time.
 #[test]
 fn some_parts_of_a_time_are_refused() {
     let mut me = Database::memory().connect();
@@ -533,9 +515,6 @@ fn some_parts_of_a_time_are_refused() {
         ("date_part('century', now())", "the unit \"century\""),
         ("date_trunc('mins', now())", "the unit \"mins\""),
         ("extract(julian FROM current_date)", "the unit \"julian\""),
-        ("extract(epoch FROM now())", "EXTRACT(epoch FROM x)"),
-        ("extract(second FROM now())", "EXTRACT(second FROM x)"),
-        ("extract(year FROM 'infinity'::date)", "the year of infinity"),
     ] {
         let wanted = format!("0A000 {wanted} is not supported by LemmaDB yet");
         assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");

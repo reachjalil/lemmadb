@@ -1,25 +1,5 @@
 -- Where LemmaDB answers unlike PostgreSQL on purpose. The two .out files beside this one show what each says.
 -- What LemmaDB doesn't have at all is not here. It says so by name, with the code 0A000.
--- There is no numeric. PostgreSQL gives that type to a number with a point, so LemmaDB refuses such a number
--- where nothing else says what it is, and doesn't read it as a double, which would be nearly right.
-SELECT 0.1 + 0.2;
- ?column? 
-----------
-      0.3
-(1 row)
-
-SELECT 1::numeric;
- numeric 
----------
-       1
-(1 row)
-
-SELECT 1.5::float8, 1.5 * 2::float8;
- float8 | ?column? 
---------+----------
-    1.5 |        3
-(1 row)
-
 -- -0 is stored as 0. The two are equal, and LemmaDB stores equal numbers alike, so that an index finds both.
 SELECT '-0'::float8, '-0'::float8 = 0 AS same;
  float8 | same 
@@ -34,33 +14,10 @@ SELECT '0x1.8p1'::float8;
       3
 (1 row)
 
--- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it has at most 64 bits.
-CREATE TABLE much (small int, large bigint);
-INSERT INTO much VALUES (1, 9223372036854775807), (2, 1);
-SELECT avg(small) FROM much;
-        avg         
---------------------
- 1.5000000000000000
-(1 row)
-
-SELECT avg(small::float8) FROM much;
- avg 
------
- 1.5
-(1 row)
-
-SELECT sum(large) FROM much WHERE small = 1;
-         sum         
----------------------
- 9223372036854775807
-(1 row)
-
-SELECT sum(large) FROM much;
-         sum         
----------------------
- 9223372036854775808
-(1 row)
-
+-- An index looks at the bytes that a value is kept as. Those of 1.0 and 1.00 differ in a numeric without a scale.
+CREATE TABLE much (small int, exact numeric);
+INSERT INTO much VALUES (1, 1.0), (2, 1.00);
+CREATE INDEX much_exact ON much (exact);
 -- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
 -- that promise. PostgreSQL can.
 BEGIN ISOLATION LEVEL SERIALIZABLE;
@@ -135,11 +92,11 @@ SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
 
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 EXPLAIN SELECT * FROM much WHERE small = 1;
-                                QUERY PLAN                                
---------------------------------------------------------------------------
- Bitmap Heap Scan on much  (cost=4.23..14.79 rows=10 width=12)
+                               QUERY PLAN                                
+-------------------------------------------------------------------------
+ Bitmap Heap Scan on much  (cost=4.20..13.67 rows=6 width=36)
    Recheck Cond: (small = 1)
-   ->  Bitmap Index Scan on much_small  (cost=0.00..4.23 rows=10 width=0)
+   ->  Bitmap Index Scan on much_small  (cost=0.00..4.20 rows=6 width=0)
          Index Cond: (small = 1)
 (4 rows)
 

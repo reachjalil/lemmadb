@@ -8,7 +8,9 @@ description: Add an SQL type to LemmaDB, such as time, interval or json. Covers 
 The engine has four kinds of value: NULL, boolean, 64-bit integer and a string of bytes. A type of SQL is a way to
 write its values as one of these, its image. **Two values have to compare as their images do**, and to be equal only
 if PostgreSQL says that they are. Then `=`, ORDER BY, DISTINCT and indexes are right without a change of the engine,
-and its theorems hold as they are. If no image does that, keep the values and refuse to compare them.
+and its theorems hold as they are. Some values are equal and print differently, as 1.0 and 1.00 do. What tells them
+apart goes to the end of the image then, and `Type::has_twins` and `Type::bare` in `types.rs` keep it out of each
+comparison. Only a key and an index are refused. If no image does any of that, keep the values and refuse to compare them.
 
 1. **Choose the image**, and add it to the table at the top of `crates/lemmadb/src/sql/types.rs`.
 2. **Name the type** there, in `Type` and in `TYPES`. Messages use the first of its names. PostgreSQL knows the rest:

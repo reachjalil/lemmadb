@@ -931,9 +931,18 @@
     {
       "id": "sql-numeric",
       "area": "sql",
+      "label": "tested",
+      "says": "Arithmetic with numeric gives every digit that PostgreSQL 18 gives, and as many of them.",
+      "means": "For the numbers in the tests and random ones, with + - * / and %, rounding, sums, means, roots, powers, exp and logarithms. A numeric whose type doesn't say how many digits are behind the point can't be in a key or an index, and is refused there by name.",
+      "theorems": [],
+      "tests": ["tests/sql/numeric.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
+    },
+    {
+      "id": "sql-more-types",
+      "area": "sql",
       "label": "missing",
-      "says": "There is no numeric with a fraction, so SELECT 0.1 is refused until it says 0.1::float8.",
-      "means": "Beside a double precision, or for a column of that type, 0.1 is read as one. An average of integers is refused too, which PostgreSQL gives as numeric. A sum of bigints is a numeric here too, but with 64 bits at most, and it can't be divided. There is no real, char(n), time, interval, json, array or enum either, and each is refused by its name.",
+      "says": "There is no real, char(n), time, interval, json, array or enum.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken for another type.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

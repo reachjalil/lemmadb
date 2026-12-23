@@ -204,8 +204,26 @@ SELECT extract(year FROM '0001-12-31 BC'::date), date_part('isoyear', '0001-01-0
       -1 |        -2 |     86400
 (1 row)
 
+SELECT extract(second FROM leaves), extract(milliseconds FROM leaves), extract(microseconds FROM leaves),
+    extract(epoch FROM leaves), extract(epoch FROM lands), extract(epoch FROM day) FROM trip ORDER BY id;
+  extract  |  extract  | extract  |       extract       |      extract      |   extract    
+-----------+-----------+----------+---------------------+-------------------+--------------
+  0.000000 |     0.000 |        0 |   1709195400.000000 | 1709195400.000000 |   1709164800
+ 59.999999 | 59999.999 | 59999999 |    946684799.999999 |  946677599.500000 |    946598400
+  0.000000 |     0.000 |        0 | -62135596800.000000 | 1719855000.000000 | -62135596800
+           |           |          |                     |                   |             
+(4 rows)
+
+SELECT extract(epoch FROM '1969-12-31 23:59:59.75'::timestamp), extract(epoch FROM '4714-11-24 BC'::date), extract(epoch FROM now()) > 1.7e9;
+  extract  |    extract    | ?column? 
+-----------+---------------+----------
+ -0.250000 | -210866803200 | t
+(1 row)
+
 SELECT extract(hour FROM day) FROM trip;
 ERROR:  0A000: unit "hour" not supported for type date
+SELECT extract(second FROM day) FROM trip;
+ERROR:  0A000: unit "second" not supported for type date
 SELECT pg_typeof(extract(year FROM now())), pg_typeof(date_part('year', now())), extract(year FROM now()) >= 2024;
  pg_typeof |    pg_typeof     | ?column? 
 -----------+------------------+----------
@@ -282,10 +300,11 @@ LINE 1: SELECT date_trunc('day', '2024-01-01');
 HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
 -- Of infinity, only what grows with the time is known.
 SELECT date_part('year', 'infinity'::date), date_part('month', 'infinity'::timestamp), date_part('epoch', '-infinity'::timestamptz),
-    extract(day FROM 'infinity'::date), date_trunc('day', '-infinity'::timestamp);
- date_part | date_part | date_part | extract | date_trunc 
------------+-----------+-----------+---------+------------
-  Infinity |           | -Infinity |         | -infinity
+    extract(day FROM 'infinity'::date), date_trunc('day', '-infinity'::timestamp), extract(year FROM 'infinity'::date),
+    extract(epoch FROM '-infinity'::timestamp), extract(isoyear FROM '-infinity'::date), extract(second FROM 'infinity'::timestamp);
+ date_part | date_part | date_part | extract | date_trunc | extract  |  extract  |  extract  | extract 
+-----------+-----------+-----------+---------+------------+----------+-----------+-----------+---------
+  Infinity |           | -Infinity |         | -infinity  | Infinity | -Infinity | -Infinity |        
 (1 row)
 
 -- The clock stands still inside a transaction.

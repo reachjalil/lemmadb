@@ -4,11 +4,11 @@
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::ast::{self, Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
-use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain};
+use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain, ways};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_true, size};
 use super::run::{Row, Work};
-use super::types::{Type, to_float};
+use super::types::{Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::plan;
@@ -16,8 +16,8 @@ use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
 use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
-use std::mem;
 use std::sync::Arc;
+use std::{iter, mem};
 
 /// All rows are kept in memory, so a query that makes more than this many at once is refused.
 const MOST_ROWS: usize = 10_000_000;
@@ -46,8 +46,7 @@ pub struct Query<'q> {
     sources: Vec<Source>,
     inputs: Vec<Input<'q>>,
     conditions: Vec<Condition<'q>>,
-    /// The keys of GROUP BY and the aggregates, if there is any of the two
-    groups: Option<(Vec<Exp>, Vec<Aggregate>)>,
+    groups: Option<Groups>,
     having: Option<Exp>,
     /// The columns of the answer, and behind them what only ORDER BY needs
     items: Vec<Exp>,
@@ -68,6 +67,14 @@ impl Query<'_> {
         }
         self
     }
+}
+
+/// The keys of GROUP BY and the aggregates, if there is any of the two
+struct Groups {
+    keys: Vec<Exp>,
+    /// The types of the keys. There are none for the last ones if they depend on the others.
+    kinds: Vec<Type>,
+    aggregates: Vec<Aggregate>,
 }
 
 struct Input<'q> {
@@ -209,7 +216,8 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
     let shown = outputs.len();
     let order = order(&mut binder, select, &mut outputs)?;
     binder.place = "GROUP BY";
-    let mut keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
+    let keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
+    let (mut keys, kinds): (Vec<Exp>, _) = keys.into_iter().map(|key| (key.exp, key.kind)).unzip();
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
     // The limits behind a UNION don't see its columns.
@@ -239,7 +247,7 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
             *exp = over_groups(exp, &keys, &sources, &places)?;
         }
         keys.iter_mut().chain(aggregates.iter_mut().flat_map(|it| &mut it.args)).for_each(plain);
-        query.groups = Some((keys, aggregates));
+        query.groups = Some(Groups { keys, kinds, aggregates });
     }
     query.items.iter_mut().chain(&mut query.having).for_each(plain);
     query.sources = sources;
@@ -269,7 +277,7 @@ fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Sou
             if args.iter().any(|arg| !arg.exp.is_fixed() && !matches!(arg.exp, Exp::Param(_))) {
                 return Err(Error::unsupported("a function in FROM that reads another table").at(name.at));
             }
-            let (args, (_, _, kind, _)) = binder.choose(SERIES, &name.text, args, name.at)?;
+            let (args, (_, kind, _)) = binder.choose(ways(SERIES, &name.text).collect(), &name.text, args, name.at)?;
             let label = alias.as_ref().unwrap_or(name);
             (&name.text[..], Reads::Series(args), vec![column(&label.text, kind)])
         }
@@ -320,7 +328,7 @@ fn set<'q>(work: &mut Work, kind: SetKind, selects: &'q [Select]) -> Result<(Vec
             for (at, (all, here)) in whole.iter_mut().zip(&mut columns).enumerate() {
                 let (mut both, kind) = binder.same_type(vec![all.clone(), here.clone()], &what)?;
                 *here = Typed { exp: both.remove(1), kind, ..here.clone() };
-                let before = mem::replace(all, Typed { exp: Exp::Column(at), kind, at: all.at, is_decimal: false });
+                let before = mem::replace(all, Typed { exp: Exp::Column(at), kind, at: all.at });
                 if before.kind != kind {
                     for (_, columns) in &mut parts {
                         columns[at] = binder.convert(columns[at].clone(), kind)?;
@@ -404,7 +412,7 @@ fn check_columns(count: usize) -> Result<(), Error> {
 fn all_of(source: &Source, at: usize) -> impl Iterator<Item = (String, Typed)> {
     let place = move |(column, it): (usize, &Column)| {
         let exp = Exp::Column(source.first + column);
-        (it.name.clone(), Typed { exp, kind: it.kind, at, is_decimal: false })
+        (it.name.clone(), Typed { exp, kind: it.kind, at })
     };
     source.columns.iter().enumerate().map(place)
 }
@@ -457,7 +465,7 @@ fn order(
     outputs: &mut Vec<(String, Typed)>,
 ) -> Result<Vec<(usize, bool)>, Error> {
     let shown = outputs.len();
-    let mut keys = Vec::new();
+    let (mut places, mut keys) = (Vec::new(), Vec::new());
     for entry in &select.order {
         let place = match item_named(binder, &mut outputs[..shown], &entry.expr, "ORDER BY")? {
             Some(place) => place,
@@ -482,16 +490,22 @@ fn order(
             }
         };
         // Rows that tie in an item still tie if it is named again.
-        if keys.iter().any(|(known, _)| *known == place) {
+        if places.contains(&place) {
             continue;
         }
+        places.push(place);
+        let it = outputs[place].1.clone();
+        let mut hidden = |op, kind| {
+            let exp = Exp::Call(op, vec![it.exp.clone()]);
+            outputs.push((String::new(), Typed { exp, kind, at: it.at }));
+            outputs.len() - 1
+        };
         // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
         if let Some(first) = entry.nulls_first.filter(|first| *first != entry.descending) {
-            let it = outputs[place].1.clone();
-            let is_null = Exp::Call(Op::IsNull, vec![it.exp.clone()]);
-            outputs.push((String::new(), Typed { exp: is_null, kind: Type::Bool, ..it }));
-            keys.push((outputs.len() - 1, first));
+            keys.push((hidden(Op::IsNull, Type::Bool), first));
         }
+        // 1.0 and 1.00 tie, so that the next key decides.
+        let place = if it.kind.has_twins() { hidden(Op::Bare(it.kind), Type::Bytea) } else { place };
         keys.push((place, entry.descending));
         check_columns(outputs.len())?;
     }
@@ -499,8 +513,8 @@ fn order(
 }
 
 /// The keys of GROUP BY. A name means a column of a table first, and then an item.
-fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) -> Result<Vec<Exp>, Error> {
-    let mut keys: Vec<Exp> = Vec::new();
+fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) -> Result<Vec<Typed>, Error> {
+    let mut keys: Vec<Typed> = Vec::new();
     for expr in group {
         let is_column = |name: &Name| binder.sources.iter().any(|it| it.columns.iter().any(|at| at.name == name.text));
         let place = match &expr.node {
@@ -514,8 +528,8 @@ fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) ->
         if key.exp.has(&|part| matches!(part, Exp::Aggregate(_))) {
             return Err(Error::new("42803", "aggregate functions are not allowed in GROUP BY").at(key.at));
         }
-        if !keys.contains(&key.exp) {
-            keys.push(key.exp);
+        if keys.iter().all(|other| other.exp != key.exp) {
+            keys.push(key);
             check_columns(keys.len())?;
         }
     }
@@ -781,6 +795,16 @@ fn bytes_of(row: &[Value]) -> usize {
     2 * size_of::<Row>() + row.iter().map(bytes).sum::<usize>()
 }
 
+/// The values of a row as a key of a hash table, where equal rows have the same. This needs the types of the values,
+/// but for the last ones if they depend on the others.
+fn same(row: &[Value], kinds: &[Type]) -> Option<Vec<u8>> {
+    if !kinds.iter().any(|kind| kind.has_twins()) {
+        return encode_row(row);
+    }
+    let kinds = kinds.iter().copied().chain(iter::repeat(Type::Unknown));
+    encode_row(&row.iter().zip(kinds).map(|(value, kind)| kind.bare(value)).collect::<Row>())
+}
+
 /// The values that expressions give for a row, as a key of a hash table. `None` if one is NULL, which equals nothing
 fn key_of(exps: &[Exp], row: &[Value], limits: &Limits) -> Result<Option<Vec<u8>>, Error> {
     let values = exps.iter().map(|exp| exp.eval(row, limits)).collect::<Result<Row, _>>()?;
@@ -946,7 +970,7 @@ impl Work<'_> {
                 });
                 self.kept_rows(rows, |row| row, &alone())
             }
-            Reads::Set(kind, is_all, parts) => self.set(*kind, *is_all, parts),
+            Reads::Set(kind, is_all, parts) => self.set(*kind, *is_all, parts, &kinds_of(&source.columns)),
             Reads::Values(rows) => {
                 self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
                 rows.iter().map(|row| self.values(&Vec::new(), row)).collect()
@@ -955,7 +979,7 @@ impl Work<'_> {
     }
 
     /// The rows that UNION, INTERSECT or EXCEPT makes of those of its queries. Without ALL, each of them is there once.
-    fn set(&mut self, kind: SetKind, is_all: bool, parts: &[Part]) -> Result<Vec<Row>, Error> {
+    fn set(&mut self, kind: SetKind, is_all: bool, parts: &[Part], kinds: &[Type]) -> Result<Vec<Row>, Error> {
         let mut lines = vec![match kind {
             SetKind::Union => "Append".to_string(),
             _ => format!("HashSetOp {kind:?}{}", if is_all { " All" } else { "" }),
@@ -971,7 +995,7 @@ impl Work<'_> {
             if at == 0 || kind == SetKind::Union {
                 rows.extend(found);
             } else {
-                rows = self.compared(rows, found, kind == SetKind::Intersect, is_all)?;
+                rows = self.compared(rows, found, kinds, kind == SetKind::Intersect, is_all)?;
             }
             if rows.len() > MOST_ROWS {
                 return Err(too_many());
@@ -980,7 +1004,7 @@ impl Work<'_> {
         }
         self.step(|| lines);
         if !is_all {
-            rows = distinct(rows, parts[0].items.len(), &self.limits)?;
+            rows = distinct(rows, kinds, &self.limits)?;
             if kind == SetKind::Union {
                 self.step(|| vec!["Unique".to_string()]);
             }
@@ -990,16 +1014,23 @@ impl Work<'_> {
 
     /// Those of the rows that are among the others too, or those that aren't. With ALL, each of the others only counts
     /// for one row.
-    fn compared(&self, rows: Vec<Row>, others: Vec<Row>, is_there: bool, is_all: bool) -> Result<Vec<Row>, Error> {
+    fn compared(
+        &self,
+        rows: Vec<Row>,
+        others: Vec<Row>,
+        kinds: &[Type],
+        is_there: bool,
+        is_all: bool,
+    ) -> Result<Vec<Row>, Error> {
         let mut counts = HashMap::new();
         for row in others {
             self.limits.check()?;
-            *counts.entry(encode_row(&row)).or_insert(0) += 1;
+            *counts.entry(same(&row, kinds)).or_insert(0) += 1;
         }
         let mut kept = Vec::new();
         for row in rows {
             self.limits.check()?;
-            let count = counts.get_mut(&encode_row(&row)).filter(|count| **count > 0);
+            let count = counts.get_mut(&same(&row, kinds)).filter(|count| **count > 0);
             if count.is_some() == is_there {
                 kept.push(row);
             }
@@ -1238,9 +1269,11 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
     limits.check()?;
     if aggregate.distinct {
         let args = rows.iter().map(|row| copy_row(&row[first..first + aggregate.args.len()])).collect();
-        let mut rows = distinct(args, aggregate.args.len(), limits)?;
+        // Only the first one can be a numeric.
+        let kinds = [aggregate.kind, Type::Text];
+        let mut rows = distinct(args, &kinds[..aggregate.args.len()], limits)?;
         // PostgreSQL finds equal values by sorting them. It shows in the order of texts, and in how a sum is rounded.
-        if matches!(aggregate.what, Total::Join | Total::Average | Total::Sum(Type::Float8)) {
+        if aggregate.what == Total::Join || aggregate.kind == Type::Float8 {
             for column in (0..aggregate.args.len()).rev() {
                 rows = sort_by(rows, column, false);
             }
@@ -1251,16 +1284,23 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
     Ok(match aggregate.what {
         Total::Rows => Value::Int(rows.len() as i64),
         Total::Count => Value::Int(count_sum(rows, first).0 as i64),
+        Total::Least | Total::Greatest if aggregate.kind.has_twins() => {
+            // Of 1.0 and 1.00, PostgreSQL gives the one that comes last.
+            let loses = if aggregate.what == Total::Least { 2 } else { 0 };
+            let better = |best, next| if aggregate.kind.compare(next, best) == loses { best } else { next };
+            known().map(|row| &row[first]).reduce(better).map_or(Value::Null, copy_value)
+        }
         Total::Least => min_max(rows, first).0,
         Total::Greatest => min_max(rows, first).1,
-        Total::Sum(Type::Float8) | Total::Average => {
-            let numbers = known().filter_map(|row| as_float(&row[first]));
-            return sum_of(numbers, aggregate.what == Total::Average);
+        Total::Sum | Total::Average => {
+            let values = known().map(|row| &row[first]);
+            let is_mean = aggregate.what == Total::Average;
+            match aggregate.kind {
+                Type::Float8 => return sum_of(values.filter_map(as_float), is_mean),
+                Type::Numeric(_) => return sum_of_numerics(values, aggregate.kind, is_mean, limits),
+                kind => return sum_of_integers(rows, first, kind, is_mean),
+            }
         }
-        Total::Sum(kind) => match count_sum(rows, first) {
-            (_, _, true) => return Err(kind.out_of_range()),
-            (_, sum, _) => sum.map_or(Value::Null, Value::Int),
-        },
         Total::Join => {
             let mut text: Option<Vec<u8>> = None;
             for row in known() {
@@ -1279,12 +1319,16 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
     })
 }
 
-/// The first row of all that have the same values in their first columns
-fn distinct(rows: Vec<Row>, columns: usize, limits: &Limits) -> Result<Vec<Row>, Error> {
+fn kinds_of(columns: &[Column]) -> Vec<Type> {
+    columns.iter().map(|column| column.kind).collect()
+}
+
+/// The first row of all that have equal values in their first columns, which have these types
+fn distinct(rows: Vec<Row>, kinds: &[Type], limits: &Limits) -> Result<Vec<Row>, Error> {
     let (mut seen, mut first) = (HashSet::new(), Vec::new());
     for row in rows {
         limits.check()?;
-        if encode_row(&row[..columns]).is_none_or(|key| seen.insert(key)) {
+        if same(&row[..kinds.len()], kinds).is_none_or(|key| seen.insert(key)) {
             first.push(row);
         }
     }
@@ -1293,6 +1337,36 @@ fn distinct(rows: Vec<Row>, columns: usize, limits: &Limits) -> Result<Vec<Row>,
 
 fn as_float(value: &Value) -> Option<f64> {
     if let Value::Int(kept) = value { Some(to_float(*kept)) } else { None }
+}
+
+/// The sum or the mean of numerics
+fn sum_of_numerics<'v>(
+    values: impl Iterator<Item = &'v Value>,
+    kind: Type,
+    is_mean: bool,
+    limits: &Limits,
+) -> Result<Value, Error> {
+    let mut sum = numeric::Sum::default();
+    for value in values {
+        limits.check()?;
+        if let Value::Text(kept) = value {
+            sum.add(kind.number(kept));
+        }
+    }
+    sum.result(is_mean)
+}
+
+/// The sum or the mean of the integers in a column, which are of this type. The sum of bigints is a numeric.
+fn sum_of_integers(rows: &[Row], column: usize, kind: Type, is_mean: bool) -> Result<Value, Error> {
+    let whole = |row: &Row| if let Value::Int(number) = row[column] { i128::from(number) } else { 0 };
+    match count_sum(rows, column) {
+        (_, None, false) => Ok(Value::Null),
+        (_, sum, _) if !is_mean && kind != Type::Int8 => sum.map(Value::Int).ok_or_else(|| Type::Int8.out_of_range()),
+        (count, sum, _) => {
+            let sum = sum.map_or_else(|| rows.iter().map(whole).sum(), i128::from);
+            numeric::Sum::of(count, sum).result(is_mean)
+        }
+    }
 }
 
 /// The sum or the mean of floats. It is an error if numbers that are finite lead out of the range at any step.
@@ -1355,7 +1429,8 @@ impl Work<'_> {
     }
 
     /// One row for each group: the keys, and what each aggregate gives. Groups are in the order of their first rows.
-    fn group(&mut self, rows: Vec<Row>, keys: &[Exp], aggregates: &[Aggregate]) -> Result<Vec<Row>, Error> {
+    fn group(&mut self, rows: Vec<Row>, groups: &Groups) -> Result<Vec<Row>, Error> {
+        let Groups { keys, kinds, aggregates } = groups;
         let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
         let needed: Vec<Exp> = keys.iter().chain(args).cloned().collect();
         let rows = self.project(rows, &needed)?;
@@ -1368,7 +1443,7 @@ impl Work<'_> {
             for mut key in rows {
                 self.limits.check()?;
                 let args = key.split_off(keys.len());
-                let place = *places.entry(encode_row(&key)).or_insert(groups.len());
+                let place = *places.entry(same(&key, kinds)).or_insert(groups.len());
                 if place == groups.len() {
                     groups.push((key, Vec::new()));
                 }
@@ -1544,14 +1619,14 @@ impl Work<'_> {
 
     /// The rows of a query up to HAVING, which are groups if there are any
     fn grouped(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
-        let Some((keys, aggregates)) = &query.groups else { return self.rows_of(query) };
-        if keys.is_empty()
-            && let Some(row) = self.ends(query, aggregates)
+        let Some(groups) = &query.groups else { return self.rows_of(query) };
+        if groups.keys.is_empty()
+            && let Some(row) = self.ends(query, &groups.aggregates)
         {
             return Ok(vec![row]);
         }
         let rows = self.rows_of(query)?;
-        let rows = self.group(rows, keys, aggregates)?;
+        let rows = self.group(rows, groups)?;
         self.step(|| group_lines(query.select));
         Ok(rows)
     }
@@ -1566,7 +1641,7 @@ impl Work<'_> {
         }
         rows = self.project(rows, &query.items)?;
         if query.select.distinct {
-            rows = distinct(rows, query.columns.len(), &self.limits)?;
+            rows = distinct(rows, &kinds_of(&query.columns), &self.limits)?;
             self.step(|| vec!["Unique".to_string()]);
         }
         // Sorting keeps the order of rows that tie, so the last key goes first.

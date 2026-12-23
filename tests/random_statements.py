@@ -6,6 +6,7 @@ looked at first. So what is written here has one answer, whatever way a database
 - An expression either can't fail, or it is the only one of its statement that can.
 - LIMIT comes with an ORDER BY of everything that is shown.
 - A sum of doubles adds numbers that a double holds exactly.
+- 1.5 and 1.50 are equal, and only one of them is shown for a group. So where it could be either, `even` rounds it.
 """
 import datetime
 import re
@@ -18,6 +19,8 @@ VALUES = {
     "smallint": ["0", "1", "2", "3", "-1", "32767", "-32768"],
     "integer": ["0", "1", "2", "3", "-1", "7", "2147483647", "-2147483648"],
     "bigint": ["0", "1", "2", "3", "-1", "3000000000", "9223372036854775807", "-9223372036854775808"],
+    "numeric": ["0", "1.5", "1.50", "-2.25", "100", "0.0001", "12345678901234567890.5", "NaN", "Infinity", "-Infinity"],
+    "numeric(8,3)": ["0", "1.5", "-2.25", "100", "0.001", "-0.0005", "99999.999", "NaN"],
     "double precision": ["0", "0.5", "1.5", "-2.25", "100", "NaN", "Infinity", "-Infinity"],
     "text": ["", "a", "ab", "b", "B", "a ", "é", "%", "a_b", "it's", "日本", "NULL"],
     "varchar(4)": ["", "a", "ab", "b", "éé", "a  ", "abcd"],
@@ -30,11 +33,13 @@ VALUES = {
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
 }
 WHOLE = ["smallint", "integer", "bigint"]
+EXACT = ["numeric", "numeric(8,3)"]
+NUMBERS = WHOLE + EXACT + ["double precision"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
 PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
 FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
-KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "double precision"]
+KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "numeric(8,3)", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 
 
@@ -88,10 +93,17 @@ class Writer:
             return f"?{len(self.params) - 1}?" + ("" if settled else f"::{kind}")
         if value is None:
             return "NULL" if settled else f"NULL::{kind}"
-        if kind == "integer" and self.some(0.7):
+        if kind in ("integer", "numeric") and value[-1].isdigit() and self.some(0.7):
+            # Without a point it would be an integer.
+            value = value if kind == "integer" or "." in value else f"{value}."
             return value if value[0] != "-" else f"({value})"
         quoted = "'" + value.replace("'", "''") + "'"
         return quoted if settled and self.some(0.6) else f"{quoted}::{kind}"
+
+    def decimal(self):
+        """Any digits, since the number of those in a quotient depends on both of its operands"""
+        before, behind = (str(self.rng.randrange(10 ** self.rng.randint(0, 25))) for _ in range(2))
+        return f"{before}.{behind.zfill(self.rng.randint(0, 30))}"
 
     def column(self, kinds):
         names = [name for name, kind in self.scope if kind in kinds]
@@ -105,13 +117,14 @@ class Writer:
 
     def subquery(self, kinds, one=False):
         """The values of a column with one of these types, or the first of them. No column around it is in it."""
-        found = [(table, name) for table in self.tables for name, kind in table.columns if kind in kinds]
+        found = [(table, name, kind) for table in self.tables for name, kind in table.columns if kind in kinds]
         if not found:
             return f"(SELECT {self.literal(self.rng.choice(kinds))})"
         if not one and self.some(0.15):
             return f"({self.values([self.rng.choice(kinds)])})"
         outer = self.scope
-        table, name = self.rng.choice(found)
+        table, name, kind = self.rng.choice(found)
+        name = self.even(kind, name) if one else name
         self.scope = table.columns
         distinct, by = self.rng.choice([("", ""), ("", ""), ("DISTINCT ", ""), ("", f" GROUP BY {name}")])
         order = f" ORDER BY {name}{self.rng.choice(['', ' DESC'])}" if one or self.some(0.3) else ""
@@ -129,6 +142,10 @@ class Writer:
         rows = [", ".join(map(one, kinds)) for _ in range(self.rng.randint(1, 4))]
         self.scope = outer
         return f"VALUES ({'), ('.join(rows)})"
+
+    def even(self, kind, text):
+        """An expression that shows equal numbers alike"""
+        return f"round({text}, 3)" if kind == "numeric" else text
 
     # ---- Expressions that can't fail
 
@@ -155,7 +172,19 @@ class Writer:
                         lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
                         lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer"],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
+            # None of these makes a number larger or gives it more and more digits, however often it is stored again.
+            "numeric": [lambda: f"(({some()} {rng.choice('+-')} {self.atom(kind)}) / 2)", lambda: f"({some()} % 7)",
+                        lambda: f"{self.safe(rng.choice(NUMBERS), depth - 1)}::numeric", lambda: f"-({some()})",
+                        lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs', 'trunc', 'sign'])}({some()})",
+                        lambda: f"{rng.choice(['round', 'trunc'])}({some()}, {rng.randint(-2, 4)})",
+                        lambda: f"{rng.choice(['sqrt', 'ln', 'log'])}(abs({some()}) + 1)",
+                        lambda: f"exp({some()} % 7)", lambda: f"power(abs({some()}), {rng.choice(['0', '0.5', '1.'])})",
+                        lambda: f"extract({rng.choice([*PARTS, 'epoch'])} FROM {self.time(depth - 1)})"],
+            "numeric(8,3)": [lambda: f"(({some()} + {self.atom(kind)}) / 2)::{kind}",
+                             lambda: f"({some()} * {rng.choice(['0.1', '0.999', '-1'])})::{kind}",
+                             lambda: f"({self.atom('integer')} / 100000.0)::{kind}"],
             "double precision": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})",
+                                 lambda: f"{self.safe(rng.choice(EXACT), depth - 1)}::double precision",
                                  lambda: f"{self.safe('integer', depth - 1)}::double precision",
                                  lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs', 'trunc', 'sign'])}({some()})",
                                  lambda: f"sqrt(abs({some()}))",
@@ -190,8 +219,8 @@ class Writer:
         left = name if name and self.some(0.7) else self.safe(kind, depth)
         # A bare literal takes its type from a column beside it.
         right = self.literal(kind, 0.05, settled=left == name) if self.some(0.6) else self.safe(kind, depth)
-        if kind in WHOLE and self.some(0.2):
-            right = self.safe(rng.choice(WHOLE + ["double precision"]), depth)
+        if kind in NUMBERS and self.some(0.2):
+            right = self.safe(rng.choice(NUMBERS), depth)
         ways = [
             lambda: f"{left} {rng.choice(COMPARED)} {right}",
             lambda: f"{left} IS {rng.choice(['', 'NOT '])}NULL",
@@ -205,7 +234,7 @@ class Writer:
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
         if self.can_ask and self.some(0.1):
-            same = WHOLE if kind in WHOLE else [kind]
+            same = NUMBERS if kind in NUMBERS else [kind]
             ways = [lambda: f"{left} {rng.choice(['', 'NOT '])}IN {self.subquery(same)}",
                     lambda: f"EXISTS {self.subquery(list(VALUES))}"]
         return rng.choice([ways[0], *ways])()
@@ -238,12 +267,31 @@ class Writer:
         text = self.column(["text", "varchar(4)"])
         if text and self.some(0.15):
             return f"{text}::integer"
-        double = self.column(["double precision"])
-        if double and self.some(0.15):
-            return f"{double}::bigint"
+        broken = self.column(["double precision", "numeric"])
+        if broken and self.some(0.15):
+            return f"{broken}::bigint"
+        exact = self.column(EXACT)
+        if exact and self.some(0.3):
+            other = self.column(EXACT) if self.some(0.4) else rng.choice([self.literal("numeric", 0), self.decimal()])
+            return rng.choice([f"{exact} {rng.choice('+-*/%')} {other}", f"div({exact}, {other})", f"sqrt({exact})",
+                               f"({exact} * {other} * 999)::numeric(8,3)", f"ln({exact})", f"power({exact}, 1.5)"])
         if self.some(0.1):
             return f"{name}::smallint"
         return rng.choice(ways)
+
+    def calculate(self):
+        """Numerics of any length, since each result has as many digits as a rule of PostgreSQL says. None can fail."""
+        rng = self.rng
+        some = self.decimal
+        less = lambda: f"{rng.randrange(20)}.{rng.randrange(10 ** rng.randint(0, 20))}"
+        ways = [
+            lambda: f"{some()} {rng.choice('+-*')} {some()}", lambda: f"{some()} {rng.choice('/%')} {some()}1",
+            lambda: f"div({some()}, {some()}1)", lambda: f"{rng.choice(['round', 'trunc'])}({some()}, {rng.randint(-5, 25)})",
+            lambda: f"{rng.choice(['sqrt', 'ln', 'log'])}({some()}1)", lambda: f"log({some()}2, {some()}1)",
+            lambda: f"exp({rng.choice(['', '-'])}{less()})", lambda: f"power({less()}1, {rng.choice(['', '-'])}{less()})",
+            lambda: f"power({less()}1, {rng.randint(-99, 99)})",
+        ]
+        return Step(f"SELECT {', '.join(rng.choice(ways)() for _ in range(5))}")
 
     # ---- Tables
 
@@ -273,13 +321,13 @@ class Writer:
             words += " NOT NULL"
         if self.some(0.2):
             words += f" CHECK ({self.mild(name, kind)})"
-        if self.some(0.15):
+        if self.some(0.15) and kind != "numeric":
             table.keys.append([name])
             words += " UNIQUE"
         return words
 
     def table_words(self, table):
-        words, names = [], [name for name, _ in table.columns]
+        words, names = [], self.keyed(table)
         if len(names) > 2 and self.some(0.3):
             key = self.rng.sample(names, 2)
             table.keys.append(key)
@@ -288,6 +336,10 @@ class Writer:
             self.scope = table.columns
             words.append(f"{'CONSTRAINT rule ' if self.some(0.5) else ''}CHECK ({self.condition(1)} OR a > 3)")
         return words
+
+    def keyed(self, table):
+        """The columns that an index can have"""
+        return [name for name, kind in table.columns if kind != "numeric"]
 
     def mild(self, name, kind):
         """A check that most values pass, since a table without rows shows little."""
@@ -298,7 +350,7 @@ class Writer:
         return self.create_index_on(self.rng.choice(self.tables), unique=self.some(0.25))
 
     def create_index_on(self, table, unique):
-        names = [name for name, _ in table.columns]
+        names = self.keyed(table)
         key = self.rng.sample(names, self.rng.randint(1, min(2, len(names))))
         # If this fails the key isn't there. Then the statements are only more careful than they need to be.
         (table.keys if unique else table.indexes).append(key)
@@ -377,7 +429,7 @@ class Writer:
         table, source = rng.choice(self.tables), rng.choice(self.tables)
         self.scope = source.columns
         columns = [c for c in table.columns if c[0] not in table.counted]
-        items = ", ".join(self.safe(kind, 1) for _, kind in columns)
+        items = ", ".join(self.even(kind, self.safe(kind, 1)) for _, kind in columns)
         order = ", ".join(str(n + 1) for n in range(len(columns)))
         return Step(f"INSERT INTO {table.name} ({', '.join(name for name, _ in columns)}) SELECT {items}"
                     f" FROM {source.name} WHERE {self.condition(1)} ORDER BY {order}")
@@ -452,7 +504,8 @@ class Writer:
         rng = self.rng
         table = rng.choice(self.tables)
         self.scope = table.columns
-        items = [self.safe(rng.choice(table.columns)[1], rng.randint(0, 2)) for _ in range(rng.randint(1, 3))]
+        kinds = [rng.choice(table.columns)[1] for _ in range(rng.randint(1, 3))]
+        items = [self.even(kind, self.safe(kind, rng.randint(0, 2))) for kind in kinds]
         where, order, keys, limit = self.filter(table), "", (), ""
         special = rng.choice(["", "limit", "limit", "item", "item", "where"])
         if special == "item":
@@ -479,7 +532,8 @@ class Writer:
             words[-1] += rng.choice(["", "", "", "", " NULLS FIRST", " NULLS LAST"])
         limit = f" LIMIT {rng.randint(0, 5)}" if self.some(0.7) else ""
         limit += f" OFFSET {rng.randint(0, 3)}" if self.some(0.2) else ""
-        return Step(f"SELECT {', '.join(name for name, _ in columns)} FROM {table.name}{self.bounds(columns)}"
+        items = [self.even(kind, name) for name, kind in columns]
+        return Step(f"SELECT {', '.join(items)} FROM {table.name}{self.bounds(columns)}"
                     f" ORDER BY {', '.join(words)}{limit}", keys=tuple(range(len(columns))))
 
     def everything(self, table):
@@ -491,28 +545,30 @@ class Writer:
         name = self.column([kind])
         ways = ["count(*)", f"count({name})", f"count(DISTINCT {name})"]
         if kind not in ("boolean", "uuid"):
-            ways += [f"min({name})", f"max({name})"]
+            ways += [self.even(kind, f"min({name})"), self.even(kind, f"max({name})")]
         if kind == "boolean":
             ways += [f"bool_and({name})", f"bool_or({name})"]
-        if kind in ("smallint", "integer", "double precision"):
-            ways += [f"sum({name})", f"sum({name})", f"sum(DISTINCT {name})"]
-        if kind == "bigint":  # The sum of the whole ones could have more than 64 bits, and LemmaDB refuses that.
-            ways += [f"sum({name} / 1000)"] * 2
-        if kind == "double precision":
-            ways += [f"avg({name})"]
+        if kind in NUMBERS:
+            ways += [f"sum({name})", f"avg({name})"]
+            ways.append(self.even(kind, f"{rng.choice(['sum', 'avg'])}(DISTINCT {name})"))
         return rng.choice(ways)
 
     def select_groups(self):
         rng = self.rng
         table = rng.choice(self.tables)
         self.scope = table.columns
-        groups = [self.safe(rng.choice(table.columns)[1], rng.randint(0, 1)) for _ in range(rng.randint(0, 2))]
+        groups = [self.even(kind, self.safe(kind, rng.randint(0, 1)))
+                  for _, kind in rng.choices(table.columns, k=rng.randint(0, 2))]
+        exact = self.column(["numeric"])
+        by = [str(n + 1) for n in range(len(groups))]
+        if exact and self.some(0.5):
+            groups, by = [self.even("numeric", exact), *groups], [exact, *(str(n + 2) for n in range(len(groups)))]
         items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
         ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid")]
         if ends and not groups and self.some(0.5):  # An index may have these at its ends.
             items = [f"{rng.choice(['min', 'max'])}({rng.choice(ends)})" for _ in items]
         order, keys = self.order(len(items), everything=True) if self.some(0.5) else ("", ())
-        by = f" GROUP BY {', '.join(str(n + 1) for n in range(len(groups)))}" if groups else ""
+        by = f" GROUP BY {', '.join(by)}" if groups else ""
         having = f" HAVING {self.aggregate()} IS NOT NULL" if self.some(0.1) else ""
         having = having or (" HAVING count(*) > 1" if self.some(0.2) else "")
         limit = f" LIMIT {rng.randint(1, 4)}" if order and self.some(0.4) else ""
@@ -535,7 +591,7 @@ class Writer:
             if way in (" JOIN", " LEFT JOIN"):
                 text += f" ON {self.pair(before, here)}"
         self.scope = everything
-        items = [rng.choice(self.scope)[0] for _ in range(rng.randint(1, 4))]
+        items = [self.even(kind, name) for name, kind in rng.choices(self.scope, k=rng.randint(1, 4))]
         order, keys = self.order(len(items), everything=True) if self.some(0.6) else ("", ())
         limit = f" LIMIT {rng.randint(1, 9)}" if order and self.some(0.4) else ""
         where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
@@ -572,7 +628,7 @@ class Writer:
             if not items or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
                 table = rng.choice(self.tables)
                 self.scope = table.columns
-                items = [self.beside(kind) for kind in kinds]
+                items = [self.even(kind, self.beside(kind)) for kind in kinds]
             one = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
             text += f"({one})" if self.some(0.2) else one
         order, keys = self.order(len(kinds), everything=True) if self.some(0.5) else ("", ())
@@ -589,7 +645,8 @@ class Writer:
 
     def pair(self, before, here):
         """A condition between two sides of a join, most often that two columns are equal."""
-        pairs = [(left, right) for left, a in before for right, b in here if a == b or (a in WHOLE and b in WHOLE)]
+        alike = lambda a, b: a == b or a in NUMBERS and b in NUMBERS
+        pairs = [(left, right) for left, a in before for right, b in here if alike(a, b)]
         if not pairs or self.some(0.1):
             return self.condition(1)
         if self.some(0.15):
@@ -615,6 +672,7 @@ class Writer:
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
         ways += [self.select_groups] * 3 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
+        ways += [self.calculate]
         extended = self.some(0.35)
         self.params = [] if extended else None
         self.can_ask = True
@@ -675,6 +733,8 @@ def binary(kind, value):
         return None
     if kind in WHOLE:
         return struct.pack({"smallint": "!h", "integer": "!i", "bigint": "!q"}[kind], int(value))
+    if kind in EXACT:
+        return groups(value)
     if kind == "double precision":
         return struct.pack("!d", float(value))
     if kind == "boolean":
@@ -689,3 +749,16 @@ def binary(kind, value):
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
         return struct.pack("!q", since // datetime.timedelta(microseconds=1))
     return value.encode()
+
+
+def groups(value):
+    """A numeric in the binary format: how many groups of four digits there are, the power of 10,000 that the first
+    one counts, the sign, how many digits are behind the point, and the groups. Zeros can stand at both ends."""
+    others = {"NaN": 0xC000, "Infinity": 0xD000, "-Infinity": 0xF000}
+    if value in others:
+        return struct.pack("!hhHh", 0, 0, others[value], 0)
+    whole, _, places = value.lstrip("-").partition(".")
+    digits = "0" * (-len(whole) % 4) + whole + places + "0" * (-len(places) % 4)
+    parts = [int(digits[at:at + 4]) for at in range(0, len(digits), 4)]
+    head = (len(parts), (len(whole) + 3) // 4 - 1, 0x4000 if value[0] == "-" else 0, len(places))
+    return struct.pack(f"!hhHh{len(parts)}h", *head, *parts)

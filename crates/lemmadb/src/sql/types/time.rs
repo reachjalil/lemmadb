@@ -2,6 +2,7 @@
 //!
 //! Only the ISO form is read. PostgreSQL also takes others, and a setting says how it guesses at them.
 
+use super::numeric::{self, Numeric};
 use super::{Type, trim};
 use crate::Error;
 use std::ops::RangeInclusive;
@@ -175,26 +176,29 @@ fn no_unit(name: &str) -> Error {
 }
 
 impl Type {
-    /// `EXTRACT(name FROM value)`, or `None` for NULL
-    pub fn extract(self, name: &str, value: i64) -> Result<Option<i64>, Error> {
+    /// `EXTRACT(name FROM value)`, or `None` for NULL. Of `infinity`, only the parts that grow with the time are known.
+    pub fn extract(self, name: &str, value: i64) -> Result<Option<Numeric>, Error> {
         let (days, clock) = match self {
             Type::Date => (value, 0),
             _ => (value.div_euclid(DAY), value.rem_euclid(DAY)),
         };
-        match name {
-            "milliseconds" | "second" | "epoch" => {
-                let hint = format!("PostgreSQL gives it with a fraction. Write date_part('{name}', x) instead.");
-                Err(Error::unsupported(format!("EXTRACT({name} FROM x)")).hint(hint))
+        // How many digits are behind the point, and the part in units of the last one
+        let (places, units) = match name {
+            "microseconds" | "milliseconds" | "second" | "minute" | "hour" if self == Type::Date => {
+                return Err(Error::new("0A000", format!("unit \"{name}\" not supported for type date")));
             }
-            "microseconds" | "minute" | "hour" if self == Type::Date => {
-                Err(Error::new("0A000", format!("unit \"{name}\" not supported for type date")))
+            "milliseconds" => (3, clock % 60_000_000),
+            "second" => (6, clock % 60_000_000),
+            "epoch" if self == Type::Date => (0, (days - EPOCH) * (DAY / 1_000_000)),
+            "epoch" => (6, value.saturating_sub(EPOCH * DAY)),
+            _ => (0, whole_part(name, days, clock).ok_or_else(|| no_unit(name))?),
+        };
+        Ok(match name {
+            "year" | "isoyear" | "epoch" if self.is_infinite(value) => {
+                Some(Numeric::Other(f64::INFINITY.copysign(value as f64)))
             }
-            "year" | "isoyear" if self.is_infinite(value) => Err(Error::unsupported("the year of infinity")),
-            _ => {
-                let part = whole_part(name, days, clock).ok_or_else(|| no_unit(name))?;
-                Ok((!self.is_infinite(value)).then_some(part))
-            }
-        }
+            _ => (!self.is_infinite(value)).then(|| numeric::of_units(units, places)),
+        })
     }
 
     /// `date_trunc(name, moment)`, which is when the year, the week, the minute and so on began

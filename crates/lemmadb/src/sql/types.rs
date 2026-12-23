@@ -9,21 +9,24 @@
 //! |---|---|---|
 //! | `boolean` | a flag | false is before true |
 //! | `smallint`, `integer`, `bigint` | an integer | the same order |
-//! | `numeric`, if it is a whole number | an integer | the same order |
+//! | `numeric` | bytes | [`numeric`] has the sign first, then the size, and then the digits |
 //! | `double precision` | an integer | [`from_float`] flips the bits of negative numbers |
 //! | `text`, `varchar(n)`, `name`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
 
-mod float;
+pub mod float;
+pub mod numeric;
 mod time;
 
 use crate::{Error, Value};
+use lemmadb_core::lemma_row::{compare, copy_value};
+use numeric::Numeric;
 use std::ops::RangeInclusive;
 use std::{fmt, mem, str};
 
-pub use float::{beyond_float, from_float, to_float};
+pub use float::{Math, from_float, to_float};
 pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight, moment, part};
 
 /// The types that LemmaDB has. PostgreSQL's other names aren't there, rather than being nearly right.
@@ -33,8 +36,8 @@ pub enum Type {
     Int2,
     Int4,
     Int8,
-    /// Only a whole number of 64 bits. A `sum` of bigints gives one, and so does EXTRACT. No column can have it.
-    Numeric,
+    /// With how many digits it may have, and how many of them are behind the point, if it says
+    Numeric(Option<(u16, i16)>),
     Float8,
     Text,
     /// With the most characters it may have, if it says
@@ -51,6 +54,9 @@ pub enum Type {
     Unknown,
 }
 
+/// A `numeric` that doesn't say how many digits it may have
+pub const NUMERIC: Type = Type::Numeric(None);
+
 /// Each type with its number and its size in PostgreSQL's catalog, and its names. Messages use the first one.
 const TYPES: [(Type, u32, i16, &[&str]); 15] = [
     (Type::Bool, 16, 1, &["boolean", "bool"]),
@@ -66,7 +72,7 @@ const TYPES: [(Type, u32, i16, &[&str]); 15] = [
     (Type::Date, 1082, 4, &["date"]),
     (Type::Timestamp, 1114, 8, &["timestamp without time zone", "timestamp"]),
     (Type::Timestamptz, 1184, 8, &["timestamp with time zone", "timestamptz"]),
-    (Type::Numeric, 1700, -1, &["numeric"]),
+    (NUMERIC, 1700, -1, &["numeric", "decimal", "dec"]),
     (Type::Uuid, 2950, 16, &["uuid"]),
 ];
 
@@ -74,13 +80,16 @@ impl Type {
     /// The type with this name in SQL, in lower case, such as `int`, `int8` or `character varying`.
     pub fn named(name: &str) -> Option<Type> {
         let (kind, ..) = TYPES.iter().find(|(.., names)| names.contains(&name))?;
-        // Nobody may ask for these two. A literal is `unknown` until its place settles what it is, and a `numeric`
-        // would have to take a fraction.
-        Some(*kind).filter(|kind| !matches!(kind, Type::Unknown | Type::Numeric))
+        // Nobody may ask for this one. A literal has it until its place settles what it is.
+        Some(*kind).filter(|kind| *kind != Type::Unknown)
+    }
+
+    /// The type without the length of a varchar, and without the digits of a numeric
+    pub fn plain(self) -> Type {
+        self.entry().0
     }
 
     fn entry(self) -> &'static (Type, u32, i16, &'static [&'static str]) {
-        // The length of a varchar makes no difference.
         let kind = mem::discriminant(&self);
         TYPES.iter().find(|(other, ..)| mem::discriminant(other) == kind).expect("every type is in the table")
     }
@@ -95,10 +104,9 @@ impl Type {
         self.entry().1
     }
 
-    /// The type with this number, if a client can send values of it. A varchar comes without its length.
+    /// The type with this number. A varchar comes without its length.
     pub fn from_oid(oid: u32) -> Option<Type> {
-        let (kind, ..) = TYPES.iter().find(|(_, number, ..)| *number == oid)?;
-        Some(*kind).filter(|kind| *kind != Type::Numeric)
+        TYPES.iter().find(|(_, number, ..)| *number == oid).map(|(kind, ..)| *kind)
     }
 
     /// How many bytes a value has, or a negative number if that varies, as the protocol wants it.
@@ -118,7 +126,7 @@ impl Type {
         Ok(match self {
             Type::Bool => Value::Flag(parse_bool(text).ok_or_else(invalid)?),
             Type::Int2 | Type::Int4 | Type::Int8 => Value::Int(self.parse_int(text)?),
-            Type::Numeric => return Type::Int8.parse(text).map_err(|_| Error::unsupported("a numeric in a text")),
+            Type::Numeric(_) => self.keep(numeric::parse(text).ok_or_else(invalid)??)?,
             Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
             Type::Text | Type::Varchar(_) | Type::Name | Type::Unknown => self.fits(Value::Text(text.into()))?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
@@ -192,7 +200,6 @@ impl Type {
     /// PostgreSQL's error for a number that the type has no room for
     pub fn out_of_range(self) -> Error {
         match self {
-            Type::Numeric => Error::unsupported("a numeric of more than 64 bits"),
             Type::Date => Error::new("22008", "date out of range"),
             Type::Timestamp | Type::Timestamptz => Error::new("22008", "timestamp out of range"),
             _ => Error::new("22003", format!("{} out of range", self.name())),
@@ -207,6 +214,7 @@ impl Type {
             (Type::Float8, Value::Int(kept)) => float::print(to_float(*kept)),
             (Type::Date | Type::Timestamp | Type::Timestamptz, Value::Int(number)) => self.print_time(*number),
             (_, Value::Int(number)) => number.to_string(),
+            (Type::Numeric(_), Value::Text(kept)) => self.number(kept).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
             (_, Value::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
@@ -220,7 +228,7 @@ impl Type {
             Type::Int2 => Value::Int(i16::from_be_bytes(exactly(bytes)?).into()),
             Type::Int4 | Type::Date => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),
             Type::Int8 | Type::Timestamp | Type::Timestamptz => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
-            Type::Numeric => return Err(Error::unsupported("a numeric from a client")),
+            Type::Numeric(_) => return self.keep(numeric::receive(bytes)?),
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Bytea => Value::Text(bytes.to_vec()),
@@ -237,13 +245,51 @@ impl Type {
         Some(match (self, value) {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => vec![*yes as u8],
+            (Type::Numeric(_), Value::Text(kept)) => self.number(kept).send(),
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
             (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
-            (Type::Numeric, Value::Int(number)) => send_numeric(*number),
             (Type::Float8, Value::Int(kept)) => to_float(*kept).to_be_bytes().to_vec(),
             (_, Value::Int(number)) => number.to_be_bytes().to_vec(),
         })
+    }
+
+    /// The number that a value of a `numeric` type is
+    pub fn number(self, kept: &[u8]) -> Numeric {
+        let places = if let Type::Numeric(Some((_, scale))) = self { Some(i32::from(scale).max(0)) } else { None };
+        numeric::read(kept, places)
+    }
+
+    /// The value of a `numeric` type for a number, which is rounded to the digits that the type has.
+    pub fn keep(self, number: Numeric) -> Result<Value, Error> {
+        match self {
+            Type::Numeric(Some((precision, scale))) => number.fit(precision, scale),
+            _ => Ok(number.keep()),
+        }
+    }
+
+    /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do. Then all that sorts values or
+    /// looks for equal ones has to go by what [`Type::bare`] gives.
+    pub fn has_twins(self) -> bool {
+        self == NUMERIC
+    }
+
+    /// What a value is compared by, which is the value itself for a type without twins
+    pub fn bare(self, value: &Value) -> Value {
+        match value {
+            Value::Text(kept) if self.has_twins() => Value::Text(numeric::bare(kept).to_vec()),
+            _ => copy_value(value),
+        }
+    }
+
+    /// Compares two values of the type like the engine, which says 0 for less, 1 for equal and 2 for greater.
+    pub fn compare(self, one: &Value, other: &Value) -> u8 {
+        match (one, other) {
+            (Value::Text(one), Value::Text(other)) if self.has_twins() => {
+                (numeric::bare(one).cmp(numeric::bare(other)) as i8 + 1) as u8
+            }
+            _ => compare(one, other),
+        }
     }
 
     /// Checks a value that is on its way into a column of this type, or that a calculation gave, and gives
@@ -284,26 +330,12 @@ impl Type {
     }
 }
 
-/// A whole number as PostgreSQL sends a `numeric`: how many groups of four digits it has, the power of 10,000 of the
-/// first one, the sign, how many digits are behind the point, and then the groups without the zeros at the end
-fn send_numeric(number: i64) -> Vec<u8> {
-    let (mut groups, mut rest) = (Vec::new(), number.unsigned_abs());
-    while rest > 0 {
-        groups.insert(0, (rest % 10_000) as i16);
-        rest /= 10_000;
-    }
-    let power = groups.len().saturating_sub(1) as i16;
-    groups.truncate(groups.iter().rposition(|group| *group > 0).map_or(0, |last| last + 1));
-    let sign = if number < 0 { 0x4000 } else { 0 };
-    let head = [groups.len() as i16, power, sign, 0];
-    head.iter().chain(&groups).flat_map(|part| part.to_be_bytes()).collect()
-}
-
-/// The type as SQL writes it, with the length of a varchar
+/// The type as SQL writes it, with the length of a varchar and the digits of a numeric
 impl fmt::Display for Type {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::Varchar(Some(most)) => write!(out, "{}({most})", self.name()),
+            Type::Numeric(Some((precision, scale))) => write!(out, "{}({precision},{scale})", self.name()),
             _ => out.write_str(self.name()),
         }
     }

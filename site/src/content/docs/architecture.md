@@ -194,6 +194,7 @@ The engine knows only true and false, whole numbers and strings of bytes, and it
 |---|---|
 | `boolean` | True or false |
 | `smallint`, `integer`, `bigint` | A whole number |
+| `numeric` | Bytes: the sign, then the size of the number, then its digits. If the column doesn't say how many digits are behind the point, that number comes last, and no comparison looks at it |
 | `double precision` | A whole number, made of its bits so that the order is right |
 | `text`, `varchar`, `name`, `bytea` | Its bytes |
 | `uuid` | Its 16 bytes |

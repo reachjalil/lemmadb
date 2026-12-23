@@ -6,14 +6,11 @@
 use lemmadb::Database;
 
 const MISSING: &str = "
-SELECT 1::numeric
-SELECT 0.1
-SELECT 5.5 % 2
-SELECT numeric(10, 2) '1.5'
-SELECT 1e400
-SELECT -1e400::text
-SELECT round(7, 2)
-SELECT avg(a) FROM t
+CREATE TABLE n (a numeric PRIMARY KEY)
+CREATE TABLE n (a int, b decimal, UNIQUE (a, b))
+CREATE INDEX ON exact (b, a)
+SELECT '0x1F'::numeric
+SELECT * FROM generate_series(1.5, 3)
 SELECT 1::real
 CREATE TABLE n (a char(3))
 CREATE TABLE n (a interval)
@@ -82,7 +79,8 @@ LISTEN news
 #[test]
 fn what_is_missing_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
-    me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY)").unwrap();
+    me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY); CREATE TABLE exact (a numeric, b int)")
+        .unwrap();
     for sql in MISSING.trim().lines() {
         let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");

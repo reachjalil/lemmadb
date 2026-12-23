@@ -138,7 +138,12 @@ impl Reader<'_> {
         let name = self.string();
         self.take(6);
         let (kind, _size, most, format) = (self.int32(), self.int16(), self.int32(), self.int16());
-        let most = if most == -1 { String::new() } else { format!("({})", most - 4) };
+        let most = match (kind, most - 4) {
+            (_, -5) => String::new(),
+            // How many digits, and how many of them are behind the point
+            (1700, most) => format!("({},{})", most >> 16, most & 0x7ff),
+            (_, most) => format!("({most})"),
+        };
         format!("{name}:{kind}{most}{}", if format == 1 { ":binary" } else { "" })
     }
     fn value(&mut self) -> String {
@@ -861,11 +866,39 @@ fn a_statement_runs_with_parameters() {
     );
 }
 
-/// psycopg sends numeric for a `Decimal`, and an array for a list.
+/// psycopg asks for the length of a type, and takes a numeric in binary.
+#[test]
+fn a_numeric_says_how_many_digits_it_has() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE exact (a numeric(10, 2), b numeric)");
+    client.query("INSERT INTO exact VALUES (-12345.678, 0.5)");
+    let columns =
+        "SELECT a, a + 1, b, a::numeric(5, 0), coalesce(a, 0), coalesce(a, a), min(a) FROM exact GROUP BY a, b";
+    assert_eq!(
+        client.query(columns)[0],
+        "T a:1700(10,2) ?column?:1700 b:1700 a:1700(5,0) coalesce:1700 coalesce:1700(10,2) min:1700"
+    );
+    let ask = [
+        parse("", "SELECT a, b FROM exact WHERE a < $1", &[]),
+        describe(b'S', ""),
+        // -1.5, in groups of four digits
+        bind("", "", &[1], &[Some(&[0, 2, 0, 0, 0x40, 0, 0, 1, 0, 1, 0x13, 0x88])], &[1]),
+        execute("", 0),
+        // A digit can't be over 9999.
+        bind("", "", &[1], &[Some(&[0, 1, 0, 0, 0, 0, 0, 1, 0x27, 0x10])], &[1]),
+        sync(),
+    ];
+    let row = "D [0, 3, 0, 1, 64, 0, 0, 2, 0, 1, 9, 41, 26, 144]|[0, 1, 255, 255, 0, 0, 0, 1, 19, 136]";
+    let wrong = "E ERROR 22P03 invalid digit in external \"numeric\" value";
+    let types = ["1", "t 1700", "T a:1700(10,2) b:1700", "2"];
+    assert_eq!(client.ask(&ask), [&types[..], &[row, "C SELECT 1", wrong, "Z I"]].concat());
+}
+
+/// psycopg sends an array for a list.
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
     let mut client = Client::connect(server());
-    for (oid, name) in [(1700, "numeric"), (1009, "text[]"), (600, "with OID 600")] {
+    for (oid, name) in [(700, "real"), (1009, "text[]"), (600, "with OID 600")] {
         let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
         assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
     }

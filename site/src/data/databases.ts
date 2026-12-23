@@ -164,7 +164,7 @@ export const projects: Project[] = [
     tested: `[3,882 of 3,919 statements](rattledb/docs/compat.md#L3-L17) give the same as in PostgreSQL 17, from
       [a selection of their own](rattledb/README.md#L89), and so do [195 of 195 concurrent schedules](rattledb/README.md#L82-L87). At an earlier
       milestone, [each acknowledged commit survived 100 kills](rattledb/docs/milestones/M2.md#L3-L8).`,
-    ahead: `It is far ahead of LemmaDB in what it can do. Window functions, common table expressions, numeric, JSON, savepoints, SERIALIZABLE, passwords and
+    ahead: `It is far ahead of LemmaDB in what it can do. Window functions, common table expressions, JSON, savepoints, SERIALIZABLE, passwords and
       replication [are there on its main branch](rattledb/README.md#L61-L76), and its tables live in
       [pages on disk](rattledb/docs/storage.md#L7-L27). It also publishes
       [a score with the number of misses in each area](rattledb/docs/compat.md#L10-L17). Of the same statements

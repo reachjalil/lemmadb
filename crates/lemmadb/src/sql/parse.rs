@@ -6,7 +6,7 @@ use super::ast::*;
 use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
-use super::types::Type;
+use super::types::{NUMERIC, Type};
 use crate::Error;
 use std::collections::HashSet;
 use std::mem;
@@ -97,9 +97,9 @@ const VALUES: &str = "all (|any (|array|current_role|current_time|grouping (|jso
 /// Functions without brackets. `current_schema` takes both.
 pub(super) const BARE: &str = "current_date|current_timestamp|current_catalog|current_schema|current_user|session_user";
 
-const TYPES: &str = "aclitem|bit|box|bpchar|char|character|cid|cidr|circle|datemultirange|daterange|dec|decimal|\
+const TYPES: &str = "aclitem|bit|box|bpchar|char|character|cid|cidr|circle|datemultirange|daterange|\
     float4|inet|int2vector|int4multirange|int4range|int8multirange|int8range|interval|json|jsonb|jsonpath|line|lseg|\
-    macaddr|macaddr8|money|national|nchar|nummultirange|numeric|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
+    macaddr|macaddr8|money|national|nchar|nummultirange|numrange|oid|oidvector|path|pg_lsn|pg_snapshot|\
     point|polygon|real|refcursor|regclass|regcollation|regconfig|regdictionary|regnamespace|regoper|regoperator|\
     regproc|regprocedure|regrole|regtype|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|varbit|xid|xid8|xml";
@@ -786,6 +786,9 @@ impl Parser<'_> {
         if !self.is("(") {
             return Ok(kind);
         }
+        if kind == NUMERIC {
+            return self.digits(at);
+        }
         if kind != Type::Varchar(None) {
             return match name.as_str() {
                 "float" | "timestamp" | "timestamptz" => {
@@ -798,9 +801,7 @@ impl Parser<'_> {
             };
         }
         self.next += 1;
-        let length = self.word(0).text.parse::<i32>().ok().filter(|_| self.word(0).kind == Kind::Number);
-        let Some(length) = length else { return Err(self.unexpected()) };
-        self.next += 1;
+        let length = self.size()?;
         self.expect(")")?;
         let wrong = match length {
             ..=0 => "length for type varchar must be at least 1",
@@ -808,6 +809,29 @@ impl Parser<'_> {
             _ => "length for type varchar cannot exceed 10485760",
         };
         stop(Error::new("22023", wrong).at(at))
+    }
+
+    /// How many digits a `numeric` may have, and how many of them are behind the point
+    fn digits(&mut self, at: usize) -> Parsed<Type> {
+        self.expect("(")?;
+        let precision = self.size()?;
+        let scale = if self.eat(",") { self.size()? } else { 0 };
+        self.expect(")")?;
+        let wrong = match (precision, scale) {
+            (1..=1000, -1000..=1000) => return Ok(Type::Numeric(Some((precision as u16, scale as i16)))),
+            (1..=1000, _) => format!("NUMERIC scale {scale} must be between -1000 and 1000"),
+            _ => format!("NUMERIC precision {precision} must be between 1 and 1000"),
+        };
+        stop(Error::new("22023", wrong).at(at))
+    }
+
+    /// A number in the parentheses behind the name of a type
+    fn size(&mut self) -> Parsed<i32> {
+        let sign = if self.eat("-") { -1 } else { 1 };
+        let size = self.word(0).text.parse::<i32>().ok().filter(|_| self.word(0).kind == Kind::Number);
+        let Some(size) = size else { return Err(self.unexpected()) };
+        self.next += 1;
+        Ok(sign * size)
     }
 }
 

@@ -40,8 +40,10 @@ fn check<T: PartialOrd + std::fmt::Debug>(kind: Type, values: &[(T, Value)]) {
         assert!(same(&kind.receive(&bytes).expect("its own bytes"), kept), "{kind} {own:?} as {bytes:?}");
         for _ in 0..20 {
             let (other, other_kept) = &values[dice.next() as usize % values.len()];
-            let order = [Ordering::Less, Ordering::Equal, Ordering::Greater][compare(kept, other_kept) as usize];
-            assert_eq!(own.partial_cmp(other), Some(order), "{kind} {own:?} and {other:?}");
+            let order = kind.compare(kept, other_kept);
+            let orders = [Ordering::Less, Ordering::Equal, Ordering::Greater];
+            assert_eq!(own.partial_cmp(other), Some(orders[order as usize]), "{kind} {own:?} and {other:?}");
+            assert_eq!(compare(&kind.bare(kept), &kind.bare(other_kept)), order, "{kind} {own:?} and {other:?}");
         }
     }
 }
@@ -79,18 +81,21 @@ fn as_postgres() {
 #[test]
 fn names_and_numbers() {
     for (kind, oid, _, names) in TYPES {
-        // A client can't send a numeric, since ours has no fraction.
-        assert_eq!(Type::from_oid(oid), Some(kind).filter(|kind| *kind != Type::Numeric));
+        assert_eq!(Type::from_oid(oid), Some(kind));
         assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], names[0].to_string()));
         for name in names {
-            assert_eq!(Type::named(name), Some(kind).filter(|kind| !matches!(kind, Type::Unknown | Type::Numeric)));
+            assert_eq!(Type::named(name), Some(kind).filter(|kind| *kind != Type::Unknown));
         }
     }
-    for name in ["real", "numeric", "decimal", "char", "json", "jsonb", "interval", "time", "", "INT"] {
+    for name in ["real", "char", "json", "jsonb", "interval", "time", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
-    assert_eq!((Type::Varchar(Some(3)).oid(), Type::Varchar(Some(3)).name()), (1043, "character varying"));
-    assert_eq!(Type::Varchar(Some(3)).to_string(), "character varying(3)");
+    for (kind, shown) in
+        [(Type::Varchar(Some(3)), "character varying(3)"), (Type::Numeric(Some((10, -2))), "numeric(10,-2)")]
+    {
+        let plain = kind.plain();
+        assert_eq!((kind.to_string(), kind.oid(), kind.name()), (shown.to_string(), plain.oid(), plain.name()));
+    }
 }
 
 #[test]
@@ -106,22 +111,41 @@ fn integers_and_booleans() {
     check(Type::Bool, &[(false, exact(Type::Bool, "f")), (true, exact(Type::Bool, "t"))]);
 }
 
-/// The bytes are from PostgreSQL's `numeric_send`.
+/// Decimals are compared as whole numbers of 10^-18 here, which is plain to see.
 #[test]
-fn whole_numerics() {
-    for (number, bytes) in [
-        (0, "0000000000000000"),
-        (7, "00010000000000000007"),
-        (-7, "00010000400000000007"),
-        (10_000, "00010001000000000001"),
-        (123_450_000, "000200020000000000010929"),
-        (100_020_003, "0003000200000000000100020003"),
-        (i64::MAX, "0005000400000000039a0d2c0170156516af"),
-        (i64::MIN, "0005000440000000039a0d2c0170156516b0"),
-    ] {
-        assert_eq!(hex(&Type::Numeric.send(&Value::Int(number)).unwrap()), bytes, "{number}");
+fn numerics() {
+    let mut dice = Dice(7);
+    let most = Type::Numeric(Some((38, 18)));
+    let ends = [((0, 0), "-Infinity"), ((2, 0), "Infinity"), ((3, 0), "NaN")];
+    let mut free = Vec::from(ends.map(|(own, text)| (own, exact(NUMERIC, text))));
+    let mut fixed = vec![((3, 0), exact(most, "NaN"))];
+    for _ in 0..20_000 {
+        // Few digits or many, often with zeros at the end
+        let digits = i128::from(dice.next() >> (dice.next() % 64));
+        let digits = digits - digits % 10_i128.pow(dice.between(0, 9) as u32);
+        let (places, sign) =
+            (dice.between(0, 18) as u32, if digits > 0 && dice.next().is_multiple_of(2) { "-" } else { "" });
+        let text = |digits: i128, places: u32| {
+            let (one, width) = (10_i128.pow(places), places as usize);
+            let point = if places > 0 { format!(".{:0width$}", digits % one) } else { String::new() };
+            format!("{sign}{}{point}", digits / one)
+        };
+        let units = digits * 10_i128.pow(18 - places);
+        let own = (1, if sign.is_empty() { units } else { -units });
+        free.push((own, exact(NUMERIC, &text(digits, places))));
+        fixed.push((own, exact(most, &text(units, 18))));
     }
-    assert!(Type::Numeric.receive(&[0; 8]).is_err_and(|error| error.code == "0A000"));
+    check(NUMERIC, &free);
+    check(most, &fixed);
+
+    // A client can send zeros at both ends, and digits that aren't shown.
+    for _ in 0..20_000 {
+        let count = dice.between(0, 5);
+        let head = [count, dice.between(-5, 5), dice.between(0, 1) << 14, dice.between(0, 20)];
+        let groups = (0..count).map(|_| [0, 1, 9999, dice.between(0, 9999)][dice.next() as usize % 4]);
+        let bytes: Vec<u8> = head.into_iter().chain(groups).flat_map(|part| (part as u16).to_be_bytes()).collect();
+        check(NUMERIC, &[((), NUMERIC.receive(&bytes).unwrap())]);
+    }
 }
 
 #[test]
@@ -307,7 +331,7 @@ fn ranges() {
 #[test]
 fn any_bytes() {
     let mut dice = Dice(6);
-    for (kind, .., size, _) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Numeric) {
+    for (kind, .., size, _) in TYPES {
         // PostgreSQL gives the size of a name as 64, and sends only as much as it has.
         let size = if kind == Type::Name { -1 } else { size };
         for turn in 0..4000 {
@@ -322,8 +346,9 @@ fn any_bytes() {
             match received {
                 Ok(value) if kind == Type::Bool => assert!(same(&value, &Value::Flag(bytes != [0]))),
                 // Two zeros become one, and all NaNs do.
-                Ok(value) if kind == Type::Float8 => check(kind, &[((), value)]),
+                Ok(value) if [NUMERIC, Type::Float8].contains(&kind) => check(kind, &[((), value)]),
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
+                Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
                 Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),
             }
         }

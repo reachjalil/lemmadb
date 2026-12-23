@@ -105,7 +105,7 @@ SELECT name FROM city WHERE people = (SELECT max(people) FROM city);
 SELECT name FROM city
   WHERE country IN (SELECT code FROM country WHERE name LIKE 'I%');
 SELECT EXISTS (SELECT 1 FROM city WHERE name = 'Rome');
-SELECT avg(c.cities::float8)
+SELECT round(avg(c.cities), 1)
   FROM (SELECT country, count(*) AS cities FROM city GROUP BY country) AS c;
 ```
 
@@ -163,6 +163,8 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `smallint` | `int2` | Whole numbers of 16 bits |
 | `integer` | `int`, `int4` | Whole numbers of 32 bits |
 | `bigint` | `int8` | Whole numbers of 64 bits |
+| `numeric(p, s)` | `decimal(p, s)`, `dec(p, s)` | Decimal numbers that are exact, as for money. They have at most `p` digits, and `s` of these are behind the point. There is `NaN` too |
+| `numeric` | `decimal`, `dec` | The same, and each value keeps the digits that it comes with, up to 131072 before the point and 16383 behind it. There is `Infinity` of both signs too |
 | `double precision` | `float8`, `float` | Floating point of 64 bits, with `NaN`, and with `Infinity` of both signs |
 | `text` | | Characters in UTF-8 |
 | `varchar(n)` | `character varying(n)` | At most `n` characters. Without `(n)` it is like `text` |
@@ -178,7 +180,10 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 |---|---|
 | `'yes'::boolean` | `t` |
 | `CAST('42' AS integer)` | `42` |
+| `0.1 + 0.2` | `0.3` |
 | `0.1::float8 + 0.2::float8` | `0.30000000000000004` |
+| `1234.565::numeric(10, 2)` | `1234.57` |
+| `1.0 = 1.00` | `t` |
 | `'abcdef'::varchar(3)` | `abc` |
 | `'\xDEADBEEF'::bytea` | `\xdeadbeef` |
 | `'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid` | `a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11` |
@@ -187,12 +192,15 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `'2026-12-22 10:00:00+02'::timestamptz` | `2026-12-22 08:00:00+00` |
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
 
+A number with a point or an exponent is a `numeric`, and so is one that is too large for a `bigint`. Together with a `double precision` it becomes one.
+
 ## Operators
 
 | Example | Result |
 |---|---|
 | `7 / 2` | `3` |
 | `-7 % 3` | `-1` |
+| `7 / 2.0` | `3.5000000000000000` |
 | `7 / 2::float8` | `3.5` |
 | `'Lemma' \|\| 'DB'` | `LemmaDB` |
 | `1 < 2 AND NOT 2 <> 2` | `t` |
@@ -212,12 +220,19 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | Function | Example | Result |
 |---|---|---|
 | `abs` | `abs(-5)` | `5` |
+| `sign` | `sign(-0.5)` | `-1` |
 | `mod` | `mod(17, 5)` | `2` |
-| `floor`, `ceil`, `ceiling` | `ceil(1.2::float8)` | `2` |
-| `round` | `round(2.5::float8)` | `2` |
-| `trunc`, `sign` | `trunc(-2.7::float8)` | `-2` |
-| `sqrt` | `sqrt(9::float8)` | `3` |
+| `div` | `div(17.5, 5)` | `3` |
+| `gcd`, `lcm` | `gcd(12, 18)` | `6` |
+| `floor`, `ceil`, `ceiling` | `ceil(1.2)` | `2` |
+| `round`, `trunc` | `round(2.345, 2)` | `2.35` |
+| `round` of a `double precision` | `round(2.5::float8)` | `2` |
+| `sqrt` | `sqrt(2.0)` | `1.414213562373095` |
 | `power`, `pow` | `power(2, 10)` | `1024` |
+| `exp` | `exp(1.0)` | `2.7182818284590452` |
+| `ln` | `ln(2.0)` | `0.6931471805599453` |
+| `log`, `log10` | `log(1000)` | `3` |
+| `log` to another base | `log(2, 64)` | `6.0000000000000000` |
 | `greatest`, `least` | `greatest(3, NULL, 7)` | `7` |
 | `coalesce` | `coalesce(NULL, 'default')` | `default` |
 | `nullif` | `nullif('', '')` | `NULL` |
@@ -252,7 +267,7 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `current_user`, `session_user` | `current_user` | `lemmadb` |
 | `version` | `version() LIKE '%LemmaDB%'` | `t` |
 
-`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `date_part` takes these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. So does `extract`, except for `second`, `milliseconds` and `epoch`. For them it gives a `numeric` with a fraction in PostgreSQL, and `date_part` gives a `double precision` in both.
+`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. `extract` gives a `numeric`, and `date_part` a `double precision`.
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
@@ -263,8 +278,8 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint`, and a `double precision` for `double precision` |
-| `avg(x)` | The mean of `double precision` values. For whole numbers write `avg(x::float8)` |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and a `double precision` for `double precision` |
+| `avg(x)` | The mean: a `double precision` for `double precision`, and a `numeric` for the others |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `string_agg(x, ', ')` | The texts, one behind the other, in no certain order |
@@ -323,13 +338,11 @@ Each of these is refused by name:
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
-| `CREATE TABLE a (b numeric)` | `bigint` for money in cents, or `double precision` |
-| `SELECT 1.5 + 1` | `1.5::float8 + 1`, since a number with a point is a `numeric` |
-| `SELECT avg(people) FROM city` | `avg(people::float8)`, since a mean of whole numbers is one too |
+| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are |
+| `CREATE TABLE a (b real)` | `double precision` |
 | `CREATE TABLE a (b jsonb)` | `text` |
 | `CREATE TABLE a (b int[])` | A second table |
 | `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
-| `SELECT extract(epoch FROM added) FROM city` | `date_part('epoch', added)` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `count(CASE WHEN people > 0 THEN 1 END)` |
@@ -349,11 +362,10 @@ These run, and do something else than in PostgreSQL:
 | What | In PostgreSQL | In LemmaDB |
 |---|---|---|
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
-| The last digit of `power` | From the C library of its system | From the C library that LemmaDB was built with |
+| The last digit of `power`, `exp`, `ln` and `log` of a `double precision` | From the C library of its system | From the C library that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| A `numeric`, as `extract` and the `sum` of a `bigint` give it | Is as large as it has to be, and can be divided | Has 64 bits at most. Cast it before you divide, to `double precision` or to `bigint` |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
-| A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |
+| A `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
 | `CREATE INDEX` and `DROP INDEX` after a `BEGIN`, or in one text with other statements | Work | Are refused, but you can make an index on a table that the same transaction has made |
 | `DROP INDEX` while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |

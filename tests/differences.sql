@@ -1,25 +1,16 @@
 -- Where LemmaDB answers unlike PostgreSQL on purpose. The two .out files beside this one show what each says.
 -- What LemmaDB doesn't have at all is not here. It says so by name, with the code 0A000.
 
--- There is no numeric. PostgreSQL gives that type to a number with a point, so LemmaDB refuses such a number
--- where nothing else says what it is, and doesn't read it as a double, which would be nearly right.
-SELECT 0.1 + 0.2;
-SELECT 1::numeric;
-SELECT 1.5::float8, 1.5 * 2::float8;
-
 -- -0 is stored as 0. The two are equal, and LemmaDB stores equal numbers alike, so that an index finds both.
 SELECT '-0'::float8, '-0'::float8 = 0 AS same;
 
 -- PostgreSQL leaves the reading of a double to the C library, which can take one in hexadecimal.
 SELECT '0x1.8p1'::float8;
 
--- PostgreSQL's average of integers is a numeric too. The sum of bigints is one, and here it has at most 64 bits.
-CREATE TABLE much (small int, large bigint);
-INSERT INTO much VALUES (1, 9223372036854775807), (2, 1);
-SELECT avg(small) FROM much;
-SELECT avg(small::float8) FROM much;
-SELECT sum(large) FROM much WHERE small = 1;
-SELECT sum(large) FROM much;
+-- An index looks at the bytes that a value is kept as. Those of 1.0 and 1.00 differ in a numeric without a scale.
+CREATE TABLE much (small int, exact numeric);
+INSERT INTO much VALUES (1, 1.0), (2, 1.00);
+CREATE INDEX much_exact ON much (exact);
 
 -- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
 -- that promise. PostgreSQL can.

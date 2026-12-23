@@ -778,7 +778,7 @@ fn check_room(count: usize, what: &str) -> Result<(), Error> {
 }
 
 /// Types that LemmaDB lacks and drivers send, for a `Decimal` or a list for one. An error can name them.
-const LACKING: [(u32, &str); 14] = [
+const LACKING: [(u32, &str); 13] = [
     (114, "json"),
     (700, "real"),
     (1000, "boolean[]"),
@@ -790,7 +790,6 @@ const LACKING: [(u32, &str); 14] = [
     (1042, "character"),
     (1083, "time"),
     (1186, "interval"),
-    (1700, "numeric"),
     (2951, "uuid[]"),
     (3802, "jsonb"),
 ];
@@ -890,8 +889,10 @@ impl<'a> Body<'a> {
             }
             let bytes = self.take(usize::try_from(size).map_err(|_| too_short())?)?;
             params.push(if is_binary(&formats, i) {
-                kind.receive(bytes).map_err(|error| match error.code {
-                    "22P03" => Error::new("22P03", format!("{} in bind parameter {}", error.message, i + 1)),
+                kind.receive(bytes).map_err(|error| match &error.message[..] {
+                    "incorrect binary data format" => {
+                        Error::new("22P03", format!("incorrect binary data format in bind parameter {}", i + 1))
+                    }
                     _ => error,
                 })?
             } else {
@@ -974,8 +975,12 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
             put_int16(out, 0);
             put_int32(out, column.kind.oid() as i32);
             out.extend(column.kind.size().to_be_bytes());
-            let most = if let Type::Varchar(Some(most)) = column.kind { (most as i32).saturating_add(4) } else { -1 };
-            put_int32(out, most);
+            let size = match column.kind {
+                Type::Varchar(Some(most)) => (most as i32).saturating_add(4),
+                Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
+                _ => -1,
+            };
+            put_int32(out, size);
             put_int16(out, is_binary(formats, i).into());
         }
     });
