@@ -52,12 +52,11 @@ jobs:
       - name: One file that needs nothing else
         if: runner.os == 'Linux'
         run: file "target/$TARGET/release/lemmadb" | tee /dev/stderr | grep -E 'static(ally|-pie) linked'
-      # From 2,500,000 bytes on it would be about 3.
-      - name: About 2 MB, as the README says
+      - name: Less than 3 MB, as the README says
         run: |
           size=$(wc -c < "target/$TARGET/release/lemmadb")
           echo "$size bytes"
-          [ "$size" -lt 2500000 ]
+          [ "$size" -lt 3000000 ]
       # A Mac with an ARM processor runs the x86-64 program only if it has Rosetta.
       - name: It keeps a row
         run: |

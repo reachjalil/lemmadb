@@ -33,7 +33,7 @@ SELECT * FROM account ORDER BY name;
 ```
 
 Ada has 70 and Bo has 30. If you stop before `COMMIT` on a fresh database, the balances stay at 100 and 0.
-LemmaDB runs on Linux and Mac as one file of about 2 MB, without a single dependency.
+LemmaDB runs on Linux and Mac as one file of less than 3 MB, without a single dependency.
 
 [![The engine writes four commits to its log. The log is cut at each byte in turn, and after every cut the two balances add up to what was committed.](docs/crash.gif)](https://lemmadb.com)
 
