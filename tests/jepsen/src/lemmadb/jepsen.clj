@@ -130,11 +130,12 @@
 
 (defn elle
   "Elle's checker without its plots, which need Graphviz. By itself it looks at transactions that depend on each other for
-  a second, and then calls the run unknown. That isn't enough for some hundred of them."
+  a second, and then calls the run unknown. That isn't enough for some hundred of them. After more than a minute it can
+  run out of 8 GB of memory."
   [model]
   (reify checker/Checker
     (check [_ _ history _]
-      (la/check {:consistency-models [model], :cycle-search-timeout 120000} history))))
+      (la/check {:consistency-models [model], :cycle-search-timeout 20000} history))))
 
 (defn enough
   "A run in which nothing was committed shows nothing."
