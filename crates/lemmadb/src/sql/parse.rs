@@ -96,7 +96,7 @@ const ACTIONS: &str = "attach partition|cluster on|detach partition|disable|enab
 const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger|conversion|database|\
     default conversion|domain|event trigger|extension|foreign|function|global temp|global temporary|group|language|\
     local temp|local temporary|materialized view|operator|or replace|owned|policy|procedural language|procedure|\
-    publication|recursive view|role|routine|rule|schema|sequence|server|statistics|subscription|temp|temporary|\
+    publication|recursive view|role|routine|rule|sequence|server|statistics|subscription|temp|temporary|\
     text search|transform|trigger|trusted|type|user|view";
 
 /// Behind something that could have ended there
@@ -135,7 +135,7 @@ const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
 const OWN: &str = "pg_catalog|public";
 
 /// The schemas with PostgreSQL's catalog
-const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
+pub(super) const CATALOGS: [&str; 2] = ["pg_catalog", "information_schema"];
 
 const LONG_TYPES: [&str; 5] = [
     "character varying",
@@ -641,21 +641,41 @@ impl Parser<'_> {
         if self.eat("index") {
             return self.create_index(unique).map(Statement::CreateIndex);
         }
+        if self.eat("schema") {
+            return self.create_schema();
+        }
         self.without(OBJECTS).and(Err(self.unexpected()))
+    }
+
+    fn create_schema(&mut self) -> Parsed<Statement> {
+        let if_not_exists = self.eat("if not exists");
+        self.without("authorization")?;
+        let name = self.name()?;
+        if name.text != "public" {
+            return stop(Error::unsupported("a schema other than public").at(name.at));
+        }
+        if self.is("authorization|create|grant") {
+            return self.refuse("CREATE SCHEMA with more than a name");
+        }
+        Ok(Statement::CreateSchema(if_not_exists))
     }
 
     fn drop_objects(&mut self) -> Parsed<Statement> {
         self.expect("drop")?;
-        let table = self.eat("table");
-        if !table && !self.eat("index") {
+        let Some(what) = self.phrase("table|index|schema") else {
             return self.without(OBJECTS).and(Err(self.unexpected()));
-        }
+        };
+        self.next += 1;
         let if_exists = self.eat("if exists");
-        let names = self.list(Self::table)?;
+        let names = self.list(|parser| if what == "schema" { parser.name() } else { parser.table() })?;
         // Nothing can depend on a table yet, so these do the same.
         self.eat("cascade|restrict");
         let drop = Drop { names, if_exists };
-        Ok(if table { Statement::DropTable(drop) } else { Statement::DropIndex(drop) })
+        Ok(match what {
+            "table" => Statement::DropTable(drop),
+            "index" => Statement::DropIndex(drop),
+            _ => Statement::DropSchema(drop),
+        })
     }
 
     fn create_index(&mut self, unique: bool) -> Parsed<CreateIndex> {

@@ -104,3 +104,32 @@ ALTER TABLE IF EXISTS public.nothing ADD COLUMN a int;
 TRUNCATE public.d, public.nothing;
 TRUNCATE public.d;
 DROP TABLE public.d, public.t, u;
+
+-- There is only `public`, and it is there already. Tools that keep a history of their changes send the first of these.
+CREATE SCHEMA IF NOT EXISTS public;
+CREATE SCHEMA IF NOT EXISTS "public";
+CREATE SCHEMA public;
+CREATE SCHEMA IF NOT EXISTS;
+CREATE SCHEMA public, b;
+DROP SCHEMA nosuch;
+DROP SCHEMA IF EXISTS nosuch;
+DROP SCHEMA IF EXISTS "No such", other CASCADE;
+DROP SCHEMA nosuch, other RESTRICT;
+DROP SCHEMA IF EXISTS;
+DROP SCHEMA IF NOT EXISTS nosuch;
+DROP SCHEMA nosuch.b;
+
+-- They take a snapshot, and an error ends the transaction as any other.
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS public;
+DROP SCHEMA IF EXISTS nosuch;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+ROLLBACK;
+BEGIN;
+CREATE SCHEMA public;
+CREATE SCHEMA IF NOT EXISTS public;
+ROLLBACK;
+SET client_min_messages = warning;
+CREATE SCHEMA IF NOT EXISTS public;
+DROP SCHEMA IF EXISTS nosuch;
+RESET client_min_messages;

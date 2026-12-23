@@ -400,3 +400,58 @@ TRUNCATE public.d, public.nothing;
 ERROR:  42P01: relation "public.nothing" does not exist
 TRUNCATE public.d;
 DROP TABLE public.d, public.t, u;
+-- There is only `public`, and it is there already. Tools that keep a history of their changes send the first of these.
+CREATE SCHEMA IF NOT EXISTS public;
+NOTICE:  42P06: schema "public" already exists, skipping
+CREATE SCHEMA IF NOT EXISTS "public";
+NOTICE:  42P06: schema "public" already exists, skipping
+CREATE SCHEMA public;
+ERROR:  42P06: schema "public" already exists
+CREATE SCHEMA IF NOT EXISTS;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: CREATE SCHEMA IF NOT EXISTS;
+                                   ^
+CREATE SCHEMA public, b;
+ERROR:  42601: syntax error at or near ","
+LINE 1: CREATE SCHEMA public, b;
+                            ^
+DROP SCHEMA nosuch;
+ERROR:  3F000: schema "nosuch" does not exist
+DROP SCHEMA IF EXISTS nosuch;
+NOTICE:  00000: schema "nosuch" does not exist, skipping
+DROP SCHEMA IF EXISTS "No such", other CASCADE;
+NOTICE:  00000: schema "No such" does not exist, skipping
+NOTICE:  00000: schema "other" does not exist, skipping
+DROP SCHEMA nosuch, other RESTRICT;
+ERROR:  3F000: schema "nosuch" does not exist
+DROP SCHEMA IF EXISTS;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: DROP SCHEMA IF EXISTS;
+                             ^
+DROP SCHEMA IF NOT EXISTS nosuch;
+ERROR:  42601: syntax error at or near "NOT"
+LINE 1: DROP SCHEMA IF NOT EXISTS nosuch;
+                       ^
+DROP SCHEMA nosuch.b;
+ERROR:  42601: syntax error at or near "."
+LINE 1: DROP SCHEMA nosuch.b;
+                          ^
+-- They take a snapshot, and an error ends the transaction as any other.
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS public;
+NOTICE:  42P06: schema "public" already exists, skipping
+DROP SCHEMA IF EXISTS nosuch;
+NOTICE:  00000: schema "nosuch" does not exist, skipping
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+ERROR:  25001: SET TRANSACTION ISOLATION LEVEL must be called before any query
+ROLLBACK;
+BEGIN;
+CREATE SCHEMA public;
+ERROR:  42P06: schema "public" already exists
+CREATE SCHEMA IF NOT EXISTS public;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK;
+SET client_min_messages = warning;
+CREATE SCHEMA IF NOT EXISTS public;
+DROP SCHEMA IF EXISTS nosuch;
+RESET client_min_messages;

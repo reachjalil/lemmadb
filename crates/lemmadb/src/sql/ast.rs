@@ -57,6 +57,9 @@ pub enum Statement {
     AlterTable(AlterTable),
     DropTable(Drop),
     DropIndex(Drop),
+    /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
+    CreateSchema(bool),
+    DropSchema(Drop),
     /// With `RESTART IDENTITY` if the flag is set
     Truncate(Vec<Name>, bool),
     Insert(Insert),

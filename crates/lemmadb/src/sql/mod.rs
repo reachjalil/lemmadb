@@ -444,6 +444,10 @@ impl Connection {
                 self.deallocate(name.as_ref())?
             }
             Statement::Nothing(_, tag) => tagged(tag, None),
+            Statement::CreateSchema(_) | Statement::DropSchema(_) => {
+                self.take_snapshot()?;
+                define::schema(statement)?
+            }
             Statement::Vacuum(_) | Statement::DiscardAll if !is_alone => {
                 let what = if *statement == Statement::DiscardAll { "DISCARD ALL" } else { "VACUUM" };
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));

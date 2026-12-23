@@ -11,6 +11,8 @@ of those before it, from 0.1.0 on.
   they tell of something that isn't there yet.
 - **Queries**: any function can stand in FROM, as in `FROM current_schema()`. It can use the columns on its left, and
   `WITH ORDINALITY` numbers its rows.
+- **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
+  in PostgreSQL. Tools that keep a history of their changes begin with the first.
 
 ## 0.2.0
 

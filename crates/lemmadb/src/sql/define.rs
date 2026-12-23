@@ -7,14 +7,17 @@
 
 use super::ast::{
     Action, AlterTable, Check, ColumnDef, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Key, Name, Node,
+    Statement,
 };
 use super::bind::{Binder, CASTS, is_system};
 use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, row_named, rows_of, text_at};
 use super::compact;
 use super::eval::{Exp, internal, is_null};
 use super::lex::{LONGEST, clip};
+use super::parse::CATALOGS;
 use super::run::{Fill, GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
 use super::select::Query;
+use super::tagged;
 use super::types::Type;
 use crate::{Answer, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
@@ -295,7 +298,7 @@ impl Rules<'_> {
 impl Work<'_> {
     /// Notes that there was nothing to do.
     fn skipped(&mut self, error: Error) {
-        self.notices.push(Error { message: format!("{}, skipping", error.message), ..error });
+        self.notices.push(skipping(error));
     }
 
     fn tagged(&mut self, tag: &str) -> Result<Answer, Error> {
@@ -514,6 +517,32 @@ impl Work<'_> {
             self.transaction.moved.push(((new.number, at), (old.number, from)));
         }
     }
+}
+
+/// The notice in place of an error if there is nothing to do
+fn skipping(error: Error) -> Error {
+    Error { message: format!("{}, skipping", error.message), ..error }
+}
+
+/// CREATE SCHEMA public, which is always there, and DROP SCHEMA with names that no schema has. The rest is refused.
+pub fn schema(statement: &Statement) -> Result<Answer, Error> {
+    let Statement::DropSchema(drop) = statement else {
+        let there = Error::new("42P06", "schema \"public\" already exists");
+        let is_lenient = *statement == Statement::CreateSchema(true);
+        return if is_lenient { Ok(tagged("CREATE SCHEMA", Some(skipping(there)))) } else { Err(there) };
+    };
+    let mut answer = tagged("DROP SCHEMA", None);
+    for name in &drop.names {
+        if name.text == "public" || CATALOGS.contains(&&name.text[..]) {
+            return Err(Error::unsupported(format!("DROP SCHEMA {}", name.text)).at(name.at));
+        }
+        let none = Error::new("3F000", format!("schema \"{}\" does not exist", name.text));
+        if !drop.if_exists {
+            return Err(none);
+        }
+        answer.notices.push(Error { code: "00000", ..skipping(none) });
+    }
+    Ok(answer)
 }
 
 /// CREATE and DROP

@@ -269,6 +269,9 @@ UNLISTEN *
 SET SESSION AUTHORIZATION DEFAULT
 DROP TABLE IF EXISTS a, \"B\"
 DROP INDEX i
+CREATE SCHEMA public
+CREATE SCHEMA IF NOT EXISTS public
+DROP SCHEMA IF EXISTS a, \"B\"
 CREATE TABLE IF NOT EXISTS t (a integer NOT NULL, b character varying(5) DEFAULT 'x', CONSTRAINT t_pkey PRIMARY KEY (a), CONSTRAINT u UNIQUE (b, a), CONSTRAINT c CHECK (a > 0))
 CREATE TABLE \"a \"\"b\" (id bigint NOT NULL GENERATED ALWAYS AS IDENTITY, \"user\" timestamp with time zone DEFAULT now(), c boolean DEFAULT (NOT true))
 CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
@@ -414,7 +417,9 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE TABLE t (a) WITH (user_catalog_table) AS SELECT 1", 19, "WITH"),
         ("EXPLAIN CREATE TABLE t AS SELECT 1", 8, "EXPLAIN CREATE"),
         ("SELECT 1 INTO t", 9, "SELECT INTO"),
-        ("DROP SCHEMA s", 5, "SCHEMA"),
+        ("CREATE SCHEMA IF NOT EXISTS s", 28, "a schema other than public"),
+        ("CREATE SCHEMA IF NOT EXISTS AUTHORIZATION u", 28, "AUTHORIZATION"),
+        ("CREATE SCHEMA public CREATE TABLE t (a int)", 21, "CREATE SCHEMA with more than a name"),
         ("DROP ACCESS METHOD m", 5, "ACCESS METHOD"),
         ("SAVEPOINT s", 0, "SAVEPOINT"),
         ("EXPLAIN EXECUTE s", 8, "EXPLAIN EXECUTE"),
@@ -855,7 +860,15 @@ impl Random {
             }
             3 => {
                 let truncate = Statement::Truncate(drop.names.clone(), self.flag());
-                self.one_of(&[Statement::DropTable(drop.clone()), Statement::DropIndex(drop), truncate])
+                let schemas = Statement::DropSchema(Drop { names: self.names(), ..drop });
+                let create = Statement::CreateSchema(drop.if_exists);
+                self.one_of(&[
+                    Statement::DropTable(drop.clone()),
+                    Statement::DropIndex(drop),
+                    truncate,
+                    schemas,
+                    create,
+                ])
             }
             4 => Statement::CreateIndex(index),
             5 => Statement::Set(self.name(), self.maybe(|random| random.name().text)),

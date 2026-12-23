@@ -82,6 +82,10 @@ impl Display for Statement {
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::DropTable(drop) => write!(out, "DROP TABLE {drop}"),
             Statement::DropIndex(drop) => write!(out, "DROP INDEX {drop}"),
+            Statement::CreateSchema(lenient) => {
+                write!(out, "CREATE SCHEMA {}public", when(*lenient, "IF NOT EXISTS "))
+            }
+            Statement::DropSchema(drop) => write!(out, "DROP SCHEMA {drop}"),
             Statement::Truncate(names, restarts) => {
                 write!(out, "TRUNCATE {}{}", list(names), when(*restarts, " RESTART IDENTITY"))
             }
