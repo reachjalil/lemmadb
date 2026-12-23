@@ -58,10 +58,14 @@ pub struct Query<'q> {
 }
 
 impl Query<'_> {
-    /// The same for EXISTS, which only asks if there are rows and not what is in them
+    /// The same for EXISTS, which only asks if there are rows and not what is in them. With OFFSET the items stay,
+    /// since how many rows DISTINCT leaves depends on them.
     pub fn without_items(mut self) -> Self {
-        self.items.clear();
-        self.order.clear();
+        if self.offset.is_none() {
+            self.columns.clear();
+            self.items.clear();
+            self.order.clear();
+        }
         self
     }
 }
