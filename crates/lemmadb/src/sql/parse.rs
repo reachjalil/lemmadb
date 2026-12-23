@@ -504,7 +504,8 @@ impl Parser<'_> {
         }
         let mut name = self.name()?;
         while self.eat(".") {
-            name.text = format!("{}.{}", name.text, self.name()?.text);
+            name.text += ".";
+            name.text += &self.name()?.text;
         }
         Ok(name)
     }
@@ -826,8 +827,11 @@ fn settle_keys(table: &mut CreateTable) {
     }
     for at in 0..table.keys.len() {
         let key = &table.keys[at];
-        for column in table.columns.iter_mut().filter(|column| key.columns.contains(&column.name)) {
-            column.not_null |= key.primary;
+        if key.primary {
+            let names: HashSet<&str> = key.columns.iter().map(|name| &name.text[..]).collect();
+            for column in table.columns.iter_mut().filter(|column| names.contains(&column.name.text[..])) {
+                column.not_null = true;
+            }
         }
         if key.name.text.is_empty() {
             let taken = |name: &str| table.keys.iter().any(|key| key.name.text == name);

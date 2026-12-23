@@ -64,6 +64,28 @@ fn deep_expressions_are_answered_or_refused_soon() {
     assert_eq!(nests.len(), 9, "only what copies its operand, once in each of three statements: {nests:?}");
 }
 
+/// Whoever compares each part of a list with all others needs hours for the longest list that a client can send.
+#[test]
+fn long_lists_are_read_soon() {
+    let list = |kind: &str| (0..100_000).map(|at| format!("c{at}{kind}")).collect::<Vec<_>>().join(", ");
+    let (names, columns) = (list(""), list(" int"));
+    let lists = [
+        (format!("DROP TABLE IF EXISTS {names}"), "DROP TABLE"),
+        (format!("CREATE TABLE key (a int, UNIQUE ({names}))"), "cannot use more than 32 columns in an index"),
+        (format!("CREATE TABLE wide ({columns}, PRIMARY KEY ({names}))"), "tables can have at most 1600 columns"),
+        (format!("SELECT a FROM t WHERE {}", vec!["(a = 1 OR a = 2) AND a < 9"; 50_000].join(" AND ")), "SELECT 1"),
+        (format!("SET {} = 1", vec!["a"; 2_000_000].join(".")), "unrecognized configuration parameter"),
+    ];
+    for (sql, expected) in lists {
+        let answer = within_a_minute(move || {
+            let mut session = Database::memory().connect();
+            session.run("CREATE TABLE t (a int); INSERT INTO t VALUES (1), (3)").unwrap();
+            session.run(&sql).map_or_else(|error| error.message, |answers| answers[0].tag.clone())
+        });
+        assert!(answer.starts_with(expected), "{}", &answer[..answer.len().min(100)]);
+    }
+}
+
 /// The parser takes fewer of these, since each is a query with a stack of its own.
 #[test]
 fn deep_subqueries_are_answered() {
