@@ -876,7 +876,14 @@ impl Work<'_> {
             }
         }
         actions.iter().try_for_each(|action| self.take_away(draft, action))?;
-        casts.into_iter().try_for_each(|(name, kind, value)| self.change_type(draft, name, kind, value))?;
+        let change = |(name, kind, value)| self.change_type(draft, name, kind, value);
+        let changed = casts.into_iter().map(change).collect::<Result<Vec<_>, _>>()?;
+        // PostgreSQL makes the indexes of these columns again. So if a row has two keys that are taken, an error names
+        // them last from now on.
+        draft.table.indexes.sort_by_key(|index| {
+            let first = changed.iter().position(|at| index.unique && index.columns.contains(at));
+            first.map(|first| (!index.is_key, first))
+        });
         let (mut keys, mut checks) = (Vec::new(), Vec::new());
         for action in actions {
             let Action::Add(part) = action else { continue };
@@ -983,7 +990,8 @@ impl Work<'_> {
         })
     }
 
-    fn change_type(&mut self, draft: &mut Draft, name: &Name, kind: Type, value: Exp) -> Result<(), Error> {
+    /// Gives a column another type, and says which one it is.
+    fn change_type(&mut self, draft: &mut Draft, name: &Name, kind: Type, value: Exp) -> Result<usize, Error> {
         let at = column_to("alter", &draft.table, name)?;
         if !matches!(draft.fills[at], Fill::Value(Exp::Column(_))) {
             return Err(Error::new("0A000", format!("cannot alter type of column \"{}\" twice", name.text)));
@@ -1020,7 +1028,8 @@ impl Work<'_> {
             })?;
         }
         let is_there = |index: &&Index| index.columns.contains(&at);
-        draft.table.indexes.iter().filter(is_there).try_for_each(|index| check_scales(&draft.table, &index.columns))
+        draft.table.indexes.iter().filter(is_there).try_for_each(|index| check_scales(&draft.table, &index.columns))?;
+        Ok(at)
     }
 }
 

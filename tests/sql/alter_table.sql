@@ -296,3 +296,21 @@ ALTER TABLE log;
 EXPLAIN ALTER TABLE log ADD a int;
 ALTER TABLE log ADD;
 ALTER TABLE log ALTER n;
+
+-- Which of two taken keys an error names: those of columns that got another type come last, constraints before indexes
+CREATE TABLE rekeyed (a int PRIMARY KEY, b varchar(3) UNIQUE, c int, d int UNIQUE);
+CREATE UNIQUE INDEX rekeyed_plain ON rekeyed (c);
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+ALTER TABLE rekeyed ALTER a TYPE int;
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+ALTER TABLE rekeyed ALTER b TYPE varchar(9);
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+INSERT INTO rekeyed VALUES (1, 'x', 1, 2);
+INSERT INTO rekeyed VALUES (1, 'x', 2, 2);
+ALTER TABLE rekeyed ALTER c TYPE bigint, ALTER d TYPE bigint;
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+INSERT INTO rekeyed VALUES (2, 'x', 1, 1);
+INSERT INTO rekeyed VALUES (2, 'y', 1, 1);
+SELECT * FROM rekeyed;
+DROP TABLE rekeyed;

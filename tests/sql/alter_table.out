@@ -780,3 +780,65 @@ ALTER TABLE log ALTER n;
 ERROR:  42601: syntax error at or near ";"
 LINE 1: ALTER TABLE log ALTER n;
                                ^
+-- Which of two taken keys an error names: those of columns that got another type come last, constraints before indexes
+CREATE TABLE rekeyed (a int PRIMARY KEY, b varchar(3) UNIQUE, c int, d int UNIQUE);
+CREATE UNIQUE INDEX rekeyed_plain ON rekeyed (c);
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_pkey"
+DETAIL:  Key (a)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_pkey
+ALTER TABLE rekeyed ALTER a TYPE int;
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_b_key"
+DETAIL:  Key (b)=(x) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_b_key
+ALTER TABLE rekeyed ALTER b TYPE varchar(9);
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_d_key"
+DETAIL:  Key (d)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_d_key
+INSERT INTO rekeyed VALUES (1, 'x', 1, 2);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_plain"
+DETAIL:  Key (c)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_plain
+INSERT INTO rekeyed VALUES (1, 'x', 2, 2);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_pkey"
+DETAIL:  Key (a)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_pkey
+ALTER TABLE rekeyed ALTER c TYPE bigint, ALTER d TYPE bigint;
+INSERT INTO rekeyed VALUES (1, 'x', 1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_pkey"
+DETAIL:  Key (a)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_pkey
+INSERT INTO rekeyed VALUES (2, 'x', 1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_b_key"
+DETAIL:  Key (b)=(x) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_b_key
+INSERT INTO rekeyed VALUES (2, 'y', 1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "rekeyed_d_key"
+DETAIL:  Key (d)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  rekeyed
+CONSTRAINT NAME:  rekeyed_d_key
+SELECT * FROM rekeyed;
+ a | b | c | d 
+---+---+---+---
+ 1 | x | 1 | 1
+(1 row)
+
+DROP TABLE rekeyed;

@@ -98,7 +98,7 @@ ALTER INDEX city_country_people_idx RENAME TO city_people;
 | `ADD CONSTRAINT`, `DROP CONSTRAINT` | For `CHECK`, `UNIQUE` and `PRIMARY KEY`, also `USING INDEX` |
 | `RENAME` | For the table, a column or a constraint, and in `ALTER INDEX` for an index |
 
-Dropping a column, a key or, in a transaction with other statements, an index writes all rows of the table again. So does a new column, a type that is kept in another way, and an index or a key that is made in such a transaction. All of them have to fit into the [64 MiB](#limits) of one transaction. For a larger table there is an error, and it stays as it was. Then make a new table, copy the rows in several transactions, drop the old one, and rename the new one.
+Dropping a column, a key or, in a transaction with other statements, an index writes all rows of the table again. So does a new column, a type that is kept in another way, another type for a column in one of several unique indexes, and an index or a key that is made in such a transaction. All of them have to fit into the [64 MiB](#limits) of one transaction. For a larger table there is an error, and it stays as it was. Then make a new table, copy the rows in several transactions, drop the old one, and rename the new one.
 
 A new name, default, check or `NOT NULL`, a type with more room, such as `bigint` for an `int`, and an index or a key that is made by itself leave the rows where they are. So they work for a table of any size.
 
