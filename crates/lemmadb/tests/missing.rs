@@ -42,6 +42,7 @@ SELECT 1 UNION SELECT 2
 SELECT * FROM t RIGHT JOIN u ON true
 SELECT * FROM t FULL JOIN u ON true
 SELECT row_number() OVER () FROM t
+SELECT * FROM pg_class
 SELECT * FROM pg_catalog.pg_class
 SELECT * FROM information_schema.tables
 COPY t FROM STDIN

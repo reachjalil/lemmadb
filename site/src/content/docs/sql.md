@@ -288,7 +288,7 @@ Each of these is refused by name:
 
 There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no sequences besides those of `serial` and identity columns, which begin at 1, no extensions, and no `LISTEN` and `NOTIFY`.
 
-A function that isn't in the table above gives the error that PostgreSQL has for a name it doesn't know: `function date_trunc(unknown, date) does not exist`, with the code `42883`. In the same way a setting that LemmaDB doesn't have, such as `work_mem`, is unknown (`42704`), and so is a table such as `pg_class` without `pg_catalog.` in front of it (`42P01`). A few rare ways to write something, such as `SUBSTRING('abc' FOR 1)`, are only a syntax error (`42601`).
+A function that isn't in the table above gives the error that PostgreSQL has for a name it doesn't know: `function date_trunc(unknown, date) does not exist`, with the code `42883`. In the same way a setting that LemmaDB doesn't have, such as `work_mem`, is unknown (`42704`). A few rare ways to write something, such as `SUBSTRING('abc' FOR 1)`, are only a syntax error (`42601`).
 
 ## Differences from PostgreSQL
 

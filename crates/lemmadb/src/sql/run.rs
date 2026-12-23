@@ -6,7 +6,7 @@
 
 use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{Binder, Context, DEFAULTS, Source};
-use super::catalog::{Index, Kept, SCHEMA, Table, next_value, write_counters};
+use super::catalog::{Index, Kept, SCHEMA, SCHEMA_HINT, Table, next_value, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
 use super::types::Type;
@@ -255,7 +255,15 @@ impl<'a> Work<'a> {
 
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         let found = self.kept().table(self.turn.db(), self.transaction.xid, &name.text)?;
-        found.ok_or_else(|| Error::new("42P01", format!("relation \"{}\" does not exist", name.text)).at(name.at))
+        found.ok_or_else(|| {
+            let error = if name.text.starts_with("pg_") {
+                // PostgreSQL finds its catalog without the schema, and all names in it begin like this.
+                Error::unsupported(format!("the catalog table {}", name.text)).hint(SCHEMA_HINT)
+            } else {
+                Error::new("42P01", format!("relation \"{}\" does not exist", name.text))
+            };
+            error.at(name.at)
+        })
     }
 
     /// Puts a step on top of what EXPLAIN shows so far. The lines are only made if this is for one.

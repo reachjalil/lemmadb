@@ -3,6 +3,7 @@
 //! What PostgreSQL has and LemmaDB doesn't is refused by its name, so that nobody looks for a typing error.
 
 use super::ast::*;
+use super::catalog::SCHEMA_HINT;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::types::Type;
@@ -315,10 +316,8 @@ impl<'a> Parser<'a> {
         }
         if name.text != "public" {
             let error = Error::unsupported("a schema other than public").at(name.at);
-            // Commands of psql such as \d ask PostgreSQL's catalog, and this is what their user then sees.
             let is_catalog = CATALOGS.contains(&&name.text[..]);
-            let hint = "SELECT * FROM lemma_schema shows the tables and indexes.";
-            return stop(if is_catalog { error.hint(hint) } else { error });
+            return stop(if is_catalog { error.hint(SCHEMA_HINT) } else { error });
         }
         self.take_name(Class::Reserved)
     }

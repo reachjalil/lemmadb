@@ -24,6 +24,8 @@ pub const SCHEMA: usize = 0;
 pub const SCHEMA_NAME: &str = "lemma_schema";
 const SCHEMA_SQL: &str = "CREATE TABLE lemma_schema (kind text NOT NULL, name text NOT NULL, \
     parent text NOT NULL, number bigint NOT NULL, sql text)";
+/// The hint for whoever asks PostgreSQL's catalog. Commands of psql such as \d do, and then their user sees this.
+pub const SCHEMA_HINT: &str = "SELECT * FROM lemma_schema shows the tables and indexes.";
 /// The indexes of that table: on the name, which is unique, and on the table that a row belongs to
 const BY_NAME: usize = 0;
 const BY_PARENT: usize = 1;
