@@ -217,7 +217,7 @@ fn inspect(folder: &str) -> io::Result<bool> {
         rest => writeln!(out, "The {rest} bytes behind that are no whole commit.")?,
     }
     if (good as u64) < head.whole {
-        let whole = head.size as u64 + head.whole;
+        let whole = head.whole.saturating_add(head.size as u64);
         writeln!(
             out,
             "All up to byte {whole} was written in one piece. So a part of it is missing or damaged, and what \

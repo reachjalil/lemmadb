@@ -167,11 +167,16 @@ fn a_log_that_cannot_be_read_is_named() {
     let mut damaged = good.clone();
     damaged[12] ^= 1;
     let newer = [b"LemmaDB2", &good[8..]].concat();
-    let cases: [(&[u8], &str); 4] = [
+    // Its checksum is right, and no file can be as long as it says.
+    let mut crafted = [&good[..8], &[255; 8]].concat();
+    crafted.extend(lemma_wal::crc32c(&crafted).to_be_bytes());
+    crafted.extend(&good[20..]);
+    let cases: [(&[u8], &str); 5] = [
         (&damaged, "the first 20 bytes of this log are damaged"),
         (&newer, "a form that this version of LemmaDB doesn't know"),
         (b"a letter", "this file isn't a log of LemmaDB"),
         (&good[..good.len() - 9], "written in one piece"),
+        (&crafted, "written in one piece"),
     ];
     for (file, why) in cases {
         fs::write(path.join("log"), file).unwrap();
