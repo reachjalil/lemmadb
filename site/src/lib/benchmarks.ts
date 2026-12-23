@@ -68,7 +68,8 @@ export const reports = folder('benchmarks/results')
     return compares;
   })
   .sort((a, b) => b.started.localeCompare(a.started));
-export const latest: Report | undefined = reports[0];
+/** The newest one about a version that is published. If a name says "-after-0.2.0", its numbers are of what comes after that. */
+export const latest: Report | undefined = reports.find((it) => !it.path.includes('-after-'));
 
 /** The kinds of work, in an order for reading */
 export const work: Record<string, [name: string, says: string]> = {

@@ -10,7 +10,8 @@ python3 benchmarks/run.py --bin /usr/lib/postgresql/18/bin
 It needs Rust, Python 3, a C compiler (for SQLite) and PostgreSQL 18 with its `pgbench`. `--bin` is the
 folder of PostgreSQL's programs, and can be left out in the usual places. The databases are made in the
 temporary folder, which has to be on the disk that you want to measure: `TMPDIR` names another one. The results
-go to `benchmarks/results`, in one file for each run, and are printed as tables.
+go to `benchmarks/results`, in one file for each run, and are printed as tables. If the name of a file ends in
+`-after-0.2.0`, it is about commits after that version, and lemmadb.com keeps the numbers of the version itself.
 
 > **PostgreSQL does far more than LemmaDB, and so does SQLite.** They keep more data than memory holds, plan
 > any query, change tables that are in use, and have decades of work against rare failures in them. LemmaDB is a
@@ -104,14 +105,15 @@ money came or went, there is no result.
     22,053 changes in a second, and PostgreSQL 13,595 and 24,200. But LemmaDB did 15,313 and 20,935 reads beside them,
     and PostgreSQL 33,134 and 85,222.
 
-  When the first results were measured, a query had the engine alone as well. In the very first, 16 clients of the
-  server read 2.7 times as much as one, and with PostgreSQL 4 times. Inside one program 16 threads read less than one
-  alone.
+  Up to version 0.2.0 a query had the engine alone as well. There 16 clients of the server read 2.2 times as much as
+  one client, and inside one program 16 threads read half as much as one. In the
+  [first result after that version](results/2026-12-23-github-linux-x86-64-after-0.2.0.json) it is 4.1 and 2.7 times.
+  With PostgreSQL it is 4 times in both.
 - **Some answers wait for a commit of others that is still on its way to the disk.** A query outside a transaction
   shows what the disk has already, so it waits for nothing. But a transaction that has written sees the newest state.
   If the rows of an answer aren't on the disk yet, the answer waits for that flush, also if the transaction has
-  changed them itself. PostgreSQL shows a commit to others only once it is there. When the first results were measured,
-  every statement waited for the commits before it, so both updates of a transfer could wait for a flush, and then its
+  changed them itself. PostgreSQL shows a commit to others only once it is there. Up to version 0.2.0 every
+  statement waited for the commits before it, so both updates of a transfer could wait for a flush, and then its
   `COMMIT` for another.
 - **Its log grew with each commit** when the first result was measured, and the file system had to write down the new
   length too. PostgreSQL writes into files that it made beforehand, and SQLite goes back to the beginning of its log

@@ -12,6 +12,10 @@ import { commit, day, sample, web } from '../lib/results';
 export const getStaticPaths = () => (latest ? [{ params: { benchmarks: 'benchmarks' } }] : []);
 
 const it = latest!;
+const others: [string, typeof reports][] = [
+  ['Earlier results', reports.slice(reports.indexOf(it) + 1)],
+  [`Results about what comes after ${it.versions.LemmaDB} and isn’t published yet`, reports.slice(0, reports.indexOf(it))],
+];
 const kinds = new Set(it.speed.map((one) => one.work));
 const many = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 const clients = (n: number) => many(n, 'client');
@@ -386,11 +390,11 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         writes a new file of results. It needs Rust, Python 3, a C compiler and PostgreSQL 18.
       </p>
       <pre><code>python3 {script}</code></pre>
-      {reports.length > 1 && (
+      {others.map(([what, of]) => of.length > 0 && (
         <p>
-          Earlier results: {reports.slice(1).map((one, i) => <>{i > 0 && ', '}<a href={web(one.path)}>{day(one.started)}</a></>)}.
+          {what}: {of.map((one, i) => <>{i > 0 && ', '}<a href={web(one.path)}>{day(one.started)}</a></>)}.
         </p>
-      )}
+      ))}
     </div>
   </div>
 </Page>
