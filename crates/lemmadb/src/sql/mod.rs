@@ -391,6 +391,8 @@ impl Connection {
             Statement::DiscardAll => {
                 self.settings.reset();
                 self.deallocate(None)?;
+                // An error in the next statement of a pipeline doesn't take this back.
+                self.commit()?;
                 tagged("DISCARD ALL", None)
             }
             Statement::Vacuum(_) => {

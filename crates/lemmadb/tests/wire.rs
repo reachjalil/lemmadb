@@ -1112,6 +1112,13 @@ fn a_session_can_be_made_as_new() {
     assert_eq!(client.query("SHOW lock_timeout")[1], "D 0");
     let gone = "E ERROR 26000 prepared statement \"s\" does not exist";
     assert_eq!(client.ask(&[bind("", "s", &[], &[], &[]), sync()]), [gone, "Z I"]);
+    // It stays done if something behind it fails.
+    client.query("SET application_name = 'y'");
+    let wrong = "E ERROR 42703 column \"nothing\" does not exist @8";
+    assert_eq!(
+        client.ask(&[run("DISCARD ALL", &[]), parse("", "SELECT nothing", &[]), sync()]),
+        ["1", "2", "C DISCARD ALL", wrong, "S application_name", "Z I"]
+    );
     let refused = "E ERROR 25001 DISCARD ALL cannot run inside a transaction block";
     assert_eq!(client.query("SELECT 1; DISCARD ALL")[3..], [refused, "Z I"]);
     client.query("BEGIN");
