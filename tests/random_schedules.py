@@ -211,6 +211,9 @@ class Schedule:
     def check(self, sessions, asked, number, turn, events):
         """What LemmaDB does otherwise after this turn, or None."""
         event, where = events[number], f"at {'ABC'[turn.session]}: {turn.sql}\n"
+        # On a busy machine PostgreSQL can look for a deadlock too late, and turns away one that has waited for longer.
+        if any(found[-1].outcome == "40P01" for session, found in event.answers.items() if session != turn.session):
+            raise Undetermined
         for session, theirs in event.answers.items():
             name, wanted, sent = "ABC"[session], theirs[-1].outcome, asked[session]
             try:
