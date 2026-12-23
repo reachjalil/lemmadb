@@ -9,7 +9,7 @@ const calls: [names: string[], says: string][] = [
   [['insert', 'update', 'delete'], 'Write one row. The answer says that it’s done, or why it can’t be done now.'],
   [['scan', 'get', 'index_scan', 'matching', 'query'], 'Read a table, a row, the rows with a key, those that meet a condition, or the answer to a query.'],
   [['commit', 'abort'], 'End a transaction.'],
-  [['hold'], 'Keeps one snapshot for as long as a READ COMMITTED statement needs it.'],
+  [['hold'], 'Keeps one snapshot for several reads of a READ COMMITTED transaction. The program doesn’t use it so far.'],
   [['create_table', 'create_index'], 'Make a table or an index, and commit by themselves.'],
   [['vacuum'], 'Removes versions of rows that nobody can see any more.'],
   [['log'], 'Gives the bytes to store before anybody hears that a transaction has committed.'],

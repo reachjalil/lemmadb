@@ -40,8 +40,9 @@ branch covered <Cite id="sqlite" />, or by searching recorded histories for cont
 that passes still speaks only of the cases that it tried.
 
 Meanwhile the way code is written has changed. A coding agent can rewrite a lock manager in minutes, and the result
-reads well whether it's right or wrong. Code is no longer the scarce thing. A judge is: something that refuses a
-plausible mistake, every time, without getting tired.
+reads well whether it's right or wrong. LemmaDB is written that way itself. Claude, an AI model, writes most of its code,
+its proofs and this text, and people decide. What such work needs is a judge: something that refuses a plausible mistake,
+every time, without getting tired.
 
 LemmaDB tries to have such a judge for the core of a database. The core is kept small enough that one can write down in
 full what each part computes. And it's written down for a machine. A proof checker reads these definitions and the
@@ -58,7 +59,7 @@ Four words have an exact meaning here, and each has a mark.
 <li><span class="box trust"></span><b>Trusted.</b> Taken as given: Rattle and its checker, the Rust compiler, the Rust around the engine, the operating system, the processor and the disk.</li>
 </ul>
 
-So the theorems are about a design, and they'd hold for any code that follows it. {nothing ? 'Whether ours does is tested, and not proved.' : code.all ? 'That ours follows it is what the Rattle compiler has accepted.' : code.short}
+So the theorems are about a design, and they'd hold for any code that follows it. {nothing ? 'Whether ours does is tested, and not proved.' : code.all ? <>That the engine’s source follows it is what the Rattle compiler has accepted. <See section="limits" /> says what this leaves out.</> : code.short}
 LemmaDB is a research preview, and it isn't ready for data that anyone would miss.
 
 </Section>
@@ -179,7 +180,7 @@ gives. For a loop it also needs an invariant, a statement that holds each time r
 and proofs for the goals that {nothing ? 'we don’t expect it to settle by itself. Only the compiler can say whether they’re right' : 'it doesn’t settle by itself, and AnTT has checked them all'}. It runs on x86-64 Linux with AVX2, and
 nowhere else{nothing ? ', and it hasn’t accepted our code yet' : ''}.
 
-{code.all && compiled && <>On {day(compiled.date)} it accepted all eight parts of the engine, with {compiled.counts['open goals'] === 0 ? 'no goal' : `${compiled.counts['open goals']} goals`} left open. <a href={link('proofs/results/rattle.json')}>The record</a> has the command, the compiler's checksum and what it said. What it accepts does what its contract says for every input that the contract allows. It also ends, and it never stops with a panic, unless memory or stack runs out.</>}
+{code.all && compiled && <>On {day(compiled.date)} it accepted all eight parts of the engine, with {compiled.counts['open goals'] === 0 ? 'no goal' : `${compiled.counts['open goals']} goals`} left open. <a href={link('proofs/results/rattle.json')}>The record</a> has the command, the compiler's checksum and what it said. What it accepts does what its contract says for every input that the contract allows. It also ends, and it never stops with a panic, unless memory or stack runs out. All of this is about the engine as a library, and some of the compiler’s checks run only on a whole program (<See section="limits" />).</>}
 
 {nothing ? 'What connects the code and the definitions today is a comparison.' : 'A comparison connects the definitions with the program that Rust’s compiler builds.'} The definitions can be computed. So a script lets the code make random calls, and
 the checker works out what the definitions give for each of them (<See section="evaluation" />). This has a second use. A
@@ -256,12 +257,12 @@ theorem allows for a log that ends at any byte whatever.
 
 <Theorem id="cut">
 
-Take the log and keep only its first so many bytes. Recovery keeps exactly the frames that are whole. What it gives is
-what was committed at one moment of the past, never a mixture of two moments.
+Take the log and keep only its first so many bytes. Recovery keeps exactly the frames that are whole. If the end is in what was
+written since the last start, recovery gives what was committed at one moment since then, never a mixture of two moments.
 
 <M slot="math" block t="\begin{gathered} \mathrm{log}(D) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_k \\ \mathrm{log}(R) = \mathrm{log}(W) = f_1 \mathbin{⧺} \cdots \mathbin{⧺} f_j \\ \mathrm{committed}(R) = \mathrm{committed}(W) \end{gathered}" />
 
-<span slot="where"><M t="D" /> is reachable, and <M t="R" /> is what recovery gives from the first <M t="n" /> bytes of <M t="\mathrm{log}(D)" />, for any <M t="n" />. The frames <M t="f_1" /> to <M t="f_j" /> are those that lie in these bytes as a whole. <M t="W" /> is a database that <M t="D" /> once was, some calls ago. If <M t="D" /> itself began with a recovery, <M t="W" /> can also be what the first part of the recovered log gives.</span>
+<span slot="where"><M t="D" /> is reachable, and <M t="R" /> is what recovery gives from the first <M t="n" /> bytes of <M t="\mathrm{log}(D)" />, for any <M t="n" />. The frames <M t="f_1" /> to <M t="f_j" /> are those that lie in these bytes as a whole. <M t="W" /> is a database that <M t="D" /> once was, some calls ago. If <M t="D" /> itself began with a recovery and the end is in the recovered log, <M t="W" /> is only what recovery gives from the frames that are left. That an earlier run had committed just that, the theorem doesn’t say.</span>
 
 </Theorem>
 
@@ -332,8 +333,9 @@ The log grows with every change. So from time to time the program copies what is
 that one take the place of the old. Before that, it recovers from the new log and compares every row.
 
 None of this is proved. It's ordinary Rust, tested with a simulated disk that fails after any number of bytes, and by killing the
-program. Nobody has tested it by cutting the power yet. And behind it is a drive that has to mean what it says. If it confirms a flush too early, a power cut can lose a
-commit that a client has already heard of, and nothing in this paper can prevent that.
+program. Nobody has tested it by cutting the power yet. And behind it is a drive that has to mean what it says. If it confirms a flush
+too early, a power cut can lose a commit that a client has already heard of. It also has to leave alone what it has stored. A commit
+often begins in the sector in which the one before it ended, so that sector is written again. Nothing in this paper can prevent a loss there.
 
 </Section>
 
@@ -383,7 +385,9 @@ its own transaction, even if they commit a moment later. And however much later 
 </Theorem>
 
 REPEATABLE READ takes one snapshot, at its first statement as in PostgreSQL, and keeps it to the end. READ COMMITTED takes a new
-one for each statement. <See exhibit="snapshots" /> has one transaction of each kind, reading the same row while others change it.
+one each time that it reads. A statement can read several times, but the Rust around the engine lets nobody else in meanwhile, so it
+sees one state all the same. No theorem is about that. <See exhibit="snapshots" /> has one transaction of each kind, reading the same
+row while others change it.
 
 <Snapshots />
 

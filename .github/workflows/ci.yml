@@ -78,6 +78,27 @@ jobs:
           target/python/bin/pip install --quiet --requirement tests/drivers/psycopg/requirements.txt
           target/python/bin/python tests/drivers/run.py
 
+  # SQL statements that somebody else chose, and their script that asks them. It isn't ours, so nothing secret may ever be
+  # here. Most of the statements are missed, and the job fails only if one that passed no longer does.
+  corpus:
+    if: github.event_name != 'push' || !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Count the statements that get PostgreSQL's answer
+        run: |
+          status=0
+          python3 tests/corpus.py --compare proofs/results/corpus.json | tee "$GITHUB_STEP_SUMMARY" || status=$?
+          if [[ $status == 75 ]]; then
+            echo "::warning::The statements couldn't be fetched, so nothing was counted. Start the job again later."
+            exit 0
+          fi
+          exit "$status"
+
   # The engine as WebAssembly, and the site that shows it. The site is deployed from elsewhere.
   site:
     if: github.event_name != 'push' || !github.event.repository.private

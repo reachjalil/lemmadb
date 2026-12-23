@@ -2,23 +2,24 @@
   "check": "agree-parts",
   "asks": "Do the contracts of the smaller crates say what their code does, on random calls?",
   "command": "python3 engine/tools/agree.py --parts --rounds 12 --steps 250",
-  "commit": "1d771b316358c1d37f9bd698fe54dac2c11ddaf6",
-  "date": "2026-12-22T21:04:46Z",
-  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "commit": "33a6f3293c112204171c50a0f89566ea1b89cf8f",
+  "date": "2026-12-22T23:50:13Z",
+  "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
-    "rustc": "1.94.1",
-    "antt": "antt 0.0.0 (build src-6de4f0210dd9723d00a2a76e50ea24feddb05fa6d3d8ecb1127cf1f3f900e6b7.bid-mac-3f9bbf0-6b2a90b6-e720fa5-520498d6)",
-    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56, with changes in antt/crates/antt-elab/src/artifact.rs",
-    "python": "3.15.2"
+    "rustc": "1.98.0",
+    "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-699154d7ebffb1b6efb7da1b3c490e5e5bde6dbb)",
+    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "python": "3.14.4"
   },
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51201648390",
   "counts": {
     "calls": 3000,
     "functions": 26
   },
-  "seconds": 45.6,
+  "seconds": 30.0,
   "outcome": "passed",
   "reads": {
-    "files": 142,
-    "sha256": "e784c88b4ebbf271e1fea295b3908d656f377641a9bc29f7ead5d0fe797559c7"
+    "files": 152,
+    "sha256": "d2975d2af2651959bb61f9de794d856a2479d557526a8b1f6ff0d1294ac8a8a9"
   }
 }

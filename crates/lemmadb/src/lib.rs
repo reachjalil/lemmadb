@@ -117,11 +117,22 @@ pub struct Error {
     pub hint: Option<String>,
     /// Where in the SQL text, as a byte offset from 0
     pub at: Option<usize>,
+    /// What refused a row, so that nobody has to look for the names in the message. In a box, since few errors have it
+    pub names: Option<Box<Names>>,
+}
+
+/// The table that an error is about, and the column or the constraint in it that didn't allow a row
+#[derive(Clone, Debug, PartialEq)]
+pub struct Names {
+    pub table: String,
+    pub column: Option<String>,
+    /// A key, a unique index or a CHECK
+    pub constraint: Option<String>,
 }
 
 impl Error {
     pub fn new(code: &'static str, message: impl Into<String>) -> Error {
-        Error { code, message: message.into(), detail: None, hint: None, at: None }
+        Error { code, message: message.into(), detail: None, hint: None, at: None, names: None }
     }
 
     /// For what PostgreSQL has and LemmaDB doesn't.
@@ -136,6 +147,16 @@ impl Error {
 
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
+        self
+    }
+
+    pub(crate) fn column(mut self, table: &str, column: &str) -> Error {
+        self.names = Some(Box::new(Names { table: table.into(), column: Some(column.into()), constraint: None }));
+        self
+    }
+
+    pub(crate) fn constraint(mut self, table: &str, constraint: &str) -> Error {
+        self.names = Some(Box::new(Names { table: table.into(), column: None, constraint: Some(constraint.into()) }));
         self
     }
 

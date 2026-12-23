@@ -2,16 +2,17 @@
   "check": "postgres-locks",
   "asks": "Do the same table locks conflict as in PostgreSQL?",
   "command": "engine/lemma_lock/tests/postgres_locks.sh",
-  "commit": "c61715cd234a8c089834bd17fa355f3aa073deb5",
-  "date": "2026-12-22T18:30:54Z",
-  "machine": "Apple M4 Max, 14 cores, 36 GiB, macOS 26.5 arm64",
+  "commit": "33a6f3293c112204171c50a0f89566ea1b89cf8f",
+  "date": "2026-12-22T23:50:35Z",
+  "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
-    "postgresql": "18.6"
+    "postgresql": "18.7"
   },
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51201648390",
   "counts": {
     "pairs of modes": 64
   },
-  "seconds": 3.7,
+  "seconds": 1.5,
   "outcome": "passed",
   "reads": {
     "files": 4,

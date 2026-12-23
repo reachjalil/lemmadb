@@ -378,6 +378,36 @@ fn an_error_ends_the_query_and_says_where() {
     assert_eq!(client.ask(&[message(b'Q', &[b"SELECT 1\0more"])]), ["E ERROR 08P01 invalid message format", "Z I"]);
 }
 
+/// By these fields a program tells "this address is taken" from "this id is taken", without reading the message.
+#[test]
+fn an_error_about_a_row_has_the_names_in_fields_of_their_own() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE person (id int PRIMARY KEY, mail text UNIQUE, age int NOT NULL, CHECK (age > 0))");
+    client.query("INSERT INTO person VALUES (1, 'a', 1), (2, 'b', 1)");
+    for (sql, expected) in [
+        ("INSERT INTO person VALUES (1, 'c', 1)", "s:public t:person n:person_pkey"),
+        ("UPDATE person SET mail = 'a' WHERE id = 2", "s:public t:person n:person_mail_key"),
+        ("INSERT INTO person VALUES (3, 'c', NULL)", "s:public t:person c:age"),
+        ("UPDATE person SET age = 0", "s:public t:person n:person_age_check"),
+        ("CREATE UNIQUE INDEX one_age ON person (age)", "s:public t:person n:one_age"),
+        ("INSERT INTO person VALUES (1 / 0, 'c', 1)", ""),
+    ] {
+        for messages in [query(sql), [run(sql, &[]), sync()].concat()] {
+            client.send(&messages);
+            let error = loop {
+                let (kind, body) = client.message().unwrap();
+                if kind == b'E' {
+                    break Reader(&body).fields();
+                }
+            };
+            let names = error.iter().filter(|field| "stcdn".contains(&field[..1]));
+            let names: Vec<String> = names.map(|field| format!("{}:{}", &field[..1], &field[1..])).collect();
+            assert_eq!(names.join(" "), expected, "{sql}");
+            assert_eq!(client.answers(), ["Z I"]);
+        }
+    }
+}
+
 #[test]
 fn ready_for_query_says_how_the_transaction_is() {
     let mut client = Client::connect(server());

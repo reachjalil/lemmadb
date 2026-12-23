@@ -2,22 +2,23 @@
   "check": "postgres-operators",
   "asks": "Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows?",
   "command": "python3 engine/lemma_exec/tests/postgres_ops.py --rounds 3000",
-  "commit": "759126c8e2b9cc2d3beab643c5475ab387b8af97",
-  "date": "2026-12-22T19:46:28Z",
-  "machine": "Apple M3, 8 cores, 16 GiB, macOS 27.2.1 arm64",
+  "commit": "33a6f3293c112204171c50a0f89566ea1b89cf8f",
+  "date": "2026-12-22T23:50:41Z",
+  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "postgresql": "18.7",
-    "python": "3.13.18"
+    "python": "3.14.4"
   },
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51201648390",
   "counts": {
     "queries": 3000,
     "rows": 67472
   },
-  "seconds": 8.5,
+  "seconds": 7.7,
   "outcome": "passed",
   "reads": {
     "files": 15,
-    "sha256": "a4b90c2cdc24af11ccf5349bd34ec9968ae86778b0c6c66900701f472d79e3eb"
+    "sha256": "d095d76ddefbf1ba87e8aef288211b481487ce43020b31dc1736b6ca33c186b7"
   }
 }

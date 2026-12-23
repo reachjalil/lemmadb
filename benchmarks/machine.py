@@ -81,12 +81,22 @@ def program_size(path):
         return os.path.getsize(f"{folder}/program")
 
 
+# What isn't code in a file, by the ending of its name: comments, and lines that only name other files
+RUST = r"^\s*/\*(?s:.*?)\*/|^\s*//.*|^\s*(?:pub(?:\(\w+\))? )?(?:use [^;]*|mod \w+);"
+NO_CODE = {
+    ".rs": RUST, ".rt": RUST,
+    ".antt": r"^\s*--.*|^(?:pub )?(?:from |use |mod \w+$).*(?:\n +.*)*",
+    ".c": r"/\*(?s:.*?)\*/|^\s*//.*|^\s*#\s*include.*",
+}
+
+
 def code_lines(files):
-    """Lines that have more than a comment, without the tests at the end of a file. For Rust, Rattle and C."""
+    """Lines with code in them. Comments, empty lines, imports and tests don't count."""
     count = 0
-    for file in files:
-        text = re.split(r"#\[cfg\((all\()?test", Path(file).read_text(errors="replace"))[0]
-        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-        lines = (line.strip() for line in text.splitlines())
-        count += sum(1 for line in lines if line and not line.startswith("//"))
+    for file in map(Path, files):
+        if file.name == "tests.rs":
+            continue
+        text = re.split(r"#\[cfg\((all\()?test", file.read_text(errors="replace"))[0]
+        text = re.sub(NO_CODE[file.suffix], "", text, flags=re.M)
+        count += sum(1 for line in text.splitlines() if line.strip())
     return count

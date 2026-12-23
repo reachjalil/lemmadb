@@ -39,7 +39,7 @@ def same_answer(step, theirs, ours):
 
 def said(error):
     """The parts of an error that have to be the same. The detail of a deadlock has the numbers of processes."""
-    return [error.get(letter) for letter in ("CM" if error["C"] == "40P01" else "CMDHP")]
+    return [error.get(letter) for letter in ("CM" if error["C"] == "40P01" else "CMDHPstcdn")]
 
 
 def text(answers):
@@ -47,7 +47,8 @@ def text(answers):
     lines = []
     for answer in answers:
         if answer.error:
-            parts = [("ERROR", "C"), ("", "M"), ("DETAIL", "D"), ("HINT", "H"), ("AT", "P")]
+            parts = [("ERROR", "C"), ("", "M"), ("DETAIL", "D"), ("HINT", "H"), ("AT", "P"), ("TABLE", "t"),
+                     ("COLUMN", "c"), ("CONSTRAINT", "n")]
             lines.append(" ".join(f"{name} {answer.error[letter]}" for name, letter in parts if letter in answer.error))
             continue
         if answer.columns is not None:

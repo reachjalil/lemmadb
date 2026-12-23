@@ -42,6 +42,8 @@ await assert.rejects(client.query("INSERT INTO item (name) VALUES ($1)", ["lamp"
   code: "23505",
   message: 'duplicate key value violates unique constraint "item_name_key"',
   detail: "Key (name)=(lamp) already exists.",
+  table: "item",
+  constraint: "item_name_key",
 });
 await assert.rejects(client.query("SELECT 1"), { code: "25P02" });
 await client.query("ROLLBACK");

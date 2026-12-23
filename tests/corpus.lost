@@ -1,0 +1,3 @@
+# Statements that passed in proofs/results/corpus.json and may be missed now, each with the reason why that is right.
+# One line looks like this: types/int4 31  It passed only because the table before it was refused.
+# A new record starts without them, so this list gets empty with it.

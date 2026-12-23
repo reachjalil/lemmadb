@@ -4,27 +4,31 @@
 usage: table.py             writes both
        table.py --check     writes nothing, and fails if something doesn't fit
 
-It doesn't fit if a named theorem isn't in its file, if a named result or test isn't there, if a
-result didn't pass or is about other sources than those here, or if one of the two files is out of
-date. So no number and no statement in them is typed by hand, or grows old without a word.
+It doesn't fit if a named theorem isn't in its file or stands only in a comment, if a named result or
+test isn't there, if a result didn't pass or is about other sources than those here, or if one of the
+two files is out of date. So no number and no statement in them is typed by hand, or grows old without
+a word.
 
 A claim is proved-code only if it names its "crates", and the Rattle compiler accepted each of them.
 """
 import json
 import re
 import sys
+from functools import cache
 from pathlib import Path
 
-from record import CHECKS, RESULTS, ROOT, digest, recorded_command
+from record import CHECKS, FINE, RESULTS, ROOT, digest, recorded_command
 
 PROOFS = ROOT / "proofs"
 AREAS = ["rows", "keys", "visibility", "isolation", "locks", "waiting", "indexes", "operators", "queries",
          "log", "recovery", "cleaning", "sql", "storage", "protocol"]
 LABELS = {
     "proved-code": "The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that "
-                   "the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out.",
+                   "the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. "
+                   "This is about the engine's source, as a library. Rattle's authors say to rely on a contract only from a program "
+                   "that is verified as a whole, and nobody has built one around the engine yet.",
     "proved-design": "Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. "
-                     "It says that the design is right, and not that the code follows it.",
+                     "It says something about the design, and not that the code follows it.",
     "tested": "Compared with PostgreSQL, random tests, planted bugs or crash tests.",
     "trusted": "Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, "
                "the processor and the disk.",
@@ -34,16 +38,47 @@ LABELS = {
 
 # ---- Statements, as they stand in the source
 
+# The checker's own rule for comments. Inside {- … -} only these two marks count, and they nest.
+INSIDE = re.compile(r"\{-|-\}|[^{-]+|.", re.S)
+OUTSIDE = re.compile(r'''\{-|(?<![^ \n(){}⦃⦄.;,@"»])--[^\n]*|"(?:\\.|[^"\\\n])*"|[^{"-]+|.''', re.S)
+
+
+def without_comments(text):
+    """The text with blanks in place of its comments, so that all the rest keeps its line and column."""
+    kept, depth, at = [], 0, 0
+    while at < len(text):
+        piece = (INSIDE if depth else OUTSIDE).match(text, at)[0]
+        step = {"{-": 1, "-}": -1}.get(piece, 0)
+        is_comment = depth or step or piece.startswith("--")
+        kept.append(re.sub(r"[^\n]", " ", piece) if is_comment else piece)
+        depth, at = depth + step, at + len(piece)
+    return "".join(kept)
+
+
+@cache
+def source(file):
+    """The lines of a file, and the same lines without comments."""
+    text = (ROOT / file).read_text()
+    return text.split("\n"), without_comments(text).split("\n")
+
+
 def indent(line):
     return len(line) - len(line.lstrip(" "))
 
 
+def places(lines, name):
+    """The lines on which something of this name begins that has a type"""
+    begins = re.compile(rf" *(?:pub )?{re.escape(name)}(?= :|$)")
+    return [at for at, line in enumerate(lines[:-1])
+            if begins.match(line.rstrip()) and (" :" in line or lines[at + 1].lstrip().startswith(":"))]
+
+
 def statement(file, name):
     """A theorem's own text, its place, the comment above it, and the parameters that it stands under."""
-    lines = (ROOT / file).read_text().splitlines()
-    begins = re.compile(rf" *(?:pub )?{re.escape(name)}(?= :|$)")
-    starts = [at for at, line in enumerate(lines[:-1])
-              if begins.match(line) and (" :" in line or lines[at + 1].lstrip().startswith(":"))]
+    lines, code = source(file)
+    starts = places(code, name)
+    if not starts and places(lines, name):
+        raise SystemExit(f"{file} has {name} only in a comment, which the proof checker doesn't read")
     if len(starts) != 1:
         raise SystemExit(f"{file} has {len(starts)} theorems named {name}")
     start = starts[0]
@@ -56,9 +91,9 @@ def statement(file, name):
     # A theorem in a block has the parameters of every block around it.
     under = []
     for at in range(start - 1, -1, -1):
-        if depth and lines[at].strip() and indent(lines[at]) < depth:
-            depth = indent(lines[at])
-            last = next(it for it in range(at, start) if lines[it].endswith("where"))
+        if depth and code[at].strip() and indent(code[at]) < depth:
+            depth = indent(code[at])
+            last = next(it for it in range(at, start) if code[it].rstrip().endswith("where"))
             under.insert(0, "\n".join(lines[at:last + 1]))
     return {"name": name, "file": file, "line": start + 1, "statement": "\n".join(lines[start:end]),
             "comment": " ".join(it.strip().removeprefix("-- ") for it in lines[top:start]), "under": under}
@@ -112,7 +147,7 @@ def problems(claims, results):
         if reason := mismatch(name, result):
             yield reason
         # The compiler can accept some crates before the others. The page says which.
-        if result["outcome"] != "passed" and not (name == "rattle" and accepted(results)):
+        if result["outcome"] not in FINE and not (name == "rattle" and accepted(results)):
             yield f"{name} {result['outcome']}"
 
 
@@ -199,9 +234,10 @@ def page(said, lines, results):
         "", "## Check it all", "", "```sh",
         "engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/table.py", "```", "",
         "The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first",
-        f"two, and `table.py` writes this page from the results. All checks above took {minutes:.0f} minutes in total. They need",
-        "Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64 Linux with AVX2",
-        "and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands.",
+        f"two and `corpus`, and `table.py` writes this page from the results. All checks above took {minutes:.0f} minutes in",
+        "total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. `rattle` and `rattle-faults` need x86-64",
+        "Linux with AVX2 and the Rattle compiler: [docs/run.md](../docs/run.md#check-the-code) has the two commands. `corpus`",
+        "fetches a script that isn't ours and runs it, so it runs only if you name it.",
         "`record.py --list` says what there is, and `record.py CHECK` runs one. `./check all` asks nearly the same in",
         "less time, and writes nothing here.", "",
         "`table.py --check` needs only Python. It fails if a claim names a theorem or a result that isn't there, if a",

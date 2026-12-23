@@ -14,7 +14,7 @@ An agent can write a thousand lines while you get a coffee. For a database, writ
 
 **It has to be small.** The engine has {{lines of Rattle}} lines, contracts included. They fit in one conversation. An agent that changes how a snapshot works can see each place that depends on it. You can read the same lines in an afternoon.
 
-**It needs judges that aren't people.** A judge is a program that looks at a change and says yes or no. PostgreSQL decided long ago what each statement gives, so a test can ask it. A theorem says what has to hold for every input, so a proof checker can ask that. The agent can go to these judges as often as it likes, and it can't talk any of them round.
+**It needs judges that aren't people.** A judge is a program that looks at a change and says yes or no. PostgreSQL decided long ago what each statement gives, so a test can ask it. A theorem says what has to hold for every input, so a proof checker can ask that. The agent can go to these judges as often as it likes.
 
 ```figure-loop
 You say what you want: the statement, and what is special about it
@@ -77,6 +77,7 @@ Then start your agent in this folder and paste one of these:
 
 - **A theorem can say less than you think.** The checker makes sure that a theorem follows from its definitions. It can't know whether the theorem says what you meant. When a change brings a new theorem or touches a definition, read that part slowly.
 - **The code can differ from the design.** The theorems are about the design. Only the Rattle compiler can say that the code follows it, and few machines can run that compiler. After a change to the engine its last answer is old. Until it has seen your change, only tests compare the two, and a rare case can slip through.
+- **A judge can be wrong.** Rattle's proof checker and its compiler are a research preview, and their authors say that both have known holes. An agent that writes many proofs could fall into one by accident.
 - **Nobody may have asked the question.** A test finds a wrong answer only if somebody asked. PostgreSQL has more corners than any set of tests.
 - **Around the engine there are no theorems.** SQL, the protocol and the disk are ordinary code with tests.
 - **It can get slow, or large.** None of these judges says no to that.

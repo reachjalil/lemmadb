@@ -508,7 +508,8 @@ impl Work<'_> {
 
     fn not_unique(&mut self, table: &Table, index: &str, columns: &[usize]) -> Error {
         let rows = self.turn.db().scan(self.transaction.xid, table.number).unwrap_or_default();
-        let error = Error::new("23505", format!("could not create unique index \"{index}\""));
+        let message = format!("could not create unique index \"{index}\"");
+        let error = Error::new("23505", message).constraint(&table.name, index);
         match twice(&rows, columns) {
             Some(row) => error.detail(format!("Key {} is duplicated.", key_text(table, columns, &row))),
             None => error,

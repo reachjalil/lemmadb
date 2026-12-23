@@ -153,8 +153,8 @@ fn talk(db: &Database, stream: TcpStream, place: Place) -> io::Result<()> {
     match end {
         Ok(()) => Ok(()),
         Err(Stop::Gone(error)) => Err(error),
-        Err(Stop::Fatal(error) | Stop::Error(error, _)) => {
-            put_problem(&mut client.out, b'E', "FATAL", &error, None);
+        Err(Stop::Fatal(error) | Stop::Error(error)) => {
+            put_problem(&mut client.out, b'E', "FATAL", &error);
             client.flush()
         }
     }
@@ -164,8 +164,8 @@ fn talk(db: &Database, stream: TcpStream, place: Place) -> io::Result<()> {
 enum Stop {
     /// The client went away, or it doesn't speak this protocol.
     Gone(io::Error),
-    /// An error, with its place in the SQL text in characters from 1. The connection goes on.
-    Error(Error, Option<usize>),
+    /// An error, whose place in the SQL text counts characters from 1 here. The connection goes on.
+    Error(Error),
     /// An error after which client and server can't understand each other any more
     Fatal(Error),
 }
@@ -174,8 +174,8 @@ impl Stop {
     /// An error in this text. The protocol counts characters, and [`Error::at`] counts bytes.
     fn within(text: &str, error: Error) -> Stop {
         let before = error.at.and_then(|at| text.get(..at));
-        let place = before.map(|before| before.chars().count() + 1);
-        Stop::Error(error, place)
+        let at = before.map(|before| before.chars().count() + 1);
+        Stop::Error(Error { at, ..error })
     }
 }
 
@@ -187,7 +187,7 @@ impl From<io::Error> for Stop {
 
 impl From<Error> for Stop {
     fn from(error: Error) -> Stop {
-        Stop::Error(error, None)
+        Stop::Error(error)
     }
 }
 
@@ -515,12 +515,12 @@ impl<'a> Session<'a> {
 
     /// Tells the client at once, and ends the transaction as any error does.
     fn fail(&mut self, stop: Stop) -> Result<(), Stop> {
-        let Stop::Error(error, place) = stop else {
+        let Stop::Error(error) = stop else {
             return Err(stop);
         };
         self.sql.fail();
         self.portals.clear();
-        put_problem(&mut self.client.out, b'E', "ERROR", &error, place);
+        put_problem(&mut self.client.out, b'E', "ERROR", &error);
         Ok(self.client.flush()?)
     }
 
@@ -891,13 +891,14 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
 
 fn put_notices(out: &mut Vec<u8>, notices: &[Error]) {
     for notice in notices {
-        put_problem(out, b'N', notice.severity(), notice, None);
+        put_problem(out, b'N', notice.severity(), notice);
     }
 }
 
 /// An error or a notice, as fields that each start with a letter.
-fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, place: Option<usize>) {
-    let place = place.map(|place| place.to_string());
+fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error) {
+    let place = error.at.map(|place| place.to_string());
+    let names = error.names.as_deref();
     let fields = [
         (b'S', Some(severity)),
         // The same again, for clients that don't want it translated
@@ -907,6 +908,10 @@ fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, place
         (b'D', error.detail.as_deref()),
         (b'H', error.hint.as_deref()),
         (b'P', place.as_deref()),
+        (b's', names.map(|_| "public")),
+        (b't', names.map(|names| names.table.as_str())),
+        (b'c', names.and_then(|names| names.column.as_deref())),
+        (b'n', names.and_then(|names| names.constraint.as_deref())),
     ];
     message(out, kind, |out| {
         for (letter, text) in fields {

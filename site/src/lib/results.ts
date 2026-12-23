@@ -87,6 +87,7 @@ export const names: Record<string, string> = {
   crashes: 'killing the program',
   'sql-scripts': 'SQL scripts against PostgreSQL',
   'sql-random': 'random SQL against PostgreSQL',
+  corpus: 'SQL that somebody else chose',
   protocol: 'the protocol’s tests',
 };
 const place = ({ check }: Result) => (check in names ? Object.keys(names).indexOf(check) : Infinity);

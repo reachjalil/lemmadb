@@ -43,8 +43,17 @@ needs() {
   "$@" >/dev/null 2>&1 || missing="$missing  $what. $how"$'\n'
 }
 
+# Whether the second version is the first one or a later one
+is_since() {
+  [[ $(printf '%s\n' "$1" "$2" | sort -V | head -n 1) == "$1" ]]
+}
+
 needs_rust() {
-  needs "rustc and cargo, version 1.89 or later" "Get them from https://rustup.rs" cargo --version
+  local oldest here
+  oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+  here=$(rustc --version 2>/dev/null | cut -d ' ' -f 2)
+  needs "cargo" "Get it from https://rustup.rs" cargo --version
+  needs "rustc, version $oldest or later${here:+ (this is $here)}" "Get it from https://rustup.rs" is_since "$oldest" "$here"
   needs "python3, version 3.10 or later" "Get it from https://python.org or your system's packages" \
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'
 }
@@ -87,6 +96,8 @@ quick() {
   step "documentation" documentation
   step "counts in the README" python3 site/scripts/parts.py --check
   step "result validation" python3 -m unittest discover -s proofs
+  step "comparison of results" python3 -m unittest discover -s tests
+  step "counting lines" python3 -m unittest discover -s benchmarks
   step "claims" claims
 }
 

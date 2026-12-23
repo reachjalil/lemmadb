@@ -39,7 +39,7 @@ Four theorems say what recovery gives, for any database that calls of the engine
 
 - `durable`: from its whole log, you get exactly the committed rows.
 - `crash`: if the log stops inside the frame of a commit, at whatever byte, you get what was committed before it. With the last byte of the frame, you get what is committed after it.
-- `cut`: if the log is cut at any byte at all, you get the rows that were committed at some moment before, and never a mixture.
+- `cut`: if the log is cut at any byte that was written since the last start, you get the rows that were committed at some moment, and never a mixture. Of a cut in the older part it says that you get the whole frames before it, and nothing of another.
 - `behind`: bytes behind the log change nothing, unless they begin with a frame that is whole and valid. Zeros never do.
 
 Nobody had to think of the right byte to try, since a theorem holds for all of them. [Check the proofs yourself](/docs/proofs) shows how to run the proof checker on these.
@@ -53,6 +53,8 @@ The operating system and the disk are trusted. If a disk says that something is 
 ## A full disk
 
 When a write to the log fails, nobody can know how much of it reached the disk. So LemmaDB doesn't guess and stops there. The commit gets an error which says that it is unknown whether the transaction was committed. Each statement after it gets an error too, with the code `53100` for a full disk and `58030` for other trouble. A server ends then, with status 1, so that whatever watches over it can start it again. Make room, and start the program again. All that had been answered is there.
+
+A server ends in the same way if a mistake in LemmaDB breaks off a statement in the middle, since that can leave a half-made change in memory. The other clients get the code `XX000` until then. The log has nothing of that change, so the next start finds what had been answered.
 
 The shorter log that LemmaDB writes from time to time is another matter. It needs room for a second log, and if there is none, the old one stays and the work goes on.
 

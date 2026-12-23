@@ -20,10 +20,9 @@ from pathlib import Path
 from servers import ENVIRONMENT, LemmaDB, Postgres, lemmadb_program, postgres_program
 
 HERE = Path(__file__).resolve().parent
-# psql prints an error's SQLSTATE only together with all else that the server says about it. These name places
-# in PostgreSQL's own source, and things that the message says as well.
-HIDDEN = ("LOCATION:  ", "CONTEXT:  ", "SCHEMA NAME:  ", "TABLE NAME:  ", "COLUMN NAME:  ", "DATATYPE NAME:  ",
-          "CONSTRAINT NAME:  ")
+# psql prints an error's SQLSTATE only together with all else that the server says about it. These two are about
+# PostgreSQL's own source, and about what it was doing.
+HIDDEN = ("LOCATION:  ", "CONTEXT:  ")
 
 
 def printed(psql, server, script):

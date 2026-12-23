@@ -6,7 +6,7 @@ import Spread from '../components/charts/Spread.astro';
 import Versus from '../components/charts/Versus.astro';
 import Page from '../layouts/Page.astro';
 import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, rented, reports, slower, time, times, unsure, work } from '../lib/benchmarks';
-import { count } from '../lib/facts';
+import { all, around, count } from '../lib/facts';
 import { isOpen } from '../lib/repository';
 import { commit, day, sample, web } from '../lib/results';
 
@@ -72,8 +72,6 @@ const memory = [
   { title: 'When filled', says: `with ${count(it.arguments.rows)} rows and an index`, bars: found((one) => one.memory_filled_bytes, bytes) },
 ];
 const systems = (of: Record<string, number>) => Object.entries(of) as [System, number][];
-const lines = it.sizes.code_lines;
-const [engine, around] = [lines["LemmaDB's engine"], lines['LemmaDB around it']];
 const program = [
   {
     title: 'The program',
@@ -86,7 +84,7 @@ const program = [
   {
     title: 'The source',
     says: 'lines, without comments and tests',
-    bars: { server: [], library: systems({ LemmaDB: engine + around, SQLite: lines.SQLite }).map(([system, n]) => ({ system, value: n, text: count(n) })) },
+    bars: { server: [], library: systems({ LemmaDB: all.rattle + around, SQLite: it.sizes.code_lines.SQLite }).map(([system, n]) => ({ system, value: n, text: count(n) })) },
   },
 ];
 
@@ -305,10 +303,10 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, fills, unexpla
     <div class="prose">
       <h2 id="size">Size</h2>
       <p>
-        LemmaDB is {count(engine)} lines of Rattle for the engine, with its contracts, and {count(around)} lines of Rust around
-        it, with the server and the shell. SQLite is {count(lines.SQLite)} lines of C, without its shell. Much of the difference
-        is what LemmaDB can’t do. The definitions and proofs about the engine aren’t counted, and they are several times as long
-        as its code.
+        LemmaDB now has {count(all.rattle)} lines of Rattle for the engine, with its contracts, and {count(around)} lines of Rust
+        around it, with the server and the shell. SQLite has {count(it.sizes.code_lines.SQLite)} lines of C, without its shell. Much
+        of the difference is what LemmaDB can’t do. The {count(all.proof)} lines of definitions and proofs about the engine aren’t
+        in the figure.
       </p>
     </div>
     <div class="figure">

@@ -5,7 +5,7 @@ import Figure from './Figure.astro';
 
 const step = code.covers === 'Nothing yet'
   ? { kind: 'tested', says: '<b>Tested.</b> Calls that the code made are computed again from the contracts by the checker. Proving it for all calls is the work of the Rattle compiler, and that is still to come.' }
-  : { kind: code.all ? 'checked' : 'tested', says: code.all ? '<b>Checked.</b> The Rattle compiler proved that each function keeps its contract, and AnTT accepted its proofs. The compiler’s reading of the source is trusted.' : code.short };
+  : { kind: code.all ? 'checked' : 'tested', says: code.all ? '<b>Checked.</b> The Rattle compiler proved that each function keeps its contract, and AnTT accepted its proofs. The compiler’s reading of the source is trusted, and its checks of a whole program are still to come.' : code.short };
 const chain: ([node: string, more: string] | { kind: string; says: string })[] = [
   ['What this paper says', 'in English and in mathematics'],
   { kind: 'read', says: 'No machine compares these two. The exact statement is under each theorem, so that a reader can.' },

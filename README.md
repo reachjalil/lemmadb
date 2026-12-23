@@ -5,9 +5,10 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
-Transactions, snapshots, locks, indexes, the log and crash recovery take **3,707 lines of Rattle**.
-Beside them stand **32,482 lines of statements and proofs**. On 22 December 2026 the Rattle compiler accepted
-the code of all eight parts, each function against its contract. [What that covers, and what it doesn't](#what-is-proved-and-what-isnt).
+Transactions, snapshots, locks, indexes, the log and crash recovery take **3,086 lines of Rattle**.
+Beside them stand **24,175 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
+source of all eight parts of this engine, each function against its contract. The SQL, the files and the network around
+it are tested, and not proved. [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb && cd lemmadb
@@ -39,28 +40,35 @@ This is the engine itself, cut off at one point of its log after another. You ca
 that needs nothing but your browser.
 
 > **Research preview.** Commits are saved to disk, but don't keep anything in it that you can't lose.
-> The box in the name is the sign that ends a proof. It's full now that the Rattle compiler has accepted the engine's code.
-> The SQL, the files and the network around the engine are tested, and not proved.
+> The box in the name is the sign that ends a proof. It's full as long as the Rattle compiler has accepted the engine as it is here.
 
 ## PostgreSQL-compatible, as far as it goes
 
 Leave the shell with `\q` before starting the server. Only one process can open the database at a time.
-Connect with `psql` or with the driver that your program uses for PostgreSQL:
+Connect with `psql`:
 
 ```sh
 docker compose up -d                     # or: cargo run --release -- serve my-data
 psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
 
+Programs connect with a driver for PostgreSQL. Four are tested with each change: `psycopg` 3, `node-postgres`, `pgx` and
+`tokio-postgres`. [Connect](https://lemmadb.com/docs/connect) says what works through them, and what other tools need.
+
 | | |
 |---|---|
 | **Works** | `CREATE TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, `GROUP BY`, `HAVING`, `RETURNING` and `ON CONFLICT` |
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `double precision`, `text`, `varchar`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
+| **Limits by design** | All rows are in memory, a start reads the whole log, and one statement runs at a time |
 | **Not yet** | `ALTER TABLE`, foreign keys, subqueries, `WITH`, `UNION`, window functions, `numeric`, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
 
-Error codes and messages follow PostgreSQL 18, and what isn't supported is refused by name.
+Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
+
+How far does it go? The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
+3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
+their count, and LemmaDB to 1,805 by ours. [Here is each one that it misses](proofs/results/corpus.json).
 
 ## New to databases, proofs or Rattle?
 
@@ -88,9 +96,10 @@ durable : committed (recover db.log).0 ≡ committed db
 Take any database `db` that calls to the engine can reach. Recover from its log alone. The
 committed rows are the same ones. A test tries some databases. This covers all of them.
 
-Two more theorems there, `crash` and `cut`, are about a log that ends too early. What comes back is what was
-committed at some moment before, and never half a commit. In a file zeros can stand where the end is missing, and
-then a checksum has to show it. None of the three says anything about the disk.
+Two more theorems there, `crash` and `cut`, are about a log that ends too early. Wherever it ends in what was
+written since the last start, what comes back was committed at some moment, and is never half a commit. In a file
+zeros can stand where the end is missing, and then a checksum has to show it. None of the three says anything
+about the disk.
 
 The code is Rust with a contract on each function. This one, from
 [`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:
@@ -111,15 +120,18 @@ The Rattle compiler has proved every such line of the engine.
 
 ## The engine in numbers
 
-![Lines of Rattle, lines of statements and proofs, and planted bugs for each part of the engine](docs/parts.svg)
+![Lines of Rattle, lines of definitions and proofs, and planted bugs for each part of the engine](docs/parts.svg)
+
+These are lines with code in them. Comments, empty lines, imports and tests don't count. The ordinary Rust around the
+engine has about 8,000 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice.
 
-The proof checker accepts every file of statements and proofs, from an empty cache.
+The proof checker accepts every file of definitions and proofs, from an empty cache.
 [proofs/README.md](proofs/README.md#what-was-run) names the recorded run. Nothing in them is assumed, apart
-from the checker's own arithmetic on numbers and strings. Another 2,842 lines, the loop invariants and the
-answers to the compiler's own questions, aren't counted here. The Rattle compiler has checked those.
+from the checker's own arithmetic on numbers and strings. Another 2,570 lines hold loop invariants and answers to the
+compiler's own questions. Only the Rattle compiler can check those, and it has.
 
 ## What is proved, and what isn't
 
@@ -131,16 +143,18 @@ answers to the compiler's own questions, aren't counted here. The Rattle compile
 | **Trusted** | Taken as given. | Rattle and its checker, Rust's compiler, the Rust around the engine, the operating system, the processor, the disk |
 
 The first two belong together. The code does what its contracts say, and the theorems say what that is good for.
-Three things to know before you rely on it:
+Four things to know before you rely on it:
 
 - **Around the engine nothing is proved.** SQL text, sessions, files and the network are plain Rust with tests.
 - **The proof is about the source in `engine/`.** Rattle makes programs for x86-64 Linux only. So the one that you run is
   built from the same source by Rust's compiler, after a script has taken out the contracts.
 - **The engine is a library.** Rattle's authors advise to rely on a library's contracts only from a program that is verified
   as a whole, since some of their checks need one. No such program has the engine in it yet. That's the next step.
+- **The judges are young.** Rattle and its proof checker are a research preview. Their authors say that both have known
+  holes, and that nobody should use them for production.
 
-[proofs/README.md](proofs/README.md) has every claim, with its exact condition and what it rests on, and
-[the record of the compiler's run](proofs/results/rattle.json).
+[proofs/README.md](proofs/README.md) has every claim, with its exact condition and what it rests on. The compiler's run is
+[on record](proofs/results/rattle.json), and with an x86-64 Linux machine [you can repeat it](docs/run.md#check-the-code).
 
 Isolation is READ COMMITTED or REPEATABLE READ. The second is snapshot isolation, as in PostgreSQL,
 so write skew is possible. There is no SERIALIZABLE.
@@ -149,8 +163,7 @@ so write skew is possible. There is no SERIALIZABLE.
 
 - **An agent can read all of it.** The engine fits in one conversation, so a coding agent can see every place
   that a change touches. So can you.
-- **The agent doesn't get to judge its own work.** A proof checker and a compiler do, and PostgreSQL's own answers. The first
-  two are young and have known holes, but neither takes an agent's word for anything.
+- **The agent doesn't get to judge its own work.** A proof checker and a compiler do, and PostgreSQL's own answers.
 - **It goes anywhere.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
@@ -163,12 +176,20 @@ changes the file on the disk. [JomoDB_rattle](https://github.com/ryogrid/JomoDB_
 parts of an SQL database and of a reader for SQLite's files. LemmaDB's theorems are about whole histories of transactions:
 what one of them sees while others run, and what is left when the log is cut.
 
+## Who makes it
+
+LemmaDB is the open-source database engine from the makers of PostDurable. Claude, an AI model, writes most of it: the code,
+the proofs, the tests and these pages. People decide what gets built and what may be claimed, and they answer for it.
+
+The public history begins on 22 December 2026. That day the engine was taken out of a private project of the same makers, so
+the commits here don't show how it came to be.
+
 ## Where things are
 
 ```mermaid
 flowchart LR
   rt["engine/**/*.rt<br/>the engine, in Rattle"] -- "contracts taken out" --> rs["crates/lemmadb-core<br/>generated Rust"]
-  antt["engine/**/*.antt<br/>statements and proofs"] -- checked by AnTT --> ok["□ proved design"]
+  antt["engine/**/*.antt<br/>definitions and proofs"] -- checked by AnTT --> ok["□ proved design"]
   rt -- "the Rattle compiler" --> full["■ proved code"]
   antt --> full
   rs --> rust["crates/lemmadb<br/>SQL, files and network, in plain Rust"]

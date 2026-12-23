@@ -1,6 +1,10 @@
 LemmaDB
 Copyright 2026 The LemmaDB contributors
 
+LemmaDB is the open-source database engine from the makers of PostDurable. The engine in engine/
+began in a private project of theirs and was taken out of it on 22 December 2026. It is under the
+Apache License 2.0, like the rest of LemmaDB.
+
 The engine is written in Rattle, and its theorems are checked by AnTT. Both come from
 https://github.com/anthropics/rattle, Copyright 2026 Anthropic PBC, under the Apache
 License 2.0. LemmaDB uses commit 3237c1496bb7566637d2bacf51c67d8c984d4e56.

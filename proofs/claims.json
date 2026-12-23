@@ -336,7 +336,7 @@
       "area": "operators",
       "label": "proved-design",
       "says": "ORDER BY with LIMIT k needs to keep only the best k rows so far.",
-      "means": "Cutting down to the first k after each batch gives the same rows as sorting all of them, and a row that doesn't come before any of k kept ones can be skipped; that the code does so is its contract, which is tested.",
+      "means": "Cutting down to the first k after each batch gives the same rows as sorting all of them, and a row that doesn't come before any of k kept ones can be skipped. That the code gives the first k rows of the sorted ones is its contract.",
       "theorems": [
         {"name": "top-batch", "file": "engine/lemma_exec/specs/Lemmas/TopK.antt"},
         {"name": "top-late", "file": "engine/lemma_exec/specs/Lemmas/TopK.antt"}
@@ -348,7 +348,7 @@
       "area": "operators",
       "label": "proved-design",
       "says": "An equality join may look for partners in a sorted copy of the right side without its NULLs.",
-      "means": "The result has the same rows in the same order as comparing every pair, for an inner join on one column; that the code finds the partners in that copy is its contract, which is tested.",
+      "means": "The result has the same rows in the same order as comparing every pair, for an inner join on one column. That the code gives the same rows is its contract.",
       "theorems": [
         {"name": "joined-sorted", "file": "engine/lemma_exec/specs/Lemmas/Joining.antt"}
       ],
@@ -479,8 +479,8 @@
       "id": "statement-snapshot",
       "area": "isolation",
       "label": "proved-design",
-      "says": "A READ COMMITTED statement that holds a snapshot reads one state from beginning to end.",
-      "means": "Until it lets go it reads what it could read when it took the snapshot, whatever others do, and its transaction's writes are refused meanwhile; that a statement of SQL does hold one is up to the Rust around the engine.",
+      "says": "A READ COMMITTED transaction that asks for one snapshot reads one state for as long as it holds that.",
+      "means": "Until it lets go it reads what it could read when it took the snapshot, whatever others do, and its writes are refused meanwhile. The engine offers this, and no statement of the program uses it: the Rust around the engine finds all the rows of a statement in one turn, in which no other session has the engine. No theorem is about that.",
       "theorems": [
         {"name": "held", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
         {"name": "hold_sees", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
@@ -595,8 +595,8 @@
       "id": "cut",
       "area": "recovery",
       "label": "proved-design",
-      "says": "Wherever the log ends, recovery gives a state that was committed at some time, and never a mixture.",
-      "means": "For the log of any state that calls can reach, cut after any number of bytes and with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not.",
+      "says": "If the log is cut anywhere in what was written since the last start, recovery gives a state that was committed at some time, and never a mixture.",
+      "means": "For the log of any state that calls can reach, cut after any number of bytes and with nothing behind the cut; it keeps every whole record before it, and what came after is gone, committed or not. Of a cut in the part that the database was opened from it says only that whole records are kept and nothing of another, and not that an earlier run had committed what they give.",
       "theorems": [
         {"name": "cut", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "cut_keeps", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"}
@@ -674,7 +674,7 @@
       "area": "cleaning",
       "label": "proved-design",
       "says": "An open transaction that holds no snapshot keeps no old versions, however long it stays open.",
-      "means": "If no open transaction holds one, as REPEATABLE READ does for its whole life and READ COMMITTED for a statement, then VACUUM may remove every version whose delete has committed; it doesn't say when VACUUM runs.",
+      "means": "If no open transaction holds one, then VACUUM may remove every version whose delete has committed. REPEATABLE READ holds one for its whole life, and in the program no READ COMMITTED transaction ever does; it doesn't say when VACUUM runs.",
       "theorems": [
         {"name": "idle_keeps_nothing", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"},
         {"name": "vacuum_reaches", "file": "engine/lemma_core/specs/Lemmas/Holding.antt"}
@@ -749,7 +749,7 @@
       "area": "storage",
       "label": "trusted",
       "says": "The operating system and the disk keep what they were told to flush.",
-      "means": "LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits, and nobody has tested this by cutting the power.",
+      "means": "LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits. Two more things are taken as given: a write at the end of the log harms no flushed byte beside it, though the sector with the end of the last commit is written again, and a flush that fails says so. Of bytes that weren't flushed, any part may be there after a power cut, in any order. Nobody has tested this by cutting the power.",
       "theorems": [],
       "tests": []
     },
@@ -925,6 +925,15 @@
       "tests": ["sql-scripts", "sql-random", "tests/differences.sql"]
     },
     {
+      "id": "sql-corpus",
+      "area": "sql",
+      "label": "tested",
+      "says": "On 3,919 SQL statements that somebody else chose, it is counted how many get PostgreSQL's whole answer, and each miss is written down.",
+      "means": "The authors of rattleDB, another database in Rattle, chose these statements and built their database along them. So this is their selection, and no measure of all that PostgreSQL has. The answers are those of PostgreSQL 17.11, while LemmaDB follows 18. A miss can be a refusal by name, one missing feature after which nearly a whole file fails, or a real difference. The count says nothing about crashes, about sessions side by side or about speed.",
+      "theorems": [],
+      "tests": ["corpus"]
+    },
+    {
       "id": "sql-sessions",
       "area": "waiting",
       "label": "tested",
@@ -943,6 +952,6 @@
     "REPEATABLE READ allows write skew, as PostgreSQL's does: two transactions can each change what the other has read, and both commit. SERIALIZABLE is refused.",
     "Everything lives in memory. A database has to fit there, and a restart reads the whole log.",
     "No proof and no test here is about the disk itself. That it keeps what it was told to flush is trusted.",
-    "The proof checker is a research preview itself, and it is trusted. Its authors say that it has known holes, and that there may be more. For a theorem that matters they advise a second run with a slower kernel, which they say is verified. It runs only on Linux, and nobody has done that here yet."
+    "The Rattle compiler and its proof checker, AnTT, are a research preview themselves, and they are trusted. Their authors say that both have known holes, that there may be more, and that neither is for production. For a theorem that matters they advise a second run of the checker with a slower kernel, which they say is verified. It runs only on Linux, and nobody has done that here yet."
   ]
 }

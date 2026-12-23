@@ -53,12 +53,14 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | generated Rust | Make the change in `engine/`, then run `python3 engine/tools/generate.py`. |
 | documents, documentation | A page names something that is gone, or shows what no longer comes out. Correct the page. |
 | claims | A claim rests on something that is gone, or its page is old. `python3 proofs/table.py` writes the page. |
+| corpus, on GitHub | A statement that passed no longer does. `python3 tests/corpus.py float8` shows each miss of one file with both answers. If the loss is right, say why in `tests/corpus.lost`. |
 | PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |
 | a planted bug survives | No test notices that mistake. Write the test, and keep the bug. |
 | a theorem is refused | Read its goal with `engine/tools/lemmas.sh --goals CRATE`. The design may really be wrong. |
 
 The results in `proofs/results/` are about certain sources, and `./check` counts those that are about older ones.
-`python3 proofs/record.py` renews them, which takes twenty minutes and isn't needed for each change.
+`python3 proofs/record.py` renews them, which takes twenty minutes and isn't needed for each change. The workflow `record`
+does it on GitHub, also for `corpus`, whose number the README has.
 
 A check that fails is telling you something. Never make it pass by weakening a test, a contract or a theorem,
 or by taking out a planted bug. If one of these is wrong itself, change it and say why in the commit.
@@ -74,7 +76,7 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
   don't have, and a test that reads an older file.
 - Errors have PostgreSQL's SQLSTATE and its exact message. Ask a real PostgreSQL and don't recall it.
 - What is hard to do right is refused with `Error::unsupported`. An answer that is nearly right is worse.
-- Functions have 5 to 40 lines and plain names. A comment says why, in one sentence, for a stranger.
+- Most functions have 5 to 40 lines, and all have plain names. A comment says why, in one sentence, for a stranger.
 - A commit does one thing, and its message says what changed and why. Rebase before you push, and never rewrite
   `main`.
 - Everything here is public, commit messages too: no secrets, no paths of your machine, no names of customers.
@@ -83,17 +85,23 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 
 Never claim more than was checked. These are the words of [proofs/README.md](proofs/README.md):
 
-- **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open. This is the
-  engine's source in `engine/`, as it was in the run that `proofs/results/rattle.json` records.
+- **proved-code**: The Rattle compiler accepted the function against its contract, with no goal left open. This is about
+  the source in `engine/`, as a library, in the run that `proofs/results/rattle.json` records.
 - **proved-design**: Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts
-  name. It says that the design is right, and not that the code follows it.
+  name. It says something about the design, and not that the code follows it.
 - **tested**: Compared with PostgreSQL, random tests, planted bugs or crash tests.
 - **trusted**: Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system,
   the processor and the disk.
 - **missing**: Not supported yet.
 
-So don't write that the database is proved. The engine's code is. The SQL, the files and the network around it are
-tested, and so is the program that Rust's compiler makes of all this.
+So don't write that the database is proved. The source of the engine is, against its contracts. A text that speaks of this
+says what it leaves out, too:
+
+- The SQL, the sessions, the protocol and the files around the engine are tested, and the disk is trusted.
+- What people run is made from the same source, without its contracts, by a script and by Rust's compiler. That is tested.
+- The engine is a library. Rattle's authors say to rely on contracts only from a program that is verified as a whole, and
+  nobody has built one around the engine yet.
+- Rattle, its checker and the checker's kernel are a young research preview, and their authors say that they have known holes.
 
 **A change in `engine/` makes the compiler's record old**, a comment too. The code is then tested and not proved, and
 `./check` says so for each claim, until the compiler has accepted it again. GitHub's machine asks it about each pull request

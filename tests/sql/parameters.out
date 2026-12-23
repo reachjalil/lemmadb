@@ -69,6 +69,9 @@ ERROR:  22012: division by zero
 INSERT INTO city (id) VALUES ($1) \bind 1 \g
 ERROR:  23505: duplicate key value violates unique constraint "city_pkey"
 DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  city
+CONSTRAINT NAME:  city_pkey
 -- One value too few, and one too many.
 SELECT $1::int, $2::int \bind 1 \g
 ERROR:  08P01: bind message supplies 1 parameters, but prepared statement "" requires 2

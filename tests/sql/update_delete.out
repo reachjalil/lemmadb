@@ -50,6 +50,9 @@ INSERT INTO place VALUES (1), (2), (3);
 UPDATE place SET n = n + 1;
 ERROR:  23505: duplicate key value violates unique constraint "place_pkey"
 DETAIL:  Key (n)=(2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  place
+CONSTRAINT NAME:  place_pkey
 SELECT * FROM place ORDER BY n;
  n 
 ---
@@ -74,6 +77,9 @@ UPDATE place SET n = 2 WHERE n = 1;
 UPDATE place SET n = 0 WHERE n = 2;
 ERROR:  23505: duplicate key value violates unique constraint "place_pkey"
 DETAIL:  Key (n)=(0) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  place
+CONSTRAINT NAME:  place_pkey
 SELECT * FROM place ORDER BY n;
  n 
 ---
@@ -101,12 +107,21 @@ INSERT INTO seat VALUES (1, 0), (2, 2);
 UPDATE seat SET taken = taken + 1;
 ERROR:  23514: new row for relation "seat" violates check constraint "seat_taken_check"
 DETAIL:  Failing row contains (2, 3).
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  seat_taken_check
 UPDATE seat SET taken = NULL WHERE id = 1;
 ERROR:  23502: null value in column "taken" of relation "seat" violates not-null constraint
 DETAIL:  Failing row contains (1, null).
+SCHEMA NAME:  public
+TABLE NAME:  seat
+COLUMN NAME:  taken
 UPDATE seat SET id = 2 WHERE id = 1;
 ERROR:  23505: duplicate key value violates unique constraint "seat_pkey"
 DETAIL:  Key (id)=(2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  seat
+CONSTRAINT NAME:  seat_pkey
 SELECT * FROM seat ORDER BY id;
  id | taken 
 ----+-------

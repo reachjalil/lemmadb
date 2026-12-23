@@ -179,6 +179,7 @@ pub fn key_text(table: &Table, columns: &[usize], row: &[Value]) -> String {
 fn duplicate(table: &Table, index: &Index, row: &[Value]) -> Error {
     Error::new("23505", format!("duplicate key value violates unique constraint \"{}\"", index.name))
         .detail(format!("Key {} already exists.", key_text(table, &index.columns, row)))
+        .constraint(&table.name, &index.name)
 }
 
 impl Rules {
@@ -188,19 +189,21 @@ impl Rules {
         let refuse = |code, message: String| {
             let show = |(column, value): (&ast::ColumnDef, &Value)| clipped(column.kind.print(value));
             let values: Vec<String> = table.columns.iter().zip(row).map(show).collect();
-            Err(Error::new(code, message).detail(format!("Failing row contains ({}).", values.join(", "))))
+            Error::new(code, message).detail(format!("Failing row contains ({}).", values.join(", ")))
         };
         for (column, value) in table.columns.iter().zip(row) {
             if column.not_null && is_null(value) {
                 let what = format!("null value in column \"{}\" of relation \"{}\"", column.name.text, table.name);
-                return refuse("23502", format!("{what} violates not-null constraint"));
+                let error = refuse("23502", format!("{what} violates not-null constraint"));
+                return Err(error.column(&table.name, &column.name.text));
             }
         }
         for (check, exp) in table.checks.iter().zip(&self.checks) {
             // NULL is fine, and only a plain no isn't.
             if let Value::Flag(false) = exp.eval(row)? {
                 let what = format!("new row for relation \"{}\"", table.name);
-                return refuse("23514", format!("{what} violates check constraint \"{}\"", check.name.text));
+                let error = refuse("23514", format!("{what} violates check constraint \"{}\"", check.name.text));
+                return Err(error.constraint(&table.name, &check.name.text));
             }
         }
         Ok(())

@@ -30,7 +30,7 @@ export const theorems = [
   { id: 'durable', section: 'recovery', title: 'Restart', names: ['durable', 'same_log'], says: 'A restart from the whole log gives back every committed row and no other.' },
   { id: 'crash', section: 'recovery', title: 'A crash during a commit', names: ['crash'], says: 'If the log ends inside the record of a commit, that commit is gone as a whole. If its record is whole, it is there as a whole.' },
   { id: 'behind', section: 'recovery', title: 'What stands behind the log', names: ['behind', 'zeros_behind'], says: 'Bytes behind the log change nothing, unless they begin with a good record. Zeros never do.' },
-  { id: 'cut', section: 'recovery', title: 'A log that ends anywhere', names: ['cut', 'cut_keeps'], says: 'Wherever the log ends, recovery gives a state that was committed at some time, and never a mixture.' },
+  { id: 'cut', section: 'recovery', title: 'A log that ends anywhere', names: ['cut', 'cut_keeps'], says: 'Wherever the log ends in what was written since the last start, recovery gives a state that was committed at some time, and never a mixture.' },
   { id: 'again', section: 'recovery', title: 'Recovering twice', names: ['recover_again'], says: 'Recovering from the log that a recovery kept gives the very same database.' },
   { id: 'rebuilt', section: 'recovery', title: 'Indexes after a recovery', names: ['indexes_rebuilt'], says: 'After a recovery each index has one entry for each row that a new transaction sees, and no others.' },
   { id: 'byte', section: 'recovery', title: 'One changed byte', names: ['changed_byte', 'damaged_byte', 'changed_header', 'bad_tail'], says: 'A record with one changed byte in its content isn’t taken.' },

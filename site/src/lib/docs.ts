@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { getCollection, type CollectionEntry } from 'astro:content';
 import { parts } from '../content.config';
+import corpus from '../../../proofs/results/corpus.json';
 import checked from '../../../proofs/results/theorems.json';
 import { all, code as verdict, count, parts as engine } from './facts';
 import { isOpen, repository } from './repository';
@@ -28,6 +29,8 @@ const facts: Record<string, string> = {
   'building the checker': readFileSync('../engine/tools/setup-checker.sh', 'utf8').match(/This (took .+ of memory)\./)![1],
   'proved code': verdict.short,
   'scripts compared': String(readdirSync('../tests/sql').filter((name) => name.endsWith('.sql')).length),
+  'statements asked': count(corpus.counts.statements),
+  'statements passed': count(corpus.counts.passed),
   ...Object.fromEntries(engine.map((it) => [`lines of ${it.name}`, count(it.rattle)])),
 };
 

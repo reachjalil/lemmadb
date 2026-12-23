@@ -12,27 +12,51 @@ INSERT INTO person VALUES (1, 'a@example.com', 30, 170, 40);
 INSERT INTO person VALUES (1, 'b@example.com', 31, 170, 40);
 ERROR:  23505: duplicate key value violates unique constraint "person_pkey"
 DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  person_pkey
 INSERT INTO person VALUES (2, 'a@example.com', 31, 170, 40);
 ERROR:  23505: duplicate key value violates unique constraint "person_email_key"
 DETAIL:  Key (email)=(a@example.com) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  person_email_key
 INSERT INTO person VALUES (2, 'b@example.com', -1, 170, 40);
 ERROR:  23514: new row for relation "person" violates check constraint "person_age_check"
 DETAIL:  Failing row contains (2, b@example.com, -1, 170, 40).
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  person_age_check
 INSERT INTO person VALUES (2, 'b@example.com', 31, NULL, 40);
 ERROR:  23502: null value in column "height" of relation "person" violates not-null constraint
 DETAIL:  Failing row contains (2, b@example.com, 31, null, 40).
+SCHEMA NAME:  public
+TABLE NAME:  person
+COLUMN NAME:  height
 INSERT INTO person VALUES (2, 'b@example.com', 31, 170, 60);
 ERROR:  23514: new row for relation "person" violates check constraint "small feet"
 DETAIL:  Failing row contains (2, b@example.com, 31, 170, 60).
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  small feet
 INSERT INTO person VALUES (2, 'b@example.com', 31, 20, 40);
 ERROR:  23514: new row for relation "person" violates check constraint "person_check"
 DETAIL:  Failing row contains (2, b@example.com, 31, 20, 40).
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  person_check
 INSERT INTO person VALUES (2, 'b@example.com', 30, 170, 40);
 ERROR:  23505: duplicate key value violates unique constraint "person_age_shoe_key"
 DETAIL:  Key (age, shoe)=(30, 40) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  person_age_shoe_key
 INSERT INTO person (email, height) VALUES ('b@example.com', 170);
 ERROR:  23502: null value in column "id" of relation "person" violates not-null constraint
 DETAIL:  Failing row contains (null, b@example.com, null, 170, null).
+SCHEMA NAME:  public
+TABLE NAME:  person
+COLUMN NAME:  id
 -- A check that is unknown is met, and a unique key with a NULL in it equals no other.
 INSERT INTO person VALUES (2, NULL, NULL, 170, NULL), (3, NULL, NULL, 170, NULL);
 INSERT INTO person VALUES (4, 'd@example.com', 30, 170, NULL), (5, 'e@example.com', 30, 170, NULL);
@@ -50,21 +74,36 @@ SELECT * FROM person ORDER BY id;
 INSERT INTO person VALUES (1, 'a@example.com', -1, NULL, 60);
 ERROR:  23502: null value in column "height" of relation "person" violates not-null constraint
 DETAIL:  Failing row contains (1, a@example.com, -1, null, 60).
+SCHEMA NAME:  public
+TABLE NAME:  person
+COLUMN NAME:  height
 INSERT INTO person VALUES (1, 'a@example.com', -1, 170, 60);
 ERROR:  23514: new row for relation "person" violates check constraint "person_age_check"
 DETAIL:  Failing row contains (1, a@example.com, -1, 170, 60).
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  person_age_check
 INSERT INTO person VALUES (1, 'a@example.com', 30, 170, 40);
 ERROR:  23505: duplicate key value violates unique constraint "person_pkey"
 DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  person
+CONSTRAINT NAME:  person_pkey
 CREATE TABLE late (a int UNIQUE, b int PRIMARY KEY);
 INSERT INTO late VALUES (1, 1);
 INSERT INTO late VALUES (1, 1);
 ERROR:  23505: duplicate key value violates unique constraint "late_pkey"
 DETAIL:  Key (b)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  late
+CONSTRAINT NAME:  late_pkey
 -- Two rows of one statement can break a key as well.
 INSERT INTO late VALUES (2, 2), (3, 3), (4, 2);
 ERROR:  23505: duplicate key value violates unique constraint "late_pkey"
 DETAIL:  Key (b)=(2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  late
+CONSTRAINT NAME:  late_pkey
 SELECT * FROM late;
  a | b 
 ---+---
@@ -77,23 +116,38 @@ INSERT INTO visit VALUES (1, 1, 'x'), (1, 2, 'x'), (2, 1, 'x');
 INSERT INTO visit VALUES (1, 2, 'y');
 ERROR:  23505: duplicate key value violates unique constraint "visit_pkey"
 DETAIL:  Key (person, day)=(1, 2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  visit
+CONSTRAINT NAME:  visit_pkey
 INSERT INTO visit VALUES (1, NULL, 'y');
 ERROR:  23502: null value in column "day" of relation "visit" violates not-null constraint
 DETAIL:  Failing row contains (1, null, y).
+SCHEMA NAME:  public
+TABLE NAME:  visit
+COLUMN NAME:  day
 UPDATE visit SET day = 1 WHERE person = 1 AND day = 2;
 ERROR:  23505: duplicate key value violates unique constraint "visit_pkey"
 DETAIL:  Key (person, day)=(1, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  visit
+CONSTRAINT NAME:  visit_pkey
 -- A unique index is a constraint too, once the rows that are there allow it.
 CREATE TABLE plate (code text);
 INSERT INTO plate VALUES ('a'), ('b'), ('a');
 CREATE UNIQUE INDEX plate_code ON plate (code);
 ERROR:  23505: could not create unique index "plate_code"
 DETAIL:  Key (code)=(a) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  plate
+CONSTRAINT NAME:  plate_code
 DELETE FROM plate WHERE code = 'a';
 CREATE UNIQUE INDEX plate_code ON plate (code);
 INSERT INTO plate VALUES ('b');
 ERROR:  23505: duplicate key value violates unique constraint "plate_code"
 DETAIL:  Key (code)=(b) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  plate
+CONSTRAINT NAME:  plate_code
 DROP INDEX plate_code;
 INSERT INTO plate VALUES ('b');
 SELECT count(*) FROM plate;
@@ -187,12 +241,21 @@ INSERT INTO "Order" VALUES (1, 1, 'a');
 INSERT INTO "Order" VALUES (1, 2, 'a');
 ERROR:  23505: duplicate key value violates unique constraint "Order_pkey"
 DETAIL:  Key ("No.")=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  Order
+CONSTRAINT NAME:  Order_pkey
 INSERT INTO "Order" VALUES (2, 1, 'a');
 ERROR:  23505: duplicate key value violates unique constraint "Order_select_name_key"
 DETAIL:  Key ("select", name)=(1, a) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  Order
+CONSTRAINT NAME:  Order_select_name_key
 INSERT INTO "Order" VALUES (NULL, 1, 'b');
 ERROR:  23502: null value in column "No." of relation "Order" violates not-null constraint
 DETAIL:  Failing row contains (null, 1, b).
+SCHEMA NAME:  public
+TABLE NAME:  Order
+COLUMN NAME:  No.
 SELECT * FROM "Order";
  No. | select | name 
 -----+--------+------

@@ -10,7 +10,7 @@ import theorems from '../../../../proofs/results/theorems.json';
 import faults from '../../../../proofs/results/faults.json';
 import postgres from '../../../../proofs/results/postgres.json';
 
-Claude writes much of LemmaDB’s code and many of its proofs. A coding agent is quick, and it can sound sure of
+Claude writes most of LemmaDB, its code and its proofs. A coding agent is quick, and it can sound sure of
 itself when it’s wrong. So can we. The way we work comes from that: whoever writes a change doesn’t get to say
 that it’s right.
 
@@ -24,13 +24,14 @@ that it’s right.
 4. **Try to break it.** The same questions go to PostgreSQL, and {count(postgres.counts.answers)} answers were the
    same. We put {faults.counts.planted} bugs into copies of the engine, one at a time, and a test noticed each one.
 5. **Ask the Rattle compiler** to prove that the code meets its contract. The engine passed this step on 22 December 2026.
-   After each change to it the compiler has to say yes again, and until then we call the code tested and not proved.
+   After each change to it the compiler has to say yes again, and until then we call the code tested and not proved. The SQL,
+   the files and the network around the engine don’t pass here. They have tests and no proofs.
 
 ## Four times that we were wrong
 
 **We counted proofs that nobody had checked.** Our first figure for lines of proof included files that only the
-Rattle compiler can check, and it hadn’t. We took them out. The figure is now {count(all.proof)}. The compiler has
-since accepted the others, and they’re still counted apart.
+Rattle compiler can check, and it hadn’t. We took them out, and later the comments, empty lines and imports too. The
+figure is now {count(all.proof)}. The compiler has since accepted the files that we took out, and they’re still counted apart.
 
 **A sentence was wrong.** This site said that nobody reads a row that isn’t committed. But a transaction does read
 its own rows before it commits. The theorem had it right, and our sentence about it didn’t.

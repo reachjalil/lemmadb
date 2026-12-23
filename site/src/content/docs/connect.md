@@ -110,7 +110,7 @@ Programs that look into `pg_catalog`, PostgreSQL's own tables about tables, don'
 | Simple queries | Yes, also with several statements in one text |
 | Extended queries | Yes: parameters, prepared statements, named portals, fetching some rows at a time, and pipelines |
 | Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
-| Errors | With code, message, detail, hint and place. The names of the table, the column and the constraint are only in the message, and not in fields of their own |
+| Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL |
 | Encoding | UTF-8 only |
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |

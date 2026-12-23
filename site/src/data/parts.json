@@ -3,7 +3,7 @@
   ["key", "Index keys that sort as rows do"],
   ["mvcc", "Snapshots and cleanup"],
   ["lock", "Locks and deadlocks"],
-  ["index", "B+tree"],
+  ["index", "Sorted pages of keys"],
   ["wal", "Log and recovery scan"],
   ["exec", "Filter, sort, join, count"],
   ["core", "Transactions, plans, recovery"]
