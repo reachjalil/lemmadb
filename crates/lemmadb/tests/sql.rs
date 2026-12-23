@@ -1084,6 +1084,62 @@ fn a_snapshot_cannot_write_to_a_table_that_is_gone() {
     assert_eq!(run(&mut me, "DROP TABLE mine; COMMIT"), "COMMIT");
 }
 
+/// The first key that somebody has decides, also if this transaction doesn't see who. A later one that it does see
+/// would say that there is nothing to do.
+#[test]
+fn on_conflict_goes_by_the_first_key_that_is_taken() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, u int UNIQUE); INSERT INTO t VALUES (1, 1)");
+    let insert = "INSERT INTO t VALUES (2, 1) ON CONFLICT DO NOTHING";
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+    run(&mut me, "INSERT INTO t VALUES (2, 2)");
+    assert_eq!(error(&mut other, insert), "40001 could not serialize access due to concurrent update");
+    run(&mut other, "ROLLBACK; DELETE FROM t WHERE id = 2");
+    // Whoever has it can still give it back, so this waits.
+    run(&mut me, "BEGIN; INSERT INTO t VALUES (2, 2)");
+    assert_eq!(waits(&mut other, insert, || drop(run(&mut me, "ROLLBACK"))), Ok("INSERT 0 0".to_string()));
+    // The first key is free, and the second one is a part of it.
+    run(&mut me, "CREATE TABLE pair (a int, b int, UNIQUE (a, b), UNIQUE (a)); INSERT INTO pair VALUES (1, 1)");
+    assert_eq!(run(&mut me, "INSERT INTO pair VALUES (1, 2) ON CONFLICT DO NOTHING"), "INSERT 0 0");
+}
+
+/// A snapshot can still have a row that is gone by now, and lacks those that came since. The error is about what is
+/// there. The rows of the transaction itself count too, and they are gone after the error.
+#[test]
+fn a_duplicate_names_the_key_that_is_taken() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, email text UNIQUE, n int)");
+    let taken = |index: &str, key: &str| {
+        format!("23505 duplicate key value violates unique constraint \"{index}\" Key {key} already exists.")
+    };
+    let id = |key: &str| taken("t_pkey", &format!("(id)=({key})"));
+    let email = |key: &str| taken("t_email_key", &format!("(email)=({key})"));
+    for (level, since, sql, wanted) in [
+        ("REPEATABLE READ", "DELETE FROM t WHERE id = 1", "INSERT INTO t VALUES (1, 'b')", email("b")),
+        ("REPEATABLE READ", "UPDATE t SET id = 5 WHERE id = 1", "INSERT INTO t VALUES (1, 'b')", email("b")),
+        ("REPEATABLE READ", "INSERT INTO t VALUES (5, 'e')", "INSERT INTO t VALUES (5, 'b')", id("5")),
+        ("REPEATABLE READ", "INSERT INTO t VALUES (5, 'e')", "UPDATE t SET email = 'e' WHERE id = 2", email("e")),
+        ("REPEATABLE READ", "INSERT INTO t VALUES (5, 'e')", "UPDATE t SET id = 5, email = 'c' WHERE id = 2", id("5")),
+        ("READ COMMITTED", "SELECT 1", "INSERT INTO t VALUES (6, 'f'), (7, 'f')", email("f")),
+        ("READ COMMITTED", "SELECT 1", "DELETE FROM t WHERE id = 1; INSERT INTO t VALUES (1, 'b')", email("b")),
+        ("READ COMMITTED", "SELECT 1", "UPDATE t SET email = 'c' WHERE id = 2", email("c")),
+    ] {
+        run(&mut me, "INSERT INTO t VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3)");
+        run(&mut other, &format!("BEGIN ISOLATION LEVEL {level}; SELECT 1"));
+        run(&mut me, since);
+        assert_eq!(error(&mut other, sql), wanted, "after {since}");
+        run(&mut other, "ROLLBACK");
+        run(&mut me, "DELETE FROM t");
+    }
+    // The key can be one that the table didn't have at the time of the snapshot.
+    run(&mut me, "INSERT INTO t VALUES (2, 'b', 2)");
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+    run(&mut me, "CREATE UNIQUE INDEX one ON t (n)");
+    assert_eq!(error(&mut other, "INSERT INTO t VALUES (6, 'f', 2)"), taken("one", "(n)=(2)"));
+}
+
 #[test]
 fn a_circle_of_waits_can_go_through_a_table() {
     let db = fresh();

@@ -199,6 +199,23 @@ fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: O
     rows.into_iter().find(|(id, _)| Some(*id) != own)
 }
 
+/// What the engine says to another transaction that comes for this key now, and the row that has it. The engine only
+/// says at a write who has a key, so this tries one and takes it back. If there is no such row, the answer is about
+/// another key of the table with some of the same columns.
+fn try_key(db: &mut Db, table: &Table, index: &Index, row: &[Value]) -> (Outcome, Option<(u64, Row)>) {
+    let probe = db.begin(false);
+    let now = holder(db, probe, table, index, row, None);
+    let tried = db.insert(probe, table.number, only_key(index, row));
+    db.abort(probe);
+    (tried, now)
+}
+
+/// A row with this key and no other. A NULL is never in the way.
+fn only_key(index: &Index, row: &[Value]) -> Row {
+    let only = |column| if index.columns.contains(&column) { copy_value(&row[column]) } else { Value::Null };
+    (0..row.len()).map(only).collect()
+}
+
 /// `(a, b)=(1, x)`, for the detail of an error about a key
 pub fn key_text(table: &Table, columns: &[usize], row: &[Value]) -> String {
     let names: Vec<String> = columns.iter().map(|column| table.columns[*column].name.to_string()).collect();
@@ -663,7 +680,6 @@ impl<'a> Work<'a> {
     fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
         let table = &insert.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
-        let is_about = |index: &Index| insert.conflict.as_ref().is_some_and(|conflict| conflict.is_about(index));
         loop {
             if let Some(conflict) = &insert.conflict
                 && let Some((id, old)) = self.rival(table, conflict, &row)?
@@ -673,20 +689,14 @@ impl<'a> Work<'a> {
                     None => continue,
                 }
             }
-            let taken = self.taken(table, &row, None);
+            let before = self.turn.db().mark(xid);
             match self.turn.db().insert(xid, number, copy_row(&row)) {
                 Outcome::Row(id) => {
                     self.wrote(size_in_log(&row))?;
                     touched.insert(id);
                     return Ok(Some(row));
                 }
-                // The key came after the snapshot of this transaction, which has no row that it could update.
-                Outcome::Duplicate
-                    if self.transaction.repeatable && self.refused_by(table, &row, taken).is_some_and(is_about) =>
-                {
-                    return Err(failure(Outcome::Conflict));
-                }
-                other => self.wait_or_fail(other, table, &row, None, taken)?,
+                other => self.wait_or_fail(other, table, &row, None, before)?,
             }
         }
     }
@@ -694,42 +704,44 @@ impl<'a> Work<'a> {
     /// The row that has the key of a new one, for ON CONFLICT. If another transaction is changing it, this waits
     /// and looks again.
     ///
-    /// The engine only says at a write who has a key. So a transaction that comes to nothing tries one. It also
-    /// sees what has become of the row since a REPEATABLE READ transaction took its snapshot.
+    /// The first key that somebody has decides, and not the first one that this transaction can see: a row can be
+    /// newer than its snapshot, or not be committed yet.
     fn rival(&mut self, table: &Table, conflict: &Conflict, row: &Row) -> Result<Option<(u64, Row)>, Error> {
-        let (xid, number) = (self.transaction.xid, table.number);
+        let xid = self.transaction.xid;
         let mut indexes = table.indexes.iter().filter(|index| conflict.is_about(index));
         let all = indexes.clone();
+        let is_seen = |db: &Db| all.clone().any(|index| holder(db, xid, table, index, row, None).is_some());
+        // Most rows are new, and then the INSERT itself finds out if it has to wait for somebody.
+        if !self.transaction.repeatable && !is_seen(self.turn.db()) {
+            return Ok(None);
+        }
         while let Some(index) = indexes.next() {
             let db = self.turn.db();
-            let Some((id, seen)) = holder(db, xid, table, index, row, None) else { continue };
-            // A NULL is never in the way, so only this key counts.
-            let only = |column| if index.columns.contains(&column) { copy_value(&row[column]) } else { Value::Null };
-            let key = || (0..row.len()).map(only).collect::<Row>();
-            let probe = db.begin(false);
-            let now = holder(db, probe, table, index, row, None);
-            let tried = db.insert(probe, number, key());
-            db.abort(probe);
-            match (tried, now) {
-                (Outcome::Blocked(other), _) if other != xid => {
+            let seen = holder(db, xid, table, index, row, None);
+            match (try_key(db, table, index, row), seen) {
+                ((Outcome::Blocked(other), _), _) if other != xid => {
                     // This transaction has to ask for itself, so that the engine knows who waits for whom.
-                    let blocked = db.insert(xid, number, key());
-                    self.wait_or_fail(blocked, table, row, None, Some(index))?;
+                    let blocked = db.insert(xid, table.number, only_key(index, row));
+                    self.wait_or_fail(blocked, table, row, None, None)?;
                     indexes = all.clone();
                 }
                 // It has the key itself. If it still sees a row that lost the key since its snapshot, it can't say which
                 // of the two is its own.
-                (Outcome::Blocked(_), _)
-                    if conflict.update.is_some() && holder(db, xid, table, index, row, Some(id)).is_some() =>
-                {
-                    return Err(failure(Outcome::Conflict));
-                }
-                (Outcome::Blocked(_), _) => return Ok(Some((id, seen))),
-                (Outcome::Duplicate, Some((same, now))) if same == id && compare_rows(&now, &seen) == 1 => {
+                ((Outcome::Blocked(_), _), Some((id, seen))) => {
+                    let is_unclear = holder(db, xid, table, index, row, Some(id)).is_some();
+                    if conflict.update.is_some() && is_unclear {
+                        return Err(failure(Outcome::Conflict));
+                    }
                     return Ok(Some((id, seen)));
                 }
-                (Outcome::Duplicate, Some(_)) => return Err(failure(Outcome::Conflict)),
-                // The row is gone by now, or has another key.
+                ((Outcome::Duplicate, Some((same, now))), Some((id, seen)))
+                    if same == id && compare_rows(&now, &seen) == 1 =>
+                {
+                    return Ok(Some((id, seen)));
+                }
+                // The row came or changed after the snapshot, so there is none that this transaction could update.
+                ((Outcome::Duplicate, Some(_)), _) => return Err(failure(Outcome::Conflict)),
+                // Nobody has this key. A row that had it is gone by now or has another one.
                 _ => {}
             }
         }
@@ -763,7 +775,7 @@ impl<'a> Work<'a> {
         }
         let new = self.changed(table, set, &old, &both)?;
         insert.rules.check(&new, &self.limits)?;
-        let taken = self.taken(table, &new, Some(id));
+        let before = self.turn.db().mark(self.transaction.xid);
         match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
                 self.wrote(size_in_log(&new))?;
@@ -771,7 +783,7 @@ impl<'a> Work<'a> {
                 Ok(Some(Some(new)))
             }
             Outcome::Missing => Ok(None),
-            other => self.wait_or_fail(other, table, &new, Some(id), taken).map(|_| None),
+            other => self.wait_or_fail(other, table, &new, Some(id), before).map(|_| None),
         }
     }
 
@@ -817,10 +829,9 @@ impl<'a> Work<'a> {
                 Some(set) => self.changed(table, set, &row, &row)?,
                 None => copy_row(&row),
             };
-            let mut taken = None;
+            let before = self.turn.db().mark(xid);
             let outcome = if change.set.is_some() {
                 change.rules.check(&new, &self.limits)?;
-                taken = self.taken(table, &new, Some(id));
                 self.turn.update(xid, number, id, copy_row(&new))
             } else {
                 self.turn.db().delete(xid, number, id)
@@ -831,35 +842,25 @@ impl<'a> Work<'a> {
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),
-                other => self.wait_or_fail(other, table, &new, Some(id), taken)?,
+                other => self.wait_or_fail(other, table, &new, Some(id), before)?,
             }
         }
     }
 
-    /// The first unique index that has the row's key already. The engine can't say which of several it was that
-    /// refused a row, and afterwards the transaction and its rows are gone. So this is asked before each write.
-    fn taken<'t>(&mut self, table: &'t Table, row: &Row, own: Option<u64>) -> Option<&'t Index> {
-        let mut unique = table.indexes.iter().filter(|index| index.unique);
-        if unique.clone().count() < 2 {
-            return unique.next();
-        }
-        unique.find(|index| holder(self.turn.db(), self.transaction.xid, table, index, row, own).is_some())
-    }
-
     /// Waits for the transaction that is in the way of a write, or says why the write can't be. That is about the
-    /// row with this id, or about a new one.
+    /// row with this id, or about a new one. `before` is the engine's mark for the time before the write.
     fn wait_or_fail(
         &mut self,
         outcome: Outcome,
         table: &Table,
         row: &Row,
         id: Option<u64>,
-        taken: Option<&Index>,
+        before: Option<u64>,
     ) -> Result<(), Error> {
         match (outcome, id) {
             (Outcome::Blocked(holder), _) => return self.wait(holder),
             (Outcome::Duplicate, _) => {
-                if let Some(index) = self.refused_by(table, row, taken) {
+                if let Some(index) = before.and_then(|before| self.refused_by(table, row, id, before)) {
                     return Err(duplicate(table, index, row));
                 }
             }
@@ -871,10 +872,18 @@ impl<'a> Work<'a> {
         Err(failure(outcome))
     }
 
-    /// The unique index that has refused a row
-    fn refused_by<'t>(&mut self, table: &'t Table, row: &Row, taken: Option<&'t Index>) -> Option<&'t Index> {
-        let has_key = |db: &Db, xid, index: &Index| holder(db, xid, table, index, row, None).is_some();
-        taken.or_else(|| self.look(|db, xid| table.indexes.iter().find(|index| has_key(db, xid, index))))
+    /// The unique index that has refused this row, which has the id `own` if it isn't a new one. The engine doesn't say
+    /// which of several it was. Without the mark the rows of this transaction would be gone by now, and one of them can
+    /// have the key.
+    fn refused_by<'t>(&mut self, table: &'t Table, row: &Row, own: Option<u64>, before: u64) -> Option<&'t Index> {
+        let xid = self.transaction.xid;
+        let db = self.turn.db();
+        db.undo_to(xid, before);
+        table.indexes.iter().filter(|index| index.unique).find(|index| match try_key(db, table, index, row) {
+            (Outcome::Duplicate, now) => now.is_some_and(|(id, _)| Some(id) != own),
+            (Outcome::Blocked(holds), _) if holds == xid => holder(db, xid, table, index, row, own).is_some(),
+            _ => false,
+        })
     }
 
     /// Looks at what is there now. A transaction with a snapshot from before may not see what is in its way.
