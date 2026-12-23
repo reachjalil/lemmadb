@@ -40,6 +40,12 @@ SELECT substring('hello' FROM 2), substring('hello' FROM 2 FOR 3), substring('he
 
 SELECT substring('hello' FROM 2 FOR -1);
 ERROR:  22011: negative substring length not allowed
+SELECT substring('hello' FOR '2'), substring('hello' FOR 2::bigint), substring('hello' FROM 2 FOR '3');
+ substring | substring | substring 
+-----------+-----------+-----------
+ he        | he        | ell
+(1 row)
+
 SELECT position('l', 'hello');
 ERROR:  42601: syntax error at or near ","
 LINE 1: SELECT position('l', 'hello');
