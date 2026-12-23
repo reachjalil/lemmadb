@@ -9,7 +9,7 @@
 //! should be on a loopback address, which only this machine can reach.
 
 use crate::sql::types::check_text;
-use crate::sql::{Connection, Prepared, Status};
+use crate::sql::{Connection, Login, Prepared, Status};
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -413,7 +413,8 @@ impl Hello {
 
     /// A session with the settings that the client asks for. Any user and any database name will do.
     fn connect(&self, db: &Database) -> Result<Connection, Error> {
-        let mut sql = db.connect();
+        let database = self.settings.iter().rfind(|(name, _)| name == "database").map(|(_, value)| value.as_str());
+        let mut sql = db.connect_as(Login::new(&self.user, database));
         for (name, value) in &self.settings {
             match name.as_str() {
                 "database" => {}

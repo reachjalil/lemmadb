@@ -63,7 +63,11 @@ impl Database {
 
     /// A new session, with its own transactions. Each thread takes its own.
     pub fn connect(&self) -> Connection {
-        Connection::new(self.store.clone())
+        self.connect_as(sql::Login::new(sql::OWN_NAME, None))
+    }
+
+    fn connect_as(&self, login: sql::Login) -> Connection {
+        Connection::new(self.store.clone(), login)
     }
 
     /// What was found when the database was opened.

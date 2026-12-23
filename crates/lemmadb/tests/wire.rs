@@ -264,6 +264,28 @@ fn a_client_can_bring_its_settings() {
 }
 
 #[test]
+fn a_user_and_a_database_have_the_names_that_the_client_gives() {
+    let mut client = Client::connect(server());
+    let names = "SELECT current_user, session_user, current_database(), current_catalog";
+    assert_eq!(client.query(names)[1], "D postgres|postgres|postgres|postgres");
+}
+
+#[test]
+fn lemmadb_takes_any_user_and_any_database() {
+    let address = server();
+    for (settings, expected) in [
+        (&["user", "me"][..], "D me|me"),
+        (&["user", "me", "database", ""], "D me|me"),
+        (&["user", "me", "database", "Shop"], "D me|Shop"),
+    ] {
+        let mut client = Client::dial(address);
+        client.send(&startup(3 << 16, settings));
+        client.answers();
+        assert_eq!(client.query("SELECT current_user, current_database()")[1], expected);
+    }
+}
+
+#[test]
 fn lemmadb_declines_encryption() {
     let mut client = Client::dial(server());
     for request in [80_877_103u32, 80_877_104] {

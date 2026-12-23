@@ -46,9 +46,6 @@ SELECT relname FROM pg_catalog.pg_class WHERE relname = 'much';
 COMMIT;
 SELECT count(*) FROM much;
 
--- There is one database and one user, and both have the same name whatever a client calls them.
-SELECT current_database(), current_user, session_user;
-
 -- PostgreSQL has a type for the names of types. Here they are texts.
 SELECT pg_typeof(1), pg_typeof(pg_typeof(1));
 

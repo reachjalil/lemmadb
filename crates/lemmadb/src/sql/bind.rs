@@ -5,19 +5,36 @@
 
 use super::ast::{Binary, Call, Expr, Name, Node};
 use super::eval::{Const, Exp, Op};
+use super::lex::{LONGEST, clip};
 use super::types::{Type, check_text, day_of, from_float, to_float};
 use crate::{Column, Error, Value};
 use Type::{Bool, Bytea, Date, Float8, Int2, Int4, Int8, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar};
 use lemmadb_core::lemma_row::copy_value;
+use std::sync::Arc;
 use std::{mem, slice};
 
 pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
-/// The name that `current_database()` and `current_user` give, since any name opens a database
-const OWN_NAME: &str = "lemmadb";
+/// The name of the database and of its user for whoever doesn't give another one
+pub const OWN_NAME: &str = "lemmadb";
+
+/// What a client calls the database and itself. Any names will do, and `current_user` gives them back.
+pub struct Login {
+    pub user: String,
+    pub database: String,
+}
+
+impl Login {
+    /// If nobody names the database, it is called like the user. PostgreSQL cuts long names here without a word.
+    pub fn new(user: &str, database: Option<&str>) -> Login {
+        let database = database.filter(|name| !name.is_empty()).unwrap_or(user);
+        Login { user: clip(user, LONGEST).to_string(), database: clip(database, LONGEST).to_string() }
+    }
+}
 
 /// What an expression can ask for besides the row.
 pub struct Context {
+    pub login: Arc<Login>,
     /// When the transaction began, in microseconds since 2000
     pub now: i64,
     /// The types of the parameters. `Unknown` until a place settles one
@@ -31,8 +48,8 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(now: i64, params: Vec<Type>, values: Option<Vec<Value>>) -> Context {
-        Context { now, params, values, untyped: Vec::new(), copied: 0 }
+    pub fn new(login: Arc<Login>, now: i64, params: Vec<Type>, values: Option<Vec<Value>>) -> Context {
+        Context { login, now, params, values, untyped: Vec::new(), copied: 0 }
     }
 
     /// Every parameter needs a type, and PostgreSQL doesn't let a later place settle one for an earlier place.
@@ -843,9 +860,8 @@ impl<'a> Binder<'a> {
             }
             ("current_date", []) => Some((Value::Int(day_of(self.context.now)), Date)),
             ("version", []) => text(&format!("PostgreSQL {SERVER_VERSION}"), Text),
-            ("current_database" | "current_catalog" | "current_user" | "session_user", []) => {
-                text(OWN_NAME, Type::Name)
-            }
+            ("current_database" | "current_catalog", []) => text(&self.context.login.database, Type::Name),
+            ("current_user" | "session_user", []) => text(&self.context.login.user, Type::Name),
             ("current_schema", []) => text("public", Type::Name),
             ("pg_typeof", [it]) => text(it.kind.name(), Text),
             _ => None,

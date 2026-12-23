@@ -206,6 +206,8 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `current_user`, `session_user` | `current_user` | `lemmadb` |
 | `version` | `version() LIKE '%LemmaDB%'` | `t` |
 
+For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
+
 These take many rows and give one value. `DISTINCT` works inside of each:
 
 | Function | What it gives |
@@ -311,7 +313,6 @@ These run, and do something else than in PostgreSQL:
 | `ON CONFLICT DO NOTHING` for a row with two keys, one that is there and one that another transaction is adding | Can wait for the other transaction first | Doesn't wait, since there is nothing to do in any case |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
-| `current_database()`, `current_user` | The names that you connected with | `lemmadb` |
 | `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 

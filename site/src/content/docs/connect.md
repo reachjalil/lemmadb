@@ -47,7 +47,7 @@ shop=> SELECT name, cents FROM item ORDER BY cents DESC;
 shop=> \q
 ```
 
-Any user name and any database name will do. They are taken and not looked at.
+Any user name and any database name will do. Nobody looks at them, and `current_user` and `current_database()` give them back.
 
 `\d` doesn't work in `psql` yet, nor do the others that look up tables, since they read PostgreSQL's catalog. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
 

@@ -32,6 +32,7 @@ use crate::store::{CancelToken, Limits, Store, Turn};
 use crate::{Answer, Column, Error, Type, Value};
 use ast::{CreateIndex, CreateTable, Isolation, Statement};
 use bind::{Context, now};
+pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
 pub(crate) use compact::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
@@ -72,6 +73,7 @@ enum State {
 /// A session with its own transactions.
 pub struct Connection {
     store: Arc<Store>,
+    login: Arc<Login>,
     state: State,
     isolation: Isolation,
     /// When the transaction began, which is what `now()` gives
@@ -111,9 +113,10 @@ struct Call<'a> {
 }
 
 impl Connection {
-    pub(crate) fn new(store: Arc<Store>) -> Connection {
+    pub(crate) fn new(store: Arc<Store>, login: Login) -> Connection {
         Connection {
             store,
+            login: Arc::new(login),
             state: State::Idle,
             isolation: Isolation::ReadCommitted,
             now: 0,
@@ -207,7 +210,7 @@ impl Connection {
         // Outside of a transaction this takes one only to look things up.
         let is_own = self.transaction.is_none();
         let transaction = self.transaction.take().unwrap_or_else(|| Transaction::new(turn.begin(false), false));
-        let context = Context::new(self.now, params, None);
+        let context = Context::new(self.login.clone(), self.now, params, None);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
         let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
         let Work { mut turn, context, transaction, .. } = work;
@@ -454,7 +457,7 @@ impl Connection {
             }
         };
         let values = Some(call.values.iter().map(copy_value).collect());
-        let context = Context::new(self.now, call.params.to_vec(), values);
+        let context = Context::new(self.login.clone(), self.now, call.params.to_vec(), values);
         let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
