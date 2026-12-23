@@ -68,6 +68,10 @@ SELECT author.id FROM author ORDER BY author.id LIMIT 1;
 SELECT count(*) FROM author *;
 SELECT count(*) FROM author * AS a, book * b WHERE b.author = a.id;
 
+-- If there is nothing to join, nobody asks for the other side. So these are no errors.
+SELECT a.id, b.x FROM author a, (SELECT 1 / (year - 1815) AS x FROM book) b WHERE a.id < 0;
+SELECT a.id, b.x FROM author a LEFT JOIN (SELECT 1 / (year - 1815) AS x FROM book) b ON true WHERE a.id < 0;
+
 -- A function in FROM.
 SELECT * FROM generate_series(1, 3);
 SELECT n, a.name FROM generate_series(1, 5) AS n LEFT JOIN author a ON a.id = n ORDER BY n;

@@ -1185,6 +1185,9 @@ impl Work<'_> {
         }];
         let mut rows = Vec::new();
         for (at, part) in parts.iter().enumerate() {
+            if at > 0 && kind != SetKind::Union && self.is_done(&rows) {
+                break;
+            }
             let before = self.queries.made.get();
             let found = self.part(part)?;
             self.keeps(&found, before)?;
@@ -1206,6 +1209,11 @@ impl Work<'_> {
             }
         }
         Ok(rows)
+    }
+
+    /// Whether nothing comes of these rows, since there are none. An EXPLAIN goes on, to show the whole plan.
+    fn is_done(&self, rows: &[Row]) -> bool {
+        rows.is_empty() && self.plan.borrow().is_none()
     }
 
     /// The rows of one part, as the whole has them
@@ -1251,6 +1259,9 @@ impl Work<'_> {
         input.looks.set(input.looks.get() + left.len());
         if at == 0 && (query.runs.get() == 1 || input.changes || self.finds(query)) {
             return self.read(query, at, &[], &query.conditions(at, &BEFORE), most);
+        }
+        if !input.is_full && self.is_done(&left) {
+            return Ok(left);
         }
         let steps = self.steps();
         let others = self.others(query, at, &left)?;

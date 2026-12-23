@@ -69,6 +69,8 @@ of those before it, from 0.1.0 on.
   has begun, as with PostgreSQL. If the columns of a prepared statement have changed, the error comes before the first
   answer too, and names PostgreSQL's routine. That name is how some drivers, such as asyncpg and pgjdbc, know that they
   have to prepare the statement again.
+- **Nothing to join**: if there are no rows on the left of a join, or in the first query of an `INTERSECT` or `EXCEPT`,
+  nobody reads the other side any more. An error in it no longer ends the statement either, as in PostgreSQL.
 - **Time limits**: an `UPDATE` or `INSERT` that asks a subquery for each of many rows ends once its `statement_timeout`
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
 - **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error

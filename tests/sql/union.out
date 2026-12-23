@@ -433,6 +433,19 @@ SELECT n FROM more EXCEPT SELECT n FROM few INTERSECT SELECT 1 ORDER BY n DESC L
  3
 (1 row)
 
+-- If the first query has no rows, nobody asks for the others. So these are no errors.
+SELECT n FROM few WHERE n < 0 INTERSECT SELECT 1 / (n - 1) FROM more;
+ n 
+---
+(0 rows)
+
+SELECT n FROM few WHERE n < 0 EXCEPT ALL SELECT 1 / (n - 1) FROM more;
+ n 
+---
+(0 rows)
+
+SELECT 1 / (n - 1) FROM more EXCEPT SELECT n FROM few WHERE n < 0;
+ERROR:  22012: division by zero
 -- Types and names are settled as for UNION.
 SELECT id AS number, born FROM member INTERSECT SELECT id, seen FROM guest;
  number | born 

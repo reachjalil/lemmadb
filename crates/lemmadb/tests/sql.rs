@@ -1369,6 +1369,10 @@ fn a_union_runs_its_queries_one_after_the_other() {
                 Index Cond: (id = 2)";
     assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan);
     assert_eq!(rows(&mut me, sql), "1\n3\n4");
+    // It ends with a first query that has no rows, but the plan shows all of them.
+    let (sql, plan) = (sql.replace("< 5", "< 0"), plan.replace("< 5", "< 0"));
+    assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan);
+    assert_eq!(rows(&mut me, &sql), "");
     let many = vec!["SELECT 1"; 5000].join(" UNION ALL ");
     assert_eq!(rows(&mut me, &format!("SELECT count(*) FROM ({many}) AS x")), "5000");
     let six = "SELECT FROM generate_series(1, 6000000)";
@@ -1398,6 +1402,13 @@ fn a_join_uses_an_index_that_begins_with_its_columns() {
             "Aggregate\n  ->  Hash Join\n        Hash Cond: ((a.tenant = b.tenant) AND (b.place = a.place + 2))\n        \
              ->  Seq Scan on line a\n              Filter: (a.number = 7)\n        ->  Seq Scan on line b",
             "8000|44000",
+        ),
+        // Nothing reads the other side if there is nothing to join, but the plan shows it.
+        (
+            "SELECT b.place FROM line a JOIN line b ON b.place = a.place + 2 WHERE a.number = 1000",
+            "Hash Join\n  Hash Cond: (b.place = a.place + 2)\n  ->  Seq Scan on line a\n        \
+             Filter: (a.number = 1000)\n  ->  Seq Scan on line b",
+            "",
         ),
     ] {
         assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
