@@ -68,7 +68,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
-| **Not yet** | Foreign keys, window functions, `json`, `SERIALIZABLE`, `information_schema` and parts of `pg_catalog` (so `\d` in `psql` and some ORMs' schema tools), passwords and TLS |
+| **Not yet** | Foreign keys, window functions, `json`, `SERIALIZABLE`, `information_schema` and parts of `pg_catalog` (so `\d city` in `psql` and some ORMs' schema tools), passwords and TLS |
 
 Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.

@@ -1,11 +1,11 @@
 ---
 title: Connect
-description: Start the server and connect to it with psql or with a driver for your language, and see which parts of PostgreSQL's protocol work.
+description: Start the server and connect with psql or a driver. Which ORMs, migration tools and other programs work, with which setting, and what works of PostgreSQL's protocol.
 part: Use it
 order: 4
 ---
 
-`lemmadb serve` speaks PostgreSQL's protocol, version 3. So you connect with `psql`, or with a PostgreSQL driver in your program. [Four drivers](#with-a-driver) pass our tests.
+`lemmadb serve` speaks PostgreSQL's protocol, version 3. So you connect with `psql`, or with a PostgreSQL driver in your program. The tables further down say which [drivers](#with-a-driver) and which [ORMs, migration tools and other programs](#with-an-orm-or-another-tool) work, with which setting, and what doesn't.
 
 ## Start the server
 
@@ -56,9 +56,9 @@ shop=> \q
 
 Any user name will do. Nobody looks at it, and `current_user` gives it back. The name of the database, here `shop`, says [which tables you get](#several-databases).
 
-The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
+What `psql` does by itself works: files with `-f`, variables, `\gset`, `\if`, `\x`, `\bind`, `\watch` and every format of its output. The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
 
-`\d` doesn't work in `psql` yet, nor do the others that look up tables, since they ask for more than LemmaDB has there. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
+`\d`, `\dt` and `\di` list your tables and indexes. With the name of a table, `\d item` doesn't work yet, and neither do `\l`, `\du`, `\df`, `\dx` and `\dp`, since they ask for more of the catalog than LemmaDB has. Nor does `\copy`, since `COPY` is missing. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
 ## Tables from PostgreSQL
 
@@ -76,6 +76,12 @@ The tables come with their rows, keys, indexes, checks and defaults, and their c
 ## Several databases
 
 Two names are never the same tables. So a test run that begins with dropping every table of `shop_test` leaves `shop` alone.
+
+**In versions 0.1.0 and 0.2.0 that isn't so. There, every name leads to the same tables.** So never run the tests of a framework against a server of these versions with data that matters. Rails, Laravel, Django, Ecto and others keep a separate database for tests, and they empty or drop it. In PostgreSQL the other databases don't notice. In 0.2.0, a `DROP TABLE` in `shop_test` takes the table away from `shop`. Some of these tools stop before they get that far, since something else is missing. Don't count on that. Give the tests a server of their own, with another folder and another port:
+
+```sh
+lemmadb serve shop-test --listen 127.0.0.1:6000
+```
 
 The folder holds one database, and at first it has no name. The first client that uses a table or a sequence gives it the name that it has connected with. Above, that was `shop`. Until then every name gets you in, so you don't have to make a database before you begin. From then on each other name is another database, and one that isn't there is an error:
 
@@ -179,33 +185,265 @@ func main() {
 lamp 1950
 ```
 
-These are all the drivers that we have tried:
+The top four in this table are those of our tests, which run with each change. All other drivers, ORMs and programs on this page were run by hand on one day, 23 December 2026, on GitHub's machines, with a PostgreSQL 18 beside them. So the tables say what LemmaDB 0.2.0 does, which came out on that day, and [what has come since](#what-has-come-since) isn't in them. Another version of a tool can do something else. If yours does, [we want to know](/docs/contributing).
 
 | Driver | Version | What it needs |
 |---|---|---|
 | `node-postgres` for JavaScript | 8.23.1 | Nothing |
 | `psycopg` 3 for Python | 3.3.10 | Nothing |
-| `pgx` for Go | 5.13.0 | Nothing |
+| `pgx` for Go | 5.13.0 | Nothing. `CopyFrom` is refused |
 | `tokio-postgres` for Rust | 0.7.19 | Nothing |
+| `postgres.js` 4 for JavaScript | 4.3.0 | Nothing |
+| `postgres.js` 3 for JavaScript | 3.4.11 | `fetch_types: false` |
+| `Bun.sql` for JavaScript | Bun 1.5.0 | Nothing |
 | `psycopg2` for Python | 2.9.13 | Nothing |
-| `asyncpg` for Python | 0.32.0 | Nothing |
-| SQLAlchemy for Python | 2.1.10 | `create_engine(url, use_native_hstore=False, use_insertmanyvalues=False)`, and `create_all(engine, checkfirst=False)` |
-| Django for Python | 6.1.4 | Nothing for simple models. Refused are an index on a text field, as `unique=True` and `SlugField` make one, and `bulk_create` with several rows |
-| lib/pq for Go | 1.10.9 | `sslmode=disable` in the address |
-| `sqlx` for Rust | 0.8.6 | Nothing for its functions. Macros such as `query!` read `pg_catalog` while they compile, so they fail |
-| JDBC for Java | 42.7.13 | Nothing |
-| Npgsql for .NET | 11.0.0 | `Server Compatibility Mode=NoTypeLoading` in the address. We only read a few rows with it, and didn't try its pool |
+| `asyncpg` for Python | 0.32.0 | Nothing. After an `ALTER TABLE`, a connection that is open already goes on failing at a `SELECT *` from that table. `statement_cache_size=0` prevents this |
+| JDBC for Java, also through HikariCP 7.1.0 | 42.7.15 | Nothing, but read about [time zones](#time-zones) and [pools](#pools). `setDate` is refused, so use `setObject` with a `LocalDate`. `setReadOnly(true)` needs `readOnlyMode=ignore` in the address |
+| Npgsql for .NET | 11.0.0 | `Server Compatibility Mode=NoTypeLoading` in the address |
+| lib/pq for Go | 1.12.3 | `sslmode=disable` in the address |
+| PDO for PHP | PHP 8.5.4 | Nothing. `lastInsertId()` doesn't work, so write `INSERT … RETURNING id` |
+| Postgrex for Elixir | 0.23.1 | It can't connect yet, since it reads the catalog before anything else |
 
-`postgres.js` for JavaScript, `pg` for Ruby and PDO for PHP worked too, but we didn't write down their versions. With PDO, write `INSERT … RETURNING id`, since `lastInsertId()` doesn't work.
+`pg` for Ruby worked too, on an earlier day, but we didn't write down its version.
 
-Our tests run the first four. We tried each of the others by hand, with one small program that writes a few rows and reads them again. What such a program doesn't do can still fail. If something does, [we want to know](/docs/contributing).
+Through none of them can you begin a read-only transaction, or use `COPY` and `LISTEN`. In 0.2.0 you can't begin a transaction inside of another or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
 
-Two things are missing that many programs ask for:
+## With an ORM or another tool
 
-- `information_schema`, and some tables of `pg_catalog`. LemmaDB has [the others](/docs/sql#the-catalog), but most graphical clients and tools that make a schema for you want more of them.
-- `BEGIN READ ONLY`, which Go's `sql.TxOptions{ReadOnly: true}` sends, for example. Leave the option out, and it works.
+With LemmaDB 0.2.0, these can't connect or can't begin their work, and no setting that they document helps: Rails, Ecto, TypeORM, Flyway, Liquibase, golang-migrate, dbt, PostgREST, pgAdmin, DBeaver, `pg_dump` and `pg_restore`. With the source, [some of them get further](#what-has-come-since). The others are here, by language: [JavaScript](#javascript-and-typescript), [Python](#python), [Java and .NET](#java-and-net), [Go](#go), [Rust](#rust), [PHP, Ruby and Elixir](#php-ruby-and-elixir), and [other programs](#other-programs).
+
+The tables take two things apart. Nearly all of these tools read and write rows, if the tables are there already. "Yes" means that rows were read, added, changed and deleted, also in transactions, with PostgreSQL's answers. Most of the tools did that over ten connections at once. But few of them can make or change tables, since their migrations read PostgreSQL's catalog. Where it says no, make the tables with SQL of your own.
+
+### What most of them run into
+
+These parts of PostgreSQL are missing in 0.2.0. The one that stopped the most tools stands at the top, and the tables below don't repeat them:
+
+- The catalog, `pg_catalog` and `information_schema`. Whatever asks which tables there are needs it, and most migrations do.
+- Arrays: a list as one parameter, as in `= ANY ($1)`, and columns that hold lists.
+- `json` and `jsonb`: columns, and the functions with which some ORMs fetch related rows.
+- Savepoints. A transaction inside of another needs one, such as Django's `atomic()` within an `atomic()`.
+- Foreign keys. Switch them off in the tool, or take them out of its SQL. Then nothing checks the references.
+- `SELECT … FOR UPDATE`, which ORMs call `forUpdate()`, `with_for_update()` or a pessimistic lock.
+- `WITH` in front of a query.
+- Read-only transactions, as Go's `sql.TxOptions{ReadOnly: true}` begins one. Leave the option out, and it works.
+- `ORDER BY` inside of an aggregate, enum types and window functions.
+
+[The page about SQL](/docs/sql#what-is-missing) says what you can write instead, and has the rarer ones too.
+
+### What has come since
+
+LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
+
+- Most of [the catalog](/docs/sql#the-catalog), such as `pg_class`, `pg_attribute` and `pg_type`. `information_schema` and a part of `pg_catalog` are still missing.
+- Arrays: a list as one parameter, as in `= ANY ($1)` and `unnest($1)`, and columns that hold lists.
+- `LIKE … ESCAPE`. Because it was missing, the tables below say that `like`, `contains` or `startsWith` is refused.
+- Times with a number of digits, such as `timestamp(3)`. Prisma, Hibernate, Laravel and Doctrine write them, and settings below prevent that for 0.2.0.
+- `WITH`, also `RECURSIVE`, every kind of join, also in parentheses or with `LATERAL`, `DISTINCT ON`, and `ORDER BY` inside of an aggregate.
+- Intervals, as in `now() - interval '1 day'`.
+- Savepoints, which most libraries use for a transaction inside of another. `psql` sends them if your `.psqlrc` sets `ON_ERROR_ROLLBACK`. In 0.2.0 a transaction fails with that, and `psql -X`, which doesn't read that file, helps.
+- After an `ALTER TABLE`, the error by which `asyncpg` and other drivers know that they have to prepare a statement again.
+- A [time zone](/docs/sql#time-zones) for each session, which is the one that its client asks for, and `AT TIME ZONE`.
+- Sequences, with `nextval`, `setval` and `lastval`, options for an identity column, and `OVERRIDING SYSTEM VALUE`.
+- [Files that `pg_dump` has written](#tables-from-postgresql), if they have `INSERT` statements.
+- `CREATE DATABASE`, `pg_database`, and [tables of its own](#several-databases) for each name.
+- Any function in `FROM`, `current_setting`, `set_config` and `CREATE SCHEMA IF NOT EXISTS public`.
+
+The tools haven't been run again with it. We have only played back what they sent on that day. On tables without foreign keys, `jsonb` and enum types, only `SELECT … FOR UPDATE` was still in the way of these:
+
+- Ecto with `migration_lock: false` in the settings of its `Repo`: its migrations, reading and writing, and its sandbox for tests.
+- Rails and TypeORM, as they connect, read and write. Make the tables with SQL, since their migrations still stop.
+- Django's `manage.py migrate`. A project with Django's own users still stops, since their tables have foreign keys.
+- Laravel's `php artisan migrate`, `alembic upgrade head`, and `create_all(engine)` of SQLAlchemy and SQLModel, at every start.
+- Without the settings that the tables ask for: SQLAlchemy, Sequelize, MikroORM, `postgres.js` 3, and Django's `bulk_create()`.
+- sqlc with a `database:` section, and `sqlx database create`.
+- A transaction inside of another, in each driver and ORM whose tables could be made.
+- Drizzle's `migrate()` and `drizzle-kit migrate`, if their history is in the schema `public`. That is `migrationsSchema: "public"` for the one, and `migrations: { schema: "public" }` for the other.
+- Diesel's `inner_join`, and its `diesel migration` without a `print_schema` in `diesel.toml` and without the migration `diesel_initial_setup`, which `diesel setup` writes.
+
+### JavaScript and TypeScript
+
+| Tool | Reads and writes rows | Makes and changes tables |
+|---|---|---|
+| Prisma 7.10.1 and 6.19.3 | Yes, with `relationMode = "prisma"` in the datasource and `@db.Timestamptz` on each `DateTime`. A cursor over a key of two columns is refused, and in version 6 also `updateMany` with such a key | No, neither `migrate` nor `db push`. It can write the SQL, see below |
+| Prisma 8.0.1 | Yes, but `include()` is refused | No |
+| Drizzle 0.45.4, drizzle-kit 0.31.11 | Yes, but `with:` in `db.query` is refused | No, neither `migrate()` nor `push`. `drizzle-kit generate` writes the SQL |
+| TypeORM 1.1.4 | No option lets it connect | No |
+| Sequelize 6.37.8, sequelize-cli 6.6.5 | Yes, with `timezone: "UTC", databaseVersion: "8.2.0"`. `findOrCreate` is refused | No, neither `sync()` nor migrations |
+| Knex 3.3.0 | Yes | `createTable` works. Migrations and `hasTable()` don't |
+| Kysely 0.29.10, kysely-codegen 0.20.0 | Yes | `createTable()` works, also with `ifNotExists()`. `Migrator` and kysely-codegen don't |
+| MikroORM 7.2.16 | Yes, with `ensureDatabase: false`. A flush that changes several rows whose key has two columns is refused | No. `orm.schema.getCreateSchemaSQL()` writes the SQL |
+
+Run the SQL that a tool writes with `psql`. Prisma 7 writes it with this command, and version 6 with `--to-schema-datamodel` in the place of `--to-schema`:
+
+```sh
+npx prisma migrate diff --from-empty --to-schema schema.prisma \
+  --script --output shop.sql
+```
+
+For 0.2.0, take out the `CREATE SCHEMA` at the top of that file. With Drizzle, use `serial()` for a number that counts by itself, since an identity column comes with options that 0.2.0 refuses. MikroORM leaves out the foreign keys with `schemaGenerator: { createForeignKeyConstraints: false }`.
+
+Sequelize's types don't know `databaseVersion`, so TypeScript needs a cast. TypeORM connects to 0.2.0 if your program sets a field that TypeORM doesn't document, with `Object.assign(source.driver, { searchSchema: "public" })` before `source.initialize()`. Then it reads and writes rows, but `synchronize` and its migrations still don't work.
+
+### Python
+
+| Tool | Reads and writes rows | Makes and changes tables |
+|---|---|---|
+| SQLAlchemy 2.1.10 and 2.0.59, SQLModel 0.0.51 | Yes, with `create_engine(url, use_native_hstore=False)`. Through `asyncpg` it needs no setting. `yield_per` and `contains(…, autoescape=True)` are refused | `create_all(engine, checkfirst=False)` works while the database is empty. Reflection doesn't work |
+| Alembic 1.20.1 | | Not by itself, but `alembic upgrade head --sql \| psql -h 127.0.0.1 shop` works |
+| Django 6.1.4 and 5.2.20 | In part, see below | No. `manage.py migrate` stops in every project |
+| Peewee 4.5.4 | Yes | `create_tables()` works, at every start. Its migrator adds and renames columns and makes indexes. Drop a column or rename a table with SQL |
+| Tortoise ORM 1.2.0, Aerich 0.10.1 | Yes, with `db_constraint=False` on each `ForeignKeyField`. `contains`, `startswith` and `update_or_create` are refused | `generate_schemas()` works, at every start. Aerich can't begin |
+| pandas 3.1.2 | `read_sql_query` works, with an engine as for SQLAlchemy. `read_sql_table` and `to_sql` don't | No |
+| dbt-core 1.12.8, dbt-postgres 1.11.0 | No. Only `dbt debug` works | No |
+
+When a program with SQLAlchemy starts again, `create_all` fails, since the tables are there. What works at every start is `CreateTable(table, if_not_exists=True)` for each of `Base.metadata.sorted_tables`, and `CreateIndex(index, if_not_exists=True)` for its indexes.
+
+Django's ORM works on tables that you make with SQL or with `schema_editor().create_model()`. Without `migrate` there are no users and no admin pages. Set `"DISABLE_SERVER_SIDE_CURSORS": True` in `DATABASES`, or `iterator()` fails. Give `bulk_create()` a `batch_size=1`, and leave out `django.contrib.postgres`. For `create_model()`, a `ForeignKey` needs `db_constraint=False`, and a text can't have `unique=True` or `db_index=True`, but a `UniqueConstraint(fields=["email"], name="…")` works. With 5.2.20 we didn't try these settings one by one.
+
+Django gets a refusal for `update_or_create()`, `select_for_update()`, `get_or_create()` inside of `atomic()`, `JSONField`, `Now()`, `Count(…, filter=…)`, and `__date`, `__month` and `__regex` in a filter.
+
+### Java and .NET
+
+| Tool | Reads and writes rows | Makes and changes tables |
+|---|---|---|
+| Hibernate 7.4.18.Final, with Spring Boot and Spring Data JPA 4.2.1 | Yes, with the settings below. `like` in HQL and `findBy…Containing` are refused | `ddl-auto=create` works, and so does a `schema.sql`. `update` and `validate` don't |
+| jOOQ 3.21.10 | Yes. A `LocalDate`, `startsWith`, `contains` and `multiset` are refused | `createTable` works. The code generator can't read the tables |
+| Flyway 13.15.0 and Liquibase 5.0.5 | | No. They stop before they come to your migrations |
+| Entity Framework Core with Npgsql 11.0.0, dotnet-ef 11.0.1 | Yes, with the settings below | No, neither `dotnet ef database update` nor `EnsureCreated`. `dotnet ef migrations script` writes the SQL |
+
+With Spring Boot, put `readOnlyMode=ignore` into the JDBC address, since Spring Data marks each read as read-only, and these lines into `application.properties`:
+
+```text
+spring.jpa.properties.hibernate.boot.allow_jdbc_metadata_access=false
+spring.jpa.properties.jakarta.persistence.database-product-name=PostgreSQL
+spring.jpa.properties.jakarta.persistence.database-major-version=18
+```
+
+Let the database make the keys, with `@GeneratedValue(strategy = GenerationType.IDENTITY)`. If an entity has a `LocalDate`, add `spring.jpa.properties.hibernate.type.java_time_use_direct_jdbc=true`. Then it can't have a `ZonedDateTime`, with PostgreSQL either. For `ddl-auto=create`, a time needs `@Column(columnDefinition = "timestamptz")`, and a reference `@ForeignKey(ConstraintMode.NO_CONSTRAINT)`.
+
+Entity Framework Core needs `Server Compatibility Mode=NoTypeLoading` in the address. If you call `SaveChanges` inside of a transaction, set `Database.AutoSavepointsEnabled = false`. A list, as in `ids.Contains(t.Id)`, needs `UseNpgsql(address, how => how.UseParameterizedCollectionMode(ParameterTranslationMode.MultipleParameters))`. `AddDays` on `DateTime.UtcNow` is refused, and so are `.Year` and `.Date` of a `timestamptz`.
+
+The script for an empty database, as `dotnet ef migrations script` writes it, begins with a `DO` block. Put this in its place:
+
+```sql run
+CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (
+  "MigrationId" character varying(150) PRIMARY KEY,
+  "ProductVersion" character varying(32) NOT NULL
+);
+```
+
+A script from one migration to the next, as with `dotnet ef migrations script Old New`, runs as it is.
+
+### Go
+
+| Tool | Reads and writes rows | Makes and changes tables |
+|---|---|---|
+| GORM 1.31.2, its PostgreSQL driver 1.6.3 | Yes. If the address has a `TimeZone`, [make it `UTC`](#time-zones) | `AutoMigrate` works in an empty database, with the setting below. Once the tables are there it fails, so don't call it then |
+| sqlc 1.31.1, over `pgx` | Yes, if `sqlc.yaml` has no `database:` section. `:copyfrom` is refused | |
+| ent 0.14.6, over lib/pq | Yes | No. `client.Schema.Create` stops |
+| goose 3.30.2 | | Yes, up and down, as a command and inside of a program |
+| golang-migrate 4.20.1 | | No. It can't begin |
+
+For `AutoMigrate`, open the database with `&gorm.Config{DisableForeignKeyConstraintWhenMigrating: true}`.
+
+### Rust
+
+| Tool | Reads and writes rows | Makes and changes tables |
+|---|---|---|
+| sqlx 0.9.1, sqlx-cli 0.9.1 | Yes. `query!` and the other macros need a PostgreSQL while they compile, see below | `sqlx migrate run` and `revert` work. `sqlx database create` doesn't |
+| Diesel 2.4.1 | Yes, but `inner_join` is refused | No, neither `diesel setup` nor `diesel migration`. `diesel print-schema` doesn't work either |
+| SeaORM 2.0.4 | Yes | Its migrator works with `up`, `status`, `refresh` and `reset`, but not with `fresh`. `sea-orm-cli generate entity` doesn't work |
+
+Inside of a program, sqlx runs its migrations with `sqlx::migrate!("./migrations").set_locking(false).run(&pool)`. For `query!`, call `cargo sqlx prepare` with the address of a PostgreSQL that has the same tables, and then compile with `SQLX_OFFLINE=true`.
+
+### PHP, Ruby and Elixir
+
+| Tool | Reads and writes rows | Makes and changes tables |
+|---|---|---|
+| Laravel 13.49.0 | Yes, and its sign-in, sessions and cache work too. See below for what is refused | No. `php artisan migrate` stops, see below |
+| Doctrine ORM 3.8.0, DBAL 4.6.0, Migrations 3.10.0 | Yes, if PHP makes the keys. A `flush()` inside of a transaction that you began yourself is refused, and so is its paginator | `orm:schema-tool:create` works, with the changes below. Migrations and `orm:schema-tool:update` don't |
+| Rails 8.1.4.1 | No. It stops as soon as it has connected | No |
+| Ecto 3.15.0 | No. It can't connect | No |
+
+Laravel needs `Schema::defaultTimePrecision(null);` in `boot()` of its `AppServiceProvider`, and `CACHE_STORE=file` and `QUEUE_CONNECTION=sync` in `.env`. Its migrations can't have `json()`, `jsonb()` or foreign keys. This makes the tables of an empty database without `php artisan migrate`:
+
+```sh
+php artisan tinker --execute='foreach (glob("database/migrations/*.php") as $file) { (require $file)->up(); }'
+```
+
+Refused are `lockForUpdate()`, `updateOrInsert()` for a row that is there, `limit()` on a relation that is loaded together with its parents, and `->change()`. With the cache or the queue in the database, `Cache::increment()` and a queue worker fail too.
+
+With Doctrine, write `#[ORM\Id, ORM\Column(type: 'guid')]` for a key, since `#[ORM\GeneratedValue]` asks for a function that 0.2.0 lacks. Write `#[ORM\Column(columnDefinition: 'TIMESTAMP DEFAULT now() NOT NULL')]` for a time. `orm:schema-tool:create` also needs a listener for `ToolEvents::postGenerateSchema` that calls `removeForeignKey()` for each foreign key.
+
+### Other programs
+
+| Program | What works | What doesn't |
+|---|---|---|
+| Grafana 13.4.1 | Dashboards, variables and alerts with SQL that you write, also with `$__timeFilter()` and `$__timeGroup()`. TLS/SSL Mode has to be `disable` | The query builder finds no tables |
+| Metabase 0.66.3 | SQL that you write. "Use a secure connection (SSL)" has to be off | It finds no tables. So there are no questions without SQL, no filters and no x-rays |
+| PostgREST 16.8 | It starts | Every request gets 503 |
+| pgAdmin 4 9.20 | | It can't connect |
+| DBeaver | | It can't connect. We tried CloudBeaver 26.3.1, the server from the same source, and not the desktop program |
+| `pg_dump`, `pg_dumpall` and `pg_restore` 18.7 | | They stop as soon as they have connected |
+
+For `psql` 18.7, see [above](#with-psql).
+
+### Rows in and out
+
+To take rows out, write each table into a file:
+
+```console run terminal=2
+$ psql -h 127.0.0.1 shop --csv -c "SELECT * FROM item" > item.csv
+$ cat item.csv
+id,name,cents
+1,lamp,1950
+2,chair,8900
+```
+
+To bring tables and rows in, [load a file of `pg_dump`](#tables-from-postgresql). Version 0.2.0 can't load one. There, make the tables with your own `CREATE TABLE`, without foreign keys, and with `BY DEFAULT` where a column says `GENERATED ALWAYS AS IDENTITY`:
+
+```sql run
+CREATE TABLE customer (
+  id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  name text
+);
+```
+
+Then `pg_dump` reads the rows, and `sed` takes out what 0.2.0 refuses. Here LemmaDB listens on port 6000:
+
+```sh
+pg_dump --data-only --rows-per-insert 1000 shop |
+  sed -e '1,/^-- Data for Name/{/^SET /d;/^SELECT /d;}' \
+      -e '/^-- Name: .*; Type: SEQUENCE SET;/,/^SELECT /d' \
+      -e 's/^\(INSERT INTO .*\) OVERRIDING SYSTEM VALUE VALUES$/\1 VALUES/' |
+  psql -h 127.0.0.1 -p 6000 -X -q --single-transaction \
+       -v ON_ERROR_STOP=1 -f - shop
+```
+
+This is one transaction, so the rows have to fit into its [64 MiB](/docs/sql#limits). Keep `ON_ERROR_STOP=1` in every such load. Without it, `psql` goes on after an error, leaves rows out, and ends with the status 0 as if nothing were missing.
+
+A column that counts by itself still begins at 1 then, and the next `INSERT` can meet a number that is taken. There is no `setval` in 0.2.0. So use the numbers up, at least as many as the highest one, in a transaction that you roll back. It leaves no rows behind:
+
+```sql run
+BEGIN;
+INSERT INTO customer (name) SELECT 'x' FROM generate_series(1, 1000)
+  ON CONFLICT DO NOTHING;
+ROLLBACK;
+```
+
+### Time zones
+
+LemmaDB 0.2.0 has one time zone, UTC. A client that asks for another one as it connects gets UTC without an error, and no tool that we tried says so. Java's driver asks for the zone of the machine by itself, also under HikariCP, jOOQ and Hibernate. GORM asks for the `TimeZone` in its address, and `psql` for the one in `PGTZ`.
+
+Then some answers aren't PostgreSQL's. A time without an offset, such as the text `2026-12-23 00:30:00` or Java's `LocalDateTime`, is taken for UTC. From Oslo it is stored an hour too late. And `::date`, `date_trunc`, `extract` and a comparison such as `at >= '2026-12-23'` go by the day in UTC, so other rows come out. With 0.2.0, let your program run in UTC: start Java with `-Duser.timezone=UTC`, and write `TimeZone=UTC` for GORM. With that, the zone made no difference any more. A time that comes with its offset, such as an `OffsetDateTime`, is stored right in any case.
+
+The source follows the zone by now, [as PostgreSQL does](/docs/sql#time-zones).
+
+### Pools
 
 A pool keeps connections open and lends them to one part of your program after another. What pools send in between works: `DISCARD ALL`, `RESET ALL`, `DEALLOCATE ALL`, `CLOSE ALL`, `UNLISTEN *` and `SELECT pg_advisory_unlock_all()`.
+
+HikariCP, the pool of Spring Boot, closes a connection after each error with the code `0A000`. With this code LemmaDB refuses nearly everything that it lacks. The next statement of the transaction then only gets "Connection is closed". To keep the connection, write a class that implements `com.zaxxer.hikari.SQLExceptionOverride` and returns `DO_NOT_EVICT` for this code. Name it in `exceptionOverrideClassName`, or with Spring in `spring.datasource.hikari.exception-override-class-name`.
 
 ## What works of the protocol
 
@@ -215,8 +453,10 @@ A pool keeps connections open and lends them to one part of your program after a
 | Extended queries | Yes: parameters, prepared statements, named portals, fetching some rows at a time, and pipelines |
 | A simple query in the middle of a pipeline | It commits what the pipeline has done so far. In PostgreSQL a text with one statement leaves that to the `Sync` |
 | The rows of a portal | They are those that are there at its first `Execute`. In PostgreSQL they are those of its `Bind`, which makes a difference if the rows change in between |
+| An error that comes before any row is read, as for `SELECT 1 / 0` | It comes at the `Execute`, behind the `BindComplete`. In PostgreSQL it comes in the place of that |
 | Text and binary formats | Both, for parameters and for results, for every type that LemmaDB has |
-| Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL |
+| The columns of an answer | With name, type and length. The numbers of the table and of the column in it [are always 0](/docs/sql#differences-from-postgresql) |
+| Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL. [Some other fields and a few hints](/docs/sql#differences-from-postgresql) are missing |
 | Encoding | UTF-8. A client can also ask for `SQL_ASCII`, as `psql` does in a terminal with the locale `C`. Then nothing is converted, as in PostgreSQL: a text still goes both ways in UTF-8, and one that isn't UTF-8 is refused |
 | Settings | The server says at the start how it is set, and again whenever one of these settings changes, as PostgreSQL does: `application_name`, `client_encoding`, `DateStyle`, `TimeZone`, `search_path` and others that drivers go by. A client can ask for each of them as it connects. If LemmaDB can't follow one, such as a [time zone](/docs/sql#time-zones) without rules, the connection ends with an error. `SET` and `RESET` [are on another page](/docs/sql#settings) |
 | Settings in the address | Yes, as in `postgresql://you@127.0.0.1:5432/shop?options=-c%20statement_timeout%3D5s`. Other options of PostgreSQL's command line are refused |
