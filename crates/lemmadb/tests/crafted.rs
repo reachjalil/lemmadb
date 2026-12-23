@@ -26,17 +26,24 @@ fn commits() -> Commits {
         "CREATE INDEX a_s ON a (s)",
         "UPDATE a SET n = n + 1 WHERE id = 2",
         "DELETE FROM c WHERE x = 1",
+        "BEGIN; CREATE TABLE d (x int UNIQUE); INSERT INTO d VALUES (1); CREATE INDEX d_x ON d (x); COMMIT",
+        "DROP TABLE d; CREATE TABLE d (y text PRIMARY KEY)",
     ] {
         me.run(sql).unwrap();
     }
     recover(&db.log_bytes().unwrap()).0.iter().map(|commit| decode_ops(commit).unwrap()).collect()
 }
 
-fn open(commits: &Commits) -> Result<Database, Error> {
+fn log_of(commits: &[Vec<Op>]) -> Vec<u8> {
     let mut log = Vec::new();
     for (ops, number) in commits.iter().zip(1..) {
         assert!(append_frame(&mut log, number, &encode_ops(ops).unwrap()));
     }
+    log
+}
+
+fn open(commits: &[Vec<Op>]) -> Result<Database, Error> {
+    let log = log_of(commits);
     let size = log.len() as u64;
     let db = Database::on(Memory(log))?;
     assert_eq!(db.recovered().good, size, "the engine takes all of it");
@@ -92,6 +99,21 @@ fn a_catalog_that_does_not_fit_is_refused() {
         let mut all = commits();
         change(&mut all);
         assert_eq!(open(&all).err().expect(what).code, "XX001", "{what}");
+    }
+}
+
+/// A crash leaves the first commits of a log, however many. None of these logs may look like a wrong one.
+#[test]
+fn whatever_a_crash_leaves_can_be_opened() {
+    let all = commits();
+    for count in 0..=all.len() {
+        let db = Database::on(Memory(log_of(&all[..count]))).unwrap_or_else(|error| panic!("{count} commits: {error}"));
+        let mut me = db.connect();
+        for (table, _) in me.tables().unwrap() {
+            me.run(&format!("SELECT * FROM {}", table.name)).unwrap();
+            me.run(&format!("CREATE INDEX ON {} ({})", table.name, table.columns[0].name)).unwrap();
+        }
+        Database::on(Memory(db.log_bytes().unwrap())).unwrap();
     }
 }
 
@@ -203,11 +225,7 @@ fn no_change_of_a_log_makes_a_panic_or_an_endless_loop() {
             for _ in 0..=random.below(2) {
                 random.change(&mut all);
             }
-            let mut log = Vec::new();
-            for (ops, number) in all.iter().zip(1..) {
-                append_frame(&mut log, number, &encode_ops(ops).unwrap());
-            }
-            let db = Database::on(Memory(log));
+            let db = Database::on(Memory(log_of(&all)));
             if let Ok(db) = &db {
                 let mut me = db.connect();
                 USES.iter().for_each(|sql| drop(me.run(sql)));
