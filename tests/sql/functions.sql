@@ -12,6 +12,21 @@ SELECT substring('hello' FROM 2 FOR -1);
 SELECT position('l', 'hello');
 SELECT length('日本'), char_length('日本'), octet_length('日本'), length('\x00ff'::bytea), octet_length('\x00ff'::bytea);
 
+-- A text gets as long as was asked for, and a longer one is cut at its end.
+SELECT lpad('hé', 5), lpad('hé', 5, 'xyz'), lpad('hello', 3, 'x'), lpad('hi', 5, ''), lpad('hi', -1, 'x'), lpad('5', 3::smallint, '0');
+SELECT rpad('hé', 5) || '|', rpad('hé', 5, 'xyz'), rpad('hello', 3, 'x'), rpad('hi', 5, ''), rpad('hi', -1, 'x'), rpad('a', 3, 'éß');
+SELECT lpad(5, 3, '0');
+SELECT repeat('hé', 3), repeat('ab', 0), repeat('ab', -5), repeat('', 5), length(repeat('abc', 100000));
+
+-- A part at a negative place is counted from the end, and one that isn't there is an empty text.
+SELECT split_part('a,b,c', ',', 1), split_part('a,b,c', ',', 3), split_part('a,b,c', ',', 4), split_part('abc', ',', 1);
+SELECT split_part('a,b,c', ',', -1), split_part('a,b,c', ',', -3), split_part('a,b,c', ',', -4), split_part('a,b', ',', -2147483648);
+SELECT split_part('aaa', 'aa', 2), split_part('aaa', 'aa', -1), split_part('abc', '', 1), split_part('abc', '', -1), split_part('abc', '', 2);
+SELECT split_part('a,b,c', ',', 0);
+
+SELECT reverse('héllo'), reverse(''), reverse('日本語'), starts_with('hello', 'he'), starts_with('hello', 'lo'), starts_with('hello', '');
+SELECT initcap('hello WORLD'), initcap('a-b_c d1e 1abc'), initcap('it''s'), initcap('');
+
 -- All occurrences are replaced, from the left, and none of an empty text.
 SELECT replace('banana', 'an', 'AN'), replace('aaa', 'aa', 'b'), replace('abc', '', 'x'), replace('abc', 'b', '');
 
@@ -22,11 +37,17 @@ SELECT trim('  a '), trim(LEADING 'x' FROM 'xxaxx'), trim(TRAILING 'x' FROM 'xxa
 
 -- concat leaves a NULL out, and everything else gives NULL for one.
 SELECT concat('a', NULL, 1, true, '2024-02-29'::date), concat(NULL), concat(NULL) IS NULL;
+SELECT concat_ws(', ', 'a', NULL, 1, '', true, '2024-02-29'::date), concat_ws(',', NULL) = '', concat_ws(NULL, 'a', 'b'), concat_ws('', 1, 2);
+SELECT concat_ws(',');
+SELECT concat_ws(1, 'a', 'b');
+SELECT lpad(NULL, 3), rpad('a', 3, NULL), repeat('a', NULL), split_part('a', NULL, 1), reverse(NULL), initcap(NULL), starts_with('a', NULL);
 SELECT upper(NULL), length(NULL), replace('a', NULL, 'b'), substr('a', NULL), left(NULL, 1), abs(NULL::int), mod(1, NULL);
 
 -- Halves go to the even neighbour.
 SELECT round(0.5::float8), round(1.5::float8), round(2.5::float8), round(-1.5::float8), round('NaN'::float8);
 SELECT floor(-1.5::float8), ceil(-1.5::float8), ceiling(1.2::float8), floor('-Infinity'::float8), abs(-2.5::float8);
+SELECT trunc(1.7::float8), trunc(-1.7::float8), trunc('NaN'::float8), trunc('-Infinity'::float8), trunc(1e300::float8), trunc(5);
+SELECT sign(-2.5::float8), sign(0), sign(7::bigint), sign('NaN'::float8), sign('Infinity'::float8), pg_typeof(sign(5));
 SELECT sqrt(2::float8), power(2, 10::float8), pow(2::float8, -1), power(0::float8, 0), power(1, 'NaN'::float8);
 SELECT sqrt(-1::float8);
 SELECT power(0::float8, -1);

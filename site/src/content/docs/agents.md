@@ -37,7 +37,7 @@ Compare these two:
 
 > Add support for arrays.
 
-> Add `split_part(text, delimiter, n)`. It cuts the text at each delimiter and gives the n-th piece. A number below zero counts from the end, and 0 is an error. A piece that isn't there is an empty text. An empty delimiter cuts nothing. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
+> Add `translate(text, old, new)`. It replaces each character of the text that is in `old` with the one at the same place in `new`. If `new` is shorter, a character without a partner is left out. If a character is in `old` twice, the first one counts. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
 
 The first one hides a hundred decisions, and the agent will make them without you. The second is one thing, with its edges, its limits and its end. A task like that answers four questions:
 

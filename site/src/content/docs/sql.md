@@ -195,6 +195,7 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `mod` | `mod(17, 5)` | `2` |
 | `floor`, `ceil`, `ceiling` | `ceil(1.2::float8)` | `2` |
 | `round` | `round(2.5::float8)` | `2` |
+| `trunc`, `sign` | `trunc(-2.7::float8)` | `-2` |
 | `sqrt` | `sqrt(9::float8)` | `3` |
 | `power`, `pow` | `power(2, 10)` | `1024` |
 | `greatest`, `least` | `greatest(3, NULL, 7)` | `7` |
@@ -203,15 +204,22 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `length`, `char_length`, `character_length` | `length('Zürich')` | `6` |
 | `octet_length` | `octet_length('Zürich')` | `7` |
 | `lower`, `upper` | `upper('oslo')` | `OSLO` |
+| `initcap` | `initcap('new york')` | `New York` |
 | `left`, `right` | `right('LemmaDB', 2)` | `DB` |
 | `substring`, `substr` | `substring('LemmaDB', 1, 5)` | `Lemma` |
 | `substring … FROM … FOR` | `substring('LemmaDB' FROM 6 FOR 1)` | `D` |
 | `strpos` | `strpos('LemmaDB', 'DB')` | `6` |
 | `position` | `position('DB' IN 'LemmaDB')` | `6` |
+| `starts_with` | `starts_with('LemmaDB', 'Lemma')` | `t` |
+| `split_part` | `split_part('a-b-c', '-', 2)` | `b` |
 | `replace` | `replace('a-b-c', '-', '+')` | `a+b+c` |
+| `reverse` | `reverse('LemmaDB')` | `BDammeL` |
+| `repeat` | `repeat('ab', 3)` | `ababab` |
+| `lpad`, `rpad` | `lpad('42', 5, '0')` | `00042` |
 | `trim` | `trim(LEADING 'x' FROM 'xxhixx')` | `hixx` |
 | `btrim`, `ltrim`, `rtrim` | `btrim('xxhixx', 'x')` | `hi` |
 | `concat` | `concat('a', NULL, 1)` | `a1` |
+| `concat_ws` | `concat_ws(', ', 'Oslo', NULL, 'Norway')` | `Oslo, Norway` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
@@ -322,7 +330,8 @@ These run, and do something else than in PostgreSQL:
 | What | In PostgreSQL | In LemmaDB |
 |---|---|---|
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
-| `lower`, `upper`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
+| The last digit of `power` | From the C library of its system | From the C library that LemmaDB was built with |
+| `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | A `numeric`, as `extract` and the `sum` of a `bigint` give it | Is as large as it has to be, and can be divided | Has 64 bits at most. Cast it before you divide, to `double precision` or to `bigint` |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
 | A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |

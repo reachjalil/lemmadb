@@ -156,11 +156,14 @@ const FUNCTIONS: &[Function] = &[
     ("floor", &[Float8], Float8, Op::Floor),
     ("floor", &[Numeric], Numeric, Op::Missing),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
+    ("initcap", &[Text], Text, Op::Capitals),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
     ("length", &[Bytea], Int4, Op::Size),
     ("length", &[Bytea, Text], Int4, Op::Missing),
     ("lower", &[Text], Text, Op::Lower),
+    ("lpad", &[Text, Int4], Text, Op::Pad(true)),
+    ("lpad", &[Text, Int4, Text], Text, Op::Pad(true)),
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Missing),
@@ -178,17 +181,26 @@ const FUNCTIONS: &[Function] = &[
     ("pow", &[Numeric, Numeric], Numeric, Op::Missing),
     ("power", &[Float8, Float8], Float8, Op::Power),
     ("power", &[Numeric, Numeric], Numeric, Op::Missing),
+    ("repeat", &[Text, Int4], Text, Op::Repeat),
     ("replace", &[Text, Text, Text], Text, Op::Replace),
+    ("reverse", &[Text], Text, Op::Reverse),
+    ("reverse", &[Bytea], Bytea, Op::Missing),
     ("right", &[Text, Int4], Text, Op::Right),
     ("round", &[Float8], Float8, Op::Round),
     ("round", &[Numeric], Numeric, Op::Missing),
     ("round", &[Numeric, Int4], Numeric, Op::Missing),
+    ("rpad", &[Text, Int4], Text, Op::Pad(false)),
+    ("rpad", &[Text, Int4, Text], Text, Op::Pad(false)),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("session_user", &[], Type::Name, Op::Known),
+    ("sign", &[Float8], Float8, Op::Sign),
+    ("sign", &[Numeric], Numeric, Op::Missing),
+    ("split_part", &[Text, Text, Int4], Text, Op::Split),
     ("sqrt", &[Float8], Float8, Op::Sqrt),
     ("sqrt", &[Numeric], Numeric, Op::Missing),
+    ("starts_with", &[Text, Text], Bool, Op::Starts),
     ("strpos", &[Text, Text], Int4, Op::Find),
     ("substr", &[Text, Int4], Text, Op::Substring),
     ("substr", &[Text, Int4, Int4], Text, Op::Substring),
@@ -201,6 +213,9 @@ const FUNCTIONS: &[Function] = &[
     ("substring", &[Bytea, Int4], Bytea, Op::Missing),
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Missing),
     ("transaction_timestamp", &[], Timestamptz, Op::Known),
+    ("trunc", &[Float8], Float8, Op::Trunc),
+    ("trunc", &[Numeric], Numeric, Op::Missing),
+    ("trunc", &[Numeric, Int4], Numeric, Op::Missing),
     ("upper", &[Text], Text, Op::Upper),
     ("version", &[], Text, Op::Known),
 ];
@@ -211,7 +226,7 @@ pub fn is_system(column: &str) -> bool {
 }
 
 /// Those for which `call` has a rule of its own
-const OTHERS: [&str; 3] = ["concat", "generate_series", "pg_typeof"];
+const OTHERS: [&str; 4] = ["concat", "concat_ws", "generate_series", "pg_typeof"];
 
 const AGGREGATES: [&str; 9] = ["avg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg", "sum"];
 
@@ -969,13 +984,17 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let args = vec![Exp::Call(Op::Compare(Binary::Equal), args), Exp::value(Value::Null), value];
                 return Ok(Typed::call(Op::Case, args, kind, at));
             }
-            ("concat", 1..) => {
+            ("concat", 1..) | ("concat_ws", 2..) => {
+                let is_listed = name == "concat_ws";
+                if is_listed && args[0].kind != Unknown && !args[0].kind.is_text() {
+                    return Err(no_function(name, &args, at));
+                }
                 let mut texts = Vec::new();
                 for arg in args {
                     let arg = self.any(arg)?;
                     texts.push(Exp::Call(Op::Show(arg.kind), vec![arg.exp]));
                 }
-                return Ok(Typed::call(Op::Concat, texts, Text, at));
+                return Ok(Typed::call(if is_listed { Op::Listed } else { Op::Concat }, texts, Text, at));
             }
             // PostgreSQL has these for its interval too, so a text without a type could be more than one thing.
             ("date_part" | "date_trunc" | "extract", 2..) if args[1].kind == Unknown => {
