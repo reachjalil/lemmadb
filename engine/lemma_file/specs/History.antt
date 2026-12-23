@@ -5,6 +5,7 @@ from Rattle.lemma_file.specs.Disk use AnyOf, File, Folder, Left, OnDisk, Shown, 
 from Rattle.lemma_file.specs.Form use MOST, head, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
 from Rattle.lemma_file.types use Headed, Old
+from Rattle.lemma_wal.specs use frame
 from native.List use length, take
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -70,6 +71,13 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
       → length (take good (old_log_in seen)) < 2 ^ 64 → Runs (starts (some seen) good) before (Said Done) after
       → Reached after [ (length (take good (old_log_in seen)), take good (old_log_in seen)) ] true
 
+  -- A start on a file that has a log which no crash takes, wherever the file comes from. It can be a copy of another one,
+  -- or what a start on an old file has left that was killed (`Lemmas.Older.old_start_leaves`).
+  Adopt : {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ}
+      → before.log ≡ some file → Shown file seen → whole < 2 ^ 64 → whole ≤ length sure → Safe (whole, sure) file
+      → length sure ≤ good → good ≤ length sure + MOST → Runs (starts (some seen) good) before (Said Done) after
+      → Reached after [ (whole, take good (log_in seen)) ] true
+
   -- A start that reads `seen`, from which the engine takes `good` bytes of the log. It mustn't take less than what no
   -- crash takes from the file, and it never does (`Lemmas.Commits.takes_all`). It mustn't take more than what one write
   -- can have added to that. After a kill that is so by itself (`takes_no_more`). After a power cut or a flush that
@@ -111,8 +119,9 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
       → Reached folder may is_open → AnyOf (λ file. Left OnDisk file found) (folder.log ∷ folder.older)
       → Reached (on_disk found) may false
 
-  -- The engine leaves out the last commit of a log, although it is whole. It does that with one half of a CREATE
-  -- INDEX, of which nobody has heard.
-  LeaveOut : {folder : Folder} {may : List Kept} {whole first : ℕ} {log more : List ℕ}
-      → Reached folder may false → AnyOf (λ it. it ≡ (whole, log ++ first ∷ more)) may → first ≢ 0
+  -- The engine leaves out the last commit of a log, although it is whole and may be confirmed. It does that with one
+  -- half of a CREATE INDEX, which nobody has been told of. That it does it with nothing else isn't said here: it is up to
+  -- `half_an_index` in crates/lemmadb/src/sql/check.rs.
+  LeaveOut : {folder : Folder} {may : List Kept} {whole lsn : ℕ} {log payload : List ℕ}
+      → Reached folder may false → AnyOf (λ it. it ≡ (whole, log ++ frame lsn payload)) may
       → whole ≤ length log → Reached folder ((whole, log) ∷ may) false

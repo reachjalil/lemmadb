@@ -357,7 +357,7 @@ commit_goes whole room first log bytes =
 
 -- ---- What a start reads then
 
-shown_as : {P : List ℕ → Type 0} {folder : Folder} {file : File} (seen : List ℕ) → Shows P folder
+pub shown_as : {P : List ℕ → Type 0} {folder : Folder} {file : File} (seen : List ℕ) → Shows P folder
     → folder.log ≡ some file → NoneLost file.changes → Shown file seen → P seen
 shown_as {P} {file} seen (file', is', shows) is none_ shown =
     let same : file' ≡ file = some_inj (sym is' ∙ is) in

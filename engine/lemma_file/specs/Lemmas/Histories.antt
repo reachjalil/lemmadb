@@ -6,8 +6,8 @@ from Rattle.lemma_file.specs.Disk use
     on_file
 from Rattle.lemma_file.specs.Form use log_in, old_log_in
 from Rattle.lemma_file.specs.History use
-    Append, Begin, Empty, Forget, Gives, GoOn, Has, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace, Safe,
-    Start, if_done, is_done
+    Adopt, Append, Begin, Empty, Forget, Gives, GoOn, Has, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace,
+    Safe, Start, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
 from Rattle.lemma_file.specs.Lemmas.Changes use after_loss
 from Rattle.lemma_file.specs.Lemmas.Confirming use append_confirms, append_keeps
@@ -17,6 +17,7 @@ from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
 from Rattle.lemma_file.specs.Lemmas.Replacing use New_one, Same, replace_goes, shown_found
 from Rattle.lemma_file.specs.Lemmas.Starting use start_confirms, start_keeps, start_reads
 from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+from Rattle.lemma_wal.specs use frame
 from native.List use length, length-append, take
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -193,9 +194,9 @@ sound (Forget {folder} {may} r) = let (good, log, older, _) = sound r in (good, 
 sound (PowerCut {folder} {may} {found} r is) =
     let (good, log, older, _) = sound r in
     (good, on_disk_now may found (one_left may (folder.log ∷ folder.older) found (log, older) is), none_older may found, tt)
-sound (LeaveOut {folder} {may} {whole} {first} {log} {more} r is some_ enough) =
+sound (LeaveOut {folder} {may} {whole} {lsn} {log} {payload} r is enough) =
     let (good, now, older, _) = sound r in
-    let (_, small) = one_of (whole, log ++ first ∷ more) may good is in
+    let (_, small) = one_of (whole, log ++ frame lsn payload) may good is in
     (((enough, small), good), inr now, map_all folder.older (λ file each. inr each) older, tt)
 sound (Renew {after} {seen} {good} is small runs) =
     let (between, runs) = old_start_replaces {good = good} {seen = seen} is runs in
@@ -209,6 +210,11 @@ sound (Renew {after} {seen} {good} is small runs) =
     go _ (inr (_, _, _, inl (_, never))) = absurd (never refl)
     go _ (inr (file, there, has, inr none_)) =
         open_sound (length log, log) after (omega, small) (acted SyncAll file, there, new_safe log file has) none_
+sound (Adopt {after} {file} {whole} {good} {sure} {seen} there shown small first safe enough bound runs) =
+    let (_, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
+    let (now, none_) = start_confirms small first there safe shown enough bound runs in
+    open_sound (whole, take good (log_in seen)) after
+      (omega only (first, ap (λ l. length l) longer, length-append sure more), small) now none_
 sound (GoOn {before} {after} {whole} {log} r _ one two) =
     let ((good, _), _, _, ((file, is, safe), none_)) = sound r in
     open_sound (whole, log) after good (file, one ∙ is, safe) (two ∙ none_)

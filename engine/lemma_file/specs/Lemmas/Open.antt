@@ -2,16 +2,18 @@
 -- kill leaves for every history.
 
 from Prim.Native.Nat use ℕ
-from Rattle.lemma_file.specs.Disk use File, Folder, Remove, SyncAll, SyncFolder, acted, is_there, now, worked
+from Rattle.lemma_file.specs.Disk use
+    File, Folder, NoneLost, Remove, Shown, SyncAll, SyncFolder, acted, is_there, now, worked
 from Rattle.lemma_file.specs.Form use MARK, MOST, head, log_in, new_file
 from Rattle.lemma_file.specs.History use
-    Append, Begin, Empty, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace, Start, if_done,
-    is_done
+    Adopt, Append, Begin, Empty, Forget, GoOn, Kept, Kill, LeaveOut, PowerCut, Reached, Renew, Replace, Start,
+    if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
+from Rattle.lemma_file.specs.Lemmas.Ends use used_at_rest
 from Rattle.lemma_file.specs.Lemmas.Finishing use first_worked, not_done
 from Rattle.lemma_file.specs.Lemmas.Histories use one_of, sound
 from Rattle.lemma_file.specs.Lemmas.Kills use
-    Resting, Shows, again_goes, calls, commit_goes, fails, reads_all, start_goes
+    Resting, Shows, again_goes, calls, commit_goes, fails, reads_all, shown_as, start_goes
 from Rattle.lemma_file.specs.Lemmas.Older use old_start_replaces
 from Rattle.lemma_file.specs.Lemmas.Replacing use
     Cut_off, Putting, Taken, Unsure, WillHave, killed_not_done, put_goes, replace_goes
@@ -83,9 +85,13 @@ open_rests Empty = tt
 open_rests (Kill _) = tt
 open_rests (Forget _) = tt
 open_rests (PowerCut _ _) = tt
-open_rests (LeaveOut _ _ _ _) = tt
+open_rests (LeaveOut _ _ _) = tt
 open_rests (Renew {after} {seen} {good} is _ runs) =
     rests_after_replace {after = after} (old_start_replaces {good = good} {seen = seen} is runs).1
+open_rests (Adopt {before} {after} {file} {whole} {good} {sure} {seen} there shown small first safe enough _ runs) =
+    let (is, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
+    let (_, _, goes) = start_goes seen whole good is (omega only (first, ap (λ l. length l) longer, length-append sure more)) in
+    (goes before after (Said Done) (reads_all {folder = before} {file = file} {seen = seen} there shown) runs).1 refl
 open_rests (GoOn r _ one _) = let (file, is, shows) = open_rests r in (file, one ∙ is, shows)
 open_rests (Replace {before} {after} {outcome} {whole} {log} {shorter} _ _ runs) =
     if_it_is outcome after (length shorter, shorter) ((length shorter, shorter) ∷ (whole, log) ∷ [])
@@ -102,3 +108,11 @@ open_rests (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} 
     let (_, _, goes) = start_goes seen whole good is (omega only (first, ap (λ l. length l) longer, length-append sure more)) in
     if_it_is outcome after (whole, take good (log_in seen)) may
       (goes before after outcome (reads_all {folder = before} {file = file} {seen = seen} there shown) runs).1
+
+-- So if the program is killed between two steps, and no flush of this file has ever failed, the next start reads the
+-- log that was confirmed, and nothing more.
+pub nothing_more : {folder : Folder} {whole : ℕ} {log seen : List ℕ} {file : File} → Reached folder [ (whole, log) ] true
+    → folder.log ≡ some file → NoneLost file.changes → Shown file seen → log_in seen ≡ log
+nothing_more {folder} {whole} {log} {seen} {file} r is none_ shown =
+    let (n, rests) = shown_as {P = Resting (whole, log)} {folder = folder} {file = file} seen (open_rests r) is none_ shown in
+    ap log_in rests ∙ used_at_rest log n

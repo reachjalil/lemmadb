@@ -29,7 +29,7 @@
 --   again count again.
 -- - If nobody has the file open, such a flush of the system itself can fail, and nobody hears of it.
 --
--- `Lemmas.Needed` shows for most of the first list what would be lost without it.
+-- `Lemmas.Needed` shows for each of the first list what goes wrong without it.
 --
 -- Where a checksum is needed: never for a log that was confirmed, since its bytes are there. If the program was only
 -- killed and no flush has failed, not for what stands behind it either (`Commits.nothing_made_up`). But after a power

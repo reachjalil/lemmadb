@@ -2,12 +2,15 @@
 
 from Prim.Native.Nat use suc, ℕ
 from Rattle.lemma_file.specs.Disk use
-    AfterKill, AfterPowerCut, Broken, Call, Create, Finds, Folder, Log, New, Nothing, PartOfLog, PartOfNew, Remove,
-    Rename, SyncFolder, Unheard, worked
+    AfterKill, AfterPowerCut, Broken, Call, Create, File, Finds, Folder, Log, New, Nothing, PartOfLog, PartOfNew,
+    Remove, Rename, SyncAll, SyncFolder, Unheard, acted, worked
 from Rattle.lemma_file.specs.Form use kind, new_file, old_log_in, used, without_mark
+from Rattle.lemma_file.specs.History use Safe
+from Rattle.lemma_file.specs.Lemmas.Beginning use new_safe
 from Rattle.lemma_file.specs.Lemmas.Ends use only_zeros
-from Rattle.lemma_file.specs.Lemmas.Finishing use NotLog
-from Rattle.lemma_file.specs.Lemmas.Replacing use failed_not_done, killed_not_done, replaced_done, replaced_whole
+from Rattle.lemma_file.specs.Lemmas.Finishing use NotLog, not_log, not_log_broken
+from Rattle.lemma_file.specs.Lemmas.Replacing use
+    failed_not_done, killed_not_done, replace_goes, replaced_done, replaced_whole
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, opens, replaces, saves,
     starts, starts_with
@@ -55,25 +58,33 @@ data Until (next : Plan) : Plan → Type 0 where
   After : {call : Call} {one other : Plan} → NotLog call → Until next one → Until next other
       → Until next (Then call one other)
 
+-- The log is the same file, and a start finds no more than before.
+abbrev pub Untouched : (before after : Folder) → Type 0
+Untouched before after = (after.log ≡ before.log) × FindsLess after before
+
 -- Either it never got to `next`, or it did.
 Comes_to : (next : Plan) (before : Folder) (outcome : Outcome) (after : Folder) → Type 0
-Comes_to next before outcome after = (FindsLess after before × (outcome ≢ Said Done))
-    ⊎ ((between : Folder) × FindsLess between before × Runs next between outcome after)
+Comes_to next before outcome after = (Untouched before after × (outcome ≢ Said Done))
+    ⊎ ((between : Folder) × Untouched before between × Runs next between outcome after)
 
-later : {next : Plan} {before between after : Folder} {outcome : Outcome} → FindsLess between before
+later : {next : Plan} {before between after : Folder} {outcome : Outcome} → Untouched before between
     → Comes_to next between outcome after → Comes_to next before outcome after
 unfolding Comes_to
-later less (inl (finds, never)) = inl ((λ found is. less found (finds found is)), never)
-later less (inr (there, finds, runs)) = inr (there, (λ found is. less found (finds found is)), runs)
+later (same, less) (inl ((is, finds), never)) = inl ((is ∙ same, λ found is. less found (finds found is)), never)
+later (same, less) (inr (there, (is, finds), runs)) =
+    inr (there, (is ∙ same, λ found is. less found (finds found is)), runs)
 
 until : {next plan : Plan} {before after : Folder} {outcome : Outcome} → Until next plan
     → Runs plan before outcome after → Comes_to next before outcome after
 unfolding Comes_to
-until {before} Here runs = inr (before, (λ found finds. finds), runs)
-until NotYet Ends = inl ((λ found finds. finds), failed_not_done)
-until {before} (After {call} aside one other) (Works runs) = later (aside_less call before aside) (until one runs)
-until {before} (After {call} aside one other) (Fails broken runs) = later (broken_less broken aside) (until other runs)
-until (After aside one other) (Stops broken) = inl (broken_less broken aside, killed_not_done)
+until {before} Here runs = inr (before, (refl, λ found finds. finds), runs)
+until NotYet Ends = inl ((refl, λ found finds. finds), failed_not_done)
+until {before} (After {call} aside one other) (Works runs) =
+    later (not_log call before aside, aside_less call before aside) (until one runs)
+until {before} (After {call} aside one other) (Fails broken runs) =
+    later (not_log_broken broken aside, broken_less broken aside) (until other runs)
+until (After aside one other) (Stops broken) =
+    inl ((not_log_broken broken aside, broken_less broken aside), killed_not_done)
 
 steps : (rest log : List ℕ) → Until (replaces log) (opens true (saves rest (replaces log)))
 steps [] log = After tt (After tt Here NotYet) NotYet
@@ -102,10 +113,27 @@ old_start_whole {good} {seen} {before} {after} {outcome} is runs found finds =
     let log = take good (old_log_in seen) in
     let runs = subst (λ p. Runs p before outcome after) (old_plan seen good is) runs in
     elim (until (steps (drop good (old_log_in seen)) log) runs) [
-      | inl (less, _) ↦ inl (less found finds)
-      | inr (between, less, runs) ↦ elim (replaced_whole {log = log} runs found finds) [
+      | inl ((_, less), _) ↦ inl (less found finds)
+      | inr (between, (_, less), runs) ↦ elim (replaced_whole {log = log} runs found finds) [
           | inl old ↦ inl (less found old)
           | inr new ↦ inr new
+        ]
+    ]
+
+-- However far it got, the file with the name `log` is the old one, or it is a new one from which no crash takes the log.
+-- The next start does the same again with the first of them (`History.Renew`), and goes on from the second (`Adopt`).
+pub old_start_leaves : {good : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} → kind seen ≡ Old
+    → Runs (starts (some seen) good) before outcome after → let log = take good (old_log_in seen) in
+      (after.log ≡ before.log) ⊎ ((file : File) × (after.log ≡ some file) × Safe (length log, log) file)
+unfolding Comes_to
+old_start_leaves {good} {seen} {before} {after} {outcome} is runs =
+    let log = take good (old_log_in seen) in
+    elim (until (steps (drop good (old_log_in seen)) log)
+        (subst (λ p. Runs p before outcome after) (old_plan seen good is) runs)) [
+      | inl ((same, _), _) ↦ inl same
+      | inr (between, (same, _), runs) ↦ elim (replace_goes {log = log} runs) [
+          | inl ((one, _), _) ↦ inl (one ∙ same)
+          | inr (file, there, has, _) ↦ inr (acted SyncAll file, there, new_safe log file has)
         ]
     ]
 

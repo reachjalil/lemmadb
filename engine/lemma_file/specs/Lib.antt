@@ -10,7 +10,8 @@
 -- - `Starting.too_few` and `not_ours`: what a start refuses, and that it changes nothing then
 -- - `Starting.start_confirms`: after a start, no crash takes anything of what it has read
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole
--- - `Older.old_start_whole` and `old_start_done`: a file from before version 0.1 gets the new form as a whole
+-- - `Older.old_start_whole` and `old_start_leaves`: a file from before version 0.1 gets the new form as a whole, also if
+--   the first start is killed
 -- - `Heads.read_back` and those behind it: what a head says when it is read back, or damaged
 --
 -- `Needed` has what is lost if the program leaves out one of its steps, or the disk does less than `Disk` says.

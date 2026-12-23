@@ -7,23 +7,24 @@ from Rattle.lemma_file.specs.Disk use
     Act, acted, make, on_file, After, AfterKill, AfterPowerCut, AnyOf, Create, DataLost, Do, Draft, File, Finds,
     FirstPart, Folder, Left, Log, New, Nothing, OnDisk, PartOfLog, Partly, Remove, Rename, SetLen, Shown, SyncAll,
     SyncData, SyncFolder, Write, each, forgotten, given_up, is_there, now, on_disk, settled, worked
-from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, ROOM, again_from, head, kind, log_in, new_file
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, ROOM, again_from, head, log_in, new_file, old_log_in
 from Rattle.lemma_file.specs.History use
-    Append, Begin, Begins, Empty, Gives, Kept, Reached, Replace, Safe, Start, if_done, is_done
+    Adopt, Append, Begin, Empty, Gives, Kept, Reached, Renew, Replace, Safe, Start, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use after_all, all_there, only_stored, stored
 from Rattle.lemma_file.specs.Lemmas.Confirming use Goes_on, after_again, ended, written_again_harmless
 from Rattle.lemma_file.specs.Lemmas.Finishing use at_end, first_worked
 from Rattle.lemma_file.specs.Lemmas.Harmless use Holds, plan_keeps
 from Rattle.lemma_file.specs.Lemmas.Heads use read_back
 from Rattle.lemma_file.specs.Lemmas.Histories use AllOf, found_again, one_is_safe, one_of, sound
+from Rattle.lemma_file.specs.Lemmas.Older use old_commits, old_kind, old_plan
 from Rattle.lemma_file.specs.Lemmas.Starting use start_is, start_reads
 from Rattle.lemma_file.specs.Steps use
     Answer, Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, appends, opens,
     put, replaces, saves, starts, starts_with, written_again
-from Rattle.lemma_file.types use Headed
-from Rattle.lemma_wal.specs use frames
+from Rattle.lemma_wal.specs use Fits, frame, frames
 from native.Decide use dec_lt
-from native.List use drop, get_or, get_or-append, length, length-append, length-take, replicate, take
+from native.List use
+    drop, get_or, get_or-append, length, length-append, length-take, replicate, take, take_of_length-le
 from std.Bool use false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌
@@ -81,42 +82,78 @@ says_done : (most whole : ℕ) (log rest : List ℕ)
 says_done most whole log [] = refl
 says_done most whole log (_ ∷ _) = refl
 
+starts_well : {whole : ℕ} {sure seen : List ℕ} {file : File} → whole < 2 ^ 64 → whole ≤ length sure
+    → Safe (whole, sure) file → Shown file seen
+    → (says (starts (some seen) (length sure)) ≡ Done) × (take (length sure) (log_in seen) ≡ sure)
+starts_well {whole} {sure} {seen} {file} small first safe shown =
+    let (is, ((more, longer), _)) = start_reads whole (length sure) sure seen file small safe shown omega in
+    let log = take (length sure) (log_in seen) in
+    let same : log ≡ sure = all_of_it more longer (omega only (ap (λ l. length l) longer,
+          length-take (length sure) (log_in seen), length-append sure more)) in
+    (ap says (start_is seen whole (length sure) is (omega only (first, ap (λ l. length l) same)))
+      ∙ says_done MOST whole log (drop (length sure) (log_in seen)), same)
+  where
+    all_of_it : (more : List ℕ) → take (length sure) (log_in seen) ≡ sure ++ more → length more ≤ 0
+        → take (length sure) (log_in seen) ≡ sure
+    all_of_it [] is _ = is ∙ append-nil sure
+    all_of_it (_ ∷ _) _ none_ = absurd (omega only none_)
+
 pub can_start : {folder : Folder} {may : List Kept} {file : File} {seen : List ℕ} → Reached folder may false
     → folder.log ≡ some file → Shown file seen
     → (it : Kept) × Reached (goes_well (starts (some seen) (length it.1)) folder) [ it ] true
 can_start {folder} {may} {file} {seen} r there shown =
     let ((whole, sure), among, safe) = pick {P = λ it. Safe it file} may (one_is_safe r there) in
     let (first, small) = one_of (whole, sure) may (sound r).0 among in
-    let (is, goes) = start_reads whole (length sure) sure seen file small safe shown omega in
-    ((whole, sure), started whole sure among safe first is goes.0)
+    let (done_, same) = starts_well small first safe shown in
+    let plan = starts (some seen) (length sure) in
+    let log = take (length sure) (log_in seen) in
+    ((whole, sure), subst (λ l. Reached (goes_well plan folder) [ (whole, l) ] true) same
+      (subst (λ a. Reached (goes_well plan folder) (if_done (Said a) [ (whole, log) ] may) (is_done (Said a))) done_
+        (Start r there shown among safe omega omega (all_work plan folder))))
+
+-- A start can go on from a copy of a file, here of one that was written in one piece (`Adopt`),
+pub can_adopt : (log : List ℕ) → length log < 2 ^ 64
+    → Reached (goes_well (starts (some (new_file log)) (length log)) (on_disk (some (new_file log)))) [ (length log, log) ] true
+can_adopt log small =
+    let seen = new_file log in
+    let plan = starts (some seen) (length log) in
+    let safe : Safe (length log, log) (settled seen) = λ found is. (MARK, [], (λ (one : 1 ≡ 0). absurd (omega only one)), is) in
+    let (done_, same) = starts_well {seen = seen} {file = settled seen} small omega safe refl in
+    subst (λ l. Reached (goes_well plan (on_disk (some seen))) [ (length log, l) ] true) same
+      (Adopt {file = settled seen} {seen = seen} refl refl small omega safe omega omega
+        (subst (λ a. Runs plan (on_disk (some seen)) (Said a) (goes_well plan (on_disk (some seen)))) done_
+          (all_work plan (on_disk (some seen)))))
+
+-- and from a file from before version 0.1, whatever its commits are and however many zeros stand behind them (`Renew`).
+pub can_renew : (p : List ℕ) (ps : List (List ℕ)) (n : ℕ) → Fits (p ∷ ps) → length (frames 1 (p ∷ ps)) < 2 ^ 64
+    → let log = frames 1 (p ∷ ps) in let seen = log ++ replicate n 0 in
+      Reached (goes_well (starts (some seen) (length log)) (on_disk (some seen))) [ (length log, log) ] true
+can_renew p ps n fits small =
+    let log = frames 1 (p ∷ ps) in
+    let seen = log ++ replicate n 0 in
+    let plan = starts (some seen) (length log) in
+    let is = old_kind p ps (replicate n 0) in
+    let same : take (length log) (old_log_in seen) ≡ log =
+          ap (take (length log)) (old_commits (p ∷ ps) n fits) ∙ take_of_length-le log {i = length log} omega in
+    let done_ : says plan ≡ Done = ap says (old_plan seen (length log) is)
+          ∙ says_replaced (drop (length log) (old_log_in seen)) (take (length log) (old_log_in seen)) in
+    subst (λ l. Reached (goes_well plan (on_disk (some seen))) [ (length l, l) ] true) same
+      (Renew {seen = seen} {good = length log} is (omega only (small, ap (λ l. length l) same))
+        (subst (λ a. Runs plan (on_disk (some seen)) (Said a) (goes_well plan (on_disk (some seen)))) done_
+          (all_work plan (on_disk (some seen)))))
   where
-    started : (whole : ℕ) (sure : List ℕ) → AnyOf (λ it. it ≡ (whole, sure)) may → Safe (whole, sure) file
-        → whole ≤ length sure → kind seen ≡ Headed whole → Begins sure (take (length sure) (log_in seen))
-        → Reached (goes_well (starts (some seen) (length sure)) folder) [ (whole, sure) ] true
-    started whole sure among safe first is (more, longer) =
-        let log = take (length sure) (log_in seen) in
-        let same : log ≡ sure = all_of_it more longer (omega only (ap (λ l. length l) longer,
-              length-take (length sure) (log_in seen), length-append sure more)) in
-        let done_ : says (starts (some seen) (length sure)) ≡ Done =
-              ap says (start_is seen whole (length sure) is (omega only (first, ap (λ l. length l) same)))
-              ∙ says_done MOST whole log (drop (length sure) (log_in seen)) in
-        subst (λ l. Reached (goes_well (starts (some seen) (length sure)) folder) [ (whole, l) ] true) same
-          (subst (λ a. Reached (goes_well (starts (some seen) (length sure)) folder)
-              (if_done (Said a) [ (whole, log) ] may) (is_done (Said a))) done_
-            (Start r there shown among safe omega omega (all_work (starts (some seen) (length sure)) folder)))
-      where
-        all_of_it : (more : List ℕ) → take (length sure) (log_in seen) ≡ sure ++ more → length more ≤ 0
-            → take (length sure) (log_in seen) ≡ sure
-        all_of_it [] is _ = is ∙ append-nil sure
-        all_of_it (_ ∷ _) _ none_ = absurd (omega only none_)
+    says_replaced : (rest log : List ℕ) → says (opens true (saves rest (replaces log))) ≡ Done
+    says_replaced [] log = refl
+    says_replaced (_ ∷ _) log = refl
 
 -- The engine may leave out the last commit (`LeaveOut`). What stands before it is as safe, so a start can take that.
-pub safe_without_last : {whole first : ℕ} {log more : List ℕ} {file : File} → first ≢ 0
-    → Safe (whole, log ++ first ∷ more) file → Safe (whole, log) file
-safe_without_last {whole} {first} {log} {more} some_ safe found is =
+pub safe_without_last : {whole lsn : ℕ} {log payload : List ℕ} {file : File}
+    → Safe (whole, log ++ frame lsn payload) file → Safe (whole, log) file
+safe_without_last {whole} {lsn} {log} {payload} safe found is =
     let (next, rest, _, same) = safe found is in
-    (first, more ++ next ∷ rest, some_,
-      same ∙ ap (λ l. head whole ++ l) (append_assoc log (first ∷ more) (next ∷ rest)))
+    let commit = frame lsn payload in
+    (0x4C, drop 1 commit ++ next ∷ rest, λ (zero_ : 0x4C ≡ 0). absurd (omega only zero_),
+      same ∙ ap (λ l. head whole ++ l) (append_assoc log commit (next ∷ rest)))
 
 -- ---- What is asked of a plan
 
@@ -317,6 +354,13 @@ torn_loses = (head 0 ++ [ 9, 6, MARK ], (omega, λ i (low : i < 0). absurd (omeg
 -- If neither the old file nor the new one had the name, the next start would make an empty log. 5. rules that out.
 pub no_name_loses : Gives (0, [ 5 ]) none → ⊥
 no_name_loses is = absurd (omega only (ap (λ l. length l) is))
+
+-- Two programs have the log open. Both have read it when it was empty, and one has written the 5 since. The other one
+-- writes its own commit to the same place, and no crash is needed to lose the first. That is what 7. rules out.
+pub second_writer_loses : Loses one_byte (appends 0 ROOM [ 7 ]) [ (0, [ 5 ]) ] [ (0, [ 5 ]) ]
+unfolding replicate
+second_writer_loses = Lose (all_work (appends 0 ROOM [ 7 ]) one_byte) (as_written refl)
+    ((λ (_, (_, is)). another is (λ (same : 7 ≡ 5). absurd (omega only same))), tt)
 
 -- After a flush that failed, the system can show some bytes of a commit and not the others. So a start can find what
 -- nobody has written, and only a checksum tells it from a commit. That is why `Commits.nothing_made_up` wants

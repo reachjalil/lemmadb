@@ -53,7 +53,7 @@ abbrev pub LeavesLog : Plan → Type 0
 LeavesLog (End _) = Unit {0}
 LeavesLog (Then call next other) = NotLog call × LeavesLog next × LeavesLog other
 
-not_log : (call : Call) (folder : Folder) → NotLog call → (worked call folder).log ≡ folder.log
+pub not_log : (call : Call) (folder : Folder) → NotLog call → (worked call folder).log ≡ folder.log
 not_log (Log _) folder never = absurd never
 not_log (Create _) folder _ = refl
 not_log (New _) folder _ = refl
@@ -61,7 +61,7 @@ not_log Remove folder _ = refl
 not_log Rename folder never = absurd never
 not_log SyncFolder folder _ = refl
 
-not_log_broken : {call : Call} {before after : Folder} → Broken call before after → NotLog call → after.log ≡ before.log
+pub not_log_broken : {call : Call} {before after : Folder} → Broken call before after → NotLog call → after.log ≡ before.log
 not_log_broken Nothing _ = refl
 not_log_broken {call} {before} Unheard leaves = not_log call before leaves
 not_log_broken (PartOfLog _ _) never = absurd never
