@@ -275,3 +275,232 @@ SELECT max(n), count(*) FROM (SELECT count(*) AS n FROM member UNION ALL SELECT 
    6 |     2
 (1 row)
 
+-- INTERSECT gives the rows that both queries have, and EXCEPT those of the first one that the second one doesn't have.
+SELECT name FROM member INTERSECT SELECT name FROM guest ORDER BY name;
+ name 
+------
+ Bo
+ Cy
+ Dee
+(3 rows)
+
+SELECT name FROM member EXCEPT SELECT name FROM guest ORDER BY name;
+ name 
+------
+ Ada
+ x
+(2 rows)
+
+SELECT name FROM guest EXCEPT DISTINCT SELECT name FROM member;
+ name 
+------
+(0 rows)
+
+SELECT id, name FROM member INTERSECT DISTINCT SELECT id, name FROM guest;
+ id | name 
+----+------
+  2 | Bo
+(1 row)
+
+SELECT NULL INTERSECT SELECT NULL;
+ ?column? 
+----------
+ 
+(1 row)
+
+SELECT 1, NULL EXCEPT SELECT 1, NULL;
+ ?column? | ?column? 
+----------+----------
+(0 rows)
+
+-- With ALL, each row of one query stands for one row of the other.
+CREATE TABLE few (n int, name text);
+CREATE TABLE more (n int, name text);
+INSERT INTO few VALUES (1, 'a'), (1, 'a'), (2, NULL), (4, 'd');
+INSERT INTO more VALUES (1, 'a'), (1, 'a'), (1, 'a'), (2, NULL), (2, NULL), (3, 'c');
+SELECT * FROM more INTERSECT ALL SELECT * FROM few ORDER BY n;
+ n | name 
+---+------
+ 1 | a
+ 1 | a
+ 2 | 
+(3 rows)
+
+SELECT * FROM more INTERSECT SELECT * FROM few ORDER BY n;
+ n | name 
+---+------
+ 1 | a
+ 2 | 
+(2 rows)
+
+SELECT * FROM more EXCEPT ALL SELECT * FROM few ORDER BY n;
+ n | name 
+---+------
+ 1 | a
+ 2 | 
+ 3 | c
+(3 rows)
+
+SELECT * FROM more EXCEPT SELECT * FROM few ORDER BY n;
+ n | name 
+---+------
+ 3 | c
+(1 row)
+
+SELECT n FROM more EXCEPT ALL SELECT n FROM few EXCEPT ALL SELECT 2 ORDER BY n;
+ n 
+---
+ 1
+ 3
+(2 rows)
+
+SELECT n FROM more EXCEPT ALL SELECT n FROM few EXCEPT SELECT 2 ORDER BY n;
+ n 
+---
+ 1
+ 3
+(2 rows)
+
+SELECT n FROM more INTERSECT ALL SELECT n FROM more INTERSECT ALL SELECT n FROM few ORDER BY n;
+ n 
+---
+ 1
+ 1
+ 2
+(3 rows)
+
+SELECT n FROM more INTERSECT ALL SELECT n FROM few INTERSECT SELECT n FROM few ORDER BY n;
+ n 
+---
+ 1
+ 2
+(2 rows)
+
+SELECT n FROM more INTERSECT SELECT n FROM few INTERSECT ALL SELECT n FROM few ORDER BY n;
+ n 
+---
+ 1
+ 2
+(2 rows)
+
+-- INTERSECT binds more tightly than UNION and EXCEPT, which go from left to right.
+SELECT 1 AS n UNION SELECT 2 INTERSECT SELECT 3;
+ n 
+---
+ 1
+(1 row)
+
+(SELECT 1 AS n UNION SELECT 2) INTERSECT SELECT 3;
+ n 
+---
+(0 rows)
+
+SELECT 1 AS n INTERSECT SELECT 1 UNION ALL SELECT 2 INTERSECT ALL SELECT 2 ORDER BY n;
+ n 
+---
+ 1
+ 2
+(2 rows)
+
+SELECT 1 AS n EXCEPT SELECT 1 UNION SELECT 1;
+ n 
+---
+ 1
+(1 row)
+
+SELECT 1 AS n EXCEPT (SELECT 1 UNION SELECT 1);
+ n 
+---
+(0 rows)
+
+SELECT n FROM more EXCEPT SELECT 1 EXCEPT SELECT 2;
+ n 
+---
+ 3
+(1 row)
+
+SELECT n FROM more EXCEPT (SELECT 1 EXCEPT SELECT 1) ORDER BY n;
+ n 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+SELECT n FROM more EXCEPT SELECT n FROM few INTERSECT SELECT 1 ORDER BY n DESC LIMIT 1;
+ n 
+---
+ 3
+(1 row)
+
+-- Types and names are settled as for UNION.
+SELECT id AS number, born FROM member INTERSECT SELECT id, seen FROM guest;
+ number | born 
+--------+------
+      2 | 
+(1 row)
+
+SELECT pg_typeof(n), n FROM (SELECT 2::smallint AS n INTERSECT SELECT id FROM guest) AS x;
+ pg_typeof | n 
+-----------+---
+ bigint    | 2
+(1 row)
+
+SELECT '7' AS n INTERSECT SELECT 7;
+ n 
+---
+ 7
+(1 row)
+
+SELECT '1' AS n UNION SELECT '2' INTERSECT SELECT 3;
+ n 
+---
+ 1
+(1 row)
+
+SELECT '1' EXCEPT SELECT '2' EXCEPT SELECT 3;
+ERROR:  42804: EXCEPT types text and integer cannot be matched
+LINE 1: SELECT '1' EXCEPT SELECT '2' EXCEPT SELECT 3;
+                                                   ^
+SELECT 1 INTERSECT SELECT 'x';
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: SELECT 1 INTERSECT SELECT 'x';
+                                  ^
+SELECT 1 EXCEPT SELECT 'x'::text;
+ERROR:  42804: EXCEPT types integer and text cannot be matched
+LINE 1: SELECT 1 EXCEPT SELECT 'x'::text;
+                               ^
+SELECT 1, 2 INTERSECT SELECT 1;
+ERROR:  42601: each INTERSECT query must have the same number of columns
+LINE 1: SELECT 1, 2 INTERSECT SELECT 1;
+                                     ^
+SELECT 1, 2 UNION SELECT 1 INTERSECT SELECT 1;
+ERROR:  42601: each UNION query must have the same number of columns
+LINE 1: SELECT 1, 2 UNION SELECT 1 INTERSECT SELECT 1;
+                                 ^
+SELECT 1, 2 EXCEPT ALL SELECT 1;
+ERROR:  42601: each EXCEPT query must have the same number of columns
+LINE 1: SELECT 1, 2 EXCEPT ALL SELECT 1;
+                                      ^
+SELECT n FROM few EXCEPT SELECT n FROM more ORDER BY n + 1;
+ERROR:  0A000: invalid UNION/INTERSECT/EXCEPT ORDER BY clause
+LINE 1: SELECT n FROM few EXCEPT SELECT n FROM more ORDER BY n + 1;
+                                                             ^
+DETAIL:  Only result column names can be used, not expressions or functions.
+HINT:  Add the expression/function to every SELECT, or move the UNION into a FROM clause.
+SELECT name FROM member WHERE id IN (SELECT id FROM guest EXCEPT SELECT 3) ORDER BY name;
+ name 
+------
+ Bo
+(1 row)
+
+INSERT INTO few SELECT n + 10, name FROM more EXCEPT ALL SELECT 11, 'a' ORDER BY 1 RETURNING n, name;
+ n  | name 
+----+------
+ 11 | a
+ 11 | a
+ 12 | 
+ 12 | 
+ 13 | c
+(5 rows)
+

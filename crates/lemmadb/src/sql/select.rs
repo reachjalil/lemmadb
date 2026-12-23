@@ -3,8 +3,8 @@
 //! The engine reads tables, sorts and adds up, and its choice of an index can't change an answer. Joins, groups and
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
-use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select};
-use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, label, plain};
+use super::ast::{self, Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
+use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_true, size};
 use super::run::{Row, Work};
@@ -82,11 +82,13 @@ enum Reads<'q> {
     Series(Vec<Exp>),
     /// A subquery
     Query(Box<Query<'q>>),
-    /// The queries that UNION puts together, and whether it has ALL
-    Union(Vec<Part<'q>>, bool),
+    /// The queries that UNION, INTERSECT or EXCEPT puts together, and whether it has ALL
+    Set(SetKind, bool, Vec<Part<'q>>),
+    /// The rows of a VALUES
+    Values(Vec<Vec<Exp>>),
 }
 
-/// One of the queries of a UNION
+/// One of the queries of a UNION or the like
 struct Part<'q> {
     query: Query<'q>,
     /// What the columns of the whole are for its rows
@@ -169,7 +171,7 @@ fn tables<'q>(work: &mut Work, from: &'q [Join]) -> Result<Tables<'q>, Error> {
             comma = at;
         }
         let (source, input) = source(work, join, &sources)?;
-        if sources.iter().any(|other: &Source| other.name == source.name) {
+        if !source.name.is_empty() && sources.iter().any(|other: &Source| other.name == source.name) {
             return Err(Error::new("42712", format!("table name \"{}\" specified more than once", source.name)));
         }
         sources.push(source);
@@ -194,7 +196,7 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
     let mut binder = Binder::new(&sources, work, "");
     // DISTINCT has to compare a literal first.
     let mut outputs = outputs(&mut binder, &select.items, open && !select.distinct)?;
-    if let [Input { from: Reads::Union(parts, _), .. }] = &inputs[..] {
+    if let [Input { from: Reads::Set(_, _, parts), .. }] = &inputs[..] {
         // PostgreSQL points at the first query for a column of the whole.
         outputs.iter_mut().zip(&parts[0].places).for_each(|((_, it), at)| it.at = *at);
     }
@@ -211,7 +213,7 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.clone().of_query(at)).collect();
     // The limits behind a UNION don't see its columns.
-    binder.hidden = if select.is_union() { 1 } else { 0 };
+    binder.hidden = if select.is_set() { 1 } else { 0 };
     let mut counts = [None, None];
     for (count, expr, what) in [(1, &select.offset, "OFFSET"), (0, &select.limit, "LIMIT")] {
         binder.place = what;
@@ -251,11 +253,12 @@ fn column(name: &str, kind: Type) -> Column {
 /// Looks up what an entry of FROM reads, and gives it its place behind the ones before it.
 fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Source, Input<'q>), Error> {
     let first = before.last().map_or(0, |last| last.first + last.columns.len());
-    let (name, from, columns) = match &join.source.from {
+    let ast::Source { from, alias, columns: names } = &join.source;
+    let (own, from, mut columns) = match from {
         From::Table(name) => {
             let table = work.table(name)?;
             let columns = columns_of(&table);
-            (&name.text, Reads::Table(table), columns)
+            (&name.text[..], Reads::Table(table), columns)
         }
         From::Call(name, _) if name.text != "generate_series" => {
             return Err(Error::unsupported("a function other than generate_series in FROM").at(name.at));
@@ -267,40 +270,55 @@ fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Sou
                 return Err(Error::unsupported("a function in FROM that reads another table").at(name.at));
             }
             let (args, (_, _, kind, _)) = binder.choose(SERIES, &name.text, args, name.at)?;
-            let label = join.source.alias.as_ref().unwrap_or(name);
-            (&name.text, Reads::Series(args), vec![column(&label.text, kind)])
+            let label = alias.as_ref().unwrap_or(name);
+            (&name.text[..], Reads::Series(args), vec![column(&label.text, kind)])
         }
-        From::Query(name, select) => {
+        From::Query(select) => {
             let query = bind(work, select, false)?.0;
             let columns = query.columns.clone();
-            (&name.text, Reads::Query(Box::new(query)), columns)
+            ("unnamed_subquery", Reads::Query(Box::new(query)), columns)
         }
-        From::Union(selects, is_all) => {
-            let (parts, columns) = union(work, selects)?;
+        From::Set(kind, is_all, selects) => {
+            let (parts, columns) = set(work, *kind, selects)?;
             // The name of the first one in PostgreSQL's messages
-            (&"*SELECT* 1".to_string(), Reads::Union(parts, *is_all), columns)
+            ("*SELECT* 1", Reads::Set(*kind, *is_all, parts), columns)
+        }
+        From::Values(rows) => {
+            let (rows, columns) = values(work, rows)?;
+            ("*VALUES*", Reads::Values(rows), columns)
         }
     };
-    let alias = join.source.alias.as_ref().map(|alias| &alias.text);
-    let source = Source { name: alias.unwrap_or(name).clone(), hidden: alias.map(|_| name.clone()), columns, first };
+    let (name, hidden) = match (alias, &from) {
+        (Some(alias), Reads::Query(_)) => (&alias.text[..], None),
+        (Some(alias), _) => (&alias.text[..], Some(own.to_string())),
+        (None, Reads::Query(_)) => ("", Some(own.to_string())),
+        (None, _) => (own, None),
+    };
+    if names.len() > columns.len() {
+        let counts = format!("{} columns available but {} columns specified", columns.len(), names.len());
+        return Err(Error::new("42P10", format!("table \"{name}\" has {counts}")));
+    }
+    columns.iter_mut().zip(names).for_each(|(column, name)| column.name.clone_from(&name.text));
+    let source = Source { name: name.to_string(), hidden, columns, first };
     Ok((source, Input { from, is_left: join.kind == JoinKind::Left }))
 }
 
-/// The queries of a UNION, and its columns. PostgreSQL settles the types with each query that it comes to, and then a
-/// literal has got its type, also one in the first query.
-fn union<'q>(work: &mut Work, selects: &'q [Select]) -> Result<(Vec<Part<'q>>, Vec<Column>), Error> {
+/// The queries of a UNION or the like, and its columns. PostgreSQL settles the types with each query that it comes to,
+/// and then a literal has got its type, also one in the first query.
+fn set<'q>(work: &mut Work, kind: SetKind, selects: &'q [Select]) -> Result<(Vec<Part<'q>>, Vec<Column>), Error> {
+    let what = kind.to_string();
     let (mut parts, mut whole) = (Vec::<(Query, Vec<Typed>)>::new(), Vec::<Typed>::new());
     for select in selects {
         let (query, mut columns) = bind(work, select, true)?;
         if parts.is_empty() {
             whole = columns.clone();
         } else if columns.len() != whole.len() {
-            let error = Error::new("42601", "each UNION query must have the same number of columns");
+            let error = Error::new("42601", format!("each {what} query must have the same number of columns"));
             return Err(Error { at: columns.first().map(|first| first.at), ..error });
         } else {
             let mut binder = Binder::new(&[], work, "");
             for (at, (all, here)) in whole.iter_mut().zip(&mut columns).enumerate() {
-                let (mut both, kind) = binder.same_type(vec![all.clone(), here.clone()], "UNION")?;
+                let (mut both, kind) = binder.same_type(vec![all.clone(), here.clone()], &what)?;
                 *here = Typed { exp: both.remove(1), kind, ..here.clone() };
                 let before = mem::replace(all, Typed { exp: Exp::Column(at), kind, at: all.at, is_decimal: false });
                 if before.kind != kind {
@@ -321,6 +339,30 @@ fn union<'q>(work: &mut Work, selects: &'q [Select]) -> Result<(Vec<Part<'q>>, V
     Ok((parts.into_iter().map(part).collect(), columns))
 }
 
+/// The rows of a VALUES, and its columns. PostgreSQL settles the type of each column with all rows at once.
+fn values(work: &mut Work, rows: &[Vec<Expr>]) -> Result<(Vec<Vec<Exp>>, Vec<Column>), Error> {
+    let mut binder = Binder::new(&[], work, "VALUES");
+    let mut found: Vec<Vec<Typed>> = rows[0].iter().map(|_| Vec::new()).collect();
+    for row in rows {
+        let row = row.iter().map(|expr| binder.expr(expr)).collect::<Result<Vec<_>, _>>()?;
+        if row.len() != found.len() {
+            return Err(Error::new("42601", "VALUES lists must all be the same length").at(row[0].at));
+        }
+        found.iter_mut().zip(row).for_each(|(column, it)| column.push(it));
+    }
+    check_columns(found.len())?;
+    let (mut all, mut columns) = (vec![Vec::new(); rows.len()], Vec::new());
+    for (at, column) in (1..).zip(found) {
+        let (exps, kind) = binder.same_type(column, "VALUES")?;
+        columns.push(Column { name: format!("column{at}"), kind });
+        for (row, mut exp) in all.iter_mut().zip(exps) {
+            plain(&mut exp);
+            row.push(exp);
+        }
+    }
+    Ok((all, columns))
+}
+
 pub fn columns_of(table: &Table) -> Vec<Column> {
     table.columns.iter().map(|it| column(&it.name.text, it.kind)).collect()
 }
@@ -335,7 +377,7 @@ pub fn outputs(binder: &mut Binder, items: &[Item], is_open: bool) -> Result<Vec
                 if !is_open {
                     it = binder.settled(it)?;
                 }
-                all.push((name.as_ref().map_or(label(expr), |name| &name.text).to_string(), it));
+                all.push((name.as_ref().map_or(binder.label(expr), |name| name.text.clone()), it));
             }
             Item::All(star) if binder.sources.is_empty() => {
                 return Err(Error::new("42601", "SELECT * with no tables specified is not valid").at(star.at));
@@ -421,7 +463,7 @@ fn order(
             Some(place) => place,
             None => {
                 let it = binder.value(&entry.expr)?;
-                if select.is_union() {
+                if select.is_set() {
                     let hint = "Add the expression/function to every SELECT, or move the UNION into a FROM clause.";
                     return Err(Error::new("0A000", "invalid UNION/INTERSECT/EXCEPT ORDER BY clause")
                         .detail("Only result column names can be used, not expressions or functions.")
@@ -505,7 +547,7 @@ fn over_groups(exp: &Exp, keys: &[Exp], sources: &[Source], places: &[(usize, us
         _ => None,
     });
     let Some(at) = alone else { return Ok(over) };
-    let source = sources.iter().rfind(|source| source.first <= at).map_or("", |source| &source.name);
+    let source = sources.iter().rfind(|source| source.first <= at).map_or("", |source| source.shown());
     let name = sources.iter().flat_map(|source| &source.columns).nth(at).map_or("", |column| &column.name);
     let text = "must appear in the GROUP BY clause or be used in an aggregate function";
     let error = Error::new("42803", format!("column \"{source}.{name}\" {text}"));
@@ -898,27 +940,39 @@ impl Work<'_> {
             Reads::Query(inner) => {
                 let rows = self.query(inner)?;
                 self.step(|| {
-                    let mut lines = vec![format!("Subquery Scan on {}", source.name)];
+                    let mut lines = vec![format!("Subquery Scan on {}", source.shown())];
                     lines.extend(line("Filter", conditions));
                     lines
                 });
                 self.kept_rows(rows, |row| row, &alone())
             }
-            Reads::Union(parts, is_all) => self.union(parts, *is_all),
+            Reads::Set(kind, is_all, parts) => self.set(*kind, *is_all, parts),
+            Reads::Values(rows) => {
+                self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
+                rows.iter().map(|row| self.values(&Vec::new(), row)).collect()
+            }
         }
     }
 
-    /// The rows of all queries of a UNION. Without ALL, each of them is there once.
-    fn union(&mut self, parts: &[Part], is_all: bool) -> Result<Vec<Row>, Error> {
-        let (mut rows, mut lines) = (Vec::new(), vec!["Append".to_string()]);
-        for Part { query, items, .. } in parts {
+    /// The rows that UNION, INTERSECT or EXCEPT makes of those of its queries. Without ALL, each of them is there once.
+    fn set(&mut self, kind: SetKind, is_all: bool, parts: &[Part]) -> Result<Vec<Row>, Error> {
+        let mut lines = vec![match kind {
+            SetKind::Union => "Append".to_string(),
+            _ => format!("HashSetOp {kind:?}{}", if is_all { " All" } else { "" }),
+        }];
+        let mut rows = Vec::new();
+        for (at, Part { query, items, .. }) in parts.iter().enumerate() {
             let before = self.made;
             let mut found = self.query(query)?;
             if items.iter().enumerate().any(|(at, item)| *item != Exp::Column(at)) {
                 found = self.project(found, items)?;
             }
             self.keeps(&found, before)?;
-            rows.extend(found);
+            if at == 0 || kind == SetKind::Union {
+                rows.extend(found);
+            } else {
+                rows = self.compared(rows, found, kind == SetKind::Intersect, is_all)?;
+            }
             if rows.len() > MOST_ROWS {
                 return Err(too_many());
             }
@@ -927,9 +981,33 @@ impl Work<'_> {
         self.step(|| lines);
         if !is_all {
             rows = distinct(rows, parts[0].items.len(), &self.limits)?;
-            self.step(|| vec!["Unique".to_string()]);
+            if kind == SetKind::Union {
+                self.step(|| vec!["Unique".to_string()]);
+            }
         }
         Ok(rows)
+    }
+
+    /// Those of the rows that are among the others too, or those that aren't. With ALL, each of the others only counts
+    /// for one row.
+    fn compared(&self, rows: Vec<Row>, others: Vec<Row>, is_there: bool, is_all: bool) -> Result<Vec<Row>, Error> {
+        let mut counts = HashMap::new();
+        for row in others {
+            self.limits.check()?;
+            *counts.entry(encode_row(&row)).or_insert(0) += 1;
+        }
+        let mut kept = Vec::new();
+        for row in rows {
+            self.limits.check()?;
+            let count = counts.get_mut(&encode_row(&row)).filter(|count| **count > 0);
+            if count.is_some() == is_there {
+                kept.push(row);
+            }
+            if let Some(count) = count.filter(|_| is_all) {
+                *count -= 1;
+            }
+        }
+        Ok(kept)
     }
 
     /// Joins the rows so far with the next source.

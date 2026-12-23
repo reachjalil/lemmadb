@@ -202,9 +202,27 @@ pub struct Select {
 }
 
 impl Select {
-    /// Whether it only stands around those that UNION puts together, for the ORDER BY and the limits behind them
-    pub fn is_union(&self) -> bool {
-        matches!(&self.from[..], [Join { source: Source { from: From::Union(..), .. }, .. }])
+    /// `SELECT *` around what is a query but no SELECT, for the ORDER BY and the limits behind that
+    pub fn around(body: From, at: usize) -> Select {
+        let items = vec![Item::All(Name { text: "*".to_string(), at })];
+        let source = Source { from: body, alias: None, columns: Vec::new() };
+        Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() }
+    }
+
+    /// What it only stands around, if it does
+    pub fn body(&self) -> Option<&From> {
+        match &self.from[..] {
+            [Join { source: Source { from: body @ (From::Set(..) | From::Values(_)), .. }, .. }] => Some(body),
+            _ => None,
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        matches!(self.body(), Some(From::Set(..)))
+    }
+
+    pub fn is_values(&self) -> bool {
+        matches!(self.body(), Some(From::Values(_)))
     }
 }
 
@@ -239,6 +257,8 @@ pub enum JoinKind {
 pub struct Source {
     pub from: From,
     pub alias: Option<Name>,
+    /// Other names for its first columns, behind the alias
+    pub columns: Vec<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,10 +266,20 @@ pub enum From {
     Table(Name),
     /// `generate_series(1, 10)`
     Call(Name, Vec<Expr>),
-    /// `(SELECT ...) AS name`. The name is here and no alias.
-    Query(Name, Box<Select>),
+    /// `(SELECT ...)`
+    Query(Box<Select>),
     /// `SELECT ... UNION SELECT ...`, or with ALL if the flag is set
-    Union(Vec<Select>, bool),
+    Set(SetKind, bool, Vec<Select>),
+    /// `VALUES (1, 'a'), (2, 'b')`
+    Values(Vec<Vec<Expr>>),
+}
+
+/// What puts the rows of queries together
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SetKind {
+    Union,
+    Intersect,
+    Except,
 }
 
 #[derive(Clone, Debug, PartialEq)]

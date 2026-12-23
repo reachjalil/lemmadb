@@ -59,7 +59,7 @@ pub(super) static OPERATORS: [(&str, Binary, u8); 15] = [
 
 const STATEMENTS: &str = "alter index|alter table|alter|analyze|call|checkpoint|close|cluster|comment|copy|\
     declare|discard|do|execute|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    prepare|reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|values|with";
+    prepare|reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|with";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
@@ -81,8 +81,8 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
     text search|transform|trigger|trusted|type|unlogged|user|view";
 
 /// Behind something that could have ended there
-const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key share|\
-    for no key update|for share|for update|foreign key|full|include (|inherits (|initially|intersect|\
+const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
+    for no key update|for share|for update|foreign key|full|include (|inherits (|initially|\
     lateral|natural|no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
     partition|references|right|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
     with (|with ordinality|with ties|within group|without oids";
@@ -390,11 +390,11 @@ impl Parser<'_> {
             return Ok(Statement::Nothing(text, tag));
         }
         let first = self.phrase(
-            "select|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|explain|\
-            deallocate|discard all",
+            "select|values|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|\
+            explain|deallocate|discard all",
         );
         match first {
-            Some("select") => self.select().map(|select| Statement::Select(Box::new(select))),
+            Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
             Some("insert") => self.insert().map(Statement::Insert),
             Some("update") => self.update().map(Statement::Update),
             Some("delete") => self.delete().map(Statement::Delete),
@@ -856,21 +856,9 @@ impl Parser<'_> {
         self.whole(select)
     }
 
-    /// The query that begins with this one, with others behind UNION, an order and limits
+    /// The query that begins with this one, with others behind UNION and the like, an order and limits
     fn whole(&mut self, first: Select) -> Parsed<Select> {
-        // UNION without ALL takes equal rows out of all that is before it, so only the last one has to do so.
-        let (mut parts, mut merged) = (vec![first], 0);
-        let at = self.at();
-        while let Some(words) = self.phrase("union all|union distinct|union") {
-            self.eat(words);
-            parts.push(self.inside(Self::part)?);
-            merged = if words == "union all" { merged } else { parts.len() };
-        }
-        let mut rest = parts.split_off(merged);
-        if merged > 0 {
-            rest.insert(0, self.union(parts, false, at)?);
-        }
-        let mut select = if rest.len() > 1 { self.union(rest, true, at)? } else { rest.remove(0) };
+        let mut select = self.sets(first, false)?;
         if self.begins("order by")? {
             let order = self.list(Self::order)?;
             once(select.order.is_empty(), "ORDER BY", order[0].expr.at)?;
@@ -878,6 +866,36 @@ impl Parser<'_> {
         }
         self.limits(&mut select)?;
         Ok(select)
+    }
+
+    /// This query and those behind it, put together from left to right. INTERSECT binds more tightly than the others.
+    fn sets(&mut self, first: Select, is_tight: bool) -> Parsed<Select> {
+        let at = self.at();
+        let mut parts = vec![if is_tight { first } else { self.sets(first, true)? }];
+        let mut last = None;
+        while let Some(word) = self.phrase(if is_tight { "intersect" } else { "union|except" }) {
+            self.eat(word);
+            let is_all = self.eat("all");
+            if !is_all {
+                self.eat("distinct");
+            }
+            let kind = match word {
+                "union" => SetKind::Union,
+                "except" => SetKind::Except,
+                _ => SetKind::Intersect,
+            };
+            // Without ALL, UNION and INTERSECT leave each row once, also of what others have put together before.
+            let goes_on = |before| before == (kind, is_all) || before == (kind, true) && kind != SetKind::Except;
+            if let Some(before) = last.filter(|before| !goes_on(*before)) {
+                parts = vec![self.set_of(before, parts, at)?];
+            }
+            last = Some((kind, is_all));
+            let outer = mem::take(&mut self.height);
+            let part = self.inside(Self::part)?;
+            parts.push(if is_tight { part } else { self.sets(part, true)? });
+            self.height = self.height.max(outer);
+        }
+        if let Some(last) = last { self.set_of(last, parts, at) } else { Ok(parts.remove(0)) }
     }
 
     /// What stands behind UNION
@@ -890,17 +908,19 @@ impl Parser<'_> {
         Ok(select)
     }
 
-    fn union(&mut self, parts: Vec<Select>, is_all: bool, at: usize) -> Parsed<Select> {
+    fn set_of(&mut self, (kind, is_all): (SetKind, bool), parts: Vec<Select>, at: usize) -> Parsed<Select> {
         self.height += 10;
         self.check_depth()?;
-        let source = Source { from: From::Union(parts, is_all), alias: None };
-        let items = vec![Item::All(Name { text: "*".to_string(), at })];
-        Ok(Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() })
+        Ok(Select::around(From::Set(kind, is_all, parts), at))
     }
 
-    /// `SELECT` with its clauses up to HAVING
+    /// `VALUES` with its rows, or `SELECT` with its clauses up to HAVING
     fn one_select(&mut self) -> Parsed<Select> {
-        self.without("table|values|with")?;
+        self.without("table|with")?;
+        let at = self.at();
+        if self.eat("values") {
+            return Ok(Select::around(From::Values(self.list(|parser| parser.tuple(Self::no_default))?), at));
+        }
         self.expect("select")?;
         let distinct = self.eat("distinct");
         if distinct && self.is("on") {
@@ -964,14 +984,12 @@ impl Parser<'_> {
     }
 
     fn source(&mut self) -> Parsed<Source> {
-        if self.opens_query() {
-            return self.query_source();
-        }
-        if self.is("(") {
-            return self.refuse("a join in parentheses");
-        }
         self.without("json_table (|lateral|rows from|xmltable (")?;
-        let from = if self.opens_call()? {
+        let from = if self.opens_query() {
+            From::Query(self.query(true)?)
+        } else if self.is("(") {
+            return self.refuse("a join in parentheses");
+        } else if self.opens_call()? {
             let name = self.take_name(Class::Function)?;
             From::Call(name, if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? })
         } else {
@@ -981,24 +999,17 @@ impl Parser<'_> {
             From::Table(table)
         };
         self.without("tablesample")?;
-        if self.is("as (") {
-            return self.refuse("a list of columns behind AS");
+        if matches!(from, From::Call(..)) && self.is("as (") {
+            return self.refuse("a list of columns with types");
         }
         let alias = self.alias()?;
-        if alias.is_some() && self.is("(") {
-            return self.refuse("a list of columns behind an alias");
-        }
-        Ok(Source { from, alias })
-    }
-
-    fn query_source(&mut self) -> Parsed<Source> {
-        let at = self.at();
-        let select = self.query(true)?;
-        match self.alias()? {
-            Some(_) if self.is("(") => self.refuse("a list of columns behind an alias"),
-            Some(name) => Ok(Source { from: From::Query(name, select), alias: None }),
-            None => stop(Error::unsupported("a subquery in FROM without an alias").at(at)),
-        }
+        let (is_call, is_list) = (matches!(from, From::Call(..)), alias.is_some() && self.is("("));
+        let one = |parser: &mut Self| {
+            let name = parser.name()?;
+            if is_call && !parser.is(",|)") { parser.refuse("a list of columns with types") } else { Ok(name) }
+        };
+        let columns = if is_list { self.tuple(one)? } else { Vec::new() };
+        Ok(Source { from, alias, columns })
     }
 
     fn group(&mut self) -> Parsed<Expr> {
@@ -1059,8 +1070,8 @@ impl Parser<'_> {
         let columns = if is_list { self.tuple(Self::insert_column)? } else { Vec::new() };
         let rows = if self.begins("default values")? {
             Rows::Defaults
-        } else if self.eat("values") {
-            Rows::Values(self.list(|parser| parser.tuple(Self::value))?)
+        } else if let Some(rows) = self.rows()? {
+            Rows::Values(rows)
         } else {
             Rows::Select(Box::new(self.select()?))
         };
@@ -1073,9 +1084,28 @@ impl Parser<'_> {
         if self.is(".") { self.refuse("a field of a column") } else { Ok(name) }
     }
 
+    /// The rows of a VALUES, if nothing is added to them. Otherwise they are a query, in which no DEFAULT can stand.
+    fn rows(&mut self) -> Parsed<Option<Vec<Vec<Option<Expr>>>>> {
+        let start = self.next;
+        let is_inside = self.is("( values (") && self.eat("(");
+        if self.eat("values") {
+            let rows = self.list(|parser| parser.tuple(Self::value))?;
+            if !self.is(BEHIND) && (!is_inside || self.eat(")")) && !self.is(BEHIND) {
+                return Ok(Some(rows));
+            }
+        }
+        self.next = start;
+        Ok(None)
+    }
+
     /// An expression, or `None` for DEFAULT
     fn value(&mut self) -> Parsed<Option<Expr>> {
         if self.eat("default") { Ok(None) } else { self.expr().map(Some) }
+    }
+
+    fn no_default(&mut self) -> Parsed<Expr> {
+        let error = Error::new("42601", "DEFAULT is not allowed in this context").at(self.at());
+        self.value()?.map_or(stop(error), Ok)
     }
 
     fn conflict(&mut self) -> Parsed<Conflict> {

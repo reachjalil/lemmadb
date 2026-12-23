@@ -3,7 +3,7 @@
 //! The rules are PostgreSQL's. A quoted literal, a NULL and a parameter have no type by themselves and take
 //! the one that their place wants. What PostgreSQL refuses is refused here, with its code and its text.
 
-use super::ast::{Arm, Binary, Call, Expr, Item, Name, Node, Select};
+use super::ast::{Arm, Binary, Call, Expr, Name, Node, Select};
 use super::eval::{Const, Exp, Op, Set};
 use super::lex::{LONGEST, clip};
 use super::run::{Row, Work};
@@ -74,13 +74,20 @@ impl Context {
 /// A table or a function in FROM, as expressions see it.
 #[derive(Clone)]
 pub struct Source {
-    /// The alias, or the table's own name
+    /// The alias, or the table's own name. Empty for a query without an alias, which no name can mean.
     pub name: String,
-    /// The table's own name, where an alias hides it
+    /// The table's own name, where an alias hides it, or what messages call a query without an alias
     pub hidden: Option<String>,
     pub columns: Vec<Column>,
     /// Where its columns begin in a row of all sources
     pub first: usize,
+}
+
+impl Source {
+    /// Its name in a message
+    pub fn shown(&self) -> &str {
+        self.hidden.as_ref().filter(|_| self.name.is_empty()).unwrap_or(&self.name)
+    }
 }
 
 /// An expression with its type.
@@ -429,6 +436,8 @@ pub struct Binder<'a, 'w> {
     pub places: Vec<(usize, usize)>,
     /// What no aggregate can be in, as PostgreSQL's message says it. Empty where one can be.
     pub place: &'static str,
+    /// The name of the column of each subquery that is a value, by its place in the text
+    names: Vec<(usize, String)>,
 }
 
 /// The place inside of an aggregate
@@ -441,7 +450,12 @@ pub const CHECKS: &str = "check constraints";
 
 impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
-        Binder { sources, hidden: 0, work, aggregates: Vec::new(), places: Vec::new(), place }
+        Binder { sources, hidden: 0, work, aggregates: Vec::new(), places: Vec::new(), place, names: Vec::new() }
+    }
+
+    /// The name that PostgreSQL gives to a column of an answer
+    pub fn label(&self, expr: &Expr) -> String {
+        name_of(expr, &self.names).map_or("?column?", |(name, _)| name).to_string()
     }
 
     /// An expression whose type is settled, for a place that takes any type
@@ -660,9 +674,11 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn one_value(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
         let query = self.subquery(select, at)?;
-        let [Column { kind, .. }] = query.columns[..] else {
+        let [Column { kind, name }] = &query.columns[..] else {
             return Err(Error::new("42601", "subquery must return only one column").at(at));
         };
+        self.names.push((at, name.clone()));
+        let kind = *kind;
         let exp = or_failed(self.work.subquery(&query, 2).and_then(|mut rows| match rows.len() {
             0 | 1 => Ok(Exp::value(rows.pop().and_then(|mut row| row.pop()).unwrap_or(Value::Null))),
             _ => Err(Error::new("21000", "more than one row returned by a subquery used as an expression")),
@@ -769,9 +785,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         let Some(place) = self.sources.iter().position(is_it) else {
             return Error::new("42P01", format!("missing FROM-clause entry for table \"{}\"", table.text));
         };
-        let (error, name) = ("invalid reference to FROM-clause entry for table", &self.sources[place].name);
+        let (error, name) = ("invalid reference to FROM-clause entry for table", self.sources[place].shown());
         let error = Error::new("42P01", format!("{error} \"{}\"", table.text));
-        if place < self.hidden {
+        if place < self.hidden || self.sources[place].name.is_empty() {
             error.detail(format!("There is an entry for table \"{name}\", {elsewhere}"))
         } else {
             error.hint(format!("Perhaps you meant to reference the table alias \"{name}\"."))
@@ -1178,33 +1194,22 @@ fn start(expr: &Expr) -> usize {
     }
 }
 
-/// The name that PostgreSQL gives to a column of an answer
-pub fn label(expr: &Expr) -> &str {
-    name_of(expr).map_or("?column?", |(name, _)| name)
-}
-
 /// A name for an expression, and whether it is a good one. A cast and a CASE only have one if nothing in them
 /// has a better one.
-fn name_of(expr: &Expr) -> Option<(&str, bool)> {
+fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str, bool)> {
     let (inner, name) = match &expr.node {
         Node::Column(_, name) => return Some((&name.text, true)),
         Node::Call(call) => return Some((&call.name.text, true)),
         Node::Exists(_) => return Some(("exists", true)),
         // A subquery is called like its column.
-        Node::Query(select) => {
-            return Some(match &select.items[..] {
-                [Item::Expr(_, Some(name)), ..] => (&name.text, true),
-                [Item::Expr(inner, None), ..] => (label(inner), true),
-                _ => ("?column?", true),
-            });
-        }
+        Node::Query(_) => return names.iter().find(|(at, _)| *at == expr.at).map(|(_, name)| (&name[..], true)),
         Node::Cast(inner, kind) => (inner, short_name(*kind)),
         Node::Case(_, _, Some(last)) => (last, "case"),
         Node::Case(..) => return Some(("case", false)),
         _ => return None,
     };
     // Only one look inside: with two, each level of a nest would take twice as long as the one in it.
-    name_of(inner).filter(|(_, is_good)| *is_good).or(Some((name, false)))
+    name_of(inner, names).filter(|(_, is_good)| *is_good).or(Some((name, false)))
 }
 
 /// PostgreSQL's own name for a type, where its messages have SQL's

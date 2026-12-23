@@ -464,13 +464,16 @@ impl<'a> Work<'a> {
             }
             Rows::Select(select) => {
                 let (query, values) = select::bind(self, select, true)?;
-                let places: Vec<Option<usize>> = values.iter().map(|it| Some(it.at)).collect();
+                // PostgreSQL has no place for a column of VALUES.
+                let place = |at: usize| (!select.is_values()).then_some(at);
+                let places: Vec<Option<usize>> = values.iter().map(|it| place(it.at)).collect();
                 check_count(insert, targets.len(), &places)?;
                 let mut binder = Binder::new(&[], self, "");
                 for (column, it) in targets.iter().zip(values) {
                     check_identity(table, *column)?;
                     let definition = &table.columns[*column];
-                    let value = binder.assign(it, &definition.name.text, definition.kind, "expression")?;
+                    let value = binder.assign(it, &definition.name.text, definition.kind, "expression");
+                    let value = value.map_err(|error| Error { at: error.at.and_then(place), ..error })?;
                     fills[*column] = Fill::Value(value);
                 }
                 Supply::Query(Box::new(query))

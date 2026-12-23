@@ -64,7 +64,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 
 | | |
 |---|---|
-| **Works** | `CREATE TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `UNION`, `GROUP BY`, `HAVING`, `RETURNING` and `ON CONFLICT` |
+| **Works** | `CREATE TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING` and `ON CONFLICT` |
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `double precision`, `text`, `varchar`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement runs at a time |
@@ -75,7 +75,7 @@ It is not a drop-in replacement for PostgreSQL.
 
 How far does it go? The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
-their count, and LemmaDB to 1,966 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
+their count, and LemmaDB to 2,012 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
 of them are refused by name, or need one that was.
 
 ## New to databases, proofs or Rattle?

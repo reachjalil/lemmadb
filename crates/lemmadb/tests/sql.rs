@@ -900,6 +900,12 @@ fn a_union_runs_its_queries_one_after_the_other() {
                 Index Cond: (id < 30)\n              ->  Result";
     assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan);
     assert_eq!(rows(&mut me, sql), "9\n8\n7");
+    let sql = "SELECT id FROM event WHERE id < 5 EXCEPT ALL SELECT 2 INTERSECT SELECT tenant FROM event WHERE id = 2";
+    let plan = "HashSetOp Except All\n  ->  Index Scan using event_pkey on event\n        Index Cond: (id < 5)\n  \
+                ->  HashSetOp Intersect\n        ->  Result\n        ->  Index Scan using event_pkey on event\n              \
+                Index Cond: (id = 2)";
+    assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan);
+    assert_eq!(rows(&mut me, sql), "1\n3\n4");
     let many = vec!["SELECT 1"; 5000].join(" UNION ALL ");
     assert_eq!(rows(&mut me, &format!("SELECT count(*) FROM ({many}) AS x")), "5000");
     let six = "SELECT FROM generate_series(1, 6000000)";

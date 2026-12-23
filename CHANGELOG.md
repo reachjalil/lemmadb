@@ -3,6 +3,11 @@
 What each version brings to somebody who uses LemmaDB. It is a research preview, so any version before 1.0 may
 change SQL behavior, the Rust interface or the files on disk, and says so here.
 
+## Unreleased
+
+- **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
+  FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
+
 ## 0.1.0
 
 The first version. `proofs/README.md` says for each claim what it rests on.
