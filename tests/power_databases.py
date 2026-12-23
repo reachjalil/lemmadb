@@ -29,7 +29,7 @@ STEPS = [
     ("postgres", "CREATE DATABASE b", "a", {"a": {1}, "b": None}),
     ("b", ROW.format(2), "a", {"a": {1}, "b": {2}}),
     ("postgres", "ALTER DATABASE b RENAME TO c", "a", {"a": {1}, "c": {2}}),
-    ("postgres", "ALTER DATABASE a RENAME TO b", "b", {"b": {1}, "c": {2}}),
+    ("a", "ALTER DATABASE a RENAME TO b", "b", {"b": {1}, "c": {2}}),
     ("postgres", "DROP DATABASE c", "b", {"b": {1}}),
     ("postgres", "CREATE DATABASE c", "b", {"b": {1}, "c": None}),
     ("postgres", "DROP DATABASE b", None, {"c": None}),
