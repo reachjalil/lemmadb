@@ -12,7 +12,7 @@ ANTT is the proof checker, ANTT_CORE the program that runs its second kernel, on
 checkout of the pinned Rattle repository, and PG_BIN the folder of PostgreSQL 18's programs. The checks
 of the engine's code need rustc, and all of them Python.
 
-`rattle` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
+`rattle`, `rattle-again` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
 engine/tools/setup-compiler.sh gets both. `rattle` is the only check that can make anything proved-code,
 and it keeps the verdict on each crate and on lemma_restart, the program that links them all.
 
@@ -35,8 +35,9 @@ from typing import Callable, NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "proofs/results"
-# Two need the Rattle compiler, and one runs a program that isn't ours. So they run only if they are named.
-ON_REQUEST = ("rattle", "rattle-faults", "corpus")
+# Three need the Rattle compiler, one runs a program that isn't ours, and AnTT's second kernel runs on Linux only. So
+# they run only if they are named.
+ON_REQUEST = ("rattle", "rattle-again", "rattle-faults", "corpus", *(["theorems-again"] if platform.system() != "Linux" else []))
 # What a check says if nothing went wrong. One that only counts has nothing to pass.
 FINE = ("passed", "counted")
 CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core"
@@ -148,6 +149,16 @@ def refused(_, tmp):
     return {"planted": planted, **Counter(it["verdict"] for it in said.values())}
 
 
+def reread(out, _):
+    """What the second kernel said about the compiler's proofs. The verdict may rest on no axiom, and on all eight crates."""
+    crates = {name for name in CRATES.split() if f"/{name}/{name}.theorem.cache" in out}
+    rests, axioms = find(r"^-- it rests on (\d+) other items; .*; axioms: (.*)$", out)[-1]
+    if axioms != "none" or len(crates) != len(CRATES.split()) or not out.endswith("\npassed\n"):
+        raise Wrong(f"it read the proofs about {len(crates)} crates, with the axioms {axioms}: {out[-300:]}")
+    return {"files": sum(map(int, find(r'^"[^"]+": (\d+) modules? checked; not checked: 0 files with statements alone,', out))),
+            "items": number(r"^checked: (\d+) items$", out), "items that the verdict rests on": int(rests)}
+
+
 def sources(out, _):
     return {"files": number(r"^(\d+) source files have no word", out)}
 
@@ -241,6 +252,10 @@ CHECKS = {
         "Does the Rattle compiler refuse each bug that is planted in the engine or in that program?",
         ["python3 engine/tools/verify.py --rattle {rattle} --out {tmp}/rattle --only faults"], refused,
         [*CRATE, "engine/lemma_*/faults.json"], ("compiler", "rattle")),
+    "rattle-again": Check(
+        "Does AnTT's second kernel accept all that the compiler has proved about that program, from Rattle's logic up?",
+        ["python3 engine/tools/recheck.py --rattle {rattle} --out {tmp}/rattle"], reread,
+        CRATE, ("compiler", "antt-core", "rattle")),
     "theorems": Check(
         "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
         ["engine/tools/lemmas.sh --report {tmp}/report.json"], theorems, SPECS, ("antt", "rattle")),

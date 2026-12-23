@@ -17,7 +17,7 @@ is judged, and an issue first saves two people from doing the same.
 | [5](#5-correlated-subqueries) | Subqueries that use the query around them | SQL |
 | [6](#6-copy) | `COPY` | SQL and protocol |
 | [7](#7-passwords) | Passwords | Protocol |
-| [8](#8-for-update) | `SELECT .. FOR UPDATE` | Engine, with a theorem |
+| [8](#8-for-update) | `SELECT .. FOR UPDATE` | SQL. The engine has the lock |
 | [9](#9-like-through-an-index) | `LIKE 'ab%'` without reading the table | SQL, with a theorem |
 | [10](#10-savepoints-in-sql) | `SAVEPOINT` | SQL. The engine has it |
 

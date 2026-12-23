@@ -105,6 +105,8 @@ This takes a quarter of an hour on four cores, and nearly all of that goes into 
 
 It also gives its verdict on [a whole program with the engine in it](https://github.com/reachjalil/lemmadb/blob/main/engine/DESIGN.md#one-whole-program). This one takes any bytes for a list of calls, starts again from the log whenever the list says so, and compares what the old and the new database show. It is proved that its exit status is 0 for every input, unless memory runs out. So nothing was different. You can [run it on random bytes](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) and look for a counterexample.
 
+The compiler's proofs are checked by AnTT, too, and its second kernel [reads them all again](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code): 1.4 million definitions and steps, from Rattle's own logic up to that verdict.
+
 What the compiler says is about the source of the engine. Two things stay open:
 
 - **SQL, files and the network** are plain Rust around the engine, with tests and no proofs.

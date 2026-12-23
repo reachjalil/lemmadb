@@ -162,7 +162,8 @@ Three things to know before you rely on it:
 - **The proof is about the source in `engine/`.** Rattle makes programs for x86-64 Linux only. So the one that you run is
   built from the same source by Rust's compiler, after a script has taken out the contracts.
 - **The judges are young.** Rattle and its proof checker are a research preview. Their authors say that both have known
-  holes, and that nobody should use them for production.
+  holes, and that nobody should use them for production. So the checker's second kernel, which they say they have verified,
+  reads every theorem again, and all that the compiler has proved about that program.
 
 [proofs/README.md](proofs/README.md) has every claim, with its exact condition and what it rests on. The compiler's run is
 [on record](proofs/results/rattle.json), and with an x86-64 Linux machine [you can repeat it](docs/run.md#check-the-code).

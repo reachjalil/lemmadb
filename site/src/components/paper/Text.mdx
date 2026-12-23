@@ -23,6 +23,7 @@ import Update from './Update.astro';
 
 export const checked = result('theorems');
 export const again = result('theorems-again');
+export const reread = result('rattle-again');
 export const compiled = result('rattle');
 export const nothing = code.covers === 'Nothing yet';
 
@@ -182,7 +183,7 @@ nowhere else{nothing ? ', and it hasn’t accepted our code yet' : ''}.
 
 {code.all && compiled && <p>On {day(compiled.date)} it accepted all eight parts of the engine, with {compiled.counts['open goals'] === 0 ? 'no goal' : `${compiled.counts['open goals']} goals`} left open. <a href={link('proofs/results/rattle.json')}>The record</a> has the command, the compiler's checksum and what it said. What it accepts does what its contract says for every input that the contract allows. It also ends, and it never stops with a panic, unless memory or stack runs out.</p>}
 
-{code.whole && <p>Rattle’s authors advise to rely on contracts only from a program that the compiler has verified as a whole. <a href={link('engine/lemma_restart/src/main.rt')}>Ours</a> takes any bytes for a list of calls to the engine, starts again from the log whenever the list says so, and compares what the old and the new database show. Its exit status is 1 if anything is different, and the compiler has proved that it is 0 for every input, again unless memory or stack runs out. So here <See theorem="durable" /> is a statement about code. The program is a demonstration in memory, and it opens no file.</p>}
+{code.whole && <p>Rattle’s authors advise to rely on contracts only from a program that the compiler has verified as a whole. <a href={link('engine/lemma_restart/src/main.rt')}>Ours</a> takes any bytes for a list of calls to the engine, starts again from the log whenever the list says so, and compares what the old and the new database show. Its exit status is 1 if anything is different, and the compiler has proved that it is 0 for every input, again unless memory or stack runs out. So here <See theorem="durable" /> is a statement about code. The program is a demonstration in memory, and it opens no file.{reread && ` AnTT’s second kernel has read everything that the compiler proved about it, about the engine and about its own logic again. That is ${count(reread.counts.items)} definitions and steps, and the verdict rests on no axiom.`}</p>}
 
 {nothing ? 'What connects the code and the definitions today is a comparison.' : 'A comparison connects the definitions with the program that Rust’s compiler builds.'} The definitions can be computed. So a script lets the code make random calls, and
 the checker works out what the definitions give for each of them (<See section="evaluation" />). This has a second use. A
@@ -666,8 +667,8 @@ trusted, and so is the checker. A mistake in either could let a wrong proof pass
 on x86-64 Linux only. <a href={link('.github/workflows/engine.yml')}>A machine of GitHub's</a> runs it there after each change to the
 engine, and we run it on a Mac, with a small patch that changes how it names its cache. Both have accepted every theorem here. For an
 important theorem the authors advise a second look by another kernel, which they say they have verified in Lean. On GitHub's machine
-it reads all of ours, and has accepted them. But the proof about that kernel isn't published, and it was made from the first one,
-so both could have the same mistake.
+it reads all of ours, and the compiler's proofs about the whole program as well, and it has accepted them. But the proof about that
+kernel isn't published, and it was made from the first one, so both could have the same mistake.
 
 **The surroundings are trusted.** That's the Rust compiler and its library, the program around the engine, the operating system, the processor and the
 drive.

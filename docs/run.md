@@ -115,6 +115,18 @@ cores. Nearly all of that goes into Rattle's own logic and library, once, and tw
 eight should be accepted, with no goal left open, and so should [the whole program](../engine/DESIGN.md#one-whole-program) that
 links them. [The README](../README.md#what-is-proved-and-what-isnt) says what such a verdict covers, and what it doesn't.
 
+AnTT checks the compiler's proofs, and it has a second kernel. You can have that one read them again:
+
+```sh
+engine/tools/setup-checker.sh
+RATTLE=.local/rattle python3 proofs/record.py rattle-again
+```
+
+The first command builds AnTT and the program that runs its second kernel, once. The other one takes ten minutes and 6 GB of
+memory. It gives the kernel each finished proof about the whole program and the crates that it links, and about Rattle's own
+logic and library: 1.4 million definitions and steps. It passes if the kernel accepts them all and the verdict rests on no
+axiom. What it doesn't look at is whether the verdict says what the contract of `main` says. That is the compiler's word.
+
 **Look for a counterexample.** That program takes any bytes for a list of calls to the engine, and ends with status 1 if a
 restart in between loses or changes anything. The compiler has proved that this never happens. You can try it on the very
 program that has the verdict:
