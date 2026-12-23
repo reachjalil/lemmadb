@@ -16,6 +16,7 @@ const HELP: &str = "\
 
 A statement ends with a semicolon and may take several lines.
 Ctrl-C ends the shell at once. What was committed stays, and an open transaction is undone.
+With the program rlwrap, the arrow keys work too: `rlwrap lemmadb FOLDER`.
 ";
 
 pub struct Shell {
@@ -47,7 +48,10 @@ impl Shell {
         let mut mark = "\u{feff}".as_bytes();
         loop {
             let is_new = begun.text.is_empty();
-            self.prompt(is_new)?;
+            if is_watched {
+                write!(io::stdout(), "{}", self.prompt(&begun))?;
+                io::stdout().flush()?;
+            }
             let mut bytes = Vec::new();
             if input.read_until(b'\n', &mut bytes)? == 0 {
                 break;
@@ -57,7 +61,10 @@ impl Shell {
             match command_for(&line).filter(|_| is_watched) {
                 Some(command) if is_new => line = command.into(),
                 Some("\\q") => writeln!(io::stdout(), "Use \\q to quit.")?,
-                Some(_) => writeln!(io::stdout(), "The statement goes on until its semicolon. Use \\q to quit.")?,
+                Some(_) => writeln!(
+                    io::stdout(),
+                    "The statement goes on until a semicolon outside of quotes and comments. Use \\q to quit."
+                )?,
                 None => {}
             }
             // Commands go between statements. Only `\q` also gets someone out of a statement.
@@ -88,7 +95,8 @@ impl Shell {
         let Begun { text, ending, wrong } = begun;
         let (is_new, mut start) = (text.is_empty(), 0);
         *text += line;
-        while line.contains(';')
+        // The prompt shows what is open at the end of each line. Without one, only a semicolon matters.
+        while (self.name.is_some() || line.contains(';'))
             && let Some(end) = ending.find(&text[start..])
         {
             if !self.statement(text[start..start + end].trim_start(), wrong)? && self.name.is_none() {
@@ -105,18 +113,16 @@ impl Shell {
         Ok(true)
     }
 
-    /// `bank=> `, or `bank-> ` inside a statement, with `*` in a transaction and `!` in a failed one
-    fn prompt(&self, is_new: bool) -> io::Result<()> {
-        let Some(name) = &self.name else {
-            return Ok(());
-        };
+    /// `bank=> `, or `bank-> ` inside a statement and `bank'> ` inside its quotes, with `*` in a transaction and `!`
+    /// in a failed one
+    fn prompt(&self, begun: &Begun) -> String {
         let status = match self.sql.status() {
             Status::Idle => "",
             Status::Open => "*",
             Status::Failed => "!",
         };
-        write!(io::stdout(), "{name}{}{status}> ", if is_new { "=" } else { "-" })?;
-        io::stdout().flush()
+        let sign = if begun.text.is_empty() { '=' } else { begun.ending.sign(&begun.text) };
+        format!("{}{sign}{status}> ", self.name.as_deref().unwrap_or_default())
     }
 
     /// Runs a statement and prints its answer. Gives `false` after an error.
@@ -161,7 +167,7 @@ impl Shell {
         };
         match &shown {
             Ok(text) => io::stdout().write_all(text.as_bytes())?,
-            Err(text) => io::stderr().write_all(text.as_bytes())?,
+            Err(text) => io::stderr().write_all(written_out(text).as_bytes())?,
         }
         Ok(shown.is_ok())
     }
@@ -323,6 +329,11 @@ pub fn lines(text: &str) -> Vec<String> {
     lines
 }
 
+/// The same for what an error repeats, which goes to the terminal too.
+fn written_out(text: &str) -> String {
+    lines(text).join("\n")
+}
+
 /// How many places a text takes on the screen
 fn width(text: &str) -> usize {
     text.chars().map(places).sum()
@@ -341,15 +352,15 @@ fn places(letter: char) -> usize {
 
 /// An error or a notice, with the place that it points at.
 fn problem(severity: &str, error: &Error, text: &str) -> String {
-    let mut out = format!("{severity}:  {}\n", error.message);
+    let mut out = format!("{severity}:  {}\n", written_out(&error.message));
     if let Some(at) = error.at.filter(|at| text.is_char_boundary(*at)) {
         out += &point(text, at);
     }
     if let Some(detail) = &error.detail {
-        out += &format!("DETAIL:  {detail}\n");
+        out += &format!("DETAIL:  {}\n", written_out(detail));
     }
     if let Some(hint) = &error.hint {
-        out += &format!("HINT:  {hint}\n");
+        out += &format!("HINT:  {}\n", written_out(hint));
     }
     out
 }
@@ -361,13 +372,15 @@ fn point(text: &str, at: usize) -> String {
     let start = text[..at].rfind(is_end).map_or(0, |end| end + 1);
     let end = text[at..].find(is_end).map_or(text.len(), |end| at + end);
     let number = 1 + text[..start].replace("\r\n", "\n").matches(is_end).count();
-    let line: Vec<char> = text[start..end].chars().map(|letter| if letter == '\t' { ' ' } else { letter }).collect();
+    let letters = |part: &str| written_out(&part.replace('\t', " ")).chars().collect::<Vec<char>>();
+    let mut line = letters(&text[start..at]);
+    let mark = line.len();
+    line.extend(letters(&text[at..end]));
     // Where each letter starts on the screen
     let mut places_to = vec![0];
     for letter in &line {
         places_to.push(places_to[places_to.len() - 1] + places(*letter).max(1));
     }
-    let mark = text[start..at].chars().count();
     let (mut from, mut to) = (0, line.len());
     if places_to[to] > 60 && 60 >= places_to[mark] + 10 {
         to = places_to.partition_point(|place| *place <= 60) - 1;

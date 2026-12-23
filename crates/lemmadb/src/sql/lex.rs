@@ -87,6 +87,17 @@ impl Ending {
         }
         None
     }
+
+    /// What the prompt of `psql` has inside a statement: the quotes that are open, `*` in a comment, or else `-`
+    pub fn sign(&self, sql: &str) -> char {
+        match self.open.map(|start| sql.as_bytes()[start]) {
+            Some(mark @ (b'"' | b'$')) => mark.into(),
+            Some(b'/') => '*',
+            // E'..' begins with a letter.
+            Some(_) => '\'',
+            None => '-',
+        }
+    }
 }
 
 /// Whether the quotes or the comment that `open` begins with can end in the lines that are new

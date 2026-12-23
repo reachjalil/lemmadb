@@ -126,6 +126,17 @@ fn details_and_hints_follow() {
     );
 }
 
+/// An arrow key types some. A terminal obeys them, and then nobody can read the error.
+#[test]
+fn an_error_has_its_control_characters_written_out() {
+    let error = Error::new("42601", "at \"\x1b\"").at(11).detail("a\x07\nb").hint("c\x7f");
+    assert_eq!(
+        problem("ERROR", &error, "\x1b[A\tselect x\x1b[B"),
+        "ERROR:  at \"\\x1B\"\nLINE 1: \\x1B[A select x\\x1B[B\n                      ^\n\
+         DETAIL:  a\\x07\nb\nHINT:  c\\x7F\n"
+    );
+}
+
 /// The statements of a text, as the shell cuts it.
 fn split(mut text: &str) -> Vec<&str> {
     let mut parts = Vec::new();
@@ -263,6 +274,34 @@ fn a_statement_with_wrong_bytes_is_refused_as_a_whole() {
         SELECT '\xff';
         COMMIT;";
     assert_eq!(typed(input), "three");
+}
+
+/// `psql` shows the same, and also a bracket that is open.
+#[test]
+fn the_prompt_shows_what_is_open() {
+    for (text, prompt) in [
+        ("", "db=> "),
+        ("SELECT\n", "db-> "),
+        ("SELECT 'a\n", "db'> "),
+        ("SELECT 'a;\n;\n", "db'> "),
+        ("SELECT 'a;\n;\n'\n", "db-> "),
+        ("SELECT 'a;\n;\n';\n", "db=> "),
+        ("SELECT E'\\';\n", "db'> "),
+        ("SELECT 1 AS \"a\n", "db\"> "),
+        ("SELECT $a$\n$$\n", "db$> "),
+        ("SELECT /* 1\n", "db*> "),
+        ("SELECT /* 1\n*/ 1\n", "db-> "),
+        ("BEGIN;\n", "db=*> "),
+        ("BEGIN; SELECT '\n", "db'*> "),
+        ("BEGIN; SELECT x;\n", "db=!> "),
+    ] {
+        let mut shell = Shell::new(Database::memory().connect(), Some("db".to_string()));
+        let mut begun = Begun::default();
+        for line in text.split_inclusive('\n') {
+            shell.go_on(&mut begun, line).unwrap();
+        }
+        assert_eq!(shell.prompt(&begun), prompt, "{text}");
+    }
 }
 
 /// What `\d` shows for a table that these statements make.
