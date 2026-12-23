@@ -27,6 +27,8 @@ python3 tests/compare.py analyze                 # shows where LemmaDB differs
    - The engine answers `Outcome::Blocked` if another transaction is in the way. Call `self.wait()`, and then look
      again at all that you have read, since it may have changed.
    - Never hold the lock of `self.kept()` while you wait.
+   - `self.table()` and `self.claim()` find a table, and `self.settle()` comes before you make one. All three also give
+     the database the client's name if it has none yet, so nothing may reach a table without them.
 7. **Two sessions.** Does it do the right thing while another session has changed the same table and not committed?
    If you can't make that right, refuse it. A test for it goes into `tests/random_schedules.py`.
 8. `./check` and `./check postgres`. Then the statement goes into `CHANGELOG.md`.

@@ -82,7 +82,7 @@ LINE 1: SELECT * FROM item
 
 `postgres` is always there, since tools connect to it before they make another one.
 
-`DROP DATABASE` deletes a database with all that is in it, as soon as nobody is connected to it. `WITH (FORCE)` ends the connections that are in the way. You can drop the first one too. Then the folder has an empty database without a name, as at the beginning:
+`DROP DATABASE` deletes a database with all that is in it. If somebody else is still connected to it after five seconds, that is an error (`55006`). `WITH (FORCE)` ends such connections. You can drop the first one too. Then the folder has an empty database without a name, as at the beginning:
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 postgres -c "DROP DATABASE shop_test"
