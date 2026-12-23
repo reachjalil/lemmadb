@@ -65,7 +65,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | | |
 |---|---|
 | **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, unique and multi-column indexes, primary keys, `CHECK`, identity columns, sequences, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
-| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, and arrays of each of them |
+| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, and arrays of each of them |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
 | **Not yet** | Foreign keys, window functions, `SERIALIZABLE`, `information_schema` and parts of `pg_catalog` (so `\d city` in `psql` and some ORMs' schema tools), passwords and TLS |

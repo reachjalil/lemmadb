@@ -39,7 +39,28 @@ struct Reader<'a> {
 
 /// The day that a text names, the microseconds since it began, and the time zone
 pub(super) fn read(text: &str, style: Style) -> Read<(i64, i64, Option<Said<'_>>)> {
-    let (numbers, month, day, clock) = (Vec::new(), None, None, None);
+    let it = pieces(text, style, None)?;
+    Ok((it.day()?, it.since_midnight()?, it.zone))
+}
+
+/// The same for a time of day. A date can stand before it, with signs between its parts, and has to if the zone is a
+/// place, whose clocks go by the date.
+pub(super) fn read_time(text: &str, style: Style) -> Read<(i64, i64, Option<Said<'_>>)> {
+    let has_colon = |text: &str| split(text.trim_start(), |it| it.is_ascii_digit()).1.starts_with(':');
+    let is_divided = |(date, time): &(&str, &str)| date.contains(['-', '/']) && !date.contains(':') && has_colon(time);
+    let (date, time) = text.split_once(' ').filter(is_divided).map_or((None, text), |(date, time)| (Some(date), time));
+    let day = date.map_or(Ok(0), |date| Ok(read(date, style)?.0))?;
+    let it = pieces(time, style, Some(day))?;
+    let is_place = matches!(it.zone, Some(Said::Name(name)) if !name.bytes().all(|byte| byte.is_ascii_alphabetic()));
+    if it.clock.is_none() || it.has_weekday || is_place && date.is_none() {
+        return Err(SYNTAX);
+    }
+    Ok((it.day()?, it.since_midnight()?, it.zone))
+}
+
+/// What the pieces of a text say, where the day may be known before
+fn pieces(text: &str, style: Style, day: Option<i64>) -> Read<Reader<'_>> {
+    let (numbers, month, clock) = (Vec::new(), None, None);
     let mut it = Reader { style, numbers, month, day, has_weekday: false, clock, is_pm: None, is_bc: None, zone: None };
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
@@ -53,7 +74,7 @@ pub(super) fn read(text: &str, style: Style) -> Read<(i64, i64, Option<Said<'_>>
             _ => return Err(SYNTAX),
         };
     }
-    Ok((it.day()?, it.since_midnight()?, it.zone))
+    Ok(it)
 }
 
 fn split(text: &str, is_inside: impl Fn(char) -> bool) -> (&str, &str) {
@@ -146,6 +167,9 @@ impl<'a> Reader<'a> {
             let (digits, rest) = split(rest.trim_start(), |it| it.is_ascii_digit());
             put(&mut self.day, numbers(digits, 9)?[0] - JULIAN)?;
             return Ok(rest);
+        } else if word == "allballs" {
+            put(&mut self.clock, (0, 0))?;
+            put(&mut self.zone, Said::Ahead(0))?;
         } else if word == "am" || word == "pm" {
             put(&mut self.is_pm, word == "pm")?;
         } else if (word == "ad" || word == "bc") && self.has_date() {

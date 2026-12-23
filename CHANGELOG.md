@@ -59,6 +59,9 @@ of those before it, from 0.1.0 on.
 - **Operators**: `LIKE` and `ILIKE` take `ESCAPE`, with another character than the backslash or with none, and can be
   written as `~~` and `~~*`, which is what `pg_dump` does. An operator can stand in `OPERATOR(pg_catalog.=)`, and
   `COLLATE "C"` asks for the order that every text has. `~` takes the simple patterns that tools send, such as `^pg_`.
+- **Times of day**: `time` and `time(p)`, from `00:00` to `24:00`, as columns, in keys and indexes, as parameters, and with
+  dates and intervals, as in `date '2026-12-23' + time '10:15'` and `time '23:30' + interval '1 hour'`. `localtime`, and the
+  time of a timestamp with `at::time`. `timetz`, which has a time zone too, is refused by name.
 - **Types**: `timestamp(p)` and `timestamptz(p)` keep `p` digits of a second, from 0 to 6, and a driver hears how many a
   column has. `current_timestamp(p)` and `localtimestamp` work too, also as defaults.
 - **Time zones**: a session has the zone that its client asks for, or that `SET TIME ZONE 'Europe/Oslo'` names. 0.2.0
@@ -78,7 +81,8 @@ of those before it, from 0.1.0 on.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
   for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
-  A program that names them has to be changed. `Type::Interval`, `Type::Json` and `Type::Jsonb` are new.
+  A program that names them has to be changed. `Type::Time`, `Type::Interval`, `Type::Json` and
+  `Type::Jsonb` are new.
   `Connection::fail` gives a `Result`, which says if the disk has failed. `Error` also has a `context`, and its `hint`
   is an `Option<Box<str>>` as that is.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,

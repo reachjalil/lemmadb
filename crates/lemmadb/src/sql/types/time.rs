@@ -1,6 +1,6 @@
-//! Dates and timestamps: the calendar, the parts of a moment, and what is a month or a day later.
+//! Dates, times of day and timestamps: the calendar, the parts of a moment, and what is a month or a day later.
 
-use super::date_reader::{Said, read};
+use super::date_reader::{Said, read, read_time};
 use super::interval::{Interval, Look, unit_name};
 use super::numeric::{self, Numeric};
 use super::zone::Zone;
@@ -47,15 +47,18 @@ pub(super) const ZONE: &str = "22009";
 pub(super) const ORDER: &str = "DateStyle";
 
 impl Type {
-    /// A date in days, or a timestamp in microseconds
+    /// A date in days, or a time or a timestamp in microseconds
     pub(super) fn parse_time(self, text: &str, style: Style) -> Result<i64, Error> {
-        let word = trim(text);
+        let (word, has_day) = (trim(text), self.is_time());
         let (days, micros, zone) = match word.to_ascii_lowercase().as_str() {
-            "infinity" | "+infinity" => return Ok(self.infinity()),
-            "-infinity" => return Ok(!self.infinity()),
+            "infinity" | "+infinity" if has_day => return Ok(self.infinity()),
+            "-infinity" if has_day => return Ok(!self.infinity()),
             "now" | "now()" if style.now != 0 => return TIMESTAMPTZ.turn(self, style.now, style.zone),
-            "epoch" => (EPOCH, 0, Some(Said::Ahead(0))),
-            _ => read(word, style).map_err(|code| self.wrong_time(code, text))?,
+            "epoch" if has_day => (EPOCH, 0, Some(Said::Ahead(0))),
+            _ => {
+                let read = if has_day { read } else { read_time };
+                read(word, style).map_err(|code| self.wrong_time(code, text))?
+            }
         };
         // No zone is far enough from UTC to bring a time back that is more than a day outside.
         let is_near = |local: &i64| (MOMENTS.start() - DAY..=MOMENTS.end() + DAY).contains(local);
@@ -64,6 +67,7 @@ impl Type {
         let moment = self.moment_of(local.unwrap_or(0), zone, style.zone, text)?;
         let number = match self {
             Type::Date => Some(days),
+            Type::Time(_) => Some(micros),
             Type::Timestamp(_) => local,
             _ => local.and(Some(moment)),
         };
@@ -85,7 +89,7 @@ impl Type {
         }
     }
 
-    /// The zone whose clocks show the values of the type. A timestamp has none, and that is the same as UTC.
+    /// The zone whose clocks show the values of the type. Most have none, and that is the same as UTC.
     fn zone(self, session: Zone) -> Zone {
         if let Type::Timestamptz(_) = self { session } else { Zone::default() }
     }
@@ -93,20 +97,43 @@ impl Type {
     /// The day of a value and the microseconds since it began, by the clocks of the session
     fn day_and_clock(self, value: i64, session: Zone) -> (i64, i64) {
         let local = self.zone(session).local(value);
-        if self == Type::Date { (value, 0) } else { (local.div_euclid(DAY), local.rem_euclid(DAY)) }
+        match self {
+            Type::Date => (value, 0),
+            // 24:00 is still the same day.
+            Type::Time(_) => (0, value),
+            _ => (local.div_euclid(DAY), local.rem_euclid(DAY)),
+        }
     }
 
-    /// A value of one of the three types as another of them, by what the clocks of the session show
+    /// A date or a timestamp as another of these types, or as a time of day, by what the clocks of the session show
     pub(crate) fn turn(self, to: Type, value: i64, session: Zone) -> Result<i64, Error> {
         if self.plain() == to.plain() {
             return Ok(value);
         }
         let local = if self == Type::Date { midnight(value)? } else { self.zone(session).local(value) };
-        Ok(if to == Type::Date { day_of(local) } else { to.zone(session).moment(local) })
+        Ok(match to {
+            Type::Date => day_of(local),
+            Type::Time(_) => local.rem_euclid(DAY),
+            _ => to.zone(session).moment(local),
+        })
+    }
+
+    /// A time of day as an interval, or a time of day of a moment or an interval. Nothing shows the time at `infinity`.
+    pub(crate) fn turn_clock(self, to: Type, value: &Value, session: Zone) -> Result<Value, Error> {
+        Ok(match value {
+            Value::Int(micros) if to == Type::Interval => Interval { micros: *micros, ..Interval::default() }.keep(),
+            Value::Int(moment) if self.is_infinite(*moment) => Value::Null,
+            Value::Int(moment) => Value::Int(self.turn(to, *moment, session)?),
+            _ if Interval::of(value).is_infinite() => {
+                return Err(Error::new(FIELD, "cannot convert infinite interval to time"));
+            }
+            _ => Value::Int(Interval::of(value).micros.rem_euclid(DAY)),
+        })
     }
 
     fn wrong_time(self, code: &'static str, text: &str) -> Error {
-        let name = if let Type::Timestamp(_) = self { "timestamp" } else { self.name() };
+        // Here PostgreSQL leaves this out, and `with time zone` it doesn't.
+        let name = self.name().trim_end_matches(" without time zone");
         match code {
             SYNTAX => Error::new(code, format!("invalid input syntax for type {name}: \"{text}\"")),
             ZONE => Error::new(code, format!("time zone displacement out of range: \"{text}\"")),
@@ -242,14 +269,22 @@ impl Type {
         let unit = unit_name(name);
         let is_of_clock = matches!(unit, "microseconds" | "milliseconds" | "second" | "minute" | "hour");
         let is_of_zone = matches!(unit, "timezone" | "timezone_hour" | "timezone_minute");
-        if is_of_clock && self == Type::Date || is_of_zone && !matches!(self, Type::Timestamptz(_)) {
-            return Err(no_unit(true, name, self.name()));
-        }
+        let (days, clock) = self.day_and_clock(value, zone);
+        let part = whole_part(unit, days, clock, zone.ahead(value));
+        let has_it = match self {
+            Type::Date => !is_of_clock && !is_of_zone,
+            Type::Time(_) => is_of_clock,
+            _ => !is_of_zone || matches!(self, Type::Timestamptz(_)),
+        };
         if unit == "julian" {
             return Err(Error::unsupported("the unit \"julian\""));
         }
-        let (days, clock) = self.day_and_clock(value, zone);
-        whole_part(unit, days, clock, zone.ahead(value)).ok_or_else(|| no_unit(false, name, self.name()))
+        part.filter(|_| has_it).ok_or_else(|| no_unit(part.is_some() || is_of_clock, name, self.name()))
+    }
+
+    /// The moment that `epoch` counts from. For a time of day it is midnight.
+    fn epoch(self) -> i64 {
+        if self.is_time() { EPOCH * DAY } else { 0 }
     }
 
     /// `date_part(name, value)`, or `None` for NULL. Of `infinity`, only the parts that grow with the time are known.
@@ -262,7 +297,7 @@ impl Type {
         let number = match unit {
             "milliseconds" => second * 1e3 + fraction / 1e3,
             "second" => second + fraction / 1e6,
-            "epoch" => since(EPOCH * DAY) / 1e6,
+            "epoch" => since(self.epoch()) / 1e6,
             _ => self.whole(name, value, zone)? as f64,
         };
         Ok(match unit {
@@ -282,7 +317,7 @@ impl Type {
             "second" if self != Type::Date => (6, clock),
             "epoch" if self == Type::Date => (0, i128::from((value - EPOCH) * (DAY / SECOND))),
             "epoch" => {
-                let units = i128::from(value) - i128::from(EPOCH * DAY);
+                let units = i128::from(value) - i128::from(self.epoch());
                 // PostgreSQL works with only four places if this doesn't fit into 64 bits, which is from the year 294247 on.
                 (6, if units < i128::from(i64::MAX) { units } else { (units + 50) / 100 * 100 })
             }
@@ -326,12 +361,27 @@ impl Type {
     }
 }
 
+/// How long one time of day is after another, or the time that is an interval later or earlier, around midnight and on
+fn on_clock(math: Math, at: i64, other: &Value) -> Result<Value, Error> {
+    if let Value::Int(from) = other {
+        return Ok(Interval { micros: at - from, ..Interval::default() }.keep());
+    }
+    let by = Interval::of(other);
+    if by.is_infinite() {
+        let what = if math == Math::Plus { "add infinite interval to" } else { "subtract infinite interval from" };
+        return Err(Error::new(FIELD, format!("cannot {what} time")));
+    }
+    let micros = by.micros % DAY;
+    Ok(Value::Int((if math == Math::Plus { at + micros } else { at - micros }).rem_euclid(DAY)))
+}
+
 /// Counting with intervals
 impl Type {
     /// What an operator gives for a moment and an interval, for two moments, for two intervals, or for one and a number
     pub(crate) fn on_times(self, math: Math, a: &Value, b: &Value, session: Zone) -> Result<Value, Error> {
         let (one, other) = (|| Interval::of(a), || Interval::of(b));
         Ok(match (math, a, b) {
+            (_, Value::Int(at), _) if !self.is_time() => on_clock(math, *at, b)?,
             (Math::Negate, ..) => one().negated()?.keep(),
             (Math::Plus, Value::Int(at), _) => Value::Int(self.later(*at, other(), session)?),
             (_, Value::Int(at), Value::Int(from)) => self.since(*at, *from)?.keep(),

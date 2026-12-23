@@ -103,7 +103,7 @@ fn names_and_numbers() {
         assert_eq!((array.oid(), array.size()), (of_array, -1));
         assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
-    for name in ["bit", "jsonpath", "time", "", "INT"] {
+    for name in ["bit", "jsonpath", "timetz", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in [
@@ -362,6 +362,8 @@ fn dates_and_timestamps() {
         assert!(same(&exact(TIMESTAMPTZ, &format!("{day} {clock}+00{era}")), &times.last().unwrap().1));
     }
     check(Type::Date, &dates);
+    // The clock alone, whose text has the order of the times
+    check(TIME, &times[2..].iter().map(|((_, clock), _)| (clock.clone(), exact(TIME, clock))).collect::<Vec<_>>());
     check(TIMESTAMP, &times);
     check(TIMESTAMPTZ, &times);
 }
@@ -395,6 +397,8 @@ fn ranges() {
         (Type::Int4, 2147483647, -2147483649, Error::new("22003", "integer out of range")),
         (Type::Date, i32::MAX.into(), 2_145_031_949, Error::new("22008", "date out of range")),
         (Type::Date, i32::MIN.into(), -2_451_546, Error::new("22008", "date out of range")),
+        (TIME, DAY, DAY + 1, Error::new("22008", "time out of range")),
+        (TIME, 0, -1, Error::new("22008", "time out of range")),
         (TIMESTAMP, i64::MAX, i64::MAX - 1, Error::new("22008", "timestamp out of range")),
         (TIMESTAMPTZ, i64::MIN, i64::MIN + 1, Error::new("22008", "timestamp out of range")),
     ] {
@@ -488,6 +492,7 @@ fn arrays_sort_by_their_entries() {
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
             Type::Uuid => &["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-00000000ff00"],
             Type::Date | TIMESTAMP | TIMESTAMPTZ => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
+            TIME => &["00:00", "00:00:00.000001", "00:00:01", "12:00", "24:00"],
             Type::Interval => &["-infinity", "-1 day", "0", "30 days", "1 mon", "24:00", "1 day", "infinity"],
             Type::Int2 | Type::Int4 | Type::Int8 => &["0", "1", "-1", "2", "-32768", "32767", "255", "256"],
             NUMERIC | Type::Float4 | Type::Float8 => {

@@ -19,8 +19,8 @@ use super::types::array::Array;
 use super::types::interval::Interval;
 use super::types::json::{Kept, Node, write};
 use super::types::{
-    Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, number_in,
-    numeric, to_float,
+    Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment,
+    number_in, numeric, to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -306,8 +306,9 @@ impl Exp {
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
         // What these give goes by the settings that the session has when the statement runs, or by its definitions.
         let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval);
+        let has_now = |kind: Type| kind.is_time() || kind.plain() == TIME;
         let has_style = match op {
-            Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && to.each().is_time(),
+            Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
             Op::Moment(kind) | Op::Array(Act::Text, kind) => is_moment(kind),
             Op::System(_) => true,
             _ => false,
@@ -461,9 +462,7 @@ impl Op {
                 let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
                 kind.fits(Int(from_float(float::call(math, to_float(*a), other)?)))?
             }
-            (Op::Math(math, kind), [a, more @ ..])
-                if kind == Type::Interval || kind.is_time() && kind != Type::Date =>
-            {
+            (Op::Math(math, kind @ (Type::Interval | TIME | TIMESTAMP | TIMESTAMPTZ)), [a, more @ ..]) => {
                 kind.on_times(math, a, more.first().unwrap_or(&Null), style.zone)?
             }
             (Op::Age(kind), [Int(from)]) => {
@@ -850,6 +849,9 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         }
         (Value::Int(it), _, Float4) => Ok(Value::Int(from_float((*it as f32).into()))),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
+        _ if from.plain() != to.plain() && [from.plain(), to.plain()].contains(&TIME) => {
+            to.fits(from.turn_clock(to, value, style.zone)?)
+        }
         (Value::Int(it), ..) if from.is_time() => to.fits(Value::Int(from.turn(to, *it, style.zone)?)),
         (Value::Int(it), ..) => to.fits(Value::Int(*it)),
         _ => Err(internal("a value can't be cast")),

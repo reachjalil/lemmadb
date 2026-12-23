@@ -804,8 +804,8 @@ fn no_portal(sql: &Connection, name: &str) -> Error {
     sql.check_state(None).err().unwrap_or_else(none)
 }
 
-/// Types that LemmaDB lacks and drivers send, for a time of day for one. An error can name them.
-const LACKING: [(u32, &str); 1] = [(1083, "time")];
+/// Types that LemmaDB lacks and drivers send, for a time of day with a zone for one. An error can name them.
+const LACKING: [(u32, &str); 1] = [(1266, "timetz")];
 
 /// A type that the client names by its number. For 0, and for PostgreSQL's `unknown`, the server chooses.
 fn param_type(oid: u32) -> Result<Option<Type>, Error> {

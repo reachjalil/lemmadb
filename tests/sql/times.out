@@ -1,0 +1,355 @@
+-- time: a time of day, in microseconds since midnight. 24:00:00 is one too, and the last.
+SELECT time '04:05:06.789' AS a, time '040506' AS b, time '04:05 PM' AS c, time '24:00' AS d, '2026-12-23 10:15+02'::time AS e;
+      a       |    b     |    c     |    d     |    e     
+--------------+----------+----------+----------+----------
+ 04:05:06.789 | 04:05:06 | 16:05:00 | 24:00:00 | 10:15:00
+(1 row)
+
+SELECT time(0) '10:00:00.5' AS a, time(3) without time zone '10:00:00.12345' AS b, '23:59:59.6'::time(0) AS c, CAST('10:00:00.55' AS time(1)) AS d;
+    a     |      b       |    c     |     d      
+----------+--------------+----------+------------
+ 10:00:01 | 10:00:00.123 | 24:00:00 | 10:00:00.6
+(1 row)
+
+SELECT '24:01'::time;
+ERROR:  22008: date/time field value out of range: "24:01"
+LINE 1: SELECT '24:01'::time;
+               ^
+SELECT time '12:60';
+ERROR:  22008: date/time field value out of range: "12:60"
+LINE 1: SELECT time '12:60';
+                    ^
+SELECT time 'not time';
+ERROR:  22007: invalid input syntax for type time: "not time"
+LINE 1: SELECT time 'not time';
+                    ^
+SELECT ''::time;
+ERROR:  22007: invalid input syntax for type time: ""
+LINE 1: SELECT ''::time;
+               ^
+SELECT time '2026-12-23T10:15:00Z';
+ERROR:  22007: invalid input syntax for type time: "2026-12-23T10:15:00Z"
+LINE 1: SELECT time '2026-12-23T10:15:00Z';
+                    ^
+SELECT pg_typeof(time '10:00'), pg_typeof(time(2) '10:00'), pg_typeof('{10:00}'::time[]);
+       pg_typeof        |       pg_typeof        |        pg_typeof         
+------------------------+------------------------+--------------------------
+ time without time zone | time without time zone | time without time zone[]
+(1 row)
+
+-- The time that the clocks of the session's zone show
+SELECT localtime = now()::time AS a, localtime(0) = now()::time(0) AS b, 'now'::time = localtime AS c, pg_typeof(localtime), pg_typeof(localtime(2));
+ a | b | c |       pg_typeof        |       pg_typeof        
+---+---+---+------------------------+------------------------
+ t | t | t | time without time zone | time without time zone
+(1 row)
+
+SELECT localtime();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT localtime();
+                         ^
+SELECT localtime IS NULL, localtime(1) IS NULL;
+ ?column? | ?column? 
+----------+----------
+ f        | f
+(1 row)
+
+SET TIME ZONE 'Asia/Tokyo';
+SELECT '2026-12-23 10:15:30.5+00'::timestamptz::time, '2026-12-23 20:15+00'::timestamptz::time, '2026-12-23 10:15'::timestamp::time;
+    time    |   time   |   time   
+------------+----------+----------
+ 19:15:30.5 | 05:15:00 | 10:15:00
+(1 row)
+
+SELECT localtime = (now() AT TIME ZONE 'Asia/Tokyo')::time AS tokyo, date '2026-12-23' + time '09:00' = '2026-12-23 00:00Z'::timestamptz AS morning;
+ tokyo | morning 
+-------+---------
+ t     | t
+(1 row)
+
+RESET TIME ZONE;
+-- Casts. A date has no time, and infinity has none that anybody knows.
+SELECT time '10:00'::text, '10:00'::text::time, time '10:00:00.55'::time(1), '10:00:00.55'::varchar::time(1), time '10:00'::char(5), time '24:00'::time(3);
+   text   |   time   |    time    |    time    | bpchar |   time   
+----------+----------+------------+------------+--------+----------
+ 10:00:00 | 10:00:00 | 10:00:00.6 | 10:00:00.6 | 10:00  | 24:00:00
+(1 row)
+
+SELECT time '10:00'::interval, time '24:00'::interval, interval '-1 hour'::time, interval '1 month 25 hours'::time, interval '24 hours'::time;
+ interval | interval |   time   |   time   |   time   
+----------+----------+----------+----------+----------
+ 10:00:00 | 24:00:00 | 23:00:00 | 01:00:00 | 00:00:00
+(1 row)
+
+SELECT timestamp '1999-12-31 23:15:00.5'::time, timestamp '0044-03-15 10:15 BC'::time;
+    time    |   time   
+------------+----------
+ 23:15:00.5 | 10:15:00
+(1 row)
+
+SELECT timestamp 'infinity'::time, timestamptz '-infinity'::time, NULL::time;
+ time | time | time 
+------+------+------
+      |      | 
+(1 row)
+
+SELECT interval 'infinity'::time;
+ERROR:  22008: cannot convert infinite interval to time
+SELECT date '2026-12-23'::time;
+ERROR:  42846: cannot cast type date to time without time zone
+LINE 1: SELECT date '2026-12-23'::time;
+                                ^
+SELECT time '10:00'::date;
+ERROR:  42846: cannot cast type time without time zone to date
+LINE 1: SELECT time '10:00'::date;
+                           ^
+SELECT time '10:00'::timestamp;
+ERROR:  42846: cannot cast type time without time zone to timestamp without time zone
+LINE 1: SELECT time '10:00'::timestamp;
+                           ^
+SELECT 5::time;
+ERROR:  42846: cannot cast type integer to time without time zone
+LINE 1: SELECT 5::time;
+                ^
+SELECT time '10:00'::integer;
+ERROR:  42846: cannot cast type time without time zone to integer
+LINE 1: SELECT time '10:00'::integer;
+                           ^
+-- With an interval it goes on around midnight, and only the hours count. With a date it is a timestamp.
+SELECT time '10:00' + interval '15 hours' AS a, time '10:00' - interval '1 month 11 hours' AS b, interval '1 day 90 minutes' + time '23:00' AS c, time '24:00' + interval '0' AS d;
+    a     |    b     |    c     |    d     
+----------+----------+----------+----------
+ 01:00:00 | 23:00:00 | 00:30:00 | 00:00:00
+(1 row)
+
+SELECT time '10:00' + '1 hour' AS a, '1 hour' + time '10:00' AS b, time '10:00' - '09:00' AS c, '12:00' - time '10:00' AS d;
+    a     |    b     |    c     |    d     
+----------+----------+----------+----------
+ 11:00:00 | 11:00:00 | 01:00:00 | 02:00:00
+(1 row)
+
+SELECT time '01:00' - time '23:00' AS a, time '24:00' - time '00:00' AS b, time '10:00' * 2 AS c, time '10:00' / 4 AS d, 1.5 * time '10:00' AS e, - time '10:00' AS f;
+     a     |    b     |    c     |    d     |    e     |     f     
+-----------+----------+----------+----------+----------+-----------
+ -22:00:00 | 24:00:00 | 20:00:00 | 02:30:00 | 15:00:00 | -10:00:00
+(1 row)
+
+SELECT date '2026-12-23' + time '10:15' AS a, time '24:00' + date '2026-12-31' AS b, date '2026-12-23' - time '01:00' AS c, date 'infinity' + time '10:00' AS d;
+          a          |          b          |          c          |    d     
+---------------------+---------------------+---------------------+----------
+ 2026-12-23 10:15:00 | 2027-01-01 00:00:00 | 2026-12-22 23:00:00 | infinity
+(1 row)
+
+SELECT timestamp '2026-12-23' + time '01:00' AS a, time '01:00' + timestamptz '2026-12-23' AS b, timestamp '2026-12-23' - time '01:00' AS c, interval '1 day' - time '01:00' AS d;
+          a          |           b            |          c          |        d        
+---------------------+------------------------+---------------------+-----------------
+ 2026-12-23 01:00:00 | 2026-12-23 01:00:00+00 | 2026-12-22 23:00:00 | 1 day -01:00:00
+(1 row)
+
+SELECT time '10:00' + time '01:00';
+ERROR:  42725: operator is not unique: time without time zone + time without time zone
+LINE 1: SELECT time '10:00' + time '01:00';
+                            ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+SELECT time '10:00' + interval 'infinity';
+ERROR:  22008: cannot add infinite interval to time
+SELECT time '10:00' - interval '-infinity';
+ERROR:  22008: cannot subtract infinite interval from time
+SELECT time '10:00' + 5;
+ERROR:  42883: operator does not exist: time without time zone + integer
+LINE 1: SELECT time '10:00' + 5;
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT time '10:00' % 2;
+ERROR:  42883: operator does not exist: time without time zone % integer
+LINE 1: SELECT time '10:00' % 2;
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT date '2026-12-23' + '10:00';
+ERROR:  42725: operator is not unique: date + unknown
+LINE 1: SELECT date '2026-12-23' + '10:00';
+                                 ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+-- Its parts
+SELECT extract(hour FROM time '24:00') AS a, extract(minute FROM time '10:15:30.5') AS b, extract(second FROM time '10:15:30.5') AS c,
+  extract(milliseconds FROM time '10:15:30.5') AS d, extract(microseconds FROM time '10:15:30.5') AS e, extract(epoch FROM time '10:15:30.5') AS f;
+ a  | b  |     c     |     d     |    e     |      f       
+----+----+-----------+-----------+----------+--------------
+ 24 | 15 | 30.500000 | 30500.000 | 30500000 | 36930.500000
+(1 row)
+
+SELECT date_part('hour', time '10:15:30.5') AS a, date_part('second', time '10:15:30.5') AS b, date_part('epoch', time '24:00') AS c;
+ a  |  b   |   c   
+----+------+-------
+ 10 | 30.5 | 86400
+(1 row)
+
+SELECT date_trunc('hour', time '10:15:30.5') AS a, pg_typeof(date_trunc('hour', time '10:15:30.5')) AS b;
+    a     |    b     
+----------+----------
+ 10:00:00 | interval
+(1 row)
+
+SELECT extract(day FROM time '10:15');
+ERROR:  0A000: unit "day" not supported for type time without time zone
+SELECT extract(timezone FROM time '10:15');
+ERROR:  0A000: unit "timezone" not supported for type time without time zone
+SELECT extract(shift FROM time '10:15');
+ERROR:  22023: unit "shift" not recognized for type time without time zone
+SELECT date_part('year', time '10:15');
+ERROR:  0A000: unit "year" not supported for type time without time zone
+-- Compared
+SELECT time '10:00' = '10:00:00.0' AS a, time '10:00' < '9:00' AS b, time '10:00' = interval '10 hours' AS c, time '10:00' BETWEEN '09:00' AND '10:00' AS d, time '10:00' IN ('09:00', '10:00') AS e;
+ a | b | c | d | e 
+---+---+---+---+---
+ t | f | t | t | t
+(1 row)
+
+SELECT greatest(time '10:00', '11:00') AS a, nullif(time '10:00', '10:00') AS b, coalesce(NULL::time, '10:00') AS c, CASE WHEN true THEN time '10:00' ELSE '11:00' END AS d;
+    a     | b |    c     |    d     
+----------+---+----------+----------
+ 11:00:00 |   | 10:00:00 | 10:00:00
+(1 row)
+
+SELECT time '10:00' = ANY ('{09:00,10:00}') AS a, time '10:00' > ALL (ARRAY[time '09:00', '09:30']) AS b, time '10:00' IS DISTINCT FROM NULL AS c;
+ a | b | c 
+---+---+---
+ t | t | t
+(1 row)
+
+SELECT time '10:00' = timestamp '2026-12-23 10:00';
+ERROR:  42883: operator does not exist: time without time zone = timestamp without time zone
+LINE 1: SELECT time '10:00' = timestamp '2026-12-23 10:00';
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT time '10:00' = 10;
+ERROR:  42883: operator does not exist: time without time zone = integer
+LINE 1: SELECT time '10:00' = 10;
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT coalesce(NULL::time, now()::time - interval '1 hour') IS NULL;
+ ?column? 
+----------
+ f
+(1 row)
+
+-- In a table, also as a key. `time` can be the name of a column.
+CREATE TABLE shift (time time PRIMARY KEY, ends time(0) NOT NULL DEFAULT '17:30:00.6', break time[], paid interval);
+INSERT INTO shift VALUES ('09:00', '17:00', '{10:30,12:00}', time '08:00'), ('00:00', '08:00:00.5', NULL, '7 hours'),
+  ('24:00', DEFAULT, '{}', NULL), (timestamp '2026-12-23 06:15', interval '14 hours', '{24:00}', NULL);
+SELECT * FROM shift ORDER BY time;
+   time   |   ends   |        break        |   paid   
+----------+----------+---------------------+----------
+ 00:00:00 | 08:00:01 |                     | 07:00:00
+ 06:15:00 | 14:00:00 | {24:00:00}          | 
+ 09:00:00 | 17:00:00 | {10:30:00,12:00:00} | 08:00:00
+ 24:00:00 | 17:30:01 | {}                  | 
+(4 rows)
+
+SELECT time FROM shift WHERE time >= '06:15' AND time < '24:00' ORDER BY time DESC;
+   time   
+----------
+ 09:00:00
+ 06:15:00
+(2 rows)
+
+SELECT time, ends - time AS hours FROM shift WHERE time = '09:00';
+   time   |  hours   
+----------+----------
+ 09:00:00 | 08:00:00
+(1 row)
+
+UPDATE shift SET ends = ends + interval '30 minutes', break = break || time '15:00' WHERE time = '09:00' RETURNING *;
+   time   |   ends   |            break             |   paid   
+----------+----------+------------------------------+----------
+ 09:00:00 | 17:30:00 | {10:30:00,12:00:00,15:00:00} | 08:00:00
+(1 row)
+
+INSERT INTO shift VALUES ('2026-12-23'::date);
+ERROR:  42804: column "time" is of type time without time zone but expression is of type date
+LINE 1: INSERT INTO shift VALUES ('2026-12-23'::date);
+                                  ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO shift VALUES (5);
+ERROR:  42804: column "time" is of type time without time zone but expression is of type integer
+LINE 1: INSERT INTO shift VALUES (5);
+                                  ^
+HINT:  You will need to rewrite or cast the expression.
+SELECT min(time), max(time), sum(ends - time), sum(time), avg(time), count(DISTINCT time) FROM shift;
+   min    |   max    |   sum    |   sum    |   avg    | count 
+----------+----------+----------+----------+----------+-------
+ 00:00:00 | 24:00:00 | 17:45:02 | 39:15:00 | 09:48:45 |     4
+(1 row)
+
+SELECT array_agg(time ORDER BY time DESC), string_agg(time::text, ' ' ORDER BY time) FROM shift;
+               array_agg               |             string_agg              
+---------------------------------------+-------------------------------------
+ {24:00:00,09:00:00,06:15:00,00:00:00} | 00:00:00 06:15:00 09:00:00 24:00:00
+(1 row)
+
+SELECT ends, count(*) FROM shift GROUP BY ends ORDER BY ends;
+   ends   | count 
+----------+-------
+ 08:00:01 |     1
+ 14:00:00 |     1
+ 17:30:00 |     1
+ 17:30:01 |     1
+(4 rows)
+
+SELECT s.time FROM shift s JOIN shift o ON o.time + interval '6 hours 15 minutes' = s.time ORDER BY 1;
+   time   
+----------
+ 06:15:00
+ 06:15:00
+(2 rows)
+
+CREATE INDEX ON shift (ends);
+SELECT time FROM shift WHERE ends = '17:30';
+   time   
+----------
+ 09:00:00
+(1 row)
+
+SELECT attname, format_type(atttypid, atttypmod), atttypmod FROM pg_attribute WHERE attrelid = 'shift'::regclass AND attnum > 0 ORDER BY attnum;
+ attname |        format_type        | atttypmod 
+---------+---------------------------+-----------
+ time    | time without time zone    |        -1
+ ends    | time(0) without time zone |         0
+ break   | time without time zone[]  |        -1
+ paid    | interval                  |        -1
+(4 rows)
+
+SELECT typname, typlen, typcategory, typarray FROM pg_type WHERE oid IN ('time'::regtype, 'time[]'::regtype) ORDER BY oid;
+ typname | typlen | typcategory | typarray 
+---------+--------+-------------+----------
+ time    |      8 | D           |     1183
+ _time   |     -1 | A           |        0
+(2 rows)
+
+DROP TABLE shift;
+-- As parameters
+PREPARE later (time) AS SELECT $1 + interval '1 hour' AS later;
+EXECUTE later ('23:30');
+  later   
+----------
+ 00:30:00
+(1 row)
+
+EXECUTE later (interval '3 hours');
+  later   
+----------
+ 04:00:00
+(1 row)
+
+EXECUTE later (5);
+ERROR:  42804: parameter $1 of type integer cannot be coerced to the expected type time without time zone
+LINE 1: EXECUTE later (5);
+                       ^
+HINT:  You will need to rewrite or cast the expression.
+PREPARE each AS SELECT $1::time, $2 + time '10:00', time '10:00' - $3;
+EXECUTE each ('11:00', '1 hour', '09:00');
+   time   | ?column? | ?column? 
+----------+----------+----------
+ 11:00:00 | 11:00:00 | 01:00:00
+(1 row)
+

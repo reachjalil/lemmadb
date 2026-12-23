@@ -206,5 +206,6 @@ The engine knows only true and false, whole numbers and strings of bytes, and it
 | `jsonb` | Bytes: what kind of value it is, and then the value, or how many entries it has and each of them in the same way. How many digits its numbers have behind the point comes last, and no comparison looks at it |
 | `json` | Its bytes, as they came |
 | `date` | Days since the beginning of 2000 |
+| `time` | Microseconds since midnight |
 | `timestamp`, `timestamptz` | Microseconds since the beginning of 2000 |
 | `interval` | Bytes: how many microseconds it has if a month has 30 days and a day 24 hours, then its months and its days. No comparison looks at these two |

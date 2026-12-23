@@ -125,6 +125,7 @@ pg_opclass 2616
 | 3125 numeric_ops 1988 1700 0
 | 1981 oid_ops 1989 26 0
 | 10032 oidvector_ops 1991 30 0
+| 10038 time_ops 1996 1083 0
 | 3126 text_ops 1994 25 0
 | 3127 timestamptz_ops 434 1184 0
 | 3128 timestamp_ops 434 1114 0
@@ -270,9 +271,11 @@ pg_type 1247
 | 1042 bpchar -1 false b S false 0/- 0 1014 1044/bpcharin 1045/bpcharout 2430/bpcharrecv 2431/bpcharsend 2913/bpchartypmodin 2914/bpchartypmodout 0/- i x 100
 | 1043 varchar -1 false b S false 0/- 0 1015 1046/varcharin 1047/varcharout 2432/varcharrecv 2433/varcharsend 2915/varchartypmodin 2916/varchartypmodout 0/- i x 100
 | 1082 date 4 true b D false 0/- 0 1182 1084/date_in 1085/date_out 2468/date_recv 2469/date_send 0/- 0/- 0/- i p 0
+| 1083 time 8 true b D false 0/- 0 1183 1143/time_in 1144/time_out 2470/time_recv 2471/time_send 2909/timetypmodin 2910/timetypmodout 0/- d p 0
 | 1114 timestamp 8 true b D false 0/- 0 1115 1312/timestamp_in 1313/timestamp_out 2474/timestamp_recv 2475/timestamp_send 2905/timestamptypmodin 2906/timestamptypmodout 0/- d p 0
 | 1115 _timestamp -1 false b A false 6179/array_subscript_handler 1114 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2905/timestamptypmodin 2906/timestamptypmodout 3816/array_typanalyze d x 0
 | 1182 _date -1 false b A false 6179/array_subscript_handler 1082 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 1183 _time -1 false b A false 6179/array_subscript_handler 1083 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2909/timetypmodin 2910/timetypmodout 3816/array_typanalyze d x 0
 | 1184 timestamptz 8 true b D true 0/- 0 1185 1150/timestamptz_in 1151/timestamptz_out 2476/timestamptz_recv 2477/timestamptz_send 2907/timestamptztypmodin 2908/timestamptztypmodout 0/- d p 0
 | 1185 _timestamptz -1 false b A false 6179/array_subscript_handler 1184 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2907/timestamptztypmodin 2908/timestamptztypmodout 3816/array_typanalyze d x 0
 | 1186 interval 16 false b T true 0/- 0 1187 1160/interval_in 1161/interval_out 2478/interval_recv 2479/interval_send 2903/intervaltypmodin 2904/intervaltypmodout 0/- d p 0

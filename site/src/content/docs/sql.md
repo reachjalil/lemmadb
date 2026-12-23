@@ -364,6 +364,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `bytea` | | Bytes |
 | `uuid` | | 16 bytes |
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
+| `time(p)` | `time(p) without time zone` | A time of day, from `00:00` to `24:00`, with `p` digits of a second as below |
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
 | `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is shown in the [time zone](#time-zones) of the session |
 | `interval` | | [How long something takes](#intervals): months, days and microseconds, and `infinity` of both signs |
@@ -392,6 +393,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
 | `'2026-12-22 10:00:00.25'::timestamp(1)` | `2026-12-22 10:00:00.3` |
 | `timestamp '2026-03-01 10:00' - timestamp '2026-02-27 12:30'` | `1 day 21:30:00` |
+| `date '2026-12-23' + time '10:15'` | `2026-12-23 10:15:00` |
+| `time '23:30' + interval '1 hour'` | `00:30:00` |
 | `'1.5 hours'::interval` | `01:30:00` |
 | `'{sql, "two words", NULL}'::text[]` | `{sql,"two words",NULL}` |
 | `'{1.005, 2}'::numeric(10, 2)[]` | `{1.01,2.00}` |
@@ -546,8 +549,8 @@ A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger 
 | `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
-| `localtimestamp` | `localtimestamp = now()::timestamp` | `t` |
-| Either of the two with fewer digits of a second | `current_timestamp(0) = now()::timestamptz(0)` | `t` |
+| `localtimestamp`, `localtime` | `localtime = now()::time` | `t` |
+| Each of the three words with fewer digits of a second | `current_timestamp(0) = now()::timestamptz(0)` | `t` |
 | `statement_timestamp` | `statement_timestamp() = now()` | `t` |
 | `clock_timestamp` | `clock_timestamp() >= now()` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
@@ -596,8 +599,8 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval` |
-| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for an `interval`, and a `numeric` for the others |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval`. For `time` it is an `interval` |
+| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for `interval` and `time`, and a `numeric` for the others |
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean`, `uuid`, `json` and `jsonb` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
@@ -697,7 +700,7 @@ SELECT date '2026-12-23' AS iso, date '20261223T101500Z' AS compact, date '23 De
 | `now`, `today`, `yesterday`, `tomorrow` | When the transaction began, and the beginning of a day in the session's zone. As a default they mean the moment when the table was made, so write `DEFAULT now()` for the time of each row |
 | `epoch`, `infinity`, `-infinity` | 1970-01-01 in UTC, and what is later or earlier than every other date |
 
-A `timestamp` or a `date` leaves out the zone in a text, and a `date` also the time. LemmaDB shows dates and times only in the ISO form, whatever `DateStyle` says.
+A `timestamp` or a `date` leaves out the zone in a text, and a `date` also the time. A `time` leaves out a date and a zone, if a blank stands between the date and the time. LemmaDB shows dates and times only in the ISO form, whatever `DateStyle` says.
 
 ## Time zones
 
@@ -732,7 +735,7 @@ SELECT timestamptz '2026-03-07 12:00' + interval '1 day' AS a_day, timestamptz '
 RESET TIME ZONE;
 ```
 
-The months count first, then the days. A day that a month doesn't have becomes its last one. The difference of two dates is a number of days, and that of two timestamps an `interval` in days and hours. `age` gives it in years, months and days.
+The months count first, then the days. A day that a month doesn't have becomes its last one. The difference of two dates is a number of days, and that of two timestamps an `interval` in days and hours. `age` gives it in years, months and days. To a `time` only the hours of an `interval` count, and midnight comes after `23:59`.
 
 | Written as | What it means |
 |---|---|
@@ -783,6 +786,7 @@ Each of these is refused by name:
 | `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
+| `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. The same goes for `current_time`, in place of which there is `localtime` |
 | `UPDATE country SET data['id'] = '1'` | `SET data = data \|\| '{"id": 1}'` |
 | `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
 | `CREATE TYPE mood AS ENUM ('good', 'bad')` | `text` with `CHECK (mood IN ('good', 'bad'))` |

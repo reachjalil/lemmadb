@@ -713,6 +713,94 @@ timestamptz | Dec 23 12:30:45 2026 PST | 2026-12-23 20:30:45+00 | \x00030651bbeb
 timestamptz | 2026-12-23 10:00 PM -05 | 2026-12-24 03:00:00+00 | \x000306572bfc2c00
 timestamptz | Wed Dec 23 2026 10:00:00 GMT+0100 (CET) | 22007 invalid input syntax for type timestamp with time zone: "Wed Dec 23 2026 10:00:00 GMT+0100 (CET)"
 
+time | 00:00 | 00:00:00 | \x0000000000000000
+time | 0:0 | 00:00:00 | \x0000000000000000
+time | 4:5:6 | 04:05:06 | \x000000036c8bc080
+time | 04:05:06.789 | 04:05:06.789 | \x000000036c97ca88
+time | 12:34:56.789123 | 12:34:56.789123 | \x0000000a8be62683
+time | 040506 | 04:05:06 | \x000000036c8bc080
+time | 040506.789 | 04:05:06.789 | \x000000036c97ca88
+time | 0405 | 04:05:00 | \x000000036c303300
+time | T04:05:06 | 04:05:06 | \x000000036c8bc080
+time | T0405 | 04:05:00 | \x000000036c303300
+time | 23:59:59.999999 | 23:59:59.999999 | \x000000141dd75fff
+time | 23:59:59.9999994 | 23:59:59.999999 | \x000000141dd75fff
+time | 23:59:59.9999999 | 24:00:00 | \x000000141dd76000
+time | 23:59:60 | 24:00:00 | \x000000141dd76000
+time | 24:00 | 24:00:00 | \x000000141dd76000
+time | 24:00:00.0000001 | 24:00:00 | \x000000141dd76000
+time | 24:00:01 | 22008 date/time field value out of range: "24:00:01"
+time | 23:59:60.5 | 22008 date/time field value out of range: "23:59:60.5"
+time | 23:59:61 | 22008 date/time field value out of range: "23:59:61"
+time | 25:00 | 22008 date/time field value out of range: "25:00"
+time | 12:60 | 22008 date/time field value out of range: "12:60"
+time | 100:00 | 22008 date/time field value out of range: "100:00"
+time | 010:00 | 10:00:00 | \x0000000861c46800
+time | 04:05.5 | 00:04:05.5 | \x000000000ea20860
+time | 00:00:00.0000005 | 00:00:00 | \x0000000000000000
+time | 00:00:00.0000015 | 00:00:00.000002 | \x0000000000000002
+time | 04:05 AM | 04:05:00 | \x000000036c303300
+time | 04:05 PM | 16:05:00 | \x0000000d7b1be300
+time | 4:05pm | 16:05:00 | \x0000000d7b1be300
+time | 0405 PM | 16:05:00 | \x0000000d7b1be300
+time | 12:00 AM | 00:00:00 | \x0000000000000000
+time | 12:30 AM | 00:30:00 | \x000000006b49d200
+time | 12:00 PM | 12:00:00 | \x0000000a0eebb000
+time | 00:30 PM | 12:30:00 | \x0000000a7a358200
+time | 13:00 PM | 22008 date/time field value out of range: "13:00 PM"
+time | 24:00 PM | 22008 date/time field value out of range: "24:00 PM"
+time | 4 PM | 22007 invalid input syntax for type time: "4 PM"
+time | 04:05:06Z | 04:05:06 | \x000000036c8bc080
+time | 04:05:06 UTC | 04:05:06 | \x000000036c8bc080
+time | 04:05:06+02 | 04:05:06 | \x000000036c8bc080
+time | 04:05-08:00 | 04:05:00 | \x000000036c303300
+time | 040506-08 | 04:05:06 | \x000000036c8bc080
+time | 040506+0730 | 04:05:06 | \x000000036c8bc080
+time | 04:05:06 PST | 04:05:06 | \x000000036c8bc080
+time | 04:05:06+16 | 22009 time zone displacement out of range: "04:05:06+16"
+time | 04:05:06 foo | 22007 invalid input syntax for type time: "04:05:06 foo"
+time | 04:05:06 America/New_York | 22007 invalid input syntax for type time: "04:05:06 America/New_York"
+time | 2026-07-23 04:05:06 America/New_York | 04:05:06 | \x000000036c8bc080
+time | 2026-07-23 04:05:06 Foo/Bar | 22023 time zone "foo/bar" not recognized
+time | 2026-12-23 10:00:00.5+02 | 10:00:00.5 | \x0000000861cc0920
+time | 2026-12-23  10:00 | 10:00:00 | \x0000000861c46800
+time | 12/23/2026 10:00 | 10:00:00 | \x0000000861c46800
+time | 23-Dec-2026 10:00 | 10:00:00 | \x0000000861c46800
+time | 1999-008 10:00 | 10:00:00 | \x0000000861c46800
+time | 2026-12-23 24:00 | 24:00:00 | \x000000141dd76000
+time | 999999999-01-01 10:00 | 10:00:00 | \x0000000861c46800
+time | 2023-02-30 10:00 | 22008 date/time field value out of range: "2023-02-30 10:00"
+time | 13/13/2026 10:00 | 22008 date/time field value out of range: "13/13/2026 10:00"
+time | 2026-12-23 | 22007 invalid input syntax for type time: "2026-12-23"
+time | 2026-12-23 1000 | 22007 invalid input syntax for type time: "2026-12-23 1000"
+time | 2026-12-23T10:00 | 22007 invalid input syntax for type time: "2026-12-23T10:00"
+time | 2026-12-23T10:00:00Z | 22007 invalid input syntax for type time: "2026-12-23T10:00:00Z"
+time | 20261223 10:00 | 22007 invalid input syntax for type time: "20261223 10:00"
+time | 20261223T100000Z | 22007 invalid input syntax for type time: "20261223T100000Z"
+time | 23 Dec 2026 10:00 | 22007 invalid input syntax for type time: "23 Dec 2026 10:00"
+time | 10:00 2026-12-23 | 22007 invalid input syntax for type time: "10:00 2026-12-23"
+time | allballs | 00:00:00 | \x0000000000000000
+time | infinity | 22007 invalid input syntax for type time: "infinity"
+time | epoch | 22007 invalid input syntax for type time: "epoch"
+time | today | 22007 invalid input syntax for type time: "today"
+time | noon | 22007 invalid input syntax for type time: "noon"
+time | now 10:00 | 22007 invalid input syntax for type time: "now 10:00"
+time | 10:00 11:00 | 22007 invalid input syntax for type time: "10:00 11:00"
+time | 10:00 am pm | 22007 invalid input syntax for type time: "10:00 am pm"
+time | Wed 10:00 | 22007 invalid input syntax for type time: "Wed 10:00"
+time | 10 | 22007 invalid input syntax for type time: "10"
+time | 1999 | 22008 date/time field value out of range: "1999"
+time | 261223 | 22008 date/time field value out of range: "261223"
+time | -1:00 | 22007 invalid input syntax for type time: "-1:00"
+time | +10:00 | 22007 invalid input syntax for type time: "+10:00"
+time | 10:00:00:00 | 22007 invalid input syntax for type time: "10:00:00:00"
+time | 10:00,5 | 22007 invalid input syntax for type time: "10:00,5"
+time | 10:00 é | 22007 invalid input syntax for type time: "10:00 é"
+!time | 04::06 | 04:00:06 | \x000000035aaa1d80
+!time | 04:05: | 04:05:00 | \x000000036c303300
+!time | 2026.12.23 10:00 | 10:00:00 | \x0000000861c46800
+!time | 2026-12-23 10:00 BC | 10:00:00 | \x0000000861c46800
+!time | 10:00:00 UTC+2 | 10:00:00 | \x0000000861c46800
 interval | 1 day 02:03:04 | 1 day 02:03:04 | \x00000001b81ee6000000000100000000
 interval | 1 year 2 mons -3 days +04:05:06.789 | 1 year 2 mons -3 days +04:05:06.789 | \x000000036c97ca88fffffffd0000000e
 interval | 1-2 | 1 year 2 mons | \x0000000000000000000000000000000e
@@ -988,6 +1076,7 @@ uuid[] | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,NULL} | {a0eebc99-9c0b-4ef8-bb6d-
 uuid[] | {a0eebc99} | 22P02 invalid input syntax for type uuid: "a0eebc99"
 date[] | {2024-02-29,infinity,"0044-03-15 BC"} | {2024-02-29,infinity,"0044-03-15 BC"} | \x00000001000000000000043a00000003000000010000000400002279000000047fffffff00000004fff49d7b
 date[] | {2024-02-30} | 22008 date/time field value out of range: "2024-02-30"
+time[] | {10:00,24:00,NULL,00:00:00.000001} | {10:00:00,24:00:00,NULL,00:00:00.000001} | \x00000001000000010000043b0000000400000001000000080000000861c4680000000008000000141dd76000ffffffff000000080000000000000001
 timestamp[] | {2024-02-29 12:30,"2024-02-29 12:30:01.5"} | {"2024-02-29 12:30:00","2024-02-29 12:30:01.5"} | \x00000001000000000000045a0000000200000001000000080002b5832fc1e200000000080002b5832fd8c560
 timestamptz[] | {2024-02-29 12:30+02} | {"2024-02-29 10:30:00+00"} | \x0000000100000000000004a00000000100000001000000080002b581829a9a00
 float8[] | {1.5,1e100,NaN,-Infinity} | {1.5,1e+100,NaN,-Infinity} | \x0000000100000000000002bd0000000400000001000000083ff80000000000000000000854b249ad2594c37d000000087ff800000000000000000008fff0000000000000

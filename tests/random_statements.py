@@ -34,6 +34,8 @@ VALUES = {
     "uuid": ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
              "ffffffff-ffff-ffff-ffff-ffffffffffff"],
     "date": ["2024-02-29", "2000-01-01", "1999-12-31", "0001-01-01", "9999-12-31"],
+    "time": ["00:00:00", "10:00:00", "12:34:56.789", "23:59:59.999999", "24:00:00"],
+    "time(1)": ["00:00:00", "12:34:56.789", "12:34:56.8", "23:59:59.950000"],
     "timestamp": ["2024-02-29 12:34:56.789", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999999",
                   "2024-03-10 02:30:00"],
     "timestamp(3)": ["2024-02-29 12:34:56.789500", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999500"],
@@ -56,6 +58,7 @@ NUMBERS = WHOLE + EXACT + FLOATS
 PADDED = ["character(4)", "bpchar"]
 TEXTS = ["text", "varchar(4)", "name"] + PADDED
 TIMES = ["date", "timestamp", "timestamp(3)", "timestamptz", "timestamptz(0)"]
+CLOCKS = ["time", "time(1)"]
 # Their equal values can differ in what is shown, and so no index holds them.
 LOOSE = ["numeric", "bpchar", "interval", "numeric[]", "jsonb"]
 # There is no min or max of these.
@@ -188,7 +191,7 @@ class Writer:
             # Without a point it would be an integer.
             value = value if kind == "integer" or "." in value else f"{value}."
             return value if value[0] != "-" else f"({value})"
-        value = said(self.rng, value) if kind in TIMES and self.some(0.3) else value
+        value = said(self.rng, value) if kind in TIMES + CLOCKS and self.some(0.3) else value
         quoted = "'" + value.replace("'", "''") + "'"
         return quoted if settled and self.some(0.6) else f"{quoted}::{kind}"
 
@@ -328,6 +331,7 @@ class Writer:
                                  lambda: f"({self.atom(rng.choice(WHOLE))} ^ {rng.randint(0, 2)})",
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})",
                                  lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})",
+                                 lambda: f"date_part('{rng.choice([*FINER, 'epoch'])}', {self.clock(depth - 1)})",
                                  lambda: f"date_part('{rng.choice([*UNITS, *FINER, 'epoch'])}', {self.safe('interval', depth - 1)})"],
             "jsonb": [lambda: f"({some()} {self.step()})", lambda: f"({some()} || {some()})",
                       lambda: f"({some()})[{rng.choice([0, -1, 1])}]", lambda: f"({some()})['{rng.choice('abc')}']",
@@ -380,7 +384,12 @@ class Writer:
                                f"{self.safe(rng.choice(['varchar(4)', *PADDED]), depth - 1)})"],
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
+            "time": [lambda: f"{self.safe(rng.choice([*TIMES[1:], 'interval']), depth - 1)}::time",
+                     lambda: f"({some()} {rng.choice('+-')} {self.safe('interval', depth - 1)})",
+                     lambda: f"({self.safe('interval', depth - 1)} + {some()})"],
+            "time(1)": [lambda: f"{self.clock(depth - 1)}::{kind}"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
+                          lambda: f"({self.atom('date')} {rng.choice('+-')} {self.clock(depth - 1)})",
                           lambda: f"({self.safe(rng.choice(TIMES[3:]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')",
                           lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})",
                           lambda: f"({self.atom(rng.choice(['date', kind]))} {rng.choice('+-')} {self.safe('interval', depth - 1)})"],
@@ -394,6 +403,8 @@ class Writer:
                          lambda: f"justify_{rng.choice(['days', 'hours', 'interval'])}({some()})",
                          lambda: f"date_trunc('{rng.choice(['year', 'quarter', 'month', 'day', *FINER])}', {some()})",
                          lambda: f"({self.time(depth - 1)} - {self.safe(rng.choice(TIMES[1:]), depth - 1)})",
+                         lambda: f"({self.clock(depth - 1)} - {self.clock(depth - 1)})",
+                         lambda: f"({self.clock(depth - 1)} {rng.choice(['* 0.5', '/ 3'])})",
                          lambda: f"age({self.time(depth - 1)}, {self.time(depth - 1)})"],
             "timestamp(3)": [lambda: f"{self.time(depth - 1)}::{kind}"],
             "timestamptz(0)": [lambda: f"{self.time(depth - 1)}::{kind}"],
@@ -460,6 +471,9 @@ class Writer:
     def time(self, depth):
         return self.safe(self.rng.choice(TIMES), depth)
 
+    def clock(self, depth):
+        return self.safe(self.rng.choice(CLOCKS), depth)
+
     def comparison(self, depth):
         rng = self.rng
         kind = rng.choice([kind for _, kind in self.scope] or list(VALUES))
@@ -467,7 +481,7 @@ class Writer:
         left = name if name and self.some(0.7) else self.safe(kind, depth)
         # A bare literal takes its type from a column beside it.
         right = self.literal(kind, 0.05, settled=left == name) if self.some(0.6) else self.safe(kind, depth)
-        family = next((kinds for kinds in (NUMBERS, TEXTS, TIMES) if kind in kinds), [kind])
+        family = next((kinds for kinds in (NUMBERS, TEXTS, TIMES, CLOCKS) if kind in kinds), [kind])
         if self.some(0.2):
             right = self.safe(rng.choice(family), depth)
         ways = [
@@ -1113,6 +1127,8 @@ class Writer:
             ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind in [*TEXTS, "bytea"]:
             ways += [f"string_agg(DISTINCT {name}, ',')" + some]  # To find equal ones, they are sorted.
+        if kind in CLOCKS:
+            ways += [f"{rng.choice(['sum', 'avg'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind == "interval":
             ways += [f"sum({name}){some}", f"avg({name}){some}", self.even(kind, f"sum(DISTINCT {name}){some}"),
                      f"{rng.choice(['min', 'max'])}({name} ORDER BY {name}{self.end()}, {name}::text){some}"]
@@ -1326,7 +1342,7 @@ class Writer:
     def beside(self, kind):
         """An expression that can stand in the same column as one of this type."""
         kind = "character(4)" if kind == "bpchar" else kind  # So that equal values have the same width
-        for alike in (WHOLE + FLOATS, TIMES, ["text", "varchar(4)"]):
+        for alike in (WHOLE + FLOATS, TIMES, CLOCKS, ["text", "varchar(4)"]):
             if kind in alike and self.some(0.3):
                 kind = self.rng.choice(alike)
         name = self.column([kind])
@@ -1335,7 +1351,7 @@ class Writer:
     def pair(self, before, here, is_full=False):
         """A condition between two sides of a join, most often that two columns are equal. A FULL JOIN needs that, and
         in PostgreSQL a date and a timestamp aren't enough for it."""
-        families = (NUMBERS, TEXTS) if is_full else (NUMBERS, TEXTS, TIMES)
+        families = (NUMBERS, TEXTS, CLOCKS) if is_full else (NUMBERS, TEXTS, CLOCKS, TIMES)
         alike = lambda a, b: a == b or any(a in kinds and b in kinds for kinds in families)
         pairs = [(left, right) for left, a in before for right, b in here if alike(a, b)]
         if is_full and not pairs:
@@ -1579,7 +1595,10 @@ def saving(rng, names):
 
 
 def said(rng, value):
-    """The same date in another form, which no DateStyle reads otherwise"""
+    """The same date or time of day in another form, which no DateStyle reads otherwise"""
+    if value[2] == ":":
+        compact = value.replace(":", "")
+        return rng.choice([compact, f"T{compact}", f"{value}+02", f"{value} UTC", f"2024-02-29 {value} europe/dublin"])
     year, month, day, clock = value[:4], value[5:7], value[8:10], value[10:]
     name = "January February March April May June July August September October November December".split()[int(month) - 1]
     compact = f"{year}{month}{day}{clock.replace(' ', rng.choice(['T', ' ']))}"
@@ -1609,6 +1628,9 @@ def binary(kind, value):
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
     if kind == "interval" or kind.endswith("[]"):
         return value  # As a text. The tests of the types send these in binary.
+    if kind in CLOCKS:
+        hours, minutes, seconds = value.split(":")
+        return struct.pack("!q", (int(hours) * 60 + int(minutes)) * 60_000_000 + round(float(seconds) * 1_000_000))
     if kind in TIMES:
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
         return struct.pack("!q", since // datetime.timedelta(microseconds=1))
