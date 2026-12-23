@@ -81,7 +81,7 @@ it does better: inside a program it has the 100,000 rows again after {seconds(sq
 
 A thousand empty LemmaDB servers would fit in about {mb(lemma.memory_new_bytes)} GB. And when a database wakes up this fast, it doesn’t have to
 stay awake. Switch it off when nobody’s using it, start it when somebody knocks, and an idle database costs no memory
-at all.
+at all. LemmaDB doesn’t do that by itself yet.
 
 Recovery is what makes that comfortable. Switching off is easy if you trust what comes back, and that is the promise we
 have a theorem for: restarting from the whole log gives back every committed row and no other.
