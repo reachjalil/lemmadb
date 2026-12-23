@@ -4,7 +4,7 @@ from Prim.Native.Nat use ℕ
 from Rattle.lemma_file.specs.Disk use File, Folder, Remove, SyncAll, SyncFolder, acted, worked
 from Rattle.lemma_file.specs.Form use MOST, head, new_file
 from Rattle.lemma_file.specs.History use Safe
-from Rattle.lemma_file.specs.Lemmas.Confirming use again_confirms, written_again_harmless
+from Rattle.lemma_file.specs.Lemmas.Confirming use again_confirms, within_one_write, written_again_harmless
 from Rattle.lemma_file.specs.Lemmas.Finishing use first_worked
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, HarmlessPlan, Holds, plan_keeps, then_fewer
 from Rattle.lemma_file.specs.Lemmas.Replacing use
@@ -41,11 +41,11 @@ begin_goes (Stops broken) = inl (aside_broken broken tt, killed_not_done)
 begin_goes {before} (Works runs) = go (put_goes runs)
   where
     harmless : HarmlessPlan (head 0 ++ []) after_it
-    harmless = (tt, written_again_harmless MOST 0 [] [] [] (([], refl), λ less. absurd (omega only less)) omega omega, tt)
+    harmless = (tt, written_again_harmless MOST 0 [] [] [] (([], refl), λ less. absurd (omega only less)), tt)
     ended : {between after : Folder} → Holds (0, []) between
         → Runs (Then SyncFolder (written_again MOST 0 [] []) (End Failed)) between (Said Done) after → after.older ≡ []
-    ended holds runs = (again_confirms {most = MOST} {whole = 0} {sure = []} {log = []} {rest = []}
-          (first_worked runs tt) ([], refl) omega omega holds).1
+    ended (file, is, safe) runs = (again_confirms {most = MOST} {whole = 0} {log = []} {rest = []}
+          (first_worked runs tt) omega is (within_one_write 0 [] [] file safe ([], refl) omega omega)).1
     unsure : {after : Folder} {outcome : Outcome} → OldOrNew [] before after → outcome ≢ Said Done
         → Nothing_yet before after outcome ⊎ First_log before after outcome
     unsure (inl same) never = inl (same, never)

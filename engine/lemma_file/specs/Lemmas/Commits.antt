@@ -3,7 +3,7 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, NoneLost, Shown
-from Rattle.lemma_file.specs.Form use MARK, kind, log_in
+from Rattle.lemma_file.specs.Form use MARK, MOST, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Gives, Reached
 from Rattle.lemma_file.specs.Lemmas.Histories use found_again
 from Rattle.lemma_file.specs.Lemmas.Kills use killed_commit, killed_start
@@ -124,12 +124,14 @@ fewer_frames lsn n qs =
     omega only (ap (λ l. length l) all,
       length-append (frames lsn (take n qs)) (frames (lsn + length (take n qs)) (drop n qs)))
 
--- And it wants it to take no more than one write behind that. After a kill it doesn't, if no flush has failed.
-pub takes_no_more : {log : List ℕ} (ps qs : List (List ℕ)) (n : ℕ) → (recover log).0 ≡ ps ++ take n qs
-    → (recover log).1 ≤ length (frames 1 ps) + length (frames (suc (length ps)) qs)
-takes_no_more {log} ps qs n found =
+-- And if it says `Done`, the disk must have what it doesn't write again. That is so if it takes no more than what one
+-- write can have added to what was confirmed (`Confirming.within_one_write`). After a kill it takes no more, if no flush
+-- has failed.
+pub takes_no_more : {log : List ℕ} (ps qs : List (List ℕ)) (n : ℕ) → length (frames (suc (length ps)) qs) ≤ MOST
+    → (recover log).0 ≡ ps ++ take n qs → (recover log).1 ≤ length (frames 1 ps) + MOST
+takes_no_more {log} ps qs n few found =
     let next : 1 + length ps ≡ suc (length ps) = omega in
     let all = ap (frames 1) found ∙ frames-append 1 ps (take n qs)
           ∙ ap (λ lsn. frames 1 ps ++ frames lsn (take n qs)) next in
-    omega only ((recover_finds 1 log).size, ap (λ l. length l) all,
+    omega only (few, (recover_finds 1 log).size, ap (λ l. length l) all,
       length-append (frames 1 ps) (frames (suc (length ps)) (take n qs)), fewer_frames (suc (length ps)) n qs)

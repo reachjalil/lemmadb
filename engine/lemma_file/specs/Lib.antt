@@ -8,7 +8,8 @@
 -- - `Commits.nothing_made_up` and `killed_in_start`: if the program is only killed, a start finds the first ones of the
 --   commits that were being written, whole, and nothing else
 -- - `Starting.too_few` and `not_ours`: what a start refuses, and that it changes nothing then
--- - `Starting.start_confirms`: after a start, no crash takes anything of what it has read
+-- - `Starting.start_keeps` and `start_confirms`: a start loses nothing of what was confirmed, however far it gets. Once
+--   it says `Done`, no crash takes anything of what it has read
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole
 -- - `Older.old_start_whole` and `old_start_leaves`: a file from before version 0.1 gets the new form as a whole, also if
 --   the first start is killed

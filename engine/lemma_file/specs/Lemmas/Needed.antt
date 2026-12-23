@@ -9,9 +9,10 @@ from Rattle.lemma_file.specs.Disk use
     SyncData, SyncFolder, Write, each, forgotten, given_up, is_there, now, on_disk, settled, worked
 from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, ROOM, again_from, head, log_in, new_file, old_log_in
 from Rattle.lemma_file.specs.History use
-    Adopt, Append, Begin, Empty, Gives, Kept, Reached, Renew, Replace, Safe, Start, if_done, is_done
+    Adopt, Append, Begin, Empty, Enough, Gives, Kept, Reached, Renew, Replace, Safe, Start, Stays, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use after_all, all_there, only_stored, stored
-from Rattle.lemma_file.specs.Lemmas.Confirming use Goes_on, after_again, ended, written_again_harmless
+from Rattle.lemma_file.specs.Lemmas.Confirming use
+    Goes_on, after_again, ended, from_the_disk, within_one_write, written_again_harmless
 from Rattle.lemma_file.specs.Lemmas.Finishing use at_end, first_worked
 from Rattle.lemma_file.specs.Lemmas.Harmless use Holds, plan_keeps
 from Rattle.lemma_file.specs.Lemmas.Heads use read_back
@@ -55,15 +56,15 @@ can_begin = Begin Empty refl (all_work (starts none 0) (on_disk none))
 
 -- and so can commits, and a shorter log.
 pub can_commit : {folder : Folder} {whole first : ℕ} {log bytes : List ℕ} (room : ℕ)
-    → Reached folder [ (whole, log) ] true → first ≢ 0
+    → Reached folder [ (whole, log) ] true → first ≢ 0 → length (first ∷ bytes) ≤ MOST
     → Reached (goes_well (appends (length log) room (first ∷ bytes)) folder) [ (whole, log ++ first ∷ bytes) ] true
-can_commit {folder} {first} {log} {bytes} room r some_ =
-    Append r some_ (all_work (appends (length log) room (first ∷ bytes)) folder)
+can_commit {folder} {first} {log} {bytes} room r some_ few =
+    Append r some_ few (all_work (appends (length log) room (first ∷ bytes)) folder)
 
--- These can be any commits of the engine.
-pub can_have_commits : (q : List ℕ) (qs : List (List ℕ))
+-- These can be any commits of the engine, as many as one write can have.
+pub can_have_commits : (q : List ℕ) (qs : List (List ℕ)) → length (frames 1 (q ∷ qs)) ≤ MOST
     → Reached (goes_well (appends 0 ROOM (frames 1 (q ∷ qs))) first_start) [ (0, frames 1 (q ∷ qs)) ] true
-can_have_commits q qs = can_commit {log = []} ROOM can_begin (λ (zero_ : 0x4C ≡ 0). absurd (omega only zero_))
+can_have_commits q qs few = can_commit {log = []} ROOM can_begin (λ (zero_ : 0x4C ≡ 0). absurd (omega only zero_)) few
 
 pub can_replace : {folder : Folder} {whole : ℕ} {log : List ℕ} (shorter : List ℕ)
     → Reached folder [ (whole, log) ] true → length shorter < 2 ^ 64
@@ -98,6 +99,11 @@ starts_well {whole} {sure} {seen} {file} small first safe shown =
     all_of_it [] is _ = is ∙ append-nil sure
     all_of_it (_ ∷ _) _ none_ = absurd (omega only none_)
 
+-- What no crash takes from the file is enough in any case.
+all_sure : (whole : ℕ) (sure : List ℕ) (file : File) → whole ≤ length sure → Safe (whole, sure) file
+    → Enough (whole, sure) file
+all_sure whole sure file first safe = within_one_write whole sure sure file safe ([], sym (append-nil sure)) first omega
+
 pub can_start : {folder : Folder} {may : List Kept} {file : File} {seen : List ℕ} → Reached folder may false
     → folder.log ≡ some file → Shown file seen
     → (it : Kept) × Reached (goes_well (starts (some seen) (length it.1)) folder) [ it ] true
@@ -109,7 +115,8 @@ can_start {folder} {may} {file} {seen} r there shown =
     let log = take (length sure) (log_in seen) in
     ((whole, sure), subst (λ l. Reached (goes_well plan folder) [ (whole, l) ] true) same
       (subst (λ a. Reached (goes_well plan folder) (if_done (Said a) [ (whole, log) ] may) (is_done (Said a))) done_
-        (Start r there shown among safe omega omega (all_work plan folder))))
+        (Start r there shown among safe omega
+          (λ _. subst (λ l. Enough (whole, l) file) (sym same) (all_sure whole sure file first safe)) (all_work plan folder))))
 
 -- A start can go on from a copy of a file, here of one that was written in one piece (`Adopt`),
 pub can_adopt : (log : List ℕ) → length log < 2 ^ 64
@@ -120,7 +127,8 @@ can_adopt log small =
     let safe : Safe (length log, log) (settled seen) = λ found is. (MARK, [], (λ (one : 1 ≡ 0). absurd (omega only one)), is) in
     let (done_, same) = starts_well {seen = seen} {file = settled seen} small omega safe refl in
     subst (λ l. Reached (goes_well plan (on_disk (some seen))) [ (length log, l) ] true) same
-      (Adopt {file = settled seen} {seen = seen} refl refl small omega safe omega omega
+      (Adopt {file = settled seen} {seen = seen} refl refl small omega safe omega
+        (from_the_disk (length log) (length log) seen (read_back (length log) (log ++ [ MARK ]) small))
         (subst (λ a. Runs plan (on_disk (some seen)) (Said a) (goes_well plan (on_disk (some seen)))) done_
           (all_work plan (on_disk (some seen)))))
 
@@ -171,11 +179,11 @@ none_of {P} (x ∷ all) (_, never) (inr there) = none_of {P = P} all never there
 
 -- LemmaDB's commits never do that.
 pub commits_lose_nothing : {folder : Folder} {whole room first : ℕ} {log bytes : List ℕ}
-    → Reached folder [ (whole, log) ] true → first ≢ 0
+    → Reached folder [ (whole, log) ] true → first ≢ 0 → length (first ∷ bytes) ≤ MOST
     → Loses folder (appends (length log) room (first ∷ bytes)) [ (whole, log ++ first ∷ bytes) ] [ (whole, log) ] → ⊥
-commits_lose_nothing {whole} {first} {log} {bytes} r some_ (Lose {outcome} {after} {found} runs finds never) =
+commits_lose_nothing {whole} {first} {log} {bytes} r some_ few (Lose {outcome} {after} {found} runs finds never) =
     none_of {P = λ it. Gives it found} (if_done outcome [ (whole, log ++ first ∷ bytes) ] [ (whole, log) ]) never
-      (found_again (Append r some_ runs) found finds)
+      (found_again (Append r some_ few runs) found finds)
 
 -- What a start can find after a plan, if the system still has all that was written,
 as_written : {folder : Folder} {file : File} → folder.log ≡ some file → Finds folder (some (now file))
@@ -251,7 +259,7 @@ abbrev pub two_bytes : Folder
 two_bytes = goes_well (appends 0 ROOM [ 5, 0 ]) first_start
 
 pub can_have_two : Reached two_bytes [ (0, [ 5, 0 ]) ] true
-can_have_two = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_))
+can_have_two = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_)) omega
 
 pub zero_first_loses : Loses two_bytes (appends 2 ROOM [ 0, 7 ]) [ (0, [ 5, 0, 0, 7 ]) ] [ (0, [ 5, 0 ]) ]
 unfolding replicate
@@ -266,7 +274,7 @@ unsure bytes = forgotten (worked (Log (Do (Write HEAD (bytes ++ [ MARK ])))) fir
 
 pub can_be_unsure : Reached (unsure [ 5, 6 ]) [ (0, []) ] false
 unfolding replicate
-can_be_unsure = Append {room = ROOM} {bytes = [ 6 ]} can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_))
+can_be_unsure = Append {room = ROOM} {bytes = [ 6 ]} can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_)) omega
     (Works (Stops (PartOfLog refl DataLost)))
 
 -- The next start still finds it.
@@ -288,7 +296,7 @@ abbrev pub one_byte : Folder
 one_byte = goes_well (appends 0 ROOM [ 5 ]) first_start
 
 pub can_have_one : Reached one_byte [ (0, [ 5 ]) ] true
-can_have_one = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_))
+can_have_one = can_commit ROOM can_begin (λ (zero_ : 5 ≡ 0). absurd (omega only zero_)) omega
 
 -- The new file gets the name before it is flushed. A power cut can leave the name and none of its bytes.
 abbrev pub renamed_early : (log : List ℕ) → Plan
@@ -405,12 +413,13 @@ ended_at_once most whole log =
       (Then (Log (Do (SetLen (HEAD + length log + 1)))) flush (End Failed)) (End Failed)) (End Failed)
 
 pub at_once_loses_nothing : {most whole : ℕ} {sure log : List ℕ} {before after : Folder} {outcome : Outcome}
-    → Runs (ended_at_once most whole log) before outcome after
-    → Goes_on sure log → whole ≤ length sure → length log ≤ length sure + most → Holds (whole, sure) before
+    → {file : File} → Runs (ended_at_once most whole log) before outcome after
+    → Goes_on sure log → whole ≤ length log → before.log ≡ some file → Safe (whole, sure) file
+    → Stays (head whole ++ take (again_from most whole (length log)) log) file
     → Holds (whole, sure) after × (outcome ≡ Said Done → Holds (whole, log) after)
-at_once_loses_nothing {most} {whole} {sure} {log} {before} {after} {outcome} runs goes first few (file, is, safe) =
+at_once_loses_nothing {most} {whole} {sure} {log} {before} {after} {outcome} {file} runs goes first is safe stays =
     let (again_, (mark_, (_, (shorter_, flush_, _), _), _), _) =
-          written_again_harmless most whole sure log [ 0 ] goes first few in
+          written_again_harmless most whole sure log [ 0 ] goes in
     ((plan_keeps (whole, sure) runs (again_, (mark_, (shorter_, flush_, tt), tt), tt) (file, is, safe)).0,
       λ done_. confirmed (subst (λ o. Runs (ended_at_once most whole log) before o after) done_ runs))
   where
@@ -424,8 +433,7 @@ at_once_loses_nothing {most} {whole} {sure} {log} {before} {after} {outcome} run
     shorter = Do (SetLen (HEAD + length log + 1))
     safe_ : Safe (whole, log) (acted SyncAll (acted shorter (acted mark (acted again file))))
     safe_ found (two, (three, (four, older, is3), is2), is1) =
-        let (more, both) = after_again whole from sure log four goes.0 (omega only (first, few))
-              (safe four (after_all file four older)) in
+        let (more, both) = after_again whole from log four (omega only first) (stays four (after_all file four older)) in
         (MARK, [], λ (one : 1 ≡ 0). absurd (omega only one), is1 ∙ ap (make (SetLen (HEAD + length log + 1)))
             (is2 ∙ ap (make (Write (HEAD + length log) [ MARK ])) is3 ∙ both) ∙ ended whole MARK log more)
     confirmed : Runs (ended_at_once most whole log) before (Said Done) after → Holds (whole, log) after

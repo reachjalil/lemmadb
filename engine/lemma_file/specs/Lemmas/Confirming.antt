@@ -3,18 +3,21 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     Act, Do, File, Folder, Log, OnDisk, SetLen, SyncAll, SyncData, Write, acted, all_stored, data_stored, each, make,
-    on_file
-from Rattle.lemma_file.specs.Form use HEAD, MARK, again_from, head, zeros_for
-from Rattle.lemma_file.specs.History use Begins, Has, Safe
+    on_file, settled
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, used, zeros_for
+from Rattle.lemma_file.specs.History use Begins, Enough, Safe, Stays
 from Rattle.lemma_file.specs.Lemmas.Changes use after_all, after_data, flushed_less, write_is
+from Rattle.lemma_file.specs.Lemmas.Ends use used_back
 from Rattle.lemma_file.specs.Lemmas.Finishing use at_end, first_worked
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, Harmless, HarmlessPlan, Holds, plan_keeps
+from Rattle.lemma_file.specs.Lemmas.Heads use headed_is
 from Rattle.lemma_file.specs.Steps use Done, End, Failed, Outcome, Runs, Said, Then, appends, written_again
+from Rattle.lemma_file.types use Headed
 from native.List use
     drop, drop-drop, drop_left, get_or, get_or-append, get_or-append_right, get_or-drop, length, length-append,
-    length-drop, replicate, take, take-append-drop, take-append_of_le, take_left
+    length-drop, length-take, replicate, take, take-append-drop, take-append_of_le, take_left
 from std.List use List, [], append_assoc, append-nil, ◌++◌, ◌∷◌
-from std.Logic use ◌≢◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use some
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
@@ -105,9 +108,9 @@ Goes_on sure log = Begins sure log × (length sure < length log → get_or log (
 behind_head : (whole : ℕ) (log : List ℕ) (i : ℕ) → HEAD ≤ i → get_or (head whole ++ log) i 0 ≡ get_or log (i - HEAD) 0
 behind_head whole log i far = get_or-append_right (head whole) log 0 i far
 
-again_harmless : (whole from : ℕ) (sure log : List ℕ) → Goes_on sure log → from ≤ length sure
+again_harmless : (whole from : ℕ) (sure log : List ℕ) → Goes_on sure log
     → Harmless (head whole ++ sure) (Write (HEAD + from) (drop from log))
-again_harmless whole from sure log ((more, is), some_) early i low =
+again_harmless whole from sure log ((more, is), some_) i low =
     let there : get_or (drop from log) i 0 ≡ get_or log (from + i) 0 = get_or-drop from log i 0 in
     (λ here. let here : from + i < length sure = omega only (here, size_of whole sure) in
         there ∙ ap (λ l. get_or l (from + i) 0) is ∙ get_or-append sure more 0 (from + i) here
@@ -122,37 +125,38 @@ mark_harmless whole sure log short zero low =
     (λ here. absurd (omega only (here, size_of whole sure, short)), λ _ (is : 1 ≡ 0). absurd (omega only is))
 mark_harmless whole sure log short (suc i) low = absurd (omega only low)
 
-pub written_again_harmless : (most whole : ℕ) (sure log rest : List ℕ) → Goes_on sure log → whole ≤ length sure
-    → length log ≤ length sure + most → HarmlessPlan (head whole ++ sure) (written_again most whole log rest)
-written_again_harmless most whole sure log rest goes first few = go rest
+-- Whatever the start takes for good, and wherever it begins to write that again: it writes the bytes that were confirmed
+-- over themselves, or doesn't come near them.
+pub written_again_harmless : (most whole : ℕ) (sure log rest : List ℕ) → Goes_on sure log
+    → HarmlessPlan (head whole ++ sure) (written_again most whole log rest)
+written_again_harmless most whole sure log rest goes = go rest
   where
     from : ℕ
     from = again_from most whole (length log)
     short : length sure ≤ length log
     short = omega only (ap (λ l. length l) goes.0.1, length-append sure goes.0.0)
     again : Harmless (head whole ++ sure) (Write (HEAD + from) (drop from log))
-    again = again_harmless whole from sure log goes (omega only (first, few))
+    again = again_harmless whole from sure log goes
     mark : Harmless (head whole ++ sure) (Write (HEAD + length log) [ MARK ])
     mark = mark_harmless whole sure log short
     go : (rest : List ℕ) → HarmlessPlan (head whole ++ sure) (written_again most whole log rest)
     go [] = (again, (mark, (tt, tt, tt), tt), tt)
     go (_ ∷ _) = (again, (mark, (tt, (omega only (short, size_of whole sure), (tt, tt, tt), tt), tt), tt), tt)
 
--- The file after both writes
-pub after_again : (whole from : ℕ) (sure log file : List ℕ) → Begins sure log → from ≤ length sure
-    → Has (whole, sure) (some file)
+-- The file after both writes, if the bytes before the first one were there
+pub after_again : (whole from : ℕ) (log file : List ℕ) → from ≤ length log → Begins (head whole ++ take from log) file
     → (rest : List ℕ) × (make (Write (HEAD + length log) [ MARK ]) (make (Write (HEAD + from) (drop from log)) file)
       ≡ head whole ++ (log ++ MARK ∷ rest))
-after_again whole from sure log file (more, longer_) early (first, tail, _, is) =
+after_again whole from log file early (behind, is) =
     let all = head whole ++ log in
-    let known = head whole ++ sure in
-    let inside : HEAD + from ≤ length known = omega only (early, size_of whole sure) in
+    let known = head whole ++ take from log in
+    let count : length known ≡ HEAD + from = omega only (size_of whole (take from log), length-take from log, early) in
+    let both : all ≡ known ++ drop from log = ap (λ l. head whole ++ l) (sym (take-append-drop from log)) in
     let same : take (HEAD + from) file ≡ take (HEAD + from) all =
-          ap (take (HEAD + from)) is ∙ take-append_of_le (HEAD + from) known (first ∷ tail) inside
-          ∙ sym (ap (λ l. take (HEAD + from) (head whole ++ l)) longer_
-            ∙ take-append_of_le (HEAD + from) known more inside) in
+          ap (take (HEAD + from)) is ∙ take-append_of_le (HEAD + from) known behind (omega only count)
+          ∙ sym (ap (take (HEAD + from)) both ∙ take-append_of_le (HEAD + from) known (drop from log) (omega only count)) in
     let size : HEAD + from ≤ length file =
-          omega only (inside, ap (λ l. length l) is, length-append known (first ∷ tail)) in
+          omega only (count, ap (λ l. length l) is, length-append known behind) in
     let (rest, once) = written_over all file (HEAD + from) size same in
     (drop 1 rest,
       ap (λ l. make (Write (HEAD + length log) [ MARK ]) (make (Write (HEAD + from) l) file)) (drop-drop from HEAD all)
@@ -176,12 +180,13 @@ ended whole byte log rest =
         (ap (λ n. take n (all ++ rest)) (sym size) ∙ take_left all rest) gap
     ∙ append-nil all
 
--- A start that says `Done` has all of the log on the disk, whatever has happened to the changes before it.
-pub again_confirms : {most whole : ℕ} {sure log rest : List ℕ} {before after : Folder}
-    → Runs (written_again most whole log rest) before (Said Done) after
-    → Begins sure log → whole ≤ length sure → length log ≤ length sure + most
-    → Holds (whole, sure) before → Holds (whole, log) after × (after.older ≡ before.older)
-again_confirms {most} {whole} {sure} {log} {rest} {before} {after} runs begins first few (file, is, safe) = go rest runs
+-- A start that says `Done` has all of the log on the disk, whatever has happened to the changes before it. Only what it
+-- doesn't write again has to be there already.
+pub again_confirms : {most whole : ℕ} {log rest : List ℕ} {before after : Folder} {file : File}
+    → Runs (written_again most whole log rest) before (Said Done) after → whole ≤ length log
+    → before.log ≡ some file → Stays (head whole ++ take (again_from most whole (length log)) log) file
+    → Holds (whole, log) after × (after.older ≡ before.older)
+again_confirms {most} {whole} {log} {rest} {before} {after} {file} runs first is stays = go rest runs
   where
     from : ℕ
     from = again_from most whole (length log)
@@ -194,7 +199,7 @@ again_confirms {most} {whole} {sure} {log} {rest} {before} {after} runs begins f
     twice : (found : List ℕ) → OnDisk file found
         → (more : List ℕ) × (make (Write (HEAD + length log) [ MARK ]) (make (Write (HEAD + from) (drop from log)) found)
           ≡ head whole ++ (log ++ MARK ∷ more))
-    twice found is = after_again whole from sure log found begins (omega only (first, few)) (safe found is)
+    twice found is = after_again whole from log found (omega only first) (stays found is)
     one : MARK ≢ 0
     one none_ = absurd (omega only none_)
     -- Nothing stands behind the log.
@@ -227,3 +232,41 @@ again_confirms {most} {whole} {sure} {log} {rest} {before} {after} runs begins f
                 (on_file (acted mark) (on_file (acted again) l))))) is,
             shorter_file),
           ap (λ f. f.older) ends)
+
+-- ---- When the disk has what a start doesn't write again
+
+-- If the start takes no more than what one write can have added to what no crash takes from the file
+pub within_one_write : (whole : ℕ) (sure log : List ℕ) (file : File) → Safe (whole, sure) file → Begins sure log
+    → whole ≤ length sure → length log ≤ length sure + MOST → Enough (whole, log) file
+within_one_write whole sure log file safe (more, longer_) first few found there =
+    let (next, rest, _, is) = safe found there in
+    let from = again_from MOST whole (length log) in
+    let early : from ≤ length sure = omega only (first, few) in
+    let start : take from log ≡ take from sure = ap (take from) longer_ ∙ take-append_of_le from sure more early in
+    (drop from sure ++ next ∷ rest,
+      is ∙ ap (λ l. head whole ++ l) (ap (λ l. l ++ next ∷ rest) (sym (take-append-drop from sure))
+        ∙ append_assoc (take from sure) (drop from sure) (next ∷ rest)
+        ∙ ap (λ l. l ++ (drop from sure ++ next ∷ rest)) (sym start)))
+
+-- And right after a power cut, whatever the start takes, since the disk is where it has all of that from. If a checksum
+-- fits by chance, and it takes for a commit what isn't one, that one is confirmed too.
+pub from_the_disk : (whole good : ℕ) (seen : List ℕ) → kind seen ≡ Headed whole
+    → Enough (whole, take good (log_in seen)) (settled seen)
+from_the_disk whole good seen kind_is found there =
+    let (bytes, _, seen_is) = headed_is seen whole kind_is in
+    let log = take good (log_in seen) in
+    let from = again_from MOST whole (length log) in
+    let (n, back) = used_back bytes in
+    let reads : log_in seen ≡ used bytes = ap log_in seen_is in
+    let (behind, is) = tail_of n back in
+    (drop from log ++ (drop good (log_in seen) ++ behind),
+      there ∙ seen_is ∙ ap (λ l. head whole ++ l) (is ∙ ap (λ l. l ++ behind) (sym reads)
+        ∙ ap (λ l. l ++ behind) (sym (take-append-drop good (log_in seen)))
+        ∙ append_assoc log (drop good (log_in seen)) behind
+        ∙ ap (λ l. l ++ (drop good (log_in seen) ++ behind)) (sym (take-append-drop from log))
+        ∙ append_assoc (take from log) (drop from log) (drop good (log_in seen) ++ behind)))
+  where
+    tail_of : {bytes : List ℕ} (n : ℕ)
+        → (bytes ≡ used bytes ++ replicate n 0) ⊎ (bytes ≡ used bytes ++ MARK ∷ replicate n 0) → Begins (used bytes) bytes
+    tail_of n (inl is) = (replicate n 0, is)
+    tail_of n (inr is) = (MARK ∷ replicate n 0, is)

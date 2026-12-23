@@ -96,13 +96,13 @@ open_rests (GoOn r _ one _) = let (file, is, shows) = open_rests r in (file, one
 open_rests (Replace {before} {after} {outcome} {whole} {log} {shorter} _ _ runs) =
     if_it_is outcome after (length shorter, shorter) ((length shorter, shorter) ∷ (whole, log) ∷ [])
       (λ done_. rests_after_replace (subst (λ o. Runs (replaces shorter) before o after) done_ runs))
-open_rests (Append {before} {after} {outcome} {whole} {room} {first} {log} {bytes} r _ runs) =
+open_rests (Append {before} {after} {outcome} {whole} {room} {first} {log} {bytes} r _ _ runs) =
     if_it_is outcome after (whole, log ++ first ∷ bytes) [ (whole, log) ]
       (commit_goes whole room first log bytes before after outcome (open_rests r) runs).1
 open_rests (Begin {before} {after} {may} {outcome} _ _ runs) =
     if_it_is outcome after (0, []) may
       (λ done_. rests_after_begin (subst (λ o. Runs (starts none 0) before o after) done_ runs))
-open_rests (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} {seen} r there shown among safe enough bound runs) =
+open_rests (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} {seen} r there shown among safe enough _ runs) =
     let (first, small) = one_of (whole, sure) may (sound r).0 among in
     let (is, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
     let (_, _, goes) = start_goes seen whole good is (omega only (first, ap (λ l. length l) longer, length-append sure more)) in

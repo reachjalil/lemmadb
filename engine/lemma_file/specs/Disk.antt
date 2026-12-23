@@ -35,6 +35,11 @@
 -- killed and no flush has failed, not for what stands behind it either (`Commits.nothing_made_up`). But after a power
 -- cut or a flush that failed, a start can find bytes there that nobody has written like that, and only a checksum
 -- tells them from a commit (`Needed.with_a_hole`).
+--
+-- If one fits by chance, there is a commit that nobody made, and still no other one is missing. In one case that isn't
+-- all. After a flush that failed, with no power cut since, bytes that the disk doesn't have can pass for so many
+-- commits that the next start doesn't write all of them again, which needs 64 MiB of them. Then the commits that come
+-- behind them can be lost (`History.Enough`).
 
 from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.List use drop, get_or, length, replicate, take

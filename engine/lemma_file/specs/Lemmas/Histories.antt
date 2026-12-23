@@ -210,15 +210,15 @@ sound (Renew {after} {seen} {good} is small runs) =
     go _ (inr (_, _, _, inl (_, never))) = absurd (never refl)
     go _ (inr (file, there, has, inr none_)) =
         open_sound (length log, log) after (omega, small) (acted SyncAll file, there, new_safe log file has) none_
-sound (Adopt {after} {file} {whole} {good} {sure} {seen} there shown small first safe enough bound runs) =
+sound (Adopt {after} {file} {whole} {good} {sure} {seen} there shown small first safe enough stays runs) =
     let (_, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
-    let (now, none_) = start_confirms small first there safe shown enough bound runs in
+    let (now, none_) = start_confirms small first there safe shown enough stays runs in
     open_sound (whole, take good (log_in seen)) after
       (omega only (first, ap (λ l. length l) longer, length-append sure more), small) now none_
 sound (GoOn {before} {after} {whole} {log} r _ one two) =
     let ((good, _), _, _, ((file, is, safe), none_)) = sound r in
     open_sound (whole, log) after good (file, one ∙ is, safe) (two ∙ none_)
-sound (Append {before} {after} {outcome} {whole} {room} {first} {log} {bytes} r some_ runs) =
+sound (Append {before} {after} {outcome} {whole} {room} {first} {log} {bytes} r some_ _ runs) =
     let ((good, _), _, _, (holds, none_)) = sound r in
     let ((file, is, safe), names) = append_keeps {whole = whole} {log = log} some_ runs holds in
     let old : Sound after [ (whole, log) ] false =
@@ -230,13 +230,13 @@ sound (Append {before} {after} {outcome} {whole} {room} {first} {log} {bytes} r 
         open_sound (whole, log ++ first ∷ bytes) after
           (omega only (good.0, length-append log (first ∷ bytes)), good.1) now (same ∙ none_))
       old
-sound (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} {seen} r there shown among safe enough bound runs) =
+sound (Start {before} {after} {may} {outcome} {file} {whole} {good} {sure} {seen} r there shown among safe enough stays runs) =
     let (all, log, older, _) = sound r in
     let (first, small) = one_of (whole, sure) may all among in
-    let ((file', is, safe'), names) = start_keeps small first there safe shown enough bound runs in
+    let ((file', is, safe'), names) = start_keeps small first there safe shown enough runs in
     let (_, ((more, longer), _)) = start_reads whole good sure seen file small safe shown enough in
     either outcome after (whole, take good (log_in seen)) may
-      (λ done_. let (now, none_) = start_confirms small first there safe shown enough bound
+      (λ done_. let (now, none_) = start_confirms small first there safe shown enough (stays done_)
             (subst (λ o. Runs (starts (some seen) good) before o after) done_ runs) in
         open_sound (whole, take good (log_in seen)) after
           (omega only (first, ap (λ l. length l) longer, length-append sure more), small) now none_)

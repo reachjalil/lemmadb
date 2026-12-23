@@ -1,10 +1,10 @@
 -- A start as a whole, from the bytes that it reads to its answer.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     Copy, Create, Do, File, Folder, New, Remove, Shown, SyncAll, SyncFolder, Write, worked
 from Rattle.lemma_file.specs.Form use MOST, head, kind, log_in
-from Rattle.lemma_file.specs.History use Has, Safe
+from Rattle.lemma_file.specs.History use Enough, Has, Safe
 from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Confirming use Goes_on, again_confirms, written_again_harmless
 from Rattle.lemma_file.specs.Lemmas.Ends use used_behind
@@ -93,15 +93,12 @@ start_plan : (whole good : ℕ) (sure seen : List ℕ) → (kind seen ≡ Headed
 start_plan whole good sure seen is ((more, longer), _) first =
     start_is seen whole good is (omega only (first, ap (λ l. length l) longer, length-append sure more))
 
-few : (good most : ℕ) (sure log : List ℕ) → good ≤ length sure + most → length (take good log) ≤ length sure + most
-few good most sure log bound = omega only (bound, length-take good log)
-
--- However far a start gets, what no crash took before no crash takes now.
+-- However far a start gets, and however much it takes for good: what no crash took before no crash takes now.
 pub start_keeps : {whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}
     → whole < 2 ^ 64 → whole ≤ length sure → before.log ≡ some file → Safe (whole, sure) file → Shown file seen
-    → length sure ≤ good → good ≤ length sure + MOST → Runs (starts (some seen) good) before outcome after
+    → length sure ≤ good → Runs (starts (some seen) good) before outcome after
     → Holds (whole, sure) after × Fewer before.older after.older
-start_keeps {whole} {good} {sure} {seen} {before} {after} {file} {outcome} small first there safe shown enough bound runs =
+start_keeps {whole} {good} {sure} {seen} {before} {after} {file} {outcome} small first there safe shown enough runs =
     let (is, goes) = start_reads whole good sure seen file small safe shown enough in
     let log = take good (log_in seen) in
     let rest = drop good (log_in seen) in
@@ -109,15 +106,17 @@ start_keeps {whole} {good} {sure} {seen} {before} {after} {file} {outcome} small
     plan_keeps (whole, sure)
       (subst (λ p. Runs p before outcome after) (start_plan whole good sure seen is goes first) runs)
       (opens_harmless (head whole ++ sure) (saves rest next) (saves_harmless (head whole ++ sure) rest next
-        (written_again_harmless MOST whole sure log rest goes first (few good MOST sure (log_in seen) bound))))
+        (written_again_harmless MOST whole sure log rest goes)))
       (file, there, safe)
 
--- And once it says `Done`, no crash takes anything of the log that the engine got, whatever has failed before.
+-- And once it says `Done`, no crash takes anything of the log that the engine got, whatever has failed before, if the
+-- disk had what the start didn't write again.
 pub start_confirms : {whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File}
     → whole < 2 ^ 64 → whole ≤ length sure → before.log ≡ some file → Safe (whole, sure) file → Shown file seen
-    → length sure ≤ good → good ≤ length sure + MOST → Runs (starts (some seen) good) before (Said Done) after
+    → length sure ≤ good → Enough (whole, take good (log_in seen)) file
+    → Runs (starts (some seen) good) before (Said Done) after
     → Holds (whole, take good (log_in seen)) after × (after.older ≡ [])
-start_confirms {whole} {good} {sure} {seen} {before} {after} {file} small first there safe shown enough bound runs =
+start_confirms {whole} {good} {sure} {seen} {before} {after} {file} small first there safe shown enough stays runs =
     let (is, goes) = start_reads whole good sure seen file small safe shown enough in
     let log = take good (log_in seen) in
     let rest = drop good (log_in seen) in
@@ -125,7 +124,9 @@ start_confirms {whole} {good} {sure} {seen} {before} {after} {file} small first 
     let runs = subst (λ p. Runs p before (Said Done) after) (start_plan whole good sure seen is goes first) runs in
     let named = worked SyncFolder (worked Remove before) in
     let (between, same, none_, runs) = saves_worked rest {before = named} (first_worked (first_worked runs tt) tt) refl in
-    let (holds, older) = again_confirms runs goes.0 first (few good MOST sure (log_in seen) bound) (file, same ∙ there, safe) in
+    let inside : whole ≤ length log =
+          omega only (first, ap (λ l. length l) goes.0.1, length-append sure goes.0.0) in
+    let (holds, older) = again_confirms runs inside (same ∙ there) stays in
     (holds, older ∙ none_)
 
 -- ---- 3. A start that refuses
