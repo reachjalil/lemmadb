@@ -317,8 +317,11 @@ class Writer:
             lambda: f"{left} {rng.choice(['', 'NOT '])}BETWEEN {self.literal(kind)} AND {self.literal(kind)}",
         ]
         if kind in TEXTS:
-            pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "\\%", "%\\_%", "", "a", "__%"])
-            ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'")
+            pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "\\%", "%\\_%", "", "a", "__%", "a!%", "!_%", "!!%"])
+            # A pattern can fail if its last sign has nothing behind it.
+            signs = [sign for sign in "!a%_\\" if sign not in re.sub(re.escape(sign) + ".", "", pattern)]
+            escape = rng.choice(["", "", " ESCAPE ''"] + [f" ESCAPE '{sign}'" for sign in signs])
+            ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'{escape}")
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
         if self.can_ask and self.some(0.1):

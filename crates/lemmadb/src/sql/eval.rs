@@ -8,7 +8,7 @@ use super::print::quoted_name;
 use super::run::Work;
 use super::subquery::Sub;
 use super::sums::{md5, sha};
-use super::text::{encoding, formatted, quoted_text, translate};
+use super::text::{encoding, formatted, like_escape, quoted_text, translate};
 use super::types::{
     DateOrder, Math, NUMERIC, Type, check_text, day_of, float, from_float, hex, midnight, moment, numeric, part,
     to_float,
@@ -171,6 +171,8 @@ pub enum Op {
     QuoteName,
     /// `quote_literal`
     QuoteText,
+    /// `like_escape`
+    Escape,
     Encode,
     Decode,
     Md5,
@@ -478,6 +480,7 @@ impl Op {
             }
             (Op::QuoteName, []) => Text(quoted_name(text).into()),
             (Op::QuoteText, []) => Text(quoted_text(text).into()),
+            (Op::Escape, [Text(sign)]) => Text(like_escape(text, check_text(sign)?)?.into()),
             (Op::Decode, [Text(name)]) => Text(encoding(check_text(name)?)?.2(text)?),
             (Op::Translate, [Text(old), Text(new)]) => {
                 Text(translate(text, check_text(old)?, check_text(new)?)?.into())

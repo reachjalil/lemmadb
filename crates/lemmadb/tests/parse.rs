@@ -120,6 +120,8 @@ fn operators_bind_as_in_postgresql() {
         ("a < b IS NOT TRUE", "(a < b) IS NOT TRUE"),
         ("a LIKE b = c", "(a LIKE b) = c"),
         ("a = b LIKE c || d", "a = (b LIKE (c || d))"),
+        ("a LIKE b || c ESCAPE d || e = f", "(a LIKE (b || c) ESCAPE (d || e)) = f"),
+        ("a NOT LIKE b ESCAPE c AND d", "(a NOT LIKE pg_catalog.like_escape(b, c)) AND d"),
         ("a BETWEEN b AND c AND d", "(a BETWEEN b AND c) AND d"),
         ("a BETWEEN b = c AND d + e", "a BETWEEN (b = c) AND (d + e)"),
         ("a + b IN (1) = c", "((a + b) IN (1)) = c"),
@@ -448,7 +450,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT a[1]", 8, "an array"),
         ("CREATE TABLE t (a int[])", 21, "an array"),
         ("SELECT a ~ 'b'", 9, "the operator ~"),
-        ("SELECT a LIKE 'b' ESCAPE 'c'", 18, "ESCAPE"),
         ("SELECT a AT TIME ZONE 'UTC'", 9, "AT TIME ZONE"),
         ("SELECT * FROM t JOIN u USING (a)", 23, "USING"),
         ("UPDATE t SET a = 1 FROM u", 19, "FROM"),
@@ -476,7 +477,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 19] = [
+    let nests: [(usize, Nest); 21] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -487,6 +488,8 @@ fn nothing_is_too_deep_for_the_stack() {
         (199, |n| "(".repeat(n) + "a" + &" OR b)".repeat(n)),
         (199, |n| "a BETWEEN (".repeat(n) + "a" + &") AND a".repeat(n)),
         (199, |n| "a IN (".repeat(n) + "a" + &")".repeat(n)),
+        (199, |n| "a LIKE (".repeat(n) + "a" + &")".repeat(n)),
+        (99, |n| "a LIKE a ESCAPE (".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "CASE WHEN a THEN ".repeat(n) + "a" + &" END".repeat(n)),
         (199, |n| "CAST(".repeat(n) + "a" + &" AS int)".repeat(n)),
         (199, |n| "f(".repeat(n) + "a" + &")".repeat(n)),

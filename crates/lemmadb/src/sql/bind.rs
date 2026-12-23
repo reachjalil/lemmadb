@@ -231,6 +231,8 @@ const FUNCTIONS: &[Function] = &[
     ("length", &[Text], Int4, Op::Length),
     ("length", &[Bytea], Int4, Op::Size(1)),
     ("length", &[Bytea, Text], Int4, Op::Missing),
+    ("like_escape", &[Text, Text], Text, Op::Escape),
+    ("like_escape", &[Bytea, Bytea], Bytea, Op::Missing),
     ("lower", &[Text], Text, Op::Lower),
     ("lpad", &[Text, Int4], Text, Op::Pad(true)),
     ("lpad", &[Text, Int4, Text], Text, Op::Pad(true)),

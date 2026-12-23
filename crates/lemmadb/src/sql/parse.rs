@@ -1628,7 +1628,7 @@ impl Parser<'_> {
         let node = match self.phrase("in|between") {
             Some("in") => self.one_of(left, not),
             Some(_) => self.between(left, not),
-            None => self.like(left, not),
+            None => self.like(left, not, at),
         };
         self.node(at, node?)
     }
@@ -1662,12 +1662,16 @@ impl Parser<'_> {
         Ok(Node::Between(left, low, Box::new(self.operators(MATCH + 1)?), not))
     }
 
-    fn like(&mut self, left: Box<Expr>, not: bool) -> Parsed<Node> {
+    /// As in PostgreSQL, `a LIKE b ESCAPE c` is `a LIKE like_escape(b, c)`.
+    fn like(&mut self, left: Box<Expr>, not: bool, at: usize) -> Parsed<Node> {
         let any_case = self.is("ilike");
         self.expect("like|ilike")?;
-        let pattern = Box::new(self.operators(MATCH + 1)?);
-        self.without("escape")?;
-        Ok(Node::Like(left, pattern, not, any_case))
+        let mut pattern = self.operators(MATCH + 1)?;
+        if self.eat("escape") {
+            let args = vec![pattern, self.operators(MATCH + 1)?];
+            pattern = self.function(Name::special("like_escape", at), args)?;
+        }
+        Ok(Node::Like(left, Box::new(pattern), not, any_case))
     }
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.
@@ -1907,7 +1911,7 @@ impl Parser<'_> {
         let mut args = if self.eat("from") { self.list(Self::expr)? } else { Vec::new() };
         args.extend(characters);
         self.expect(")")?;
-        self.function(Name::new(name, at), args)
+        self.function(Name::special(name, at), args)
     }
 
     /// `EXTRACT(year FROM born)`, which is the function `"extract"('year', born)`
@@ -1922,7 +1926,7 @@ impl Parser<'_> {
         self.expect("from")?;
         let args = vec![unit, self.expr()?];
         self.expect(")")?;
-        self.function(Name::new("extract", at), args)
+        self.function(Name::special("extract", at), args)
     }
 
     /// `position('b' IN name)`, which is the function `"position"(name, 'b')`
@@ -1933,7 +1937,7 @@ impl Parser<'_> {
         self.expect("in")?;
         let args = vec![self.operators(MATCH + 1)?, part];
         self.expect(")")?;
-        self.function(Name::new("position", at), args)
+        self.function(Name::special("position", at), args)
     }
 
     fn function(&mut self, name: Name, args: Vec<Expr>) -> Parsed<Expr> {
@@ -1955,12 +1959,11 @@ impl Parser<'_> {
 
     /// `PLACING b FROM 2 FOR 3` inside of `overlay(a PLACING b FROM 2 FOR 3)`, which is `overlay(a, b, 2, 3)`
     fn placing(&mut self, args: &mut Vec<Expr>) -> Parsed<()> {
-        if self.eat("placing") {
-            args.push(self.expr()?);
-            self.expect("from")?;
-            args.push(self.expr()?);
-            args.extend(self.optional("for")?);
-        }
+        self.expect("placing")?;
+        args.push(self.expr()?);
+        self.expect("from")?;
+        args.push(self.expr()?);
+        args.extend(self.optional("for")?);
         Ok(())
     }
 
@@ -1976,10 +1979,13 @@ impl Parser<'_> {
                 self.eat("all");
             }
             call.args = self.list(Self::expr)?;
-            match &call.name.text[..] {
-                "substring" if call.args.len() == 1 => self.span(&mut call.args)?,
-                "overlay" if call.args.len() == 1 => self.placing(&mut call.args)?,
-                _ => {}
+            if call.args.len() == 1 && call.name.schema.is_none() && self.is("for|from|placing") {
+                match &call.name.text[..] {
+                    "substring" => self.span(&mut call.args)?,
+                    "overlay" => self.placing(&mut call.args)?,
+                    _ => {}
+                }
+                call.name = Name::special(&call.name.text, at);
             }
         }
         self.without("for|from|order by|similar")?;

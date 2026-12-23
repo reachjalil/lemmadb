@@ -299,6 +299,7 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `'b' IN ('a', 'b')` | `t` |
 | `'Banana' LIKE 'B_n%'` | `t` |
 | `'Banana' ILIKE '%AN%'` | `t` |
+| `'100%' LIKE '100!%' ESCAPE '!'` | `t` |
 | `NULL IS NULL` | `t` |
 | `(1 > 2) IS NOT TRUE` | `t` |
 | `1 IS DISTINCT FROM NULL` | `t` |

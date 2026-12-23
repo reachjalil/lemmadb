@@ -20,6 +20,12 @@ impl Name {
         Name { text: text.into(), at, schema: None }
     }
 
+    /// A function that is called with words of the grammar, as in `trim(BOTH FROM a)`. PostgreSQL's messages show its
+    /// schema then.
+    pub fn special(text: &str, at: usize) -> Name {
+        Name::new(text, at).of(Name::new("pg_catalog", at))
+    }
+
     /// The same with the name of its schema in front of it
     pub fn of(self, schema: Name) -> Name {
         Name { at: schema.at, schema: Some(schema.text), ..self }

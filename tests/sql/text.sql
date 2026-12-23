@@ -29,6 +29,37 @@ SELECT 'aab' LIKE '%ab', 'aXbXc' LIKE 'a%b%c', 'mississippi' LIKE '%iss%ip%', 'a
 SELECT '100%' LIKE '100\%', '1000' LIKE '100\%', 'a_c' LIKE 'a\_c', 'abc' LIKE 'a\_c', 'a\c' LIKE 'a\\c', 'abc' LIKE '\abc';
 SELECT 'abcd' LIKE 'abc\';
 
+-- ESCAPE names another character for that, or none.
+SELECT 'a%b' LIKE 'a!%b' ESCAPE '!', 'axb' LIKE 'a!%b' ESCAPE '!', 'axb' NOT LIKE 'a!%b' ESCAPE '!', 'A_B' ILIKE 'a!_b' ESCAPE '!', 'A_B' NOT ILIKE 'a!_b' ESCAPE '!';
+SELECT 'a\b' LIKE 'a\b' ESCAPE '', 'a\xb' LIKE 'a\%b' ESCAPE '', 'a%b' LIKE 'a\%b' ESCAPE '', 'a%b' LIKE 'a\%b' ESCAPE '\', 'a\b' LIKE 'a\b' ESCAPE '!', 'a\b' LIKE 'a!\b' ESCAPE '!';
+SELECT 'a!' LIKE 'a!!' ESCAPE '!', 'é%' LIKE 'éé%' ESCAPE 'é', '%' LIKE '%%' ESCAPE '%', 'x' LIKE '%%' ESCAPE '%', 'AB' ILIKE 'aab' ESCAPE 'a', 'AB' ILIKE 'aab' ESCAPE 'A';
+SELECT 'a' LIKE 'a' ESCAPE NULL, NULL LIKE 'a' ESCAPE '!', 'a' LIKE NULL ESCAPE '!', 'a%'::char(4) LIKE 'a!%  '::char(5) ESCAPE '!', 'a%'::char(4) LIKE 'a!%  ' ESCAPE '!'::char(3);
+SELECT 'a%' LIKE 'a' || '!%' ESCAPE '!' || '' AND true, 'a%' LIKE 'a!%' ESCAPE '!' = true, NOT 'a%' LIKE 'a!%' ESCAPE '!' IS NULL;
+SELECT id FROM word WHERE w LIKE 'app!%' ESCAPE '!' OR w LIKE 'xap%' ESCAPE 'x' ORDER BY id;
+SELECT 'a' LIKE 'a!' ESCAPE '!', 'ab' LIKE 'a!' ESCAPE '!';
+SELECT 'a' LIKE 'a' ESCAPE 'ab';
+SELECT 'x' LIKE 'x' ESCAPE;
+SELECT 'x' LIKE 'x' ESCAPE 'a' ESCAPE 'b';
+SELECT 5 LIKE '5' ESCAPE '!';
+SELECT like_escape('a!%b\', '!'), like_escape('a!', '!'), like_escape('a!\', '!'), like_escape('a%', ''), like_escape('a', NULL);
+SELECT like_escape('a', 'ab');
+SELECT like_escape(1, 'a');
+
+-- Whoever calls a function with other words than its name sees its schema in the message.
+SELECT 'a' NOT LIKE 'a' ESCAPE 1;
+SELECT trim(1);
+SELECT btrim(1);
+SELECT position(1 IN 2);
+SELECT extract(year FROM 1);
+SELECT extract(year FROM '2024-01-01');
+SELECT substring(1 FROM 2);
+SELECT substring(1, 2);
+SELECT overlay('a' PLACING 1 FROM 1);
+SELECT overlay('a', 1, 1);
+SELECT overlay('a' FROM 1);
+SELECT pg_catalog.overlay('a' PLACING 'b' FROM 1);
+SELECT pg_catalog.overlay('abc', 'x', 2), pg_catalog.like_escape('a!%', '!'), pg_catalog.btrim(' a ');
+
 -- LIKE minds capitals, and ILIKE doesn't.
 SELECT 'Banana' LIKE 'b%', 'Banana' ILIKE 'b%', 'Banana' NOT LIKE 'b%', 'Banana' NOT ILIKE 'b%';
 SELECT id FROM word WHERE w LIKE 'app%' ORDER BY id;

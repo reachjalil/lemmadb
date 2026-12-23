@@ -90,6 +90,22 @@ pub fn translate(text: &str, old: &str, new: &str) -> Result<String, Error> {
     Ok(all.collect())
 }
 
+/// The pattern as LIKE reads it, with `\` for its own escape character. There is none if `sign` is empty.
+pub fn like_escape(pattern: &str, sign: &str) -> Result<String, Error> {
+    if sign.chars().count() > 1 {
+        let hint = "Escape string must be empty or one character.";
+        return Err(Error::new("22025", "invalid escape string").hint(hint));
+    }
+    let (mut all, mut letters) = (String::new(), pattern.chars());
+    while let Some(letter) = letters.next() {
+        // What comes behind the sign stands for itself, and so does any `\`.
+        let is_sign = sign.starts_with(letter);
+        all.extend((is_sign || letter == '\\').then_some('\\'));
+        all.extend(if is_sign { letters.next() } else { Some(letter) });
+    }
+    Ok(all)
+}
+
 type Encoding = (&'static str, fn(&[u8]) -> Result<String, Error>, fn(&str) -> Result<Vec<u8>, Error>);
 
 /// The texts that bytes can become: a name, what `encode` does, and what `decode` does
