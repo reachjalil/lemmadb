@@ -18,7 +18,8 @@ use crate::sql::Login;
 use crate::sql::ast::{DatabaseAction, Name};
 use crate::store::{CancelToken, Limits};
 use crate::{Connection, Database, Error, wire};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -108,17 +109,6 @@ impl Names {
             .detail("Its tables are older than names. The first client that reads or writes one gives it its name.")
             .hint("Let your program connect first, or read a table with the right name."))
     }
-
-    /// PostgreSQL's error for a name that no database has
-    fn unknown(&self, name: &str) -> Error {
-        let mut hint = format!("To make this one, connect to \"{ALWAYS}\" and use CREATE DATABASE.");
-        if let Some(first) = &self.first {
-            let (old, new) = (Name::new(first, 0), Name::new(name, 0));
-            let rename = format!("ALTER DATABASE {old} RENAME TO {new} sets that right.");
-            hint = format!("There is \"{first}\". {hint} If \"{first}\" got its name by mistake, {rename}");
-        }
-        Error::new("3D000", format!("database \"{name}\" does not exist")).hint(hint)
-    }
 }
 
 impl Databases {
@@ -171,7 +161,7 @@ impl Databases {
             // If the log of a database is lost, nobody should take the first one for it.
             None if names.first.is_none() && !self.folder_of(name).join("name").try_exists()? => self.folder.clone(),
             None if name == ALWAYS => self.make(name)?,
-            None => return Err(names.unknown(name)),
+            None => return Err(self.unknown(&names, name)),
         };
         let is_settled = AtomicBool::new(names.first.is_some() || folder != self.folder);
         let home = names.homes.entry(folder.clone()).or_default().clone();
@@ -189,6 +179,39 @@ impl Databases {
         }
         let folder = self.folder_of(name);
         Ok(folder.join("log").try_exists()?.then_some(folder))
+    }
+
+    /// The names of all databases. While the first one has none, whoever is in there has one for it.
+    fn list(&self, names: &Names) -> Result<BTreeSet<String>, Error> {
+        let seats = names.seats.iter().filter_map(Weak::upgrade).filter(|seat| seat.check().is_ok());
+        let mut all: BTreeSet<String> = seats.map(|seat| seat.name.clone()).collect();
+        all.extend(names.first.clone().into_iter().chain([ALWAYS.to_string()]));
+        let others = match fs::read_dir(self.folder.join("databases")) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(all),
+            others => others?,
+        };
+        for folder in others {
+            let folder = folder?.path();
+            // Anything can lie there, also a file that somebody has left.
+            let name = folder.file_name().and_then(OsStr::to_str).and_then(name_of);
+            all.extend(name.filter(|name| self.find(names, name).is_ok_and(|found| found == Some(folder))));
+        }
+        Ok(all)
+    }
+
+    /// PostgreSQL's error for a name that no database has
+    fn unknown(&self, names: &Names, name: &str) -> Error {
+        let all = match self.list(names) {
+            Ok(all) => Vec::from_iter(all.iter().map(|name| format!("\"{name}\""))).join(", "),
+            Err(error) => return error,
+        };
+        let make = format!("To make this one, connect to \"{ALWAYS}\" and use CREATE DATABASE.");
+        let mut hint = format!("This server has {all}. {make}");
+        if let Some(first) = &names.first {
+            let rename = format!("ALTER DATABASE {} RENAME TO {}", Name::new(first, 0), Name::new(name, 0));
+            hint += &format!(" If \"{first}\" got its name by mistake, {rename} sets that right.");
+        }
+        Error::new("3D000", format!("database \"{name}\" does not exist")).hint(hint)
     }
 
     /// Where the database with this name is, if it isn't the first one. A Mac takes `Shop` and `shop` for the same, and
@@ -231,7 +254,7 @@ impl Databases {
         // Any name will do for an empty database without one, and `postgres` for one that nobody has asked for yet. So
         // both are there, and DROP has nothing to do.
         if folder.is_none() && (new.is_some() || names.first.is_some() && name != ALWAYS) {
-            return Err(names.unknown(name));
+            return Err(self.unknown(names, name));
         }
         new.map_or(Ok(()), |new| self.check_new(names, new))?;
         if new.is_none() && me.name == name {
@@ -391,7 +414,7 @@ pub(crate) fn act(
         DatabaseAction::SetUtc => {
             let names = seat.all.names();
             if seat.name != name.text && seat.all.find(&names, &name.text)?.is_none() {
-                return Err(names.unknown(&name.text));
+                return Err(seat.all.unknown(&names, &name.text));
             }
         }
     }
@@ -435,6 +458,18 @@ fn clear(folder: &Path) -> io::Result<()> {
     // The rest is no database any more.
     let _ = fs::remove_dir_all(folder);
     Ok(())
+}
+
+/// The name whose folder is called like this. It goes the other way than [`Databases::folder_of`].
+fn name_of(folder: &str) -> Option<String> {
+    let mut parts = folder.split('%');
+    let mut name = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let (byte, rest) = part.split_at_checked(2)?;
+        name.push(u8::from_str_radix(byte, 16).ok()?);
+        name.extend(rest.as_bytes());
+    }
+    String::from_utf8(name).ok()
 }
 
 /// The name of the database in this folder, if it has one yet

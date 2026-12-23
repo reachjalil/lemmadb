@@ -140,20 +140,21 @@ impl Client {
     fn whole_answers(&mut self) -> Result<String, String> {
         let mut lines = Vec::new();
         while let Some((kind, body)) = self.message() {
-            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end_matches('\0').to_string();
-            let field = |letter| {
-                let mut fields = body.split(|byte| *byte == 0);
-                fields.find(|it| it.first() == Some(&letter)).map_or(String::new(), |it| text(&it[1..]))
-            };
             match kind {
                 b'Z' => return Ok(lines.join("\n")),
                 b'D' => lines.push(row(&body)),
-                b'C' => lines.push(text(&body)),
-                b'E' | b'N' => lines.push(format!("{} {} {}", field(b'S'), field(b'C'), field(b'M'))),
+                b'C' => lines.push(String::from_utf8_lossy(&body).trim_end_matches('\0').to_string()),
+                b'E' | b'N' => lines.push(b"SCM".map(|letter| field(&body, letter)).join(" ")),
                 _ => {}
             }
         }
         Err(lines.join("\n"))
+    }
+
+    /// The hint of the next error
+    fn hint(&mut self) -> String {
+        let mut messages = std::iter::from_fn(|| self.message());
+        messages.find(|(kind, _)| *kind == b'E').map(|(_, body)| field(&body, b'H')).expect("an error")
     }
 
     fn message(&mut self) -> Option<(u8, Vec<u8>)> {
@@ -169,6 +170,12 @@ impl Client {
         self.0.shutdown(Shutdown::Write).unwrap();
         self.answers().contains("57P01")
     }
+}
+
+/// What an error or a notice has under this letter
+fn field(body: &[u8], letter: u8) -> String {
+    let found = body.split(|byte| *byte == 0).find(|it| it.first() == Some(&letter));
+    found.map_or(String::new(), |it| String::from_utf8_lossy(&it[1..]).into_owned())
 }
 
 /// The values of a row in text, with bars between them
@@ -627,6 +634,36 @@ fn a_first_name_can_be_changed() {
         drop(server);
         server = Server::start(&folder);
     }
+}
+
+/// Whoever has a wrong name hears of the right ones, whatever their folders are called.
+#[test]
+fn a_wrong_name_hears_which_databases_there_are() {
+    let folder = place("list");
+    let server = Server::start(&folder);
+    let make = "To make this one, connect to \"postgres\" and use CREATE DATABASE.";
+    let (mut shop, mut me) = (server.connect("shop"), server.connect("me"));
+    me.send("ALTER DATABASE nothing RENAME TO other");
+    // The first database has no name yet, and these two are in there by theirs.
+    assert_eq!(me.hint(), format!("This server has \"me\", \"postgres\", \"shop\". {make}"));
+    drop(me);
+    assert_eq!(shop.ask(TABLE), "CREATE TABLE");
+    let mut boss = server.connect("postgres");
+    for name in ["Shop", "a/b", "50%", "..", "é", "gone"] {
+        assert_eq!(boss.ask(&format!("CREATE DATABASE \"{name}\"")), "CREATE DATABASE");
+    }
+    assert_eq!(boss.ask("DROP DATABASE gone; "), "DROP DATABASE");
+    assert_eq!(boss.ask("ALTER DATABASE \"a/b\" RENAME TO \"c/d\""), "ALTER DATABASE");
+    // A crash leaves the first of these. Nobody can reach the others by a name.
+    for (left, file) in [("half", "log.new"), ("Other", "log"), ("%2", "log"), ("%zz", "log"), ("%ff", "log")] {
+        fs::create_dir_all(folder.join("databases").join(left)).unwrap();
+        fs::write(folder.join("databases").join(left).join(file), "").unwrap();
+    }
+    fs::write(folder.join("databases/notes"), "").unwrap();
+    let all = "\"..\", \"50%\", \"Shop\", \"c/d\", \"postgres\", \"shop\", \"é\"";
+    let rename = "If \"shop\" got its name by mistake, ALTER DATABASE shop RENAME TO \"SHOP\" sets that right.";
+    let hint = Client::hello(&server.address, "SHOP").unwrap().hint();
+    assert_eq!(hint, format!("This server has {all}. {make} {rename}"));
 }
 
 /// Whoever looks into an older database with a tool can give it a wrong name, and is in there then.

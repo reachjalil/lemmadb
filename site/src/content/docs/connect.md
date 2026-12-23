@@ -71,7 +71,7 @@ The folder holds one database, and at first it has no name. The first client tha
 ```console run terminal=2
 $ psql -h 127.0.0.1 shpo
 psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "shpo" does not exist
-HINT:  There is "shop". To make this one, connect to "postgres" and use CREATE DATABASE. If "shop" got its name by mistake, ALTER DATABASE shop RENAME TO shpo sets that right.
+HINT:  This server has "postgres", "shop". To make this one, connect to "postgres" and use CREATE DATABASE. If "shop" got its name by mistake, ALTER DATABASE shop RENAME TO shpo sets that right.
 $ psql -h 127.0.0.1 postgres -c "CREATE DATABASE shop_test"
 CREATE DATABASE
 $ psql -h 127.0.0.1 shop_test -c "SELECT * FROM item"
