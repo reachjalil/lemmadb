@@ -18,7 +18,7 @@ is judged, and an issue first saves two people from doing the same.
 | [6](#6-copy) | `COPY` | SQL and protocol |
 | [7](#7-passwords) | Passwords | Protocol |
 | [8](#8-for-update) | `SELECT .. FOR UPDATE` | Engine, with a theorem |
-| [9](#9-max-through-an-index) | `max(a)` without reading the table | SQL, with a theorem |
+| [9](#9-like-through-an-index) | `LIKE 'ab%'` without reading the table | SQL, with a theorem |
 | [10](#10-savepoints-in-sql) | `SAVEPOINT` | SQL. The engine has it |
 
 ## 1. json
@@ -167,26 +167,26 @@ answers, with 55P03 for NOWAIT and the refusals with DISTINCT, GROUP BY and aggr
 ./check bugs lemma_core, ./check proofs and ./check postgres pass.
 ```
 
-## 9. max through an index
+## 9. LIKE through an index
 
 ```text
-Read AGENTS.md and skills/state-a-theorem/SKILL.md. Let LemmaDB answer SELECT max(a) FROM t, and min(a), from an
-index on a. Today `total` in crates/lemmadb/src/sql/select.rs gives every row to `min_max` of
-engine/lemma_exec, and EXPLAIN shows a Seq Scan.
+Read AGENTS.md and skills/state-a-theorem/SKILL.md. Let LemmaDB answer WHERE name LIKE 'ab%' from an index on name.
+Today `pred` in crates/lemmadb/src/sql/select.rs has no words for LIKE that the engine knows, so every row is read, and
+EXPLAIN shows a Seq Scan.
 
-The greatest value is in the first row of ORDER BY a DESC LIMIT 1 WHERE a IS NOT NULL, and `query` in
-engine/lemma_core/src/plan.rt reads only the end of an index for that. So the engine's code can stay as it is, and
-what is missing is the theorem that both are the same, and its use in SQL.
+Texts are in the order of their bytes here. So those that begin with ab are the ones from 'ab' on and before 'ac', and
+the engine finds such a range in an index already. Its code can stay as it is, and what is missing is the theorem that
+this is the right range, and its use in SQL.
 
-What is hard: the WHERE of the query stays and gets one more condition. min and max together are two such
-queries, and both have to see the same snapshot. With no row left the answer is NULL and not no row. Do it only if
-each aggregate is a min or max of a plain column of one table, without GROUP BY, since count(*) beside them has to
-read everything anyway. A condition that can give an error has to give the same one as before.
+What is hard: the beginning ends at the first % or _, and behind a \ the next character means itself. With more behind
+the beginning, as in 'ab%c', each row of the range is still asked for the whole pattern. The last byte and one more need
+not be a text in UTF-8, but the engine only compares bytes. The pattern can be a parameter. NOT LIKE and ILIKE stay as
+they are, and so does a pattern that has no beginning.
 
-Done means: a theorem in engine/lemma_exec/specs/Lemmas/Totals.antt says it about `min_max` and `sort_by`, for
-every list of rows, and a claim in proofs/claims.json rests on it. EXPLAIN names the index,
-tests/random_statements.py makes such queries, and tests/sql/aggregates.sql has PostgreSQL's own answers for an
-empty table, only NULLs, and rows that the same transaction has just changed. ./check, ./check proofs and
+Done means: a theorem in engine/lemma_row/specs/Lemmas says that bytes are in this range exactly if they begin with the
+given ones, for any bytes and any beginning but the empty one, and a claim in proofs/claims.json rests on it. EXPLAIN
+names the index, tests/random_statements.py makes such patterns, and tests/sql/indexes.sql has PostgreSQL's own answers
+for patterns with \, with _ and with characters of several bytes, and for NULL. ./check, ./check proofs and
 ./check postgres pass.
 ```
 
