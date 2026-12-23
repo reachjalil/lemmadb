@@ -67,7 +67,7 @@ ${visible}
 
 In the contract, "status.now" and "snap.now" are the values of those arguments when the function is called. "seen" asks whether a transaction had committed when the snapshot was taken, or is the snapshot's own. The part in braces after "ensures" is the contract: the result equals the mathematical definition specs.visible. The theorems are about that definition. The Rattle compiler is what can prove that the code matches it. A proof can be right while the contract says too little, so a contract has to be read by people.
 
-Limits to mention. It is young and unfinished, and data that matters doesn't belong in it. All rows are in memory, a start reads the whole log, and one statement runs at a time. Rattle itself is an unmaintained research preview, and its authors say that its compiler and its checker have known holes.
+Limits to mention. It is young and unfinished, and data that matters doesn't belong in it. All rows are in memory, a start reads the whole log, and one statement at a time writes. Rattle itself is an unmaintained research preview, and its authors say that its compiler and its checker have known holes.
 
 ${parts.join('\n\n')}
 

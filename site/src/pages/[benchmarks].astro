@@ -184,8 +184,9 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
           <ul>
             {manyReads.length > 0 && (
               <li>
-                <b>Many clients that read.</b> The engine does one statement at a time, so more clients wait in a line.
-                PostgreSQL and SQLite read for several of them at once.
+                <b>Many clients that read.</b> When this was measured, the engine did one statement at a time, so more clients
+                waited in a line. PostgreSQL and SQLite read for several of them at once. LemmaDB now does so too, and that isn’t
+                measured here.
               </li>
             )}
             {oneCommits.length > 0 && (

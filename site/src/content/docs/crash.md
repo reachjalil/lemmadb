@@ -62,7 +62,7 @@ Nobody has tested LemmaDB by cutting the power of a real machine yet. A test doe
 
 When a write to the log fails, nobody can know how much of it reached the disk. So LemmaDB doesn't guess and stops there. The commit gets an error which says that it is unknown whether the transaction was committed. Each statement after it gets an error too, with the code `53100` for a full disk and `58030` for other trouble. A server ends then, with status 1, so that whatever watches over it can start it again. Make room, and start the program again. All that had been answered is there. After a flush that failed, the system can go on showing bytes that the disk never got. So a start writes the end of the log again, up to 64 MiB of it, before it answers anybody.
 
-A server ends in the same way if a mistake in LemmaDB breaks off a statement in the middle, since that can leave a half-made change in memory. The other clients get the code `XX000` until then. The log has nothing of that change, so the next start finds what had been answered.
+A server ends in the same way if a mistake in LemmaDB breaks off a statement that writes, since that can leave a half-made change in memory. The other clients get the code `XX000` until then. The log has nothing of that change, so the next start finds what had been answered. If the mistake breaks off a statement that only reads, nothing has changed. Then only the connection of that client ends, its open transaction is rolled back, and all others go on.
 
 The shorter log that LemmaDB writes from time to time is another matter. It needs room for a second log, and if there is none, the old one stays and the work goes on.
 

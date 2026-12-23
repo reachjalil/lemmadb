@@ -725,10 +725,10 @@
       "id": "one-call-at-a-time",
       "area": "isolation",
       "label": "trusted",
-      "says": "The engine gets one call at a time, as the theorems assume.",
-      "means": "The Rust around it keeps the engine behind one lock, for a whole statement unless that has to wait; tests with several sessions exercise that lock, and no theorem is about it.",
+      "says": "No call changes the engine while another one is at it, as the theorems assume.",
+      "means": "The Rust around it keeps the engine behind one lock. Whoever changes something has it alone, for a whole statement unless that has to wait. Statements that only read share it, and nothing changes meanwhile. Tests with several sessions exercise that lock, and no theorem is about it.",
       "theorems": [],
-      "tests": ["crates/lemmadb/src/store.rs"]
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/waiting.rs"]
     },
     {
       "id": "sql-types",

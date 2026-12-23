@@ -91,10 +91,11 @@ money came or went, there is no result.
   others keep in memory only what they use.
 - **It reads its whole log to open.** That takes longer the more there is, and rows that have changed count each
   time until LemmaDB writes a shorter log. PostgreSQL reads what was written since its last checkpoint.
-- **One statement at a time.** Sessions share one engine, and a statement has it alone while it runs. Only what is
-  around it, such as the protocol, goes on at the same time. So in the first published result 16 clients of the server
-  read 2.7 times as much as one, and with PostgreSQL 4 times. Inside one program 16 threads read less than one alone.
-  One long query makes everybody wait. PostgreSQL and SQLite use all processors for reads.
+- **One statement at a time writes.** Statements that only read share the engine and run side by side, but one that
+  writes has it alone. So a write waits for a long query that is under way, and queries that come after that write can
+  wait too. PostgreSQL's readers and writers don't wait for each other. When the first two results were measured, a query
+  had the engine alone as well. In the first, 16 clients of the server read 2.7 times as much as one, and with PostgreSQL
+  4 times. Inside one program 16 threads read less than one alone.
 - **Some answers wait for a commit of others that is still on its way to the disk.** A query outside a transaction
   shows what the disk has already, so it waits for nothing. But a transaction that has written sees the newest state.
   If the rows of an answer aren't on the disk yet, the answer waits for that flush, also if the transaction has
