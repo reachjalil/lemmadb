@@ -991,3 +991,124 @@ date[] | {2024-02-30} | 22008 date/time field value out of range: "2024-02-30"
 timestamp[] | {2024-02-29 12:30,"2024-02-29 12:30:01.5"} | {"2024-02-29 12:30:00","2024-02-29 12:30:01.5"} | \x00000001000000000000045a0000000200000001000000080002b5832fc1e200000000080002b5832fd8c560
 timestamptz[] | {2024-02-29 12:30+02} | {"2024-02-29 10:30:00+00"} | \x0000000100000000000004a00000000100000001000000080002b581829a9a00
 float8[] | {1.5,1e100,NaN,-Infinity} | {1.5,1e+100,NaN,-Infinity} | \x0000000100000000000002bd0000000400000001000000083ff80000000000000000000854b249ad2594c37d000000087ff800000000000000000008fff0000000000000
+
+json | null | null | \x6e756c6c
+json | true | true | \x74727565
+json |  false  |  false  | \x2066616c736520
+json | 0 | 0 | \x30
+json | -0 | -0 | \x2d30
+json | -0.0 | -0.0 | \x2d302e30
+json | 1.50 | 1.50 | \x312e3530
+json | 1e3 | 1e3 | \x316533
+json | 1E-3 | 1E-3 | \x31452d33
+json | 1.10e2 | 1.10e2 | \x312e31306532
+json | 123456789012345678901234567890.1234567890 | 123456789012345678901234567890.1234567890 | \x3132333435363738393031323334353637383930313233343536373839302e31323334353637383930
+json | 0.00000001 | 0.00000001 | \x302e3030303030303031
+json | "" | "" | \x2222
+json | "a" | "a" | \x226122
+json | "\"\\\/\b\f\n\r\t" | "\"\\\/\b\f\n\r\t" | \x225c225c5c5c2f5c625c665c6e5c725c7422
+json | "\u00e9\u20ac" | "\u00e9\u20ac" | \x225c75303065395c753230616322
+json | "\ud834\udd1e" | "\ud834\udd1e" | \x225c75643833345c756464316522
+json | "é漢字𝄞" | "é漢字𝄞" | \x22c3a9e6bca2e5ad97f09d849e22
+json | "\u007f\u0001" | "\u007f\u0001" | \x225c75303037665c753030303122
+json | [] | [] | \x5b5d
+json | {} | {} | \x7b7d
+json | ␉[ 1 ,2,␊[ ] , { } ]␍ | ␉[ 1 ,2,␊[ ] , { } ]␍ | \x095b2031202c322c0a5b205d202c207b207d205d0d
+json | {"b":1,"a":2,"aa":3,"b":4} | {"b":1,"a":2,"aa":3,"b":4} | \x7b2262223a312c2261223a322c226161223a332c2262223a347d
+json | {"a\nb":{"c":[1.0,1.00,{"":null}]}} | {"a\nb":{"c":[1.0,1.00,{"":null}]}} | \x7b22615c6e62223a7b2263223a5b312e302c312e30302c7b22223a6e756c6c7d5d7d7d
+json |  | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+json |   | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+json | nul | 22P02 invalid input syntax for type json | Token "nul" is invalid.
+json | True | 22P02 invalid input syntax for type json | Token "True" is invalid.
+json | 'a' | 22P02 invalid input syntax for type json | Token "'" is invalid.
+json | "a | 22P02 invalid input syntax for type json | Token ""a" is invalid.
+json | "a␉b" | 22P02 invalid input syntax for type json | Character with value 0x09 must be escaped.
+json | "\x" | 22P02 invalid input syntax for type json | Escape sequence "\x" is invalid.
+json | "\u12g4" | 22P02 invalid input syntax for type json | "\u" must be followed by four hexadecimal digits.
+json | "\ud834" | "\ud834" | \x225c756438333422
+json | "\udd1e" | "\udd1e" | \x225c756464316522
+json | "\u0000" | "\u0000" | \x225c753030303022
+json | 01 | 22P02 invalid input syntax for type json | Token "01" is invalid.
+json | 1. | 22P02 invalid input syntax for type json | Token "1." is invalid.
+json | 1e | 22P02 invalid input syntax for type json | Token "1e" is invalid.
+json | - | 22P02 invalid input syntax for type json | Token "-" is invalid.
+json | +1 | 22P02 invalid input syntax for type json | Token "+" is invalid.
+json | [1 | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+json | [1,] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+json | [,1] | 22P02 invalid input syntax for type json | Expected JSON value, but found ",".
+json | [1 2] | 22P02 invalid input syntax for type json | Expected "," or "]", but found "2".
+json | {"a"} | 22P02 invalid input syntax for type json | Expected ":", but found "}".
+json | {"a":} | 22P02 invalid input syntax for type json | Expected JSON value, but found "}".
+json | {"a":1,} | 22P02 invalid input syntax for type json | Expected string, but found "}".
+json | {a:1} | 22P02 invalid input syntax for type json | Token "a" is invalid.
+json | {1:1} | 22P02 invalid input syntax for type json | Expected string or "}", but found "1".
+json | {"a":1 "b":2} | 22P02 invalid input syntax for type json | Expected "," or "}", but found ""b"".
+json | 1 2 | 22P02 invalid input syntax for type json | Expected end of input, but found "2".
+json | ] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+json | [1} | 22P02 invalid input syntax for type json | Expected "," or "]", but found "}".
+json | NaN | 22P02 invalid input syntax for type json | Token "NaN" is invalid.
+json | 1/2 | 22P02 invalid input syntax for type json | Token "/" is invalid.
+jsonb | null | null | \x016e756c6c
+jsonb | true | true | \x0174727565
+jsonb |  false  | false | \x0166616c7365
+jsonb | 0 | 0 | \x0130
+jsonb | -0 | 0 | \x0130
+jsonb | -0.0 | 0.0 | \x01302e30
+jsonb | 1.50 | 1.50 | \x01312e3530
+jsonb | 1e3 | 1000 | \x0131303030
+jsonb | 1E-3 | 0.001 | \x01302e303031
+jsonb | 1.10e2 | 110 | \x01313130
+jsonb | 123456789012345678901234567890.1234567890 | 123456789012345678901234567890.1234567890 | \x013132333435363738393031323334353637383930313233343536373839302e31323334353637383930
+jsonb | 0.00000001 | 0.00000001 | \x01302e3030303030303031
+jsonb | "" | "" | \x012222
+jsonb | "a" | "a" | \x01226122
+jsonb | "\"\\\/\b\f\n\r\t" | "\"\\/\b\f\n\r\t" | \x01225c225c5c2f5c625c665c6e5c725c7422
+jsonb | "\u00e9\u20ac" | "é€" | \x0122c3a9e282ac22
+jsonb | "\ud834\udd1e" | "𝄞" | \x0122f09d849e22
+jsonb | "é漢字𝄞" | "é漢字𝄞" | \x0122c3a9e6bca2e5ad97f09d849e22
+jsonb | "\u007f\u0001" | "\u0001" | \x01227f5c753030303122
+jsonb | [] | [] | \x015b5d
+jsonb | {} | {} | \x017b7d
+jsonb | ␉[ 1 ,2,␊[ ] , { } ]␍ | [1, 2, [], {}] | \x015b312c20322c205b5d2c207b7d5d
+jsonb | {"b":1,"a":2,"aa":3,"b":4} | {"a": 2, "b": 4, "aa": 3} | \x017b2261223a20322c202262223a20342c20226161223a20337d
+jsonb | {"a\nb":{"c":[1.0,1.00,{"":null}]}} | {"a\nb": {"c": [1.0, 1.00, {"": null}]}} | \x017b22615c6e62223a207b2263223a205b312e302c20312e30302c207b22223a206e756c6c7d5d7d7d
+jsonb |  | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+jsonb |   | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+jsonb | nul | 22P02 invalid input syntax for type json | Token "nul" is invalid.
+jsonb | True | 22P02 invalid input syntax for type json | Token "True" is invalid.
+jsonb | 'a' | 22P02 invalid input syntax for type json | Token "'" is invalid.
+jsonb | "a | 22P02 invalid input syntax for type json | Token ""a" is invalid.
+jsonb | "a␉b" | 22P02 invalid input syntax for type json | Character with value 0x09 must be escaped.
+jsonb | "\x" | 22P02 invalid input syntax for type json | Escape sequence "\x" is invalid.
+jsonb | "\u12g4" | 22P02 invalid input syntax for type json | "\u" must be followed by four hexadecimal digits.
+jsonb | "\ud834" | 22P02 invalid input syntax for type json | Unicode low surrogate must follow a high surrogate.
+jsonb | "\udd1e" | 22P02 invalid input syntax for type json | Unicode low surrogate must follow a high surrogate.
+jsonb | "\u0000" | 22P05 unsupported Unicode escape sequence | \u0000 cannot be converted to text.
+jsonb | 01 | 22P02 invalid input syntax for type json | Token "01" is invalid.
+jsonb | 1. | 22P02 invalid input syntax for type json | Token "1." is invalid.
+jsonb | 1e | 22P02 invalid input syntax for type json | Token "1e" is invalid.
+jsonb | - | 22P02 invalid input syntax for type json | Token "-" is invalid.
+jsonb | +1 | 22P02 invalid input syntax for type json | Token "+" is invalid.
+jsonb | [1 | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+jsonb | [1,] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+jsonb | [,1] | 22P02 invalid input syntax for type json | Expected JSON value, but found ",".
+jsonb | [1 2] | 22P02 invalid input syntax for type json | Expected "," or "]", but found "2".
+jsonb | {"a"} | 22P02 invalid input syntax for type json | Expected ":", but found "}".
+jsonb | {"a":} | 22P02 invalid input syntax for type json | Expected JSON value, but found "}".
+jsonb | {"a":1,} | 22P02 invalid input syntax for type json | Expected string, but found "}".
+jsonb | {a:1} | 22P02 invalid input syntax for type json | Token "a" is invalid.
+jsonb | {1:1} | 22P02 invalid input syntax for type json | Expected string or "}", but found "1".
+jsonb | {"a":1 "b":2} | 22P02 invalid input syntax for type json | Expected "," or "}", but found ""b"".
+jsonb | 1 2 | 22P02 invalid input syntax for type json | Expected end of input, but found "2".
+jsonb | ] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+jsonb | [1} | 22P02 invalid input syntax for type json | Expected "," or "]", but found "}".
+jsonb | NaN | 22P02 invalid input syntax for type json | Token "NaN" is invalid.
+jsonb | 1/2 | 22P02 invalid input syntax for type json | Token "/" is invalid.
+json[] | {} | {} | \x000000000000000000000072
+json[] | {1,null,NULL,"[1.0, 2]","{\"a\":1.50}"} | {1,NULL,NULL,"[1.0, 2]","{\"a\":1.50}"} | \x00000001000000010000007200000005000000010000000131ffffffffffffffff000000085b312e302c20325d0000000a7b2261223a312e35307d
+json[] | {"\"a\""} | {"\"a\""} | \x000000010000000000000072000000010000000100000003226122
+json[] | {a} | 22P02 invalid input syntax for type json | Token "a" is invalid.
+jsonb[] | {} | {} | \x000000000000000000000eda
+jsonb[] | {1,null,NULL,"[1.0, 2]","{\"a\":1.50}"} | {1,NULL,NULL,"[1.0, 2]","{\"a\": 1.50}"} | \x000000010000000100000eda0000000500000001000000020131ffffffffffffffff00000009015b312e302c20325d0000000c017b2261223a20312e35307d
+jsonb[] | {"\"a\""} | {"\"a\""} | \x000000010000000000000eda00000001000000010000000401226122
+jsonb[] | {a} | 22P02 invalid input syntax for type json | Token "a" is invalid.

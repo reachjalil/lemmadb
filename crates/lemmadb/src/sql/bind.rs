@@ -7,6 +7,7 @@ use super::Settings;
 use super::arrays::Act;
 use super::ast::{Arm, Binary, Call, Expr, Isolation, Name, Node, Order, Select, Subscript};
 use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
+use super::json;
 use super::lex::{LONGEST, clip};
 use super::print::quoted_name;
 use super::run::Work;
@@ -607,7 +608,8 @@ fn common(one: Type, other: Type) -> Option<Type> {
 /// Whether PostgreSQL makes one type of another to store it in a column
 fn can_store(from: Type, to: Type) -> bool {
     let (from, to) = each(from, to);
-    let is_alike = from.is_number() && to.is_number() || from.is_time() && to.is_time();
+    let is_json = |kind: Type| matches!(kind, Type::Json | Type::Jsonb);
+    let is_alike = from.is_number() && to.is_number() || from.is_time() && to.is_time() || is_json(from) && is_json(to);
     let is_shown = to.is_text() && (to != Letter || from.is_text());
     widens(from, to) || is_alike || is_shown || is_key(from) && matches!(to, Int4 | Int8)
 }
@@ -615,7 +617,11 @@ fn can_store(from: Type, to: Type) -> bool {
 /// Whether an explicit cast is possible
 fn can_cast(from: Type, to: Type) -> bool {
     let (from, to) = each(from, to);
-    can_store(from, to) || from.is_text() && from != Letter || matches!((from, to), (Int4, Bool) | (Bool, Int4))
+    let is_scalar = to.is_number() || to == Bool;
+    can_store(from, to)
+        || from.is_text() && from != Letter
+        || matches!((from, to), (Int4, Bool) | (Bool, Int4))
+        || from == Type::Jsonb && is_scalar
 }
 
 /// How many parts all copies of a statement can have together. An operand that is compared with more than one value
@@ -706,7 +712,7 @@ fn unclear_operator(left: &str, operator: &str, right: &str, at: usize) -> Error
 
 /// Whether this is an operator, and not a function
 fn is_sign(name: &str) -> bool {
-    name.starts_with(|first| "&|#<>^~!".contains(first))
+    name.starts_with(|first| "&|#<>^~!?@-".contains(first))
 }
 
 fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
@@ -748,7 +754,7 @@ fn distance(one: &str, other: &str) -> usize {
 
 /// PostgreSQL's hint for a column that isn't there, if one or two are more like it than all others. No more than three
 /// letters may differ, also those in the name of its table, and no more than half of its own.
-fn similar(sources: &[&Source], table: Option<&Name>, name: &str) -> Option<String> {
+fn similar(sources: &[&Source], table: Option<&Name>, name: &str) -> Option<Box<str>> {
     let (mut least, mut found) = (3, Vec::new());
     for source in sources.iter().filter(|source| !source.shown().is_empty()) {
         let before = table.map_or(0, |table| distance(&table.text, &source.name));
@@ -764,7 +770,8 @@ fn similar(sources: &[&Source], table: Option<&Name>, name: &str) -> Option<Stri
         }
     }
     let is_clear = matches!(found.len(), 1 | 2);
-    is_clear.then(|| format!("Perhaps you meant to reference the column {}.", found.join(" or the column ")))
+    let hint = || format!("Perhaps you meant to reference the column {}.", found.join(" or the column "));
+    is_clear.then(|| hint().into())
 }
 
 /// The comparison that is true where this one is false
@@ -1376,7 +1383,11 @@ impl<'a, 'w> Binder<'a, 'w> {
                 Ok(Typed::new(if not { Exp::Call(Op::Not, vec![exp]) } else { exp }, Bool, at))
             }
             Binary::Contains | Binary::Within | Binary::Overlaps => self.contains(how, left, right, at),
-            Binary::Math(math) if is_sign(sign) => self.bits(math, sign, left, right, at),
+            Binary::Json(act) => self.on_json(act, sign, left, right, at),
+            Binary::Math(Math::Minus) if left.kind == Type::Jsonb => {
+                self.on_json(json::Act::Remove, sign, left, right, at)
+            }
+            Binary::Math(math) if sign != "-" && is_sign(sign) => self.bits(math, sign, left, right, at),
             Binary::Math(math) => self.math(math, sign, left, right, at),
             _ => Ok(Typed::call(Op::Compare(how), self.alike(vec![left, right], sign, at)?.0, Bool, at)),
         }
@@ -1416,6 +1427,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             (Letter, _) | (_, Letter) if is_open(&left) && is_open(&right) => {
                 return Err(unclear_operator(&format!("{} ", left.kind.name()), "||", right.kind.name(), at));
             }
+            (Type::Jsonb, Type::Jsonb | Unknown) | (Unknown, Type::Jsonb) => {
+                let both = self.convert_all([left, right], Type::Jsonb)?;
+                return Ok(Typed::call(Op::Json(json::Act::Join, Type::Jsonb), both, Type::Jsonb, at));
+            }
             (Bytea, Bytea | Unknown) | (Unknown, Bytea) => Bytea,
             _ if is_open(&left) || is_open(&right) => Text,
             _ => return Err(no_operator(Some(&left), "||", &right, at)),
@@ -1423,18 +1438,41 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok(Typed::call(Op::Join, self.convert_all([left, right], kind)?, kind, at))
     }
 
-    /// `@>`, `<@` or `&&`, between two arrays of one type
+    /// An operator that only JSON has. PostgreSQL looks for it as it does for a function.
+    fn on_json(&mut self, act: json::Act, sign: &str, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        use json::Act::{Follow, Get, Has, HasSome, Remove, RemoveAt, RemoveSome};
+        let ways = [Type::Json, Type::Jsonb].into_iter().flat_map(|kind| {
+            let gives = |as_text| if as_text { Text } else { kind };
+            let ways = match act {
+                Get(as_text) => vec![(Text, act, gives(as_text)), (Int4, act, gives(as_text))],
+                Follow(as_text) => vec![(Text.array(), act, gives(as_text))],
+                _ if kind == Type::Json => Vec::new(),
+                Has => vec![(Text, act, Bool)],
+                HasSome(_) => vec![(Text.array(), act, Bool)],
+                RemoveAt => vec![(Text.array(), act, kind)],
+                _ => vec![(Text, Remove, kind), (Int4, Remove, kind), (Text.array(), RemoveSome, kind)],
+            };
+            ways.into_iter().map(move |(other, act, gives)| (vec![kind, other], gives, Op::Json(act, kind)))
+        });
+        let (args, (_, kind, op)) = self.choose(ways.collect(), sign, vec![left, right], at)?;
+        Ok(Typed::call(op, args, kind, at))
+    }
+
+    /// `@>`, `<@` or `&&`, between two arrays of one type, or the first two between two values of type `jsonb`
     fn contains(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
         let sign = how.written().0;
         let kind = match (left.kind.plain(), right.kind.plain()) {
             (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign, "unknown", at)),
+            (Type::Jsonb, Type::Jsonb | Unknown) | (Unknown, Type::Jsonb) if how != Binary::Overlaps => Type::Jsonb,
             (kind, other) | (other, kind) if kind.element().is_some() && [kind, Unknown].contains(&other) => kind,
             _ => return Err(no_operator(Some(&left), sign, &right, at)),
         };
-        let mut both = vec![self.comparable(left, kind)?, self.comparable(right, kind)?];
-        if how == Binary::Within {
-            both.swap(0, 1);
+        let (left, right) = if how == Binary::Within { (right, left) } else { (left, right) };
+        if kind == Type::Jsonb {
+            let both = self.convert_all([left, right], kind)?;
+            return Ok(Typed::call(Op::Json(json::Act::Contains, kind), both, Bool, at));
         }
+        let both = vec![self.comparable(left, kind)?, self.comparable(right, kind)?];
         let act = if how == Binary::Overlaps { Act::Overlaps } else { Act::Contains };
         Ok(Typed::act(act, kind.each(), both, Bool, at))
     }
@@ -1583,6 +1621,9 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// `a[1]`, or `a[1:2]`. Beside a part with a colon, a number without one is the upper bound of another.
     fn part(&mut self, array: &Expr, all: &[Subscript], at: usize) -> Result<Typed, Error> {
         let array = self.expr(array)?;
+        if array.kind == Type::Jsonb {
+            return self.json_part(array, all, at);
+        }
         let Some(element) = array.kind.element() else {
             let what = format!("cannot subscript type {} because it does not support subscripting", array.kind.name());
             return Err(Error::new("42804", what).at(array.at));
@@ -1608,6 +1649,26 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let (act, kind) = if is_part { (Act::Part, kind) } else { (Act::Entry, element) };
         Ok(Typed::act(act, element, args, kind, at))
+    }
+
+    /// `j['a'][0]`, which gives the same as `j #> '{a,0}'`
+    fn json_part(&mut self, it: Typed, all: &[Subscript], at: usize) -> Result<Typed, Error> {
+        let mut args = vec![it.exp];
+        for step in all {
+            let step = match step {
+                Subscript::Entry(step) => self.expr(step)?,
+                Subscript::Part(first, last) => {
+                    let error = Error::new("42804", "jsonb subscript does not support slices");
+                    return Err(Error { at: last.as_ref().or(first.as_ref()).map(start), ..error });
+                }
+            };
+            if !(step.kind == Unknown || step.kind.is_text() || widens(step.kind, Int4)) {
+                let error = Error::new("42804", format!("subscript type {} is not supported", step.kind.name()));
+                return Err(error.hint("jsonb subscript must be coercible to either integer or text.").at(step.at));
+            }
+            args.push(self.convert(step, Text)?.exp);
+        }
+        Ok(Typed::call(Op::Json(json::Act::Subscript, Type::Jsonb), args, Type::Jsonb, at))
     }
 
     fn subscript(&mut self, expr: &Expr) -> Result<Exp, Error> {
@@ -1674,6 +1735,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             // These are words of the grammar, and no schema has them.
             ("coalesce" | "greatest" | "least", 1..) if shown == name => {
                 let (args, kind) = self.same_type(args, &name.to_uppercase())?;
+                if name != "coalesce" {
+                    check_compared(kind, "a comparison function")?;
+                }
                 let op = if name == "coalesce" { Op::Coalesce } else { Op::Most(name == "greatest", kind) };
                 return Ok(Typed::call(op, args, kind, at));
             }
@@ -1894,6 +1958,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         self.place = "FILTER";
         let filter = call.filter.as_ref().map(|filter| self.condition(filter, "FILTER")).transpose()?;
         self.place = INSIDE;
+        for arg in given.iter().filter(|_| call.distinct) {
+            check_compared(arg.kind, EQUALITY).map_err(|error| error.at(arg.at))?;
+        }
         let (mut what, mut args, of, kind) = self.total(call, given.clone(), at)?;
         let order = self.order_inside(call, &given, &mut args)?;
         if let Some(filter) = filter {
@@ -1926,7 +1993,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let message = "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list";
                 return Err(Error::new("42P10", message).at(it.at));
             }
-            for (key, descending) in sort_keys(entry, &self.settled(it)?) {
+            for (key, descending) in sort_keys(entry, &self.settled(it)?)? {
                 let place = args.iter().position(|arg| *arg == key);
                 order.push((place.unwrap_or(args.len()), descending));
                 args.extend(place.is_none().then_some(key));
@@ -1968,7 +2035,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Ok((*what, self.convert_all(args, wanted)?, wanted, kind));
         }
         let (what, wanted, kind) = match (name, &kinds[..]) {
-            ("min" | "max", [kind]) if !matches!(kind, Bool | Uuid) => {
+            ("min" | "max", [kind]) if !matches!(kind, Bool | Uuid | Type::Json | Type::Jsonb) => {
                 let kind = match args[0].kind {
                     Unknown => Text,
                     Char(length) => Char(length),
@@ -2012,6 +2079,12 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
             })?,
         };
     }
+    if kind == Type::Json {
+        // PostgreSQL makes an array of what stands in a longer list.
+        let other = if args.len() > 2 { &Typed::new(Exp::Column(0), kind, at) } else { &args[1] };
+        return Err(no_operator(args.first(), operator, other, at));
+    }
+    check_compared(kind.each(), EQUALITY)?;
     Ok(match kind {
         Unknown | Varchar(_) => Text,
         // Of these, only the number counts.
@@ -2019,6 +2092,20 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
         _ => kind,
     })
 }
+
+/// PostgreSQL can't compare values of type `json`, and so neither sort them nor find equal ones. `what` is an operator
+/// that it looks for.
+pub fn check_compared(kind: Type, what: &str) -> Result<(), Error> {
+    if kind.each() != Type::Json {
+        return Ok(());
+    }
+    let error = Error::new("42883", format!("could not identify {what} for type {}", kind.name()));
+    Err(if what == ORDERING { error.hint("Use an explicit ordering operator or modify the query.") } else { error })
+}
+
+/// The operators that `check_compared` can ask for
+pub const EQUALITY: &str = "an equality operator";
+pub const ORDERING: &str = "an ordering operator";
 
 /// The operation that compares with each value of a set
 fn any(how: Binary) -> Op {
@@ -2044,7 +2131,8 @@ fn same_kind<'t>(args: impl Iterator<Item = &'t Typed>, what: &str) -> Result<Ty
 /// PostgreSQL sorts its types into groups, and names the missing cast if both are in the same one.
 fn no_common_type(one: Type, other: Type, what: &str) -> Error {
     let is_array = |kind: Type| kind.element().is_some();
-    if is_array(one) && is_array(other) || matches!((one, other), (Bytea, Uuid) | (Uuid, Bytea)) {
+    let is_pair = [(Bytea, Uuid), (Uuid, Bytea), (Type::Json, Type::Jsonb), (Type::Jsonb, Type::Json)];
+    if is_array(one) && is_array(other) || is_pair.contains(&(one, other)) {
         let what = if what == "CASE" { "CASE/WHEN" } else { what };
         return Error::new("42846", format!("{what} could not convert type {} to {}", other.name(), one.name()));
     }
@@ -2052,13 +2140,14 @@ fn no_common_type(one: Type, other: Type, what: &str) -> Error {
 }
 
 /// What the engine sorts by for an entry of ORDER BY, the first one first, and whether each is descending
-pub fn sort_keys(entry: &Order, it: &Typed) -> Vec<(Exp, bool)> {
+pub fn sort_keys(entry: &Order, it: &Typed) -> Result<Vec<(Exp, bool)>, Error> {
+    check_compared(it.kind, ORDERING).map_err(|error| error.at(start(&entry.expr)))?;
     let of = |op| Exp::Call(op, vec![it.exp.clone()]);
     // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
     let nulls = entry.nulls_first.filter(|first| *first != entry.descending).map(|first| (of(Op::IsNull), first));
     // 1.0 and 1.00 tie, so that the next key decides.
     let key = if it.kind.has_twins() { of(Op::Bare(it.kind)) } else { it.exp.clone() };
-    nulls.into_iter().chain([(key, entry.descending)]).collect()
+    Ok(nulls.into_iter().chain([(key, entry.descending)]).collect())
 }
 
 /// `x IN (1, 2, 3)`. Values that are known by now become a set.

@@ -129,7 +129,10 @@ pub struct Error {
     pub code: &'static str,
     pub message: String,
     pub detail: Option<String>,
-    pub hint: Option<String>,
+    /// A `Box<str>` is smaller than a `String`, and all errors together have to stay small.
+    pub hint: Option<Box<str>>,
+    /// The end of what was read of a JSON text, up to the mistake in it
+    pub context: Option<Box<str>>,
     /// Where in the SQL text, as a byte offset from 0
     pub at: Option<usize>,
     /// What refused a row, so that nobody has to look for the names in the message. In a box, since few errors have it
@@ -147,7 +150,7 @@ pub struct Names {
 
 impl Error {
     pub fn new(code: &'static str, message: impl Into<String>) -> Error {
-        Error { code, message: message.into(), detail: None, hint: None, at: None, names: None }
+        Error { code, message: message.into(), detail: None, hint: None, context: None, at: None, names: None }
     }
 
     /// For what PostgreSQL has and LemmaDB doesn't.
@@ -161,7 +164,12 @@ impl Error {
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
-        self.hint = Some(hint.into());
+        self.hint = Some(hint.into().into());
+        self
+    }
+
+    pub(crate) fn context(mut self, context: String) -> Error {
+        self.context = Some(context.into());
         self
     }
 

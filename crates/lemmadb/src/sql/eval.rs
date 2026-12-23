@@ -6,6 +6,7 @@
 use super::arrays::Act;
 use super::ast::Binary;
 use super::bind::now;
+use super::json;
 use super::print::quoted_name;
 use super::run::Work;
 use super::sequence::Ask;
@@ -16,6 +17,7 @@ use super::system::Fact;
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, simple_pattern, translate};
 use super::types::array::Array;
 use super::types::interval::Interval;
+use super::types::json::{Kept, Node};
 use super::types::{
     Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, number_in,
     numeric, to_float,
@@ -127,6 +129,8 @@ pub enum Op {
     Listed,
     /// On arrays with entries of this type
     Array(Act, Type),
+    /// On a JSON of this type
+    Json(json::Act, Type),
     Concat,
     Not,
     Compare(Binary),
@@ -431,6 +435,7 @@ impl Op {
             (Op::Entry(how), [it, array]) if !is_null(array) => Set::new(Array::of(array).entries).has(how, it),
             (Op::Array(act, kind), _) => act.call(kind, args, style)?,
             _ if args.iter().any(is_null) => Null,
+            (Op::Json(act, kind), _) => act.call(kind, args, limits)?,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,
@@ -818,6 +823,8 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         // The blanks at the end of a char(n) only stay in another one, and where something else is read from it.
         (Value::Text(_), ..) if from.is_text() && to.is_text() && to != Type::Char(None) => text(from.bare(value)),
         _ if to.is_text() => text(Value::Text(from.print_in(value, style).unwrap_or_default().into())),
+        (_, Type::Json, _) | (_, _, Type::Json) => to.parse(&from.print(value).unwrap_or_default()),
+        (Value::Text(kept), Type::Jsonb, _) => from_json(kept, to, asked, style),
         (Value::Text(_), ..) if from.is_text() => to.parse_in(&from.print(value).unwrap_or_default(), style),
         (Value::Text(kept), ..) if from.is_reg() => cast(&Value::Int(number_in(kept).into()), Oid, to, asked, style),
         // These two have the same bits, so a negative integer is another name of a large oid.
@@ -841,6 +848,20 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         (Value::Int(it), ..) => to.fits(Value::Int(*it)),
         _ => Err(internal("a value can't be cast")),
     }
+}
+
+/// A `jsonb` that is a number, true or false as a value of another type. A null in it is a NULL.
+fn from_json(kept: &[u8], to: Type, asked: bool, style: Style) -> Result<Value, Error> {
+    let sort = match (Kept::of(kept).step(), to) {
+        (Some(Node::Null) | None, _) => return Ok(Value::Null),
+        (Some(Node::Bool(is)), Type::Bool) => return Ok(Value::Flag(is)),
+        (Some(Node::Number(key, places)), _) if to != Type::Bool => {
+            return cast(&numeric::read(key, Some(places)).keep(), NUMERIC, to, asked, style);
+        }
+        (Some(Node::Number(..)), _) => "numeric",
+        (Some(node), _) => node.sort(),
+    };
+    Err(Error::new("22023", format!("cannot cast jsonb {sort} to type {}", to.name())))
 }
 
 /// The nearest integer, and the even one if two are as near. `None` if 64 bits have no room for it.

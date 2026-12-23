@@ -69,7 +69,7 @@ $ pg_dump --rows-per-insert=1000 --no-owner --no-privileges -d old_shop > shop.s
 $ psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -1 -f shop.sql shop
 ```
 
-The tables come with their rows, keys, indexes, checks and defaults, and their columns go on with the next number. What LemmaDB doesn't have, such as a foreign key, a view or a `jsonb`, stops it with an error that says what that is.
+The tables come with their rows, keys, indexes, checks and defaults, and their columns go on with the next number. What LemmaDB doesn't have, such as a foreign key, a view or a trigger, stops it with an error that says what that is.
 
 `-1` makes one transaction of the file, so either all of it is loaded or nothing. A transaction can write [64 MiB](/docs/sql#limits), and in this one each key and each index writes its table again. For more leave out the `-1`. Then what came before an error is there already, so drop those tables before you try again.
 

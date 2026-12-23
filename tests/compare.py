@@ -13,6 +13,7 @@ differences.sql has what LemmaDB does otherwise on purpose. It has two .out file
 """
 import argparse
 import difflib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +23,7 @@ from servers import ENVIRONMENT, LemmaDB, Postgres, lemmadb_program, postgres_pr
 HERE = Path(__file__).resolve().parent
 # psql prints an error's SQLSTATE only together with all else that the server says about it. These two are about
 # PostgreSQL's own source, and about what it was doing.
-HIDDEN = ("LOCATION:  ", "CONTEXT:  ")
+HIDDEN = re.compile("LOCATION:  |CONTEXT:  (?!JSON data)")
 
 
 def printed(psql, server, script):
@@ -36,7 +37,7 @@ def printed(psql, server, script):
     if output.startswith("psql: error: connection"):
         sys.exit(output)
     lines = output.splitlines(keepends=True)
-    return "".join(line for line in lines if not line.startswith(HIDDEN))
+    return "".join(line for line in lines if not HIDDEN.match(line))
 
 
 def out_file(script, name):

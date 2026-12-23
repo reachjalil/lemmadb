@@ -120,6 +120,7 @@ pg_opclass 2616
 | 1978 int4_ops 1976 23 0
 | 3124 int8_ops 1976 20 0
 | 10022 interval_ops 1982 1186 0
+| 10088 jsonb_ops 4033 3802 0
 | 10028 name_ops 1994 19 2275
 | 3125 numeric_ops 1988 1700 0
 | 1981 oid_ops 1989 26 0
@@ -247,6 +248,8 @@ pg_type 1247
 | 25 text -1 false b S true 0/- 0 1009 46/textin 47/textout 2414/textrecv 2415/textsend 0/- 0/- 0/- i x 100
 | 26 oid 4 true b N true 0/- 0 1028 1798/oidin 1799/oidout 2418/oidrecv 2419/oidsend 0/- 0/- 0/- i p 0
 | 30 oidvector -1 false b A false 6179/array_subscript_handler 26 1013 54/oidvectorin 55/oidvectorout 2420/oidvectorrecv 2421/oidvectorsend 0/- 0/- 0/- i p 0
+| 114 json -1 false b U false 0/- 0 199 321/json_in 322/json_out 323/json_recv 324/json_send 0/- 0/- 0/- i x 0
+| 199 _json -1 false b A false 6179/array_subscript_handler 114 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
 | 700 float4 4 true b N false 0/- 0 1021 200/float4in 201/float4out 2424/float4recv 2425/float4send 0/- 0/- 0/- i p 0
 | 701 float8 8 true b N true 0/- 0 1022 214/float8in 215/float8out 2426/float8recv 2427/float8send 0/- 0/- 0/- d p 0
 | 705 unknown -2 false p X false 0/- 0 0 109/unknownin 110/unknownout 2416/unknownrecv 2417/unknownsend 0/- 0/- 0/- c p 0
@@ -282,6 +285,8 @@ pg_type 1247
 | 2211 _regtype -1 false b A false 6179/array_subscript_handler 2206 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
 | 2950 uuid 16 false b U false 0/- 0 2951 2952/uuid_in 2953/uuid_out 2961/uuid_recv 2962/uuid_send 0/- 0/- 0/- c p 0
 | 2951 _uuid -1 false b A false 6179/array_subscript_handler 2950 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 3802 jsonb -1 false b U false 6098/jsonb_subscript_handler 0 3807 3806/jsonb_in 3804/jsonb_out 3805/jsonb_recv 3803/jsonb_send 0/- 0/- 0/- i x 0
+| 3807 _jsonb -1 false b A false 6179/array_subscript_handler 3802 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
 | 4089 regnamespace 4 true b N false 0/- 0 4090 4084/regnamespacein 4085/regnamespaceout 4087/regnamespacerecv 4088/regnamespacesend 0/- 0/- 0/- i p 0
 | 4090 _regnamespace -1 false b A false 6179/array_subscript_handler 4089 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
 | 4096 regrole 4 true b N false 0/- 0 4097 4098/regrolein 4092/regroleout 4094/regrolerecv 4095/regrolesend 0/- 0/- 0/- i p 0

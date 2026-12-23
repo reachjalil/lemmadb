@@ -42,6 +42,9 @@ VALUES = {
     "timestamptz(0)": ["2024-02-29 12:34:56.500000+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.500000+00"],
     "interval": ["1 day", "24:00:00", "-1 mon", "00:00:00", "30 days", "1 mon", "1 year 2 mons 3 days 04:05:06.789",
                  "-1 2:03:04.000001"],
+    # No number in these has a zero at its end, so equal ones look the same.
+    "jsonb": ["{}", '{"a": 1}', "null", '{"a": {"b": [1, null, "x"]}, "c": "a"}', "[]", '["a", "b", {"a": -2.5}]', "1.5",
+              '"a"', "true", '[[1, 2], [], {"b": "\\u00e9\\n"}]', '"1"', '{"": false, "é": 10000000000000000000000}'],
     "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
     "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
     "numeric[]": ["{}", "{1.5}", "{1.50,2}", "{NULL}", "{1.5,2.0}", "{NaN,-0.25}"],
@@ -54,7 +57,9 @@ PADDED = ["character(4)", "bpchar"]
 TEXTS = ["text", "varchar(4)", "name"] + PADDED
 TIMES = ["date", "timestamp", "timestamp(3)", "timestamptz", "timestamptz(0)"]
 # Their equal values can differ in what is shown, and so no index holds them.
-LOOSE = ["numeric", "bpchar", "interval", "numeric[]"]
+LOOSE = ["numeric", "bpchar", "interval", "numeric[]", "jsonb"]
+# There is no min or max of these.
+UNORDERED = ["boolean", "uuid", "jsonb"]
 ARRAYS = ["integer[]", "text[]", "numeric[]"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
@@ -250,7 +255,7 @@ class Writer:
             return f"(SELECT count({rng.choice(['*', name])}){words})"
         if one and kind == "text" and self.some(0.4):
             return f"(SELECT {self.texts(name)}{words})"
-        if one and kind not in ("boolean", "uuid") and self.some(0.4):
+        if one and kind not in UNORDERED and self.some(0.4):
             return f"(SELECT {rng.choice(['min', 'max'])}({name}){words})"
         order = f" ORDER BY {name}{rng.choice(['', ' DESC'])} LIMIT 1" if one else ""
         return f"(SELECT {name if one or self.some(0.8) else 'DISTINCT ' + name}{words}{order})"
@@ -286,7 +291,9 @@ class Writer:
             lambda: f"{rng.choice(['greatest', 'least'])}({some()}, {some()})",
         ]
         more = {
-            "boolean": [lambda: f"({self.condition(depth)})"],
+            "boolean": [lambda: f"({self.condition(depth)})",
+                        lambda: f"({self.safe('jsonb', depth - 1)} ? '{rng.choice('abc')}')",
+                        lambda: f"({self.safe('jsonb', depth - 1)} {rng.choice(['?|', '?&'])} {self.safe('text[]', depth - 1)})"],
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
                         lambda: f"length({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"{rng.choice(['octet', 'bit'])}_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
@@ -322,7 +329,13 @@ class Writer:
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})",
                                  lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})",
                                  lambda: f"date_part('{rng.choice([*UNITS, *FINER, 'epoch'])}', {self.safe('interval', depth - 1)})"],
+            "jsonb": [lambda: f"({some()} {self.step()})", lambda: f"({some()} || {some()})",
+                      lambda: f"({some()})[{rng.choice([0, -1, 1])}]", lambda: f"({some()})['{rng.choice('abc')}']",
+                      lambda: f"('[]' || {some()}) - {self.safe(rng.choice(['text', 'text[]', 'smallint']), depth - 1)}",
+                      lambda: f"('[]' || {some()}) - {rng.randint(-2, 3)}", lambda: f"{some()}::json::jsonb",
+                      lambda: f"('[0]' || {some()}) #- '{{{rng.randint(-3, 3)}}}'"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
+                     lambda: f"({self.safe('jsonb', depth - 1)}{rng.choice(['', '::json'])} {self.step('>')})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
                              f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
@@ -389,6 +402,12 @@ class Writer:
             ways += [lambda: f"({some()} {rng.choice('&|#')} {some()})", lambda: f"(~{some()})",
                      lambda: f"({some()} {rng.choice(['<<', '>>'])} {self.safe(rng.choice(WHOLE[:2]), depth - 1)})"]
         return rng.choice(ways + 2 * more.get(kind, []))()
+
+    def step(self, more=""):
+        """What takes a part out of a JSON, as a text if there is another > behind the operator"""
+        ways = [f"-> '{self.rng.choice('abc')}'", f"-> {self.rng.randint(-2, 2)}",
+                f"#> '{{{self.rng.choice(['a', 'a,b', 'a,b,0', '0', '-1,a', '0,1', '', 'NULL'])}}}'"]
+        return self.rng.choice(ways).replace(">", f">{more}", 1)
 
     def place(self):
         """One value for format, which has three of them and gets two of these"""
@@ -469,6 +488,8 @@ class Writer:
             ways += lists if self.params is None else 4 * lists
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
+        if kind == "jsonb":
+            ways += 3 * [lambda: f"{left} {rng.choice(['@>', '<@'])} {right}"]
         if kind in ARRAYS:
             ways += 2 * [lambda: f"{self.atom(kind[:-2])} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} ({left})",
                          lambda: f"{left} {rng.choice(['@>', '<@', '&&'])} {right}"]
@@ -538,6 +559,10 @@ class Writer:
                 return f"array_position({array}, {name}::integer)"
             return rng.choice([f"({' || '.join(both)})", f"(ARRAY[{', '.join(both)}])[1]", f"({name} || {array})",
                                f"(array_remove({array}, {name}))", f"(array_append({array}, {name}))"]) + "[1]"
+        document = self.column(["jsonb"])
+        if document and self.some(0.4):
+            less = rng.choice([f"- {rng.randint(-2, 3)}", f"- '{rng.choice('abc')}'", "#- '{a,b,0}'", "#- '{0,a}'"])
+            return f"length(({document} {less})::text)"
         if self.some(0.1):
             return f"{name}::smallint"
         return rng.choice(ways)
@@ -1068,7 +1093,7 @@ class Writer:
         if self.some(0.25):
             return self.texts(f"{name}::text") + some
         ways = [f"count(*){some}", f"count({name}){some}", f"count(DISTINCT {name}){some}"]
-        if kind not in ("boolean", "uuid"):
+        if kind not in UNORDERED:
             ways += [self.even(kind, f"min({name}){some}"), self.even(kind, f"max({name}){some}")]
         if kind == "boolean":
             ways += [f"bool_and({name}){some}", f"bool_or({name}){some}"]
@@ -1120,7 +1145,7 @@ class Writer:
             kind, name = rng.choice(loose)
             groups, by = [self.even(kind, name), *groups], [name, *(str(n + 2) for n in range(len(groups)))]
         items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
-        ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid", "bpchar")]
+        ends = [name for name, kind in self.indexed(table) if kind not in [*UNORDERED, "bpchar"]]
         if ends and not groups and self.some(0.5):  # An index may have these at its ends.
             items = [f"{rng.choice(['min', 'max'])}({rng.choice(ends)})" for _ in items]
         order, keys = self.order(len(items), everything=True) if self.some(0.5) else ("", ())
@@ -1560,6 +1585,8 @@ def binary(kind, value):
         return bytes.fromhex(value[2:])
     if kind == "uuid":
         return bytes.fromhex(value.replace("-", ""))
+    if kind == "jsonb":
+        return b"\1" + value.encode()
     if kind == "date":
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
     if kind == "interval" or kind.endswith("[]"):

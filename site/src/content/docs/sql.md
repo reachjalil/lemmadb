@@ -367,6 +367,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
 | `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is shown in the [time zone](#time-zones) of the session |
 | `interval` | | [How long something takes](#intervals): months, days and microseconds, and `infinity` of both signs |
+| `jsonb` | | A [JSON](#json) value. It is kept in a form of its own, so the blanks between its parts are gone, its keys come in another order, and of two equal keys in an object the last one counts |
+| `json` | | A JSON text, kept as it came. Two of them can't be compared, sorted or grouped, as in PostgreSQL |
 | `integer[]`, `text[]`, and so on for each type above | `integer ARRAY`, `integer[3]` | An array: any number of values of one type, also with `NULL` among them, and with up to 6 dimensions. A size in the brackets changes nothing, as in PostgreSQL |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
@@ -395,6 +397,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `'{1.005, 2}'::numeric(10, 2)[]` | `{1.01,2.00}` |
 | `'{1.4,2.6}'::numeric[]::int[]` | `{1,3}` |
 | `'{1,2}'::int[] < '{1,NULL}'` | `t` |
+| `'{"name": "Oslo", "id": 1, "id": 2.50}'::jsonb` | `{"id": 2.50, "name": "Oslo"}` |
+| `'{"name": "Oslo", "id": 1, "id": 2.50}'::json` | `{"name": "Oslo", "id": 1, "id": 2.50}` |
 
 A number with a point or an exponent is a `numeric`, and so is one that is too large for a `bigint`. Together with a `double precision` it becomes one. So does a `real`, also together with a `numeric` or an integer, and then `1.1::real = 1.1` is false: write `x = '1.1'` for a column of type `real`.
 
@@ -439,6 +443,29 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 `ARRAY[…]` makes an array of some values, and `ARRAY(SELECT …)` one of all that a query gives. `tags[1]` is the first entry of the column `tags`, or `NULL` if there is none, and `tags[2:3]` is a part of it. `||` puts another array or one entry at either end. `@>` asks whether an array has all entries of another, `<@` asks the same the other way round, and `&&` whether both have an entry in common. An index doesn't help with these three.
 
 `&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
+
+## JSON
+
+| Example | Result |
+|---|---|
+| `'{"tags": ["a", "b"]}'::jsonb -> 'tags'` | `["a", "b"]` |
+| `'{"tags": ["a", "b"]}'::jsonb -> 'tags' ->> 0` | `a` |
+| `'{"tags": ["a", "b"]}'::jsonb #>> '{tags,-1}'` | `b` |
+| `('{"tags": ["a", "b"]}'::jsonb)['tags'][1]` | `"b"` |
+| `'{"tags": ["a", "b"]}'::jsonb @> '{"tags": ["b"]}'` | `t` |
+| `'{"tags": ["a", "b"]}'::jsonb ? 'tags'` | `t` |
+| `'{"tags": ["a", "b"]}'::jsonb ?\| '{names,tags}'` | `t` |
+| `'{"id": 1}'::jsonb \|\| '{"name": "Oslo"}'` | `{"id": 1, "name": "Oslo"}` |
+| `'{"id": 1, "name": "Oslo"}'::jsonb - 'id'` | `{"name": "Oslo"}` |
+| `'{"tags": ["a", "b"]}'::jsonb #- '{tags,0}'` | `{"tags": ["b"]}` |
+| `('{"id": 7}'::jsonb -> 'id')::integer + 1` | `8` |
+| `'[1, 2]'::jsonb = '[1.0, 2]'` | `t` |
+
+`->` gives what is at a key or at a place, and `->>` gives it as a text. `#>` and `#>>` do the same for a path. The first place is 0 and the last one -1, and what isn't there is `NULL`. All four work with both types.
+
+The rest is for `jsonb`. `@>` asks whether a value has all that is in another, and `<@` the same the other way round. `?` asks for one key, `?|` for one of several and `?&` for all of them. `||` puts two values together, `-` takes out a key, several keys or a place, and `#-` what is at a path. A `jsonb` can also be compared and sorted, and `1.0` and `1` are equal in it.
+
+A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger is an error (`54001`, `54000`). An index can't hold a `jsonb`, and doesn't help with these operators.
 
 ## Functions
 
@@ -558,7 +585,7 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval` |
 | `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for an `interval`, and a `numeric` for the others |
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
-| `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
+| `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean`, `uuid`, `json` and `jsonb` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |
@@ -739,7 +766,9 @@ Each of these is refused by name:
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people)`, which is read in both directions. `INCLUDE`, `WHERE`, `COLLATE`, `USING hash` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
-| `CREATE TABLE a (b jsonb)` | `text`. The functions and operators for `json` are missing too |
+| `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
+| `UPDATE country SET data['id'] = '1'` | `SET data = data \|\| '{"id": 1}'` |
+| `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
 | `CREATE TYPE mood AS ENUM ('good', 'bad')` | `text` with `CHECK (mood IN ('good', 'bad'))` |
 | `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) STORED)` | Work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |

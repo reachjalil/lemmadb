@@ -1164,7 +1164,7 @@ fn a_timestamp_says_how_many_digits_of_a_second_it_has() {
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
     let mut client = Client::connect(server());
-    for (oid, name) in [(1083, "time"), (3802, "jsonb"), (600, "with OID 600")] {
+    for (oid, name) in [(1083, "time"), (600, "with OID 600")] {
         let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
         assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
     }

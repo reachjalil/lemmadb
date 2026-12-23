@@ -1130,10 +1130,20 @@
       "id": "sql-more-types",
       "area": "sql",
       "label": "missing",
-      "says": "There is no bit(n), time, json or enum.",
+      "says": "There is no bit(n), time or enum.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken for another type.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
+    },
+    {
+      "id": "sql-json",
+      "area": "sql",
+      "label": "tested",
+      "says": "A json or jsonb value is read, printed, compared and taken apart as PostgreSQL 18 does it, with the same errors.",
+      "means": "For the values and operators in the tests' scripts, and for random ones. A value can be at most 1,000 levels deep, which is less than in PostgreSQL. An index on a jsonb, the path language and SQL's own JSON functions such as JSON_TABLE are refused by name.",
+      "theorems": [],
+      "tests": ["tests/sql/json.sql", "tests/sql/json_operators.sql", "sql-scripts", "sql-random",
+                "crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/tests/missing.rs"]
     },
     {
       "id": "sql-definitions",

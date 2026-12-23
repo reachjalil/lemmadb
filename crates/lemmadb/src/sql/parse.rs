@@ -4,6 +4,7 @@
 
 use super::ast::*;
 use super::bind::short_name;
+use super::json::Act;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::sequence::check_counts;
@@ -42,7 +43,7 @@ pub(super) const COLLATE: u8 = 12;
 pub(super) const SIGN: u8 = 13;
 pub(super) const CAST: u8 = 14;
 
-static OPERATORS: [(&str, Binary, u8); 28] = [
+static OPERATORS: [(&str, Binary, u8); 36] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -65,6 +66,14 @@ static OPERATORS: [(&str, Binary, u8); 28] = [
     ("#", Binary::Math(Math::Xor), OTHER),
     ("<<", Binary::Math(Math::Left), OTHER),
     (">>", Binary::Math(Math::Right), OTHER),
+    ("->", Binary::Json(Act::Get(false)), OTHER),
+    ("->>", Binary::Json(Act::Get(true)), OTHER),
+    ("#>", Binary::Json(Act::Follow(false)), OTHER),
+    ("#>>", Binary::Json(Act::Follow(true)), OTHER),
+    ("?", Binary::Json(Act::Has), OTHER),
+    ("?|", Binary::Json(Act::HasSome(false)), OTHER),
+    ("?&", Binary::Json(Act::HasSome(true)), OTHER),
+    ("#-", Binary::Json(Act::RemoveAt), OTHER),
     ("+", Binary::Math(Math::Plus), ADD),
     ("-", Binary::Math(Math::Minus), ADD),
     ("*", Binary::Math(Math::Times), MULTIPLY),
@@ -127,7 +136,7 @@ const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
     with (|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json_array (|\
+const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
     json_value (|localtime|merge_action (|normalize (|operator (|row (|some (|\
     system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
@@ -138,7 +147,7 @@ pub(super) const BARE: &str =
     "current_date|current_timestamp|localtimestamp|current_catalog|current_schema|current_user|session_user";
 
 const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
-    inet|int4multirange|int4range|int8multirange|int8range|json|jsonb|jsonpath|line|lseg|\
+    inet|int4multirange|int4range|int8multirange|int8range|jsonpath|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|numrange|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
     regprocedure|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
@@ -1368,7 +1377,7 @@ impl Parser<'_> {
         if kind != of(None) {
             return match name {
                 // These are words of PostgreSQL's grammar, which has no place for one behind them.
-                "bigint" | "boolean" | "int" | "integer" | "real" | "smallint" => Err(self.unexpected()),
+                "bigint" | "boolean" | "int" | "integer" | "json" | "real" | "smallint" => Err(self.unexpected()),
                 long if long.contains(' ') => Err(self.unexpected()),
                 _ => stop(Error::new("42601", format!("type modifier is not allowed for type \"{name}\"")).at(at)),
             };

@@ -5,7 +5,9 @@
 
 use super::arrays::gather;
 use super::ast::{Binary, Expr, Item, Name, Node, Order, Select, SetKind};
-use super::bind::{Aggregate, Binder, RECURSION, Source, Total, Typed, float, plain, sort_keys, start};
+use super::bind::{
+    Aggregate, Binder, EQUALITY, RECURSION, Source, Total, Typed, check_compared, float, plain, sort_keys, start,
+};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::from::{Tables, add, name_of, use_all};
@@ -354,6 +356,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     // DISTINCT compares all of them, so they need their types by now.
     if select.distinct {
         settle(&mut binder, &mut outputs[..shown])?;
+        check_equal(outputs[..shown].iter().map(|(_, it)| it))?;
     }
     // The limits behind a UNION don't see its columns.
     binder.hidden = if select.is_set() { 1 } else { 0 };
@@ -396,6 +399,11 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     query.items.iter_mut().chain(&mut query.having).for_each(plain);
     work.context.with.truncate(known);
     Ok((query, values))
+}
+
+/// Refuses values that can't be equal to each other.
+fn check_equal<'t>(all: impl IntoIterator<Item = &'t Typed>) -> Result<(), Error> {
+    all.into_iter().try_for_each(|it| check_compared(it.kind, EQUALITY).map_err(|error| error.at(it.at)))
 }
 
 pub fn column(name: &str, kind: Type) -> Column {
@@ -458,6 +466,9 @@ pub fn set(
             }
         }
         parts.push((query, columns));
+    }
+    if !is_all || kind != SetKind::Union {
+        check_equal(&whole)?;
     }
     let columns = columns(&parts, &whole);
     let part = |(query, columns): (Query, Vec<Typed>)| {
@@ -651,7 +662,7 @@ fn keys_of(entries: &[(usize, &Order)], outputs: &mut Vec<(String, Typed)>) -> R
     let mut keys = Vec::new();
     for (place, entry) in entries {
         let it = outputs[*place].1.clone();
-        for (exp, descending) in sort_keys(entry, &it) {
+        for (exp, descending) in sort_keys(entry, &it)? {
             if exp == it.exp {
                 keys.push((*place, descending));
             } else {
@@ -680,6 +691,7 @@ fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) ->
         if key.exp.has(&|part| matches!(part, Exp::Aggregate(_))) {
             return Err(Error::new("42803", "aggregate functions are not allowed in GROUP BY").at(key.at));
         }
+        check_equal([&key])?;
         if keys.iter().all(|other| other.exp != key.exp) {
             keys.push(key);
             check_columns(keys.len())?;

@@ -3,6 +3,7 @@
 //! The parser makes these and the rest of `sql` reads them. A statement prints as SQL again,
 //! since the catalog keeps each table and index as the text that makes it.
 
+use super::json;
 use super::types::{Math, Type};
 use std::iter;
 
@@ -691,6 +692,8 @@ pub enum Binary {
     Overlaps,
     /// `~`, with a `!` in front if the first flag is set, and with a `*` behind it if the second one is
     Match(bool, bool),
+    /// `->` and all others that only JSON has
+    Json(json::Act),
     /// `+`, `&` and all others that calculate
     Math(Math),
 }

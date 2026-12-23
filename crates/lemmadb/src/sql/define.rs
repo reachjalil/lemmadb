@@ -103,19 +103,26 @@ fn check_unique<'i>(
 }
 
 /// Refuses an index on a numeric without a scale. There 1.0 and 1.00 are equal but not kept alike, and an index only
-/// knows what is alike. The same goes for a bpchar with and without a blank at its end.
-fn check_scales(table: &Table, columns: &[usize]) -> Result<(), Error> {
+/// knows what is alike. The same goes for a bpchar with and without a blank at its end, and for a number in a jsonb.
+fn check_scales(table: &Table, columns: &[usize], at: Option<usize>) -> Result<(), Error> {
+    if let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.each() == Type::Json) {
+        let message = format!("data type {} has no default operator class", column.kind.name());
+        let hint =
+            "You must specify an operator class for the index or define a default operator class for the data type.";
+        return Err(Error::new("42704", message + " for access method \"btree\"").hint(hint));
+    }
     let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.has_twins()) else {
         return Ok(());
     };
     let (kind, hint) = match column.kind.each() {
         Type::Char(_) => ("bpchar without a length", "Say how many characters it has, such as char(20)."),
         Type::Interval => ("interval", "Keep its seconds instead, such as 300 for 5 minutes."),
+        Type::Jsonb => ("jsonb", "Keep what you look for in a column of its own, and index that."),
         _ => ("numeric without a scale", "Say how many digits it can have, such as numeric(20, 6)."),
     };
     let a = if column.kind.element().is_some() { "an array of" } else { ["a", "an"][usize::from(kind == "interval")] };
     let what = format!("an index on column \"{}\", {a} {kind},", column.name.text);
-    Err(Error::unsupported(what).hint(hint))
+    Err(Error { at, ..Error::unsupported(what).hint(hint) })
 }
 
 fn check_not_system(name: &Name) -> Result<(), Error> {
@@ -498,7 +505,7 @@ impl Work<'_> {
             }
             self.wrote(size_in_log(&new)).map_err(|error| Error {
                 detail: Some(format!("This writes all rows of \"{}\" again.", old.name)),
-                hint: Some("Make a new table, copy the rows in several transactions, and rename it.".to_string()),
+                hint: Some("Make a new table, copy the rows in several transactions, and rename it.".into()),
                 ..error
             })?;
             rows.push(new);
@@ -803,7 +810,7 @@ impl Work<'_> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text));
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
-        check_scales(&old, &columns).map_err(|error| error.at(create.columns[0].at))?;
+        check_scales(&old, &columns, Some(create.columns[0].at))?;
         let name = match &create.name {
             Some(name) if !self.is_taken(&old, &name.text) => name.text.clone(),
             Some(name) if create.if_not_exists => {
@@ -929,7 +936,7 @@ impl Work<'_> {
             return Err(Error::new("42P16", message));
         }
         check_keys(columns.len())?;
-        check_scales(table, &columns).map_err(|error| error.at(key.name.at))?;
+        check_scales(table, &columns, Some(key.name.at))?;
         let mut name = key.name.text.clone();
         match own.map(|at| table.indexes[at].name.clone()) {
             Some(own) if name.is_empty() || name == own => name = own,
@@ -1353,7 +1360,12 @@ impl Work<'_> {
             })?;
         }
         let is_there = |index: &&Index| index.columns.contains(&at);
-        draft.table.indexes.iter().filter(is_there).try_for_each(|index| check_scales(&draft.table, &index.columns))?;
+        draft
+            .table
+            .indexes
+            .iter()
+            .filter(is_there)
+            .try_for_each(|index| check_scales(&draft.table, &index.columns, None))?;
         Ok(at)
     }
 }

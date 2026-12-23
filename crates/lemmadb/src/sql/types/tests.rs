@@ -103,7 +103,7 @@ fn names_and_numbers() {
         assert_eq!((array.oid(), array.size()), (of_array, -1));
         assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
-    for name in ["bit", "json", "jsonb", "time", "", "INT"] {
+    for name in ["bit", "jsonpath", "time", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in [
@@ -429,11 +429,14 @@ fn any_bytes() {
                     let number = u32::from_be_bytes(bytes.try_into().unwrap());
                     assert!(same(&value, &Value::Text(number.to_string().into())));
                 }
-                // Two zeros become one, and all NaNs do.
-                Ok(value) if kind == NUMERIC || kind.is_float() => check(kind, &[((), value)]),
+                // Two zeros become one, and all NaNs do. A jsonb goes out without the blanks in it.
+                Ok(value) if kind == NUMERIC || kind.is_float() || kind == Type::Jsonb => check(kind, &[((), value)]),
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
                 Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
                 Err(error) if kind == Type::Letter => assert_eq!((error.code, bytes[0].is_ascii()), ("0A000", false)),
+                Err(error) if [Type::Json, Type::Jsonb].contains(&kind) => {
+                    assert!(["08P01", "22021", "22P02", "XX000"].contains(&error.code), "{kind} {error}");
+                }
                 Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),
             }
         }
@@ -493,6 +496,9 @@ fn arrays_sort_by_their_entries() {
             Type::Char(_) => &["", " ", "  ", "a", "a ", "a  ", "b", "a b", "\u{1}"],
             Type::Oid => &["0", "1", "2", "255", "256", "4294967295"],
             Type::Letter => &texts[..14],
+            Type::Json | Type::Jsonb => {
+                &["1", "1.0", "1.00", "null", "\"a\"", "[]", "{}", "[1.50, {\"a\": -2.0}]", "[1.5, {\"a\": -2}]", "[1]"]
+            }
             _ => &texts,
         };
         let values: Vec<Value> = words.iter().map(|word| kind.parse(word).unwrap()).collect();

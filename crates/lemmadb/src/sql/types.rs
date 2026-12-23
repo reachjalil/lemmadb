@@ -19,12 +19,15 @@
 //! | `interval` | bytes | [`interval`] has the length first, and then the months and the days |
 //! | `oid` | an integer | the same order |
 //! | `regclass` and its kind | the 4 bytes of the number, and the name behind them | the number decides |
+//! | `json` | its bytes | nothing compares it, in PostgreSQL either |
+//! | `jsonb` | bytes | [`mod@json`] has for each value what it is, how large it is, and what is in it |
 //! | an array of any of these | bytes | [`mod@array`] has the entries first, and then the dimensions |
 
 pub mod array;
 mod date_reader;
 pub mod float;
 pub mod interval;
+pub mod json;
 pub mod numeric;
 mod time;
 mod zone;
@@ -32,6 +35,7 @@ mod zone;
 use crate::{Error, Value};
 use array::Array;
 use interval::Interval;
+use json::Kept;
 use lemmadb_core::lemma_row::{compare, copy_value};
 use numeric::Numeric;
 use std::borrow::Cow;
@@ -65,6 +69,10 @@ pub enum Type {
     Name,
     Bytea,
     Uuid,
+    /// JSON as somebody wrote it
+    Json,
+    /// What a JSON says
+    Jsonb,
     Date,
     /// With how many digits of a second it keeps, if it says
     Timestamp(Option<u8>),
@@ -120,7 +128,7 @@ const fn list(oid: u32, modifier: i32) -> Type {
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 25] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 27] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
     (Type::Letter, 18, 1002, 1, &["\"char\""]),
@@ -131,6 +139,7 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 25] = [
     (Type::Regproc, 24, 1008, 4, &["regproc"]),
     (Type::Text, 25, 1009, -1, &["text"]),
     (Type::Oid, 26, 1028, 4, &["oid"]),
+    (Type::Json, 114, 199, -1, &["json"]),
     (Type::Float4, 700, 1021, 4, &["real", "float4"]),
     (Type::Float8, 701, 1022, 8, &["double precision", "float8", "float"]),
     // It has no array, so this is its own number again.
@@ -145,6 +154,7 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 25] = [
     (Type::Regclass, 2205, 2210, 4, &["regclass"]),
     (Type::Regtype, 2206, 2211, 4, &["regtype"]),
     (Type::Uuid, 2950, 2951, 16, &["uuid"]),
+    (Type::Jsonb, 3802, 3807, -1, &["jsonb"]),
     (Type::Regnamespace, 4089, 4090, 4, &["regnamespace"]),
     (Type::Regrole, 4096, 4097, 4, &["regrole"]),
 ];
@@ -342,6 +352,8 @@ impl Type {
             }
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
+            Type::Json => json::check(text).map(|()| Value::Text(text.into()))?,
+            Type::Jsonb => json::parse(text)?,
             Type::Date | Type::Timestamp(_) | Type::Timestamptz(_) => {
                 self.fits(Value::Int(self.parse_time(text, style)?))?
             }
@@ -462,6 +474,7 @@ impl Type {
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
             (Type::Interval, _) => Interval::of(value).print(style.look),
+            (Type::Jsonb, Value::Text(kept)) => Kept::of(kept).print(false),
             (Type::Char(Some(length)), Value::Text(bytes)) => {
                 let text = String::from_utf8_lossy(bytes);
                 let blanks = (length as usize).saturating_sub(text.chars().count());
@@ -494,6 +507,13 @@ impl Type {
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Interval => Interval::receive(exactly(bytes)?).keep(),
             Type::Bytea => Value::Text(bytes.to_vec()),
+            Type::Json => return self.parse(check_text(bytes)?),
+            // The first byte says which way of writing it this is, and there is only one.
+            Type::Jsonb => match bytes {
+                [1, text @ ..] => return self.parse(check_text(text)?),
+                [] => return Err(too_short()),
+                [other, ..] => return Err(Error::new("XX000", format!("unsupported jsonb version number {other}"))),
+            },
             Type::Name if bytes.len() > 63 => {
                 let detail = "Identifier must be less than 64 characters.";
                 return Err(Error::new("42622", "identifier too long").detail(detail));
@@ -512,6 +532,7 @@ impl Type {
             (_, Value::Flag(yes)) => vec![*yes as u8],
             (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
             (Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
+            (Type::Jsonb, Value::Text(_)) => ["\u{1}", &self.print(value)?].concat().into(),
             (Type::Array(_), _) => Array::of(value).send(self.each()),
             (Type::Interval, _) => Interval::of(value).send(),
             (Type::Letter, Value::Text(bytes)) => vec![bytes.first().copied().unwrap_or(0)],
@@ -546,7 +567,7 @@ impl Type {
     /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do, or 1 month and 30 days. Then all that sorts values or
     /// looks for equal ones has to go by what [`Type::bare`] gives.
     pub fn has_twins(self) -> bool {
-        matches!(self.each(), NUMERIC | Type::Char(None) | Type::Interval)
+        matches!(self.each(), NUMERIC | Type::Char(None) | Type::Interval | Type::Jsonb)
     }
 
     /// The part of a value that counts when it is compared
@@ -555,6 +576,7 @@ impl Type {
             NUMERIC => numeric::bare(kept),
             Type::Char(None) => without_blanks(kept),
             Type::Interval => interval::bare(kept),
+            Type::Jsonb => array::bare(kept),
             Type::Array(_) if self.has_twins() => array::bare(kept),
             _ => kept,
         }
@@ -672,7 +694,7 @@ fn name_in(kept: &[u8]) -> Cow<'_, str> {
 }
 
 /// C's idea of a space, which has one more than Rust's
-const BLANKS: [char; 6] = [' ', '\t', '\n', '\r', '\x0b', '\x0c'];
+pub const BLANKS: [char; 6] = [' ', '\t', '\n', '\r', '\x0b', '\x0c'];
 
 /// Without the spaces around
 fn trim(text: &str) -> &str {

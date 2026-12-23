@@ -2663,3 +2663,33 @@ fn a_small_cache_keeps_every_subquery_answer_needed_for_writes() {
     run(&mut me, "UPDATE t SET v = (SELECT repeat(t.v, 70000))");
     assert_eq!(rows(&mut me, "SELECT id, length(v), left(v, 1) FROM t ORDER BY id"), "1|70000|a\n2|70000|b");
 }
+
+/// Everything here runs with the 2 MB of stack that a thread has, also in a build without optimization.
+#[test]
+fn a_json_can_be_deep() {
+    let db = fresh();
+    let mut me = db.connect();
+    let too_deep = "54001 stack depth limit exceeded A JSON value can be 1000 levels deep in LemmaDB.";
+    run(&mut me, "CREATE TABLE deep (j jsonb, path text[])");
+    for (open, close, step) in [("[", "]", "0"), ("{\"a\":", "}", "a")] {
+        let nest = |levels: usize| format!("{}1.50{}", open.repeat(levels), close.repeat(levels));
+        run(&mut me, "TRUNCATE deep");
+        run(&mut me, &format!("INSERT INTO deep VALUES ('{}', array_fill('{step}'::text, ARRAY[1000]))", nest(1000)));
+        let same = "SELECT j = j, j @> j, j::text::json::jsonb = j, j::text::json #>> path, j #>> path, j #- path @> j,
+            j #- path <@ j FROM deep";
+        assert_eq!(rows(&mut me, same), "t|t|t|1.50|1.50|f|t");
+        for kind in ["json", "jsonb"] {
+            for text in [nest(1001), open.repeat(10_000_000)] {
+                assert_eq!(error(&mut me, &format!("SELECT '{text}'::{kind}")), too_deep);
+            }
+        }
+    }
+    // The object that is left there now would stand in an array, and so nothing gets deeper than what is read again.
+    assert_eq!(error(&mut me, "SELECT '[]' || j FROM deep"), too_deep);
+    let double = "UPDATE deep SET j = j || j";
+    run(&mut me, &format!("UPDATE deep SET j = '[\"{}\"]'", "a".repeat(5 << 20)));
+    run(&mut me, double);
+    run(&mut me, double);
+    run(&mut me, double);
+    assert_eq!(error(&mut me, double), "54000 a jsonb can't have more than 64 MiB in LemmaDB");
+}

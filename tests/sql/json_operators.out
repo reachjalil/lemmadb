@@ -1,0 +1,467 @@
+-- What is at a key, at a place and at a path of a JSON
+SELECT '{"a":{"b":[1,2,{"c":"x"}]}}'::jsonb -> 'a', '{"a":{"b":[1, 2]}}'::json -> 'a', '{"a":"x"}'::jsonb ->> 'a', '{"a":"x\n\u00e9"}'::json ->> 'a';
+         ?column?          |   ?column?   | ?column? | ?column? 
+---------------------------+--------------+----------+----------
+ {"b": [1, 2, {"c": "x"}]} | {"b":[1, 2]} | x        | x       +
+                           |              |          | é
+(1 row)
+
+SELECT '{"a":null}'::json -> 'a', '{"a":null}'::json ->> 'a', '{"a":null}'::jsonb -> 'a', '{"a":null}'::jsonb ->> 'a', '{"a":1}'::jsonb -> 'b', '{"a":1}'::json ->> 'b';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ null     |          | null     |          |          | 
+(1 row)
+
+SELECT '[1,2,3]'::jsonb -> 0, '[1,2,3]'::jsonb -> -1, '[1,2,3]'::json -> -1, '[1,2,3]'::json -> 5, '[1,2,3]'::json -> -4, '[1,2,3]'::jsonb ->> 1;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ 1        | 3        | 3        |          |          | 2
+(1 row)
+
+SELECT '[1,2,3]'::jsonb -> 'a', '[1,2,3]'::jsonb -> '0', '{"0":1}'::jsonb -> 0, '{"0":1}'::jsonb -> '0', '1'::json -> 0, '1'::json -> 'a', '"a"'::jsonb -> 'a';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------
+          |          |          | 1        |          |          | 
+(1 row)
+
+SELECT '1'::jsonb -> 0, '1'::jsonb -> -1, '1'::jsonb -> 1, '"x"'::jsonb ->> 0, 'null'::jsonb -> 0, 'null'::jsonb ->> 0, '1'::jsonb #> '{0}';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------
+ 1        | 1        |          | x        | null     |          | 
+(1 row)
+
+SELECT '{ "a" : { "b" : 1 , "c":2 } , "a" : [ 1 , 2 ] }'::json -> 'a', '[ { "a": 1 } , 2 ]'::json -> 0, '[ { "a": 1 } , "x" ]'::json ->> 0, '[ { "a": 1 } , "x\ty" ]'::json ->> 1;
+ ?column?  |  ?column?  |  ?column?  | ?column?  
+-----------+------------+------------+-----------
+ [ 1 , 2 ] | { "a": 1 } | { "a": 1 } | x       y
+(1 row)
+
+SELECT '{"a\"b": 1, "é": 2, "\u0061": 3}'::json -> 'a"b', '{"é": 2}'::json -> 'é', '{"\u0061": 3}'::json -> 'a', '{"a\"b": 1}'::jsonb -> 'a"b';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ 1        | 2        | 3        | 1
+(1 row)
+
+SELECT '{"a": 1.50, "b": [2.0, 3]}'::jsonb -> 'a', '{"a": 1.50, "b": [2.0, 3]}'::jsonb -> 'b', '{"a": 1.50, "b": [2.0, 3]}'::jsonb -> 'b' -> 0, '[[], {}]'::jsonb -> 0, ('[[], {}]'::jsonb -> 0) = '[]';
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ 1.50     | [2.0, 3] | 2.0      | []       | t
+(1 row)
+
+SELECT '{"a": 1}'::jsonb -> 1::smallint, '{"a": 1}'::jsonb -> 'a'::varchar, '{"a": 1}'::jsonb -> 'a'::char(3), '{"a": 1}'::jsonb -> 'a'::name;
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+          | 1        | 1        | 1
+(1 row)
+
+SELECT '{"a":{"b":[1,2,{"c":"x"}]}}'::jsonb #> '{a,b,2,c}', '{"a":{"b":[1,2,{"c":"x"}]}}'::jsonb #>> '{a,b,2,c}', '{"a":{"b":[1,2,{"c": "x"}]}}'::json #> '{a,b,-1}', '{"a":{"b":[1,2,{"c":"x"}]}}'::json #>> '{a,b,-1,c}';
+ ?column? | ?column? |  ?column?  | ?column? 
+----------+----------+------------+----------
+ "x"      | x        | {"c": "x"} | x
+(1 row)
+
+SELECT '{"a":1}'::jsonb #> '{}', '{"a": 1}'::json #> '{}', '"a"'::jsonb #>> '{}', '"a"'::json #>> '{}', '1'::jsonb #> '{a}', '1'::json #> '{0}', 'null'::json #>> '{}', 'null'::jsonb #> '{}';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------+----------
+ {"a": 1} | {"a": 1} | a        | a        |          |          |          | null
+(1 row)
+
+SELECT '[1,2]'::json #> '{x}', '[1,2]'::json #> '{1x}', '[1,2]'::json #> '{" 1"}', '[1,2]'::jsonb #> '{+1}', '[1,2]'::json #> '{99999999999}', '[1,2]'::jsonb #> '{""}';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+          |          | 2        | 2        |          | 
+(1 row)
+
+SELECT '{"a":1}'::json #> '{a,NULL}', '{"a":1}'::jsonb #> '{NULL}', '{"a":{"b":1}}'::jsonb #> '{{a,b}}', '{"a":{"b":1}}'::json #>> '{{a,b}}';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+          |          | 1        | 1
+(1 row)
+
+SELECT null::jsonb -> 'a', '{}'::jsonb -> null, '{}'::jsonb ->> null, '{"a":1}'::jsonb #> null;
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+          |          |          | 
+(1 row)
+
+SELECT '{"a":"\ud800"}'::json -> 'a';
+ERROR:  22P02: invalid input syntax for type json
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: {"a":"\ud800"...
+SELECT '{"a":"\ud800", "b":1}'::json -> 'b';
+ERROR:  22P02: invalid input syntax for type json
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: {"a":"\ud800"...
+SELECT '{"a":"\u0000"}'::json ->> 'a';
+ERROR:  22P05: unsupported Unicode escape sequence
+DETAIL:  \u0000 cannot be converted to text.
+CONTEXT:  JSON data, line 1: {"a":"\u0000...
+SELECT '{"a": 1}'::jsonb -> 1::bigint;
+ERROR:  42883: operator does not exist: jsonb -> bigint
+LINE 1: SELECT '{"a": 1}'::jsonb -> 1::bigint;
+                                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a": 1}'::jsonb -> 1.5;
+ERROR:  42883: operator does not exist: jsonb -> numeric
+LINE 1: SELECT '{"a": 1}'::jsonb -> 1.5;
+                                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a": 1}' -> 'a';
+ERROR:  42725: operator is not unique: unknown -> unknown
+LINE 1: SELECT '{"a": 1}' -> 'a';
+                          ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+SELECT null -> 'a';
+ERROR:  42725: operator is not unique: unknown -> unknown
+LINE 1: SELECT null -> 'a';
+                    ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+SELECT '{"a": 1}'::text -> 'a';
+ERROR:  42883: operator does not exist: text -> unknown
+LINE 1: SELECT '{"a": 1}'::text -> 'a';
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 1 ->> 'a';
+ERROR:  42883: operator does not exist: integer ->> unknown
+LINE 1: SELECT 1 ->> 'a';
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}'::json #> 'a';
+ERROR:  22P02: malformed array literal: "a"
+LINE 1: SELECT '{"a":1}'::json #> 'a';
+                                  ^
+DETAIL:  Array value must start with "{" or dimension information.
+SELECT '{"a":1}'::json #> ARRAY[1];
+ERROR:  42883: operator does not exist: json #> integer[]
+LINE 1: SELECT '{"a":1}'::json #> ARRAY[1];
+                               ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}'::json #> 'a'::text;
+ERROR:  42883: operator does not exist: json #> text
+LINE 1: SELECT '{"a":1}'::json #> 'a'::text;
+                               ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+-- Whether a jsonb has a key, or all that is in another one
+SELECT '{"a":1}'::jsonb ? 'a', '{"a":1}'::jsonb ? 'b', '["a",1]'::jsonb ? 'a', '["a",1]'::jsonb ? '1', '"a"'::jsonb ? 'a', '1'::jsonb ? '1', '{"a":1}'::jsonb ? null;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------
+ t        | f        | t        | f        | t        | f        | 
+(1 row)
+
+SELECT '{"a":1}'::jsonb ?| '{b,a}', '{"a":1}'::jsonb ?& '{b,a}', '{"a":1}'::jsonb ?& '{a}', '{"a":1}'::jsonb ?& '{}', '{"a":1}'::jsonb ?| '{}', '{"a":1}'::jsonb ?| '{NULL}', '{"a":1}'::jsonb ?& '{NULL,a}', '["a","b"]'::jsonb ?& ARRAY['b','a'];
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------+----------
+ t        | f        | t        | t        | f        | f        | t        | t
+(1 row)
+
+SELECT '{"a":1}'::json ? 'a';
+ERROR:  42883: operator does not exist: json ? unknown
+LINE 1: SELECT '{"a":1}'::json ? 'a';
+                               ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}'::jsonb ? 1;
+ERROR:  42883: operator does not exist: jsonb ? integer
+LINE 1: SELECT '{"a":1}'::jsonb ? 1;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1,"b":[1,2,3],"c":{"d":1,"e":2}}'::jsonb @> '{"b":[3,1]}', '{"a":1}'::jsonb @> '{"a":1.0}', '{"a":1}'::jsonb @> '{}', '{"a":1}'::jsonb @> '[]', '[]'::jsonb @> '{}', '[1,2,[1,3]]'::jsonb @> '[[1]]', '[1,2,[1,3]]'::jsonb @> '[3]';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------
+ t        | t        | t        | f        | f        | t        | f
+(1 row)
+
+SELECT '["a","b"]'::jsonb @> '"a"', '"a"'::jsonb @> '["a"]', '"a"'::jsonb @> '"a"', '1'::jsonb @> '1.0', '{"c":{"d":1,"e":2}}'::jsonb @> '{"c":{"d":1}}', '{"c":{"d":1,"e":2}}'::jsonb @> '{"c":1}', '{"c":[1]}'::jsonb @> '{"c":1}';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------
+ t        | f        | t        | t        | t        | f        | f
+(1 row)
+
+SELECT '[{"a":1,"b":2}]'::jsonb @> '[{"a":1}]', '[1,1]'::jsonb @> '[1,1,1]', '[null]'::jsonb @> '[null]', '{"a":null}'::jsonb @> '{"a":null}', '{"b":1}'::jsonb @> '{"a":null}', '[]'::jsonb @> '[]', '[1]'::jsonb @> '[]', '[]'::jsonb @> '[1]', '[]'::jsonb @> '1';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------+----------+----------
+ t        | t        | t        | t        | f        | t        | t        | f        | f
+(1 row)
+
+SELECT '1'::jsonb @> '[]', '1'::jsonb @> '{}', '[[]]'::jsonb @> '[[]]', '[1]'::jsonb @> '[[]]', '[{"a":[1,2]}]'::jsonb @> '[{"a":[2]},{"a":[1]}]', '[[1,2],[3]]'::jsonb @> '[[2],[3]]', '[[1,2],[3]]'::jsonb @> '[[2,3]]';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------
+ f        | f        | t        | f        | t        | t        | f
+(1 row)
+
+SELECT '{"aa":1,"b":2,"ccc":{"x":1}}'::jsonb @> '{"b":2,"ccc":{}}', '{"aa":1,"b":2}'::jsonb @> '{"c":1,"aa":1}', '{"b":[3,1]}'::jsonb <@ '{"b":[1,2,3]}', '{"a":1}' <@ '{"a":1,"b":2}'::jsonb, '{"a":1}' @> NULL::jsonb;
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ t        | f        | t        | t        | 
+(1 row)
+
+SELECT '{"a":1}'::json @> '{"a":1}';
+ERROR:  42883: operator does not exist: json @> unknown
+LINE 1: SELECT '{"a":1}'::json @> '{"a":1}';
+                               ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}'::jsonb @> '{"a":1}'::json;
+ERROR:  42883: operator does not exist: jsonb @> json
+LINE 1: SELECT '{"a":1}'::jsonb @> '{"a":1}'::json;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}' @> '{"a":1}';
+ERROR:  42725: operator is not unique: unknown @> unknown
+LINE 1: SELECT '{"a":1}' @> '{"a":1}';
+                         ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+SELECT '{"a":1}'::jsonb @> 'a';
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a":1}'::jsonb @> 'a';
+                                   ^
+DETAIL:  Token "a" is invalid.
+CONTEXT:  JSON data, line 1: a
+SELECT '{"a":1}'::jsonb @> 1;
+ERROR:  42883: operator does not exist: jsonb @> integer
+LINE 1: SELECT '{"a":1}'::jsonb @> 1;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}'::jsonb && '{"a":1}';
+ERROR:  42883: operator does not exist: jsonb && unknown
+LINE 1: SELECT '{"a":1}'::jsonb && '{"a":1}';
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+-- Two of them together
+SELECT '{"a":1,"b":2}'::jsonb || '{"b":3.0,"c":4}', '[1,2]'::jsonb || '[2,3.50]', '[1.10]'::jsonb || '2', '1'::jsonb || '2', '1'::jsonb || '[2]', '{"a":1}'::jsonb || '[2]', '[2]'::jsonb || '{"a":1}';
+          ?column?          |    ?column?     | ?column?  | ?column? | ?column? |   ?column?    |   ?column?    
+----------------------------+-----------------+-----------+----------+----------+---------------+---------------
+ {"a": 1, "b": 3.0, "c": 4} | [1, 2, 2, 3.50] | [1.10, 2] | [1, 2]   | [1, 2]   | [{"a": 1}, 2] | [2, {"a": 1}]
+(1 row)
+
+SELECT '{}'::jsonb || '{}', '[]'::jsonb || '[]', '[]'::jsonb || '1', '[]'::jsonb || '{}', '{}'::jsonb || '[]', 'null'::jsonb || '1', '{"a":1}'::jsonb || null, '{"a":{"x":1}}'::jsonb || '{"a":{"y":1}}', '[[]]'::jsonb || '[[]]';
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column?  | ?column? |    ?column?     | ?column? 
+----------+----------+----------+----------+----------+-----------+----------+-----------------+----------
+ {}       | []       | [1]      | [{}]     | [{}]     | [null, 1] |          | {"a": {"y": 1}} | [[], []]
+(1 row)
+
+SELECT '{"a":1}'::jsonb || ' x'::text, 'x'::text || '{"a":1}'::jsonb, '{"a": 1}'::json || 'x', '[1]' || '[2]'::jsonb;
+  ?column?  | ?column?  | ?column?  | ?column? 
+------------+-----------+-----------+----------
+ {"a": 1} x | x{"a": 1} | {"a": 1}x | [1, 2]
+(1 row)
+
+SELECT '1'::json || '2'::json;
+ERROR:  42883: operator does not exist: json || json
+LINE 1: SELECT '1'::json || '2'::json;
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::jsonb || '2'::json;
+ERROR:  42883: operator does not exist: jsonb || json
+LINE 1: SELECT '1'::jsonb || '2'::json;
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::jsonb || 2;
+ERROR:  42883: operator does not exist: jsonb || integer
+LINE 1: SELECT '1'::jsonb || 2;
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+-- What is left without a key, a place or what is at a path
+SELECT '{"a":1.0,"b":2.50}'::jsonb - 'a', '{"a":1,"b":2}'::jsonb - 'c', '["a","b","a"]'::jsonb - 'a', '[1,2,3]'::jsonb - 1, '[1,2,3]'::jsonb - -1, '[1,2,3]'::jsonb - 5, '[1,2,3]'::jsonb - -4;
+  ?column?   |     ?column?     | ?column? | ?column? | ?column? | ?column?  | ?column?  
+-------------+------------------+----------+----------+----------+-----------+-----------
+ {"b": 2.50} | {"a": 1, "b": 2} | ["b"]    | [1, 3]   | [1, 2]   | [1, 2, 3] | [1, 2, 3]
+(1 row)
+
+SELECT '{"a":1,"b":2,"c":3}'::jsonb - '{a,b}'::text[], '["a","b","c"]'::jsonb - '{a,b}'::text[], '["a","b","c"]'::jsonb - ARRAY['a',null], '[]'::jsonb - 'a', '[]'::jsonb - 0, '{}'::jsonb - 'a', '{"a":1}'::jsonb - NULL::text;
+ ?column? | ?column? |  ?column?  | ?column? | ?column? | ?column? | ?column? 
+----------+----------+------------+----------+----------+----------+----------
+ {"c": 3} | ["c"]    | ["b", "c"] | []       | []       | {}       | 
+(1 row)
+
+SELECT '1'::jsonb - 'a';
+ERROR:  22023: cannot delete from scalar
+SELECT '1'::jsonb - 0;
+ERROR:  22023: cannot delete from scalar
+SELECT '{"a":1}'::jsonb - 0;
+ERROR:  22023: cannot delete from object using integer index
+SELECT '1'::jsonb - '{a}'::text[];
+ERROR:  22023: cannot delete from scalar
+SELECT '{"a":1}'::jsonb - 1.5;
+ERROR:  42883: operator does not exist: jsonb - numeric
+LINE 1: SELECT '{"a":1}'::jsonb - 1.5;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}'::jsonb - 1::bigint;
+ERROR:  42883: operator does not exist: jsonb - bigint
+LINE 1: SELECT '{"a":1}'::jsonb - 1::bigint;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":1}'::json - 'a';
+ERROR:  42883: operator does not exist: json - unknown
+LINE 1: SELECT '{"a":1}'::json - 'a';
+                               ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::jsonb - '1'::jsonb;
+ERROR:  42883: operator does not exist: jsonb - jsonb
+LINE 1: SELECT '1'::jsonb - '1'::jsonb;
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a":{"b":[1,2,3]}}'::jsonb #- '{a,b,1}', '{"a":{"b":[1,2,3]}}'::jsonb #- '{a,b,-1}', '{"a":{"b":[1,2,3]}}'::jsonb #- '{a,c}', '{"a":1}'::jsonb #- '{a}', '{"a":1}'::jsonb #- '{}', '{"a":1}'::jsonb #- '{a,b}', '[1,2]'::jsonb #- '{5}', '[]'::jsonb #- '{a}', '[1,[2,3]]'::jsonb #- '{1,0}', '[[1],2]'::jsonb #- '{0,0}';
+       ?column?       |       ?column?       |        ?column?         | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------------------+----------------------+-------------------------+----------+----------+----------+----------+----------+----------+----------
+ {"a": {"b": [1, 3]}} | {"a": {"b": [1, 2]}} | {"a": {"b": [1, 2, 3]}} | {}       | {"a": 1} | {"a": 1} | [1, 2]   | []       | [1, [3]] | [[], 2]
+(1 row)
+
+SELECT '[1,2]'::jsonb #- '{a}';
+ERROR:  22P02: path element at position 1 is not an integer: "a"
+SELECT '1'::jsonb #- '{a}';
+ERROR:  22023: cannot delete path in scalar
+SELECT '{"a":[1]}'::jsonb #- '{a,x}';
+ERROR:  22P02: path element at position 2 is not an integer: "x"
+SELECT '{"a":1}'::jsonb #- '{NULL}';
+ERROR:  22004: path element at position 1 is null
+SELECT '[]'::jsonb #- '{NULL}', '{"a":[]}'::jsonb #- '{a,1}', '[1]'::jsonb #- '{0,a}', '{"a":1}'::jsonb #- '{b,NULL}', '[1,2]'::jsonb #- '{" 1"}';
+ ?column? | ?column?  | ?column? | ?column? | ?column? 
+----------+-----------+----------+----------+----------
+ []       | {"a": []} | [1]      | {"a": 1} | [1]
+(1 row)
+
+SELECT '{"a":[]}'::jsonb #- '{a,x}';
+ERROR:  22P02: path element at position 2 is not an integer: "x"
+SELECT '{"a":1}'::jsonb #- '{a,NULL}';
+ERROR:  22004: path element at position 2 is null
+SELECT '[1,2]'::jsonb #- '{"1 "}';
+ERROR:  22P02: path element at position 1 is not an integer: "1 "
+SELECT '{"a":{"b":1}}'::jsonb #- '{{a,b}}';
+ERROR:  2202E: wrong number of array subscripts
+-- Subscripts
+SELECT ('{"a":{"b":1},"c":[1,2,3]}'::jsonb)['a'], ('{"a":{"b":1},"c":[1,2,3]}'::jsonb)['a']['b'], ('{"a":{"b":1},"c":[1,2,3]}'::jsonb)['c'][1], ('{"a":{"b":1},"c":[1,2,3]}'::jsonb)['c'][-1], ('{"a":{"b":1},"c":[1,2,3]}'::jsonb)['c']['1'];
+  jsonb   | jsonb | jsonb | jsonb | jsonb 
+----------+-------+-------+-------+-------
+ {"b": 1} | 1     | 2     | 3     | 2
+(1 row)
+
+SELECT ('[1,2]'::jsonb)[0], ('[1,2]'::jsonb)['x'], ('[1,2]'::jsonb)[null], ('{"1":2}'::jsonb)[1], ('1'::jsonb)[0], ('{"a":null}'::jsonb)['a'], ('{"a":1}'::jsonb)['a'::varchar];
+ jsonb | jsonb | jsonb | jsonb | jsonb | jsonb | jsonb 
+-------+-------+-------+-------+-------+-------+-------
+ 1     |       |       | 2     |       | null  | 1
+(1 row)
+
+SELECT ('[1,2]'::jsonb)[0:1];
+ERROR:  42804: jsonb subscript does not support slices
+LINE 1: SELECT ('[1,2]'::jsonb)[0:1];
+                                  ^
+SELECT ('[1,2]'::jsonb)[1.5];
+ERROR:  42804: subscript type numeric is not supported
+LINE 1: SELECT ('[1,2]'::jsonb)[1.5];
+                                ^
+HINT:  jsonb subscript must be coercible to either integer or text.
+SELECT ('[1,2]'::jsonb)[1::bigint];
+ERROR:  42804: subscript type bigint is not supported
+LINE 1: SELECT ('[1,2]'::jsonb)[1::bigint];
+                                ^
+HINT:  jsonb subscript must be coercible to either integer or text.
+SELECT ('[1,2]'::jsonb)[true];
+ERROR:  42804: subscript type boolean is not supported
+LINE 1: SELECT ('[1,2]'::jsonb)[true];
+                                ^
+HINT:  jsonb subscript must be coercible to either integer or text.
+SELECT ('[1,2]'::json)[0];
+ERROR:  42804: cannot subscript type json because it does not support subscripting
+LINE 1: SELECT ('[1,2]'::json)[0];
+                ^
+-- In a table, and beside other operators
+CREATE TABLE docs (id int PRIMARY KEY, j jsonb, k text, t json);
+INSERT INTO docs VALUES (1, '{"a":{"b":5},"tags":["x","y"],"n":10}', 'a', '{"a": {"b": 5}, "n": "10"}'), (2, '{"a":null,"tags":[],"n":9}', 'n', '[1, 2]'), (3, NULL, 'a', NULL), (4, '[{"a":1}]', 'z', '"x"');
+SELECT id, j -> 'a', j ->> 'a', j -> k, j ->> k, t -> 'a', t ->> 'n', j #> '{a,b}', j['a']['b'], docs.j['n'] FROM docs ORDER BY id;
+ id | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | j | j  
+----+----------+----------+----------+----------+----------+----------+----------+---+----
+  1 | {"b": 5} | {"b": 5} | {"b": 5} | {"b": 5} | {"b": 5} | 10       | 5        | 5 | 10
+  2 | null     |          | 9        | 9        |          |          |          |   | 9
+  3 |          |          |          |          |          |          |          |   | 
+  4 |          |          |          |          |          |          |          |   | 
+(4 rows)
+
+SELECT id FROM docs WHERE j @> '{"tags":["y"]}' OR j ? 'n' AND NOT j ? 'zz' ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM docs WHERE (j ->> 'n')::int > 9 ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM docs WHERE j ->> 'n' = '9' OR j -> 'a' -> 'b' = '5' ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id, j ->> 'a' || 'x', j ->> 'a' IS NULL, j ->> 'a' LIKE '%b%', j -> 'n' IN ('10', '11'), j ->> 'n' IN ('9') FROM docs ORDER BY id;
+ id | ?column?  | ?column? | ?column? | ?column? | ?column? 
+----+-----------+----------+----------+----------+----------
+  1 | {"b": 5}x | f        | t        | t        | f
+  2 |           | t        |          | f        | t
+  3 |           | t        |          |          | 
+  4 |           | t        |          |          | 
+(4 rows)
+
+SELECT j -> 'n' AS n, count(*) FROM docs GROUP BY j -> 'n' ORDER BY 1;
+ n  | count 
+----+-------
+ 9  |     1
+ 10 |     1
+    |     2
+(3 rows)
+
+SELECT id FROM docs ORDER BY j ->> 'n', id;
+ id 
+----
+  1
+  2
+  3
+  4
+(4 rows)
+
+SELECT id, (j -> 'n')::int + 1, (j -> 'n')::numeric / 4 FROM docs WHERE j ? 'n' ORDER BY id;
+ id | ?column? |      ?column?      
+----+----------+--------------------
+  1 |       11 | 2.5000000000000000
+  2 |       10 | 2.2500000000000000
+(2 rows)
+
+UPDATE docs SET j = j || '{"n": 11}' WHERE id = 1 RETURNING j;
+                      j                       
+----------------------------------------------
+ {"a": {"b": 5}, "n": 11, "tags": ["x", "y"]}
+(1 row)
+
+UPDATE docs SET j = j - 'tags' WHERE id < 3;
+SELECT id, j FROM docs WHERE id < 3 ORDER BY id;
+ id |            j             
+----+--------------------------
+  1 | {"a": {"b": 5}, "n": 11}
+  2 | {"a": null, "n": 9}
+(2 rows)
+
+DELETE FROM docs WHERE j -> 0 -> 'a' = '1' RETURNING id;
+ id 
+----
+  4
+(1 row)
+
+SELECT 1 - '1'::jsonb;
+ERROR:  42883: operator does not exist: integer - jsonb
+LINE 1: SELECT 1 - '1'::jsonb;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 5 - 3 -> 'a';
+ERROR:  42883: operator does not exist: integer -> unknown
+LINE 1: SELECT 5 - 3 -> 'a';
+                     ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{"a": 7}'::jsonb -> 'a' = '7', '{"a": "b"}'::jsonb ->> 'a' || 'c', 'x' || '{"a": "b"}'::jsonb ->> 'a';
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: ...-> 'a' = '7', '{"a": "b"}'::jsonb ->> 'a' || 'c', 'x' || '{"...
+                                                             ^
+DETAIL:  Token "x" is invalid.
+CONTEXT:  JSON data, line 1: x

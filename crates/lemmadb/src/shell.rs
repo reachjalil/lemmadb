@@ -361,6 +361,9 @@ fn problem(severity: &str, error: &Error, text: &str) -> String {
     if let Some(hint) = &error.hint {
         out += &format!("HINT:  {}\n", written_out(hint));
     }
+    if let Some(context) = &error.context {
+        out += &format!("CONTEXT:  {}\n", written_out(context));
+    }
     out
 }
 

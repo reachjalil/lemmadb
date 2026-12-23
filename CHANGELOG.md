@@ -22,6 +22,9 @@ of those before it, from 0.1.0 on.
   `array_to_string` and `string_to_array`. In FROM, `unnest` makes rows of one array or of several side by side, so an
   INSERT can add any number of rows with a few parameters, and `generate_subscripts` gives the numbers of the entries.
   `array_agg` makes an array of the values in a group, also with `DISTINCT`, `ORDER BY` and `FILTER`.
+- **JSON**: the types `jsonb` and `json`, as columns, as parameters in the text and the binary format, and in casts. `->`,
+  `->>`, `#>` and `#>>` take a value out of both. A `jsonb` can be compared and sorted too, and has `@>`, `<@`, `?`, `?|`,
+  `?&`, `||`, `-`, `#-` and subscripts such as `data['tags'][0]`.
 - **Aggregates**: `ORDER BY` inside of each, as in `string_agg(name, ', ' ORDER BY id DESC)`, and `FILTER (WHERE ..)`
   behind it.
 - **Parameters** in a list have the type of the column in front of `IN`, as in PostgreSQL. Beside a `varchar` they were
@@ -73,8 +76,9 @@ of those before it, from 0.1.0 on.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
   for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
-  A program that names them has to be changed. `Type::Interval` is new. `Connection::fail` gives a `Result`, which says
-  if the disk has failed.
+  A program that names them has to be changed. `Type::Interval`, `Type::Json` and `Type::Jsonb` are new.
+  `Connection::fail` gives a `Result`, which says if the disk has failed. `Error` also has a `context`, and its `hint`
+  is an `Option<Box<str>>` as that is.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
   which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and

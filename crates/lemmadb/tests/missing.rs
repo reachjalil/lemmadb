@@ -22,8 +22,16 @@ CREATE TABLE n (a time)
 CREATE TABLE n (a timestamp(7))
 SELECT * FROM current_timestamp(3)
 SELECT * FROM generate_series(date '2026-01-01', date '2026-01-31', '1 day')
-CREATE TABLE n (a json)
-CREATE TABLE n (a jsonb)
+CREATE TABLE n (a jsonb PRIMARY KEY)
+CREATE TABLE n (a int, b jsonb, UNIQUE (a, b))
+CREATE INDEX ON docs USING gin (j)
+CREATE INDEX ON docs ((j ->> 'a'))
+SELECT '{}'::jsonb @? '$.a'
+SELECT * FROM docs WHERE j @@ '$.a == 1'
+SELECT '$.a'::jsonpath
+SELECT * FROM json_table('[1]'::jsonb, '$[*]' COLUMNS (a int PATH '$'))
+SELECT j IS JSON FROM docs
+UPDATE docs SET j['a'] = '1'
 CREATE TABLE n (a numeric[] UNIQUE)
 CREATE TYPE mood AS ENUM ('fine')
 BEGIN ISOLATION LEVEL SERIALIZABLE
@@ -112,6 +120,9 @@ SELECT random(1, 2.5)
 SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END
 SELECT nullif(random(), 1)
 SELECT json_object('a': 1)
+SELECT json('1')
+SELECT json_value(j, '$.a') FROM docs
+SELECT json_arrayagg(a) FROM t
 INSERT INTO u VALUES (1) ON CONFLICT ((a)) DO NOTHING
 INSERT INTO u VALUES (1) ON CONFLICT (a int4_ops) DO NOTHING
 UPDATE t SET a = 1 RETURNING old.a, new.a
@@ -129,7 +140,7 @@ fn what_is_missing_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
     me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY); CREATE TABLE exact (a numeric, b int)")
         .unwrap();
-    me.run("CREATE SEQUENCE s").unwrap();
+    me.run("CREATE SEQUENCE s; CREATE TABLE docs (j jsonb)").unwrap();
     for sql in MISSING.trim().lines() {
         let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");
@@ -142,7 +153,8 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn a_missing_function_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
-    for call in ["crc32('a')", "to_char(now(), 'YYYY')", "json_agg(1)", "json_agg(DISTINCT 1)", "factorial(5)"] {
+    let calls = ["crc32('a')", "to_char(now(), 'YYYY')", "any_value(1)", "any_value(DISTINCT 1)", "factorial(5)"];
+    for call in calls.into_iter().chain(["jsonb_path_query('{}', '$.a')"]) {
         let error = me.run(&format!("SELECT {call}")).err().unwrap_or_else(|| panic!("{call} is taken now"));
         let name = call.split('(').next().unwrap();
         assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));
