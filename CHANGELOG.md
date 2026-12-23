@@ -110,6 +110,8 @@ of those before it, from 0.1.0 on.
 - **Hints**: if a column isn't there and another one is called nearly so, the error names it, as in `Perhaps you meant to
   reference the column "city.name".` An error in the value of a parameter says which of them it is, such as
   `unnamed portal parameter $2`, and never what stands in it.
+- **A thousand prepared statements**: a connection that keeps them can still send other queries with parameters. Until
+  now each of those got the error "too many prepared statements".
 - **Nothing to join**: if there are no rows on the left of a join, or in the first query of an `INTERSECT` or `EXCEPT`,
   nobody reads the other side any more. An error in it no longer ends the statement either, as in PostgreSQL.
 - **Values that don't fit** in an `INSERT` or `UPDATE` are found before the first row is written, as in PostgreSQL. So
@@ -122,10 +124,10 @@ of those before it, from 0.1.0 on.
   nobody reads what it says. Until now it could wait forever for room in the pipe behind its stderr.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0. Once the prepared statements
-  and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one. Until now it
-  could keep 1000 with 64 MiB each. An `INSERT`, `UPDATE` or `DELETE` makes no second list of its rows any more. One
-  `INSERT` of ten million rows, which is refused in the end, took 2.1 GB beside the database, and now 0.8 GB.
-  [The limits](https://lemmadb.com/docs/sql#limits) say what a statement needs.
+  and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one, also not
+  with `PREPARE`. Until now it could keep 1000 with 64 MiB each. An `INSERT`, `UPDATE` or `DELETE` makes no second list
+  of its rows any more. One `INSERT` of ten million rows, which is refused in the end, took 2.1 GB beside the database,
+  and now 0.8 GB. [The limits](https://lemmadb.com/docs/sql#limits) say what a statement needs.
 - **Speed**: a database opens in little more than half the time, with a million rows in 0.8 instead of 1.3 seconds. An
   `INSERT` into a table with two indexes on texts takes a fifth less time, and a `SELECT` by such a key a seventh less.
 - **Long transactions** with `REPEATABLE READ` hold back the old versions of rows. When one of them had ended and another

@@ -68,10 +68,10 @@ use run::{Transaction, Work};
 use savepoint::Savepoints;
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
-use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use std::{iter, mem};
 use types::{NUMERIC, Style, Type};
 
 /// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.
@@ -132,6 +132,8 @@ pub struct Connection {
 pub(crate) struct PreparedText {
     /// What the protocol has sent, and nothing for a PREPARE
     pub text: String,
+    /// How many bytes the statement has in SQL, also for a PREPARE
+    pub size: usize,
     /// `None` if there is no statement in the text
     pub prepared: Option<Prepared>,
     /// The parameters that the client has named for one without a statement
@@ -152,8 +154,12 @@ impl PreparedText {
     }
 }
 
-/// How many prepared statements or portals a connection can keep
+/// How many prepared statements or portals with a name a connection can keep
 const KEPT: usize = 1000;
+/// How many bytes of them a connection can keep before it takes no other large one
+const MOST_KEPT: usize = 64 << 20;
+/// One with less than this is always kept, since a connection can only have so many.
+const LITTLE: usize = 64 << 10;
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
@@ -363,9 +369,21 @@ impl Connection {
         if !name.is_empty() && self.statements.contains_key(name) {
             return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")));
         }
-        check_room(self.statements.len(), "prepared statements")?;
+        check_room(&self.statements, name, "prepared statements")?;
+        self.check_kept(statement.size, iter::empty())?;
         self.statements.insert(name.to_string(), Arc::new(statement));
         Ok(())
+    }
+
+    /// Refuses a large statement or portal if the connection keeps a lot already: its statements, and portals of these
+    /// sizes.
+    pub(crate) fn check_kept(&self, size: usize, portals: impl Iterator<Item = usize>) -> Result<(), Error> {
+        let kept = self.statements.values().map(|statement| statement.size).chain(portals);
+        if size < LITTLE || kept.sum::<usize>() <= MOST_KEPT {
+            return Ok(());
+        }
+        let hint = "This connection keeps more than 64 MiB of them. Close some.";
+        Err(Error::new("53400", "too many prepared statements and portals").hint(hint))
     }
 
     /// Runs a prepared statement. If no transaction is open it starts one, which `sync` commits.
@@ -525,7 +543,9 @@ impl Connection {
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
             Statement::Prepare(name, kinds, statement) => {
                 let prepared = Some(self.describe((**statement).clone(), kinds)?);
-                self.add_statement(&name.text, PreparedText { text: String::new(), prepared, unused: Vec::new() })?;
+                let size = statement.to_string().len();
+                let kept = PreparedText { text: String::new(), size, prepared, unused: Vec::new() };
+                self.add_statement(&name.text, kept)?;
                 tagged("PREPARE", None)
             }
             Statement::Execute(name, args) => self.execute_named(name, args, call)?,
@@ -882,8 +902,10 @@ fn other_columns() -> Error {
     Error::new("0A000", OTHER_COLUMNS)
 }
 
-pub(crate) fn check_room(count: usize, what: &str) -> Result<(), Error> {
-    if count < KEPT {
+/// Refuses one more by a name if a connection has all that it can keep. The one without a name always has its place,
+/// since drivers send most queries as that one.
+pub(crate) fn check_room<T>(kept: &HashMap<String, T>, name: &str, what: &str) -> Result<(), Error> {
+    if name.is_empty() || kept.len() - usize::from(kept.contains_key("")) < KEPT {
         return Ok(());
     }
     Err(Error::new("53400", format!("too many {what}")).hint(format!("A connection can keep {KEPT}. Close some.")))

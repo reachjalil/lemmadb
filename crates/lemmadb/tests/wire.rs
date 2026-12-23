@@ -1739,13 +1739,15 @@ fn lemmadb_survives_huge_statements() {
 #[test]
 fn lemmadb_limits_what_a_client_keeps() {
     let mut client = Client::connect(server());
-    let statements: Vec<_> = (0..1001).map(|i| parse(&format!("s{i}"), "SELECT 1", &[])).collect();
-    let answers = client.ask(&[statements.concat(), sync()]);
-    assert_eq!(answers.len(), 1002);
-    assert_eq!(answers[1000], "E ERROR 53400 too many prepared statements");
-    let portals: Vec<_> = (0..1001).map(|i| bind(&format!("p{i}"), "s1", &[], &[], &[])).collect();
-    let answers = client.ask(&[portals.concat(), sync()]);
-    assert_eq!(answers[1000], "E ERROR 53400 too many portals");
+    // The one without a name has a place beside them, since drivers send most queries as that one.
+    let mut fill = |one: &dyn Fn(&str) -> Vec<u8>, refused: &str| {
+        let unnamed = || run("SELECT 1", &[]);
+        let named: Vec<_> = (0..1000).map(|i| one(&format!("n{i}"))).collect();
+        let answers = client.ask(&[unnamed(), named.concat(), unnamed(), one("more"), sync()]);
+        assert_eq!(answers[1004..], ["1", "2", "D 1", "C SELECT 1", refused, "Z I"]);
+    };
+    fill(&|name| parse(name, "SELECT 1", &[]), "E ERROR 53400 too many prepared statements");
+    fill(&|name| bind(name, "n1", &[], &[], &[]), "E ERROR 53400 too many portals");
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
 
     // The texts of the statements and the parameters of the portals have one limit together.
@@ -1765,6 +1767,21 @@ fn lemmadb_limits_what_a_client_keeps() {
     let closed = [bind("d", "long", &[], &[], &[]), close(b'S', "long")].concat();
     assert_eq!(client.ask(&[closed, again.concat()]), ["2", "3", "2", refused, "Z I"]);
     assert_eq!(client.ask(&again), ["2", "1", "Z I"]);
+
+    // A PREPARE counts with what its statement has in SQL. Two of these fill what the comments leave.
+    let mut client = Client::connect(server());
+    let half = (32 << 20) - small;
+    assert_eq!(client.ask(&[comment("one", half), comment("two", half), sync()]), ["1", "1", "Z I"]);
+    let prepare = |name: &str| query(&format!("PREPARE {name} AS SELECT '{}'", &large[..small]));
+    for (sent, answer) in [
+        (prepare("a"), "C PREPARE"),
+        (prepare("b"), "C PREPARE"),
+        (prepare("c"), refused),
+        (query("DEALLOCATE a"), "C DEALLOCATE"),
+        (prepare("c"), "C PREPARE"),
+    ] {
+        assert_eq!(client.ask(&[sent]), [answer, "Z I"]);
+    }
 }
 
 #[test]

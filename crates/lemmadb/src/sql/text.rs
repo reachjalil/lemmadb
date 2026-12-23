@@ -6,7 +6,6 @@ use super::types::{check_text, from_hex, hex, unescape};
 use crate::{Error, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::iter::repeat;
 
 fn wrong(message: impl Into<String>) -> Error {
     Error::new("22023", message)
@@ -82,12 +81,16 @@ pub fn quoted_text(text: &str) -> String {
 
 /// Each character that is in `old` becomes the one at the same place in `new`, or goes away if there is none.
 pub fn translate(text: &str, old: &str, new: &str) -> Result<String, Error> {
-    let pairs: Vec<_> = old.chars().zip(new.chars().map(Some).chain(repeat(None))).collect();
-    // From the end, so that the first place counts for a character that is there twice
-    let news: HashMap<_, _> = pairs.into_iter().rev().collect();
-    let all = text.chars().filter_map(|letter| *news.get(&letter).unwrap_or(&Some(letter)));
-    check_size(all.clone().map(char::len_utf8).sum())?;
-    Ok(all.collect())
+    let (mut news, mut rest, mut all) = (HashMap::new(), new.chars(), String::new());
+    for letter in old.chars() {
+        // For a character that is there twice the first place counts.
+        news.entry(letter).or_insert(rest.next());
+    }
+    for letter in text.chars() {
+        all.extend(news.get(&letter).copied().unwrap_or(Some(letter)));
+        check_size(all.len())?;
+    }
+    Ok(all)
 }
 
 /// The pattern as LIKE reads it, with `\` for its own escape character. There is none if `sign` is empty.

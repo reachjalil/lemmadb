@@ -23,8 +23,6 @@ use std::{mem, thread, vec};
 const CLIENTS: usize = 100;
 /// The largest message. One commit can't write more than this either.
 const LARGEST: usize = 64 << 20;
-/// A prepared statement or portal with less than this is always kept, since a connection can only have so many.
-const LITTLE: usize = 64 << 10;
 /// The largest row of an answer, as in PostgreSQL
 const LARGEST_ROW: usize = 1 << 30;
 /// The largest first message, as in PostgreSQL
@@ -656,7 +654,7 @@ impl<'a> Session<'a> {
         let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error))?;
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
         let unused = types.into_iter().map(|kind| kind.unwrap_or(Type::Text)).collect();
-        self.sql.add_statement(name, PreparedText { text: text.to_string(), prepared, unused })?;
+        self.sql.add_statement(name, PreparedText { text: text.to_string(), size: text.len(), prepared, unused })?;
         message(&mut self.client.out, b'1', |_| {});
         Ok(())
     }
@@ -671,20 +669,14 @@ impl<'a> Session<'a> {
 
     /// Refuses a large statement or portal if this connection keeps a lot already.
     fn check_kept(&self, size: usize) -> Result<(), Error> {
-        let texts = self.sql.statements.values().map(|statement| statement.text.len());
-        let portals = self.portals.values().map(|portal| portal.size);
-        if size < LITTLE || texts.chain(portals).sum::<usize>() <= LARGEST {
-            return Ok(());
-        }
-        let hint = "This connection keeps more than 64 MiB of them. Close some.";
-        Err(Error::new("53400", "too many prepared statements and portals").hint(hint))
+        self.sql.check_kept(size, self.portals.values().map(|portal| portal.size))
     }
 
     fn bind(&mut self, mut body: Body) -> Result<(), Stop> {
         let size = body.0.len();
         let (name, source) = (body.string()?, body.string()?);
         let statement = self.statement(source)?;
-        let size = size + statement.text.len();
+        let size = size + statement.size;
         self.sql.check_state(statement.statement())?;
         self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
         let params = body.params(name, source, statement.params(), self.sql.style(), &mut self.context)?;
@@ -700,7 +692,7 @@ impl<'a> Session<'a> {
         } else if self.portals.contains_key(name) {
             return Err(Error::new("42P03", format!("cursor \"{name}\" already exists")).into());
         }
-        check_room(self.portals.len(), "portals")?;
+        check_room(&self.portals, name, "portals")?;
         self.check_kept(size)?;
         let behind = self.sql.savepoints.count;
         self.portals.insert(name.to_string(), Portal { statement, params, formats, size, rest: None, behind });
