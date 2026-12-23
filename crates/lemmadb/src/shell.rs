@@ -1,7 +1,7 @@
 //! The shell: it reads statements and commands, and prints what `psql` would.
 
 use lemmadb::sql::ast::{ColumnDef, CreateIndex, CreateTable, Expr, Identity, Name};
-use lemmadb::sql::parse::{parse, statement_end};
+use lemmadb::sql::parse::{Ending, parse};
 use lemmadb::{Answer, Connection, Error, Status, Type};
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
@@ -14,6 +14,7 @@ const HELP: &str = "\
 \\?             show this help
 
 A statement ends with a semicolon and may take several lines.
+Ctrl-C ends the shell at once. What was committed stays, and an open transaction is undone.
 ";
 
 pub struct Shell {
@@ -21,6 +22,15 @@ pub struct Shell {
     /// What the prompt starts with. Without a name nobody is watching, and the first error ends it all.
     name: Option<String>,
     timing: bool,
+}
+
+/// A statement whose end hasn't come yet
+#[derive(Default)]
+struct Begun {
+    text: String,
+    ending: Ending,
+    /// Why it can't run, whatever comes behind this
+    wrong: Option<Error>,
 }
 
 impl Shell {
@@ -31,45 +41,63 @@ impl Shell {
     /// Runs all of the input. Gives `false` if it stopped at an error.
     pub fn run(&mut self, mut input: impl BufRead) -> io::Result<bool> {
         let is_watched = self.name.is_some();
-        let mut text = String::new();
+        let mut begun = Begun::default();
         loop {
-            self.prompt(text.is_empty())?;
-            let mut line = String::new();
-            if input.read_line(&mut line)? == 0 {
+            let is_new = begun.text.is_empty();
+            self.prompt(is_new)?;
+            let mut bytes = Vec::new();
+            if input.read_until(b'\n', &mut bytes)? == 0 {
                 break;
             }
+            let mut line = String::from_utf8_lossy(&bytes);
+            match command_for(&line).filter(|_| is_watched) {
+                Some(command) if is_new => line = command.into(),
+                Some("\\q") => writeln!(io::stdout(), "Use \\q to quit.")?,
+                _ => {}
+            }
             // Commands go between statements. Only `\q` also gets someone out of a statement.
-            if line.trim() == "\\q" && (text.is_empty() || is_watched) {
+            if line.trim() == "\\q" && (is_new || is_watched) {
                 return Ok(true);
             }
-            if text.is_empty() && line.starts_with('\\') {
-                if !self.command(line.trim())? && !is_watched {
-                    return Ok(false);
-                }
-                continue;
+            let is_fine = if is_new && line.starts_with('\\') {
+                self.command(line.trim())?
+            } else {
+                // Bytes that aren't UTF-8 have another letter in their place now, so nothing on this line may run.
+                begun.wrong = begun.wrong.take().or(Type::Text.receive(&bytes).err());
+                self.go_on(&mut begun, &line)?
+            };
+            if !is_fine && !is_watched {
+                return Ok(false);
             }
-            let (is_new, mut start) = (text.is_empty(), 0);
-            text += &line;
-            while line.contains(';')
-                && let Some(end) = statement_end(&text[start..])
-            {
-                if !self.statement(text[start..start + end].trim_start())? && !is_watched {
-                    return Ok(false);
-                }
-                start += end;
-            }
-            // Spaces and comments between statements belong to none.
-            if (is_new || start > 0) && parse(&text[start..]).is_ok_and(|all| all.is_empty()) {
-                start = text.len();
-            }
-            text.drain(..start);
         }
         if is_watched {
             writeln!(io::stdout())?;
             return Ok(true);
         }
         // The last statement of a file may do without its semicolon.
-        self.statement(text.trim_start())
+        self.statement(begun.text.trim_start(), &begun.wrong)
+    }
+
+    /// Adds a line, and runs each statement that ends in it. Gives `false` if one fails and nobody is watching.
+    fn go_on(&mut self, begun: &mut Begun, line: &str) -> io::Result<bool> {
+        let Begun { text, ending, wrong } = begun;
+        let (is_new, mut start) = (text.is_empty(), 0);
+        *text += line;
+        while line.contains(';')
+            && let Some(end) = ending.find(&text[start..])
+        {
+            if !self.statement(text[start..start + end].trim_start(), wrong)? && self.name.is_none() {
+                return Ok(false);
+            }
+            (start, *ending) = (start + end, Ending::default());
+        }
+        // Spaces and comments between statements belong to none.
+        if (is_new || start > 0) && parse(&text[start..]).is_ok_and(|all| all.is_empty()) {
+            *begun = Begun::default();
+        } else {
+            text.drain(..start);
+        }
+        Ok(true)
     }
 
     /// `bank=> `, or `bank-> ` inside a statement, with `*` in a transaction and `!` in a failed one
@@ -87,10 +115,16 @@ impl Shell {
     }
 
     /// Runs a statement and prints its answer. Gives `false` after an error.
-    fn statement(&mut self, text: &str) -> io::Result<bool> {
+    fn statement(&mut self, text: &str, wrong: &Option<Error>) -> io::Result<bool> {
         let start = Instant::now();
         let mut answers = Vec::new();
-        let done = self.sql.run_each(text, &mut |answer| answers.push(answer));
+        let done = match wrong {
+            Some(error) => {
+                self.sql.fail();
+                Err(error.clone())
+            }
+            None => self.sql.run_each(text, &mut |answer| answers.push(answer)),
+        };
         let time = start.elapsed();
         for answer in &answers {
             for notice in &answer.notices {
@@ -143,6 +177,16 @@ impl Shell {
         let found = tables.iter().find(|(table, _)| is_it(&table.name.text));
         let (table, indexes) = found.ok_or_else(|| format!("Did not find any table named \"{name}\".\n"))?;
         Ok(describe(table, indexes))
+    }
+}
+
+/// The command for `exit`, `quit` or `help` alone on a line, as in `psql`. Whoever types them can't know it yet.
+fn command_for(line: &str) -> Option<&'static str> {
+    let word = line.trim_end();
+    match word.strip_suffix(';').unwrap_or(word).trim_end().to_ascii_lowercase().as_str() {
+        "exit" | "quit" => Some("\\q"),
+        "help" => Some("\\?"),
+        _ => None,
     }
 }
 

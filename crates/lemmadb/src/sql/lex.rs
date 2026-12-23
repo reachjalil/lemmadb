@@ -50,20 +50,53 @@ pub fn words(sql: &str) -> (Vec<Word<'_>>, Option<Error>) {
     }
 }
 
-/// Where the first statement of a text ends, which is behind a semicolon in no quotes and no comment. `None`
-/// if there is none yet, so that a shell can ask for another line.
-pub fn statement_end(sql: &str) -> Option<usize> {
-    let mut lexer = Lexer { sql, at: 0 };
-    while !lexer.ended() {
-        let start = lexer.at;
-        match lexer.word() {
-            Ok(word) if word.kind == Kind::Sign && word.text == ";" => return Some(word.end),
-            // What can't be read is for the parser to say, and the statement still goes on behind it.
-            Err(_) if lexer.at == start => lexer.at += 1,
-            _ => {}
+/// Looks for the end of a statement in a text that gets longer, so that a shell knows when to ask for another line.
+/// It goes on where it was, since one INSERT can have a great many lines.
+#[derive(Default)]
+pub struct Ending {
+    /// How much of the text it knows
+    seen: usize,
+    /// Where the last word begins, which may go on in the next line
+    last: usize,
+    /// What closes the quotes or the comment that the text ends in
+    open: Option<char>,
+}
+
+impl Ending {
+    /// Where the first statement ends, which is behind a semicolon in no quotes and no comment. The text has to
+    /// begin like the one before, with whole lines.
+    pub fn find(&mut self, sql: &str) -> Option<usize> {
+        let news = &sql[self.seen..];
+        self.seen = sql.len();
+        if self.open.is_some_and(|mark| !news.contains(mark)) {
+            return None;
         }
+        self.open = None;
+        let mut lexer = Lexer { sql, at: self.last };
+        while !lexer.ended() {
+            let start = lexer.at;
+            match lexer.word() {
+                Ok(word) if word.kind == Kind::End => break,
+                Ok(word) if word.kind == Kind::Sign && word.text == ";" => return Some(word.end),
+                Err(error) if lexer.ended() => self.open = Some(closing(sql, error.at)),
+                // What can't be read is for the parser to say, and the statement still goes on behind it.
+                Err(_) if lexer.at == start => lexer.at += 1,
+                _ => {}
+            }
+            self.last = start;
+        }
+        None
     }
-    None
+}
+
+/// The last character of what begins there and isn't closed
+fn closing(sql: &str, start: Option<usize>) -> char {
+    match start.map(|at| sql.as_bytes()[at]) {
+        Some(b'"') => '"',
+        Some(b'$') => '$',
+        Some(b'/') => '/',
+        _ => '\'',
+    }
 }
 
 /// What a word can be without quotes. Each one can also be what comes before it here.

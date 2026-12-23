@@ -2,7 +2,8 @@
 
 use super::*;
 use lemmadb::sql::ast::Statement;
-use lemmadb::{Column, Value};
+use lemmadb::{Column, Database, Value};
+use std::time::Duration;
 
 fn answer(columns: &[(&str, Type)], rows: &[&[Option<&str>]]) -> Answer {
     let columns: Vec<Column> =
@@ -128,7 +129,7 @@ fn details_and_hints_follow() {
 /// The statements of a text, as the shell cuts it.
 fn split(mut text: &str) -> Vec<&str> {
     let mut parts = Vec::new();
-    while let Some(end) = statement_end(text) {
+    while let Some(end) = Ending::default().find(text) {
         parts.push(text[..end].trim());
         text = &text[end..];
     }
@@ -163,6 +164,87 @@ fn a_semicolon_in_quotes_or_comments_ends_nothing() {
         split("select 1a; B'1'; U&\"x\"; \\; é; $1x;"),
         ["select 1a;", "B'1';", "U&\"x\";", "\\;", "é;", "$1x;"]
     );
+}
+
+/// Where the first statement of a text ends for a shell that gets one line after another
+fn end_by_lines(text: &str) -> Option<usize> {
+    let mut ending = Ending::default();
+    let ends = text.match_indices('\n').map(|(at, _)| at + 1);
+    ends.into_iter().find_map(|end| ending.find(&text[..end]))
+}
+
+#[test]
+fn a_statement_ends_at_the_same_place_if_it_comes_line_by_line() {
+    let pieces =
+        ["'", "''", "\"", "$$", "$a$", "/*", "*/", "--", "\n", "\n", ";", ";", "E'", "\\", " ", "x", "1a", "$1", "é"];
+    let mut seed = 1_u64;
+    let mut found = 0;
+    for _ in 0..20_000 {
+        let mut text = String::new();
+        for _ in 0..12 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            text += pieces[(seed >> 33) as usize % pieces.len()];
+        }
+        text += "\n";
+        let end = Ending::default().find(&text);
+        assert_eq!(end_by_lines(&text), end, "{text:?}");
+        found += usize::from(end.is_some());
+    }
+    assert!((5_000..15_000).contains(&found), "{found} texts have a whole statement");
+}
+
+/// Each line has a semicolon in a text, so the shell looks for the end of the statement at each of them.
+#[test]
+fn a_statement_can_have_many_lines_with_semicolons() {
+    let text = format!("INSERT INTO t VALUES\n{}('last');\n", "('one; two'),\n".repeat(20_000));
+    let start = Instant::now();
+    assert_eq!(end_by_lines(&text), Some(text.len() - 1));
+    assert!(start.elapsed() < Duration::from_secs(10), "it took {:?}", start.elapsed());
+}
+
+#[test]
+fn some_words_are_commands_if_they_are_alone_on_a_line() {
+    for (line, command) in [
+        ("exit\n", Some("\\q")),
+        ("QUIT ; \n", Some("\\q")),
+        ("help;", Some("\\?")),
+        (" exit\n", None),
+        ("quit;;\n", None),
+        ("help me\n", None),
+    ] {
+        assert_eq!(command_for(line), command, "{line:?}");
+    }
+}
+
+/// Runs this as if somebody types it, and gives what is in the table `t` then.
+fn typed(input: &[u8]) -> String {
+    let db = Database::memory();
+    assert!(Shell::new(db.connect(), Some("db".to_string())).run(input).unwrap());
+    let rows = &db.connect().run("SELECT a FROM t ORDER BY a").unwrap()[0];
+    let texts: Vec<String> = (0..rows.rows.len()).filter_map(|row| rows.text(row, 0)).collect();
+    texts.join(" ")
+}
+
+#[test]
+fn exit_ends_the_shell_between_statements_only() {
+    let statements =
+        "CREATE TABLE t (a text);\nINSERT INTO t VALUES ('one\nexit\n');\nexit\n; INSERT INTO t VALUES ('two');\n";
+    assert_eq!(typed(statements.as_bytes()), "one\nexit\n");
+}
+
+/// Otherwise the lines behind the wrong one could do something else without it.
+#[test]
+fn a_statement_with_wrong_bytes_is_refused_as_a_whole() {
+    let input = b"CREATE TABLE t (a text);
+        INSERT INTO t VALUES ('one'); INSERT INTO t VALUES ('\xff');
+        INSERT INTO t VALUES ('\xff
+        '); INSERT INTO t VALUES ('two');
+        -- \xff
+        INSERT INTO t VALUES ('three');
+        BEGIN; INSERT INTO t VALUES ('four');
+        SELECT '\xff';
+        COMMIT;";
+    assert_eq!(typed(input), "three");
 }
 
 /// What `\d` shows for a table that these statements make.

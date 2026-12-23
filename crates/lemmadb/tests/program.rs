@@ -24,10 +24,10 @@ fn program(args: &[&str]) -> Command {
 }
 
 /// What the program prints, what it complains about, and its status
-fn run(args: &[&str], input: &str) -> (String, String, i32) {
+fn run(args: &[&str], input: impl AsRef<[u8]>) -> (String, String, i32) {
     let mut child = program(args).spawn().unwrap();
     // The program may end before it has read everything.
-    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let _ = child.stdin.take().unwrap().write_all(input.as_ref());
     let output = child.wait_with_output().unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (text(output.stdout), text(output.stderr), output.status.code().unwrap())
@@ -59,6 +59,11 @@ fn a_file_runs_up_to_its_first_error() {
     assert_eq!((out.as_str(), status), (" count \n-------\n     1\n(1 row)\n\n", 0));
     assert_eq!(run(&[folder], "\\q\nSELECT nothing;\n").2, 0);
     assert_eq!(run(&[folder], "\\nothing\n"), ("".into(), "invalid command \\nothing\nTry \\? for help.\n".into(), 1));
+    // Nobody types here, so this is no command.
+    assert_eq!(run(&[folder], "exit\n").2, 1);
+    let (out, complaint, status) = run(&[folder], b"DELETE FROM t;\nSELECT 'gr\xfcn';\nDROP TABLE t;\n");
+    assert_eq!((out.as_str(), status), ("DELETE 1\n", 1));
+    assert_eq!(complaint, "ERROR:  invalid byte sequence for encoding \"UTF8\": 0xfc\n");
 }
 
 #[test]

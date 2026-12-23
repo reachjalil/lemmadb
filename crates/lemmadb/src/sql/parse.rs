@@ -3,7 +3,7 @@
 //! What PostgreSQL has and LemmaDB doesn't is refused by its name, so that nobody looks for a typing error.
 
 use super::ast::*;
-pub use super::lex::statement_end;
+pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::types::Type;
 use crate::Error;
