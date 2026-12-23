@@ -20,15 +20,26 @@ fn connect(db: &Database, patience: Duration) -> (UnixStream, thread::JoinHandle
 
 /// Sends the bytes, hangs up, and gives what the server said to that. A panic there is one here too.
 fn say(db: &Database, bytes: &[u8]) -> Vec<u8> {
+    // About once in 200,000 times a Mac doesn't tell the one end of such a pair that the other has hung up. Two
+    // threads that only read and write show it too, without LemmaDB. So there it may happen once.
+    let tries = if cfg!(target_os = "macos") { 2 } else { 1 };
+    let mut answers = (0..tries).filter_map(|_| try_to_say(db, bytes));
+    answers.next().unwrap_or_else(|| panic!("the server didn't hang up after {bytes:?}"))
+}
+
+/// `None` if the server doesn't hang up either
+fn try_to_say(db: &Database, bytes: &[u8]) -> Option<Vec<u8>> {
     let (mut client, server) = connect(db, PATIENCE);
     // The server may hang up before it has read everything.
     let _ = client.write_all(bytes).and_then(|()| client.shutdown(Shutdown::Write));
     let mut answers = Vec::new();
-    if let Err(error) = client.read_to_end(&mut answers) {
-        assert_eq!(error.kind(), ErrorKind::ConnectionReset, "after {bytes:?}");
+    match client.read_to_end(&mut answers) {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => return None,
+        Err(error) => assert_eq!(error.kind(), ErrorKind::ConnectionReset, "after {bytes:?}"),
+        Ok(_) => {}
     }
     let _ = server.join().unwrap();
-    answers
+    Some(answers)
 }
 
 fn startup() -> Vec<u8> {
