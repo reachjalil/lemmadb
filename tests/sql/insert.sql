@@ -67,3 +67,13 @@ INSERT INTO book (id, id) VALUES (8, 8);
 INSERT INTO book (id, author) VALUES (8, 'x');
 INSERT INTO number VALUES (1), (2, 3);
 INSERT INTO shelf VALUES (1);
+
+-- The values of a query become those of the columns in the order of the table, and a serial counts there too.
+CREATE TABLE label (id serial, name varchar(3), size smallint);
+CREATE TABLE raw (name text, size int);
+INSERT INTO raw VALUES ('long', 100000), ('b', 1);
+INSERT INTO label (size, name) SELECT size, name FROM raw;
+INSERT INTO label (size, name) SELECT size, 'a' FROM raw;
+INSERT INTO label (size, name) SELECT size, name FROM raw WHERE size = 1 RETURNING *;
+INSERT INTO label (size, name) VALUES (100000, 'long');
+INSERT INTO label (size, name) VALUES (100000, 'long'), (1, 'a');

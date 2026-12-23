@@ -631,6 +631,7 @@ impl<'a> Work<'a> {
         for column in (0..table.columns.len()).filter(|column| !targets.contains(column)) {
             fills.push((column, self.default(table, column)?));
         }
+        fills.sort_by_key(|(column, _)| *column);
         if let Supply::Values(sets) = &mut rows
             && let [only] = &mut sets[..]
         {
