@@ -13,7 +13,7 @@ from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, find, ids, later, posi
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use reader_ok
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use length_changed, the_changed
 from Rattle.lemma_core.specs.Quiet use
-    AllFrom, BelowNext, Files, Fits, Inside, after_one, beside, beside_row, first_ids, is_among, leaf_of, leaf_rows,
+    AllFrom, BelowNext, Files, Files_fit, Inside, after_one, beside, beside_row, first_ids, is_among, leaf_of, leaf_rows,
     quiet_rows, row_ids, whole
 from Rattle.lemma_core.specs.Table use alone, changed, insert_at
 from Rattle.lemma_core.types use Active, Db, Table, heap-Record as Record, quiet-Leaf as Leaf
@@ -86,7 +86,7 @@ past_leaf id (next ∷ rest) rows i found below = by_bool (ltb id next.first)
     (λ before. absurd (cc only (rw before at found)))
     λ from. past_all id next.first rows (grind only from) below
 
-pub leaf_right : (files : Files) (id : ℕ) (leaves : List Leaf) → Fits files leaves
+pub leaf_right : (files : Files) (id : ℕ) (leaves : List Leaf) → Files_fit files leaves
     → in_leaf files leaves id (leaf_of id leaves) ≡ row_with id (quiet_rows files leaves)
 unfolding or_after
 leaf_right _ _ [] _ = refl
@@ -247,7 +247,7 @@ mod _ (files : Files) (leaves : List Leaf) (xid table id : ℕ) (db : Db) where
   pub get_nobody : none ≡ reader xid table db → none ≡ get xid table id (whole files leaves table db)
   get_nobody is = rw (reader_whole, sym is) refl
 
-  mod _ {at : ℕ} (reads : some at ≡ reader xid table db) (fits : Fits files leaves) where
+  mod _ {at : ℕ} (reads : some at ≡ reader xid table db) (fits : Files_fit files leaves) where
     pub quiet_get : get xid table id (whole files leaves table db)
         ≡ cond (is_among id (ids (table_at table db).records)) (get xid table id db)
           (quiet_seen db.status (snapshot_of at db) (in_leaf files leaves id (leaf_of id leaves)))

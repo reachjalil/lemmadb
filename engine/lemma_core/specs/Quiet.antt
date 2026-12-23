@@ -1,6 +1,6 @@
 -- Rows that nobody uses stay in files, in pieces that are called leaves. A database with such rows means the `Db`
 -- that has each of them beside those in memory (`whole`). The engine reads no file, so what it promises holds for
--- all files that have the rows that the list of leaves says (`Fits`).
+-- all files that have the rows that the list of leaves says (`Files_fit`).
 
 from Prim.Native.Nat use suc, ℕ, ◌≤◌
 from Rattle.lemma_row.types use Value
@@ -58,8 +58,8 @@ Inside files (leaf ∷ rest) =
     × Inside files rest
 
 -- The files have for each leaf what a checkpoint has written there: rows from its first id on, below the next one's.
-abbrev pub Fits : Files → List Leaf → Type 0
-Fits files leaves = Ascending (first_ids leaves) × Inside files leaves
+abbrev pub Files_fit : Files → List Leaf → Type 0
+Files_fit files leaves = Ascending (first_ids leaves) × Inside files leaves
 
 -- ---- What a database with quiet rows means
 
