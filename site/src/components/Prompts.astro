@@ -39,10 +39,11 @@ import { prompts } from '../data/prompts';
 </script>
 
 <style>
-  .prompts { display: grid; gap: 1.8rem; margin-top: 1.4rem; }
-  article { min-width: 0; border-top: 1px solid var(--line); padding-top: 1rem; }
+  .prompts { display: grid; gap: 1.8rem 2.2rem; margin-top: 1.5rem; }
+  article { min-width: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); padding-top: 0.9rem; }
+  @media (width >= 54rem) { .prompts { grid-template-columns: repeat(3, 1fr); } }
   header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
-  pre { white-space: pre-line; font: 0.88rem/1.52 var(--text); margin-top: 0.65rem; overflow-wrap: anywhere; }
+  pre { white-space: pre-line; font: 0.87rem/1.5 var(--text); margin-top: 0.65rem; flex: 1; overflow-wrap: anywhere; }
   pre code { font: inherit; white-space: inherit; }
   button {
     font: 0.86rem/1 var(--text);
