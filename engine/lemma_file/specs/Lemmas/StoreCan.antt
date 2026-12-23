@@ -25,7 +25,7 @@ from Rattle.lemma_file.specs.Steps use
 from Rattle.lemma_file.specs.Store use
     All_of_it, Another, Calls, Ends, Exchanges, Extends, First, Flushes, Forgets, GivesUp, GoesOn, Later,
     Nothing as In_no_folder, Older, Open, PowerCuts, Program, Raises, Shortens, Shut, Starts, StartsWithout, Step,
-    and_step, end_of, opened
+    Without_half, and_step, end_of, opened
 from Rattle.lemma_row.types use Flag, Value
 from native.List use drop, length, replicate
 from std.Bool use false, true
@@ -309,6 +309,23 @@ begins_older =
     let folder = on_disk (some old_file) in
     (opened TODAY (length db.log) db, goes_well plan folder,
       Older {own = TODAY} {seen = old_file} omega (No_head refl) (All_of_it refl) omega (all_work plan folder), refl)
+
+-- The last commit of such a file can be an index without its name. The start leaves that out.
+abbrev unnamed : List ℕ
+unnamed = four.db.log ++ replicate 3 0
+
+pub begins_without : (now : Program) × (folder : Folder) × First (Open now folder)
+    × (committed now.db ≡ [ (1, [ (1, row) ]) ])
+unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
+begins_without =
+    let (all, n) = recover (old_log_in unnamed) in
+    let plan = starts TODAY (some unnamed) (length two.db.log) in
+    let folder = on_disk (some unnamed) in
+    (opened TODAY (length two.db.log) two.db, goes_well plan folder,
+      Older {own = TODAY} {seen = unnamed} omega (No_head refl)
+        (Without_half {n = n} {payload = drop 20 (late four)} {all = all} {db = two.db} refl two_reach refl
+          (0, false, [ 0 ], refl, omega))
+        omega (all_work plan folder), refl)
 
 -- Somebody has copied a file with a head, and the copy is on the disk.
 abbrev copied : List ℕ
