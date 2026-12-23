@@ -1,9 +1,9 @@
 //! Where a database keeps its log.
 //!
 //! The engine turns each commit into bytes and stores nothing itself. Whoever hosts it
-//! gives it a [`Log`]. [`Folder`] is the one for a database of its own: files in one
-//! folder. A host that replicates its log implements the same four calls, and answers
-//! `append` once its own rule for durable is met.
+//! gives it a [`Log`]. [`Folder`] is the one that the program uses: files in one folder.
+//! Whoever wants to keep the log somewhere else implements the same four calls. There,
+//! too, `append` may only return once the bytes are safe.
 //!
 //! None of this is proved. It is Rust over the operating system, and it is tested by
 //! killing the program and by cutting and damaging the files.
@@ -48,6 +48,7 @@ pub trait Log: Send {
 /// | `log.new` | A new log that isn't finished. The next start deletes it. |
 /// | `log.cut-N` | Bytes that recovery couldn't use, kept for a person to look at |
 /// | `name` | What a server with [several databases](crate::databases) calls this one |
+/// | `name.new` | A name that isn't finished. The next one takes its place. |
 /// | `databases` | The others of that server, each in a folder like this one |
 ///
 /// | Bytes of `log` | What they are |
