@@ -6,7 +6,7 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,279 lines of Rattle**.
-Beside them stand **26,639 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
+Beside them stand **26,639 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
 source of all eight parts of this engine against their contracts, and a whole program that links them. The SQL, the files
 and the network around the engine are tested, and not proved.
 [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
@@ -129,7 +129,7 @@ The Rattle compiler has proved every such line of the engine.
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 339 lines are about a small model
-of the disk, and no proof ties our code to it. The ordinary Rust around the engine has about 10,100 lines, and no proof
+of the disk, and no proof ties our code to it. The ordinary Rust around the engine has about 10,400 lines, and no proof
 covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
@@ -181,8 +181,8 @@ so write skew is possible. There is no SERIALIZABLE.
 - **It runs in a web page.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
-LemmaDB isn't the only database in Rattle. We read the others on 22 December 2026 and ran none of them, so this is what their
-sources and their authors say. [Databases in Rattle](https://lemmadb.com/databases-in-rattle) has more about each, with links to
+LemmaDB isn't the only database in Rattle. We read the others on 22 and 23 December 2026 and ran none of them, so this is what
+their sources and their authors say. [Databases in Rattle](https://lemmadb.com/databases-in-rattle) has more about each, with links to
 the lines that we read. [rattleDB](https://github.com/Dampish0/rattledb) speaks PostgreSQL's protocol too and takes far
 more of its SQL, and its README says that the whole program is proved memory safe.
 [Stele](https://github.com/larsgart/stele) is a key-value store with proofs that LemmaDB still lacks, about the code that
