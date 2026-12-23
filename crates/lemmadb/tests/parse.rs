@@ -40,6 +40,9 @@ fn one_statement_has_many_spellings() {
         ("BEGIN ISOLATION LEVEL READ UNCOMMITTED, READ WRITE", "BEGIN ISOLATION LEVEL READ UNCOMMITTED"),
         ("END TRANSACTION AND NO CHAIN", "COMMIT"),
         ("ABORT WORK", "ROLLBACK"),
+        ("ROLLBACK WORK TO a", "ROLLBACK TO SAVEPOINT a"),
+        ("ROLLBACK TO savepoint", "ROLLBACK TRANSACTION TO SAVEPOINT savepoint"),
+        ("RELEASE \"savepoint\"", "RELEASE SAVEPOINT savepoint"),
         ("SET TIME ZONE 'UTC'", "SET timezone TO 'UTC'"),
         ("SET SESSION a.b = 1, x, 'Y', -2.5", "SET \"a.b\" = '1', 'x', 'Y', '-2.5'"),
         ("SET TIME ZONE LOCAL", "SET timezone = DEFAULT"),
@@ -410,6 +413,9 @@ fn errors_have_the_text_and_the_place_of_postgresql() {
             "multiple default values specified for column \"a\" of table \"t\"",
         ),
         ("BEGIN READ WRITE,", 17, "syntax error at end of input"),
+        ("ABORT TO a", 6, "syntax error at or near \"TO\""),
+        ("ROLLBACK TO", 11, "syntax error at end of input"),
+        ("RELEASE a b", 10, "syntax error at or near \"b\""),
         ("\"select\" 1", 0, "syntax error at or near \"\"select\"\""),
         ("SELECT 'abc", 7, "unterminated quoted string at or near \"'abc\""),
         ("SELECT \"abc", 7, "unterminated quoted identifier at or near \"\"abc\""),
@@ -482,7 +488,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE SCHEMA IF NOT EXISTS AUTHORIZATION u", 28, "AUTHORIZATION"),
         ("CREATE SCHEMA public CREATE TABLE t (a int)", 21, "CREATE SCHEMA with more than a name"),
         ("DROP ACCESS METHOD m", 5, "ACCESS METHOD"),
-        ("SAVEPOINT s", 0, "SAVEPOINT"),
         ("EXPLAIN EXECUTE s", 8, "EXPLAIN EXECUTE"),
         ("PREPARE TRANSACTION 's'", 8, "PREPARE TRANSACTION"),
         ("SET SCHEMA 'public'", 4, "SCHEMA"),
@@ -1034,7 +1039,15 @@ impl Random {
             1 => Statement::SetIsolation(isolation),
             2 => {
                 let tables = if self.flag() { self.some(1, Random::table_name) } else { Vec::new() };
-                self.one_of(&[Statement::Commit, Statement::Rollback, Statement::Vacuum(tables)])
+                let name = self.name();
+                self.one_of(&[
+                    Statement::Commit,
+                    Statement::Rollback,
+                    Statement::Savepoint(name.clone()),
+                    Statement::RollbackTo(name.clone()),
+                    Statement::Release(name),
+                    Statement::Vacuum(tables),
+                ])
             }
             3 => {
                 let truncate = Statement::Truncate(drop.names.clone(), self.flag());

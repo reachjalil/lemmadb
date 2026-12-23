@@ -374,6 +374,14 @@ fn a_client_hears_of_each_setting_that_changes() {
     assert_eq!(query("BEGIN; SET application_name = 'three'"), "S application_name three, Z T");
     assert_eq!(query("SELECT 1 / 0"), "S application_name, Z E");
     assert_eq!(query("ROLLBACK"), "Z I");
+    // Behind a savepoint they take back only what came after it.
+    assert_eq!(query("BEGIN; SET application_name = 'a'; SAVEPOINT a"), "S application_name a, Z T");
+    assert_eq!(query("SET application_name = 'b'; SAVEPOINT b"), "S application_name b, Z T");
+    assert_eq!(query("SET application_name = 'c'"), "S application_name c, Z T");
+    assert_eq!(query("SELECT 1 / 0"), "S application_name b, Z E");
+    assert_eq!(query("ROLLBACK TO b"), "Z T");
+    assert_eq!(query("ROLLBACK TO a"), "S application_name a, Z T");
+    assert_eq!(query("ROLLBACK"), "S application_name, Z I");
     assert_eq!(query("SET application_name = 'four'; SELECT 1 / 0"), "Z I");
     // The name of a program goes to terminals, so it has no other characters than these.
     assert_eq!(query("SET application_name = 'é\n~'"), "S application_name \\xc3\\xa9\\x0a~, Z I");
@@ -626,6 +634,10 @@ fn each_statement_has_its_tag() {
         assert_eq!(client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), ["C SET", "Z T"]);
         assert_eq!(client.query(end), [format!("C {ended}"), "Z I".to_string()], "{end}");
     }
+    client.query("BEGIN");
+    assert_eq!(client.query("SAVEPOINT a"), ["C SAVEPOINT", "Z T"]);
+    // Some tools send these two in one text.
+    assert_eq!(client.query("ROLLBACK TO SAVEPOINT a;RELEASE SAVEPOINT a"), ["C ROLLBACK", "C RELEASE", "Z T"]);
 }
 
 #[test]
@@ -639,6 +651,13 @@ fn ready_for_query_says_how_the_transaction_is() {
     );
     assert_eq!(client.query("COMMIT"), ["C ROLLBACK", "Z I"]);
     assert_eq!(client.query("ROLLBACK"), ["N WARNING 25P01 there is no transaction in progress", "C ROLLBACK", "Z I"]);
+    client.query("BEGIN; SAVEPOINT a");
+    assert_eq!(client.query("nonsense")[1..], ["Z E"]);
+    let gone = "E ERROR 3B001 savepoint \"b\" does not exist";
+    assert_eq!(client.query("ROLLBACK TO b"), [gone, "Z E"]);
+    assert_eq!(client.query("ROLLBACK TO a"), ["C ROLLBACK", "Z T"]);
+    assert_eq!(client.query("ROLLBACK TO b"), [gone, "Z E"]);
+    assert_eq!(client.query("ROLLBACK TO a; COMMIT"), ["C ROLLBACK", "C COMMIT", "Z I"]);
     // A BEGIN that fails begins nothing.
     let late = "E ERROR 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
     assert_eq!(client.query("SELECT 1; BEGIN ISOLATION LEVEL REPEATABLE READ")[3..], [late, "Z I"]);
@@ -1381,6 +1400,58 @@ fn a_portal_lasts_as_long_as_its_transaction() {
     assert_eq!(client.ask(&open), ["1", "2", "Z T"]);
     client.query("SELECT 2");
     assert_eq!(client.ask(&[execute("", 0), sync()]), ["E ERROR 34000 portal \"\" does not exist", "Z E"]);
+}
+
+/// A cursor that was open before a savepoint goes on where it was, also after an error.
+#[test]
+fn a_portal_from_behind_a_savepoint_ends_with_it() {
+    let mut client = Client::connect(server());
+    let open = |name| {
+        let sql = parse("", "SELECT * FROM generate_series(1, 9)", &[]);
+        [sql, bind(name, "", &[], &[], &[]), execute(name, 1), sync()].concat()
+    };
+    let next = |name| [execute(name, 1), sync()].concat();
+    let gone = |name| [format!("E ERROR 34000 portal \"{name}\" does not exist"), "Z E".to_string()];
+    let failed = "E ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block";
+    client.query("BEGIN");
+    client.ask(&[open("before")]);
+    client.query("SAVEPOINT a");
+    client.ask(&[open("behind")]);
+    client.query("SAVEPOINT b");
+    client.ask(&[open("last")]);
+    // What is released belongs to the savepoint before it.
+    client.query("RELEASE b; SAVEPOINT c");
+    assert_eq!(client.ask(&[next("last")]), ["D 2", "s", "Z T"]);
+    client.query("SELECT 1 / 0");
+    assert_eq!(client.ask(&[next("behind")]), [failed, "Z E"]);
+    client.query("ROLLBACK TO c");
+    assert_eq!(client.ask(&[next("behind")]), ["D 2", "s", "Z T"]);
+    assert_eq!(client.ask(&[run("ROLLBACK TO a", &[]), sync()]), ["1", "2", "C ROLLBACK", "Z T"]);
+    for name in ["behind", "last"] {
+        assert_eq!(client.ask(&[next(name)]), gone(name));
+        client.query("ROLLBACK TO a");
+    }
+    assert_eq!(client.ask(&[next("before")]), ["D 2", "s", "Z T"]);
+}
+
+/// Drivers prepare these too, and the way back also when the transaction has failed.
+#[test]
+fn a_savepoint_can_be_prepared() {
+    let mut client = Client::connect(server());
+    client.query("BEGIN");
+    let back = "ROLLBACK TO SAVEPOINT \"a-B\"";
+    assert_eq!(client.ask(&[run("SAVEPOINT \"a-B\"", &[]), sync()]), ["1", "2", "C SAVEPOINT", "Z T"]);
+    client.query("SELECT 1 / 0");
+    let again =
+        [parse("back", back, &[]), describe(b'S', "back"), bind("", "back", &[], &[], &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&again), ["1", "t", "n", "2", "C ROLLBACK", "Z T"]);
+    // A pipeline leaves out what is behind an error, and so the way back too.
+    let missed = client.ask(&[run("SELECT * FROM nothing", &[]), run(back, &[]), sync()]);
+    assert_eq!(missed, ["E ERROR 42P01 relation \"nothing\" does not exist @15", "Z E"]);
+    assert_eq!(
+        client.ask(&[run(back, &[]), run("SELECT 1", &[]), sync()])[2..],
+        ["C ROLLBACK", "1", "2", "D 1", "C SELECT 1", "Z T"]
+    );
 }
 
 #[test]

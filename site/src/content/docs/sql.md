@@ -309,6 +309,22 @@ VACUUM;
 
 After an error, a transaction only takes its end, as in PostgreSQL, with [one exception](#differences-from-postgresql). A `COMMIT` rolls it back then, just as a `ROLLBACK` does.
 
+If only a part of a transaction can go wrong, put a `SAVEPOINT` before it. `ROLLBACK TO` takes back everything that came after, also after an error, and then the transaction goes on:
+
+```sql run
+BEGIN;
+INSERT INTO country (code, name) VALUES ('PT', 'Portugal');
+SAVEPOINT cities;
+DELETE FROM city;
+SELECT count(*) FROM city;
+ROLLBACK TO cities;
+SELECT count(*) > 0 AS are_back FROM city;
+RELEASE cities;
+COMMIT;
+```
+
+That goes for rows, tables, indexes and settings, and whoever waited for one of them goes on at once. `RELEASE` keeps the changes and only forgets the savepoint, as `COMMIT` does with all of them. Names can repeat, and then the last one counts.
+
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
 ## Prepared statements
@@ -543,7 +559,7 @@ These give many rows, and only stand in `FROM`:
 
 ## Settings
 
-`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:
+`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`, and by a `ROLLBACK TO` a savepoint from before. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:
 
 | Setting | What it takes |
 |---|---|
@@ -621,7 +637,6 @@ Each of these is refused by name:
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)` |
-| `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
@@ -666,6 +681,7 @@ These run, and do something else than in PostgreSQL:
 | `CACHE 20` for a sequence, and `log_cnt` in `SELECT * FROM ticket` | A session takes 20 numbers at once, so those of two sessions don't come in order. `log_cnt` says how many are in the log before their use | Each number is taken alone, and written to the log by itself. So `CACHE` changes nothing, and `log_cnt` is `0` |
 | Two transactions that make a table with the same name at the same time | The second fails with `23505`, for a duplicate key in PostgreSQL's own catalog | The second fails with `42P07`, since the table exists |
 | Two `CREATE INDEX` for one table at the same time, with the same name or both without one | The second fails with `23505` too | The second runs once the first is done. So it fails with `42P07`, does nothing with `IF NOT EXISTS`, or chooses another name |
+| `DROP TABLE` or `TRUNCATE … RESTART IDENTITY`, if somebody else has taken a number of the table's `serial` column and gone back to a savepoint from before | Waits until that transaction has ended | Doesn't wait |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
 | An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |

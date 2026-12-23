@@ -498,6 +498,17 @@ fn a_deallocate_waits_for_nothing() {
     at_once((CHANGE, &taken, "SELECT v FROM t WHERE id = 1"), "10");
 }
 
+/// A savepoint tells nothing of what others have done, and what a ROLLBACK TO takes back is the session's own.
+#[test]
+fn a_savepoint_waits_for_nothing() {
+    at_once((CHANGE, WROTE, "SAVEPOINT a"), "SAVEPOINT");
+    let behind = format!("{WROTE}; SAVEPOINT a; DELETE FROM t WHERE id = 2");
+    at_once((CHANGE, &behind, "RELEASE a"), "RELEASE");
+    at_once((CHANGE, &behind, "ROLLBACK TO a"), "ROLLBACK");
+    at_once((CHANGE, &behind, "ROLLBACK TO a; SELECT v FROM t WHERE id = 2"), "20");
+    later((CHANGE, &behind, "ROLLBACK TO a; SELECT v FROM t WHERE id = 1"), "11");
+}
+
 /// ALTER TABLE and TRUNCATE put a new definition in the place of the old one, and often a new table of the engine.
 #[test]
 fn a_changed_table_is_seen_once_the_change_is_durable() {

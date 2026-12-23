@@ -1,0 +1,902 @@
+-- SAVEPOINT, ROLLBACK TO and RELEASE in one session. tests/random_schedules.py has them beside other sessions.
+CREATE TABLE t (id int PRIMARY KEY, v int CHECK (v < 1000));
+INSERT INTO t VALUES (1, 10), (2, 20);
+-- What was done behind one comes back, and what was done before it stays.
+BEGIN;
+INSERT INTO t VALUES (3, 30);
+SAVEPOINT a;
+INSERT INTO t VALUES (4, 40);
+UPDATE t SET v = v + 1;
+DELETE FROM t WHERE id = 1;
+SELECT * FROM t ORDER BY id;
+ id | v  
+----+----
+  2 | 21
+  3 | 31
+  4 | 41
+(3 rows)
+
+ROLLBACK TO SAVEPOINT a;
+SELECT * FROM t ORDER BY id;
+ id | v  
+----+----
+  1 | 10
+  2 | 20
+  3 | 30
+(3 rows)
+
+-- It is still there, so that works again and again.
+UPDATE t SET v = 0;
+ROLLBACK TO a;
+SELECT * FROM t ORDER BY id;
+ id | v  
+----+----
+  1 | 10
+  2 | 20
+  3 | 30
+(3 rows)
+
+UPDATE t SET v = v + 5 WHERE id = 3;
+COMMIT;
+SELECT * FROM t ORDER BY id;
+ id | v  
+----+----
+  1 | 10
+  2 | 20
+  3 | 35
+(3 rows)
+
+-- A ROLLBACK takes back everything, whatever was released.
+BEGIN;
+SAVEPOINT a;
+DELETE FROM t;
+RELEASE SAVEPOINT a;
+SELECT count(*) FROM t;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+SELECT count(*) FROM t;
+ count 
+-------
+     3
+(1 row)
+
+-- An error behind one doesn't end the transaction.
+BEGIN;
+INSERT INTO t VALUES (5, 50);
+SAVEPOINT a;
+INSERT INTO t VALUES (6, 60);
+INSERT INTO t VALUES (6, 61);
+ERROR:  23505: duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(6) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  t
+CONSTRAINT NAME:  t_pkey
+SELECT 1;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+SAVEPOINT b;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+RELEASE a;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK TO b;
+ERROR:  3B001: savepoint "b" does not exist
+ROLLBACK TO a;
+SELECT id FROM t ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  5
+(4 rows)
+
+nonsense;
+ERROR:  42601: syntax error at or near "nonsense"
+LINE 1: nonsense;
+        ^
+ROLLBACK TO a;
+UPDATE t SET v = 1000 WHERE id = 5;
+ERROR:  23514: new row for relation "t" violates check constraint "t_v_check"
+DETAIL:  Failing row contains (5, 1000).
+SCHEMA NAME:  public
+TABLE NAME:  t
+CONSTRAINT NAME:  t_v_check
+ROLLBACK TO a;
+SELECT * FROM nothing;
+ERROR:  42P01: relation "nothing" does not exist
+LINE 1: SELECT * FROM nothing;
+                      ^
+ROLLBACK TO a;
+RELEASE a;
+COMMIT;
+SELECT id FROM t ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  5
+(4 rows)
+
+-- Without the way back it does.
+BEGIN;
+SAVEPOINT a;
+DELETE FROM t WHERE id = 5;
+SELECT 1 / 0;
+ERROR:  22012: division by zero
+COMMIT;
+SELECT id FROM t ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  5
+(4 rows)
+
+-- One in another. RELEASE takes those behind it along, and so does ROLLBACK TO.
+BEGIN;
+SAVEPOINT a;
+UPDATE t SET v = 1 WHERE id = 1;
+SAVEPOINT b;
+UPDATE t SET v = 2 WHERE id = 1;
+SAVEPOINT c;
+UPDATE t SET v = 3 WHERE id = 1;
+ROLLBACK TO b;
+SELECT v FROM t WHERE id = 1;
+ v 
+---
+ 1
+(1 row)
+
+ROLLBACK TO c;
+ERROR:  3B001: savepoint "c" does not exist
+ROLLBACK TO b;
+SAVEPOINT c;
+UPDATE t SET v = 4 WHERE id = 1;
+RELEASE b;
+SELECT v FROM t WHERE id = 1;
+ v 
+---
+ 4
+(1 row)
+
+ROLLBACK TO c;
+ERROR:  3B001: savepoint "c" does not exist
+ROLLBACK TO a;
+SELECT v FROM t WHERE id = 1;
+ v  
+----
+ 10
+(1 row)
+
+ROLLBACK;
+-- What is released belongs to the one before.
+BEGIN;
+SAVEPOINT a;
+INSERT INTO t VALUES (7, 70);
+SAVEPOINT b;
+INSERT INTO t VALUES (8, 80);
+RELEASE b;
+INSERT INTO t VALUES (8, 81);
+ERROR:  23505: duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(8) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  t
+CONSTRAINT NAME:  t_pkey
+ROLLBACK TO a;
+SELECT id FROM t ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  5
+(4 rows)
+
+COMMIT;
+-- The same name again means the newest one, and the one before comes back once that is released.
+BEGIN;
+SAVEPOINT a;
+INSERT INTO t VALUES (7, 1);
+SAVEPOINT a;
+INSERT INTO t VALUES (8, 2);
+ROLLBACK TO a;
+SELECT id, v FROM t WHERE id > 5 ORDER BY id;
+ id | v 
+----+---
+  7 | 1
+(1 row)
+
+RELEASE a;
+ROLLBACK TO a;
+SELECT id, v FROM t WHERE id > 5 ORDER BY id;
+ id | v 
+----+---
+(0 rows)
+
+RELEASE a;
+RELEASE a;
+ERROR:  3B001: savepoint "a" does not exist
+COMMIT;
+-- Names, as tools write them.
+BEGIN;
+SAVEPOINT "a-B 1";
+savepoint Mixed;
+rollback to mIXED;
+ROLLBACK TO "Mixed";
+ERROR:  3B001: savepoint "Mixed" does not exist
+ROLLBACK TO mixed;
+ROLLBACK TO SAVEPOINT "a-B 1"; RELEASE SAVEPOINT "a-B 1" /* and that was it */;
+ROLLBACK TO mixed;
+ERROR:  3B001: savepoint "mixed" does not exist
+ROLLBACK;
+BEGIN;
+SAVEPOINT s1 \; INSERT INTO t VALUES (9, 9) \; ROLLBACK TO SAVEPOINT s1 \; RELEASE SAVEPOINT s1;
+SAVEPOINT savepoint;
+ROLLBACK WORK TO savepoint;
+ROLLBACK TRANSACTION TO SAVEPOINT savepoint;
+RELEASE savepoint;
+SAVEPOINT release;
+RELEASE release;
+SELECT count(*) FROM t WHERE id = 9;
+ count 
+-------
+     0
+(1 row)
+
+SAVEPOINT to;
+ERROR:  42601: syntax error at or near "to"
+LINE 1: SAVEPOINT to;
+                  ^
+ROLLBACK;
+BEGIN;
+SAVEPOINT of_a_name_that_has_more_than_the_sixty_three_bytes_it_can_have_at_most;
+NOTICE:  42622: identifier "of_a_name_that_has_more_than_the_sixty_three_bytes_it_can_have_at_most" will be truncated to "of_a_name_that_has_more_than_the_sixty_three_bytes_it_can_have_"
+RELEASE of_a_name_that_has_more_than_the_sixty_three_bytes_it_can_have_a;
+NOTICE:  42622: identifier "of_a_name_that_has_more_than_the_sixty_three_bytes_it_can_have_a" will be truncated to "of_a_name_that_has_more_than_the_sixty_three_bytes_it_can_have_"
+COMMIT;
+SAVEPOINT;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SAVEPOINT;
+                 ^
+RELEASE SAVEPOINT a.b;
+ERROR:  42601: syntax error at or near "."
+LINE 1: RELEASE SAVEPOINT a.b;
+                           ^
+COMMIT TO a;
+ERROR:  42601: syntax error at or near "TO"
+LINE 1: COMMIT TO a;
+               ^
+ROLLBACK TO a AND CHAIN;
+ERROR:  42601: syntax error at or near "AND"
+LINE 1: ROLLBACK TO a AND CHAIN;
+                      ^
+PREPARE p AS SAVEPOINT a;
+ERROR:  42601: syntax error at or near "SAVEPOINT"
+LINE 1: PREPARE p AS SAVEPOINT a;
+                     ^
+-- They need a transaction with a BEGIN.
+SAVEPOINT a;
+ERROR:  25P01: SAVEPOINT can only be used in transaction blocks
+RELEASE a;
+ERROR:  25P01: RELEASE SAVEPOINT can only be used in transaction blocks
+ROLLBACK TO a;
+ERROR:  25P01: ROLLBACK TO SAVEPOINT can only be used in transaction blocks
+INSERT INTO t VALUES (9, 9) \; SAVEPOINT a \; INSERT INTO t VALUES (10, 10);
+ERROR:  25P01: SAVEPOINT can only be used in transaction blocks
+SELECT count(*) FROM t WHERE id > 8;
+ count 
+-------
+     0
+(1 row)
+
+BEGIN;
+RELEASE a;
+ERROR:  3B001: savepoint "a" does not exist
+COMMIT;
+BEGIN;
+SAVEPOINT a;
+COMMIT;
+BEGIN;
+ROLLBACK TO a;
+ERROR:  3B001: savepoint "a" does not exist
+COMMIT;
+-- A second BEGIN is only a warning, and they stay.
+BEGIN;
+SAVEPOINT a;
+BEGIN;
+WARNING:  25001: there is already a transaction in progress
+RELEASE a;
+COMMIT;
+-- A table that was made behind one is gone, and its name is free.
+BEGIN;
+SAVEPOINT a;
+CREATE TABLE n (id int PRIMARY KEY, w text);
+INSERT INTO n VALUES (1, 'one');
+ROLLBACK TO a;
+SELECT * FROM n;
+ERROR:  42P01: relation "n" does not exist
+LINE 1: SELECT * FROM n;
+                      ^
+ROLLBACK TO a;
+CREATE TABLE n (other text UNIQUE);
+INSERT INTO n VALUES ('two');
+SAVEPOINT b;
+DROP TABLE n;
+CREATE TABLE n (id int);
+INSERT INTO n VALUES (3);
+SELECT * FROM n;
+ id 
+----
+  3
+(1 row)
+
+ROLLBACK TO b;
+SELECT * FROM n;
+ other 
+-------
+ two
+(1 row)
+
+INSERT INTO n VALUES ('two');
+ERROR:  23505: duplicate key value violates unique constraint "n_other_key"
+DETAIL:  Key (other)=(two) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  n
+CONSTRAINT NAME:  n_other_key
+ROLLBACK TO b;
+INSERT INTO n VALUES ('four');
+COMMIT;
+SELECT * FROM n ORDER BY other;
+ other 
+-------
+ four
+ two
+(2 rows)
+
+-- One that was there before is as it was.
+BEGIN;
+SAVEPOINT a;
+DROP TABLE n;
+SELECT * FROM n;
+ERROR:  42P01: relation "n" does not exist
+LINE 1: SELECT * FROM n;
+                      ^
+ROLLBACK TO a;
+INSERT INTO n VALUES ('five');
+SAVEPOINT b;
+ALTER TABLE n ADD COLUMN more int DEFAULT 7;
+ALTER TABLE n RENAME TO m;
+UPDATE m SET more = 8 WHERE other = 'five';
+SELECT * FROM m ORDER BY other;
+ other | more 
+-------+------
+ five  |    8
+ four  |    7
+ two   |    7
+(3 rows)
+
+ROLLBACK TO b;
+SELECT * FROM n ORDER BY other;
+ other 
+-------
+ five
+ four
+ two
+(3 rows)
+
+SELECT * FROM m;
+ERROR:  42P01: relation "m" does not exist
+LINE 1: SELECT * FROM m;
+                      ^
+ROLLBACK TO b;
+TRUNCATE n;
+SELECT count(*) FROM n;
+ count 
+-------
+     0
+(1 row)
+
+INSERT INTO n VALUES ('five');
+ROLLBACK TO b;
+SELECT count(*) FROM n;
+ count 
+-------
+     3
+(1 row)
+
+DELETE FROM n WHERE other = 'two';
+COMMIT;
+SELECT * FROM n ORDER BY other;
+ other 
+-------
+ five
+ four
+(2 rows)
+
+-- One that was made before a savepoint and changed after it.
+BEGIN;
+CREATE TABLE k (id int);
+INSERT INTO k VALUES (1), (2);
+SAVEPOINT a;
+ALTER TABLE k ADD COLUMN more text NOT NULL DEFAULT 'x';
+INSERT INTO k VALUES (3, 'y');
+SELECT * FROM k ORDER BY id;
+ id | more 
+----+------
+  1 | x
+  2 | x
+  3 | y
+(3 rows)
+
+ROLLBACK TO a;
+INSERT INTO k VALUES (4);
+SELECT * FROM k ORDER BY id;
+ id 
+----
+  1
+  2
+  4
+(3 rows)
+
+COMMIT;
+SELECT * FROM k ORDER BY id;
+ id 
+----
+  1
+  2
+  4
+(3 rows)
+
+-- Indexes. A unique one that is gone refuses nothing, and one that is back does.
+BEGIN;
+SAVEPOINT a;
+CREATE UNIQUE INDEX k_id ON k (id);
+INSERT INTO k VALUES (4);
+ERROR:  23505: duplicate key value violates unique constraint "k_id"
+DETAIL:  Key (id)=(4) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  k
+CONSTRAINT NAME:  k_id
+ROLLBACK TO a;
+INSERT INTO k VALUES (4);
+CREATE UNIQUE INDEX k_id ON k (id);
+ERROR:  23505: could not create unique index "k_id"
+DETAIL:  Key (id)=(4) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  k
+CONSTRAINT NAME:  k_id
+ROLLBACK TO a;
+CREATE UNIQUE INDEX k_id ON k (id);
+RELEASE a;
+COMMIT;
+INSERT INTO k VALUES (4);
+ERROR:  23505: duplicate key value violates unique constraint "k_id"
+DETAIL:  Key (id)=(4) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  k
+CONSTRAINT NAME:  k_id
+BEGIN;
+SAVEPOINT a;
+DROP INDEX k_id;
+INSERT INTO k VALUES (4);
+SELECT * FROM k WHERE id = 4;
+ id 
+----
+  4
+  4
+(2 rows)
+
+ROLLBACK TO a;
+INSERT INTO k VALUES (4);
+ERROR:  23505: duplicate key value violates unique constraint "k_id"
+DETAIL:  Key (id)=(4) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  k
+CONSTRAINT NAME:  k_id
+ROLLBACK TO a;
+SELECT * FROM k WHERE id = 4;
+ id 
+----
+  4
+(1 row)
+
+COMMIT;
+CREATE INDEX k_id ON k (id);
+ERROR:  42P07: relation "k_id" already exists
+CREATE INDEX k_more ON k (id);
+-- A number that was taken stays taken, but RESTART IDENTITY is undone.
+CREATE TABLE c (id serial, v text);
+BEGIN;
+INSERT INTO c (v) VALUES ('a');
+SAVEPOINT a;
+INSERT INTO c (v) VALUES ('b'), ('c');
+ROLLBACK TO a;
+INSERT INTO c (v) VALUES ('d');
+SAVEPOINT b;
+TRUNCATE c RESTART IDENTITY;
+INSERT INTO c (v) VALUES ('e');
+SELECT * FROM c;
+ id | v 
+----+---
+  1 | e
+(1 row)
+
+ROLLBACK TO b;
+INSERT INTO c (v) VALUES ('f');
+SELECT * FROM c ORDER BY id;
+ id | v 
+----+---
+  1 | a
+  4 | d
+  5 | f
+(3 rows)
+
+COMMIT;
+-- A sequence never goes back to a number, but its definition does, and with it where RESTART had set it.
+CREATE SEQUENCE q;
+CREATE TABLE u (id serial, v int);
+BEGIN;
+SELECT nextval('q');
+ nextval 
+---------
+       1
+(1 row)
+
+SAVEPOINT a;
+SELECT nextval('q'), nextval('q');
+ nextval | nextval 
+---------+---------
+       2 |       3
+(1 row)
+
+SELECT setval('q', 10);
+ setval 
+--------
+     10
+(1 row)
+
+ROLLBACK TO a;
+SELECT currval('q'), lastval();
+ currval | lastval 
+---------+---------
+      10 |      10
+(1 row)
+
+SELECT nextval('q');
+ nextval 
+---------
+      11
+(1 row)
+
+ALTER SEQUENCE q RESTART 100;
+SELECT nextval('q');
+ nextval 
+---------
+     100
+(1 row)
+
+ROLLBACK TO a;
+SELECT nextval('q');
+ nextval 
+---------
+      12
+(1 row)
+
+ALTER SEQUENCE q INCREMENT 5 MAXVALUE 1000;
+SELECT nextval('q');
+ nextval 
+---------
+      17
+(1 row)
+
+SAVEPOINT b;
+ALTER SEQUENCE q OWNED BY u.v;
+SELECT nextval('q');
+ nextval 
+---------
+      22
+(1 row)
+
+ROLLBACK TO b;
+SELECT nextval('q');
+ nextval 
+---------
+      27
+(1 row)
+
+ROLLBACK TO a;
+SELECT nextval('q');
+ nextval 
+---------
+      13
+(1 row)
+
+CREATE SEQUENCE r START 7;
+SELECT nextval('r');
+ nextval 
+---------
+       7
+(1 row)
+
+ALTER SEQUENCE q RENAME TO s;
+SELECT currval('s'), last_value FROM s;
+ currval | last_value 
+---------+------------
+      13 |         13
+(1 row)
+
+ROLLBACK TO a;
+SELECT nextval('s');
+ERROR:  42P01: relation "s" does not exist
+LINE 1: SELECT nextval('s');
+                       ^
+ROLLBACK TO a;
+SELECT currval('r');
+ERROR:  42P01: relation "r" does not exist
+LINE 1: SELECT currval('r');
+                       ^
+ROLLBACK TO a;
+SELECT currval('q');
+ currval 
+---------
+      13
+(1 row)
+
+SELECT nextval('q'), lastval();
+ nextval | lastval 
+---------+---------
+      14 |      14
+(1 row)
+
+DROP SEQUENCE q;
+CREATE SEQUENCE q START 50;
+SELECT nextval('q');
+ nextval 
+---------
+      50
+(1 row)
+
+ROLLBACK TO a;
+SELECT nextval('q');
+ nextval 
+---------
+      15
+(1 row)
+
+COMMIT;
+SELECT nextval('q'), last_value FROM q;
+ nextval | last_value 
+---------+------------
+      16 |         15
+(1 row)
+
+BEGIN;
+INSERT INTO u (v) VALUES (1) RETURNING id;
+ id 
+----
+  1
+(1 row)
+
+SAVEPOINT a;
+INSERT INTO u (v) VALUES (2) RETURNING id;
+ id 
+----
+  2
+(1 row)
+
+ALTER TABLE u DROP COLUMN id;
+ALTER TABLE u ADD COLUMN id serial;
+INSERT INTO u (v) VALUES (3) RETURNING id;
+ id 
+----
+  3
+(1 row)
+
+SELECT currval('u_id_seq');
+ currval 
+---------
+       3
+(1 row)
+
+ROLLBACK TO a;
+INSERT INTO u (v) VALUES (4) RETURNING id;
+ id 
+----
+  3
+(1 row)
+
+ALTER SEQUENCE u_id_seq RESTART 20 INCREMENT 2;
+INSERT INTO u (v) VALUES (5), (6) RETURNING id;
+ id 
+----
+ 20
+ 22
+(2 rows)
+
+SAVEPOINT b;
+DISCARD SEQUENCES;
+ROLLBACK TO b;
+SELECT currval('u_id_seq');
+ERROR:  55000: currval of sequence "u_id_seq" is not yet defined in this session
+ROLLBACK TO a;
+INSERT INTO u (v) VALUES (7) RETURNING id;
+ id 
+----
+  4
+(1 row)
+
+COMMIT;
+SELECT * FROM u ORDER BY id;
+ id | v 
+----+---
+  1 | 1
+  4 | 7
+(2 rows)
+
+DROP TABLE u;
+DROP SEQUENCE q;
+-- Settings go back too, but the names of prepared statements stay.
+SET application_name = 'outside';
+BEGIN;
+SET application_name = 'before';
+SAVEPOINT a;
+SET application_name = 'behind';
+SET statement_timeout = '9s';
+PREPARE p AS SELECT 5 AS five;
+SAVEPOINT b;
+RESET ALL;
+SHOW application_name;
+ application_name 
+------------------
+ psql
+(1 row)
+
+ROLLBACK TO b;
+SHOW application_name;
+ application_name 
+------------------
+ behind
+(1 row)
+
+SELECT 1 / 0;
+ERROR:  22012: division by zero
+ROLLBACK TO a;
+SHOW application_name;
+ application_name 
+------------------
+ before
+(1 row)
+
+SHOW statement_timeout;
+ statement_timeout 
+-------------------
+ 0
+(1 row)
+
+EXECUTE p;
+ five 
+------
+    5
+(1 row)
+
+SET application_name = 'released';
+RELEASE a;
+SHOW application_name;
+ application_name 
+------------------
+ released
+(1 row)
+
+COMMIT;
+SHOW application_name;
+ application_name 
+------------------
+ released
+(1 row)
+
+BEGIN;
+SAVEPOINT a;
+SET application_name = 'gone';
+RELEASE a;
+ROLLBACK;
+SHOW application_name;
+ application_name 
+------------------
+ released
+(1 row)
+
+-- The isolation level can't change behind one, and a snapshot stays the same.
+BEGIN;
+SAVEPOINT a;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+ERROR:  25001: SET TRANSACTION ISOLATION LEVEL must not be called in a subtransaction
+ROLLBACK TO a;
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+RELEASE a;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SAVEPOINT a;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+UPDATE t SET v = v + 1;
+ROLLBACK TO a;
+SELECT * FROM t ORDER BY id;
+ id | v  
+----+----
+  1 | 10
+  2 | 20
+  3 | 35
+  5 | 50
+(4 rows)
+
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+ERROR:  25001: SET TRANSACTION ISOLATION LEVEL must be called before any query
+ROLLBACK TO a;
+UPDATE t SET v = v + 1 WHERE id = 1;
+COMMIT;
+SELECT * FROM t ORDER BY id;
+ id | v  
+----+----
+  1 | 11
+  2 | 20
+  3 | 35
+  5 | 50
+(4 rows)
+
+-- What can't run in a transaction is an error like any other.
+BEGIN;
+SAVEPOINT a;
+VACUUM;
+ERROR:  25001: VACUUM cannot run inside a transaction block
+ROLLBACK TO a;
+DISCARD ALL;
+ERROR:  25001: DISCARD ALL cannot run inside a transaction block
+ROLLBACK TO a;
+SELECT count(*) FROM t;
+ count 
+-------
+     4
+(1 row)
+
+COMMIT;
+-- psql can set one before each statement by itself.
+\set ON_ERROR_ROLLBACK on
+BEGIN;
+INSERT INTO t VALUES (20, 1);
+INSERT INTO t VALUES (20, 2);
+ERROR:  23505: duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(20) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  t
+CONSTRAINT NAME:  t_pkey
+SELECT * FROM nothing;
+ERROR:  42P01: relation "nothing" does not exist
+LINE 1: SELECT * FROM nothing;
+                      ^
+nonsense;
+ERROR:  42601: syntax error at or near "nonsense"
+LINE 1: nonsense;
+        ^
+INSERT INTO t VALUES (21, 1);
+SAVEPOINT mine;
+INSERT INTO t VALUES (22, 1);
+ROLLBACK TO mine;
+RELEASE mine;
+COMMIT;
+SELECT * FROM t WHERE id >= 20 ORDER BY id;
+ id | v 
+----+---
+ 20 | 1
+ 21 | 1
+(2 rows)
+
+\unset ON_ERROR_ROLLBACK
+DROP TABLE t, n, k, c;

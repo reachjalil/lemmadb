@@ -790,6 +790,26 @@ impl Turn<'_> {
         self.ended(xid, outcome, written, false);
     }
 
+    /// Remembers this place in a transaction, for `go_back`. `None` if it has failed.
+    pub fn mark(&mut self, xid: u64) -> Option<(u64, u64)> {
+        let engine = self.engine_mut();
+        Some((engine.db.mark(xid)?, engine.tables.count()))
+    }
+
+    /// Takes back what a transaction has done since this place, also after an error, and lets those go on who have waited
+    /// for it. `written` is how many rows it wrote since.
+    pub fn go_back(&mut self, xid: u64, (mark, claims): (u64, u64), written: usize) -> Outcome {
+        let engine = self.engine_mut();
+        let outcome = engine.db.undo_to(xid, mark);
+        engine.written += written;
+        let is_wanted = engine.tables.go_back(xid, claims);
+        self.tidy();
+        if is_wanted {
+            self.store.tell(&self.store.freed);
+        }
+        outcome
+    }
+
     fn ended(&mut self, xid: u64, outcome: Outcome, written: usize, is_commit: bool) {
         // It had ended before.
         if outcome == Outcome::NoTransaction {
@@ -839,8 +859,8 @@ impl Turn<'_> {
         gone
     }
 
-    /// Says that a transaction writes to a table, or closes it for all others that write. Either holds until it ends.
-    /// This waits as long as others are in the way, and gives whether it had to.
+    /// Says that a transaction writes to a table, or closes it for all others that write. Either holds until it ends or
+    /// goes back. This waits as long as others are in the way, and gives whether it had to.
     ///
     /// `since` is when the first wait for the same thing began, and this sets it if that is this one.
     pub fn claim(
@@ -859,7 +879,12 @@ impl Turn<'_> {
         Ok(is_late)
     }
 
-    /// Waits until this other transaction has ended, which has a row or a key that is wanted.
+    /// Whether the engine can add an index to a table that this transaction has closed
+    pub fn can_add_index(&self, table: usize) -> bool {
+        !self.engine().tables.is_left(table)
+    }
+
+    /// Waits until this other transaction has ended or gone back, which has a row or a key that is wanted.
     pub fn wait_for(
         &mut self,
         xid: u64,

@@ -62,6 +62,10 @@ pub enum Statement {
     SetIsolation(Isolation),
     Commit,
     Rollback,
+    Savepoint(Name),
+    /// `ROLLBACK TO SAVEPOINT`
+    RollbackTo(Name),
+    Release(Name),
     CreateTable(CreateTable),
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),

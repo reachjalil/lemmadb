@@ -1,11 +1,14 @@
 """Two or three sessions at once, step by step: who has to wait, what each one sees, and who is turned away.
 
 PostgreSQL goes first and says for each step whether the session waits. So LemmaDB is only asked whether it does
-the same, and no guess about time decides: a slow machine can hide a difference, and can't invent one.
+the same, and no guess about time decides: a slow machine can hide a difference, and can't invent one. At the end it
+is killed, and has to have the same rows after its next start.
 
-Two things are not compared. PostgreSQL stores a row and then looks whether another one has its key, and LemmaDB looks
+Three things are not compared. PostgreSQL stores a row and then looks whether another one has its key, and LemmaDB looks
 first. So while a statement waits for a key, PostgreSQL makes others wait for its row too, and LemmaDB doesn't. And in
 LemmaDB nobody who only reads waits for a DROP or ALTER TABLE, or it for them. So nobody reads where tables change.
+And whoever takes a number of a serial column keeps it from being dropped or restarted in PostgreSQL until the whole
+transaction ends, also if a ROLLBACK TO has taken back all that it did to the table.
 """
 import random
 import time
@@ -13,6 +16,7 @@ from dataclasses import dataclass, field
 
 from answers import Difference, same, text
 from client import Lost
+from random_statements import saving
 
 START = [
     "CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL, u int UNIQUE)",
@@ -105,13 +109,16 @@ class Schedule:
         counting = not moving and rng.random() < 0.3
         self.start = [COUNTED if moving else START[0], START[1], "CREATE SEQUENCE q"]
         self.steps, is_open = [], [False] * self.count
+        names = [[] for _ in range(self.count)]
         for _ in range(rng.randint(8, 32)):
             session = rng.randrange(self.count)
-            if rng.random() < (0.15 if is_open[session] else 0.85):
+            if is_open[session] and rng.random() < 0.25:
+                self.steps.append(Turn(session, saving(rng, names[session])))
+            elif rng.random() < (0.15 if is_open[session] else 0.85):
                 level = "" if moving or counting else rng.choice(["", " ISOLATION LEVEL REPEATABLE READ"])
                 word = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open[session] else f"BEGIN{level}"
                 self.steps.append(Turn(session, word))
-                is_open[session] = not is_open[session]
+                is_open[session], names[session] = not is_open[session], []
             elif moving and rng.random() < 0.3:
                 self.steps.append(Turn(session, defining(rng, is_open[session])))
             elif counting and rng.random() < 0.7:
@@ -192,7 +199,8 @@ class Schedule:
             return {}
         numbers = ", ".join(str(sessions[session].process) for session in busy)
         rows = monitor.rows("SELECT pid, array_to_string(pg_blocking_pids(pid), ' '), EXISTS (SELECT FROM pg_locks l"
-                            " WHERE l.pid = a.pid AND locktype = 'tuple' AND NOT granted)"
+                            " WHERE l.pid = a.pid AND NOT granted AND (locktype = 'tuple' OR relation IN"
+                            " (SELECT oid FROM pg_class WHERE relkind = 'S')))"
                             f" FROM pg_stat_activity a WHERE pid IN ({numbers})")
         if any(row[2] == "t" for row in rows):
             raise Undetermined
@@ -220,6 +228,12 @@ class Schedule:
                     for answers in event.answers.values():
                         counts["schedules", answers[-1].outcome] += 1
                     counts["schedules", "waits"] += turn.session in event.waiting
+            if len(events) == len(turns):
+                side.crash()
+                theirs, again = events[-1].answers[0], side.client.ask(turns[-1].sql)
+                if not same(turns[-1], theirs, again):
+                    said = f"after a crash PostgreSQL says\n{text(theirs)}\nLemmaDB says\n{text(again)}"
+                    return Difference(len(turns) - 1, theirs[-1].outcome, again[-1].outcome, said)
         except Undetermined:
             pass
         finally:

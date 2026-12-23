@@ -86,6 +86,28 @@ impl Transaction {
     }
 }
 
+/// A place in a transaction, and what that was then
+#[derive(Clone)]
+pub struct Place {
+    at: (u64, u64),
+    then: Transaction,
+}
+
+impl Place {
+    /// Where a transaction is now, if it can go on
+    pub fn of(transaction: &Transaction, turn: &mut Turn) -> Option<Place> {
+        Some(Place { at: turn.mark(transaction.xid)?, then: transaction.clone() })
+    }
+
+    /// Takes back all that the transaction has done since. The numbers that it took stay taken.
+    pub fn go_back(&self, transaction: &Transaction, turn: &mut Turn) -> Result<Transaction, Error> {
+        match turn.go_back(transaction.xid, self.at, transaction.written - self.then.written) {
+            Outcome::Done => Ok(Transaction { numbers: transaction.numbers, ..self.then.clone() }),
+            refused => Err(failure(refused)),
+        }
+    }
+}
+
 /// How many bytes the log needs for a row that is gone: what was done, the table and the row's number
 pub const GONE: usize = 17;
 
@@ -1355,6 +1377,8 @@ mod tests {
         me.run("INSERT INTO t SELECT n, 'row ' || n, n > 9 FROM generate_series(1, 60) n").unwrap();
         me.run("UPDATE t SET s = NULL WHERE id < 20; UPDATE t SET s = s || s; DELETE FROM t WHERE id > 40").unwrap();
         me.run("INSERT INTO t VALUES (1), (100) ON CONFLICT (id) DO UPDATE SET f = NULL, s = 'again'").unwrap();
+        // What is taken back is in no commit.
+        me.run("SAVEPOINT a; UPDATE t SET s = 'gone'; ALTER TABLE t ADD n int DEFAULT 5; ROLLBACK TO a").unwrap();
         // This writes all rows once more, into a table that has the index.
         me.run("CREATE INDEX ON t (s); DROP TABLE old").unwrap();
         let (size, before) = (me.transaction.as_ref().unwrap().size, db.log_bytes().unwrap().len());

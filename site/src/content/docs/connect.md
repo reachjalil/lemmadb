@@ -60,8 +60,6 @@ Any user name will do. Nobody looks at it, and `current_user` gives it back. The
 
 The Tab key doesn't complete the names of tables and columns either. `psql` asks the catalog for them and doesn't show that it did, and in PostgreSQL an error would end your transaction there. So LemmaDB makes an exception: when it refuses a `SELECT` from `pg_catalog` or `information_schema`, an open transaction stays open. `psql -n` switches the Tab key off.
 
-If your `.psqlrc` sets `ON_ERROR_ROLLBACK`, `psql` sends a `SAVEPOINT` before each statement of a transaction. LemmaDB doesn't have that yet, so the transaction fails at its first statement. `\unset ON_ERROR_ROLLBACK` helps, and so does `psql -X`, which doesn't read that file.
-
 ## Several databases
 
 Two names are never the same tables. So a test run that begins with dropping every table of `shop_test` leaves `shop` alone.
@@ -190,10 +188,9 @@ These are all the drivers that we have tried:
 
 Our tests run the first four. We tried each of the others by hand, with one small program that writes a few rows and reads them again. What such a program doesn't do can still fail. If something does, [we want to know](/docs/contributing).
 
-Three things are missing that many programs ask for:
+Two things are missing that many programs ask for:
 
 - `pg_catalog`, PostgreSQL's own tables about tables, apart from `pg_database`. Graphical clients read them, and so do most tools that make a schema for you.
-- `SAVEPOINT`. A library that puts one transaction inside of another needs it, as Django does for an `atomic()` within an `atomic()`.
 - `BEGIN READ ONLY`, which Go's `sql.TxOptions{ReadOnly: true}` sends, for example. Leave the option out, and it works.
 
 A pool keeps connections open and lends them to one part of your program after another. What pools send in between works: `DISCARD ALL`, `RESET ALL`, `DEALLOCATE ALL`, `CLOSE ALL`, `UNLISTEN *` and `SELECT pg_advisory_unlock_all()`.

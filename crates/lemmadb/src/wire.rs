@@ -471,6 +471,8 @@ struct Portal {
     size: usize,
     /// The tag, the rows that weren't fetched yet, and how to print their dates and times. `None` until it runs.
     rest: Option<(String, vec::IntoIter<Vec<Value>>, Style)>,
+    /// How many savepoints there had been when it was made. ROLLBACK TO one of a higher number leaves it alone.
+    behind: u64,
 }
 
 /// The time after the startup, when a client sends queries.
@@ -506,16 +508,18 @@ impl<'a> Session<'a> {
             if kind == b'X' {
                 return Ok(());
             }
-            if self.skipping && kind != b'S' {
+            let is_skipped = self.skipping && kind != b'S';
+            if is_skipped {
                 self.skip(kind, Body(&bytes));
-                continue;
-            }
-            if let Err(stop) = self.handle(kind, Body(&bytes)) {
+            } else if let Err(stop) = self.handle(kind, Body(&bytes)) {
                 self.fail(stop)?;
                 self.skipping = b"PBDECH".contains(&kind);
                 self.expected = (b'B', Body(&bytes).string().unwrap_or_default().to_string());
             }
-            if b"QFS".contains(&kind) {
+            if let Some(number) = self.sql.savepoints.closed.take() {
+                self.portals.retain(|_, portal| portal.behind < number);
+            }
+            if b"QFS".contains(&kind) && !is_skipped {
                 self.ready()?;
             } else if self.client.out.len() >= ENOUGH {
                 self.client.flush()?;
@@ -575,9 +579,6 @@ impl<'a> Session<'a> {
             Stop::Error(error) => self.sql.failed(error),
             _ => return Err(stop),
         };
-        if self.sql.status() != Status::Open {
-            self.portals.clear();
-        }
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
         put_problem(&mut self.client.out, b'E', "ERROR", &error);
         Ok(self.client.flush()?)
@@ -619,9 +620,6 @@ impl<'a> Session<'a> {
         }
         for answer in answers {
             self.answer(&answer)?;
-            if ends_portals(&answer.tag) {
-                self.portals.clear();
-            }
         }
         done.map_err(|error| Stop::within(text, error))
     }
@@ -700,7 +698,8 @@ impl<'a> Session<'a> {
         }
         check_room(self.portals.len(), "portals")?;
         self.check_kept(size)?;
-        self.portals.insert(name.to_string(), Portal { statement, params, formats, size, rest: None });
+        let behind = self.sql.savepoints.count;
+        self.portals.insert(name.to_string(), Portal { statement, params, formats, size, rest: None, behind });
         message(&mut self.client.out, b'2', |_| {});
         Ok(())
     }
@@ -753,17 +752,17 @@ impl<'a> Session<'a> {
             let answer = answer.map_err(|error| Stop::within(&portal.statement.text, error))?;
             put_notices(out, &answer.notices);
             portal.rest = Some((answer.tag, answer.rows.into_iter(), answer.style));
-        } else if prepared.columns.is_none() {
-            return Err(Error::new("55000", format!("portal \"{name}\" cannot be run")).into());
+        } else {
+            self.sql.check_state(None)?;
+            if prepared.columns.is_none() {
+                return Err(Error::new("55000", format!("portal \"{name}\" cannot be run")).into());
+            }
         }
         let Some((tag, rows, style)) = &mut portal.rest else {
             return Ok(());
         };
         let Some(columns) = &prepared.columns else {
             put_tag(out, tag);
-            if ends_portals(tag) {
-                self.portals.clear();
-            }
             return Ok(());
         };
         let limit = if limit > 0 { limit as usize } else { usize::MAX };
@@ -795,12 +794,7 @@ impl<'a> Session<'a> {
     }
 }
 
-/// Whether a statement with this tag closes all portals. The end of a transaction is their end too.
-fn ends_portals(tag: &str) -> bool {
-    ["COMMIT", "ROLLBACK", "CLOSE CURSOR ALL", "DISCARD ALL"].contains(&tag)
-}
-
-/// The error for a portal that isn't there. A transaction that has failed is the reason then, since it closes them all.
+/// The error for a portal that isn't there. A transaction that has failed is the reason then, since that closes them.
 fn no_portal(sql: &Connection, name: &str) -> Error {
     let none = || Error::new("34000", format!("portal \"{name}\" does not exist"));
     sql.check_state(None).err().unwrap_or_else(none)

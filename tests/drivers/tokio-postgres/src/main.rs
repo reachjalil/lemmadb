@@ -56,6 +56,19 @@ async fn main() -> Result<(), Error> {
     transaction.rollback().await?;
     assert_eq!(client.query_one("SELECT count FROM item WHERE id = 1", &[]).await?.get::<_, i32>(0), 7);
 
+    // A transaction inside of another one is a savepoint, and an error there takes back nothing else.
+    let mut transaction = client.transaction().await?;
+    for name in ["lamp", "chair"] {
+        let inner = transaction.transaction().await?;
+        inner.execute("UPDATE item SET count = count + 1 WHERE id = 1", &[]).await?;
+        match inner.execute("INSERT INTO item (name) VALUES ($1)", &[&name]).await {
+            Ok(_) => inner.commit().await?,
+            Err(_) => inner.rollback().await?,
+        }
+    }
+    transaction.commit().await?;
+    assert_eq!(client.query_one("SELECT count FROM item WHERE id = 1", &[]).await?.get::<_, i32>(0), 8);
+
     client.batch_execute("DROP TABLE item").await?;
     println!("tokio-postgres: fine");
     Ok(())

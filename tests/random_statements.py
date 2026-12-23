@@ -602,7 +602,21 @@ class Writer:
         afterwards is known."""
         rng = self.rng
         place = rng.randrange(len(self.tables))
-        old = self.tables[place]
+        old, steps = self.tables[place], [Step("BEGIN")]
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            before, is_undone = self.tables[place], self.some(0.4)
+            steps += [Step("SAVEPOINT s")] * is_undone + self.other_table(place)
+            if is_undone:
+                self.tables[place] = before
+                steps += [Step("ROLLBACK TO s"), self.everything(before)]
+        end = rng.choice([[Step("COMMIT")], [Step("COMMIT")], [Step("ROLLBACK")], self.crash(True)])
+        if end[0].sql != "COMMIT":
+            self.tables[place] = old
+        return steps + [*end, self.everything(self.tables[place])]
+
+    def other_table(self, place):
+        """Changes the table at this place, or puts another one there."""
+        rng, old = self.rng, self.tables[place]
         if self.some(0.6):
             new = copy.deepcopy(old)
             steps = [self.change(new) for _ in range(rng.randint(1, 3))]
@@ -618,11 +632,7 @@ class Writer:
             steps.append(self.create_index_on(new, unique=False))
         if self.some(0.2):
             steps.append(self.drop_index())
-        steps = [Step("BEGIN"), *steps, self.everything(new)]
-        end = rng.choice([[Step("COMMIT")], [Step("COMMIT")], [Step("ROLLBACK")], self.crash(True)])
-        if end[0].sql != "COMMIT":
-            self.tables[place] = old
-        return steps + [*end, self.everything(self.tables[place])]
+        return [*steps, self.everything(new)]
 
     def crash(self, is_open):
         """After a crash the numbers of a transaction that was open can come again. So if it can have some, it ends before."""
@@ -1364,13 +1374,16 @@ class Writer:
     def script(self, size):
         steps = [self.create_table() for _ in range(self.rng.randint(1, 3))]
         steps += [self.insert(table) for table in self.tables for _ in range(6)]
-        is_open = False
+        is_open, names = False, []
         while len(steps) < size:
+            if is_open and self.some(0.2):
+                steps.append(Step(saving(self.rng, names)))
+                continue
             choice = self.rng.random()
-            if choice < (0.2 if is_open else 0.06):
+            if choice < (0.15 if is_open else 0.06):
                 level = self.rng.choice(["", "", " ISOLATION LEVEL REPEATABLE READ"])
                 steps.append(Step(self.rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open else f"BEGIN{level}"))
-                is_open = not is_open
+                is_open, names = not is_open, []
             elif choice < 0.11 and not is_open:
                 steps.append(self.create_index())
             elif choice < 0.12 and not is_open:
@@ -1401,6 +1414,20 @@ class Writer:
             if step.params is None and self.some(0.3):
                 step.params = []
         return steps
+
+
+def saving(rng, names):
+    """A savepoint, or what becomes of one. `names` are those that the session has by now, if nothing failed."""
+    if not names or rng.random() < 0.4:
+        names.append(rng.choice("ab"))
+        return f"SAVEPOINT {names[-1]}"
+    name, is_undone = rng.choice(names), rng.random() < 0.75
+    while names[-1] != name:
+        names.pop()
+    if is_undone:
+        return f"ROLLBACK TO {name}"
+    names.pop()
+    return f"RELEASE {name}"
 
 
 def binary(kind, value):

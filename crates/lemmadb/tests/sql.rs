@@ -2215,6 +2215,106 @@ fn many_sessions_move_money_around() {
     });
 }
 
+// ---- Savepoints
+
+/// What an error or a ROLLBACK TO takes back is free for others at once, while the transaction stays open.
+#[test]
+fn whoever_waits_goes_on_when_a_savepoint_gives_back_what_it_wants() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    for (mine, theirs, tag) in [
+        ("UPDATE account SET balance = 5 WHERE id = 1", "DELETE FROM account WHERE id = 1", "DELETE 1"),
+        ("INSERT INTO account VALUES (3, 5)", "INSERT INTO account VALUES (3, 6)", "INSERT 0 1"),
+        ("INSERT INTO account VALUES (3, 5)", "DROP TABLE account", "DROP TABLE"),
+        ("DROP TABLE account", "INSERT INTO account VALUES (3, 6)", "INSERT 0 1"),
+        ("CREATE TABLE new (a int)", "CREATE TABLE new (b int)", "CREATE TABLE"),
+    ] {
+        for back in ["ROLLBACK TO a", "SELECT 1 / 0"] {
+            run(&mut me, &format!("BEGIN; CREATE TABLE mine (a int); SAVEPOINT a; {mine}"));
+            run(&mut other, "BEGIN");
+            assert_eq!(waits(&mut other, theirs, || drop(me.run(back))), Ok(tag.to_string()), "{theirs} after {back}");
+            run(&mut other, "ROLLBACK");
+            run(&mut me, "ROLLBACK TO a; COMMIT; DROP TABLE mine");
+        }
+    }
+    // What it had before the savepoint is still its own, so the other one waits for the COMMIT and finds a 5.
+    run(&mut me, "BEGIN; UPDATE account SET balance = 5 WHERE id = 1; SAVEPOINT a; UPDATE account SET balance = 6");
+    let done = waits(&mut other, "UPDATE account SET balance = balance + 1 WHERE id = 1", || {
+        run(&mut me, "ROLLBACK TO a");
+        let free = "SET lock_timeout = '10s'; UPDATE account SET balance = balance + 2 WHERE id = 2";
+        assert_eq!(run(&mut db.connect(), free), "UPDATE 1");
+        run(&mut me, "COMMIT");
+    });
+    assert_eq!(done, Ok("UPDATE 1".to_string()));
+    assert_eq!(rows(&mut me, BALANCES), "6\n102");
+}
+
+/// Only what is behind the savepoint is lost with the error, and so the transaction can try that again.
+#[test]
+fn a_transaction_goes_on_after_a_deadlock_behind_a_savepoint() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let pay = |id: i32, sum: i32| format!("UPDATE account SET balance = balance + {sum} WHERE id = {id}");
+    run(&mut me, &format!("BEGIN; {}", pay(1, 1)));
+    run(&mut other, &format!("BEGIN; INSERT INTO account VALUES (3, 5); SAVEPOINT a; {}", pay(2, 10)));
+    let done = waits(&mut me, &pay(2, 1), || {
+        assert_eq!(error(&mut other, &pay(1, 10)), "40P01 deadlock detected");
+    });
+    assert_eq!(done, Ok("UPDATE 1".to_string()));
+    run(&mut me, "COMMIT");
+    run(&mut other, &format!("ROLLBACK TO a; {}; {}; COMMIT", pay(1, 10), pay(2, 10)));
+    assert_eq!(rows(&mut me, BALANCES), "111\n111\n5");
+}
+
+/// The engine gives a table no index as long as a transaction is open that has written to it, also if that was taken
+/// back. So the rows go into a new table that has the index, and nobody waits.
+#[test]
+fn an_index_waits_for_nothing_that_was_taken_back() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; CREATE TABLE mine (a int); SAVEPOINT a; INSERT INTO account VALUES (3, 5); ROLLBACK TO a");
+    run(&mut other, "SET lock_timeout = '10s'");
+    assert_eq!(run(&mut other, "CREATE UNIQUE INDEX i ON account (balance, id)"), "CREATE INDEX");
+    run(&mut me, "INSERT INTO account VALUES (4, 5); COMMIT");
+    assert_eq!(rows(&mut other, "SELECT id FROM account ORDER BY id"), "1\n2\n4");
+}
+
+/// Whoever changes a table keeps all others away from it, but not after going back. A new table made of the rows that a
+/// REPEATABLE READ transaction sees would then lose those of the others.
+#[test]
+fn a_table_is_free_again_once_its_change_was_taken_back() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SAVEPOINT a");
+    run(&mut me, "ALTER TABLE account ADD CHECK (balance > 0); ROLLBACK TO a");
+    run(&mut other, "SET lock_timeout = '10s'; INSERT INTO account VALUES (3, 6)");
+    assert!(error(&mut me, "ALTER TABLE account ADD c int").starts_with("0A000"));
+    run(&mut me, "ROLLBACK");
+    assert_eq!(rows(&mut other, BALANCES), "100\n100\n6");
+}
+
+/// The tables and indexes of the engine don't belong to a transaction. Those from behind a savepoint only have no name any
+/// more, and the next shorter log leaves them out.
+#[test]
+fn nothing_is_left_of_what_was_made_behind_a_savepoint() {
+    let (db, other) = (fresh(), fresh());
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (id serial, a int); INSERT INTO t (a) VALUES (1)");
+    run(&mut me, "BEGIN; INSERT INTO t (a) VALUES (2); SAVEPOINT a; CREATE TABLE new (b text UNIQUE)");
+    run(
+        &mut me,
+        "INSERT INTO new VALUES ('x'); CREATE UNIQUE INDEX i ON t (a); ALTER TABLE t ADD c int; ROLLBACK TO a",
+    );
+    run(&mut me, "DROP TABLE t; CREATE TABLE t (b text); ROLLBACK TO a; COMMIT");
+    run(&mut other.connect(), "CREATE TABLE t (id serial, a int); INSERT INTO t (a) VALUES (1), (2)");
+    assert_eq!((reopened(&db).recovered().cut, content(&db)), (0, content(&other)));
+    let short = |db: &Database| {
+        run(&mut db.connect(), "VACUUM");
+        db.log_bytes().unwrap().len()
+    };
+    assert_eq!(short(&db), short(&other));
+}
+
 // ---- The log
 
 /// Wherever a crash cuts the log, a transfer has happened as a whole or not at all.

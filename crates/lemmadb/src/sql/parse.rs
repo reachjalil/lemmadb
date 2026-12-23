@@ -79,7 +79,7 @@ impl Binary {
 
 const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
     declare|discard|do|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    reassign|refresh|reindex|release|revoke|savepoint|security label|table|unlisten";
+    reassign|refresh|reindex|revoke|security label|table|unlisten";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
@@ -445,8 +445,9 @@ impl Parser<'_> {
             return Ok(Statement::Nothing(text, tag));
         }
         let first = self.phrase(
-            "with|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|explain|\
-            prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter database|truncate",
+            "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
+            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter database|\
+            truncate",
         );
         match first {
             Some("with") => {
@@ -460,6 +461,14 @@ impl Parser<'_> {
             Some("update") => self.update().map(Statement::Update),
             Some("delete") => self.delete().map(Statement::Delete),
             Some("begin" | "start") => self.begin(),
+            Some("savepoint") => {
+                self.expect("savepoint")?;
+                self.name().map(Statement::Savepoint)
+            }
+            Some("release") => {
+                self.expect("release")?;
+                self.name_behind("savepoint").map(Statement::Release)
+            }
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
             Some("alter table" | "alter index" | "alter sequence") => self.alter().map(Statement::AlterTable),
@@ -491,10 +500,11 @@ impl Parser<'_> {
 
     fn finish(&mut self) -> Parsed<Statement> {
         let end = if self.is("commit|end") { Statement::Commit } else { Statement::Rollback };
+        let is_rollback = self.is("rollback");
         self.next += 1;
         self.eat("work|transaction");
-        if self.is("to") {
-            return self.refuse("ROLLBACK TO");
+        if is_rollback && self.eat("to") {
+            return self.name_behind("savepoint").map(Statement::RollbackTo);
         }
         self.without("and chain|prepared")?;
         self.begins("and no chain")?;
@@ -644,11 +654,16 @@ impl Parser<'_> {
 
     fn deallocate(&mut self) -> Parsed<Statement> {
         self.expect("deallocate")?;
-        // This word can also be the name of a statement.
-        if self.is("prepare") && matches!(self.word(1).kind, Kind::Word | Kind::Quoted) {
+        let is_all = self.eat("all|prepare all");
+        Ok(Statement::Deallocate(if is_all { None } else { Some(self.name_behind("prepare")?) }))
+    }
+
+    /// A name with a word in front of it that can be left out, and that can also be the name.
+    fn name_behind(&mut self, word: &str) -> Parsed<Name> {
+        if self.is(word) && matches!(self.word(1).kind, Kind::Word | Kind::Quoted) {
             self.next += 1;
         }
-        Ok(Statement::Deallocate(if self.eat("all") { None } else { Some(self.name()?) }))
+        self.name()
     }
 
     fn vacuum(&mut self) -> Parsed<Statement> {

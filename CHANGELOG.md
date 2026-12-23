@@ -29,6 +29,9 @@ of those before it, from 0.1.0 on.
   `nextval('ticket')`. The sequence behind a `serial` or an identity column has PostgreSQL's name for it, such as
   `city_id_seq`, and works like any other. `pg_get_serial_sequence` gives that name. An identity can have options, as in
   `GENERATED ALWAYS AS IDENTITY (START WITH 100)`.
+- **Savepoints**: `SAVEPOINT`, `ROLLBACK TO` and `RELEASE`, so that a part of a transaction can be taken back, also
+  after an error. Drivers and ORMs use them for a transaction inside of another one, and so does `psql` for
+  `ON_ERROR_ROLLBACK`. Rows, tables, indexes and settings are as they were, and whoever waited for them goes on at once.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,

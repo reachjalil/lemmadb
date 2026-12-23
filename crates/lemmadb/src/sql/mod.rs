@@ -21,6 +21,7 @@
 //! | `sequence` | What counts for `nextval`, `serial` and identities |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
+//! | `savepoint` | SAVEPOINT, ROLLBACK TO and RELEASE |
 //! | `settings` | SET and SHOW |
 
 mod arrays;
@@ -36,6 +37,7 @@ mod lex;
 pub mod parse;
 mod print;
 mod run;
+mod savepoint;
 mod select;
 mod sequence;
 mod settings;
@@ -57,6 +59,7 @@ pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::{compare, copy_value};
 use run::{Transaction, Work};
+use savepoint::Savepoints;
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
 use std::mem;
@@ -78,7 +81,7 @@ pub enum Status {
     Idle,
     /// In a transaction
     Open,
-    /// In a transaction that has failed, and only ROLLBACK is taken
+    /// In a transaction that has failed, and only ROLLBACK and ROLLBACK TO are taken
     Failed,
 }
 
@@ -105,6 +108,7 @@ pub struct Connection {
     has_begun: bool,
     /// The engine's transaction, if the next statement needs the same one
     transaction: Option<Transaction>,
+    pub(crate) savepoints: Savepoints,
     /// The tables that it has looked up
     known: Known,
     settings: Arc<Settings>,
@@ -196,6 +200,7 @@ impl Connection {
             now: 0,
             has_begun: false,
             transaction: None,
+            savepoints: Savepoints::default(),
             before: Arc::default(),
             limits: Limits::default(),
             statements: HashMap::new(),
@@ -373,11 +378,12 @@ impl Connection {
 
     /// Ends the transaction as an error in a statement does, for an error that this session can't know of,
     /// such as a wrong message of the protocol. What `execute` started is rolled back, and after a BEGIN
-    /// only ROLLBACK is taken. Without a transaction this does nothing. An error says that the disk has failed. The next
-    /// start can give the numbers of `serial` columns again then that the transaction has got, so this error matters more.
+    /// only ROLLBACK and ROLLBACK TO are taken. Without a transaction this does nothing. An error says that the disk has
+    /// failed. The next start can give the numbers of `serial` columns again then that the transaction has got, so this
+    /// error matters more.
     pub fn fail(&mut self) -> Result<(), Error> {
         let is_open = matches!(self.state, State::Open | State::Failed);
-        let done = self.rollback();
+        let done = if self.savepoints.is_empty() { self.rollback() } else { self.go_back() };
         if is_open {
             self.state = State::Failed;
         }
@@ -434,9 +440,10 @@ impl Connection {
         &self.settings
     }
 
-    /// Once a transaction has failed, only the statement that ends it can run.
+    /// Once a transaction has failed, only a statement that ends it or takes back what has failed can run.
     pub(crate) fn check_state(&self, statement: Option<&Statement>) -> Result<(), Error> {
-        if self.state != State::Failed || matches!(statement, Some(Statement::Commit | Statement::Rollback)) {
+        let is_end = matches!(statement, Some(Statement::Commit | Statement::Rollback | Statement::RollbackTo(_)));
+        if self.state != State::Failed || is_end {
             return Ok(());
         }
         let message = "current transaction is aborted, commands ignored until end of transaction block";
@@ -471,6 +478,9 @@ impl Connection {
         let mut answer = match statement {
             Statement::Begin(words, isolation) => self.begin(words, *isolation)?,
             Statement::Commit | Statement::Rollback => self.end(*statement == Statement::Commit)?,
+            Statement::Savepoint(name) => self.set_savepoint(name)?,
+            Statement::RollbackTo(name) => self.rollback_to(name)?,
+            Statement::Release(name) => self.release(name)?,
             Statement::SetIsolation(isolation) => {
                 let notice = Error::new("25P01", "SET TRANSACTION can only be used in transaction blocks");
                 self.set_isolation(*isolation)?;
@@ -500,9 +510,11 @@ impl Connection {
                 self.take_snapshot()?;
                 self.deallocate(name.as_ref())?
             }
-            Statement::Nothing(_, tag) => {
-                if *tag == "DISCARD SEQUENCES" {
-                    self.known.given.take();
+            Statement::Nothing(text, tag) => {
+                match *text {
+                    "discard sequences" => drop(self.known.given.take()),
+                    "close all" => self.savepoints.close(0),
+                    _ => {}
                 }
                 tagged(tag, None)
             }
@@ -639,6 +651,10 @@ impl Connection {
         if self.has_begun && isolation != self.isolation {
             return Err(settings::too_late());
         }
+        if !self.savepoints.is_empty() && isolation != self.isolation {
+            let message = "SET TRANSACTION ISOLATION LEVEL must not be called in a subtransaction";
+            return Err(Error::new("25001", message));
+        }
         self.isolation = isolation;
         Ok(())
     }
@@ -658,6 +674,7 @@ impl Connection {
 
     fn commit(&mut self) -> Result<(), Error> {
         self.state = State::Idle;
+        self.savepoints.end();
         let Some(transaction) = self.transaction.take() else { return Ok(()) };
         let store = self.store.clone();
         let turn = store.enter()?;
@@ -695,6 +712,7 @@ impl Connection {
             self.settings = self.before.clone();
         }
         self.state = State::Idle;
+        self.savepoints.end();
         let Some(transaction) = self.transaction.take() else { return Ok(()) };
         let store = self.store.clone();
         let mut turn = store.enter()?;
@@ -750,12 +768,20 @@ impl Connection {
         }
         turn.pass(&self.limits, &mut None)?;
         let repeatable = self.isolation == Isolation::RepeatableRead;
-        Ok(Transaction::begin(turn, repeatable))
+        let transaction = Transaction::begin(turn, repeatable);
+        self.savepoints.begin(&transaction, turn);
+        Ok(transaction)
     }
 
     /// Keeps a transaction for the next statement of the session, if there is one to come that needs it. Otherwise it
-    /// ends here. For as long as the client does nothing, it would only be in the way of whoever has to be alone.
+    /// ends here. For as long as the client does nothing, it would only be in the way of whoever has to be alone. After
+    /// an error it goes back to its newest savepoint, or ends if it has none.
     fn keep(&mut self, turn: &mut Turn, transaction: Transaction, goes_on: bool) -> Result<(), Error> {
+        if !goes_on && !self.savepoints.is_empty() {
+            self.transaction = Some(transaction);
+            turn.leave_others()?;
+            return self.go_back_in(turn);
+        }
         self.transaction = None;
         if goes_on && self.state != State::Idle && transaction.is_needed() {
             self.transaction = Some(transaction);
@@ -814,7 +840,8 @@ impl Connection {
                 turn.rest_on_all();
             }
             self.keep(&mut turn, transaction, answer.is_ok())?;
-            let is_due = answer.is_err() && compact::is_due(&store, &turn);
+            // A shorter log has to wait until no transaction is open, and this one can be behind a savepoint.
+            let is_due = answer.is_err() && self.transaction.is_none() && compact::is_due(&store, &turn);
             turn.answer()?;
             self.shorten(is_due);
         }

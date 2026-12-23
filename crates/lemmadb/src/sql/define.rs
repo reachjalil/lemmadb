@@ -437,7 +437,8 @@ impl Work<'_> {
         };
         let (had, has) = (shapes(old), shapes(&draft.table));
         // The engine makes an index at once and for everybody, so this has to be all that the transaction does.
-        let is_one_more = self.is_alone && has.len() == had.len() + 1 && has.starts_with(&had);
+        let can_add = self.is_alone && self.turn.can_add_index(old.number);
+        let is_one_more = can_add && has.len() == had.len() + 1 && has.starts_with(&had);
         if draft.has_same_rows(old) && (has == had || is_one_more) {
             self.put_in_place(old, entries, &draft)
         } else {

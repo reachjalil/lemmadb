@@ -570,7 +570,7 @@
       "area": "isolation",
       "label": "proved-design",
       "says": "Nobody else notices when a transaction goes back to a savepoint.",
-      "means": "In any state at all in which that transaction hasn't committed, and after any number of changes, every other transaction reads the same rows before and after. It speaks of rows only: whoever waited for one of the changed rows can go on. The engine has savepoints, and the SQL around it doesn't yet.",
+      "means": "In any state at all in which that transaction hasn't committed, and after any number of changes, every other transaction reads the same rows before and after. It speaks of rows only: whoever waited for one of the changed rows can go on.",
       "theorems": [
         {"name": "others_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"},
         {"name": "gets_unmoved", "file": "engine/lemma_core/specs/Lemmas/Undoing.antt"}
@@ -982,10 +982,25 @@
       "tests": []
     },
     {
+      "id": "sql-savepoints",
+      "area": "sql",
+      "label": "tested",
+      "says": "ROLLBACK TO takes back what came after its savepoint, also after an error, and the transaction goes on.",
+      "means": "For rows, tables, indexes, settings and locks, as PostgreSQL 18 does it in a script and in random histories of up to three sessions, with LemmaDB killed now and then. Whoever waited for something that was taken back goes on at once. What the engine does for this has theorems, and the SQL around it has these tests.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/savepoints.sql",
+        "crates/lemmadb/tests/sql.rs",
+        "crates/lemmadb/tests/wire.rs",
+        "sql-scripts",
+        "sql-random"
+      ]
+    },
+    {
       "id": "sql-serializable",
       "area": "sql",
       "label": "missing",
-      "says": "SERIALIZABLE is refused, and so are FOR UPDATE, LOCK TABLE and savepoints.",
+      "says": "SERIALIZABLE is refused, and so are FOR UPDATE and LOCK TABLE.",
       "means": "The engine compares what transactions write and not what they read, so REPEATABLE READ allows write skew; a program that can't have that has to let both transactions change the same row.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
@@ -1160,7 +1175,7 @@
       "area": "protocol",
       "label": "tested",
       "says": "The drivers psycopg 3, node-postgres, pgx and tokio-postgres each work in a small program, as with PostgreSQL 18.",
-      "means": "The programs make a table, send values of most types and NULL as parameters, use prepared statements and meet an error inside a transaction. A driver can do much more than that, and the rest isn't tested.",
+      "means": "The programs make a table, send values of most types and NULL as parameters, use prepared statements, meet an error inside a transaction, and take back only a part of one. A driver can do much more than that, and the rest isn't tested.",
       "theorems": [],
       "tests": ["tests/drivers/psycopg/test.py", "tests/drivers/node-postgres/test.js", "tests/drivers/pgx/main.go", "tests/drivers/tokio-postgres/src/main.rs"]
     },
