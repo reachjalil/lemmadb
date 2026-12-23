@@ -220,6 +220,13 @@ SELECT extract(epoch FROM '1969-12-31 23:59:59.75'::timestamp), extract(epoch FR
  -0.250000 | -210866803200 | t
 (1 row)
 
+SELECT extract(epoch FROM '294276-12-31 23:59:59.999999'::timestamp), extract(epoch FROM '294247-01-10 04:00:54.775808+00'::timestamptz),
+    extract(epoch FROM '4714-11-24 BC'::timestamp), date_part('epoch', '294276-12-31 23:59:59.999999'::timestamp);
+       extract        |       extract        |       extract        |   date_part   
+----------------------+----------------------+----------------------+---------------
+ 9224318016000.000000 | 9223372036854.775800 | -210866803200.000000 | 9224318016000
+(1 row)
+
 SELECT extract(hour FROM day) FROM trip;
 ERROR:  0A000: unit "hour" not supported for type date
 SELECT extract(second FROM day) FROM trip;

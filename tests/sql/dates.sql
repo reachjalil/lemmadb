@@ -64,6 +64,8 @@ SELECT extract(year FROM '0001-12-31 BC'::date), date_part('isoyear', '0001-01-0
 SELECT extract(second FROM leaves), extract(milliseconds FROM leaves), extract(microseconds FROM leaves),
     extract(epoch FROM leaves), extract(epoch FROM lands), extract(epoch FROM day) FROM trip ORDER BY id;
 SELECT extract(epoch FROM '1969-12-31 23:59:59.75'::timestamp), extract(epoch FROM '4714-11-24 BC'::date), extract(epoch FROM now()) > 1.7e9;
+SELECT extract(epoch FROM '294276-12-31 23:59:59.999999'::timestamp), extract(epoch FROM '294247-01-10 04:00:54.775808+00'::timestamptz),
+    extract(epoch FROM '4714-11-24 BC'::timestamp), date_part('epoch', '294276-12-31 23:59:59.999999'::timestamp);
 SELECT extract(hour FROM day) FROM trip;
 SELECT extract(second FROM day) FROM trip;
 SELECT pg_typeof(extract(year FROM now())), pg_typeof(date_part('year', now())), extract(year FROM now()) >= 2024;

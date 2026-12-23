@@ -123,9 +123,9 @@ pub fn parse(text: &str) -> Option<Result<Numeric, Error>> {
 }
 
 /// So many units, of which one is a 1 at the last of these places
-pub fn of_units(units: i64, places: u32) -> Numeric {
+pub fn of_units(units: i128, places: u32) -> Numeric {
     let one = Number::from(10_i128.pow(places));
-    Finite(Number::from(i128::from(units)).over(&one, places as i32, 0))
+    Finite(Number::from(units).over(&one, places as i32, 0))
 }
 
 /// Digits without the single `_` that can be between them, or `None` if there is something else
@@ -353,7 +353,7 @@ pub fn call(math: Math, a: Numeric, b: Numeric, limits: &Limits) -> Result<Numer
         Math::Sqrt => a.root(places_for(2 * a.top() + 1, least)),
         Math::Exp => {
             let tens = (a.as_float() * TENS_OF_E).clamp(-2000.0, 2000.0);
-            a.exp(places_for(tens as i32, least))?
+            a.exp(places_for(tens as i32, least), limits)?
         }
         Math::Ln => a.ln(places_for(a.log_digits(), least)),
         Math::Log => {
@@ -366,7 +366,7 @@ pub fn call(math: Math, a: Numeric, b: Numeric, limits: &Limits) -> Result<Numer
         Math::Gcd => a.gcd(&b, limits)?,
         Math::Lcm if a.sign() * b.sign() == 0 => Number { places: least, ..Number::default() },
         Math::Lcm => a.over(&a.gcd(&b, limits)?, 0, 0).times(&b).size().with_places(least, 0),
-        _ => a.power(&b, least)?,
+        _ => a.power(&b, least, limits)?,
     };
     result.checked()
 }
@@ -619,7 +619,7 @@ impl Number {
     }
 
     /// e to this power
-    fn exp(&self, places: i32) -> Result<Number, Error> {
+    fn exp(&self, places: i32, limits: &Limits) -> Result<Number, Error> {
         let value = self.as_float();
         if value.abs() >= 6000.0 {
             return if value > 0.0 { Err(overflow()) } else { Ok(Number { places, ..Number::default() }) };
@@ -630,6 +630,7 @@ impl Number {
         let digits = (1 + (value * TENS_OF_E) as i32 + places + (f64::from(halves) * LOG10_2) as i32).max(0) + 8;
         let (mut sum, mut term) = (small.clone().plus(&Number::from(1), 1), small.clone());
         for count in 2.. {
+            limits.check()?;
             term = term.times(&small).with_places(digits - 1, 5).over(&Number::from(count), digits - 1, 5);
             if term.sign() == 0 {
                 break;
@@ -682,11 +683,11 @@ impl Number {
         (first.ln() + tens * LN_10).abs().log10() as i32
     }
 
-    fn power(&self, exponent: &Number, least: i32) -> Result<Number, Error> {
+    fn power(&self, exponent: &Number, least: i32, limits: &Limits) -> Result<Number, Error> {
         let is_whole = exponent.groups.is_empty() || exponent.low >= 0;
         let count = exponent.as_float();
         if is_whole && (-2_147_483_648.0..=2_147_483_647.0).contains(&count) {
-            return self.product(count, least);
+            return self.product(count, least, limits);
         }
         if self.sign() == 0 {
             return Ok(Number { places: 16, ..Number::default() });
@@ -699,13 +700,13 @@ impl Number {
         }
         let tens = (estimate * TENS_OF_E) as i32;
         let places = places_for(tens, least);
-        let result = log((places + tens).max(0) - base.log_digits() + 8).exp(places)?;
+        let result = log((places + tens).max(0) - base.log_digits() + 8).exp(places, limits)?;
         let is_odd = is_whole && exponent.at(0) % 2 != 0;
         Ok(if self.sign() < 0 && is_odd { Number::default().plus(&result, -1) } else { result })
     }
 
     /// The product of so many times itself, or 1 divided by that for a negative number
-    fn product(&self, count: f64, least: i32) -> Result<Number, Error> {
+    fn product(&self, count: f64, least: i32, limits: &Limits) -> Result<Number, Error> {
         let (first, tens) = self.first(4);
         let tens = if first == 0.0 { 0.0 } else { count * (first.log10() + tens) };
         if tens > 131_072.0 {
@@ -722,6 +723,7 @@ impl Number {
         let digits = 1 + places + tens as i32 + count.abs().max(1.0).ln() as i32 + 8;
         let (mut product, mut square) = (if rest % 2 == 1 { self.clone() } else { Number::from(1) }, self.clone());
         while rest > 1 {
+            limits.check()?;
             rest /= 2;
             square = square.times_near(&square, digits);
             if rest % 2 == 1 {

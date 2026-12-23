@@ -196,11 +196,15 @@ impl Type {
             "microseconds" | "milliseconds" | "second" | "minute" | "hour" if self == Type::Date => {
                 return Err(Error::new("0A000", format!("unit \"{name}\" not supported for type date")));
             }
-            "milliseconds" => (3, clock % 60_000_000),
-            "second" => (6, clock % 60_000_000),
-            "epoch" if self == Type::Date => (0, (days - EPOCH) * (DAY / 1_000_000)),
-            "epoch" => (6, value.saturating_sub(EPOCH * DAY)),
-            _ => (0, whole_part(name, days, clock).ok_or_else(|| no_unit(name))?),
+            "milliseconds" => (3, i128::from(clock % 60_000_000)),
+            "second" => (6, i128::from(clock % 60_000_000)),
+            "epoch" if self == Type::Date => (0, i128::from((days - EPOCH) * (DAY / 1_000_000))),
+            "epoch" => {
+                let units = i128::from(value) - i128::from(EPOCH * DAY);
+                // PostgreSQL works with only four places if this doesn't fit into 64 bits, which is from the year 294247 on.
+                (6, if units < i128::from(i64::MAX) { units } else { (units + 50) / 100 * 100 })
+            }
+            _ => (0, i128::from(whole_part(name, days, clock).ok_or_else(|| no_unit(name))?)),
         };
         Ok(match name {
             "year" | "isoyear" | "epoch" if self.is_infinite(value) => {
