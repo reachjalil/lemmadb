@@ -293,6 +293,17 @@ EXECUTE q ('nosuch');
 
 -- A sequence is a relation too, though not one to write to.
 SELECT q.last_value, x.b FROM one AS q, one AS x (a, l, b) WHERE q.last_value = x.a;
+-- Its row has to meet a WHERE as any other
+SELECT last_value FROM one WHERE last_value > 1000;
+SELECT last_value FROM one WHERE last_value < 1000;
+SELECT count(*) FROM one WHERE last_value > 1000;
+SELECT count(*) FILTER (WHERE is_called), count(*) FROM one WHERE is_called IS NULL;
+SELECT 1 WHERE EXISTS (SELECT 1 FROM one WHERE last_value > 1000);
+SELECT q.last_value FROM one AS q JOIN one AS x ON x.last_value > 1000;
+SELECT q.last_value, x.last_value FROM one AS q LEFT JOIN one AS x ON x.last_value > 1000;
+SELECT q.last_value, x.last_value FROM one AS q, LATERAL (SELECT * FROM one WHERE last_value > q.last_value) AS x;
+SELECT last_value FROM one LIMIT 0;
+SELECT last_value FROM one ORDER BY last_value OFFSET 1;
 CREATE TABLE one (a int);
 CREATE SEQUENCE k;
 INSERT INTO one VALUES (1);

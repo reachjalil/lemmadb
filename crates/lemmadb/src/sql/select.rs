@@ -1145,14 +1145,19 @@ impl Work<'_> {
         let uses = args.iter().map(|(arg, _)| arg.eval(left, self)).collect::<Result<Row, _>>()?;
         let alone = || conditions.iter().map(|it| shifted(&it.exp, *first)).collect::<Vec<Exp>>();
         let scan = |what| self.step(|| [vec![format!("{what} Scan on {label}")], line("Filter", conditions)].concat());
-        match from {
+        let rows: Result<Vec<Row>, Error> = match from {
             Reads::Table(table) => {
                 let rows = self.fetch(table, label, conditions, *first, most)?;
-                Ok(rows.into_iter().map(|(_, row)| row).collect())
+                return Ok(rows.into_iter().map(|(_, row)| row).collect());
             }
             Reads::Call(calls, is_counted) => {
                 scan("Function");
-                self.called(calls, *is_counted, uses, &alone(), most)
+                return self.called(calls, *is_counted, uses, &alone(), most);
+            }
+            Reads::With(at, is_last) => {
+                let rows = self.read_with(*at, *is_last, &alone(), most)?;
+                scan(if *is_last { "WorkTable" } else { "CTE" });
+                return Ok(rows);
             }
             Reads::Query(inner) => {
                 let rows = self.given(uses, || self.query(inner))?;
@@ -1162,20 +1167,17 @@ impl Work<'_> {
                     let below = steps.iter().position(|step| step.starts_with("  ->")).unwrap_or(steps.len());
                     steps.splice(below..below, line("Filter", conditions));
                 }
-                self.kept_rows(rows, |row| row, &alone(), most)
-            }
-            Reads::With(at, is_last) => {
-                let rows = self.read_with(*at, *is_last, &alone(), most)?;
-                scan(if *is_last { "WorkTable" } else { "CTE" });
                 Ok(rows)
             }
             Reads::Set(kind, is_all, parts) => self.given(uses, || self.set(*kind, *is_all, parts, kinds)),
             Reads::Values(rows) => {
                 let step = if rows.len() == 1 { "Result" } else { "Values Scan on \"*VALUES*\"" };
-                self.step(|| vec![step.to_string()]);
+                self.step(|| [vec![step.to_string()], line("Filter", conditions)].concat());
                 self.given(uses, || rows.iter().map(|row| self.values(&Vec::new(), row)).collect())
             }
-        }
+        };
+        // All that gives its rows without a look at the conditions comes by here.
+        self.kept_rows(rows?, |row| row, &alone(), most)
     }
 
     /// The rows that UNION, INTERSECT or EXCEPT makes of those of its queries. Without ALL, each of them is there once.
