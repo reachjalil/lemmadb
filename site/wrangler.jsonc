@@ -1,7 +1,8 @@
 {
-  // Files only. No code runs on the server.
+  // The files of dist/. The worker only answers what isn't among them.
   "name": "lemmadb",
+  "main": "worker.js",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./dist", "html_handling": "drop-trailing-slash", "not_found_handling": "404-page" },
+  "assets": { "directory": "./dist", "binding": "ASSETS", "html_handling": "drop-trailing-slash", "not_found_handling": "404-page" },
   "routes": [{ "pattern": "lemmadb.com", "custom_domain": true }]
 }
