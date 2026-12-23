@@ -10,19 +10,22 @@ were at one commit, checks each file against corpus.sums, and lets their script 
 the network, and it runs a program that isn't ours. Nothing of theirs is kept here, except the first words of each
 statement that was missed.
 
-A statement passes if all of the answer is the same: the names and types of the columns, the rows, the notices, the
-tag, and of an error its text and its place too. What LemmaDB refuses is a miss, and so is what it does otherwise on
-purpose.
+A statement passes if the answer is the same: the names and types of the columns, the rows, the notices, the tag, and
+of an error its text and its place too. Their script leaves out hints, and an error's detail unless it is about a key
+that is there twice. What LemmaDB refuses is a miss, and so is what it does otherwise on purpose.
 
 NAME is one of their files, such as float8. It shows each miss there with both answers. Without a name all files are
 asked, and the counts are shown.
 --out writes the result to a file. record.py keeps the last one as proofs/results/corpus.json.
 --compare fails if a statement that passed in OLD no longer does. The statements of a file share one session and its
-tables, so one can have passed only because an earlier one was refused. corpus.lost names those that may be lost.
+tables, so one can have passed only because an earlier one was refused. corpus.lost names those that may be lost, and
+says why. It fails too if one that is named there isn't lost, since that line would hide the next loss.
 
-The exit status is 75 if the statements couldn't be fetched, which says nothing about LemmaDB.
+The exit status is 75 if the statements couldn't be fetched, which says nothing about LemmaDB. If their repository says
+that they aren't there any more, it is 1, since trying again later doesn't help then.
 """
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -44,8 +47,9 @@ HERE = Path(__file__).resolve().parent
 COMMIT = "29d4534f16ab879559067fb2c8a058ff01ed16e8"
 ARCHIVE = f"https://codeload.github.com/Dampish0/rattledb/tar.gz/{COMMIT}"
 STATEMENTS = 3919
-# Their script's word for each outcome, and what it means. `fail` has the same SQLSTATE, or no error on both sides. It
-# is also a lost connection, and a statement that took longer than five seconds.
+# Their script's word for each outcome, and what it means. `unsupported` is 0A000 from LemmaDB, or a syntax error where
+# PostgreSQL has none. `fail` has the same SQLSTATE, or no error on both sides. It is also a lost connection, and a
+# statement that took longer than five seconds.
 KINDS = {"pass": "passed", "unsupported": "unsupported", "error": "with another SQLSTATE", "fail": "with another output"}
 
 
@@ -54,17 +58,17 @@ def download():
     for pause in (5, 20, 60, None):
         try:
             with urllib.request.urlopen(ARCHIVE, timeout=60) as answer:
-                return answer.read()
-        except (OSError, HTTPException) as error:
+                return gzip.decompress(answer.read())
+        except (OSError, EOFError, HTTPException) as error:
             if pause is None:
                 print(f"Nothing was asked, since {ARCHIVE} can't be fetched: {error}")
-                sys.exit(75)
+                sys.exit(1 if getattr(error, "code", None) in (404, 410) else 75)
             time.sleep(pause)
 
 
 def unpack(archive, sums, folder):
     """Puts the files that corpus.sums names into the folder, if each of them is still the same."""
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as files:
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as files:
         # In the archive, all of them are in one folder.
         members = {it.name.partition("/")[2]: it for it in files if it.isfile()}
         for line in sums.splitlines():
@@ -151,19 +155,25 @@ def lost(old, new):
     """The statements that passed and no longer do, such as `types/int4 31`, each with what is said of it now"""
     found = {}
     for name, file in old["files"].items():
+        passed = numbers(new["files"][name]["which passed"])
         missed = {int(line.split()[0]): line for line in new["files"][name]["missed"]}
-        found |= {f"{name} {it}": f"{name} {missed[it]}" for it in numbers(file["which passed"]) if it in missed}
+        found |= {f"{name} {it}": f"{name} {missed.get(it, it)}" for it in numbers(file["which passed"]) if it not in passed}
     return found
 
 
 def compare(old, new, accepted):
-    """Says what has changed, and gives how many statements were lost that corpus.lost doesn't name."""
-    reasons = {" ".join(line.split()[:2]): line for line in accepted.splitlines() if not line.startswith("#")}
+    """Says what has changed, and gives how many statements are lost without a reason, or have one and aren't lost."""
+    if old["corpus"]["commit"] != new["corpus"]["commit"]:
+        sys.exit("The record is about other statements. Make a new one with proofs/record.py corpus")
+    lines = [line.split(maxsplit=2) for line in accepted.splitlines() if line.strip() and not line.startswith("#")]
+    reasons = {" ".join(line[:2]): line[2].strip() for line in lines if len(line) == 3}
     gone = lost(old, new)
     print(f"\n{len(lost(new, old))} statements pass that didn't in the record, and {len(gone)} no longer do.\n")
     for place, now in gone.items():
-        print(f"- {reasons.get(place) or f'LOST: {now}'}")
-    return len(gone.keys() - reasons.keys())
+        print(f"- {place}: {reasons[place]}" if place in reasons else f"- LOST: {now}")
+    for place in sorted(reasons.keys() - gone.keys()):
+        print(f"- NOT LOST: {place}")
+    return len(gone.keys() ^ reasons.keys())
 
 
 def show(row, folder):
@@ -197,9 +207,9 @@ def main():
     if args.out:
         args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     if args.compare:
-        wrong = compare(json.loads(args.compare.read_text()), result, (HERE / "corpus.lost").read_text())
-        if wrong:
-            sys.exit(f"{wrong} statements that passed no longer do. Repair that, or say in tests/corpus.lost why it is right.")
+        if compare(json.loads(args.compare.read_text()), result, (HERE / "corpus.lost").read_text()):
+            sys.exit("Repair what makes a statement LOST, or say in tests/corpus.lost why it is right. Take out of that file what "
+                     "is NOT LOST.")
 
 
 if __name__ == "__main__":
