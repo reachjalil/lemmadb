@@ -23,7 +23,7 @@ export const repositories: Record<string, [owner: string, commit: string, date: 
   rattledb: ['Dampish0', '29d4534f16ab879559067fb2c8a058ff01ed16e8', '2026-12-21'],
   RattleSQL: ['RattleSQL', '8a1d103fcac9eb2c62dc5b6c5c775155bc94018c056f682395896d306a3fd85f', '2026-12-23'],
   stele: ['larsgart', '18252ac91425022b9b96502a13e9e895adc9bc3f', '2026-12-23'],
-  lemmadb: ['reachjalil', '4a801b8482a1d8087d17a1b76bfceac47282ac47', '2026-12-23'],
+  lemmadb: ['reachjalil', '8c512304bbcfd99f668d8efc6f1004e541da77d3', '2026-12-23'],
   rattle: ['anthropics', '3237c1496bb7566637d2bacf51c67d8c984d4e56', '2026-12-17'],
 };
 
@@ -221,7 +221,7 @@ export const projects: Project[] = [
     tested: `[Opening the file, its lock and the command line](stele/README.md#L72-L73), and [30,000 random histories](stele/check.sh#L10-L13) on
       [a simulated disk](stele/store/torture/src/sim.rs#L52-L97).`,
     ahead: `It is ahead where LemmaDB wants to go. Its proofs are about the code that changes the file, on a disk that may keep any mix of the bytes
-      that weren't synced. LemmaDB's proofs are about [its engine, and not about the code that writes its file](lemmadb/proofs/README.md#L242). An
+      that weren't synced. LemmaDB's proofs are about [its engine, and not about the code that writes its file](lemmadb/proofs/README.md#L245). An
       early experiment of Stele is [a tiny program proved down to its system calls](stele/README.md#L93), with the contract that
       [the new value is durable if it ends with 0](stele/spikes/d0/program/src/main.rt#L62-L71). Beside it are
       [four wrong orders of system calls that the theorem refuses](stele/spikes/d0/program/proofs/Refutations.antt#L67-L205). [Typed records
@@ -235,41 +235,41 @@ export const projects: Project[] = [
     from: ['lemmadb'],
     short: 'Ours: a small server and library with PostgreSQL’s protocol',
     about: 'The code and the design of its engine, and not the code around it',
-    what: `[A small server and library for Linux and Mac](lemmadb/docs/run.md#L61-L75) with PostgreSQL's protocol and
-      [a part of its SQL](lemmadb/README.md#L65-L69), and [without passwords or TLS](lemmadb/proofs/README.md#L233). What runs is plain Rust:
-      [a script takes the contracts out of the engine's source](lemmadb/README.md#L163-L164), and Rust's compiler builds what is left, with the SQL,
-      the files and the network around it. [All data has to fit in memory](lemmadb/proofs/README.md#L223). It is
-      [a research preview](lemmadb/README.md#L45).`,
+    what: `[A small server and library for Linux and Mac](lemmadb/docs/run.md#L79-L93) with PostgreSQL's protocol and
+      [a part of its SQL](lemmadb/README.md#L67-L71), and [without passwords or TLS](lemmadb/proofs/README.md#L236). What runs is plain Rust:
+      [a script takes the contracts out of the engine's source](lemmadb/README.md#L165-L166), and Rust's compiler builds what is left, with the SQL,
+      the files and the network around it. [All data has to fit in memory](lemmadb/proofs/README.md#L225). It is
+      [a research preview](lemmadb/README.md#L44).`,
     proved: {
       Code: `[The eight libraries of the engine](lemmadb/proofs/README.md#L18), against their contracts and with no goal left open, and
         [a whole program that links them](lemmadb/engine/DESIGN.md#L91-L133). It runs any list of calls in memory and starts again from the log in
         between. [By its contract](lemmadb/engine/lemma_restart/src/main.rt#L260-L267), a restart that passes has kept the tables, rows and answers
-        that a new transaction gets. [If the program ends, its status is 0](lemmadb/proofs/README.md#L175), which by its source means that each
-        restart passed. [SQL, sessions, files and the network](lemmadb/proofs/README.md#L242) are outside the proofs, and so is
-        [the disk itself](lemmadb/proofs/README.md#L248).
-        [The program that people run](lemmadb/proofs/README.md#L243) is built from the same source without its contracts, and that step is tested.`,
+        that a new transaction gets. [If the program ends, its status is 0](lemmadb/proofs/README.md#L176), which by its source means that each
+        restart passed. [SQL, sessions, files and the network](lemmadb/proofs/README.md#L245) are outside the proofs, and so is
+        [the disk itself](lemmadb/proofs/README.md#L251).
+        [The program that people run](lemmadb/proofs/README.md#L246) is built from the same source without its contracts, and that step is tested.`,
       Design: `[47 claims](lemmadb/proofs/README.md#L13), among them some about row and key formats, snapshots, indexes, query plans and
-        [recovery from a log that lost its end](lemmadb/proofs/README.md#L177-L179). One is about
-        [what a crash can't take back](lemmadb/proofs/README.md#L214), on a small model of a disk. No proof ties the code to that model.`,
-      Log: `For the code there is [a public run](https://github.com/reachjalil/lemmadb/actions/runs/51237331623) of the same sources. It accepted all
+        [recovery from a log that lost its end](lemmadb/proofs/README.md#L178-L180). One is about
+        [what a crash can't take back](lemmadb/proofs/README.md#L216), on a small model of a disk. No proof ties the code to that model.`,
+      Log: `For the code there is [a public run](https://github.com/reachjalil/lemmadb/actions/runs/51262512952) of the same sources. It accepted all
         eight and that program, and refused them with [each of 279 planted bugs](lemmadb/proofs/results/rattle-faults.json). GitHub keeps all that
         the compiler printed there for 90 days, and [our record](lemmadb/proofs/results/rattle.json) has the summary of
         [our own script](lemmadb/engine/tools/verify.py). Rattle's authors publish no program, so
-        [the compiler is our own build](lemmadb/docs/run.md#L144-L147) of their source. For the design there is
-        [another public run](https://github.com/reachjalil/lemmadb/actions/runs/51237331652) of the same sources, where AnTT accepted every theorem.
-        [Its second kernel](lemmadb/docs/run.md#L93-L95) read them again, and
+        [the compiler is our own build](lemmadb/docs/run.md#L163-L166) of their source. For the design there is
+        [another public run](https://github.com/reachjalil/lemmadb/actions/runs/51266592276) of the same sources, where AnTT accepted every theorem.
+        [Its second kernel](lemmadb/docs/run.md#L111-L113) read them again, and
         [all that the compiler had proved about that program](lemmadb/proofs/results/rattle-again.json) too.`,
     },
-    tested: `The program that runs. The tests noticed [237 of 237 planted bugs](lemmadb/proofs/results/faults.json).
+    tested: `The program that runs. The tests noticed [270 of 270 planted bugs](lemmadb/proofs/results/faults.json).
       [20,515 answers of the engine](lemmadb/proofs/results/postgres.json) and
-      [13,634 answers to random SQL](lemmadb/proofs/results/sql-random.json) were those of PostgreSQL 18, and
+      [13,631 answers to random SQL](lemmadb/proofs/results/sql-random.json) were those of PostgreSQL 18, and
       [each acknowledged commit survived 500 kills](lemmadb/proofs/results/crashes.json). In a small run each also survived
-      [a power cut on a simulated disk](lemmadb/proofs/README.md#L226), which keeps any part of what wasn't flushed.
+      [a power cut on a simulated disk](lemmadb/proofs/README.md#L229), which keeps any part of what wasn't flushed.
       [Nobody has cut the power of a real machine yet](lemmadb/site/src/content/docs/crash.md#L59). Of the 3,919 statements that rattleDB's
       authors chose, [{{statements passed}} give the same as in PostgreSQL 17](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json),
       and rattleDB has 3,882. Each result names the commit that it is about.`,
-    ahead: `Its theorems are about whole histories of transactions, such as [what one reads while others run](lemmadb/proofs/README.md#L95) and
-      [what a log that ends inside a commit gives back](lemmadb/proofs/README.md#L177). They speak of the same definitions as the contracts of
+    ahead: `Its theorems are about whole histories of transactions, such as [what one reads while others run](lemmadb/proofs/README.md#L96) and
+      [what a log that ends inside a commit gives back](lemmadb/proofs/README.md#L178). They speak of the same definitions as the contracts of
       the code. Stele is ahead of it in one thing: its proofs reach the calls that change the file, on a modelled disk. LemmaDB suits people who
       want to read a small transaction engine beside its statements, and to try SQL with data that they can lose.`,
     license: '[Apache-2.0](lemmadb/LICENSE)',

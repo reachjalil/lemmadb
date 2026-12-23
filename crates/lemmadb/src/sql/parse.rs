@@ -971,7 +971,7 @@ impl Parser<'_> {
             return self.refuse("a join in parentheses");
         }
         self.without("json_table (|lateral|rows from|xmltable (")?;
-        let from = if self.is_sign(1, "(") {
+        let from = if self.opens_call()? {
             let name = self.take_name(Class::Function)?;
             From::Call(name, if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? })
         } else {
@@ -1503,10 +1503,7 @@ impl Parser<'_> {
             }
             return self.node(at, Node::Call(Call { name, args: Vec::new(), star: false, distinct: false }));
         }
-        if self.is_sign(3, "(") {
-            self.eat("pg_catalog .");
-        }
-        if self.is_sign(1, "(") {
+        if self.opens_call()? {
             let name = self.take_name(Class::Function)?;
             return self.call(name);
         }
@@ -1523,6 +1520,17 @@ impl Parser<'_> {
         }
         self.columns.push(name.clone());
         self.node(at, Node::Column(table, name))
+    }
+
+    /// Whether a call comes next. All functions are PostgreSQL's own, so the only schema in front of one is theirs.
+    fn opens_call(&mut self) -> Parsed<bool> {
+        if self.is_sign(1, ".") && self.is_sign(3, "(") {
+            if self.word(0).text != "pg_catalog" {
+                return self.refuse("a function of a schema other than pg_catalog");
+            }
+            self.next += 2;
+        }
+        Ok(self.is_sign(1, "("))
     }
 
     /// Whether a type comes next, and then a text. The type can have numbers behind it, as in `varchar(2) 'abc'`.

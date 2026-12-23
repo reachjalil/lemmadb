@@ -368,6 +368,12 @@ SELECT s FROM generate_series(1, 3) AS s WHERE s <> 2;
  3
 (2 rows)
 
+SELECT pg_catalog.length('one'), "pg_catalog"."abs"(s) FROM pg_catalog.generate_series(1, 1) AS s;
+ length | abs 
+--------+-----
+      3 |   1
+(1 row)
+
 SELECT * FROM generate_series(1, 3, 0);
 ERROR:  22023: step size cannot equal zero
 SELECT * FROM generate_series(9223372036854775806, 9223372036854775807);

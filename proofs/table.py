@@ -214,7 +214,6 @@ def page(said, lines, results):
         "", "Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed",
         "since then. An outcome with a link comes from GitHub's machines, and leads to the run there. GitHub keeps what the check",
         "printed for 90 days, and shows it to those who sign in.",
-        "The commits have had new ids since 23 December 2026, and the table has the new ones. A run from before shows the older id.",
         *([f"The others come from {elsewhere}."] if elsewhere else []),
         "A declaration is a definition or a theorem.",
     ]

@@ -12,11 +12,10 @@ and the network around the engine are tested, and not proved.
 [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 
 ```sh
-git clone https://github.com/reachjalil/lemmadb && cd lemmadb
-docker compose run --rm shell
+docker run --rm -it --init -v lemmadb:/data ghcr.io/reachjalil/lemmadb
 ```
 
-That opens a SQL shell. Without Docker, `cargo run --release -- my-data` does the same with Rust 1.89 or later.
+That opens a SQL shell. Without Docker, [one file for Linux or a Mac](https://lemmadb.com/docs/install) does the same.
 
 ```sql
 CREATE TABLE account (name text PRIMARY KEY, balance int CHECK (balance >= 0));
@@ -27,14 +26,14 @@ UPDATE account SET balance = balance + 30 WHERE name = 'Bo';
 COMMIT;
 ```
 
-Leave the shell with `\q` or stop the process with `kill -9`. Start the same shell again and check the balances:
+Leave the shell with `\q`, or kill it. Start the same shell again and check the balances:
 
 ```sql
 SELECT * FROM account ORDER BY name;
 ```
 
 Ada has 70 and Bo has 30. If you stop before `COMMIT` on a fresh database, the balances stay at 100 and 0.
-LemmaDB runs on Linux and Mac as one file of less than 2 MB, without a single dependency.
+LemmaDB runs on Linux and Mac as one file of about 2 MB, without a single dependency.
 
 [![The engine writes four commits to its log. The log is cut at each byte in turn, and after every cut the two balances add up to what was committed.](docs/crash.gif)](https://lemmadb.com)
 
@@ -51,11 +50,14 @@ Leave the shell with `\q` before starting the server. Only one process can open 
 Connect with `psql`:
 
 ```sh
-docker compose up -d
+docker run -d --name lemmadb -p 127.0.0.1:5432:5432 -v lemmadb:/data \
+  ghcr.io/reachjalil/lemmadb serve /data --listen 0.0.0.0:5432 --anyone
 psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
 
-Without Docker, start the server with `cargo run --release -- serve my-data`, and `psql` in another window.
+If a PostgreSQL has that port already, [take another](docs/run.md#psql-and-drivers). Without Docker, start the server with
+`lemmadb serve my-data`, and `psql` in another window. There are no passwords yet. So `127.0.0.1:` before the port keeps the
+server to your own machine, and `--anyone` lets your machine into the container.
 
 Programs connect with a driver for PostgreSQL. Four are tested with each change: `psycopg` 3, `node-postgres`, `pgx` and
 `tokio-postgres`. [Connect](https://lemmadb.com/docs/connect) says what works through them, and what other tools need.
@@ -129,7 +131,7 @@ The Rattle compiler has proved every such line of the engine.
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 339 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 10,400 lines, and no proof covers those.
+about 10,500 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has
@@ -222,7 +224,7 @@ flowchart LR
 [ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of it that an agent can start on
 today. First come these three:
 
-1. Version 0.1, and more of PostgreSQL's SQL.
+1. More of PostgreSQL's SQL.
 2. A proof about our own code that nobody hears of a commit before it is flushed to the disk. There is one about a
    small model of it.
 3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.

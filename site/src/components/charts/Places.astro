@@ -1,0 +1,72 @@
+---
+// A bar for each place, with one square for each entry. The more a square stands out from the page, the worse the
+// mistake was. In light that is the darkest one, and in dark the lightest.
+import { type Bad, type Place, bads, byPlace, shade } from '../../lib/findings';
+
+interface Props {
+  figure?: number;
+}
+const { figure } = Astro.props;
+const order = Object.keys(bads) as Bad[];
+
+const words = (bad: Bad, n: number) =>
+  ({
+    lost: 'lost data',
+    wrong: n === 1 ? 'wrong answer' : 'wrong answers',
+    stops: 'stopped everybody',
+    slow: 'slow',
+    fails: 'failed',
+    untrue: 'untrue',
+    untidy: 'untidy or not tested',
+  })[bad];
+/** "3 stopped everybody and 2 slow", worst first, for the line under each bar and for a screen reader */
+const said = (items: { bad: Bad }[]) => {
+  const parts = order.flatMap((bad) => {
+    const n = items.filter((it) => it.bad === bad).length;
+    return n ? [`${n}\u00a0${words(bad, n)}`] : [];
+  });
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+};
+---
+<figure class="places">
+  <p class="key" aria-hidden="true">
+    {order.map((bad) => <span><i class={bad === 'lost' ? 'lost' : undefined} style={`--p:${shade[bad]}`}></i> {words(bad, 1)}</span>)}
+  </p>
+  <ul>
+    {byPlace.map(({ place, name, items }: { place: Place; name: string; items: { bad: Bad }[] }) => (
+      <li>
+        <a href={`#place-${place}`} class="head">
+          <b>{name}</b> <span class="n">{items.length}</span>
+        </a>
+        <span class="bar" aria-hidden="true">
+          {items.map((it) => <i class={it.bad === 'lost' ? 'lost' : undefined} style={`--p:${shade[it.bad]}`}></i>)}
+        </span>
+        <p class="words">{said(items)}</p>
+      </li>
+    ))}
+  </ul>
+  <figcaption>
+    <b>{figure && `Figure ${figure}. `}One square for each entry. The more it stands out, the worse the mistake was.</b>
+    Choose a place to read its entries.
+  </figcaption>
+</figure>
+
+<style>
+  .places { max-width: 60rem; margin-top: 1.4rem; }
+  .key { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; font-size: 0.82rem; color: var(--soft); }
+  .key i { margin-right: 0.2rem; }
+  .places ul { list-style: none; padding: 0; margin-top: 1.1rem; border-top: 1px solid var(--ink); }
+  .places li + li { margin-top: 0; }
+  li { padding-block: 0.85rem; border-bottom: 1px solid var(--line); }
+  .head { display: flex; align-items: baseline; gap: 0.6rem; text-decoration: none; }
+  .head:hover b { text-decoration: underline; text-decoration-color: var(--proof); }
+  .n { color: var(--soft); font-variant-numeric: tabular-nums; }
+  .bar { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 0.5rem; }
+  i { display: inline-block; width: 0.66rem; height: 0.66rem; background: color-mix(in oklab, var(--ink) var(--p), var(--paper)); print-color-adjust: exact; }
+  i.lost { box-shadow: 0 0 0 1.5px var(--lost); }
+  .words { font-size: 0.82rem; color: var(--soft); margin-top: 0.4rem; }
+  @media (width < 34rem) {
+    .bar { gap: 4px; }
+    .bar i { width: 1rem; height: 1rem; }
+  }
+</style>

@@ -89,8 +89,8 @@ fn shown(error: &Error) -> String {
     format!("{} {}{detail}", error.code, error.message)
 }
 
-/// Runs a statement that has to wait for what `then` ends. A machine that is too slow could hide that it
-/// didn't wait, and never says so by mistake.
+/// Runs a statement that has to wait for what `then` ends. A machine that is too slow could hide that it didn't wait.
+/// Where `then` counts on it waiting by now, as for a circle, it has had 30 ms to get there.
 #[track_caller]
 fn waits(me: &mut Connection, sql: &str, then: impl FnOnce()) -> Result<String, String> {
     let stop = me.cancel_token();
@@ -115,10 +115,14 @@ fn work_waits(
     work: impl FnOnce() -> Result<String, Error> + Send,
     then: impl FnOnce(),
 ) -> Result<String, String> {
-    let (done, answer) = channel();
+    let ((begun, start), (done, answer)) = (channel(), channel());
     thread::scope(|scope| {
         let _stop = StopAtPanic(stop);
-        scope.spawn(move || done.send(work().map_err(|error| shown(&error))).unwrap());
+        scope.spawn(move || {
+            begun.send(()).unwrap();
+            done.send(work().map_err(|error| shown(&error))).unwrap();
+        });
+        start.recv().unwrap();
         assert_eq!(answer.recv_timeout(Duration::from_millis(30)).ok(), None, "this should wait");
         then();
         answer.recv_timeout(Duration::from_secs(10)).expect("nobody is in the way any more")
@@ -1355,21 +1359,28 @@ fn on_conflict_goes_by_the_first_key_that_is_taken() {
 #[test]
 fn a_row_is_locked_too_if_it_does_not_meet_the_condition() {
     let db = fresh();
-    let (mut me, mut other) = (db.connect(), db.connect());
-    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, v int); INSERT INTO t VALUES (1, 10)");
+    let (mut me, mut other, mut third) = (db.connect(), db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (id int PRIMARY KEY, v int); INSERT INTO t VALUES (1, 10), (2, 10)");
+    run(&mut third, "SET lock_timeout = '1ms'");
+    // Whoever has locked the first row and has no answer yet is waiting for the second one.
+    let mut has_begun = || while third.run("UPDATE t SET v = v WHERE id = 1").is_ok() {};
     let done = |tag: &str| Ok(tag.to_string());
-    let upsert = "INSERT INTO t VALUES (1, 0) ON CONFLICT (id) DO UPDATE SET v = 7 WHERE t.v > 50";
+    let upsert = "INSERT INTO t VALUES (1, 0), (2, 0) ON CONFLICT (id) DO UPDATE SET v = 7 WHERE t.v > 50";
+    let change = "UPDATE t SET v = 10 WHERE id = 2";
     for level in ["READ COMMITTED", "REPEATABLE READ"] {
         run(&mut me, &format!("BEGIN ISOLATION LEVEL {level}"));
         assert_eq!(run(&mut me, upsert), "INSERT 0 0");
-        assert_eq!(waits(&mut other, "UPDATE t SET v = v + 1", || drop(run(&mut me, "COMMIT"))), done("UPDATE 1"));
+        assert_eq!(waits(&mut other, change, || drop(run(&mut me, "COMMIT"))), done("UPDATE 1"));
     }
-    for (sql, tag) in [("UPDATE t SET v = 7 WHERE v > 5", "UPDATE 0"), ("DELETE FROM t WHERE v > 5", "DELETE 0")] {
-        run(&mut me, "UPDATE t SET v = 10");
-        run(&mut me, "BEGIN; UPDATE t SET v = 0");
+    for (sql, tag) in [("UPDATE t SET v = 7 WHERE v > 5", "UPDATE 1"), ("DELETE FROM t WHERE v > 5", "DELETE 1")] {
+        run(&mut me, "BEGIN; UPDATE t SET v = 0 WHERE id = 2");
         run(&mut other, "BEGIN");
-        assert_eq!(waits(&mut other, sql, || drop(run(&mut me, "COMMIT"))), done(tag));
-        assert_eq!(waits(&mut me, "UPDATE t SET v = 1", || drop(run(&mut other, "COMMIT"))), done("UPDATE 1"));
+        let end = || {
+            has_begun();
+            run(&mut me, "COMMIT");
+        };
+        assert_eq!(waits(&mut other, sql, end), done(tag));
+        assert_eq!(waits(&mut me, change, || drop(run(&mut other, "ROLLBACK"))), done("UPDATE 1"));
     }
     // Whoever has waited for such a lock finds another row, or none.
     let gone = Err("40001 could not serialize access due to concurrent delete".to_string());
@@ -1379,9 +1390,13 @@ fn a_row_is_locked_too_if_it_does_not_meet_the_condition() {
         ("REPEATABLE READ", "DELETE FROM t", gone),
     ];
     for (level, change, wanted) in changes {
-        run(&mut me, &format!("BEGIN; {upsert}"));
+        let only_2 = "INSERT INTO t VALUES (2, 0) ON CONFLICT (id) DO UPDATE SET v = 7 WHERE t.v > 50";
+        run(&mut me, &format!("BEGIN; {only_2}"));
         run(&mut other, &format!("BEGIN ISOLATION LEVEL {level}"));
-        let end = || drop(run(&mut me, &format!("{change}; COMMIT")));
+        let end = || {
+            has_begun();
+            run(&mut me, &format!("{change} WHERE id = 2; COMMIT"));
+        };
         assert_eq!(waits(&mut other, upsert, end), wanted, "{level}, {change}");
         run(&mut other, "COMMIT");
     }

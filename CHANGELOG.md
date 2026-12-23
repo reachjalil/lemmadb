@@ -3,17 +3,19 @@
 What each version brings to somebody who uses LemmaDB. It is a research preview, so any version before 1.0 may
 change SQL behavior, the Rust interface or the files on disk, and says so here.
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 The first version. `proofs/README.md` says for each claim what it rests on.
 
-- **The engine**, in Rattle: snapshots, row versions, locks, deadlocks, unique indexes, a log with checksums,
-  recovery and VACUUM, under READ COMMITTED and REPEATABLE READ. The proof checker has accepted theorems about
-  its design, and the Rattle compiler has accepted its code against its contracts, and a whole program that links it.
-  The checker's second kernel has read these proofs again.
+- **The engine**, in Rattle: snapshots, row versions, locks on tables and rows, deadlocks, unique indexes, a log with
+  checksums, recovery and VACUUM, under READ COMMITTED and REPEATABLE READ. The proof checker has accepted theorems
+  about its design, and about what a crash leaves on a disk that keeps what it has flushed. The Rattle compiler has
+  accepted the engine's code against its contracts, and a whole program that links it. The checker's second kernel has
+  read all of these proofs again.
 - **SQL**: tables with keys, checks, defaults and identity columns, indexes, INSERT with ON CONFLICT, UPDATE,
-  DELETE, RETURNING, joins, grouping, ORDER BY and LIMIT, in PostgreSQL's words and with its errors. What is
-  missing is refused with an error that names it. SQL, files and the network are plain Rust, tested and not proved.
+  DELETE, RETURNING, joins, subqueries, UNION, grouping, ORDER BY and LIMIT, and functions for numbers, texts, dates and
+  times, in PostgreSQL's words and with its errors. What is missing is refused with an error that names it. SQL, files
+  and the network are plain Rust, tested and not proved.
 - **Types**: boolean, smallint, integer, bigint, double precision, text, varchar, bytea, uuid, date, timestamp
   and timestamptz.
 - **A log on disk**, flushed before anyone hears of a commit, and one flush for commits that come together. The file
