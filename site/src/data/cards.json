@@ -1,6 +1,6 @@
 {
   "home": "A PostgreSQL-compatible database with a machine-checked core. Under it are the bytes of a log that stopped at byte 190: 2 commits are whole, and the next one is torn.",
-  "proofs": "What is proved, and what is only tested. One mark for each claim: proved code 12, proved design 47, tested 30, trusted 2, not supported yet 9.",
+  "proofs": "What is proved, and what is only tested. One mark for each claim: proved code 12, proved design 47, tested 31, trusted 2, not supported yet 9.",
   "play": "The whole database, in your browser. Session A has moved 30 from Ada to Bo, and reads what is there now. Session B is in an older transaction, and still reads what was there before.",
   "paper": "A small database core with machine-checked proofs. Under it is a theorem: what recovery makes of the log of a database D has the same committed rows as D.",
   "what-could-it-save": "Three things a small database with proofs could save. What we have measured, what we only hope for, and where it wouldn’t help.",
