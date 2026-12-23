@@ -18,12 +18,31 @@ env:
   RUSTUP_TOOLCHAIN: 1.98.0
 
 jobs:
-  measure:
+  again:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: timeout 1800 measure/again.sh 4513c2398e52f7006683c9800f7a337387b084ab
+  turns:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: PostgreSQL 18 from apt.postgresql.org, without its own server
@@ -31,9 +50,4 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-18
           sudo systemctl stop postgresql
-      - run: python3 benchmarks/run.py --rounds 5 --bin /usr/lib/postgresql/18/bin --machine github-linux-x86-64
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: results
-          path: benchmarks/results
-          if-no-files-found: error
+      - run: python3 measure/turns.py 4 7b4ac668cf6ca2ef3bd97c4e639b3dda7485c6cc 4513c2398e52f7006683c9800f7a337387b084ab
