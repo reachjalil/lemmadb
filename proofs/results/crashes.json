@@ -2,20 +2,20 @@
   "check": "crashes",
   "asks": "Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged?",
   "command": "env LEMMADB_ROUNDS=250 cargo test --release --package lemmadb --test crash",
-  "commit": "990dff04e68f1eb5c6d96748573a577c9cf30aa8",
-  "date": "2026-12-23T06:15:36Z",
-  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "403704755d1184fcf6ebe37b2ba18ead07dcba49",
+  "date": "2026-12-23T06:29:16Z",
+  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51263931724",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51266164916",
   "counts": {
     "tests": 14
   },
-  "seconds": 38.1,
+  "seconds": 32.3,
   "outcome": "passed",
   "reads": {
     "files": 45,
-    "sha256": "9d9c83c44901814f213d2c21592b4d05620f76c9c7a4d410e976e12474b83666"
+    "sha256": "b9d545a9654b9e49a7c95c45a5b6a6ef459b2f99774359a1d536e11184967f7e"
   }
 }
