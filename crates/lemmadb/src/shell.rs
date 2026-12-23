@@ -244,7 +244,7 @@ fn describe(table: &CreateTable, indexes: &[CreateIndex]) -> String {
         table.checks.iter().map(|check| (true, &check.name.text, format!("CHECK ({})", check.expr))).collect();
     let mut out = self::table(&format!("Table \"{}\"", table.name.text), &heads, &rows);
     for (title, parts) in [("Indexes:\n", &mut found), ("Check constraints:\n", &mut checks)] {
-        parts.sort();
+        parts.sort_unstable();
         out += if parts.is_empty() { "" } else { title };
         parts.iter().for_each(|(_, name, what)| out += &format!("    \"{name}\" {what}\n"));
     }

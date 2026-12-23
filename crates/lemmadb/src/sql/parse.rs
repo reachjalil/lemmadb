@@ -814,7 +814,9 @@ impl Parser<'_> {
 /// without a name get one then, and the columns of the primary key can't be NULL.
 fn settle_keys(table: &mut CreateTable) {
     let mut written = mem::take(&mut table.keys);
-    written.sort_by_key(|key| !key.primary);
+    if let Some(at) = written.iter().position(|key| key.primary) {
+        written[..=at].rotate_right(1);
+    }
     for key in written {
         match table.keys.iter_mut().find(|other| other.columns == key.columns) {
             Some(other) if other.name.text.is_empty() => other.name = key.name,

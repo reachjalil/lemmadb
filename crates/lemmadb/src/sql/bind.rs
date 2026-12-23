@@ -1057,21 +1057,20 @@ impl<'a, 'w> Binder<'a, 'w> {
             let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind == **kind).count();
             (exact, wanted.iter().filter(|kind| matches!(kind, Text | Float8 | Timestamptz)).count())
         };
-        let found = functions.iter().filter(|(other, wanted, ..)| *other == name && fits(wanted));
-        let mut found: Vec<_> = found.map(|function| (score(function.1), *function)).collect();
-        found.sort_by_key(|(score, _)| *score);
-        match found[..] {
+        let found = || functions.iter().filter(|(other, wanted, ..)| *other == name && fits(wanted));
+        let best = found().map(|function| score(function.1)).max();
+        match found().filter(|function| Some(score(function.1)) == best).collect::<Vec<_>>()[..] {
             [] => Err(no_function(name, &args, at)),
-            [.., (one, _), (other, _)] if one == other => Err(unclear_function(name, &args, at)),
-            [.., (_, (_, kinds, _, Op::Missing))] => {
+            [(_, kinds, _, Op::Missing)] => {
                 let kinds: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
                 Err(Error::unsupported(format!("the function {name}({})", kinds.join(", "))).at(at))
             }
-            [.., (_, function)] => {
+            [function] => {
                 let pairs = args.into_iter().zip(function.1);
                 let args = pairs.map(|(arg, kind)| Ok(self.convert(arg, *kind)?.exp));
-                Ok((args.collect::<Result<_, Error>>()?, function))
+                Ok((args.collect::<Result<_, Error>>()?, *function))
             }
+            _ => Err(unclear_function(name, &args, at)),
         }
     }
 

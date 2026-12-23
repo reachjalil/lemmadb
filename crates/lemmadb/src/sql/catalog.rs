@@ -94,7 +94,7 @@ pub fn number_at(row: &[Value], column: usize) -> usize {
 /// The rows of a table and of its indexes, the table first
 pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Row)> {
     let mut rows = db.index_scan(xid, SCHEMA, BY_PARENT, &[Value::Text(table.into())]).unwrap_or_default();
-    rows.sort_by_key(|(_, row)| (text_at(row, 0) != "table", number_at(row, 3)));
+    rows.sort_unstable_by_key(|(_, row)| (text_at(row, 0) != "table", number_at(row, 3)));
     rows
 }
 
@@ -163,7 +163,7 @@ impl Table {
             return Err(wrong());
         }
         let mut checks = create.checks;
-        checks.sort_by(|one, other| one.name.text.cmp(&other.name.text));
+        checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
         Ok(Table { name: name.to_string(), number: number_at(own, 3), columns: create.columns, checks, indexes })
     }
 
