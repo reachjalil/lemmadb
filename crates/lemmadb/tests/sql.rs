@@ -518,7 +518,7 @@ fn an_expression_cannot_use_up_the_memory() {
     let mut me = db.connect();
     let thousand = "a".repeat(1000);
     let million = format!("replace('{thousand}', 'a', '{thousand}')");
-    let refused = "54000 an expression can't make a text of more than 64 MB in LemmaDB";
+    let refused = "54000 an expression can't make a text of more than 64 MiB in LemmaDB";
     assert_eq!(rows(&mut me, &format!("SELECT length({million})")), "1000000");
     assert_eq!(error(&mut me, &format!("SELECT length(replace({million}, 'a', '{thousand}'))")), refused);
     assert_eq!(error(&mut me, &format!("SELECT string_agg({million}, '') FROM generate_series(1, 70)")), refused);

@@ -14,6 +14,7 @@ use crate::store::{Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
+use lemmadb_core::lemma_wal::MAX_PAYLOAD;
 use std::collections::HashSet;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -26,15 +27,20 @@ pub struct Transaction {
     pub repeatable: bool,
     /// How many rows it has written, so that the store knows when to clean up
     pub written: usize,
+    /// How many bytes they need in the log
+    size: usize,
     /// The engine's numbers of the tables that it has made
     pub made: Vec<usize>,
 }
 
 impl Transaction {
     pub fn new(xid: u64, repeatable: bool) -> Transaction {
-        Transaction { xid, repeatable, written: 0, made: Vec::new() }
+        Transaction { xid, repeatable, written: 0, size: 0, made: Vec::new() }
     }
 }
+
+/// How many bytes the log needs for a row that is gone: what was done, the table and the row's number
+const GONE: usize = 17;
 
 /// How many bytes the log needs for a row that is written, as the engine encodes it
 pub fn size_in_log(row: &[Value]) -> usize {
@@ -49,6 +55,11 @@ pub fn size_in_log(row: &[Value]) -> usize {
         Value::Text(bytes) => 2 + bytes.len().max(1).ilog2() as usize / 7 + bytes.len(),
     };
     head + row.iter().map(size).sum::<usize>()
+}
+
+/// A transaction is one commit in the log, and that has its limit.
+pub fn too_large() -> Error {
+    Error::new("54000", "a transaction can't write more than 64 MiB in LemmaDB").hint("Use several transactions.")
 }
 
 /// A statement at work.
@@ -260,10 +271,13 @@ impl<'a> Work<'a> {
         self.turn.wait(&self.limits, &mut self.since)
     }
 
-    /// Counts a row that is written.
-    fn wrote(&mut self) {
-        self.transaction.written += 1;
+    /// Counts a row that is written, and its bytes in the log. The engine refuses a transaction that is too large only
+    /// at its end, and until then all of it is in memory.
+    fn wrote(&mut self, size: usize) -> Result<(), Error> {
         self.since = None;
+        self.transaction.written += 1;
+        self.transaction.size += size;
+        if self.transaction.size > MAX_PAYLOAD { Err(too_large()) } else { Ok(()) }
     }
 
     // ---- Names and types
@@ -601,7 +615,7 @@ impl<'a> Work<'a> {
             let taken = self.taken(table, &row, None);
             match self.turn.db().insert(xid, number, copy_row(&row)) {
                 Outcome::Row(id) => {
-                    self.wrote();
+                    self.wrote(size_in_log(&row))?;
                     touched.insert(id);
                     return Ok(Some(row));
                 }
@@ -691,7 +705,7 @@ impl<'a> Work<'a> {
         let taken = self.taken(table, &new, Some(id));
         match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
-                self.wrote();
+                self.wrote(size_in_log(&new))?;
                 touched.insert(id);
                 Ok(Some(Some(new)))
             }
@@ -752,7 +766,7 @@ impl<'a> Work<'a> {
             };
             match outcome {
                 Outcome::Done => {
-                    self.wrote();
+                    self.wrote(if change.set.is_some() { size_in_log(&new) } else { GONE })?;
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),
@@ -865,4 +879,25 @@ fn check_identity(table: &Table, column: usize) -> Result<(), Error> {
     Err(Error::new("428C9", format!("cannot insert a non-DEFAULT value into column \"{name}\""))
         .detail(is_always(name))
         .hint("Use OVERRIDING SYSTEM VALUE to override."))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Database;
+
+    /// So no transaction is refused that has room in a commit, and none goes on that hasn't.
+    #[test]
+    fn a_transaction_knows_the_size_of_its_commit() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (id int PRIMARY KEY, s text, f bool)").unwrap();
+        let before = db.log_bytes().unwrap().len();
+        me.run("BEGIN; INSERT INTO t SELECT n, 'row ' || n, n > 9 FROM generate_series(1, 60) n").unwrap();
+        me.run("UPDATE t SET s = NULL WHERE id < 20; UPDATE t SET s = s || s; DELETE FROM t WHERE id > 40").unwrap();
+        me.run("INSERT INTO t VALUES (1), (100) ON CONFLICT (id) DO UPDATE SET f = NULL, s = 'again'").unwrap();
+        let size = me.transaction.as_ref().unwrap().size;
+        me.run("COMMIT").unwrap();
+        // The log puts 20 bytes in front of a commit.
+        assert_eq!(db.log_bytes().unwrap().len(), before + 20 + size);
+    }
 }

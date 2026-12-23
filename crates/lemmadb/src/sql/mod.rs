@@ -409,8 +409,7 @@ impl Connection {
         turn.finish()?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();
-            let message = "a transaction can't write more than 64 MB in LemmaDB";
-            return Err(Error::new("54000", message).hint("Use several transactions."));
+            return Err(run::too_large());
         }
         if is_due {
             // The commit stands, whatever becomes of this.

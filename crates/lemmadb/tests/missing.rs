@@ -60,15 +60,20 @@ fn what_is_missing_is_refused_by_its_name() {
     }
 }
 
-/// A commit is one record of the log, which holds 64 MiB. Here three rows of 24 MiB are too much for one.
+/// A commit is one record of the log, which holds 64 MiB. Here three rows of 24 MiB are too much for one, and the
+/// statement with the third one hears of it.
 #[test]
 fn a_transaction_that_is_too_large_leaves_nothing() {
     let mut me = Database::memory().connect();
     let text = "x".repeat(6 << 20);
     me.run(&format!("CREATE TABLE t (s text); INSERT INTO t VALUES ('{text}')")).unwrap();
     me.run("UPDATE t SET s = s || s || s || s").unwrap();
-    let error = me.run("BEGIN; INSERT INTO t SELECT s FROM t; INSERT INTO t SELECT s FROM t; COMMIT").err().unwrap();
-    assert_eq!((error.code, error.message.as_str()), ("54000", "a transaction can't write more than 64 MB in LemmaDB"));
+    let error = me.run("BEGIN; INSERT INTO t SELECT s FROM t; INSERT INTO t SELECT s FROM t").err().unwrap();
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        ("54000", "a transaction can't write more than 64 MiB in LemmaDB")
+    );
+    assert_eq!(me.run("COMMIT").unwrap()[0].tag, "ROLLBACK");
     // Nothing of it is there, and the session goes on.
     let answers =
         me.run("SELECT s FROM t WHERE length(s) = 25165824; SELECT s FROM t; INSERT INTO t VALUES ('')").unwrap();

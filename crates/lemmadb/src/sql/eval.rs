@@ -332,7 +332,7 @@ const LARGEST: usize = 64 << 20;
 pub fn check_size(bytes: usize) -> Result<(), Error> {
     match bytes {
         ..=LARGEST => Ok(()),
-        _ => Err(Error::new("54000", "an expression can't make a text of more than 64 MB in LemmaDB")),
+        _ => Err(Error::new("54000", "an expression can't make a text of more than 64 MiB in LemmaDB")),
     }
 }
 
