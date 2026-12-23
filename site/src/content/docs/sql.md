@@ -205,7 +205,9 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `lower`, `upper` | `upper('oslo')` | `OSLO` |
 | `left`, `right` | `right('LemmaDB', 2)` | `DB` |
 | `substring`, `substr` | `substring('LemmaDB', 1, 5)` | `Lemma` |
+| `substring … FROM … FOR` | `substring('LemmaDB' FROM 6 FOR 1)` | `D` |
 | `strpos` | `strpos('LemmaDB', 'DB')` | `6` |
+| `position` | `position('DB' IN 'LemmaDB')` | `6` |
 | `replace` | `replace('a-b-c', '-', '+')` | `a+b+c` |
 | `trim` | `trim(LEADING 'x' FROM 'xxhixx')` | `hixx` |
 | `btrim`, `ltrim`, `rtrim` | `btrim('xxhixx', 'x')` | `hi` |
@@ -213,11 +215,16 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
+| `extract` | `extract(year FROM '2026-12-22'::date)` | `2026` |
+| `date_part` | `date_part('second', '2026-12-22 10:20:30.5'::timestamp)` | `30.5` |
+| `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
 | `pg_typeof` | `pg_typeof(1::bigint)` | `bigint` |
 | `current_schema` | `current_schema()` | `public` |
 | `current_database`, `current_catalog` | `current_database()` | `lemmadb` |
 | `current_user`, `session_user` | `current_user` | `lemmadb` |
 | `version` | `version() LIKE '%LemmaDB%'` | `t` |
+
+`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `date_part` takes these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. So does `extract`, except for `second`, `milliseconds` and `epoch`. For them it gives a `numeric` with a fraction in PostgreSQL, and `date_part` gives a `double precision` in both.
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
@@ -295,9 +302,8 @@ Each of these is refused by name:
 | `CREATE TABLE a (b jsonb)` | `text` |
 | `CREATE TABLE a (b int[])` | A second table |
 | `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
-| `SELECT extract(year FROM added) FROM city` | `left(added::text, 4)::int` |
-| `SELECT position('s' IN name) FROM city` | `strpos(name, 's')` |
-| `SELECT substring(name FROM 2) FROM city` | `substring(name, 2)` |
+| `SELECT extract(epoch FROM added) FROM city` | `date_part('epoch', added)` |
+| `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `count(CASE WHEN people > 0 THEN 1 END)` |
 | `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
@@ -317,7 +323,7 @@ These run, and do something else than in PostgreSQL:
 |---|---|---|
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
 | `lower`, `upper`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| A `numeric`, as `sum` of a `bigint` gives it | Is as large as it has to be, and can be divided | Has 64 bits at most. Cast it before you divide, to `double precision` or to `bigint` |
+| A `numeric`, as `extract` and the `sum` of a `bigint` give it | Is as large as it has to be, and can be divided | Has 64 bits at most. Cast it before you divide, to `double precision` or to `bigint` |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
 | A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |

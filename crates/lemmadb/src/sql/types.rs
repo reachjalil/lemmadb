@@ -24,7 +24,7 @@ use std::ops::RangeInclusive;
 use std::{fmt, mem, str};
 
 pub use float::{from_float, to_float};
-pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight, moment};
+pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight, moment, part};
 
 /// The types that LemmaDB has. PostgreSQL's other names aren't there, rather than being nearly right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

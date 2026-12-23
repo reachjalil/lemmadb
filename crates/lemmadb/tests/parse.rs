@@ -252,7 +252,7 @@ SELECT (a = b) = c, a = (b = c), (a < b) IS NOT NULL, a IS DISTINCT FROM b, a IS
 SELECT a IN (1, 2), a NOT IN (b + 1), a BETWEEN 1 AND 2, a NOT BETWEEN (b AND c) AND d, a LIKE 'x%', a NOT ILIKE b || '%'
 SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a IN (SELECT 1), a + 1 NOT IN (SELECT 1), (a IN (SELECT 1)) IN (SELECT true)
 SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) AS y ON x.a = 1, (SELECT 2) AS z
-SELECT \"left\", \"Up\", \"\u{e4}\", t.\"order\", \"left\"(a, 1), \"extract\"(a), \"select\"(a), \"exists\"(a)";
+SELECT \"left\", \"Up\", \"\u{e4}\", t.\"order\", \"left\"(a, 1), \"extract\"('year', a), \"select\"(a), \"exists\"(a), \"position\"(a, 'b')";
     for sql in statements.lines() {
         // Only the words of the program are written in capitals here, and `TRUE` in the tree is a flag.
         let printed = one(sql).to_string();
@@ -381,7 +381,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT ((SELECT 1) LIMIT 1)", 19, "a clause behind a query in parentheses"),
         ("SELECT a = ANY (SELECT 1)", 11, "ANY"),
-        ("SELECT EXTRACT(year FROM a)", 7, "EXTRACT"),
+        ("SELECT overlay(a PLACING b FROM 1)", 7, "OVERLAY"),
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
         ("SELECT ARRAY[1]", 7, "ARRAY"),
         ("SELECT a[1]", 8, "an array"),

@@ -29,6 +29,9 @@ VALUES = {
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
 }
 WHOLE = ["smallint", "integer", "bigint"]
+UNITS = ["year", "quarter", "month", "week", "day"]
+PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
+FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
 KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 
@@ -133,12 +136,14 @@ class Writer:
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
                         lambda: f"length({self.safe('text', depth - 1)})",
                         lambda: f"octet_length({self.safe(rng.choice(['text', 'bytea']), depth - 1)})",
-                        lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})"],
+                        lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
+                        lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer"],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
             "double precision": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})",
                                  lambda: f"{self.safe('integer', depth - 1)}::double precision",
                                  lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs'])}({some()})",
-                                 lambda: f"sqrt(abs({some()}))"],
+                                 lambda: f"sqrt(abs({some()}))",
+                                 lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})"],
             "text": [lambda: f"({some()} || {some()})", lambda: f"{rng.choice(['upper', 'lower'])}({some()})",
                      lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
                      lambda: f"concat({any_kind()}, {some()}, {any_kind()})",
@@ -148,9 +153,14 @@ class Writer:
                      lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})"],
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
-            "timestamp": [lambda: f"{self.atom('date')}::timestamp"],
+            "timestamp": [lambda: f"{self.atom('date')}::timestamp",
+                          lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
+            "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})"],
         }
         return rng.choice(ways + 2 * more.get(kind, []))()
+
+    def time(self, depth):
+        return self.safe(self.rng.choice(["date", "timestamp", "timestamptz"]), depth)
 
     def comparison(self, depth):
         rng = self.rng

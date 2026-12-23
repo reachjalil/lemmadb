@@ -145,6 +145,14 @@ const FUNCTIONS: &[Function] = &[
     ("current_schema", &[], Type::Name, Op::Known),
     ("current_timestamp", &[], Timestamptz, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
+    ("date_part", &[Text, Timestamp], Float8, Op::Part),
+    ("date_part", &[Text, Timestamptz], Float8, Op::Part),
+    ("date_trunc", &[Text, Timestamp], Timestamp, Op::Begin(Timestamp)),
+    ("date_trunc", &[Text, Timestamptz], Timestamptz, Op::Begin(Timestamptz)),
+    ("date_trunc", &[Text, Timestamptz, Text], Timestamptz, Op::Missing),
+    ("extract", &[Text, Date], Numeric, Op::Extract(Date)),
+    ("extract", &[Text, Timestamp], Numeric, Op::Extract(Timestamp)),
+    ("extract", &[Text, Timestamptz], Numeric, Op::Extract(Timestamptz)),
     ("floor", &[Float8], Float8, Op::Floor),
     ("floor", &[Numeric], Numeric, Op::Missing),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
@@ -164,6 +172,8 @@ const FUNCTIONS: &[Function] = &[
     ("octet_length", &[Text], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
+    ("position", &[Text, Text], Int4, Op::Find),
+    ("position", &[Bytea, Bytea], Int4, Op::Missing),
     ("pow", &[Float8, Float8], Float8, Op::Power),
     ("pow", &[Numeric, Numeric], Numeric, Op::Missing),
     ("power", &[Float8, Float8], Float8, Op::Power),
@@ -966,6 +976,10 @@ impl<'a, 'w> Binder<'a, 'w> {
                     texts.push(Exp::Call(Op::Show(arg.kind), vec![arg.exp]));
                 }
                 return Ok(Typed::call(Op::Concat, texts, Text, at));
+            }
+            // PostgreSQL has these for its interval too, so a text without a type could be more than one thing.
+            ("date_part" | "date_trunc" | "extract", 2..) if args[1].kind == Unknown => {
+                return Err(unclear_function(name, &args, at));
             }
             ("generate_series", _) => {
                 return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));

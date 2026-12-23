@@ -88,9 +88,9 @@ const CLAUSES: &str = "collate|concurrently|deferrable|except|filter (|for key s
     with (|with ordinality|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|array|current_role|current_time|extract (|grouping (|json_array (|\
+const VALUES: &str = "all (|any (|array|current_role|current_time|grouping (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
-    json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|overlay (|position (|row (|some (|\
+    json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|overlay (|row (|some (|\
     system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
     xmlserialize (";
 
@@ -166,7 +166,8 @@ pub(super) fn is_catalog_query(sql: &str, error: &Error) -> bool {
 
 /// Whether a call of a function with this name needs quotes, because the word has a grammar of its own
 pub(super) fn is_special(name: &str) -> bool {
-    matches!(name, "exists" | "trim") || VALUES.split('|').any(|value| value.trim_end_matches(" (") == name)
+    matches!(name, "exists" | "extract" | "position" | "trim")
+        || VALUES.split('|').any(|value| value.trim_end_matches(" (") == name)
 }
 
 /// The name that PostgreSQL gives to a key, a check or an index without one: the table, the columns and a
@@ -1392,8 +1393,11 @@ impl Parser<'_> {
             return self.node(at, Node::Cast(literal, kind));
         }
         self.without(VALUES)?;
-        if self.is("trim (") {
-            return self.trim();
+        match self.phrase("extract (|position (|trim (") {
+            Some("extract (") => return self.extract(),
+            Some("position (") => return self.position(),
+            Some(_) => return self.trim(),
+            None => {}
         }
         if self.is("exists (") {
             self.next += 1;
@@ -1455,8 +1459,51 @@ impl Parser<'_> {
         let mut args = if self.eat("from") { self.list(Self::expr)? } else { Vec::new() };
         args.extend(characters);
         self.expect(")")?;
+        self.function(at, name, args)
+    }
+
+    /// `EXTRACT(year FROM born)`, which is the function `"extract"('year', born)`
+    fn extract(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("extract (")?;
+        if self.word(0).kind != Kind::Text && !self.is_name(Class::Name) {
+            return Err(self.unexpected());
+        }
+        let unit = Expr { node: Node::Text(self.word(0).text.to_string()), at: self.at() };
+        self.next += 1;
+        self.expect("from")?;
+        let args = vec![unit, self.expr()?];
+        self.expect(")")?;
+        self.function(at, "extract", args)
+    }
+
+    /// `position('b' IN name)`, which is the function `"position"(name, 'b')`
+    fn position(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("position (")?;
+        let part = self.operators(MATCH + 1)?;
+        self.expect("in")?;
+        let args = vec![self.operators(MATCH + 1)?, part];
+        self.expect(")")?;
+        self.function(at, "position", args)
+    }
+
+    fn function(&mut self, at: usize, name: &str, args: Vec<Expr>) -> Parsed<Expr> {
         let name = Name { text: name.to_string(), at };
         self.node(at, Node::Call(Call { name, args, star: false, distinct: false }))
+    }
+
+    /// `FROM 2 FOR 3` inside of `substring(name FROM 2 FOR 3)`, which is `substring(name, 2, 3)`
+    fn span(&mut self, args: &mut Vec<Expr>) -> Parsed<()> {
+        let at = self.at();
+        let from = self.optional("from")?;
+        if let Some(count) = self.optional("for")? {
+            let first = from.unwrap_or(Expr { node: Node::Int(1), at });
+            args.extend([first, Expr { node: Node::Cast(Box::new(count), Type::Int4), at }]);
+        } else {
+            args.extend(from);
+        }
+        Ok(())
     }
 
     fn call(&mut self, name: Name) -> Parsed<Expr> {
@@ -1471,6 +1518,9 @@ impl Parser<'_> {
                 self.eat("all");
             }
             call.args = self.list(Self::expr)?;
+            if call.name.text == "substring" && call.args.len() == 1 {
+                self.span(&mut call.args)?;
+            }
         }
         self.without("for|from|order by|similar")?;
         self.expect(")")?;

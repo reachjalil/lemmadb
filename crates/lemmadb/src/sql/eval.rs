@@ -4,7 +4,7 @@
 //! left for here is the work itself, the range of each type, and what NULL does.
 
 use super::ast::Binary;
-use super::types::{Type, check_text, day_of, from_float, midnight, moment, to_float};
+use super::types::{Type, check_text, day_of, from_float, midnight, moment, part, to_float};
 use crate::store::Limits;
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_value};
@@ -106,6 +106,11 @@ pub enum Op {
     Math(Binary, Type),
     /// The days between two dates
     Days,
+    /// `date_part`
+    Part,
+    Extract(Type),
+    /// `date_trunc`
+    Begin(Type),
     Negate(Type),
     Abs(Type),
     Join,
@@ -323,6 +328,14 @@ impl Op {
             (Op::Math(..) | Op::Days, [Int(a), Int(b)]) => self.on_numbers(*a, *b)?,
             (Op::Floor | Op::Ceil | Op::Round | Op::Sqrt, [Int(a)]) => self.on_floats(to_float(*a), 0.0)?,
             (Op::Power, [Int(a), Int(b)]) => self.on_floats(to_float(*a), to_float(*b))?,
+            (Op::Part | Op::Extract(_) | Op::Begin(_), [Text(name), Int(moment)]) => {
+                let name = check_text(name)?.to_ascii_lowercase();
+                match self {
+                    Op::Extract(kind) => kind.extract(&name, *moment)?.map_or(Null, Int),
+                    Op::Begin(kind) => kind.fits(Int(kind.begin(&name, *moment)?))?,
+                    _ => part(&name, *moment)?.map_or(Null, |number| Int(from_float(number))),
+                }
+            }
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,

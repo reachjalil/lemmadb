@@ -6,6 +6,10 @@ SELECT substr('hello', 0, 3), substr('hello', -1, 4), substr('hello', -5, 2), su
 SELECT substr('hello', 2, -1);
 SELECT left('héllo', 2), left('hello', -2), left('hello', 99), right('héllo', 4), right('hello', -2), right('hello', -99);
 SELECT strpos('hello', 'l'), strpos('hello', 'x'), strpos('hello', ''), strpos('日本語', '語');
+SELECT position('l' IN 'hello'), position('x' || 'y' IN 'hello'), position('' IN 'hello'), position(NULL IN 'hello');
+SELECT substring('hello' FROM 2), substring('hello' FROM 2 FOR 3), substring('hello' FOR 2), substring('hello' FROM -1 FOR 4);
+SELECT substring('hello' FROM 2 FOR -1);
+SELECT position('l', 'hello');
 SELECT length('日本'), char_length('日本'), octet_length('日本'), length('\x00ff'::bytea), octet_length('\x00ff'::bytea);
 
 -- All occurrences are replaced, from the left, and none of an empty text.

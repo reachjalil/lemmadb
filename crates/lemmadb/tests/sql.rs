@@ -521,6 +521,23 @@ fn a_sum_of_bigints_is_a_numeric() {
     }
 }
 
+/// PostgreSQL has more names for the parts of a time, and gives a numeric with a fraction for some of them.
+#[test]
+fn some_parts_of_a_time_are_refused() {
+    let mut me = Database::memory().connect();
+    for (sql, wanted) in [
+        ("date_part('century', now())", "the unit \"century\""),
+        ("date_trunc('mins', now())", "the unit \"mins\""),
+        ("extract(julian FROM current_date)", "the unit \"julian\""),
+        ("extract(epoch FROM now())", "EXTRACT(epoch FROM x)"),
+        ("extract(second FROM now())", "EXTRACT(second FROM x)"),
+        ("extract(year FROM 'infinity'::date)", "the year of infinity"),
+    ] {
+        let wanted = format!("0A000 {wanted} is not supported by LemmaDB yet");
+        assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
+    }
+}
+
 /// Where one of several values is the answer, all of them get the same type. So do two that are compared.
 #[test]
 fn values_that_belong_together_get_one_type() {

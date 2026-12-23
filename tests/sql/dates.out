@@ -171,6 +171,123 @@ SELECT '5874897-12-31'::date + 2451699;
 ERROR:  22008: date out of range
 SELECT '4714-11-24 BC'::date - 1;
 ERROR:  22008: date out of range
+-- The parts of a day and of a moment. Weeks begin on Monday, and the first one of a year has its first Thursday.
+SELECT extract(year FROM day), extract(quarter FROM day), extract(month FROM day), extract(day FROM day),
+    extract(week FROM day), extract(isoyear FROM day), extract(dow FROM day), extract(isodow FROM day),
+    extract(doy FROM day) FROM trip ORDER BY id;
+ extract | extract | extract | extract | extract | extract | extract | extract | extract 
+---------+---------+---------+---------+---------+---------+---------+---------+---------
+    2024 |       1 |       2 |      29 |       9 |    2024 |       4 |       4 |      60
+    1999 |       4 |      12 |      31 |      52 |    1999 |       5 |       5 |     365
+       1 |       1 |       1 |       1 |       1 |       1 |       1 |       1 |       1
+         |         |         |         |         |         |         |         |        
+(4 rows)
+
+SELECT date_part('hour', leaves), date_part('minute', leaves), date_part('second', leaves),
+    date_part('milliseconds', leaves), date_part('microseconds', leaves), date_part('epoch', leaves) FROM trip ORDER BY id;
+ date_part | date_part | date_part | date_part | date_part |    date_part     
+-----------+-----------+-----------+-----------+-----------+------------------
+         8 |        30 |         0 |         0 |         0 |       1709195400
+        23 |        59 | 59.999999 | 59999.999 |  59999999 | 946684799.999999
+         0 |         0 |         0 |         0 |         0 |     -62135596800
+           |           |           |           |           |                 
+(4 rows)
+
+SELECT day, date_part('week', day), date_part('ISOYEAR', day), extract('doy' FROM day) FROM (
+    SELECT '2027-01-03'::date + n AS day FROM generate_series(-370, 370, 74) AS n) AS some ORDER BY day;
+ERROR:  42601: syntax error at or near "some"
+LINE 2: ... day FROM generate_series(-370, 370, 74) AS n) AS some ORDER...
+                                                             ^
+SELECT extract(year FROM '0001-12-31 BC'::date), date_part('isoyear', '0001-01-01 BC'::date), date_part('epoch', '1970-01-02'::date);
+ extract | date_part | date_part 
+---------+-----------+-----------
+      -1 |        -2 |     86400
+(1 row)
+
+SELECT extract(hour FROM day) FROM trip;
+ERROR:  0A000: unit "hour" not supported for type date
+SELECT pg_typeof(extract(year FROM now())), pg_typeof(date_part('year', now())), extract(year FROM now()) >= 2024;
+ pg_typeof |    pg_typeof     | ?column? 
+-----------+------------------+----------
+ numeric   | double precision | t
+(1 row)
+
+SELECT extract(year FROM day)::int AS year, count(*) FROM trip GROUP BY extract(year FROM day) ORDER BY year;
+ year | count 
+------+-------
+    1 |     1
+ 1999 |     1
+ 2024 |     1
+      |     1
+(4 rows)
+
+SELECT id FROM trip WHERE extract(month FROM day) = 2 OR extract(year FROM day) BETWEEN 1 AND 1999 ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+-- When the year, the week, the minute and so on began.
+SELECT date_trunc('year', leaves), date_trunc('quarter', leaves), date_trunc('month', leaves), date_trunc('week', leaves)
+    FROM trip ORDER BY id;
+     date_trunc      |     date_trunc      |     date_trunc      |     date_trunc      
+---------------------+---------------------+---------------------+---------------------
+ 2024-01-01 00:00:00 | 2024-01-01 00:00:00 | 2024-02-01 00:00:00 | 2024-02-26 00:00:00
+ 1999-01-01 00:00:00 | 1999-10-01 00:00:00 | 1999-12-01 00:00:00 | 1999-12-27 00:00:00
+ 0001-01-01 00:00:00 | 0001-01-01 00:00:00 | 0001-01-01 00:00:00 | 0001-01-01 00:00:00
+                     |                     |                     | 
+(4 rows)
+
+SELECT date_trunc('day', lands), date_trunc('hour', lands), date_trunc('minute', lands), date_trunc('second', lands)
+    FROM trip ORDER BY id;
+       date_trunc       |       date_trunc       |       date_trunc       |       date_trunc       
+------------------------+------------------------+------------------------+------------------------
+ 2024-02-29 00:00:00+00 | 2024-02-29 08:00:00+00 | 2024-02-29 08:30:00+00 | 2024-02-29 08:30:00+00
+ 1999-12-31 00:00:00+00 | 1999-12-31 21:00:00+00 | 1999-12-31 21:59:00+00 | 1999-12-31 21:59:59+00
+ 2024-07-01 00:00:00+00 | 2024-07-01 17:00:00+00 | 2024-07-01 17:30:00+00 | 2024-07-01 17:30:00+00
+                        |                        |                        | 
+(4 rows)
+
+SELECT date_trunc('milliseconds', '2024-01-01 10:20:30.123456'::timestamp), date_trunc('microseconds', '2024-01-01'::timestamp);
+       date_trunc        |     date_trunc      
+-------------------------+---------------------
+ 2024-01-01 10:20:30.123 | 2024-01-01 00:00:00
+(1 row)
+
+SELECT date_trunc('month', day), pg_typeof(date_trunc('month', day)), pg_typeof(date_trunc('month', leaves)) FROM trip WHERE id = 1;
+       date_trunc       |        pg_typeof         |          pg_typeof          
+------------------------+--------------------------+-----------------------------
+ 2024-02-01 00:00:00+00 | timestamp with time zone | timestamp without time zone
+(1 row)
+
+SELECT date_trunc('month', lands) AS month, count(*) FROM trip GROUP BY month ORDER BY month;
+         month          | count 
+------------------------+-------
+ 1999-12-01 00:00:00+00 |     1
+ 2024-02-01 00:00:00+00 |     1
+ 2024-07-01 00:00:00+00 |     1
+                        |     1
+(4 rows)
+
+SELECT date_trunc('year', '4714-12-01 BC'::timestamp);
+ERROR:  22008: timestamp out of range
+SELECT date_trunc('dow', now());
+ERROR:  22023: unit "dow" not recognized for type timestamp with time zone
+SELECT date_trunc('day', '2024-01-01');
+ERROR:  42725: function date_trunc(unknown, unknown) is not unique
+LINE 1: SELECT date_trunc('day', '2024-01-01');
+               ^
+HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+-- Of infinity, only what grows with the time is known.
+SELECT date_part('year', 'infinity'::date), date_part('month', 'infinity'::timestamp), date_part('epoch', '-infinity'::timestamptz),
+    extract(day FROM 'infinity'::date), date_trunc('day', '-infinity'::timestamp);
+ date_part | date_part | date_part | extract | date_trunc 
+-----------+-----------+-----------+---------+------------
+  Infinity |           | -Infinity |         | -infinity
+(1 row)
+
 -- The clock stands still inside a transaction.
 BEGIN;
 SELECT now() = now(), now() > '2024-01-01', now() IS NOT DISTINCT FROM current_timestamp;
