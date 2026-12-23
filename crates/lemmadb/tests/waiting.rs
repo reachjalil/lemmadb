@@ -853,6 +853,37 @@ fn a_time_limit_ends_a_read_beside_others() {
     });
 }
 
+/// Such a write asks its subquery for all rows before it writes one, and everybody else waits meanwhile. So once its time
+/// is up, it may not go on with the next row.
+#[test]
+fn a_time_limit_ends_a_write_that_asks_for_each_row() {
+    let db = Database::memory();
+    let mut me = db.connect();
+    // The work for each row begins with this, which never looks at the time.
+    let slow = String::from_iter((1..100).map(|n| format!("WHEN random() < -{n} THEN {n} ")));
+    me.run(&format!("CREATE TABLE big (id int, a int DEFAULT CASE {slow}END, b int); CREATE TABLE small (id int)"))
+        .unwrap();
+    me.run("INSERT INTO small SELECT n FROM generate_series(1, 100) n").unwrap();
+    me.run("INSERT INTO big SELECT n, 0 FROM generate_series(1, 50000) n").unwrap();
+    let asked = "(SELECT count(*) FROM small WHERE small.id < big.id)";
+    let update = |rows| format!("UPDATE big SET a = DEFAULT, b = {asked} WHERE id <= {rows}");
+    let insert = |rows| format!("INSERT INTO big (id) SELECT id FROM big WHERE id <= {rows} RETURNING {asked}");
+    for sql in [&update as &dyn Fn(u32) -> String, &insert] {
+        let mut took = |rows, limit: Duration| {
+            me.run(&format!("BEGIN; SET statement_timeout = {}", limit.as_millis())).unwrap();
+            let start = Instant::now();
+            let done = me.run(&sql(rows));
+            let took = start.elapsed();
+            assert_eq!(done.err().map(|error| error.code), (!limit.is_zero()).then_some("57014"));
+            me.run("ROLLBACK").unwrap();
+            took
+        };
+        let few = took(2_000, Duration::ZERO).max(Duration::from_millis(1));
+        let all = took(50_000, few);
+        assert!(all < 4 * few, "{} ended after {all:?}, and its time was {few:?}", sql(50_000));
+    }
+}
+
 #[test]
 fn readers_that_never_stop_leave_room_for_a_writer() {
     let db = Database::memory();

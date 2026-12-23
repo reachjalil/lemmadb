@@ -833,12 +833,14 @@ impl<'a> Work<'a> {
         if insert.asks {
             self.prepare(|work| {
                 for (own, source, ready) in &mut rows {
+                    work.limits.check()?;
                     let row = work.filled_row(&insert.rules.table, &insert.fills(own), source);
-                    // An error waits until the turn of its row comes.
+                    // Another error waits until the turn of its row comes.
                     _ = row.as_ref().map(|row| work.ask_for_insert(insert, row));
                     *ready = Some(row);
                 }
-            });
+                Ok::<_, Error>(())
+            })?;
         }
         Ok(rows)
     }
@@ -1081,8 +1083,9 @@ impl<'a> Work<'a> {
         self.prepare(|work| {
             let mut found = Vec::new();
             for (id, row) in fetch(work)? {
+                work.limits.check()?;
                 let new = work.new_row(change, &row);
-                // An error waits until the turn of its row comes.
+                // Another error waits until the turn of its row comes.
                 _ = new.as_ref().map(|new| work.project(vec![copy_row(new)], items));
                 found.push((id, row, Some(new)));
             }

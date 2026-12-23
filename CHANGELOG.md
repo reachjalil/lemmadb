@@ -42,6 +42,8 @@ of those before it, from 0.1.0 on.
   database can rename it. Both versions still open the folder.
 - **A parameter for two types**, as in `SET price = $1, priority = $1` with a double precision and an integer, is an
   error, as in PostgreSQL. 0.2.0 gave it the type of the first column, and could write a rounded value into the second.
+- **Time limits**: an `UPDATE` or `INSERT` that asks a subquery for each of many rows ends once its `statement_timeout`
+  is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0.
 - **A lost log**: if the file `log` is gone from the folder of a database, LemmaDB says so and doesn't open it. Until now
