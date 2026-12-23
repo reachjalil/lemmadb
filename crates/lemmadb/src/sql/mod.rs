@@ -119,8 +119,9 @@ pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let has_nameless = check::check(turn.db())?;
     turn.finish()?;
     if has_nameless {
-        // It would go on refusing rows if it is unique. The engine can't drop it, but a shorter log leaves it out.
-        compact::compact(store, &Limits::default())?;
+        // It would go on refusing rows if it is unique. The engine can't drop it, but a shorter log leaves it out. If
+        // there is no room for one, the database opens all the same, and VACUUM can do it later.
+        let _ = compact::compact(store, &Limits::default());
     }
     Ok(())
 }
@@ -237,19 +238,21 @@ impl Connection {
         self.check_state(&statement)?;
         self.start_clock();
         let params = params.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
-        if let Some(columns) = settings::columns(&statement) {
-            return Ok(Some(Prepared { statement, params, columns: Some(columns?) }));
-        }
-        let store = self.store.clone();
-        let mut turn = store.enter()?;
-        let transaction = self.take(&mut turn)?;
-        let context = Context::new(self.login.clone(), self.now, params, None);
-        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
-        let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
-        let Work { mut turn, context, transaction, .. } = work;
-        self.keep(&mut turn, transaction, columns.is_ok());
-        turn.finish()?;
-        let columns = columns?;
+        let mut context = Context::new(self.login.clone(), self.now, params, None);
+        let columns = if statement.is_query() {
+            let store = self.store.clone();
+            let mut turn = store.enter()?;
+            let transaction = self.take(&mut turn)?;
+            let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
+            let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
+            let Work { mut turn, context: settled, transaction, .. } = work;
+            context = settled;
+            self.keep(&mut turn, transaction, columns.is_ok());
+            turn.finish()?;
+            columns?
+        } else {
+            settings::columns(&statement).transpose()?
+        };
         context.check_params()?;
         Ok(Some(Prepared { statement, params: context.params, columns }))
     }
@@ -388,6 +391,8 @@ impl Connection {
             Statement::DiscardAll => {
                 self.settings.reset();
                 self.deallocate(None)?;
+                // An error in the next statement of a pipeline doesn't take this back.
+                self.commit()?;
                 tagged("DISCARD ALL", None)
             }
             Statement::Vacuum(_) => {
@@ -481,7 +486,7 @@ impl Connection {
     /// Commits, and lets go of the engine once that is durable.
     fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
         let outcome = turn.commit(transaction.xid, transaction.written);
-        let is_due = outcome == Outcome::Done && transaction.written > 0 && compact::is_due(store, &turn);
+        let is_due = outcome == Outcome::Done && compact::is_due(store, &turn);
         turn.finish()?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();

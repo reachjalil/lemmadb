@@ -128,7 +128,7 @@ The Rattle compiler has proved every such line of the engine.
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 339 lines are about a small model
-of the disk, and no proof ties our code to it. The ordinary Rust around the engine has about 9,000 lines, and no proof
+of the disk, and no proof ties our code to it. The ordinary Rust around the engine has about 10,100 lines, and no proof
 covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of

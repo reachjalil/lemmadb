@@ -9,6 +9,7 @@
 //! |---|---|---|
 //! | `boolean` | a flag | false is before true |
 //! | `smallint`, `integer`, `bigint` | an integer | the same order |
+//! | `numeric`, if it is a whole number | an integer | the same order |
 //! | `double precision` | an integer | [`from_float`] flips the bits of negative numbers |
 //! | `text`, `varchar(n)`, `name`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
@@ -23,7 +24,7 @@ use std::ops::RangeInclusive;
 use std::{fmt, mem, str};
 
 pub use float::{from_float, to_float};
-pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight, moment};
+pub use time::{DAY, EPOCH, date_of, day_of, days_of, midnight, moment, part};
 
 /// The types that LemmaDB has. PostgreSQL's other names aren't there, rather than being nearly right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +33,8 @@ pub enum Type {
     Int2,
     Int4,
     Int8,
+    /// Only a whole number of 64 bits. A `sum` of bigints gives one, and so does EXTRACT. No column can have it.
+    Numeric,
     Float8,
     Text,
     /// With the most characters it may have, if it says
@@ -49,7 +52,7 @@ pub enum Type {
 }
 
 /// Each type with its number and its size in PostgreSQL's catalog, and its names. Messages use the first one.
-const TYPES: [(Type, u32, i16, &[&str]); 14] = [
+const TYPES: [(Type, u32, i16, &[&str]); 15] = [
     (Type::Bool, 16, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, -1, &["bytea"]),
     (Type::Name, 19, 64, &["name"]),
@@ -63,6 +66,7 @@ const TYPES: [(Type, u32, i16, &[&str]); 14] = [
     (Type::Date, 1082, 4, &["date"]),
     (Type::Timestamp, 1114, 8, &["timestamp without time zone", "timestamp"]),
     (Type::Timestamptz, 1184, 8, &["timestamp with time zone", "timestamptz"]),
+    (Type::Numeric, 1700, -1, &["numeric"]),
     (Type::Uuid, 2950, 16, &["uuid"]),
 ];
 
@@ -70,8 +74,9 @@ impl Type {
     /// The type with this name in SQL, in lower case, such as `int`, `int8` or `character varying`.
     pub fn named(name: &str) -> Option<Type> {
         let (kind, ..) = TYPES.iter().find(|(.., names)| names.contains(&name))?;
-        // Nobody may ask for `unknown`. It is only what a literal is until its place settles it.
-        Some(*kind).filter(|kind| *kind != Type::Unknown)
+        // Nobody may ask for these two. A literal is `unknown` until its place settles what it is, and a `numeric`
+        // would have to take a fraction.
+        Some(*kind).filter(|kind| !matches!(kind, Type::Unknown | Type::Numeric))
     }
 
     fn entry(self) -> &'static (Type, u32, i16, &'static [&'static str]) {
@@ -90,9 +95,10 @@ impl Type {
         self.entry().1
     }
 
-    /// The type with this number, if it is one of ours. A varchar comes without its length.
+    /// The type with this number, if a client can send values of it. A varchar comes without its length.
     pub fn from_oid(oid: u32) -> Option<Type> {
-        TYPES.iter().find(|(_, number, ..)| *number == oid).map(|(kind, ..)| *kind)
+        let (kind, ..) = TYPES.iter().find(|(_, number, ..)| *number == oid)?;
+        Some(*kind).filter(|kind| *kind != Type::Numeric)
     }
 
     /// How many bytes a value has, or a negative number if that varies, as the protocol wants it.
@@ -112,6 +118,7 @@ impl Type {
         Ok(match self {
             Type::Bool => Value::Flag(parse_bool(text).ok_or_else(invalid)?),
             Type::Int2 | Type::Int4 | Type::Int8 => Value::Int(self.parse_int(text)?),
+            Type::Numeric => return Type::Int8.parse(text).map_err(|_| Error::unsupported("a numeric in a text")),
             Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
             Type::Text | Type::Varchar(_) | Type::Name | Type::Unknown => self.fits(Value::Text(text.into()))?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
@@ -185,6 +192,7 @@ impl Type {
     /// PostgreSQL's error for a number that the type has no room for
     pub fn out_of_range(self) -> Error {
         match self {
+            Type::Numeric => Error::unsupported("a numeric of more than 64 bits"),
             Type::Date => Error::new("22008", "date out of range"),
             Type::Timestamp | Type::Timestamptz => Error::new("22008", "timestamp out of range"),
             _ => Error::new("22003", format!("{} out of range", self.name())),
@@ -212,6 +220,7 @@ impl Type {
             Type::Int2 => Value::Int(i16::from_be_bytes(exactly(bytes)?).into()),
             Type::Int4 | Type::Date => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),
             Type::Int8 | Type::Timestamp | Type::Timestamptz => Value::Int(i64::from_be_bytes(exactly(bytes)?)),
+            Type::Numeric => return Err(Error::unsupported("a numeric from a client")),
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Bytea => Value::Text(bytes.to_vec()),
@@ -231,6 +240,7 @@ impl Type {
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
             (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
+            (Type::Numeric, Value::Int(number)) => send_numeric(*number),
             (Type::Float8, Value::Int(kept)) => to_float(*kept).to_be_bytes().to_vec(),
             (_, Value::Int(number)) => number.to_be_bytes().to_vec(),
         })
@@ -272,6 +282,21 @@ impl Type {
             (_, value) => value,
         }
     }
+}
+
+/// A whole number as PostgreSQL sends a `numeric`: how many groups of four digits it has, the power of 10,000 of the
+/// first one, the sign, how many digits are behind the point, and then the groups without the zeros at the end
+fn send_numeric(number: i64) -> Vec<u8> {
+    let (mut groups, mut rest) = (Vec::new(), number.unsigned_abs());
+    while rest > 0 {
+        groups.insert(0, (rest % 10_000) as i16);
+        rest /= 10_000;
+    }
+    let power = groups.len().saturating_sub(1) as i16;
+    groups.truncate(groups.iter().rposition(|group| *group > 0).map_or(0, |last| last + 1));
+    let sign = if number < 0 { 0x4000 } else { 0 };
+    let head = [groups.len() as i16, power, sign, 0];
+    head.iter().chain(&groups).flat_map(|part| part.to_be_bytes()).collect()
 }
 
 /// The type as SQL writes it, with the length of a varchar

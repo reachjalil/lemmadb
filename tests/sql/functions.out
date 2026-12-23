@@ -26,10 +26,85 @@ SELECT strpos('hello', 'l'), strpos('hello', 'x'), strpos('hello', ''), strpos('
       3 |      0 |      1 |      3
 (1 row)
 
+SELECT position('l' IN 'hello'), position('x' || 'y' IN 'hello'), position('' IN 'hello'), position(NULL IN 'hello');
+ position | position | position | position 
+----------+----------+----------+----------
+        3 |        0 |        1 |         
+(1 row)
+
+SELECT substring('hello' FROM 2), substring('hello' FROM 2 FOR 3), substring('hello' FOR 2), substring('hello' FROM -1 FOR 4);
+ substring | substring | substring | substring 
+-----------+-----------+-----------+-----------
+ ello      | ell       | he        | he
+(1 row)
+
+SELECT substring('hello' FROM 2 FOR -1);
+ERROR:  22011: negative substring length not allowed
+SELECT position('l', 'hello');
+ERROR:  42601: syntax error at or near ","
+LINE 1: SELECT position('l', 'hello');
+                           ^
 SELECT length('日本'), char_length('日本'), octet_length('日本'), length('\x00ff'::bytea), octet_length('\x00ff'::bytea);
  length | char_length | octet_length | length | octet_length 
 --------+-------------+--------------+--------+--------------
       2 |           2 |            6 |      2 |            2
+(1 row)
+
+-- A text gets as long as was asked for, and a longer one is cut at its end.
+SELECT lpad('hé', 5), lpad('hé', 5, 'xyz'), lpad('hello', 3, 'x'), lpad('hi', 5, ''), lpad('hi', -1, 'x'), lpad('5', 3::smallint, '0');
+ lpad  | lpad  | lpad | lpad | lpad | lpad 
+-------+-------+------+------+------+------
+    hé | xyzhé | hel  | hi   |      | 005
+(1 row)
+
+SELECT rpad('hé', 5) || '|', rpad('hé', 5, 'xyz'), rpad('hello', 3, 'x'), rpad('hi', 5, ''), rpad('hi', -1, 'x'), rpad('a', 3, 'éß');
+ ?column? | rpad  | rpad | rpad | rpad | rpad 
+----------+-------+------+------+------+------
+ hé   |   | héxyz | hel  | hi   |      | aéß
+(1 row)
+
+SELECT lpad(5, 3, '0');
+ERROR:  42883: function lpad(integer, integer, unknown) does not exist
+LINE 1: SELECT lpad(5, 3, '0');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT repeat('hé', 3), repeat('ab', 0), repeat('ab', -5), repeat('', 5), length(repeat('abc', 100000));
+ repeat | repeat | repeat | repeat | length 
+--------+--------+--------+--------+--------
+ héhéhé |        |        |        | 300000
+(1 row)
+
+-- A part at a negative place is counted from the end, and one that isn't there is an empty text.
+SELECT split_part('a,b,c', ',', 1), split_part('a,b,c', ',', 3), split_part('a,b,c', ',', 4), split_part('abc', ',', 1);
+ split_part | split_part | split_part | split_part 
+------------+------------+------------+------------
+ a          | c          |            | abc
+(1 row)
+
+SELECT split_part('a,b,c', ',', -1), split_part('a,b,c', ',', -3), split_part('a,b,c', ',', -4), split_part('a,b', ',', -2147483648);
+ split_part | split_part | split_part | split_part 
+------------+------------+------------+------------
+ c          | a          |            | 
+(1 row)
+
+SELECT split_part('aaa', 'aa', 2), split_part('aaa', 'aa', -1), split_part('abc', '', 1), split_part('abc', '', -1), split_part('abc', '', 2);
+ split_part | split_part | split_part | split_part | split_part 
+------------+------------+------------+------------+------------
+ a          | a          | abc        | abc        | 
+(1 row)
+
+SELECT split_part('a,b,c', ',', 0);
+ERROR:  22023: field position must not be zero
+SELECT reverse('héllo'), reverse(''), reverse('日本語'), starts_with('hello', 'he'), starts_with('hello', 'lo'), starts_with('hello', '');
+ reverse | reverse | reverse | starts_with | starts_with | starts_with 
+---------+---------+---------+-------------+-------------+-------------
+ olléh   |         | 語本日  | t           | f           | t
+(1 row)
+
+SELECT initcap('hello WORLD'), initcap('a-b_c d1e 1abc'), initcap('it''s'), initcap('');
+   initcap   |    initcap     | initcap | initcap 
+-------------+----------------+---------+---------
+ Hello World | A-B_C D1e 1abc | It'S    | 
 (1 row)
 
 -- All occurrences are replaced, from the left, and none of an empty text.
@@ -65,6 +140,28 @@ SELECT concat('a', NULL, 1, true, '2024-02-29'::date), concat(NULL), concat(NULL
  a1t2024-02-29 |        | f
 (1 row)
 
+SELECT concat_ws(', ', 'a', NULL, 1, '', true, '2024-02-29'::date), concat_ws(',', NULL) = '', concat_ws(NULL, 'a', 'b'), concat_ws('', 1, 2);
+       concat_ws       | ?column? | concat_ws | concat_ws 
+-----------------------+----------+-----------+-----------
+ a, 1, , t, 2024-02-29 | t        |           | 12
+(1 row)
+
+SELECT concat_ws(',');
+ERROR:  42883: function concat_ws(unknown) does not exist
+LINE 1: SELECT concat_ws(',');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT concat_ws(1, 'a', 'b');
+ERROR:  42883: function concat_ws(integer, unknown, unknown) does not exist
+LINE 1: SELECT concat_ws(1, 'a', 'b');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT lpad(NULL, 3), rpad('a', 3, NULL), repeat('a', NULL), split_part('a', NULL, 1), reverse(NULL), initcap(NULL), starts_with('a', NULL);
+ lpad | rpad | repeat | split_part | reverse | initcap | starts_with 
+------+------+--------+------------+---------+---------+-------------
+      |      |        |            |         |         | 
+(1 row)
+
 SELECT upper(NULL), length(NULL), replace('a', NULL, 'b'), substr('a', NULL), left(NULL, 1), abs(NULL::int), mod(1, NULL);
  upper | length | replace | substr | left | abs | mod 
 -------+--------+---------+--------+------+-----+-----
@@ -82,6 +179,18 @@ SELECT floor(-1.5::float8), ceil(-1.5::float8), ceiling(1.2::float8), floor('-In
  floor | ceil | ceiling |   floor   | abs 
 -------+------+---------+-----------+-----
     -2 |   -1 |       2 | -Infinity | 2.5
+(1 row)
+
+SELECT trunc(1.7::float8), trunc(-1.7::float8), trunc('NaN'::float8), trunc('-Infinity'::float8), trunc(1e300::float8), trunc(5);
+ trunc | trunc | trunc |   trunc   | trunc  | trunc 
+-------+-------+-------+-----------+--------+-------
+     1 |    -1 |   NaN | -Infinity | 1e+300 |     5
+(1 row)
+
+SELECT sign(-2.5::float8), sign(0), sign(7::bigint), sign('NaN'::float8), sign('Infinity'::float8), pg_typeof(sign(5));
+ sign | sign | sign | sign | sign |    pg_typeof     
+------+------+------+------+------+------------------
+   -1 |    0 |    1 |    0 |    1 | double precision
 (1 row)
 
 SELECT sqrt(2::float8), power(2, 10::float8), pow(2::float8, -1), power(0::float8, 0), power(1, 'NaN'::float8);

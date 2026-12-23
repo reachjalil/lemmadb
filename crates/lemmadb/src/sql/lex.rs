@@ -58,8 +58,8 @@ pub struct Ending {
     seen: usize,
     /// Where the last word begins, which may go on in the next line
     last: usize,
-    /// What closes the quotes or the comment that the text ends in
-    open: Option<char>,
+    /// Where the quotes or the comment begin that the text ends in
+    open: Option<usize>,
 }
 
 impl Ending {
@@ -68,7 +68,7 @@ impl Ending {
     pub fn find(&mut self, sql: &str) -> Option<usize> {
         let news = &sql[self.seen..];
         self.seen = sql.len();
-        if self.open.is_some_and(|mark| !news.contains(mark)) {
+        if self.open.is_some_and(|start| !can_close(&sql[start..], news)) {
             return None;
         }
         self.open = None;
@@ -78,7 +78,7 @@ impl Ending {
             match lexer.word() {
                 Ok(word) if word.kind == Kind::End => break,
                 Ok(word) if word.kind == Kind::Sign && word.text == ";" => return Some(word.end),
-                Err(error) if lexer.ended() => self.open = Some(closing(sql, error.at)),
+                Err(error) if lexer.ended() => self.open = error.at,
                 // What can't be read is for the parser to say, and the statement still goes on behind it.
                 Err(_) if lexer.at == start => lexer.at += 1,
                 _ => {}
@@ -89,14 +89,25 @@ impl Ending {
     }
 }
 
-/// The last character of what begins there and isn't closed
-fn closing(sql: &str, start: Option<usize>) -> char {
-    match start.map(|at| sql.as_bytes()[at]) {
-        Some(b'"') => '"',
-        Some(b'$') => '$',
-        Some(b'/') => '/',
+/// Whether the quotes or the comment that `open` begins with can end in the lines that are new
+fn can_close(open: &str, news: &str) -> bool {
+    let quote = match open.as_bytes()[0] {
+        b'/' => return news.contains("*/"),
+        b'$' => return open[1..].find('$').is_none_or(|end| news.contains(&open[..end + 2])),
+        b'"' => '"',
         _ => '\'',
+    };
+    // In E'..' a quote behind a backslash ends nothing, and in all of them two quotes stand for one.
+    let has_escapes = !open.starts_with(['"', '\'']);
+    let mut letters = news.chars();
+    while let Some(letter) = letters.next() {
+        if letter == '\\' && has_escapes {
+            letters.next();
+        } else if letter == quote && letters.next() != Some(quote) {
+            return true;
+        }
     }
+    false
 }
 
 /// What a word can be without quotes. Each one can also be what comes before it here.

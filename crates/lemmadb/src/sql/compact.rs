@@ -7,6 +7,7 @@
 
 use super::ast::Drop;
 use super::catalog::{COUNTERS, Kept, SCHEMA, Table, number_at, prepare, row_named, rows_of, text_at};
+use super::check::check;
 use super::eval::internal;
 use super::run::{Row, size_in_log};
 use crate::store::{Limits, Store, Turn};
@@ -72,23 +73,28 @@ pub fn compact(store: &Store, limits: &Limits) -> Result<bool, Error> {
 /// Another engine with all that the catalog names for this transaction, made from its own log. The transaction
 /// is undone, so the old engine is as it was. It goes on if there is no room for the new log.
 fn rebuild(old: &mut Db, xid: u64, kept: &mut Kept) -> Result<Db, Error> {
-    let new = copy(old, xid, kept).and_then(|(log, rows, tables)| {
-        let (mut new, good) = Db::recover(&log);
-        let is_whole = good == log.len() && new.stored() == rows;
-        drop(log);
-        let other = new.begin(true);
-        if !is_whole || !tables.iter().all(|table| is_same(old, xid, &new, other, table)) {
-            return Err(internal("the shorter log doesn't have the same rows, so the old one stays"));
-        }
-        new.abort(other);
-        Ok(new)
-    });
+    let new = copy(old, xid, kept).and_then(|(log, rows, tables)| read_back(old, xid, log, rows, &tables));
     old.abort(xid);
     if let Ok(new) = &new {
         // The new catalog has the numbers of the new engine, and the counters where they stand.
         *kept = Kept { look: 2 * new.log().len(), ..Kept::default() };
     }
     new
+}
+
+/// What a start would make of the log of a copy, if that has all that the old engine has.
+fn read_back(old: &Db, xid: u64, log: Vec<u8>, rows: usize, tables: &[Copied]) -> Result<Db, Error> {
+    let (mut new, good) = Db::recover(&log);
+    let is_whole = good == log.len() && new.stored() == rows;
+    drop(log);
+    // A start refuses a catalog that doesn't fit the tables. Here the old log is still there.
+    let is_fit = check(&mut new) == Ok(false);
+    let other = new.begin(true);
+    if !is_whole || !is_fit || !tables.iter().all(|table| is_same(old, xid, &new, other, table)) {
+        return Err(internal("the shorter log doesn't have the same rows, so the old one stays"));
+    }
+    new.abort(other);
+    Ok(new)
 }
 
 /// A table that was copied
@@ -260,6 +266,8 @@ fn named(db: &Db, xid: u64, drop: &Drop) -> Result<(Vec<u64>, Vec<Error>), Error
 mod tests {
     use super::*;
     use crate::Database;
+    use crate::log::Memory;
+    use crate::sql::catalog::entry;
     use lemmadb_core::lemma_core::ops::{Op, decode_ops, encode_ops};
     use lemmadb_core::lemma_wal;
     use std::sync::Barrier;
@@ -324,17 +332,29 @@ mod tests {
     #[test]
     fn a_copy_with_one_wrong_row_is_noticed() {
         let db = Database::memory();
-        let insert = "CREATE TABLE t (n int); INSERT INTO t VALUES (1), (2), (3); DELETE FROM t WHERE n = 2";
+        let insert = "CREATE TABLE t (n int UNIQUE); INSERT INTO t VALUES (1), (2), (3); DELETE FROM t WHERE n = 2";
         db.connect().run(insert).unwrap();
         let mut turn = db.store.enter().unwrap();
         let xid = turn.db().begin(true);
-        let (log, _, tables) = copy(turn.db(), xid, &mut Kept::default()).unwrap();
-        for (row, is_right) in [(3, true), (4, false)] {
+        let (log, rows, tables) = copy(turn.db(), xid, &mut Kept::default()).unwrap();
+        let number = tables[0].to;
+        let index = |at| entry("index", "t_n_key", "t", at, None);
+        let row = |n| vec![Value::Int(n)];
+        for (table, id, row, is_right) in [
+            (number, 2, row(3), true),
+            (number, 2, row(4), false),
+            (SCHEMA, 2, index(0), true),
+            (SCHEMA, 2, index(1), false),
+        ] {
             let (mut new, _) = Db::recover(&log);
             let other = new.begin(false);
-            assert_eq!(new.update(other, tables[0].to, 2, vec![Value::Int(row)]), Outcome::Done);
-            assert_eq!(is_same(turn.db(), xid, &new, other, &tables[0]), is_right);
+            assert_eq!(new.update(other, table, id, row), Outcome::Done);
+            assert_eq!(new.commit(other), Outcome::Done);
+            assert_eq!(read_back(turn.db(), xid, new.log().to_vec(), rows, &tables).is_ok(), is_right, "{table} {id}");
         }
+        let short = lemma_wal::recover(&log).0.last().unwrap().len();
+        assert!(read_back(turn.db(), xid, log[..log.len() - short].to_vec(), rows, &tables).is_err());
+        assert!(read_back(turn.db(), xid, log, rows + 1, &tables).is_err());
     }
 
     #[test]
@@ -342,19 +362,38 @@ mod tests {
         let db = Database::memory();
         let mut me = db.connect();
         me.run("CREATE TABLE t (n int); INSERT INTO t SELECT 0 FROM generate_series(1, 100)").unwrap();
-        let look = |len| db.store.kept.lock().unwrap().look = len;
-        look(usize::MAX);
+        db.store.kept.lock().unwrap().look = usize::MAX;
         for _ in 0..20 {
             me.run("UPDATE t SET n = n + 1").unwrap();
         }
-        look(0);
         let log = db.log_bytes().unwrap();
+        let db = Database::on(Memory(log.clone())).unwrap();
+        let mut me = db.connect();
         for sql in ["SELECT n FROM t", "BEGIN; SELECT n FROM t; COMMIT", "DELETE FROM t WHERE n = 0"] {
             me.run(sql).unwrap();
             assert!(db.log_bytes().unwrap() == log, "{sql}");
         }
         me.run("INSERT INTO t VALUES (0)").unwrap();
         assert!(db.log_bytes().unwrap().len() < log.len() / 4);
+    }
+
+    /// An INSERT uses up a number and writes that down, also if no row comes of it.
+    #[test]
+    fn numbers_that_are_used_up_make_no_long_log() {
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (id serial, k int UNIQUE); INSERT INTO t (k) VALUES (1)").unwrap();
+        for _ in 0..500 {
+            me.run("INSERT INTO t (k) VALUES (1) ON CONFLICT DO NOTHING").unwrap();
+            assert!(db.log_bytes().unwrap().len() < 2 * LONG);
+        }
+        for _ in 0..500 {
+            assert!(me.run("INSERT INTO t (k) VALUES (1)").is_err());
+            me.run("SELECT 1").unwrap();
+            assert!(db.log_bytes().unwrap().len() < 2 * LONG);
+        }
+        let last = me.run("INSERT INTO t (k) VALUES (2) RETURNING id").unwrap();
+        assert_eq!(last[0].text(0, 0).unwrap(), "1002");
     }
 
     #[test]

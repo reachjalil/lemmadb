@@ -55,6 +55,10 @@ SELECT * FROM named ORDER BY who;
 INSERT INTO named VALUES ('012345678901234567890123456789012345678901234567890123456789012 and more', '');
 SELECT what FROM named WHERE who = '0123456789012345678901234567890123456789012345678901234567890129999999';
 SELECT what FROM named WHERE who = '0123456789012345678901234567890123456789012345678901234567890129999999'::text;
+-- A boolean becomes the letter that is shown for it, and only a text gets the whole word.
+SELECT true::name, false::name, true::text, true::varchar, 5::name, 1.5::double precision::name, '2024-02-29'::date::name;
+INSERT INTO named VALUES (true, true), (6, 6);
+SELECT * FROM named WHERE who IN ('t', 'true', '6') ORDER BY who;
 SELECT 'lower Case'::name, name 'x' || 'y', length('é'::name), 'b'::name > 'a'::name, 'a'::name = 'a'::varchar;
 SELECT pg_typeof(current_schema), pg_typeof(current_database()), pg_typeof(current_user), pg_typeof(session_user);
 SELECT pg_typeof(current_schema || 'x'), pg_typeof(upper(current_schema)), pg_typeof(max(current_schema));

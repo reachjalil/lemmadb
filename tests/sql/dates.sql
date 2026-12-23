@@ -52,6 +52,36 @@ SELECT '5874897-12-31'::date + 1;
 SELECT '5874897-12-31'::date + 2451699;
 SELECT '4714-11-24 BC'::date - 1;
 
+-- The parts of a day and of a moment. Weeks begin on Monday, and the first one of a year has its first Thursday.
+SELECT extract(year FROM day), extract(quarter FROM day), extract(month FROM day), extract(day FROM day),
+    extract(week FROM day), extract(isoyear FROM day), extract(dow FROM day), extract(isodow FROM day),
+    extract(doy FROM day) FROM trip ORDER BY id;
+SELECT date_part('hour', leaves), date_part('minute', leaves), date_part('second', leaves),
+    date_part('milliseconds', leaves), date_part('microseconds', leaves), date_part('epoch', leaves) FROM trip ORDER BY id;
+SELECT day, date_part('week', day), date_part('ISOYEAR', day), extract('doy' FROM day) FROM (
+    SELECT '2027-01-03'::date + n AS day FROM generate_series(-370, 370, 74) AS n) AS some ORDER BY day;
+SELECT extract(year FROM '0001-12-31 BC'::date), date_part('isoyear', '0001-01-01 BC'::date), date_part('epoch', '1970-01-02'::date);
+SELECT extract(hour FROM day) FROM trip;
+SELECT pg_typeof(extract(year FROM now())), pg_typeof(date_part('year', now())), extract(year FROM now()) >= 2024;
+SELECT extract(year FROM day)::int AS year, count(*) FROM trip GROUP BY extract(year FROM day) ORDER BY year;
+SELECT id FROM trip WHERE extract(month FROM day) = 2 OR extract(year FROM day) BETWEEN 1 AND 1999 ORDER BY id;
+
+-- When the year, the week, the minute and so on began.
+SELECT date_trunc('year', leaves), date_trunc('quarter', leaves), date_trunc('month', leaves), date_trunc('week', leaves)
+    FROM trip ORDER BY id;
+SELECT date_trunc('day', lands), date_trunc('hour', lands), date_trunc('minute', lands), date_trunc('second', lands)
+    FROM trip ORDER BY id;
+SELECT date_trunc('milliseconds', '2024-01-01 10:20:30.123456'::timestamp), date_trunc('microseconds', '2024-01-01'::timestamp);
+SELECT date_trunc('month', day), pg_typeof(date_trunc('month', day)), pg_typeof(date_trunc('month', leaves)) FROM trip WHERE id = 1;
+SELECT date_trunc('month', lands) AS month, count(*) FROM trip GROUP BY month ORDER BY month;
+SELECT date_trunc('year', '4714-12-01 BC'::timestamp);
+SELECT date_trunc('dow', now());
+SELECT date_trunc('day', '2024-01-01');
+
+-- Of infinity, only what grows with the time is known.
+SELECT date_part('year', 'infinity'::date), date_part('month', 'infinity'::timestamp), date_part('epoch', '-infinity'::timestamptz),
+    extract(day FROM 'infinity'::date), date_trunc('day', '-infinity'::timestamp);
+
 -- The clock stands still inside a transaction.
 BEGIN;
 SELECT now() = now(), now() > '2024-01-01', now() IS NOT DISTINCT FROM current_timestamp;

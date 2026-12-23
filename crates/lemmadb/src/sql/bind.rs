@@ -10,7 +10,9 @@ use super::run::{Row, Work};
 use super::select::{self, Query};
 use super::types::{Type, check_text, day_of, from_float, to_float};
 use crate::{Column, Error, Value};
-use Type::{Bool, Bytea, Date, Float8, Int2, Int4, Int8, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar};
+use Type::{
+    Bool, Bytea, Date, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid, Varchar,
+};
 use lemmadb_core::lemma_row::copy_value;
 use std::sync::Arc;
 use std::{mem, slice};
@@ -126,12 +128,15 @@ const FUNCTIONS: &[Function] = &[
     ("abs", &[Int2], Int2, Op::Abs(Int2)),
     ("abs", &[Int4], Int4, Op::Abs(Int4)),
     ("abs", &[Int8], Int8, Op::Abs(Int8)),
+    ("abs", &[Numeric], Numeric, Op::Abs(Numeric)),
     ("abs", &[Float8], Float8, Op::Abs(Float8)),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
     ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
     ("btrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("ceil", &[Float8], Float8, Op::Ceil),
+    ("ceil", &[Numeric], Numeric, Op::Missing),
     ("ceiling", &[Float8], Float8, Op::Ceil),
+    ("ceiling", &[Numeric], Numeric, Op::Missing),
     ("char_length", &[Text], Int4, Op::Length),
     ("character_length", &[Text], Int4, Op::Length),
     ("current_catalog", &[], Type::Name, Op::Known),
@@ -140,34 +145,62 @@ const FUNCTIONS: &[Function] = &[
     ("current_schema", &[], Type::Name, Op::Known),
     ("current_timestamp", &[], Timestamptz, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
+    ("date_part", &[Text, Timestamp], Float8, Op::Part),
+    ("date_part", &[Text, Timestamptz], Float8, Op::Part),
+    ("date_trunc", &[Text, Timestamp], Timestamp, Op::Begin(Timestamp)),
+    ("date_trunc", &[Text, Timestamptz], Timestamptz, Op::Begin(Timestamptz)),
+    ("date_trunc", &[Text, Timestamptz, Text], Timestamptz, Op::Missing),
+    ("extract", &[Text, Date], Numeric, Op::Extract(Date)),
+    ("extract", &[Text, Timestamp], Numeric, Op::Extract(Timestamp)),
+    ("extract", &[Text, Timestamptz], Numeric, Op::Extract(Timestamptz)),
     ("floor", &[Float8], Float8, Op::Floor),
+    ("floor", &[Numeric], Numeric, Op::Missing),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
+    ("initcap", &[Text], Text, Op::Capitals),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
     ("length", &[Bytea], Int4, Op::Size),
     ("length", &[Bytea, Text], Int4, Op::Missing),
     ("lower", &[Text], Text, Op::Lower),
+    ("lpad", &[Text, Int4], Text, Op::Pad(true)),
+    ("lpad", &[Text, Int4, Text], Text, Op::Pad(true)),
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("mod", &[Int2, Int2], Int2, Op::Math(Binary::Modulo, Int2)),
     ("mod", &[Int4, Int4], Int4, Op::Math(Binary::Modulo, Int4)),
     ("mod", &[Int8, Int8], Int8, Op::Math(Binary::Modulo, Int8)),
+    ("mod", &[Numeric, Numeric], Numeric, Op::Math(Binary::Modulo, Numeric)),
     ("now", &[], Timestamptz, Op::Known),
     ("octet_length", &[Text], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
+    ("position", &[Text, Text], Int4, Op::Find),
+    ("position", &[Bytea, Bytea], Int4, Op::Missing),
     ("pow", &[Float8, Float8], Float8, Op::Power),
+    ("pow", &[Numeric, Numeric], Numeric, Op::Missing),
     ("power", &[Float8, Float8], Float8, Op::Power),
+    ("power", &[Numeric, Numeric], Numeric, Op::Missing),
+    ("repeat", &[Text, Int4], Text, Op::Repeat),
     ("replace", &[Text, Text, Text], Text, Op::Replace),
+    ("reverse", &[Text], Text, Op::Reverse),
+    ("reverse", &[Bytea], Bytea, Op::Missing),
     ("right", &[Text, Int4], Text, Op::Right),
     ("round", &[Float8], Float8, Op::Round),
-    ("round", &[Int8, Int4], Int8, Op::Missing),
+    ("round", &[Numeric], Numeric, Op::Missing),
+    ("round", &[Numeric, Int4], Numeric, Op::Missing),
+    ("rpad", &[Text, Int4], Text, Op::Pad(false)),
+    ("rpad", &[Text, Int4, Text], Text, Op::Pad(false)),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
     ("session_user", &[], Type::Name, Op::Known),
+    ("sign", &[Float8], Float8, Op::Sign),
+    ("sign", &[Numeric], Numeric, Op::Missing),
+    ("split_part", &[Text, Text, Int4], Text, Op::Split),
     ("sqrt", &[Float8], Float8, Op::Sqrt),
+    ("sqrt", &[Numeric], Numeric, Op::Missing),
+    ("starts_with", &[Text, Text], Bool, Op::Starts),
     ("strpos", &[Text, Text], Int4, Op::Find),
     ("substr", &[Text, Int4], Text, Op::Substring),
     ("substr", &[Text, Int4, Int4], Text, Op::Substring),
@@ -180,6 +213,9 @@ const FUNCTIONS: &[Function] = &[
     ("substring", &[Bytea, Int4], Bytea, Op::Missing),
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Missing),
     ("transaction_timestamp", &[], Timestamptz, Op::Known),
+    ("trunc", &[Float8], Float8, Op::Trunc),
+    ("trunc", &[Numeric], Numeric, Op::Missing),
+    ("trunc", &[Numeric, Int4], Numeric, Op::Missing),
     ("upper", &[Text], Text, Op::Upper),
     ("version", &[], Text, Op::Known),
 ];
@@ -190,7 +226,7 @@ pub fn is_system(column: &str) -> bool {
 }
 
 /// Those for which `call` has a rule of its own
-const OTHERS: [&str; 3] = ["concat", "generate_series", "pg_typeof"];
+const OTHERS: [&str; 4] = ["concat", "concat_ws", "generate_series", "pg_typeof"];
 
 const AGGREGATES: [&str; 9] = ["avg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg", "sum"];
 
@@ -215,7 +251,7 @@ pub const SERIES: &[Function] = &[
 ];
 
 fn is_number(kind: Type) -> bool {
-    matches!(kind, Int2 | Int4 | Int8 | Float8)
+    matches!(kind, Int2 | Int4 | Int8 | Numeric | Float8)
 }
 
 fn is_time(kind: Type) -> bool {
@@ -229,7 +265,7 @@ fn widens(from: Type, to: Type) -> bool {
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
     let is_same = from == to || from.is_text() && to.is_text();
-    is_same || goes(&[Int2, Int4, Int8, Float8]) || goes(&[Date, Timestamp, Timestamptz])
+    is_same || goes(&[Int2, Int4, Int8, Numeric, Float8]) || goes(&[Date, Timestamp, Timestamptz])
 }
 
 /// Whether PostgreSQL makes one type of another to store it in a column
@@ -451,7 +487,8 @@ impl<'a, 'w> Binder<'a, 'w> {
                     let detail = format!("{} versus {}", known.name(), kind.name());
                     return Err(Error::new("42P08", message).detail(detail).at(it.at));
                 }
-                self.work.context.params[number] = kind;
+                // PostgreSQL would take a numeric here, and what fits beside ours is a bigint.
+                self.work.context.params[number] = if kind == Numeric { Int8 } else { kind };
                 it.exp
             }
             other => other,
@@ -797,9 +834,11 @@ impl<'a, 'w> Binder<'a, 'w> {
         let is_sum = how == Binary::Plus && (is_time(left.kind) || is_time(right.kind));
         let kinds = match (left.kind, right.kind) {
             (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign(how), "unknown", at)),
-            (Unknown, _) | (_, Unknown) if is_sum => {
+            (Unknown, Date) | (Date, Unknown) if is_sum => {
                 return Err(unclear_operator(&format!("{} ", left.kind.name()), sign(how), right.kind.name(), at));
             }
+            // Nothing else can be added to a timestamp.
+            (Unknown, _) | (_, Unknown) if is_sum => return Err(Error::unsupported("the type interval").at(at)),
             (Unknown, kind) | (kind, Unknown) => (kind, kind),
             kinds => kinds,
         };
@@ -824,6 +863,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             _ => return Err(missing()),
         };
+        if (how, kind) == (Binary::Divide, Numeric) {
+            let hint = "PostgreSQL gives a fraction here. Cast one side to double precision or to bigint.";
+            return Err(Error::unsupported("the division of a numeric").hint(hint).at(at));
+        }
         let mut args = [left, right];
         settle_decimals(&mut args)?;
         let mut exps = Vec::new();
@@ -943,13 +986,21 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let args = vec![Exp::Call(Op::Compare(Binary::Equal), args), Exp::value(Value::Null), value];
                 return Ok(Typed::call(Op::Case, args, kind, at));
             }
-            ("concat", 1..) => {
+            ("concat", 1..) | ("concat_ws", 2..) => {
+                let is_listed = name == "concat_ws";
+                if is_listed && args[0].kind != Unknown && !args[0].kind.is_text() {
+                    return Err(no_function(name, &args, at));
+                }
                 let mut texts = Vec::new();
                 for arg in args {
                     let arg = self.any(arg)?;
                     texts.push(Exp::Call(Op::Show(arg.kind), vec![arg.exp]));
                 }
-                return Ok(Typed::call(Op::Concat, texts, Text, at));
+                return Ok(Typed::call(if is_listed { Op::Listed } else { Op::Concat }, texts, Text, at));
+            }
+            // PostgreSQL has these for its interval too, so a text without a type could be more than one thing.
+            ("date_part" | "date_trunc" | "extract", 2..) if args[1].kind == Unknown => {
+                return Err(unclear_function(name, &args, at));
             }
             ("generate_series", _) => {
                 return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
@@ -1056,10 +1107,11 @@ impl<'a, 'w> Binder<'a, 'w> {
         settle_decimals(&mut args)?;
         let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
         let (what, wanted, kind) = match (name, &kinds[..]) {
-            ("sum", [Int2 | Int4 | Int8]) => (Total::Sum(Int8), Int8, Int8),
+            ("sum", [Int2 | Int4]) => (Total::Sum(Int8), Int8, Int8),
+            ("sum", [Int8 | Numeric]) => (Total::Sum(Numeric), Numeric, Numeric),
             ("sum", [Float8]) => (Total::Sum(Float8), Float8, Float8),
             ("avg", [Float8]) => (Total::Average, Float8, Float8),
-            ("avg", [kind @ (Int2 | Int4 | Int8)]) => {
+            ("avg", [kind @ (Int2 | Int4 | Int8 | Numeric)]) => {
                 let what = format!("avg({}), which is a numeric in PostgreSQL,", kind.name());
                 return Err(Error::unsupported(what).hint("Write avg(x::float8) for a double precision.").at(at));
             }

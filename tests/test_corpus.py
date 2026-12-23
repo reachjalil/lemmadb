@@ -1,11 +1,14 @@
 """Run with python3 -m unittest discover -s tests. It needs neither the network nor a server."""
 import contextlib
+import gzip
 import hashlib
 import io
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError, URLError
 
 import corpus
 
@@ -46,15 +49,49 @@ class Corpus(unittest.TestCase):
         self.assertIn("LOST: types/int4 2 5 42P01 ok SELECT 1;", said)
         self.assertEqual(compared(old, old)[0], 0)
 
+    def test_a_statement_that_is_gone(self):
+        self.assertEqual(compared([row(1), row(2)], [row(1)])[0], 1)
+
     def test_a_loss_that_is_accepted(self):
         old, new = [row(1), row(2)], [row(1, "fail"), row(2, "fail")]
-        count, said = compared(old, new, "# why\ntypes/int4 2  The table is there now.\n")
+        count, said = compared(old, new, "# why\n\ntypes/int4 2  The table is there now.\n")
         self.assertEqual(count, 1)
-        self.assertIn("types/int4 2  The table is there now.", said)
+        self.assertIn("- types/int4 2: The table is there now.", said)
+        # It needs a reason, and has to be a loss.
+        self.assertEqual(compared(old, new, "types/int4 1  Why\ntypes/int4 2 \n")[0], 1)
+        count, said = compared(old, old, "types/int4 2  The table is there now.\n")
+        self.assertEqual(count, 1)
+        self.assertIn("NOT LOST: types/int4 2", said)
+
+    def test_a_record_about_other_statements(self):
+        old, new = corpus.summed_up([row(1)]), corpus.summed_up([row(1)])
+        old["corpus"]["commit"] = "another one"
+        with self.assertRaisesRegex(SystemExit, "other statements"):
+            corpus.compare(old, new, "")
+
+    def downloaded(self, answers):
+        """What download gives, or the exit status, if these answers come one after the other"""
+        answers = [io.BytesIO(it) if isinstance(it, bytes) else it for it in answers]
+        with mock.patch("time.sleep"), mock.patch("urllib.request.urlopen", side_effect=answers):
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                try:
+                    return corpus.download()
+                except SystemExit as end:
+                    self.assertIn("Nothing was asked", said.getvalue())
+                    return end.code
+
+    def test_what_cannot_be_fetched(self):
+        whole = gzip.compress(b"the archive")
+        gone, busy, away = HTTPError("", 404, "Not Found", {}, None), HTTPError("", 503, "Busy", {}, None), URLError("no network")
+        # Only what says that they are gone for good is a failure. The rest may be right again a moment later.
+        for answer, status in (gone, 1), (busy, 75), (away, 75), (whole[:-9], 75), (b"<html>", 75):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.downloaded([answer] * 4), status)
+        self.assertEqual(self.downloaded([busy, whole]), b"the archive")
 
     def test_a_file_that_has_changed(self):
         packed = io.BytesIO()
-        with tarfile.open(fileobj=packed, mode="w:gz") as files:
+        with tarfile.open(fileobj=packed, mode="w") as files:
             for name in "tests/a", "tests/b":
                 member = tarfile.TarInfo(f"rattledb-1/{name}")
                 member.size = 2

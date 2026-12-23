@@ -598,6 +598,30 @@ fn ready_for_query_says_how_the_transaction_is() {
     assert_eq!(client.query("SELECT 1; BEGIN ISOLATION LEVEL REPEATABLE READ")[3..], [late, "Z I"]);
 }
 
+/// Many drivers prepare every statement, also those that only say how the transaction should be.
+#[test]
+fn a_prepared_statement_can_set_the_isolation_level() {
+    let mut client = Client::connect(server());
+    let level = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ";
+    for before in ["BEGIN", "SET lock_timeout = 5000", "SHOW lock_timeout"] {
+        client.query("BEGIN");
+        client.ask(&[run(before, &[]), sync()]);
+        assert_eq!(client.ask(&[run(level, &[]), sync()]), ["1", "2", "C SET", "Z T"], "{before}");
+        assert_eq!(client.query("SHOW transaction_isolation")[1], "D repeatable read");
+        client.query("ROLLBACK");
+    }
+    // Only a query takes its snapshot as soon as it is prepared.
+    for (sql, is_query) in
+        [("SELECT 1", true), ("EXPLAIN SELECT 1", true), ("CREATE TABLE levels (a int)", false), ("VACUUM", false)]
+    {
+        client.query("BEGIN");
+        assert_eq!(client.ask(&[parse("", sql, &[]), sync()]), ["1", "Z T"]);
+        let late = "E ERROR 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query";
+        assert_eq!(client.query(level)[0], if is_query { late } else { "C SET" }, "{sql}");
+        client.query("ROLLBACK");
+    }
+}
+
 #[test]
 fn a_client_that_leaves_gives_up_its_transaction() {
     let address = server();
@@ -1018,6 +1042,12 @@ fn a_portal_lasts_as_long_as_its_transaction() {
     );
     client.query("ROLLBACK");
     assert_eq!(client.ask(&[execute("p", 0), sync()]), ["E ERROR 34000 portal \"p\" does not exist", "Z I"]);
+    // A simple query ends the one without a name.
+    client.query("BEGIN");
+    let open = [parse("", "SELECT 1", &[]), bind("", "", &[], &[], &[]), sync()];
+    assert_eq!(client.ask(&open), ["1", "2", "Z T"]);
+    client.query("SELECT 2");
+    assert_eq!(client.ask(&[execute("", 0), sync()]), ["E ERROR 34000 portal \"\" does not exist", "Z E"]);
 }
 
 #[test]
@@ -1088,6 +1118,13 @@ fn a_session_can_be_made_as_new() {
     assert_eq!(client.query("SHOW lock_timeout")[1], "D 0");
     let gone = "E ERROR 26000 prepared statement \"s\" does not exist";
     assert_eq!(client.ask(&[bind("", "s", &[], &[], &[]), sync()]), [gone, "Z I"]);
+    // It stays done if something behind it fails.
+    client.query("SET application_name = 'y'");
+    let wrong = "E ERROR 42703 column \"nothing\" does not exist @8";
+    assert_eq!(
+        client.ask(&[run("DISCARD ALL", &[]), parse("", "SELECT nothing", &[]), sync()]),
+        ["1", "2", "C DISCARD ALL", wrong, "S application_name", "Z I"]
+    );
     let refused = "E ERROR 25001 DISCARD ALL cannot run inside a transaction block";
     assert_eq!(client.query("SELECT 1; DISCARD ALL")[3..], [refused, "Z I"]);
     client.query("BEGIN");

@@ -125,8 +125,9 @@ RATTLE=.local/rattle python3 proofs/record.py rattle-again
 The first command builds AnTT and the program that runs its second kernel, once. The other one takes ten minutes and 6 GB of
 memory. It gives the kernel each finished proof about the whole program and the crates that it links, and about Rattle's own
 logic and library: 1.4 million definitions and steps. It passes if the kernel accepts them all, and if the verdict rests on no
-axiom and names the contract of `main`. It doesn't look at the code that the verdict is about. That this is the code of the
-program is the compiler's word.
+axiom and names the contract of `main`. What this contract says in the words of Rattle's logic is in
+[`Guarantee.antt`](../engine/lemma_restart/proofs/Guarantee.antt). The kernel doesn't look at the code that the verdict is
+about. That this is the code of the program is the compiler's word.
 
 **Look for a counterexample.** That program takes any bytes for a list of calls to the engine, and ends with status 1 if the
 database shows other rows or gives other answers after a restart in between. The compiler has proved that this never happens.
@@ -153,7 +154,7 @@ cd ../lemmadb && RATTLE_COMPILER=../rattle/rattle/build/rattle engine/tools/setu
 ```
 
 To see whether the compiler would notice a mistake, let it judge the engine with more than 200 planted bugs, one at a time. It has
-to refuse every one. After the check above, this takes half an hour on four cores:
+to refuse every one. After the check above, this takes twenty to thirty minutes on four cores:
 
 ```sh
 RATTLE=.local/rattle python3 proofs/record.py rattle-faults

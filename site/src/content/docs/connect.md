@@ -53,6 +53,8 @@ Any user name and any database name will do. Nobody looks at them, and `current_
 
 The Tab key doesn't complete the names of tables and columns either. `psql` asks the catalog for them and doesn't show that it did, and in PostgreSQL an error would end your transaction there. So LemmaDB makes an exception: when it refuses a `SELECT` from `pg_catalog` or `information_schema`, an open transaction stays open. `psql -n` switches the Tab key off.
 
+If your `.psqlrc` sets `ON_ERROR_ROLLBACK`, `psql` sends a `SAVEPOINT` before each statement of a transaction. LemmaDB doesn't have that yet, so the transaction fails at its first statement. `\unset ON_ERROR_ROLLBACK` helps, and so does `psql -X`, which doesn't read that file.
+
 ## With a driver
 
 The address is the one that you would use for PostgreSQL:
@@ -113,7 +115,7 @@ These are all the drivers that we have tried:
 | Django for Python | 6.1.4 | Nothing for simple models |
 | lib/pq for Go | 1.10.9 | `sslmode=disable` in the address |
 | `sqlx` for Rust | 0.8.6 | Nothing for its functions. Macros such as `query!` read `pg_catalog` while they compile, so they fail |
-| JDBC for Java | 42.7.7 | Nothing |
+| JDBC for Java | 42.7.13 | Nothing |
 | Npgsql for .NET | 11.0.0 | `Server Compatibility Mode=NoTypeLoading` in the address. We only read a few rows with it, and didn't try its pool |
 
 `postgres.js` for JavaScript, `pg` for Ruby and PDO for PHP worked too, but we didn't write down their versions. With PDO, write `INSERT … RETURNING id`, since `lastInsertId()` doesn't work.

@@ -123,6 +123,105 @@ pub fn moment(days: i64) -> i64 {
     midnight(days).unwrap_or(MOMENTS.end() + days - MOMENTS.end() / DAY)
 }
 
+/// `date_part(name, moment)`, or `None` for NULL. Of `infinity`, only the parts that grow with the time are known.
+pub fn part(name: &str, moment: i64) -> Result<Option<f64>, Error> {
+    let is_infinite = Type::Timestamp.is_infinite(moment);
+    let clock = moment.rem_euclid(DAY);
+    let (second, fraction) = ((clock / 1_000_000 % 60) as f64, (clock % 1_000_000) as f64);
+    let since = |epoch: i64| moment.checked_sub(epoch).map_or(moment as f64 - epoch as f64, |since| since as f64);
+    let number = match name {
+        "milliseconds" => second * 1e3 + fraction / 1e3,
+        "second" => second + fraction / 1e6,
+        "epoch" => since(EPOCH * DAY) / 1e6,
+        _ => whole_part(name, moment.div_euclid(DAY), clock).ok_or_else(|| no_unit(name))? as f64,
+    };
+    Ok(match name {
+        "year" | "isoyear" | "epoch" if is_infinite => Some(f64::INFINITY.copysign(moment as f64)),
+        _ => Some(number).filter(|_| !is_infinite),
+    })
+}
+
+/// A part that is a whole number, of a day and of the microseconds since it began
+fn whole_part(name: &str, days: i64, clock: i64) -> Option<i64> {
+    let (year, month, day) = date_of(days);
+    let monday = monday(days);
+    // A week belongs to the year that has its Thursday.
+    let week_year = date_of(monday + 3).0;
+    let counted = |year: i64| if year > 0 { year } else { year - 1 };
+    Some(match name {
+        "microseconds" => clock % 60_000_000,
+        "minute" => clock / 60_000_000 % 60,
+        "hour" => clock / 3_600_000_000,
+        "day" => day,
+        "week" => (monday + 3 - days_of(week_year, 1, 1)) / 7 + 1,
+        "month" => month,
+        "quarter" => (month + 2) / 3,
+        "year" => counted(year),
+        "isoyear" => counted(week_year),
+        "dow" => (days - monday + 1) % 7,
+        "isodow" => days - monday + 1,
+        "doy" => days - days_of(year, 1, 1) + 1,
+        _ => return None,
+    })
+}
+
+/// The Monday of the week that a day is in
+fn monday(days: i64) -> i64 {
+    days - (days + 5).rem_euclid(7)
+}
+
+fn no_unit(name: &str) -> Error {
+    Error::unsupported(format!("the unit \"{name}\""))
+}
+
+impl Type {
+    /// `EXTRACT(name FROM value)`, or `None` for NULL
+    pub fn extract(self, name: &str, value: i64) -> Result<Option<i64>, Error> {
+        let (days, clock) = match self {
+            Type::Date => (value, 0),
+            _ => (value.div_euclid(DAY), value.rem_euclid(DAY)),
+        };
+        match name {
+            "milliseconds" | "second" | "epoch" => {
+                let hint = format!("PostgreSQL gives it with a fraction. Write date_part('{name}', x) instead.");
+                Err(Error::unsupported(format!("EXTRACT({name} FROM x)")).hint(hint))
+            }
+            "microseconds" | "minute" | "hour" if self == Type::Date => {
+                Err(Error::new("0A000", format!("unit \"{name}\" not supported for type date")))
+            }
+            "year" | "isoyear" if self.is_infinite(value) => Err(Error::unsupported("the year of infinity")),
+            _ => {
+                let part = whole_part(name, days, clock).ok_or_else(|| no_unit(name))?;
+                Ok(Some(part).filter(|_| !self.is_infinite(value)))
+            }
+        }
+    }
+
+    /// `date_trunc(name, moment)`, which is when the year, the week, the minute and so on began
+    pub fn begin(self, name: &str, moment: i64) -> Result<i64, Error> {
+        let (days, clock) = (moment.div_euclid(DAY), moment.rem_euclid(DAY));
+        let (year, month, _) = date_of(days);
+        let (day, step) = match name {
+            "microseconds" => (days, 1),
+            "milliseconds" => (days, 1_000),
+            "second" => (days, 1_000_000),
+            "minute" => (days, 60_000_000),
+            "hour" => (days, 3_600_000_000),
+            "day" => (days, DAY),
+            "week" => (monday(days), DAY),
+            "month" => (days_of(year, month, 1), DAY),
+            "quarter" => (days_of(year, (month - 1) / 3 * 3 + 1, 1), DAY),
+            "year" => (days_of(year, 1, 1), DAY),
+            "isoyear" | "dow" | "isodow" | "doy" | "epoch" => {
+                let message = format!("unit \"{name}\" not recognized for type {}", self.name());
+                return Err(Error::new("22023", message));
+            }
+            _ => return Err(no_unit(name)),
+        };
+        Ok(if self.is_infinite(moment) { moment } else { day * DAY + clock / step * step })
+    }
+}
+
 /// The day, the microseconds since it began, and by how many the time zone is ahead of UTC, in a text such as
 /// `0044-03-15 12:30:00.5+01 BC`. An error is only its code.
 fn read_moment(text: &str) -> Result<(i64, i64, i64), &'static str> {

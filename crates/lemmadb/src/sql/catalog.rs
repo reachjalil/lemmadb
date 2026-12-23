@@ -11,7 +11,7 @@ use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, Drop, Name, Stateme
 use super::bind::is_system;
 use super::eval::{internal, is_null};
 use super::parse::{free_name, key_name, parse};
-use super::run::{Row, Work, failure, is_catalog, key_text};
+use super::run::{GONE, Row, Work, failure, is_catalog, key_text, size_in_log};
 use super::types::Type;
 use crate::store::Turn;
 use crate::{Answer, Error, Value};
@@ -300,10 +300,7 @@ impl Work<'_> {
     fn add_entry(&mut self, row: Row) -> Result<(), Error> {
         loop {
             match self.turn.db().insert(self.transaction.xid, SCHEMA, copy_row(&row)) {
-                Outcome::Row(_) => {
-                    self.transaction.written += 1;
-                    return Ok(());
-                }
+                Outcome::Row(_) => return self.wrote(size_in_log(&row)),
                 Outcome::Blocked(holder) => self.wait(holder)?,
                 Outcome::Duplicate => return Err(exists(text_at(&row, 1))),
                 other => return Err(failure(other)),
@@ -410,7 +407,7 @@ impl Work<'_> {
             }
             for (id, _) in rows {
                 match self.turn.db().delete(self.transaction.xid, SCHEMA, id) {
-                    Outcome::Done => self.transaction.written += 1,
+                    Outcome::Done => self.wrote(GONE)?,
                     // An index that is newer than the snapshot of this transaction, which can't delete its row
                     Outcome::Missing => return Err(failure(Outcome::Conflict)),
                     other => return Err(failure(other)),
@@ -528,16 +525,19 @@ impl Work<'_> {
             }
         }
         for (_, row) in rows {
+            let size = size_in_log(&row);
             match self.turn.db().insert(xid, number, row) {
-                Outcome::Row(_) => self.transaction.written += 1,
+                Outcome::Row(_) => self.wrote(size)?,
                 other => return Err(failure(other)),
             }
         }
         let (id, row) = row_named(self.turn.db(), xid, &table.name).ok_or_else(refused)?;
         let new = entry("table", &table.name, &table.name, number, Some(text_at(&row, 4).to_string()));
+        let size = size_in_log(&new);
         if self.turn.update(xid, SCHEMA, id, new) != Outcome::Done {
             return Err(refused());
         }
+        self.wrote(size)?;
         // The counters go on where they are.
         let mut kept = self.kept();
         for column in 0..table.columns.len() {

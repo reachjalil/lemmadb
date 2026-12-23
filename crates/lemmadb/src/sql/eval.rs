@@ -4,7 +4,7 @@
 //! left for here is the work itself, the range of each type, and what NULL does.
 
 use super::ast::Binary;
-use super::types::{Type, check_text, day_of, from_float, midnight, moment, to_float};
+use super::types::{Type, check_text, day_of, from_float, midnight, moment, part, to_float};
 use crate::store::Limits;
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_value};
@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
+use std::mem;
 use std::sync::Arc;
 
 /// An expression over the columns of a row.
@@ -91,6 +92,8 @@ pub enum Op {
     Distinct,
     /// The greatest argument, or the least if the flag isn't set
     Most(bool),
+    /// `concat_ws`
+    Listed,
     Concat,
     Not,
     Compare(Binary),
@@ -106,11 +109,26 @@ pub enum Op {
     Math(Binary, Type),
     /// The days between two dates
     Days,
+    /// `date_part`
+    Part,
+    Extract(Type),
+    /// `date_trunc`
+    Begin(Type),
     Negate(Type),
     Abs(Type),
     Join,
     Lower,
     Upper,
+    /// `initcap`
+    Capitals,
+    Reverse,
+    Repeat,
+    /// `lpad`, or `rpad` if the flag isn't set
+    Pad(bool),
+    /// `split_part`
+    Split,
+    /// `starts_with`
+    Starts,
     Length,
     /// How many bytes a text or a `bytea` has
     Size,
@@ -124,6 +142,8 @@ pub enum Op {
     Floor,
     Ceil,
     Round,
+    Trunc,
+    Sign,
     Sqrt,
     Power,
     RandomUuid,
@@ -265,6 +285,20 @@ impl Op {
                 }
                 Ok(Value::Null)
             }
+            Op::Listed => {
+                let first = args[0].within(row, room)?;
+                let separator = if let Value::Text(separator) = &first { &separator[..] } else { &[] };
+                let (mut all, mut between) = (Vec::new(), &[][..]);
+                for arg in &args[1..] {
+                    if let Value::Text(text) = arg.within(row, room.beside(separator.len() + all.len())?)? {
+                        check_size(all.len() + between.len() + text.len())?;
+                        all.extend_from_slice(between);
+                        all.extend(text);
+                        between = separator;
+                    }
+                }
+                Ok(if is_null(&first) { Value::Null } else { Value::Text(all) })
+            }
             Op::Concat | Op::Join => {
                 let (mut all, mut has_null) = (Vec::new(), false);
                 for arg in args {
@@ -321,11 +355,19 @@ impl Op {
             (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
             (Op::Negate(_) | Op::Abs(_), [Int(a)]) => self.on_numbers(*a, 0)?,
             (Op::Math(..) | Op::Days, [Int(a), Int(b)]) => self.on_numbers(*a, *b)?,
-            (Op::Floor | Op::Ceil | Op::Round | Op::Sqrt, [Int(a)]) => self.on_floats(to_float(*a), 0.0)?,
             (Op::Power, [Int(a), Int(b)]) => self.on_floats(to_float(*a), to_float(*b))?,
+            (Op::Part | Op::Extract(_) | Op::Begin(_), [Text(name), Int(moment)]) => {
+                let name = check_text(name)?.to_ascii_lowercase();
+                match self {
+                    Op::Extract(kind) => kind.extract(&name, *moment)?.map_or(Null, Int),
+                    Op::Begin(kind) => kind.fits(Int(kind.begin(&name, *moment)?))?,
+                    _ => part(&name, *moment)?.map_or(Null, |number| Int(from_float(number))),
+                }
+            }
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
+            (_, [Int(a)]) => self.on_floats(to_float(*a), 0.0)?,
             _ => return Err(internal("an operation got values that it doesn't take")),
         })
     }
@@ -361,6 +403,9 @@ impl Op {
             Op::Floor => a.floor(),
             Op::Ceil => a.ceil(),
             Op::Round => a.round_ties_even(),
+            Op::Trunc => a.trunc(),
+            Op::Sign if a == 0.0 || a.is_nan() => 0.0,
+            Op::Sign => a.signum(),
             Op::Sqrt if a < 0.0 => return Err(Error::new("2201F", "cannot take square root of a negative number")),
             Op::Sqrt => a.sqrt(),
             _ if a == 0.0 && b < 0.0 => {
@@ -381,6 +426,30 @@ impl Op {
         Ok(match (self, more) {
             (Op::Lower, []) => Text(text.to_ascii_lowercase().into()),
             (Op::Upper, []) => Text(text.to_ascii_uppercase().into()),
+            (Op::Capitals, []) => {
+                let mut is_inside = false;
+                let letters = text.chars().map(|letter| {
+                    let was_inside = mem::replace(&mut is_inside, letter.is_ascii_alphanumeric());
+                    if was_inside { letter.to_ascii_lowercase() } else { letter.to_ascii_uppercase() }
+                });
+                Text(letters.collect::<String>().into())
+            }
+            (Op::Reverse, []) => Text(text.chars().rev().collect::<String>().into()),
+            (Op::Repeat, [Int(count)]) => {
+                let count = usize::try_from(*count).unwrap_or(0);
+                check_size(text.len().saturating_mul(count))?;
+                Text(text.repeat(count).into())
+            }
+            (Op::Pad(_), [Int(wanted), ..]) if *wanted <= size => Text(cut(text, 1, 1 + wanted)),
+            (Op::Pad(is_left), [Int(wanted), more @ ..]) => {
+                let fill = if let [Text(fill)] = more { check_text(fill)? } else { " " };
+                let missing = (wanted - size) as usize;
+                check_size((missing / fill.chars().count().max(1)).saturating_mul(fill.len()))?;
+                let fill: String = fill.chars().cycle().take(missing).collect();
+                Text(if is_left { fill + text } else { text.to_string() + &fill }.into())
+            }
+            (Op::Split, [Text(between), Int(place)]) => Text(part_of(text, check_text(between)?, *place)?.into()),
+            (Op::Starts, [Text(start)]) => Flag(text.as_bytes().starts_with(start)),
             (Op::Length, []) => Int(size),
             (Op::Like(any_case), [Text(pattern)]) => {
                 let pattern = check_text(pattern)?;
@@ -483,7 +552,8 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Vec<u8>| if asked { Ok(to.cut(Value::Text(text))) } else { to.fits(Value::Text(text)) };
     match (value, from, to) {
-        (Value::Flag(it), ..) if to.is_text() => text(it.to_string().into()),
+        // Only these two have a cast of their own. A name gets the letter that is shown.
+        (Value::Flag(it), _, Type::Text | Type::Varchar(_)) => text(it.to_string().into()),
         (Value::Text(it), ..) if from.is_text() && to.is_text() => text(it.clone()),
         _ if to.is_text() => text(from.print(value).unwrap_or_default().into()),
         (Value::Text(it), ..) if from.is_text() => to.parse(check_text(it)?),
@@ -509,6 +579,19 @@ fn cut(text: &str, start: i64, end: i64) -> Vec<u8> {
     let start = start.max(1);
     let count = end.saturating_sub(start).max(0);
     text.chars().skip(start as usize - 1).take(count as usize).collect::<String>().into()
+}
+
+/// The part of a text at this place, between separators. A negative place counts from the end.
+fn part_of<'a>(text: &'a str, between: &str, place: i64) -> Result<&'a str, Error> {
+    let parts = || text.split(between);
+    let place = match place {
+        0 => return Err(Error::new("22023", "field position must not be zero")),
+        1 | -1 if between.is_empty() => return Ok(text),
+        _ if between.is_empty() => return Ok(""),
+        1.. => place - 1,
+        _ => parts().count() as i64 + place,
+    };
+    Ok(usize::try_from(place).ok().and_then(|place| parts().nth(place)).unwrap_or(""))
 }
 
 /// LIKE: `%` stands for any text, `_` for any character, and `\` takes the next one as it is.

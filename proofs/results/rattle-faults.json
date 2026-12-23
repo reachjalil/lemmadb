@@ -2,24 +2,24 @@
   "check": "rattle-faults",
   "asks": "Does the Rattle compiler refuse each bug that is planted in the engine or in that program?",
   "command": "python3 engine/tools/verify.py --rattle $RATTLE --out /tmp/rattle --only faults",
-  "commit": "ecfa06dc4aa83bc494c9f582e54cfb8bdb2ef325",
-  "date": "2026-12-23T01:48:48Z",
-  "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "41aa4756c37680fef0ee19c4ed13ca4c213b4f92",
+  "date": "2026-12-23T02:58:22Z",
+  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
   "versions": {
     "compiler": "sha256 f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51221655136",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51232814793",
   "counts": {
-    "planted": 274,
-    "refused by its contract": 214,
+    "planted": 279,
+    "refused by its contract": 219,
     "refused by the proof of its contract": 58,
     "refused by another goal": 2
   },
-  "seconds": 1610.3,
+  "seconds": 1181.7,
   "outcome": "passed",
   "reads": {
-    "files": 216,
-    "sha256": "3f9ee560bcd3ddf2f16083e615ce98eb599986b1182ac14f0fbdd9bffa141b64"
+    "files": 218,
+    "sha256": "27a9359c36d9b7df35d52880bbfdbc867774ea9b06d92eda265675283e337915"
   }
 }

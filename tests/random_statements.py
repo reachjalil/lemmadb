@@ -21,6 +21,7 @@ VALUES = {
     "double precision": ["0", "0.5", "1.5", "-2.25", "100", "NaN", "Infinity", "-Infinity"],
     "text": ["", "a", "ab", "b", "B", "a ", "é", "%", "a_b", "it's", "日本", "NULL"],
     "varchar(4)": ["", "a", "ab", "b", "éé", "a  ", "abcd"],
+    "name": ["", "a", "ab", "b", "B", "a ", "é"],
     "bytea": ["\\x", "\\x00", "\\x0001", "\\xff", "\\x6162"],
     "uuid": ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
              "ffffffff-ffff-ffff-ffff-ffffffffffff"],
@@ -29,6 +30,9 @@ VALUES = {
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
 }
 WHOLE = ["smallint", "integer", "bigint"]
+UNITS = ["year", "quarter", "month", "week", "day"]
+PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
+FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
 KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
 
@@ -133,24 +137,36 @@ class Writer:
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
                         lambda: f"length({self.safe('text', depth - 1)})",
                         lambda: f"octet_length({self.safe(rng.choice(['text', 'bytea']), depth - 1)})",
-                        lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})"],
+                        lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
+                        lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer"],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
             "double precision": [lambda: f"({some()} {rng.choice('+-')} {self.atom(kind)})",
                                  lambda: f"{self.safe('integer', depth - 1)}::double precision",
-                                 lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs'])}({some()})",
-                                 lambda: f"sqrt(abs({some()}))"],
-            "text": [lambda: f"({some()} || {some()})", lambda: f"{rng.choice(['upper', 'lower'])}({some()})",
+                                 lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs', 'trunc', 'sign'])}({some()})",
+                                 lambda: f"sqrt(abs({some()}))",
+                                 lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})"],
+            "text": [lambda: f"({some()} || {some()})",
+                     lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}({some()})",
                      lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
                      lambda: f"concat({any_kind()}, {some()}, {any_kind()})",
-                     lambda: f"{rng.choice(['left', 'right'])}({some()}, {rng.randint(-2, 3)})",
+                     lambda: f"concat_ws({self.atom(kind)}, {any_kind()}, {some()}, {any_kind()})",
+                     lambda: f"{rng.choice(['left', 'right', 'lpad', 'rpad', 'repeat'])}({some()}, {rng.randint(-2, 3)})",
+                     lambda: f"{rng.choice(['lpad', 'rpad'])}({some()}, {rng.randint(-1, 9)}, {self.atom(kind)})",
+                     lambda: f"split_part({some()}, {self.atom(kind)}, {rng.choice([-2, -1, 1, 2, 3])})",
                      lambda: f"substr({some()}, {rng.randint(-1, 3)}, {rng.randint(0, 3)})",
                      lambda: f"replace({some()}, {self.atom(kind)}, {self.atom(kind)})",
                      lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})"],
+            "name": [lambda: f"{any_kind()}::name"],
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
-            "timestamp": [lambda: f"{self.atom('date')}::timestamp"],
+            "timestamp": [lambda: f"{self.atom('date')}::timestamp",
+                          lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
+            "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})"],
         }
         return rng.choice(ways + 2 * more.get(kind, []))()
+
+    def time(self, depth):
+        return self.safe(self.rng.choice(["date", "timestamp", "timestamptz"]), depth)
 
     def comparison(self, depth):
         rng = self.rng
@@ -168,7 +184,7 @@ class Writer:
             lambda: f"{left} {rng.choice(['', 'NOT '])}IN ({right}, {self.literal(kind)}, {self.literal(kind, 0)})",
             lambda: f"{left} {rng.choice(['', 'NOT '])}BETWEEN {self.literal(kind)} AND {self.literal(kind)}",
         ]
-        if kind in ("text", "varchar(4)"):
+        if kind in ("text", "varchar(4)", "name"):
             pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "\\%", "%\\_%", "", "a", "__%"])
             ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'")
         if kind == "boolean":
@@ -465,6 +481,8 @@ class Writer:
             ways += [f"bool_and({name})", f"bool_or({name})"]
         if kind in ("smallint", "integer", "double precision"):
             ways += [f"sum({name})", f"sum({name})", f"sum(DISTINCT {name})"]
+        if kind == "bigint":  # The sum of the whole ones could have more than 64 bits, and LemmaDB refuses that.
+            ways += [f"sum({name} / 1000)"] * 2
         if kind == "double precision":
             ways += [f"avg({name})"]
         return rng.choice(ways)

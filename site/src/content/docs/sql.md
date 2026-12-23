@@ -17,7 +17,7 @@ LINE 1: SELECT 1 UNION SELECT 2
 
 So if a statement runs, you can expect PostgreSQL's answer, apart from [the differences at the end](#differences-from-postgresql). To keep that so, the folder [`tests/sql`](https://github.com/reachjalil/lemmadb/tree/main/tests/sql) has {{scripts compared}} scripts with what a real PostgreSQL answered. If you find a difference that isn't on this page, it is a mistake, and [we want to hear of it](/docs/contributing).
 
-Those scripts ask for what LemmaDB has. To count what is missing, we also ask statements that somebody else chose. The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, keep {{statements asked}} of them with the answers of PostgreSQL 17.11. LemmaDB gives the same answer to {{statements passed}}. [The others are listed](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json), each with the error that LemmaDB gave.
+Those scripts ask for what LemmaDB has. To count what is missing, we also ask statements that somebody else chose. The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, keep {{statements asked}} of them with the answers of PostgreSQL 17.11. LemmaDB gives the same answer to {{statements passed}}. Most of the others are refused by name. [Each is listed](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json) with the error codes of both.
 
 Another script runs each example on this page and compares what comes out.
 
@@ -195,6 +195,7 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `mod` | `mod(17, 5)` | `2` |
 | `floor`, `ceil`, `ceiling` | `ceil(1.2::float8)` | `2` |
 | `round` | `round(2.5::float8)` | `2` |
+| `trunc`, `sign` | `trunc(-2.7::float8)` | `-2` |
 | `sqrt` | `sqrt(9::float8)` | `3` |
 | `power`, `pow` | `power(2, 10)` | `1024` |
 | `greatest`, `least` | `greatest(3, NULL, 7)` | `7` |
@@ -203,21 +204,35 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 | `length`, `char_length`, `character_length` | `length('Zürich')` | `6` |
 | `octet_length` | `octet_length('Zürich')` | `7` |
 | `lower`, `upper` | `upper('oslo')` | `OSLO` |
+| `initcap` | `initcap('new york')` | `New York` |
 | `left`, `right` | `right('LemmaDB', 2)` | `DB` |
 | `substring`, `substr` | `substring('LemmaDB', 1, 5)` | `Lemma` |
+| `substring … FROM … FOR` | `substring('LemmaDB' FROM 6 FOR 1)` | `D` |
 | `strpos` | `strpos('LemmaDB', 'DB')` | `6` |
+| `position` | `position('DB' IN 'LemmaDB')` | `6` |
+| `starts_with` | `starts_with('LemmaDB', 'Lemma')` | `t` |
+| `split_part` | `split_part('a-b-c', '-', 2)` | `b` |
 | `replace` | `replace('a-b-c', '-', '+')` | `a+b+c` |
+| `reverse` | `reverse('LemmaDB')` | `BDammeL` |
+| `repeat` | `repeat('ab', 3)` | `ababab` |
+| `lpad`, `rpad` | `lpad('42', 5, '0')` | `00042` |
 | `trim` | `trim(LEADING 'x' FROM 'xxhixx')` | `hixx` |
 | `btrim`, `ltrim`, `rtrim` | `btrim('xxhixx', 'x')` | `hi` |
 | `concat` | `concat('a', NULL, 1)` | `a1` |
+| `concat_ws` | `concat_ws(', ', 'Oslo', NULL, 'Norway')` | `Oslo, Norway` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
+| `extract` | `extract(year FROM '2026-12-22'::date)` | `2026` |
+| `date_part` | `date_part('second', '2026-12-22 10:20:30.5'::timestamp)` | `30.5` |
+| `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
 | `pg_typeof` | `pg_typeof(1::bigint)` | `bigint` |
 | `current_schema` | `current_schema()` | `public` |
 | `current_database`, `current_catalog` | `current_database()` | `lemmadb` |
 | `current_user`, `session_user` | `current_user` | `lemmadb` |
 | `version` | `version() LIKE '%LemmaDB%'` | `t` |
+
+`date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `date_part` takes these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. So does `extract`, except for `second`, `milliseconds` and `epoch`. For them it gives a `numeric` with a fraction in PostgreSQL, and `date_part` gives a `double precision` in both.
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
@@ -228,7 +243,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for whole numbers, a `double precision` for `double precision` |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint`, and a `double precision` for `double precision` |
 | `avg(x)` | The mean of `double precision` values. For whole numbers write `avg(x::float8)` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
@@ -295,9 +310,8 @@ Each of these is refused by name:
 | `CREATE TABLE a (b jsonb)` | `text` |
 | `CREATE TABLE a (b int[])` | A second table |
 | `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
-| `SELECT extract(year FROM added) FROM city` | `left(added::text, 4)::int` |
-| `SELECT position('s' IN name) FROM city` | `strpos(name, 's')` |
-| `SELECT substring(name FROM 2) FROM city` | `substring(name, 2)` |
+| `SELECT extract(epoch FROM added) FROM city` | `date_part('epoch', added)` |
+| `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `count(CASE WHEN people > 0 THEN 1 END)` |
 | `SELECT * FROM pg_catalog.pg_class` | `SELECT * FROM lemma_schema` |
@@ -316,8 +330,9 @@ These run, and do something else than in PostgreSQL:
 | What | In PostgreSQL | In LemmaDB |
 |---|---|---|
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
-| `lower`, `upper`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
-| `sum` of a `bigint` | A `numeric`, as large as it has to be | A `bigint`, and an error if that is too small |
+| The last digit of `power` | From the C library of its system | From the C library that LemmaDB was built with |
+| `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
+| A `numeric`, as `extract` and the `sum` of a `bigint` give it | Is as large as it has to be, and can be divided | Has 64 bits at most. Cast it before you divide, to `double precision` or to `bigint` |
 | `-0` in a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
 | A hexadecimal `double precision` in a text, such as `'0x1.8p1'` | Is read | Is an error |
 | A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Is read in the ISO form, such as `1999-01-08 12:30:00+01`, and as `epoch` or `infinity`. Other forms, such as `19990108` or `today`, are an error |
@@ -345,7 +360,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 |---|---|
 | All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
-| What one transaction writes | 64 MiB |
+| What one transaction writes | 64 MiB. `CREATE INDEX` on a table that the same transaction has made writes its rows once more |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |

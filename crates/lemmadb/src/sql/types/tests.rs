@@ -79,16 +79,16 @@ fn as_postgres() {
 #[test]
 fn names_and_numbers() {
     for (kind, oid, _, names) in TYPES {
-        assert_eq!(Type::from_oid(oid), Some(kind));
+        // A client can't send a numeric, since ours has no fraction.
+        assert_eq!(Type::from_oid(oid), Some(kind).filter(|kind| *kind != Type::Numeric));
         assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], names[0].to_string()));
         for name in names {
-            assert_eq!(Type::named(name), Some(kind).filter(|kind| *kind != Type::Unknown));
+            assert_eq!(Type::named(name), Some(kind).filter(|kind| !matches!(kind, Type::Unknown | Type::Numeric)));
         }
     }
     for name in ["real", "numeric", "decimal", "char", "json", "jsonb", "interval", "time", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
-    assert_eq!(Type::from_oid(1700), None);
     assert_eq!((Type::Varchar(Some(3)).oid(), Type::Varchar(Some(3)).name()), (1043, "character varying"));
     assert_eq!(Type::Varchar(Some(3)).to_string(), "character varying(3)");
 }
@@ -104,6 +104,24 @@ fn integers_and_booleans() {
         check(kind, &values);
     }
     check(Type::Bool, &[(false, exact(Type::Bool, "f")), (true, exact(Type::Bool, "t"))]);
+}
+
+/// The bytes are from PostgreSQL's `numeric_send`.
+#[test]
+fn whole_numerics() {
+    for (number, bytes) in [
+        (0, "0000000000000000"),
+        (7, "00010000000000000007"),
+        (-7, "00010000400000000007"),
+        (10_000, "00010001000000000001"),
+        (123_450_000, "000200020000000000010929"),
+        (100_020_003, "0003000200000000000100020003"),
+        (i64::MAX, "0005000400000000039a0d2c0170156516af"),
+        (i64::MIN, "0005000440000000039a0d2c0170156516b0"),
+    ] {
+        assert_eq!(hex(&Type::Numeric.send(&Value::Int(number)).unwrap()), bytes, "{number}");
+    }
+    assert!(Type::Numeric.receive(&[0; 8]).is_err_and(|error| error.code == "0A000"));
 }
 
 #[test]
@@ -289,7 +307,7 @@ fn ranges() {
 #[test]
 fn any_bytes() {
     let mut dice = Dice(6);
-    for (kind, .., size, _) in TYPES {
+    for (kind, .., size, _) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Numeric) {
         // PostgreSQL gives the size of a name as 64, and sends only as much as it has.
         let size = if kind == Type::Name { -1 } else { size };
         for turn in 0..4000 {
