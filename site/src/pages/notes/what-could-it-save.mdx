@@ -7,12 +7,14 @@ order: 2
 ---
 import small from '../../data/small.json';
 import theorems from '../../../../proofs/results/theorems.json';
+import { latest, median } from '../../lib/benchmarks';
 import { count } from '../../lib/facts';
 
 export const mb = (n) => (n / 1e6).toFixed(1);
 export const shared = small.commits_per_second_by_sessions;
 export const none = small.resident_bytes['0'];
 export const row = Math.round((small.resident_bytes['100000'] - none) / 100000 / 10) * 10;
+export const server = latest.once.find((it) => it.database === 'LemmaDB' && it.through === 'server');
 
 Much of what a database costs is waiting, and memory held just in case. Here are three places where a small engine
 with proofs might cost less. LemmaDB is a research preview, so for each one we say how far we are.
@@ -20,7 +22,7 @@ with proofs might cost less. LemmaDB is a research preview, so for each one we s
 | What it could save | How far we are |
 |---|---|
 | Waiting for the disk | Works, and measured with a simulated disk |
-| Memory for idle databases | The engine alone is measured |
+| Memory for idle databases | Measured. Nothing switches a database off by itself yet |
 | Time spent on review | We work this way. Nothing is measured |
 
 ## 1. Waiting for the disk
@@ -37,13 +39,14 @@ true. PostgreSQL has shared such trips for years. We had it wrong at first, and 
 
 Suppose each of your 1,000 customers has a small database of their own. On most days, most of them sit idle.
 
-Our engine alone, with no rows, takes {mb(none)} MB of memory. It can start, make a table and an index, commit a row,
-crash, recover and read the row back in {small.life_ms.median} ms (median; p95 {small.life_ms.p95} ms), and about{' '}
-{Math.round(small.program_that_does_nothing_ms.median)} ms of that is what this busy Mac needs to start any program. If that
-holds, an idle database could be switched off and started when somebody asks for it.
+[On Linux](/benchmarks), the whole server takes {mb(server.memory_new_bytes)} MB of memory with no rows in it, and gets from
+nothing to a first saved row in {Math.round(median(server.new_seconds) * 1000)} ms. On our busy Mac, the engine alone can start, make a table
+and an index, commit a row, crash, recover and read the row back in {small.life_ms.median} ms (median; p95 {small.life_ms.p95} ms),
+and about {Math.round(small.program_that_does_nothing_ms.median)} ms of that is what this Mac needs to start any program. So an
+idle database could be switched off, and started when somebody asks for it.
 
-There are two catches. This is the engine without SQL, a network or a disk. And it keeps every row in memory, at
-about {row} bytes for a row with one number in it, which is a lot. For large data today, it would cost you more.
+There’s a catch. LemmaDB keeps every row in memory, at about {row} bytes for a row with one number in it, which is a lot.
+For large data today, it would cost you more.
 
 ## 3. Review
 
