@@ -178,6 +178,12 @@ SELECT count(DISTINCT item), count(DISTINCT shop), sum(DISTINCT amount) FROM sal
      3 |     3 |  18
 (1 row)
 
+SELECT sum(DISTINCT x) FROM (VALUES (1e100::float8), (-1e100), (1)) AS v (x); -- It would be 1 in the order of the rows.
+ sum 
+-----
+   0
+(1 row)
+
 SELECT shop, count(DISTINCT item) FROM sale GROUP BY shop ORDER BY shop;
  shop  | count 
 -------+-------

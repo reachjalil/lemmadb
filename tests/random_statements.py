@@ -1032,6 +1032,10 @@ class Writer:
             ways += [self.even(kind, f"min({name}){some}"), self.even(kind, f"max({name}){some}")]
         if kind == "boolean":
             ways += [f"bool_and({name}){some}", f"bool_or({name}){some}"]
+        if kind not in ARRAYS:
+            entry = self.even(kind, name)
+            order = f" ORDER BY {entry}{self.end()}"
+            ways.append(f"array_agg({rng.choice([entry + order, 'DISTINCT ' + entry, f'DISTINCT {entry}{order}'])}){some}")
         if kind in WHOLE:
             ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind in [*TEXTS, "bytea"]:

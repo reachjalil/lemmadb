@@ -225,6 +225,8 @@ pub enum Total {
     Bits(Math),
     /// `string_agg`
     Join,
+    /// `array_agg`. With FILTER each entry stands in an array of its own, and NULL is one that is left out.
+    Entries(bool),
 }
 
 type Function = (&'static str, &'static [Type], Type, Op);
@@ -467,7 +469,7 @@ pub fn is_system(column: &str) -> bool {
 /// Those for which `function` has a rule of its own
 const OTHERS: [&str; 6] = ["concat", "concat_ws", "format", "pg_typeof", "quote_literal", "quote_nullable"];
 
-const AGGREGATES: [&str; 7] = ["bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
+const AGGREGATES: [&str; 8] = ["array_agg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
 
 /// The aggregates that only numbers have
 const SUMS: [(&str, Total); 11] = [
@@ -1802,8 +1804,13 @@ impl<'a, 'w> Binder<'a, 'w> {
         let (mut what, mut args, of, kind) = self.total(call, given.clone(), at)?;
         let order = self.order_inside(call, &given, &mut args)?;
         if let Some(filter) = filter {
-            if what == Total::Rows {
-                (what, args) = (Total::Count, vec![Exp::value(Value::Flag(true))]);
+            match what {
+                Total::Rows => (what, args) = (Total::Count, vec![Exp::value(Value::Flag(true))]),
+                Total::Entries(_) => {
+                    what = Total::Entries(true);
+                    args[0] = Exp::Call(Op::Array(Act::Make, Text), vec![args[0].clone()]);
+                }
+                _ => {}
             }
             // Every aggregate leaves out NULL. What the condition keeps out isn't worked out at all, since that could be
             // an error. A random one is only asked once.
@@ -1844,6 +1851,13 @@ impl<'a, 'w> Binder<'a, 'w> {
         if name == "count" && args.len() == 1 {
             let arg = self.any(args.remove(0))?;
             return Ok((Total::Count, vec![arg.exp], arg.kind, Int8));
+        }
+        if name == "array_agg" && args.len() == 1 {
+            if args[0].kind == Unknown {
+                return Err(unclear_function(shown, &args, at));
+            }
+            let arg = args.remove(0);
+            return Ok((Total::Entries(false), vec![arg.exp], arg.kind, arg.kind.array()));
         }
         let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
         if let (Some((_, what)), [kind]) = (SUMS.iter().find(|(own, _)| *own == name), &kinds[..]) {

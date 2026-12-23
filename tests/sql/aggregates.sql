@@ -44,6 +44,7 @@ UPDATE part SET size = (SELECT sum(size) FROM part) WHERE id = 3 RETURNING size;
 
 -- DISTINCT inside an aggregate, and for whole rows.
 SELECT count(DISTINCT item), count(DISTINCT shop), sum(DISTINCT amount) FROM sale;
+SELECT sum(DISTINCT x) FROM (VALUES (1e100::float8), (-1e100), (1)) AS v (x); -- It would be 1 in the order of the rows.
 SELECT shop, count(DISTINCT item) FROM sale GROUP BY shop ORDER BY shop;
 SELECT DISTINCT shop FROM sale ORDER BY shop;
 SELECT DISTINCT shop, item FROM sale WHERE item = 'nut' ORDER BY shop, item;

@@ -21,6 +21,7 @@ of those before it, from 0.1.0 on.
   Functions such as `array_length`, `cardinality`, `array_position`, `array_append`, `array_remove`, `array_fill`,
   `array_to_string` and `string_to_array`. In FROM, `unnest` makes rows of one array or of several side by side, so an
   INSERT can add any number of rows with a few parameters, and `generate_subscripts` gives the numbers of the entries.
+  `array_agg` makes an array of the values in a group, also with `DISTINCT`, `ORDER BY` and `FILTER`.
 - **Aggregates**: `ORDER BY` inside of each, as in `string_agg(name, ', ' ORDER BY id DESC)`, and `FILTER (WHERE ..)`
   behind it.
 - **Parameters** in a list have the type of the column in front of `IN`, as in PostgreSQL. Beside a `varchar` they were

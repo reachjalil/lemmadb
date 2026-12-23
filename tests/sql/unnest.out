@@ -249,6 +249,29 @@ SELECT city.id, city.name, place FROM city JOIN unnest(ARRAY[4, 1]) WITH ORDINAL
   1 | Rome |     2
 (2 rows)
 
+PREPARE many AS INSERT INTO city (name, people) SELECT * FROM unnest($1::text[], $2::int[]) RETURNING id, name, people;
+EXECUTE many ('{Bonn,Turin}', '{3}');
+ id | name  | people 
+----+-------+--------
+  6 | Bonn  |      3
+  7 | Turin |       
+(2 rows)
+
+PREPARE listed (int2[], text[]) AS SELECT id, place, word FROM unnest($1, $2) WITH ORDINALITY AS w (id, word, place) JOIN city USING (id) ORDER BY place DESC;
+EXECUTE listed ('{4,3,9,1}', '{a,b}');
+ id | place | word 
+----+-------+------
+  1 |     4 | 
+  3 |     2 | b
+  4 |     1 | a
+(3 rows)
+
+PREPARE unclear AS SELECT * FROM unnest($1, $2);
+ERROR:  42725: function pg_catalog.unnest(unknown) is not unique
+LINE 1: PREPARE unclear AS SELECT * FROM unnest($1, $2);
+                                         ^
+HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DELETE FROM city WHERE name = ANY ('{Bonn,Turin}');
 -- It can take the array from the row on its left.
 SELECT id, tag FROM city, unnest(tags) AS tag ORDER BY id, tag;
  id | tag 
@@ -354,6 +377,16 @@ SELECT id FROM city WHERE 'c' IN (SELECT unnest FROM unnest(tags));
 ----
   2
 (1 row)
+
+SELECT c.id, ARRAY(SELECT o.name FROM unnest(ARRAY[c.id + 1, c.id - 1]) WITH ORDINALITY near(id, place) JOIN city AS o ON near.id = o.id
+    WHERE o.id < 4 ORDER BY near.place) AS near FROM city AS c ORDER BY c.id;
+ id |    near     
+----+-------------
+  1 | {Oslo}
+  2 | {Kyiv,Rome}
+  3 | {Oslo}
+  4 | {Kyiv}
+(4 rows)
 
 SELECT tag FROM unnest(tags) AS tag, city;
 ERROR:  42703: column "tags" does not exist

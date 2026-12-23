@@ -560,6 +560,7 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |
+| `array_agg(x)` | An array of the values, in the same way. It has each `NULL` too. Arrays become the rows of one with a dimension more |
 
 These give many rows, and only stand in `FROM`:
 

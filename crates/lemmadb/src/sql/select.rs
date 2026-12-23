@@ -3,6 +3,7 @@
 //! The engine reads tables, sorts and adds up, and its choice of an index can't change an answer. Joins, groups and
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
+use super::arrays::gather;
 use super::ast::{Binary, Expr, Item, Name, Node, Order, Select, SetKind};
 use super::bind::{Aggregate, Binder, RECURSION, Source, Total, Typed, float, plain, sort_keys, start};
 use super::catalog::{Index, Table};
@@ -1537,18 +1538,29 @@ pub fn under(lines: Vec<String>) -> impl Iterator<Item = String> {
 /// The value of an aggregate for one group, whose rows have its arguments from this column on
 fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limits) -> Result<Value, Error> {
     limits.check()?;
+    let own = first..first + aggregate.args.len();
+    if aggregate.what == Total::Entries(true) {
+        let entry = |row: &Row| {
+            let mut row = copy_row(&row[own.clone()]);
+            row[0] = Array::of(&row[0]).entries.pop()?;
+            Some(row)
+        };
+        let mut rows = rows.iter().filter_map(entry).collect();
+        return total(&Aggregate { what: Total::Entries(false), ..aggregate.clone() }, &mut rows, 0, limits);
+    }
     if aggregate.distinct {
-        let args = rows.iter().map(|row| copy_row(&row[first..first + aggregate.args.len()])).collect();
+        let args = rows.iter().map(|row| copy_row(&row[own.clone()])).collect();
         // Only the first one can be a numeric.
         let kinds = [aggregate.kind, Type::Text];
         let count = if aggregate.what == Total::Join { 2 } else { 1 };
         let mut rows = distinct(args, &kinds[..count], limits)?;
-        let mut order = aggregate.order.clone();
-        // PostgreSQL finds equal values by sorting them. It shows in the order of texts, and in how a sum is rounded.
-        if aggregate.what == Total::Join || aggregate.kind.is_float() {
-            order.extend((0..count).map(|column| (column, false)));
+        // PostgreSQL finds equal values by sorting them. It shows in the order of texts and of entries, and in how a sum
+        // is rounded.
+        if matches!(aggregate.what, Total::Join | Total::Entries(_)) || aggregate.kind.is_float() {
+            let compare = |at: usize, one: &Row, other: &Row| kinds[at].compare(&one[at], &other[at]).cmp(&1);
+            rows.sort_by(|one, other| compare(0, one, other).then_with(|| compare(count - 1, one, other)));
         }
-        return total(&Aggregate { distinct: false, order, ..aggregate.clone() }, &mut rows, 0, limits);
+        return total(&Aggregate { distinct: false, ..aggregate.clone() }, &mut rows, 0, limits);
     }
     // An aggregate behind this one that asks for no order has the rows in this one too.
     for (key, descending) in aggregate.order.iter().rev() {
@@ -1606,6 +1618,8 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
             }
             text.map_or(Value::Null, Value::Text)
         }
+        Total::Entries(_) if rows.is_empty() => Value::Null,
+        Total::Entries(_) => gather(rows.iter().map(|row| &row[first]), aggregate.kind)?,
     })
 }
 

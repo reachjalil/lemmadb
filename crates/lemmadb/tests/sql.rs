@@ -949,6 +949,11 @@ fn an_expression_cannot_use_up_the_memory() {
             "string_to_array(repeat('a', 2000001), NULL)".to_string(),
             "54000 array size exceeds the maximum allowed (2000000)",
         ),
+        (format!("array_agg({million}) FROM generate_series(1, 70)"), refused),
+        (
+            "array_agg(array_fill(1, ARRAY[500000])) FROM generate_series(1, 5)".to_string(),
+            "54000 array size exceeds the maximum allowed (2000000)",
+        ),
     ] {
         assert_eq!(error(&mut me, &format!("SELECT {large}")), refused, "{large}");
     }
