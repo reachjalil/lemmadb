@@ -149,6 +149,8 @@ pub enum Op {
     RandomUuid,
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
+    /// It gives many rows, so `select` reads them as it reads a table.
+    Series,
     /// PostgreSQL has it and LemmaDB doesn't yet. `bind` refuses it.
     Missing,
 }

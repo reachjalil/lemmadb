@@ -239,12 +239,12 @@ fn is_missing(name: &str) -> bool {
         && include_str!("functions.txt").split_whitespace().any(|other| other == name)
 }
 
-/// The only function that can stand in FROM. What it does there is in `select`, and not in the operation here.
+/// The only function that can stand in FROM
 pub const SERIES: &[Function] = &[
-    ("generate_series", &[Int4, Int4], Int4, Op::Coalesce),
-    ("generate_series", &[Int4, Int4, Int4], Int4, Op::Coalesce),
-    ("generate_series", &[Int8, Int8], Int8, Op::Coalesce),
-    ("generate_series", &[Int8, Int8, Int8], Int8, Op::Coalesce),
+    ("generate_series", &[Int4, Int4], Int4, Op::Series),
+    ("generate_series", &[Int4, Int4, Int4], Int4, Op::Series),
+    ("generate_series", &[Int8, Int8], Int8, Op::Series),
+    ("generate_series", &[Int8, Int8, Int8], Int8, Op::Series),
     // The third one is an interval in PostgreSQL.
     ("generate_series", &[Timestamp, Timestamp, Unknown], Timestamp, Op::Missing),
     ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
