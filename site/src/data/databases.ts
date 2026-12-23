@@ -5,12 +5,12 @@
  * If you change an entry, read the project again, put its newer commit here, and look at every link of the entry.
  */
 
-/** The day on which we read the others */
-export const read = '2026-12-22';
+/** The days on which we read the others */
+export const read = '22 and 23 December 2026';
 
 /** Each repository by its name: who owns it, the commit that we read, and the day of that commit in UTC */
 export const repositories: Record<string, [owner: string, commit: string, date: string]> = {
-  JomoDB_rattle: ['ryogrid', 'bf60a73b2eee2157bcad23353184541d1a37a5e0', '2026-12-22'],
+  JomoDB_rattle: ['ryogrid', '2ac3b59d2cb3ecfafdc5c4ca97f1041926a48556', '2026-12-22'],
   'mpedb-rattle': ['punnerud', 'd1befd2aa72b1808217aa2731ba367f3a1752790', '2026-12-20'],
   'rattle-wal': ['PraxisGrove', '43ec30ab9fd3e8312b605bb4145f2b6f36506b7f', '2026-12-21'],
   'rattle-kv': ['PraxisGrove', 'ee9be54decbee28c0c82f63049b663887f56a13a', '2026-12-21'],
@@ -19,8 +19,8 @@ export const repositories: Record<string, [owner: string, commit: string, date: 
   'rattle-ci': ['PraxisGrove', '21288443fb420d0492f27a93c303f77c5fdf53e8', '2026-12-21'],
   qedb: ['relationalproof', '2e2aa3a660f4fa4ae7433b183e323bdaec0e6f79', '2026-12-20'],
   rattledb: ['Dampish0', '29d4534f16ab879559067fb2c8a058ff01ed16e8', '2026-12-21'],
-  RattleSQL: ['RattleSQL', 'f43eb24b1f0a8ebe92dd56b328996e76075abcbd2eb325d656184a0fd0d95f6b', '2026-12-22'],
-  stele: ['larsgart', '21083e15e459a14b37bdd566973feca53893de6c', '2026-12-22'],
+  RattleSQL: ['RattleSQL', '8a1d103fcac9eb2c62dc5b6c5c775155bc94018c056f682395896d306a3fd85f', '2026-12-23'],
+  stele: ['larsgart', '40bc07c8da5fbd5908b0067be1e25ad420abe9bc', '2026-12-23'],
   lemmadb: ['reachjalil', '4343c572a1ee95e60740b67a3bf137c5c6346182', '2026-12-23'],
   rattle: ['anthropics', '3237c1496bb7566637d2bacf51c67d8c984d4e56', '2026-12-17'],
 };
@@ -49,24 +49,26 @@ export const projects: Project[] = [
     short: 'An embedded key-value store with transactions',
     about: 'Memory safety, all contracts in its code, and recovery in a model',
     what: `An embedded key-value store with transactions and threads, [as a library and a command line](JomoDB_rattle/README.md#L120-L123)
-      for [x86-64 Linux](JomoDB_rattle/README.md#L513). It is [a port from C++ that can share its files](JomoDB_rattle/README.md#L69-L73).`,
+      for [x86-64 Linux](JomoDB_rattle/README.md#L519). It is [a port from C++ that can share its files](JomoDB_rattle/README.md#L69-L73).`,
     proved: {
       'Memory safe': `The library and the command line [build with proofs on](JomoDB_rattle/README.md#L120-L123).`,
-      Code: `[All contracts of the library and the command line](JomoDB_rattle/README.md#L161-L175). Among them:
-        [a commit that wrote something and succeeds has synced the log up to its end](JomoDB_rattle/crates/jomodb/src/tx.rt#L2419-L2442),
+      Code: `[All contracts of the library and the command line](JomoDB_rattle/README.md#L161-L163). Among them:
+        [a commit that wrote something and succeeds has synced the log up to its end](JomoDB_rattle/crates/jomodb/src/tx.rt#L2487-L2510),
         though [not that the right bytes were written](JomoDB_rattle/README.md#L150-L159), and
         [a read gives what was committed or the transaction's own](JomoDB_rattle/docs/VERIFICATION.md#L222-L243), with limits that it states.`,
-      Design: '[Recovery and rollback, over a model](JomoDB_rattle/PROOF_ABSTRACT.md#L587-L592).',
-      Log: `[It is in the repository](JomoDB_rattle/docs/verification-build-output.txt#L1-L187), from an earlier commit with a few edits. It shows
-        the accepted build, and [that a false claim about the locks was refused](JomoDB_rattle/docs/verification-build-output.txt#L528-L558).
-        [The code has changed since](https://github.com/ryogrid/JomoDB_rattle/commit/bf60a73b2eee2157bcad23353184541d1a37a5e0).`,
+      Design: '[Recovery and rollback, over a model](JomoDB_rattle/PROOF_ABSTRACT.md#L593-L598).',
+      Log: `[It is in the repository](JomoDB_rattle/docs/verification-build-output.txt#L1-L154), made with the code of this commit, as it says
+        itself. It shows the accepted build, and reports
+        [that a false claim about the locks was refused](JomoDB_rattle/docs/verification-build-output.txt#L56-L59).`,
     },
-    tested: '[That a commit survives a crash](JomoDB_rattle/PROOF_ABSTRACT.md#L593-L599), with killed programs and torn pages.',
+    tested: '[That a commit survives a crash](JomoDB_rattle/PROOF_ABSTRACT.md#L599-L605), with killed programs and torn pages.',
     ahead: `It publishes the log of an accepted build, and its contracts reach down to
       [the shape of each system call](JomoDB_rattle/README.md#L129-L159). It has threads that work side by side and
-      [a buffer pool](JomoDB_rattle/README.md#L7-L13), where LemmaDB keeps all rows in memory. Its page on
-      [what the proofs found and what they don't show](JomoDB_rattle/PROOF_ABSTRACT.md#L518-L631) is one that we would like to match. As in the
-      C++ version, [its log is never shortened](JomoDB_rattle/README.md#L481-L485). It suits people who want an embedded key-value store in
+      [a buffer pool](JomoDB_rattle/README.md#L7-L13), where LemmaDB keeps all rows in memory. Its contracts make threads take the internal
+      locks in a fixed order, and from that it concludes, [under conditions that it lists](JomoDB_rattle/PROOF_ABSTRACT.md#L613-L631), that
+      these locks can't end in a deadlock. Its page on
+      [what the proofs found and what they don't show](JomoDB_rattle/PROOF_ABSTRACT.md#L524-L645) is one that we would like to match. As in the
+      C++ version, [its log is never shortened](JomoDB_rattle/README.md#L487-L491). It suits people who want an embedded key-value store in
       Rattle, or who share files with the C++ version.`,
     license: '[MIT](JomoDB_rattle/LICENSE)',
   },
@@ -182,14 +184,14 @@ export const projects: Project[] = [
         [without](RattleSQL/bindings/BUILD.bazel#L4-L8).`,
       Code: `[The decoder of SQLite's numbers of variable length, for each input](RattleSQL/wire/src/lib.rt#L191-L200), and
         [selected storage contracts](RattleSQL/docs/release.md#L151-L154).`,
-      Design: `[What a crash leaves under a rollback journal, in a model](RattleSQL/docs/transactions.md#L274-L306) that takes a correct sync and
+      Design: `[What a crash leaves under a rollback journal, in a model](RattleSQL/docs/transactions.md#L280-L312) that takes a correct sync and
         replay as given.`,
       Log: `[The run that built version 0.2.0](https://github.com/RattleSQL/RattleSQL/actions/runs/50695890716) succeeded in public.
         [By its workflow, as it is at our commit](RattleSQL/.github/workflows/stage.yml#L40-L49), such a run checks the proofs, and that they
         refuse [ten planted mistakes](RattleSQL/tools/mutation.py#L165-L187).`,
     },
     tested: `[The SQL engine, locks, recovery and the drivers](RattleSQL/docs/release.md#L151-L154).
-      [A public run at our commit](https://github.com/RattleSQL/RattleSQL/actions/runs/51170426273) compared the reader with SQLite and succeeded.
+      [A public run at our commit](https://github.com/RattleSQL/RattleSQL/actions/runs/51206000542) compared the reader with SQLite and succeeded.
       Of 358 reads in a set from Turso, [all give SQLite's rows on the development branch](RattleSQL/docs/dialect.md#L7-L9), three of them in
       another order, and [339 did in version 0.2.0](RattleSQL/docs/release.md#L30-L35).`,
     ahead: `It has proved code, [public builds, downloads with checksums](RattleSQL/docs/release.md#L9-L51), and
@@ -205,22 +207,24 @@ export const projects: Project[] = [
     what: `A key-value store in one file, as a library and a command line for x86-64 Linux, with [limits](stele/README.md#L55-L59) such as one
       program at a time. Its README calls it [research](stele/README.md#L6).`,
     proved: {
-      Code: `[The tree, the page format, the store, the commit and the calls to the file](stele/README.md#L61-L71). Whenever a crash comes,
-        [the file holds the old state or the new one](stele/commit/src/lib.rt#L52-L76), on a disk that
+      Code: `[The tree, the page format, the store, the commit and the calls to the file](stele/README.md#L61-L71), and as an example
+        [a whole transaction](stele/examples/rename/src/lib.rt#L9-L36). Whenever a crash comes,
+        [the file holds the old state or the new one](stele/commit/src/lib.rt#L52-L75), on a disk that
         [may keep any part of what wasn't synced](stele/commit/specs/Disk.antt#L11-L24), under
-        [assumptions that it lists](stele/README.md#L76-L84). These parts are libraries.
+        [assumptions that it lists](stele/README.md#L81-L88). These parts are libraries.
         [The command line is built without proofs](stele/cli/BUILD.bazel#L3-L11), and
-        [the code that opens the file runs them outside the theorem](stele/README.md#L78-L84), as the README says itself.`,
+        [the code that opens the file runs them outside the theorem](stele/README.md#L83-L88), as the README says itself.`,
       Log: 'We found none.',
     },
-    tested: `[Opening the file, its lock and the command line](stele/README.md#L70-L71), and [30,000 random histories](stele/check.sh#L10-L13) on
+    tested: `[Opening the file, its lock and the command line](stele/README.md#L72-L73), and [30,000 random histories](stele/check.sh#L10-L13) on
       [a simulated disk](stele/store/torture/src/sim.rs#L52-L97).`,
     ahead: `It is ahead where LemmaDB wants to go. Its proofs are about the code that changes the file, on a disk that may keep any mix of the bytes
       that weren't synced. LemmaDB's proofs are about [its engine, and not about the code that writes its file](lemmadb/proofs/README.md#L225). An
-      early experiment of Stele is [a tiny program proved down to its system calls](stele/README.md#L89), with the contract that
+      early experiment of Stele is [a tiny program proved down to its system calls](stele/README.md#L93), with the contract that
       [the new value is durable if it ends with 0](stele/spikes/d0/program/src/main.rt#L62-L71). Beside it are
-      [four wrong orders of system calls that the theorem refuses](stele/spikes/d0/program/proofs/Refutations.antt#L67-L205). It suits people who want
-      to read a commit with its proof, and experiments with small keys and values.`,
+      [four wrong orders of system calls that the theorem refuses](stele/spikes/d0/program/proofs/Refutations.antt#L67-L205). [Typed records
+      with indexes are next](stele/README.md#L97), and [their encoding is proved already](stele/README.md#L70). It suits people who want to read a commit with its proof, and
+      experiments with small keys and values.`,
     license: '[Apache-2.0](stele/LICENSE)',
   },
   {
