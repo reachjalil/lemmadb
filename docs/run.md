@@ -10,7 +10,7 @@ You need a container runtime and nothing else. On a Mac that is Docker Desktop, 
 docker run --rm -it --init -v lemmadb:/data ghcr.io/reachjalil/lemmadb
 ```
 
-That gets a container with one program of less than 3 MB, the rules of all time zones, a license and notices, and opens a
+That gets a container with one program of about 3 MB, the rules of all time zones, a license and notices, and opens a
 SQL shell:
 
 ```text
