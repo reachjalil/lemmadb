@@ -118,6 +118,8 @@ of those before it, from 0.1.0 on.
   that is the error even if another row has a key that is taken, and a `serial` hasn't used up a number for it.
 - **Time limits**: an `UPDATE` or `INSERT` that asks a subquery for each of many rows ends once its `statement_timeout`
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
+- **A text in the place of an operator**, as in `SELECT true 'and' false`, is an error, as in PostgreSQL. Until now such
+  an `and` or `or` kept a processor core busy without end, and no time limit stopped it.
 - **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
   after the next start another row could get the same numbers. A server that can't write its log ends at once, also if

@@ -2000,8 +2000,10 @@ impl Parser<'_> {
     }
 
     fn next_operator(&self) -> Option<&'static (&'static str, Binary, u8)> {
-        let word = self.sign().0;
-        OPERATORS.iter().find(|entry| entry.0 == word.text && word.kind != Kind::Quoted)
+        let (word, size) = self.sign();
+        // A text or a name in quotes is none, whatever stands in it, and only signs have a long form.
+        let is_one = word.kind == Kind::Sign || word.kind == Kind::Word && size == 1;
+        OPERATORS.iter().find(|entry| is_one && entry.0 == word.text)
     }
 
     /// How tightly the operator that comes next binds, or 0 if there is none

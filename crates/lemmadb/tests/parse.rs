@@ -391,6 +391,9 @@ fn errors_have_the_text_and_the_place_of_postgresql() {
         ("SELECT (1", 9, "syntax error at end of input"),
         ("SELECT 1 year", 9, "syntax error at or near \"year\""),
         ("SELECT 'a' 'b'", 11, "syntax error at or near \"'b'\""),
+        // A text is no operator, whatever it says.
+        ("SELECT 1 '+' 2", 9, "syntax error at or near \"'+'\""),
+        ("SELECT true 'and' false", 12, "syntax error at or near \"'and'\""),
         ("SELECT a; FOO", 10, "syntax error at or near \"FOO\""),
         ("SELECT 1 LIMIT 1, 2", 9, "LIMIT #,# syntax is not supported"),
         ("(SELECT 1 LIMIT 1) LIMIT 1", 19, "multiple LIMIT clauses not allowed"),
