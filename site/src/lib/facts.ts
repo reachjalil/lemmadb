@@ -2,15 +2,14 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { brotliCompressSync } from 'node:zlib';
+import { gzipSync } from 'node:zlib';
 
 import { old } from './results.ts';
 
 const root = join(process.cwd(), '..');
 
-const wasm = readFileSync('src/engine.wasm');
-export const wasmBytes = wasm.length;
-export const wasmSent = brotliCompressSync(wasm).length;
+/** About how many kB a browser loads for a file. Cloudflare compresses it while it sends it, and gzip comes close to that. */
+export const loaded = (file: string) => Math.round(gzipSync(readFileSync(file)).length / 10_000) * 10;
 
 export const count = (n: number) => n.toLocaleString('en-US');
 

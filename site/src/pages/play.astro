@@ -1,15 +1,15 @@
 ---
 // Two sessions of the whole database, and its log. Without JavaScript the page tells the same walk with real answers.
 import { readFile } from 'node:fs/promises';
-import { brotliCompressSync } from 'node:zlib';
 import Page from '../layouts/Page.astro';
+import { loaded } from '../lib/facts';
 import { type Status, start } from '../lib/play';
 import { asked, print } from '../lib/print';
 import { middle, steps } from '../lib/walk';
 import wasm from '../play.wasm?url';
 
 const code = await readFile('src/play.wasm');
-const size = (brotliCompressSync(code).length / 1000).toFixed(0);
+const size = `about ${loaded('src/play.wasm')} kB`;
 const play = await start(code);
 const now: Status[] = ['idle', 'idle'];
 const told = steps.map((step) => {
@@ -29,14 +29,14 @@ const told = steps.map((step) => {
 ---
 <Page
   title="Try it in your browser"
-  description={`The whole LemmaDB database in ${size} kB of WebAssembly: two sessions, transactions, and a log that you can cut in the middle of a commit.`}
+  description={`The whole LemmaDB database in ${size} of WebAssembly: two sessions, transactions, and a log that you can cut in the middle of a commit.`}
 >
   <script is:inline>document.documentElement.classList.add('js');</script>
   <div class="wrap play" data-wasm={wasm}>
     <div class="stack head">
       <h1>Try it here</h1>
       <p class="lead">
-        This is the whole database in {size} kB of WebAssembly: SQL, transactions, the engine and its log. It runs in
+        This is the whole database in {size} of WebAssembly: SQL, transactions, the engine and its log. It runs in
         this page, and nothing that you type leaves your browser.
       </p>
     </div>

@@ -5,7 +5,7 @@ import Prompts from '../components/Prompts.astro';
 import Page from '../layouts/Page.astro';
 import checked from '../../../proofs/results/theorems.json';
 import { contributing, repository } from '../lib/repository';
-import { all, around, code, count, model, quoted, rattle, wasmSent } from '../lib/facts';
+import { all, around, code, count, loaded, model, quoted, rattle } from '../lib/facts';
 
 const lines = count(all.rattle);
 const day = new Date(checked.date).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
@@ -196,7 +196,7 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
           <h3>It runs in a web page</h3>
           <p>
             Calls go in and log bytes come out. The engine opens no file and starts no thread. The one in Figure 1 took
-            your browser {(wasmSent / 1000).toFixed(0)} kB to load.
+            your browser about {loaded('src/engine.wasm')} kB to load.
           </p>
         </div>
       </div>
