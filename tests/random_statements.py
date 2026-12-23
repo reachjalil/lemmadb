@@ -228,6 +228,9 @@ class Writer:
                         lambda: f"{rng.choice(['octet', 'bit'])}_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
                         lambda: f"ascii({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
+                        lambda: f"position({self.atom('bytea')} IN {self.safe('bytea', depth - 1)})",
+                        lambda: f"get_byte({self.safe('bytea', depth - 1)} || '\\x41', 0)",
+                        lambda: f"get_bit({self.safe('bytea', depth - 1)} || '\\x41', {rng.randint(0, 7)})",
                         lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer"],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
             # None of these makes a number larger or gives it more and more digits, however often it is stored again.
@@ -272,9 +275,18 @@ class Writer:
                      lambda: f"format('{self.place()}{self.place()}%%', {any_kind()}, {some()}, {any_kind()})",
                      lambda: f"md5({self.safe(rng.choice(['bytea', 'text']), depth - 1)})",
                      lambda: f"to_hex({self.safe(rng.choice(WHOLE[1:]), depth - 1)})",
-                     lambda: f"encode({self.safe('bytea', depth - 1)}, '{rng.choice(ENCODINGS)}')"],
+                     lambda: f"encode({self.safe('bytea', depth - 1)}, '{rng.choice(ENCODINGS)}')",
+                     lambda: f"convert_from(convert_to({some()}, 'UTF8'), 'utf-8')"],
             "bytea": [lambda: f"sha{rng.choice([224, 256, 384, 512])}({some()})",
-                      lambda: f"decode(md5({self.safe('text', depth - 1)}), '{rng.choice(ENCODINGS)}')"],
+                      lambda: f"decode(md5({self.safe('text', depth - 1)}), '{rng.choice(ENCODINGS)}')",
+                      lambda: f"convert_to({self.safe('text', depth - 1)}, 'UTF8')", lambda: f"reverse({some()})",
+                      lambda: f"({some()} || {self.atom(kind)})",
+                      lambda: f"substring({some()}, {rng.randint(-1, 3)}, {rng.randint(0, 3)})",
+                      lambda: f"{rng.choice(['btrim', 'ltrim', 'rtrim'])}({some()}, {self.atom(kind)})",
+                      lambda: f"overlay({some()} PLACING {self.atom(kind)} FROM {rng.randint(1, 3)}"
+                              f"{rng.choice(['', ' FOR 1'])})",
+                      lambda: f"set_byte({some()} || '\\x41', 0, {self.atom('integer')})",
+                      lambda: f"set_bit({some()} || '\\x41', {rng.randint(0, 7)}, {rng.randint(0, 1)})"],
             "name": [lambda: f"{any_kind()}::name"],
             "character(4)": [lambda: f"{any_kind()}::{kind}"],
             "bpchar": [lambda: f"{any_kind()}::bpchar",
@@ -316,12 +328,15 @@ class Writer:
             lambda: f"{left} {rng.choice(['', 'NOT '])}IN ({right}, {self.literal(kind)}, {self.literal(kind, 0)})",
             lambda: f"{left} {rng.choice(['', 'NOT '])}BETWEEN {self.literal(kind)} AND {self.literal(kind)}",
         ]
-        if kind in TEXTS:
-            pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "\\%", "%\\_%", "", "a", "__%", "a!%", "!_%", "!!%"])
+        if kind in [*TEXTS, "bytea"]:
+            # A bytea is written with backslashes of its own, and it has no ILIKE.
+            more, signs, like = ([], "!a%_", ["LIKE"]) if kind == "bytea" else (["\\%", "%\\_%"], "!a%_\\", ["LIKE", "ILIKE"])
+            typed = "::bytea" if kind == "bytea" else ""
+            pattern = rng.choice(["a%", "%b", "_", "%a%", "A%", "", "a", "__%", "a!%", "!_%", "!!%", *more])
             # A pattern can fail if its last sign has nothing behind it.
-            signs = [sign for sign in "!a%_\\" if sign not in re.sub(re.escape(sign) + ".", "", pattern)]
+            signs = [sign for sign in signs if sign not in re.sub(re.escape(sign) + ".", "", pattern)]
             escape = rng.choice(["", "", " ESCAPE ''"] + [f" ESCAPE '{sign}'" for sign in signs])
-            ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(['LIKE', 'ILIKE'])} '{pattern}'{escape}")
+            ways.append(lambda: f"{left} {rng.choice(['', 'NOT '])}{rng.choice(like)} '{pattern}'{typed}{escape}")
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
         if self.can_ask and self.some(0.1):
@@ -778,6 +793,8 @@ class Writer:
             ways += [f"bool_and({name})", f"bool_or({name})"]
         if kind in WHOLE:
             ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name})"]
+        if kind in [*TEXTS, "bytea"]:
+            ways += [f"string_agg(DISTINCT {name}, ',')"]  # To find equal ones, they are sorted.
         if kind in NUMBERS:
             sums = [f"sum({name})", f"avg({name})", self.even(kind, f"{rng.choice(['sum', 'avg'])}(DISTINCT {name})")]
             spread = [f"{rng.choice(['stddev', 'stddev_pop', 'variance', 'var_pop'])}({name})"]

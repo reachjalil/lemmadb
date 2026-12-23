@@ -20,6 +20,12 @@ SELECT left('héllo', 2), left('hello', -2), left('hello', 99), right('héllo', 
  hé   | hel  | hello | éllo  | llo   | 
 (1 row)
 
+SELECT right('hello', -2147483647), left('hello', -2147483648), right('hello', 2147483647), left('hello', 2147483647);
+ right | left | right | left  
+-------+------+-------+-------
+       |      | hello | hello
+(1 row)
+
 SELECT strpos('hello', 'l'), strpos('hello', 'x'), strpos('hello', ''), strpos('日本語', '語');
  strpos | strpos | strpos | strpos 
 --------+--------+--------+--------

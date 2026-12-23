@@ -37,7 +37,7 @@ Compare these two:
 
 > Add support for arrays.
 
-> Add `get_byte(bytes, place)`. It gives the byte at this place of a `bytea` as an `integer`, where the first one has the number 0. A place that isn't there is an error with PostgreSQL's code and words, and `NULL` in either argument gives `NULL`. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
+> Add `factorial(number)`. It takes a `bigint` and gives the product of all whole numbers from 1 to it as a `numeric`, and 1 for 0. A number below 0, and one whose product is too long for a `numeric`, are errors with PostgreSQL's code and words. `NULL` gives `NULL`. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
 
 The first one hides a hundred decisions, and the agent will make them without you. The second is one thing, with its edges, its limits and its end. A task like that answers four questions:
 

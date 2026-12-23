@@ -5,6 +5,7 @@ SELECT substr('héllo', 2, 3), substr('hello', 4), substr('hello', 4, 10), subst
 SELECT substr('hello', 0, 3), substr('hello', -1, 4), substr('hello', -5, 2), substring('hello', 2, 2);
 SELECT substr('hello', 2, -1);
 SELECT left('héllo', 2), left('hello', -2), left('hello', 99), right('héllo', 4), right('hello', -2), right('hello', -99);
+SELECT right('hello', -2147483647), left('hello', -2147483648), right('hello', 2147483647), left('hello', 2147483647);
 SELECT strpos('hello', 'l'), strpos('hello', 'x'), strpos('hello', ''), strpos('日本語', '語');
 SELECT position('l' IN 'hello'), position('x' || 'y' IN 'hello'), position('' IN 'hello'), position(NULL IN 'hello');
 SELECT substring('hello' FROM 2), substring('hello' FROM 2 FOR 3), substring('hello' FOR 2), substring('hello' FROM -1 FOR 4);

@@ -194,10 +194,12 @@ const FUNCTIONS: &[Function] = &[
     ("bit_length", &[Bytea], Int4, Op::Size(8)),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
     ("btrim", &[Text, Text], Text, Op::Trim(true, true)),
-    ("btrim", &[Bytea, Bytea], Bytea, Op::Missing),
+    ("btrim", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Trim(true, true))),
     ("char_length", &[Text], Int4, Op::Length),
     ("character_length", &[Text], Int4, Op::Length),
     ("chr", &[Int4], Text, Op::Chr),
+    ("convert_from", &[Bytea, Type::Name], Text, Op::Convert),
+    ("convert_to", &[Text, Type::Name], Bytea, Op::Convert),
     ("current_catalog", &[], Type::Name, Op::Known),
     ("current_database", &[], Type::Name, Op::Known),
     ("current_date", &[], Date, Op::Known),
@@ -226,19 +228,23 @@ const FUNCTIONS: &[Function] = &[
     // The third one is an interval in PostgreSQL.
     ("generate_series", &[Timestamp, Timestamp, Unknown], Timestamp, Op::Missing),
     ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
+    // A text without a type is a bit string for PostgreSQL here.
+    ("get_bit", &[Unknown, Int4], Int4, Op::Missing),
+    ("get_bit", &[Bytea, Int8], Int4, Op::Place(1)),
+    ("get_byte", &[Bytea, Int4], Int4, Op::Place(8)),
     ("initcap", &[Text], Text, Op::Capitals),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
     ("length", &[Bytea], Int4, Op::Size(1)),
     ("length", &[Bytea, Text], Int4, Op::Missing),
     ("like_escape", &[Text, Text], Text, Op::Escape),
-    ("like_escape", &[Bytea, Bytea], Bytea, Op::Missing),
+    ("like_escape", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Escape)),
     ("lower", &[Text], Text, Op::Lower),
     ("lpad", &[Text, Int4], Text, Op::Pad(true)),
     ("lpad", &[Text, Int4, Text], Text, Op::Pad(true)),
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
-    ("ltrim", &[Bytea, Bytea], Bytea, Op::Missing),
+    ("ltrim", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Trim(true, false))),
     ("md5", &[Text], Text, Op::Md5),
     ("md5", &[Bytea], Text, Op::Md5),
     ("now", &[], Timestamptz, Op::Known),
@@ -247,12 +253,12 @@ const FUNCTIONS: &[Function] = &[
     ("octet_length", &[Bytea], Int4, Op::Size(1)),
     ("overlay", &[Text, Text, Int4], Text, Op::Overlay),
     ("overlay", &[Text, Text, Int4, Int4], Text, Op::Overlay),
-    ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Missing),
-    ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Missing),
+    ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Bytes(&Op::Overlay)),
+    ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
-    ("position", &[Bytea, Bytea], Int4, Op::Missing),
+    ("position", &[Bytea, Bytea], Int4, Op::Bytes(&Op::Find)),
     ("quote_ident", &[Text], Text, Op::QuoteName),
     ("random", &[], Float8, Op::Random),
     ("random", &[Int4, Int4], Int4, Op::Random),
@@ -261,15 +267,18 @@ const FUNCTIONS: &[Function] = &[
     ("repeat", &[Text, Int4], Text, Op::Repeat),
     ("replace", &[Text, Text, Text], Text, Op::Replace),
     ("reverse", &[Text], Text, Op::Reverse),
-    ("reverse", &[Bytea], Bytea, Op::Missing),
+    ("reverse", &[Bytea], Bytea, Op::Bytes(&Op::Reverse)),
     ("right", &[Text, Int4], Text, Op::Right),
     ("round", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Round, NUMERIC)),
     ("rpad", &[Text, Int4], Text, Op::Pad(false)),
     ("rpad", &[Text, Int4, Text], Text, Op::Pad(false)),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
-    ("rtrim", &[Bytea, Bytea], Bytea, Op::Missing),
+    ("rtrim", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Trim(false, true))),
     ("session_user", &[], Type::Name, Op::Known),
+    ("set_bit", &[Unknown, Int4, Int4], Bytea, Op::Missing),
+    ("set_bit", &[Bytea, Int8, Int4], Bytea, Op::Place(1)),
+    ("set_byte", &[Bytea, Int4, Int4], Bytea, Op::Place(8)),
     ("set_config", &[Text, Text, Bool], Text, Op::Configure),
     ("sha224", &[Bytea], Bytea, Op::Sha(224)),
     ("sha256", &[Bytea], Bytea, Op::Sha(256)),
@@ -280,14 +289,14 @@ const FUNCTIONS: &[Function] = &[
     ("strpos", &[Text, Text], Int4, Op::Find),
     ("substr", &[Text, Int4], Text, Op::Substring),
     ("substr", &[Text, Int4, Int4], Text, Op::Substring),
-    ("substr", &[Bytea, Int4], Bytea, Op::Missing),
-    ("substr", &[Bytea, Int4, Int4], Bytea, Op::Missing),
+    ("substr", &[Bytea, Int4], Bytea, Op::Bytes(&Op::Substring)),
+    ("substr", &[Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("substring", &[Text, Int4], Text, Op::Substring),
     ("substring", &[Text, Int4, Int4], Text, Op::Substring),
     ("substring", &[Text, Text], Text, Op::Missing),
     ("substring", &[Text, Text, Text], Text, Op::Missing),
-    ("substring", &[Bytea, Int4], Bytea, Op::Missing),
-    ("substring", &[Bytea, Int4, Int4], Bytea, Op::Missing),
+    ("substring", &[Bytea, Int4], Bytea, Op::Bytes(&Op::Substring)),
+    ("substring", &[Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("to_hex", &[Int4], Text, Op::Hex(Int4)),
     ("to_hex", &[Int8], Text, Op::Hex(Int8)),
     ("transaction_timestamp", &[], Timestamptz, Op::Known),
@@ -496,7 +505,7 @@ fn unclear_operator(left: &str, operator: &str, right: &str, at: usize) -> Error
 
 /// Whether this is an operator, and not a function
 fn is_sign(name: &str) -> bool {
-    name.starts_with(|first| "&|#<>^".contains(first))
+    name.starts_with(|first| "&|#<>^~!".contains(first))
 }
 
 fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
@@ -805,14 +814,15 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn like(&mut self, [text, pattern]: [&Expr; 2], not: bool, any_case: bool, at: usize) -> Result<Exp, Error> {
-        let (text, pattern) = (self.expr(text)?, self.expr(pattern)?);
-        if [&text, &pattern].iter().any(|arg| arg.kind != Unknown && !arg.kind.is_text()) {
-            let operator = [["~~", "~~*"], ["!~~", "!~~*"]][not as usize][any_case as usize];
-            return Err(no_operator(Some(&text), operator, &pattern, at));
-        }
+        let args = vec![self.expr(text)?, self.expr(pattern)?];
+        let operator = [["~~", "~~*"], ["!~~", "!~~*"]][not as usize][any_case as usize];
         // The blanks at the end of a char(n) count here, but not those of a pattern.
-        let kind = if matches!(text.kind, Char(_)) { Char(None) } else { Text };
-        Ok(Exp::Call(Op::Like(any_case), vec![self.convert(text, kind)?.exp, self.convert(pattern, Text)?.exp]))
+        let mut ways = [Text, Char(None)].map(|kind| (vec![kind, Text], Bool, Op::Like(any_case))).to_vec();
+        if !any_case {
+            ways.push((vec![Bytea; 2], Bool, Op::Bytes(&Op::Like(false))));
+        }
+        let (args, (.., op)) = self.choose(ways, operator, args, at)?;
+        Ok(Exp::Call(op, args))
     }
 
     /// Settles the names of a subquery, and says what it gets from the rows here.
@@ -1381,7 +1391,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             ("bool_and" | "every", [Bool | Unknown]) => (Total::Least, Bool, Bool),
             ("bool_or", [Bool | Unknown]) => (Total::Greatest, Bool, Bool),
             ("string_agg", [Text | Unknown, Text | Unknown]) => (Total::Join, Text, Text),
-            ("string_agg", [Bytea, _]) => return Err(Error::unsupported("string_agg of bytea").at(at)),
+            ("string_agg", [Bytea | Unknown, Bytea | Unknown]) => (Total::Join, Bytea, Bytea),
             _ => return Err(no_function(shown, &args, at)),
         };
         let wanted = if wanted == Unknown { Text } else { wanted };

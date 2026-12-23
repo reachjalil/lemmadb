@@ -172,13 +172,17 @@ fn plain(byte: u8) -> String {
     if matches!(byte, b' '..=b'~') { char::from(byte).to_string() } else { format!("\\x{byte:02x}") }
 }
 
-/// Drivers write it as `UTF8`, `utf-8`, `UNICODE` or `'utf-8'`. As in PostgreSQL, only letters and digits count.
+/// The name of an encoding as PostgreSQL looks at it, where only letters and digits count
+pub fn plain_encoding(name: &str) -> String {
+    name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
+}
+
+/// Drivers write it as `UTF8`, `utf-8`, `UNICODE` or `'utf-8'`.
 ///
 /// `psql` asks for SQL_ASCII in a terminal with the locale C. It means that nobody converts anything, so a text is
 /// in UTF-8 on its way in and out with that too.
 fn encoding(value: &str) -> Result<String, Error> {
-    let letters: String = value.chars().filter(char::is_ascii_alphanumeric).collect();
-    match &letters.to_ascii_lowercase()[..] {
+    match &plain_encoding(value)[..] {
         // PostgreSQL gives this old name back to whoever uses it.
         "unicode" if value == "UNICODE" => Ok(value.to_string()),
         "utf8" | "unicode" => Ok("UTF8".to_string()),

@@ -106,6 +106,22 @@ pub fn like_escape(pattern: &str, sign: &str) -> Result<String, Error> {
     Ok(all)
 }
 
+/// What a `bytea` has at a place, or the `bytea` with something new there: a byte, or a bit if `bits` is 1
+pub fn at_place(bytes: &[u8], bits: usize, place: i64, new: &[Value]) -> Result<Value, Error> {
+    let last = (bytes.len() * 8 / bits) as i64 - 1;
+    if !(0..=last).contains(&place) {
+        return Err(Error::new("2202E", format!("index {place} out of valid range, 0..{last}")));
+    }
+    let (at, shift, most) = (place as usize * bits / 8, place as usize * bits % 8, (1 << bits) - 1);
+    let [Value::Int(new)] = new else { return Ok(Value::Int(i64::from(bytes[at]) >> shift & most)) };
+    if bits == 1 && !(0..=1).contains(new) {
+        return Err(wrong("new bit must be 0 or 1"));
+    }
+    let mut bytes = bytes.to_vec();
+    bytes[at] = (i64::from(bytes[at]) & !(most << shift) | (new & most) << shift) as u8;
+    Ok(Value::Text(bytes))
+}
+
 type Encoding = (&'static str, fn(&[u8]) -> Result<String, Error>, fn(&str) -> Result<Vec<u8>, Error>);
 
 /// The texts that bytes can become: a name, what `encode` does, and what `decode` does

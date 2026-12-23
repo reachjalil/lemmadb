@@ -126,7 +126,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn a_missing_function_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
-    for call in ["get_byte('a', 0)", "to_char(now(), 'YYYY')", "json_agg(1)", "json_agg(DISTINCT 1)", "factorial(5)"] {
+    for call in ["crc32('a')", "to_char(now(), 'YYYY')", "json_agg(1)", "json_agg(DISTINCT 1)", "factorial(5)"] {
         let error = me.run(&format!("SELECT {call}")).err().unwrap_or_else(|| panic!("{call} is taken now"));
         let name = call.split('(').next().unwrap();
         assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));

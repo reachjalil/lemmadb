@@ -6,9 +6,10 @@
 use super::ast::Binary;
 use super::print::quoted_name;
 use super::run::Work;
+use super::settings::plain_encoding;
 use super::subquery::Sub;
 use super::sums::{md5, sha};
-use super::text::{encoding, formatted, like_escape, quoted_text, translate};
+use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
 use super::types::{
     DateOrder, Math, NUMERIC, Type, check_text, day_of, float, from_float, hex, midnight, moment, numeric, part,
     to_float,
@@ -175,6 +176,12 @@ pub enum Op {
     Escape,
     Encode,
     Decode,
+    /// `convert_from` and `convert_to`
+    Convert,
+    /// `get_byte`, or `get_bit` if what has a place is only one bit, and `set_byte` and `set_bit`
+    Place(usize),
+    /// The same as this one does with a text, where each byte is a character
+    Bytes(&'static Op),
     Md5,
     /// `sha256` and the others, by how many bits the sum has
     Sha(usize),
@@ -427,8 +434,33 @@ impl Op {
             (Op::Md5, [Text(bytes)]) => Text(hex(&md5(bytes)).into()),
             (Op::Sha(bits), [Text(bytes)]) => Text(sha(bits, bytes)),
             (Op::Encode, [Text(bytes), Text(name)]) => Text(encoding(check_text(name)?)?.1(bytes)?.into()),
+            (Op::Convert, [Text(bytes), Text(name)]) => {
+                let name = check_text(name)?;
+                if !matches!(&plain_encoding(name)[..], "utf8" | "unicode") {
+                    return Err(Error::unsupported(format!("the encoding \"{name}\"")));
+                }
+                Text(check_text(bytes)?.into())
+            }
+            (Op::Place(bits), [Text(bytes), Int(place), new @ ..]) => at_place(bytes, bits, *place, new)?,
+            (Op::Bytes(op), _) => op.on_bytes(args, limits, order)?,
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
             _ => return Err(internal("an operation got values that it doesn't take")),
+        })
+    }
+
+    /// Bytes become a text in which each is the character with its number, and what comes out becomes bytes again. Zero
+    /// is the character after all others, since no text has that one.
+    fn on_bytes(self, args: &[Value], limits: &Limits, order: DateOrder) -> Result<Value, Error> {
+        let letter = |byte: &u8| if *byte == 0 { '\u{100}' } else { char::from(*byte) };
+        let texts = args.iter().map(|arg| match arg {
+            Value::Text(bytes) => Value::Text(bytes.iter().map(letter).collect::<String>().into()),
+            _ => copy_value(arg),
+        });
+        Ok(match self.apply(&texts.collect::<Vec<_>>(), limits, order)? {
+            Value::Text(text) => {
+                Value::Text(check_text(&text)?.chars().map(|letter| u32::from(letter) as u8).collect())
+            }
+            other => other,
         })
     }
 

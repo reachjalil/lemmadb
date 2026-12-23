@@ -367,6 +367,9 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `quote_literal`, `quote_nullable` | `quote_literal('it''s')` | `'it''s'` |
 | `to_hex` | `to_hex(255)` | `ff` |
 | `encode`, `decode` | `encode('Oslo'::bytea, 'base64')` | `T3Nsbw==` |
+| `convert_to`, `convert_from` | `convert_to('é', 'UTF8')` | `\xc3a9` |
+| `get_byte`, `get_bit` | `get_byte('Oslo'::bytea, 0)` | `79` |
+| `set_byte`, `set_bit` | `set_byte('\x0000'::bytea, 1, 255)` | `\x00ff` |
 | `md5` | `md5('Oslo')` | `f4830432874f86d2e2a1a5f2dbebbc80` |
 | `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
@@ -383,7 +386,9 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `current_setting` | `current_setting('DateStyle')` | `ISO, MDY` |
 | `set_config` | `set_config('work_mem', '8MB', false)` | `8MB` |
 
-`format` puts its other arguments where a `%` stands: `%s` as they are, `%I` as a name and `%L` as a literal, each with quotes where it needs them. `%2$s` is the second of them. `%10s` makes it 10 characters wide, and `%-10s` puts the blanks behind it. LemmaDB refuses `%*s`, where the width is an argument too. `encode` and `decode` know `hex`, `base64` and `escape`.
+`format` puts its other arguments where a `%` stands: `%s` as they are, `%I` as a name and `%L` as a literal, each with quotes where it needs them. `%2$s` is the second of them. `%10s` makes it 10 characters wide, and `%-10s` puts the blanks behind it. LemmaDB refuses `%*s`, where the width is an argument too.
+
+A `bytea` can stand in place of a text in `length`, `octet_length`, `bit_length`, `substring`, `position`, `overlay`, `reverse`, `trim(x FROM y)`, `md5`, `string_agg` and `LIKE`, which then go by its bytes. `encode` and `decode` know `hex`, `base64` and `escape`, and `convert_to` and `convert_from` only `UTF8`. For `get_bit` and `set_bit`, the first bit is the least one of the first byte.
 
 `date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. `extract` gives a `numeric`, and `date_part` a `double precision`.
 
@@ -402,7 +407,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
-| `string_agg(x, ', ')` | The texts, one behind the other, in no certain order |
+| `string_agg(x, ', ')` | The texts or the bytes, one behind the other, in no certain order |
 
 `generate_series(first, last)` and `generate_series(first, last, step)` give rows of whole numbers, and only stand in `FROM`.
 

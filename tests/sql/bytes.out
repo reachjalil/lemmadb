@@ -1,0 +1,159 @@
+-- What can be done with a bytea: the functions of a text, where each byte is a character, and some of its own.
+SELECT substring('abcd'::bytea FROM 2 FOR 2), substr('abcd'::bytea, 2), substring('\x0061'::bytea, 1, 1), substring('abcd'::bytea, -5, 7), substring('abcd'::bytea FOR 2), substring('é'::bytea, 2);
+ substring |  substr  | substring | substring | substring | substring 
+-----------+----------+-----------+-----------+-----------+-----------
+ \x6263    | \x626364 | \x00      | \x61      | \x6162    | \xa9
+(1 row)
+
+SELECT substring('abcd'::bytea, 1, -1);
+ERROR:  22011: negative substring length not allowed
+SELECT position('b'::bytea IN 'abc'::bytea), position('\x00'::bytea IN '\x6100'::bytea), position(''::bytea IN 'abc'::bytea), position('z'::bytea IN 'abc'::bytea), position('\xa9'::bytea IN 'é'::bytea);
+ position | position | position | position | position 
+----------+----------+----------+----------+----------
+        2 |        2 |        1 |        0 |        2
+(1 row)
+
+SELECT overlay('abcdef'::bytea PLACING '\x00ff'::bytea FROM 3), overlay('abcdef'::bytea PLACING '\x00'::bytea FROM 3 FOR 2), overlay('abc'::bytea PLACING 'X' FROM 2);
+    overlay     |   overlay    | overlay  
+----------------+--------------+----------
+ \x616200ff6566 | \x6162006566 | \x615863
+(1 row)
+
+SELECT overlay('abcdef'::bytea PLACING 'XY'::bytea FROM 0);
+ERROR:  22011: negative substring length not allowed
+SELECT btrim('\x00616200'::bytea, '\x00'), ltrim('aab'::bytea, 'a'::bytea), rtrim('baa'::bytea, 'a'), trim('a'::bytea FROM 'aba'::bytea), trim(BOTH '\x00ff' FROM '\x00ff61ff'::bytea);
+ btrim  | ltrim | rtrim | btrim | btrim 
+--------+-------+-------+-------+-------
+ \x6162 | \x62  | \x62  | \x62  | \x61
+(1 row)
+
+SELECT trim(' a '::bytea);
+ERROR:  42883: function pg_catalog.btrim(bytea) does not exist
+LINE 1: SELECT trim(' a '::bytea);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT reverse('\x0001ff'::bytea), reverse(''::bytea), reverse('é'::bytea), pg_typeof(reverse('a'::bytea));
+ reverse  | reverse | reverse | pg_typeof 
+----------+---------+---------+-----------
+ \xff0100 | \x      | \xa9c3  | bytea
+(1 row)
+
+SELECT string_agg(b, ','), string_agg(b, NULL), string_agg(b, '\x00'::bytea) FROM (VALUES ('\x00'::bytea), (NULL), ('\xff'), ('\x00')) AS t (b);
+  string_agg  | string_agg |  string_agg  
+--------------+------------+--------------
+ \x002cff2c00 | \x00ff00   | \x0000ff0000
+(1 row)
+
+SELECT string_agg(DISTINCT b, ''::bytea), string_agg(DISTINCT b, ',') FROM (VALUES ('\xff'::bytea), (NULL), ('\x00'), ('\xff')) AS t (b);
+ string_agg | string_agg 
+------------+------------
+ \x00ff     | \x002cff
+(1 row)
+
+SELECT string_agg('a', ','::bytea), string_agg('a', ',') FROM generate_series(1, 3);
+  string_agg  | string_agg 
+--------------+------------
+ \x612c612c61 | a,a,a
+(1 row)
+
+SELECT string_agg('a'::bytea, ','::text);
+ERROR:  42883: function string_agg(bytea, text) does not exist
+LINE 1: SELECT string_agg('a'::bytea, ','::text);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- LIKE goes by bytes too, and ILIKE isn't there for them.
+SELECT 'abc'::bytea LIKE 'a%'::bytea, '\x6100ff'::bytea LIKE 'a__', 'abc'::bytea NOT LIKE 'a%', 'é'::bytea LIKE '_', 'é'::bytea LIKE '__', '\x6100'::bytea LIKE '\x2500'::bytea, '\x6101'::bytea LIKE '\x2500'::bytea;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------
+ t        | t        | f        | f        | t        | t        | f
+(1 row)
+
+SELECT 'a%'::bytea LIKE 'a!%'::bytea ESCAPE '!', 'ab' LIKE 'a!%'::bytea ESCAPE '!'::bytea, 'a%'::bytea LIKE 'a\\%'::bytea, NULL LIKE 'a'::bytea, like_escape('a!%'::bytea, '!');
+ ?column? | ?column? | ?column? | ?column? | like_escape 
+----------+----------+----------+----------+-------------
+ t        | f        | t        |          | \x615c25
+(1 row)
+
+SELECT 'a'::bytea LIKE 'a\\'::bytea, 'ab'::bytea LIKE 'a\\'::bytea;
+ERROR:  22025: LIKE pattern must not end with escape character
+SELECT 'a'::bytea LIKE 'a'::bytea ESCAPE 'ab';
+ERROR:  22025: invalid escape string
+HINT:  Escape string must be empty or one character.
+SELECT 'a'::bytea LIKE '\';
+ERROR:  22P02: invalid input syntax for type bytea
+LINE 1: SELECT 'a'::bytea LIKE '\';
+                               ^
+SELECT 'abc'::bytea ILIKE 'a%';
+ERROR:  42883: operator does not exist: bytea ~~* unknown
+LINE 1: SELECT 'abc'::bytea ILIKE 'a%';
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'abc'::bytea NOT LIKE 'a%'::text;
+ERROR:  42883: operator does not exist: bytea !~~ text
+LINE 1: SELECT 'abc'::bytea NOT LIKE 'a%'::text;
+                            ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 5 NOT ILIKE 'a%';
+ERROR:  42883: operator does not exist: integer !~~* unknown
+LINE 1: SELECT 5 NOT ILIKE 'a%';
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+-- A byte or a bit at a place, which counts from 0. The first bit is the least one of its byte.
+SELECT get_byte('\x00ff'::bytea, 1), get_byte('abc', 0::smallint), set_byte('abc', 1, 0), set_byte('abc', 0, 256), set_byte('abc'::bytea, 2, -1), get_byte(NULL, 0), set_byte('a', 0, NULL);
+ get_byte | get_byte | set_byte | set_byte | set_byte | get_byte | set_byte 
+----------+----------+----------+----------+----------+----------+----------
+      255 |       97 | \x610063 | \x006263 | \x6162ff |          | 
+(1 row)
+
+SELECT get_bit('\x4100'::bytea, 0), get_bit('A'::bytea, 6), get_bit('\x0080'::bytea, 15), get_bit('A', 1::bigint), set_bit('A'::bytea, 1, 1), set_bit('A'::bytea, 0, 0), set_bit('\x0000'::bytea, 15, 1), set_bit('A'::bytea, 0, 1);
+ get_bit | get_bit | get_bit | get_bit | set_bit | set_bit | set_bit | set_bit 
+---------+---------+---------+---------+---------+---------+---------+---------
+       1 |       1 |       1 |       0 | \x43    | \x40    | \x0080  | \x41
+(1 row)
+
+SELECT get_byte('\x'::bytea, 0);
+ERROR:  2202E: index 0 out of valid range, 0..-1
+SELECT get_byte('abc', 3);
+ERROR:  2202E: index 3 out of valid range, 0..2
+SELECT set_byte('abc', -1, 0);
+ERROR:  2202E: index -1 out of valid range, 0..2
+SELECT get_bit('abc'::bytea, 24);
+ERROR:  2202E: index 24 out of valid range, 0..23
+SELECT get_bit('abc'::bytea, 9223372036854775807);
+ERROR:  2202E: index 9223372036854775807 out of valid range, 0..23
+SELECT set_bit('abc'::bytea, 24, 2);
+ERROR:  2202E: index 24 out of valid range, 0..23
+SELECT set_bit('abc'::bytea, 0, 2);
+ERROR:  22023: new bit must be 0 or 1
+SELECT get_byte('abc'::text, 0);
+ERROR:  42883: function get_byte(text, integer) does not exist
+LINE 1: SELECT get_byte('abc'::text, 0);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT get_byte('abc', 1::bigint);
+ERROR:  42883: function get_byte(unknown, bigint) does not exist
+LINE 1: SELECT get_byte('abc', 1::bigint);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- A text is in UTF-8, whatever way that is written.
+SELECT convert_to('é', 'UTF8'), convert_to('é', 'utf-8'), convert_from('\xc3a9', 'Unicode'), convert_from('abc', ' utf_8!'), convert_to('a '::char(2), 'UTF8'), convert_to(NULL, 'UTF8'), convert_from('a', NULL);
+ convert_to | convert_to | convert_from | convert_from | convert_to | convert_to | convert_from 
+------------+------------+--------------+--------------+------------+------------+--------------
+ \xc3a9     | \xc3a9     | é            | abc          | \x61       |            | 
+(1 row)
+
+SELECT convert_from('\x61ff', 'UTF8');
+ERROR:  22021: invalid byte sequence for encoding "UTF8": 0xff
+SELECT convert_from('\x6100', 'UTF8');
+ERROR:  22021: invalid byte sequence for encoding "UTF8": 0x00
+SELECT convert_from('a'::text, 'UTF8');
+ERROR:  42883: function convert_from(text, unknown) does not exist
+LINE 1: SELECT convert_from('a'::text, 'UTF8');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT encode(sha256(convert_to('é', 'UTF8')), 'hex') = encode(sha256('é'::bytea), 'hex'), convert_from(decode('w6k=', 'base64'), 'UTF8');
+ ?column? | convert_from 
+----------+--------------
+ t        | é
+(1 row)
+
