@@ -57,8 +57,9 @@ jobs:
           sudo apt-get install -y postgresql-18
       - name: Leiningen
         run: |
-          curl -fsSL -o lein https://raw.githubusercontent.com/technomancy/leiningen/2.13.1/bin/lein
-          echo "84b26b4b15a41bc8516f61e9a35f0b5276c171871020b650f10214fa8d33ba06  lein" | sha256sum --check
+          commit=4fc95ade7adb189da26bd6d94395f7100266e86b # Version 2.13.1. The script at that tag names another one.
+          curl -fsSL -o lein "https://raw.githubusercontent.com/technomancy/leiningen/$commit/bin/lein"
+          echo "7c126f5abfd3f72e1dec426f2a5b618b4a2aeb29fee12096df485024d22a29cb  lein" | sha256sum --check
           chmod +x lein
           sudo mv lein /usr/local/bin/
       - env:
@@ -73,7 +74,7 @@ jobs:
           if [[ $FAILS == true ]]; then [[ $status == 1 ]]; else [[ $status == 0 ]]; fi
       - if: always()
         run: |
-          mkdir -p result
+          mkdir -p result tests/jepsen/target/runs
           find tests/jepsen/target/runs -name history.edn -print0 | tar --null --files-from - -cJf result/histories.tar.xz
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
