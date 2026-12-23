@@ -164,9 +164,9 @@ pub enum Total {
 type Function = (&'static str, &'static [Type], Type, Op);
 
 /// The types of a function's arguments, the type of its result, and what it does
-pub type Way = (Vec<Type>, Type, Op);
+type Way = (Vec<Type>, Type, Op);
 
-/// The functions that give one value for one row: name, types of the arguments, type of the result
+/// Name, types of the arguments, type of the result. All but `generate_series` give one value for one row.
 ///
 /// Those that are missing are here too, since a call like `substring(name, '2')` would mean one of them. There the
 /// text is a regular expression, and not a number.
@@ -193,6 +193,15 @@ const FUNCTIONS: &[Function] = &[
     ("extract", &[Text, Timestamp], NUMERIC, Op::Extract(Timestamp)),
     ("extract", &[Text, Timestamptz], NUMERIC, Op::Extract(Timestamptz)),
     ("gen_random_uuid", &[], Uuid, Op::RandomUuid),
+    ("generate_series", &[Int4, Int4], Int4, Op::Series),
+    ("generate_series", &[Int4, Int4, Int4], Int4, Op::Series),
+    ("generate_series", &[Int8, Int8], Int8, Op::Series),
+    ("generate_series", &[Int8, Int8, Int8], Int8, Op::Series),
+    ("generate_series", &[NUMERIC, NUMERIC], NUMERIC, Op::Missing),
+    ("generate_series", &[NUMERIC, NUMERIC, NUMERIC], NUMERIC, Op::Missing),
+    // The third one is an interval in PostgreSQL.
+    ("generate_series", &[Timestamp, Timestamp, Unknown], Timestamp, Op::Missing),
+    ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
     ("initcap", &[Text], Text, Op::Capitals),
     ("left", &[Text, Int4], Text, Op::Left),
     ("length", &[Text], Int4, Op::Length),
@@ -296,7 +305,7 @@ pub fn is_system(column: &str) -> bool {
 }
 
 /// Those for which `function` has a rule of its own
-const OTHERS: [&str; 4] = ["concat", "concat_ws", "generate_series", "pg_typeof"];
+const OTHERS: [&str; 3] = ["concat", "concat_ws", "pg_typeof"];
 
 const AGGREGATES: [&str; 7] = ["bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
 
@@ -327,25 +336,6 @@ fn is_missing(name: &str) -> bool {
         && !is_aggregate(name)
         && include_str!("functions.txt").split_whitespace().any(|other| other == name)
 }
-
-/// What a function of this name can be
-pub fn ways(functions: &'static [Function], name: &str) -> impl Iterator<Item = Way> {
-    let own = functions.iter().filter(move |function| function.0 == name);
-    own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op))
-}
-
-/// The only function that can stand in FROM
-pub const SERIES: &[Function] = &[
-    ("generate_series", &[Int4, Int4], Int4, Op::Series),
-    ("generate_series", &[Int4, Int4, Int4], Int4, Op::Series),
-    ("generate_series", &[Int8, Int8], Int8, Op::Series),
-    ("generate_series", &[Int8, Int8, Int8], Int8, Op::Series),
-    ("generate_series", &[NUMERIC, NUMERIC], NUMERIC, Op::Missing),
-    ("generate_series", &[NUMERIC, NUMERIC, NUMERIC], NUMERIC, Op::Missing),
-    // The third one is an interval in PostgreSQL.
-    ("generate_series", &[Timestamp, Timestamp, Unknown], Timestamp, Op::Missing),
-    ("generate_series", &[Timestamptz, Timestamptz, Unknown], Timestamptz, Op::Missing),
-];
 
 fn is_time(kind: Type) -> bool {
     matches!(kind, Date | Timestamp | Timestamptz)
@@ -675,12 +665,9 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn typed(&mut self, expr: &Expr) -> Result<Typed, Error> {
         let at = expr.at;
-        let truth = |exp| Ok(Typed::new(exp, Bool, at));
-        // The word NOT belongs to some operations, and always turns their answer round.
-        let unless = |not: bool, exp| truth(if not { Exp::Call(Op::Not, vec![exp]) } else { exp });
         match &expr.node {
             Node::Null => Ok(Typed::new(Exp::value(Value::Null), Unknown, at)),
-            Node::Bool(yes) => truth(Exp::value(Value::Flag(*yes))),
+            Node::Bool(yes) => Ok(Typed::new(Exp::value(Value::Flag(*yes)), Bool, at)),
             Node::Int(number) => {
                 let kind = if i32::try_from(*number).is_ok() { Int4 } else { Int8 };
                 Ok(Typed::new(Exp::value(Value::Int(*number)), kind, at))
@@ -691,16 +678,31 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Text(text) => Ok(Typed::new(Exp::value(Value::Text(text.clone().into())), Unknown, at)),
             Node::Param(number) => self.param(*number, at),
             Node::Column(table, name) => self.column(table.as_deref(), name),
-            Node::Not(inner) => unless(true, self.condition(inner, "NOT")?),
             Node::Prefix(math, inner) => self.prefix(*math, inner, at),
+            Node::Binary(how, left, right) if !matches!(how, Binary::And | Binary::Or) => {
+                let (left, right) = (self.expr(left)?, self.expr(right)?);
+                self.binary(*how, left, right, at)
+            }
+            Node::Query(select) => self.one_value(select, at),
+            Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
+            Node::Cast(inner, kind) => self.cast(inner, *kind, at),
+            Node::Call(call) => self.single(call, at),
+            _ => self.test(expr),
+        }
+    }
+
+    /// The rest of them, which are true or false. One function for all would take a lot of the stack for each level.
+    fn test(&mut self, expr: &Expr) -> Result<Typed, Error> {
+        let at = expr.at;
+        let truth = |exp| Ok(Typed::new(exp, Bool, at));
+        // The word NOT belongs to some operations, and always turns their answer round.
+        let unless = |not: bool, exp| truth(if not { Exp::Call(Op::Not, vec![exp]) } else { exp });
+        match &expr.node {
+            Node::Not(inner) => unless(true, self.condition(inner, "NOT")?),
             Node::Binary(how @ (Binary::And | Binary::Or), left, right) => {
                 let (op, what) = if *how == Binary::And { (Op::And, "AND") } else { (Op::Or, "OR") };
                 let args = vec![self.condition(left, what)?, self.condition(right, what)?];
                 truth(Exp::Call(op, args))
-            }
-            Node::Binary(how, left, right) => {
-                let (left, right) = (self.expr(left)?, self.expr(right)?);
-                self.binary(*how, left, right, at)
             }
             Node::IsNull(inner, not) => {
                 let inner = self.expr(inner)?;
@@ -736,38 +738,40 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let (query, args) = self.subquery(select, at)?;
                 truth(self.work.subquery(query.without_items(), args, Asks::Exists, select))
             }
-            Node::Query(select) => self.one_value(select, at),
-            Node::Between(inner, low, high, not) => {
-                let (mut inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
-                let (op, first, second) = match not {
-                    false => (Op::And, Binary::GreaterEqual, Binary::LessEqual),
-                    true => (Op::Or, Binary::Less, Binary::Greater),
-                };
-                let copy = self.copy(&inner)?;
-                let first = self.binary(first, copy, low, at)?;
-                // The first bound can have given a parameter its type.
-                if let Exp::Param(number) = inner.exp {
-                    inner.kind = self.work.context.params[number];
-                }
-                let second = self.binary(second, inner, high, at)?;
-                truth(Exp::Call(op, vec![first.exp, second.exp]))
-            }
+            Node::Between(inner, low, high, not) => truth(self.between([inner, low, high], *not, at)?),
             Node::Like(inner, pattern, not, any_case) => {
-                let args = [self.expr(inner)?, self.expr(pattern)?];
-                let operator = [["~~", "~~*"], ["!~~", "!~~*"]][*not as usize][*any_case as usize];
-                if args.iter().any(|arg| arg.kind != Unknown && !arg.kind.is_text()) {
-                    return Err(no_operator(Some(&args[0]), operator, &args[1], at));
-                }
-                let [text, pattern] = args;
-                // The blanks at the end of a char(n) count here, but not those of a pattern.
-                let kind = if matches!(text.kind, Char(_)) { Char(None) } else { Text };
-                let args = vec![self.convert(text, kind)?.exp, self.convert(pattern, Text)?.exp];
-                unless(*not, Exp::Call(Op::Like(*any_case), args))
+                unless(*not, self.like([inner, pattern], *not, *any_case, at)?)
             }
-            Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
-            Node::Cast(inner, kind) => self.cast(inner, *kind, at),
-            Node::Call(call) => self.call(call, at),
+            _ => unreachable!(),
         }
+    }
+
+    fn between(&mut self, parts: [&Expr; 3], not: bool, at: usize) -> Result<Exp, Error> {
+        let [inner, low, high] = parts;
+        let (mut inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
+        let (op, first, second) = match not {
+            false => (Op::And, Binary::GreaterEqual, Binary::LessEqual),
+            true => (Op::Or, Binary::Less, Binary::Greater),
+        };
+        let copy = self.copy(&inner)?;
+        let first = self.binary(first, copy, low, at)?;
+        // The first bound can have given a parameter its type.
+        if let Exp::Param(number) = inner.exp {
+            inner.kind = self.work.context.params[number];
+        }
+        let second = self.binary(second, inner, high, at)?;
+        Ok(Exp::Call(op, vec![first.exp, second.exp]))
+    }
+
+    fn like(&mut self, [text, pattern]: [&Expr; 2], not: bool, any_case: bool, at: usize) -> Result<Exp, Error> {
+        let (text, pattern) = (self.expr(text)?, self.expr(pattern)?);
+        if [&text, &pattern].iter().any(|arg| arg.kind != Unknown && !arg.kind.is_text()) {
+            let operator = [["~~", "~~*"], ["!~~", "!~~*"]][not as usize][any_case as usize];
+            return Err(no_operator(Some(&text), operator, &pattern, at));
+        }
+        // The blanks at the end of a char(n) count here, but not those of a pattern.
+        let kind = if matches!(text.kind, Char(_)) { Char(None) } else { Text };
+        Ok(Exp::Call(Op::Like(any_case), vec![self.convert(text, kind)?.exp, self.convert(pattern, Text)?.exp]))
     }
 
     /// Settles the names of a subquery, and says what it gets from the rows here.
@@ -1119,7 +1123,17 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     // ---- Functions
 
-    fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
+    /// A call where only one value has a place, and not many rows
+    fn single(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
+        let it = self.call(call, at)?;
+        if let Exp::Call(Op::Series, _) = it.exp {
+            return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
+        }
+        Ok(it)
+    }
+
+    /// A call, which can give many rows. Only in FROM they have a place.
+    pub fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let name = &call.name.text[..];
         let is_there = !call.name.is_in("public");
         if is_there && is_aggregate(name) {
@@ -1180,9 +1194,6 @@ impl<'a, 'w> Binder<'a, 'w> {
             ("date_part" | "date_trunc" | "extract", 2..) if args[1].kind == Unknown => {
                 return Err(unclear_function(shown, &args, at));
             }
-            ("generate_series", _) => {
-                return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
-            }
             _ => {}
         }
         if let ("pg_typeof", [it]) = (name, &args[..]) {
@@ -1192,7 +1203,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             kinds.iter().map(|kind| (vec![*kind; *count], *kind, Op::Math(*math, *kind)))
         };
         let numbers = MATH.iter().filter(|function| function.0 == name).flat_map(on);
-        let (args, (_, kind, op)) = self.choose(ways(FUNCTIONS, name).chain(numbers).collect(), shown, args, at)?;
+        let own = FUNCTIONS.iter().filter(|function| function.0 == name);
+        let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
+        let (args, (_, kind, op)) = self.choose(own.chain(numbers).collect(), shown, args, at)?;
         Ok(match op {
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
             _ => Typed::call(op, args, kind, at),
@@ -1217,7 +1230,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// Finds the function for these arguments as PostgreSQL does: the most types that are right already, and
     /// then text, double precision and timestamptz before others of their kind.
-    pub fn choose(
+    fn choose(
         &mut self,
         mut ways: Vec<Way>,
         name: &str,

@@ -9,6 +9,8 @@ of those before it, from 0.1.0 on.
 - **Many clients**: statements that only read run side by side, each on a processor core of its own. A SELECT outside a
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
   they tell of something that isn't there yet.
+- **Queries**: any function can stand in FROM, as in `FROM current_schema()`. It can use the columns on its left, and
+  `WITH ORDINALITY` numbers its rows.
 
 ## 0.2.0
 

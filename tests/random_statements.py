@@ -780,6 +780,10 @@ class Writer:
         for place, (name, table) in enumerate(zip("xyz", tables)):
             if table not in tables[:place] and self.some(0.15):
                 source, columns, name = f"public.{table.name}", table.columns, f"public.{table.name}"
+            elif self.some(0.15):
+                outer, self.scope = self.scope, everything
+                source, columns = self.function(name)
+                self.scope = outer
             else:
                 source, columns = self.source(table, name)
             here = [(f"{name}.{column}", kind) for column, kind in columns]
@@ -797,6 +801,21 @@ class Writer:
         limit = f" LIMIT {rng.randint(1, 9)}" if order and self.some(0.4) else ""
         where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
         return Step(f"SELECT {', '.join(items)} FROM{text}{where}{order}{limit}", keys=keys)
+
+    def function(self, alias):
+        """A function in FROM, which can use what stands on its left"""
+        kind = self.rng.choice(["integer", "bigint", "numeric", "text", "date", "boolean"])
+        text = f"coalesce({self.safe(kind, 1)}, {self.literal(kind)})"
+        if self.some(0.5):
+            text, kind = f"generate_series({self.rng.randint(0, 2)}, {self.atom('integer')} % 5)", "integer"
+        columns = [(alias, kind)]
+        if self.some(0.3):
+            text += " WITH ORDINALITY"
+            columns.append(("ordinality", "bigint"))
+        if self.some(0.3):
+            columns[0] = ("v", kind)
+            alias += " (v)"
+        return f"{text} {alias}", columns
 
     def source(self, table, alias):
         """A table, a subquery that gives some of its rows, or other rows of its kind. Its columns may get new names."""

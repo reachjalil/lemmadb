@@ -104,7 +104,7 @@ const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
     for no key update|for share|for update|foreign key|full|include (|inherits (|initially|\
     lateral|natural|no inherit|not deferrable|not enforced|of|on commit|on constraint|only|over|overriding|\
     partition|references|right|rows from|symmetric|tablesample|tablespace|using|variadic|window|\
-    with (|with ordinality|with ties|within group|without oids";
+    with (|with ties|within group|without oids";
 
 /// Where a value could stand
 const VALUES: &str = "all (|any (|array|current_role|current_time|grouping (|json_array (|\
@@ -1188,14 +1188,15 @@ impl Parser<'_> {
     }
 
     fn source(&mut self) -> Parsed<Source> {
-        self.without("json_table (|lateral|rows from|xmltable (")?;
+        self.without("json_table (|lateral (|rows from|xmltable (")?;
+        // A function sees what stands on its left without this word too.
+        let is_lateral = self.eat("lateral");
         let from = if self.opens_query() {
             From::Query(self.query(true)?)
         } else if self.is("(") {
             return self.refuse("a join in parentheses");
-        } else if self.opens_call() {
-            let name = self.name_in(OWN, Class::Function)?;
-            From::Call(name, if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? })
+        } else if is_lateral || self.opens_call() || self.is(BARE) || self.is(VALUES) {
+            From::Call(self.called()?, self.eat("with ordinality"))
         } else {
             let table = self.table()?;
             // With the tables that inherit from it, of which there are none here
@@ -1214,6 +1215,19 @@ impl Parser<'_> {
         };
         let columns = if is_list { self.tuple(one)? } else { Vec::new() };
         Ok(Source { from, alias, columns })
+    }
+
+    /// A call in FROM. An expression that only begins like one can't stand there.
+    fn called(&mut self) -> Parsed<Box<Call>> {
+        if self.is("cast (") {
+            return self.refuse("CAST in FROM");
+        }
+        let start = self.next;
+        if let Node::Call(call) = self.column_or_call()?.node {
+            return Ok(call);
+        }
+        self.next = start + 1;
+        Err(self.unexpected())
     }
 
     fn group(&mut self) -> Parsed<Expr> {

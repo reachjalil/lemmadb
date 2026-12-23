@@ -297,7 +297,7 @@ impl Display for Source {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match &self.from {
             From::Table(name) => name.fmt(out)?,
-            From::Call(name, args) => write!(out, "{name}({})", list(args))?,
+            From::Call(call, is_counted) => write!(out, "{call}{}", when(*is_counted, " WITH ORDINALITY"))?,
             From::Query(select) => write!(out, "({select})")?,
             From::Set(kind, is_all, parts) => {
                 let parts: Vec<String> = parts.iter().map(|part| format!("({part})")).collect();

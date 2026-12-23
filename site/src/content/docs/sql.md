@@ -184,6 +184,16 @@ SELECT c.name, x.visits
   FROM city c JOIN (VALUES ('Rome', 3), ('Oslo', 1)) AS x (town, visits) ON x.town = c.name;
 ```
 
+A function can stand in `FROM` as well. Its column is called like the function, or like the alias if it has one. It can use the columns of all that stands on its left, and `WITH ORDINALITY` behind it numbers its rows:
+
+```sql run
+SELECT * FROM current_schema();
+SELECT code, n, letter
+  FROM country, generate_series(1, length(code)) AS n, substr(code, n, 1) AS letter
+  WHERE name = 'Italy';
+SELECT * FROM generate_series(10, 30, 10) WITH ORDINALITY AS g (value, place);
+```
+
 ## Transactions
 
 ```sql run

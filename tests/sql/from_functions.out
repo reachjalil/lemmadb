@@ -1,0 +1,497 @@
+-- Functions in FROM, which give one row there, or several like generate_series.
+CREATE TABLE t (id int PRIMARY KEY, n int, name text);
+INSERT INTO t VALUES (1, 2, 'one'), (2, 3, 'two'), (3, NULL, 'three'), (4, 0, NULL);
+-- The column is called like the function, or like the alias
+SELECT * FROM current_schema();
+ current_schema 
+----------------
+ public
+(1 row)
+
+SELECT * FROM current_database();
+ current_database 
+------------------
+ postgres
+(1 row)
+
+SELECT * FROM current_schema() AS s;
+   s    
+--------
+ public
+(1 row)
+
+SELECT s.s, s FROM current_schema() s;
+   s    |   s    
+--------+--------
+ public | public
+(1 row)
+
+SELECT s.current_schema FROM current_schema() s;
+ERROR:  42703: column s.current_schema does not exist
+LINE 1: SELECT s.current_schema FROM current_schema() s;
+               ^
+SELECT x FROM upper('a') AS t(x);
+ x 
+---
+ A
+(1 row)
+
+SELECT * FROM upper('a') AS t(x, y);
+ERROR:  42P10: table "t" has 1 columns available but 2 columns specified
+SELECT upper, upper.upper, upper.* FROM upper('a');
+ upper | upper | upper 
+-------+-------+-------
+ A     | A     | A
+(1 row)
+
+SELECT upper.x FROM upper('a');
+ERROR:  42703: column upper.x does not exist
+LINE 1: SELECT upper.x FROM upper('a');
+               ^
+SELECT upper FROM pg_catalog.upper('a');
+ upper 
+-------
+ A
+(1 row)
+
+SELECT pg_catalog.upper.upper FROM pg_catalog.upper('a');
+ERROR:  42P01: invalid reference to FROM-clause entry for table "upper"
+LINE 1: SELECT pg_catalog.upper.upper FROM pg_catalog.upper('a');
+               ^
+DETAIL:  There is an entry for table "upper", but it cannot be referenced from this part of the query.
+SELECT * FROM public.upper('a');
+ERROR:  42883: function public.upper(unknown) does not exist
+LINE 1: SELECT * FROM public.upper('a');
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM public.generate_series(1, 2);
+ERROR:  42883: function public.generate_series(integer, integer) does not exist
+LINE 1: SELECT * FROM public.generate_series(1, 2);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT generate_series.a FROM generate_series(1, 2) AS g(a);
+ERROR:  42P01: missing FROM-clause entry for table "generate_series"
+LINE 1: SELECT generate_series.a FROM generate_series(1, 2) AS g(a);
+               ^
+SELECT x IS NOT NULL AS is_there, pg_typeof(x) FROM now() AS t(x);
+ is_there |        pg_typeof         
+----------+--------------------------
+ t        | timestamp with time zone
+(1 row)
+
+SELECT a + 1 AS more FROM abs(-5) a WHERE a > 3;
+ more 
+------
+    6
+(1 row)
+
+SELECT * FROM abs(-5) a WHERE a > 5;
+ a 
+---
+(0 rows)
+
+SELECT upper, count(*) FROM upper('a') GROUP BY upper ORDER BY upper;
+ upper | count 
+-------+-------
+ A     |     1
+(1 row)
+
+SELECT * FROM upper('a') UNION SELECT * FROM upper('b') ORDER BY 1;
+ upper 
+-------
+ A
+ B
+(2 rows)
+
+SELECT * FROM random() WHERE random IS NULL;
+ random 
+--------
+(0 rows)
+
+-- What has a grammar of its own can stand there too
+SELECT * FROM current_schema;
+ current_schema 
+----------------
+ public
+(1 row)
+
+SELECT * FROM current_user WHERE false;
+ current_user 
+--------------
+(0 rows)
+
+SELECT * FROM current_catalog AS c;
+    c     
+----------
+ postgres
+(1 row)
+
+SELECT count(*) FROM current_date AS d(x), current_timestamp AS n(x) WHERE d.x <= n.x;
+ count 
+-------
+     1
+(1 row)
+
+SELECT * FROM coalesce(1, 2);
+ coalesce 
+----------
+        1
+(1 row)
+
+SELECT * FROM greatest(1, 2), least(1, 2) l, nullif(1, 2);
+ greatest | l | nullif 
+----------+---+--------
+        2 | 1 |      1
+(1 row)
+
+SELECT * FROM extract(year FROM date '2020-01-01');
+ extract 
+---------
+    2020
+(1 row)
+
+SELECT * FROM position('a' IN 'ba') AS p, substring('abc' FROM 2), trim(' a ') WHERE p = 2;
+ p | substring | btrim 
+---+-----------+-------
+ 2 | bc        | a
+(1 row)
+
+SELECT * FROM "current_user" ();
+ current_user 
+--------------
+ postgres
+(1 row)
+
+SELECT * FROM "current_user";
+ERROR:  42P01: relation "current_user" does not exist
+LINE 1: SELECT * FROM "current_user";
+                      ^
+SELECT * FROM current_user();
+ERROR:  42601: syntax error at or near "("
+LINE 1: SELECT * FROM current_user();
+                                  ^
+SELECT * FROM now;
+ERROR:  42P01: relation "now" does not exist
+LINE 1: SELECT * FROM now;
+                      ^
+SELECT * FROM int4 '1';
+ERROR:  42601: syntax error at or near "'1'"
+LINE 1: SELECT * FROM int4 '1';
+                           ^
+SELECT * FROM exists (SELECT 1);
+ERROR:  42601: syntax error at or near "("
+LINE 1: SELECT * FROM exists (SELECT 1);
+                             ^
+SELECT * FROM CASE WHEN true THEN 1 END;
+ERROR:  42601: syntax error at or near "CASE"
+LINE 1: SELECT * FROM CASE WHEN true THEN 1 END;
+                      ^
+SELECT * FROM 1;
+ERROR:  42601: syntax error at or near "1"
+LINE 1: SELECT * FROM 1;
+                      ^
+-- WITH ORDINALITY gives the rows numbers
+SELECT * FROM length('abc') WITH ORDINALITY;
+ length | ordinality 
+--------+------------
+      3 |          1
+(1 row)
+
+SELECT * FROM length('abc') WITH ORDINALITY AS l;
+ l | ordinality 
+---+------------
+ 3 |          1
+(1 row)
+
+SELECT * FROM length('abc') WITH ORDINALITY AS l(a, b);
+ a | b 
+---+---
+ 3 | 1
+(1 row)
+
+SELECT * FROM length('abc') WITH ORDINALITY AS l(a, b, c);
+ERROR:  42P10: table "l" has 2 columns available but 3 columns specified
+SELECT g, ordinality, g.ordinality * 2 AS twice FROM generate_series(5, 7) WITH ORDINALITY AS g;
+ g | ordinality | twice 
+---+------------+-------
+ 5 |          1 |     2
+ 6 |          2 |     4
+ 7 |          3 |     6
+(3 rows)
+
+SELECT * FROM generate_series(7, 1, -2) WITH ORDINALITY AS g(v, n) WHERE v < 6 ORDER BY n DESC LIMIT 2;
+ v | n 
+---+---
+ 1 | 4
+ 3 | 3
+(2 rows)
+
+SELECT pg_typeof(ordinality) FROM generate_series(5, 7) WITH ORDINALITY LIMIT 1;
+ pg_typeof 
+-----------
+ bigint
+(1 row)
+
+SELECT * FROM t WITH ORDINALITY;
+ERROR:  42601: syntax error at or near "WITH"
+LINE 1: SELECT * FROM t WITH ORDINALITY;
+                        ^
+-- Beside tables
+SELECT id, s FROM t, current_schema() s ORDER BY id;
+ id |   s    
+----+--------
+  1 | public
+  2 | public
+  3 | public
+  4 | public
+(4 rows)
+
+SELECT id, a FROM t LEFT JOIN abs(-2) AS a ON a = n ORDER BY id;
+ id | a 
+----+---
+  1 | 2
+  2 |  
+  3 |  
+  4 |  
+(4 rows)
+
+SELECT id, a FROM abs(-2) AS a LEFT JOIN t ON a = n ORDER BY id;
+ id | a 
+----+---
+  1 | 2
+(1 row)
+
+SELECT id, a FROM t JOIN abs(-2) AS a ON a = n;
+ id | a 
+----+---
+  1 | 2
+(1 row)
+
+SELECT * FROM abs(-2), abs(-3);
+ERROR:  42712: table name "abs" specified more than once
+SELECT * FROM abs(-2) a, upper('x') a;
+ERROR:  42712: table name "a" specified more than once
+SELECT count(DISTINCT r) FROM t, random() AS r;
+ count 
+-------
+     1
+(1 row)
+
+-- With what stands on their left
+SELECT id, a FROM t, abs(n - 3) AS a ORDER BY id;
+ id | a 
+----+---
+  1 | 1
+  2 | 0
+  3 |  
+  4 | 3
+(4 rows)
+
+SELECT id, g FROM t, generate_series(1, t.n) AS g ORDER BY id, g;
+ id | g 
+----+---
+  1 | 1
+  1 | 2
+  2 | 1
+  2 | 2
+  2 | 3
+(5 rows)
+
+SELECT id, g, i FROM t, generate_series(n, 1, -1) WITH ORDINALITY AS g(g, i) WHERE i < 3 ORDER BY id, i;
+ id | g | i 
+----+---+---
+  1 | 2 | 1
+  1 | 1 | 2
+  2 | 3 | 1
+  2 | 2 | 2
+(4 rows)
+
+SELECT id, g FROM t LEFT JOIN generate_series(1, n) AS g ON g > 1 ORDER BY id, g;
+ id | g 
+----+---
+  1 | 2
+  2 | 2
+  2 | 3
+  3 |  
+  4 |  
+(5 rows)
+
+SELECT id, g FROM t LEFT JOIN generate_series(1, n) AS g ON true WHERE g IS NULL OR g > 2 ORDER BY id;
+ id | g 
+----+---
+  2 | 3
+  3 |  
+  4 |  
+(3 rows)
+
+SELECT a.id, b.id AS other, s FROM t a JOIN t b ON a.n = b.id, concat(a.name, b.name) s WHERE s <> 'one' ORDER BY 1;
+ id | other |    s     
+----+-------+----------
+  1 |     2 | onetwo
+  2 |     3 | twothree
+(2 rows)
+
+SELECT a, b, c FROM generate_series(1, 2) a, generate_series(a, 2) b, generate_series(a, b) c ORDER BY 1, 2, 3;
+ a | b | c 
+---+---+---
+ 1 | 1 | 1
+ 1 | 2 | 1
+ 1 | 2 | 2
+ 2 | 2 | 2
+(4 rows)
+
+SELECT id, u FROM t, LATERAL upper(name) AS u WHERE u = 'TWO';
+ id |  u  
+----+-----
+  2 | TWO
+(1 row)
+
+SELECT id, count(g), sum(g) FROM t LEFT JOIN generate_series(1, n) g ON true GROUP BY id ORDER BY id;
+ id | count | sum 
+----+-------+-----
+  1 |     2 |   3
+  2 |     3 |   6
+  3 |     0 |    
+  4 |     0 |    
+(4 rows)
+
+SELECT * FROM abs(t.n), t;
+ERROR:  42P01: missing FROM-clause entry for table "t"
+LINE 1: SELECT * FROM abs(t.n), t;
+                          ^
+SELECT * FROM t, abs(nothing);
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT * FROM t, abs(nothing);
+                             ^
+SELECT * FROM t JOIN abs(id) ON abs = u.id;
+ERROR:  42P01: missing FROM-clause entry for table "u"
+LINE 1: SELECT * FROM t JOIN abs(id) ON abs = u.id;
+                                              ^
+SELECT * FROM LATERAL t;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT * FROM LATERAL t;
+                               ^
+-- With what stands around a subquery
+SELECT id FROM t WHERE EXISTS (SELECT 1 FROM abs(t.n) AS a WHERE a = 2);
+ id 
+----
+  1
+(1 row)
+
+SELECT id, (SELECT a FROM abs(t.n) AS a) AS a, (SELECT count(*) FROM generate_series(1, t.n)) FROM t ORDER BY id;
+ id | a | count 
+----+---+-------
+  1 | 2 |     2
+  2 | 3 |     3
+  3 |   |     0
+  4 | 0 |     0
+(4 rows)
+
+SELECT id, (SELECT sum(b.n + g) FROM t b, generate_series(b.id, a.id) g WHERE b.n > 0) FROM t a ORDER BY id;
+ id | sum 
+----+-----
+  1 |   3
+  2 |  12
+  3 |  23
+  4 |  36
+(4 rows)
+
+UPDATE t SET n = (SELECT max(g) FROM generate_series(1, t.id) AS g) WHERE n IS NULL RETURNING *;
+ id | n | name  
+----+---+-------
+  3 | 3 | three
+(1 row)
+
+INSERT INTO t SELECT g, a FROM generate_series(5, 6) AS g, abs(g - 10) AS a RETURNING *;
+ id | n | name 
+----+---+------
+  5 | 5 | 
+  6 | 4 | 
+(2 rows)
+
+DELETE FROM t WHERE id IN (SELECT * FROM abs(-6)) RETURNING id;
+ id 
+----
+  6
+(1 row)
+
+DELETE FROM abs(-7);
+ERROR:  42601: syntax error at or near "("
+LINE 1: DELETE FROM abs(-7);
+                       ^
+-- Errors
+SELECT * FROM count(*);
+ERROR:  42803: aggregate functions are not allowed in functions in FROM
+LINE 1: SELECT * FROM count(*);
+                      ^
+SELECT * FROM abs(sum(1));
+ERROR:  42803: aggregate functions are not allowed in functions in FROM
+LINE 1: SELECT * FROM abs(sum(1));
+                          ^
+SELECT * FROM sum(DISTINCT 1);
+ERROR:  42803: aggregate functions are not allowed in functions in FROM
+LINE 1: SELECT * FROM sum(DISTINCT 1);
+                      ^
+SELECT * FROM upper(DISTINCT 'a');
+ERROR:  42809: DISTINCT specified, but upper is not an aggregate function
+LINE 1: SELECT * FROM upper(DISTINCT 'a');
+                      ^
+SELECT * FROM generate_series(DISTINCT 1, 2);
+ERROR:  42809: DISTINCT specified, but generate_series is not an aggregate function
+LINE 1: SELECT * FROM generate_series(DISTINCT 1, 2);
+                      ^
+SELECT * FROM upper(*);
+ERROR:  42883: function upper() does not exist
+LINE 1: SELECT * FROM upper(*);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM upper();
+ERROR:  42883: function upper() does not exist
+LINE 1: SELECT * FROM upper();
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM upper(1);
+ERROR:  42883: function upper(integer) does not exist
+LINE 1: SELECT * FROM upper(1);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM nothing(1, 'a');
+ERROR:  42883: function nothing(integer, unknown) does not exist
+LINE 1: SELECT * FROM nothing(1, 'a');
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM pg_catalog.nothing();
+ERROR:  42883: function pg_catalog.nothing() does not exist
+LINE 1: SELECT * FROM pg_catalog.nothing();
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM abs('a');
+ERROR:  22P02: invalid input syntax for type double precision: "a"
+LINE 1: SELECT * FROM abs('a');
+                          ^
+SELECT * FROM abs(1 / 0);
+ERROR:  22012: division by zero
+SELECT * FROM t, abs(1 / n) ORDER BY id;
+ERROR:  22012: division by zero
+SELECT * FROM generate_series(1, 2, 0);
+ERROR:  22023: step size cannot equal zero
+SELECT * FROM generate_series('a', 2);
+ERROR:  22P02: invalid input syntax for type integer: "a"
+LINE 1: SELECT * FROM generate_series('a', 2);
+                                      ^
+SELECT * FROM lower(x) AS x;
+ERROR:  42703: column "x" does not exist
+LINE 1: SELECT * FROM lower(x) AS x;
+                            ^
+PREPARE called (int) AS SELECT * FROM abs($1) AS a, generate_series(a, $1) AS b;
+EXECUTE called(2);
+ a | b 
+---+---
+ 2 | 2
+(1 row)
+
+EXECUTE called(-2);
+ a | b 
+---+---
+(0 rows)
+

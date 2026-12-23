@@ -648,13 +648,14 @@ impl Random {
                     Node::AnyQuery(how, one, query, is_so),
                 ])
             }
-            _ => {
-                let args = if flag { vec![] } else { self.some(1, |random| random.expr(depth)) };
-                let star = args.is_empty() && not;
-                let name = self.name_in(&["public", "pg_catalog"]);
-                Node::Call(Box::new(Call { name, distinct: !args.is_empty() && not, args, star }))
-            }
+            _ => Node::Call(self.call(depth)),
         }
+    }
+
+    fn call(&mut self, depth: usize) -> Box<Call> {
+        let args = if self.flag() { vec![] } else { self.some(1, |random| random.expr(depth)) };
+        let (name, not) = (self.name_in(&["public", "pg_catalog"]), self.flag());
+        Box::new(Call { name, distinct: !args.is_empty() && not, star: args.is_empty() && not, args })
     }
 
     fn table(&mut self) -> CreateTable {
@@ -747,7 +748,7 @@ impl Random {
         let mut from = self.some(0, |random| {
             let kind = random.one_of(&[JoinKind::Comma, JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
             let from = match random.below(5) {
-                0 | 1 => From::Call(random.name_in(&["pg_catalog"]), random.some(0, |r| r.expr(1))),
+                0 | 1 => From::Call(random.call(1), random.flag()),
                 2 => From::Query(Box::new(random.select())),
                 _ => From::Table(random.table_name()),
             };

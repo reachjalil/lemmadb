@@ -339,8 +339,8 @@ pub struct Source {
 #[derive(Clone, Debug, PartialEq)]
 pub enum From {
     Table(Name),
-    /// `generate_series(1, 10)`
-    Call(Name, Vec<Expr>),
+    /// `generate_series(1, 10)`, or any other function. The flag is for WITH ORDINALITY.
+    Call(Box<Call>, bool),
     /// `(SELECT ...)`
     Query(Box<Select>),
     /// `SELECT ... UNION SELECT ...`, or with ALL if the flag is set

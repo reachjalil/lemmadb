@@ -4,7 +4,7 @@
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::ast::{self, Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
-use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain, ways};
+use super::bind::{Aggregate, Binder, Source, Total, Typed, float, plain};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::run::{Row, Work};
@@ -130,14 +130,16 @@ struct Hashed {
 enum Others<'t> {
     /// An index of this table finds them, with a question for each
     Asked(&'t Table, Vec<Pred>),
+    /// This function gives them, and needs the row on the left for it
+    Called(&'t Exp, bool),
     /// They are here, by what they have to equal, and so is that for each row on the left. A NULL equals nothing.
     Kept(Rc<Hashed>, Vec<Option<Vec<u8>>>),
 }
 
 enum Reads {
     Table(Arc<Table>),
-    /// `generate_series` with its arguments
-    Series(Vec<Exp>),
+    /// The name of a function, the call of it, and whether its rows get numbers
+    Call(String, Exp, bool),
     /// A subquery
     Query(Box<Query>),
     /// The queries that UNION, INTERSECT or EXCEPT puts together, and whether it has ALL
@@ -150,7 +152,7 @@ impl Reads {
     fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
         match self {
             Reads::Table(_) => false,
-            Reads::Series(args) => args.iter().any(|arg| arg.has(&test)),
+            Reads::Call(_, call, _) => call.has(&test),
             Reads::Query(query) => query.has(test),
             Reads::Set(_, _, parts) => parts.iter().any(|part| part.query.has(test)),
             Reads::Values(rows) => rows.iter().flatten().any(|exp| exp.has(&test)),
@@ -366,18 +368,13 @@ fn source(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, In
             let columns = columns_of(&table);
             (&name.text[..], Reads::Table(table), columns)
         }
-        From::Call(name, _) if name.text != "generate_series" => {
-            return Err(Error::unsupported("a function other than generate_series in FROM").at(name.at));
-        }
-        From::Call(name, args) => {
-            let mut binder = Binder::new(before, work, "functions in FROM");
-            let args = args.iter().map(|arg| binder.expr(arg)).collect::<Result<Vec<Typed>, _>>()?;
-            if args.iter().any(|arg| !arg.exp.is_fixed() && !matches!(arg.exp, Exp::Param(_))) {
-                return Err(Error::unsupported("a function in FROM that reads another table").at(name.at));
-            }
-            let (args, (_, kind, _)) = binder.choose(ways(SERIES, &name.text).collect(), &name.text, args, name.at)?;
-            let label = alias.as_ref().unwrap_or(name);
-            (&name.text[..], Reads::Series(args), vec![column(&label.text, kind)])
+        From::Call(call, is_counted) => {
+            let own = &call.name.text[..];
+            let mut it = Binder::new(before, work, "functions in FROM").call(call, call.name.at)?;
+            plain(&mut it.exp);
+            let mut columns = vec![column(alias.as_ref().map_or(own, |alias| &alias.text), it.kind)];
+            columns.extend(is_counted.then(|| column("ordinality", Type::Int8)));
+            (own, Reads::Call(own.to_string(), it.exp, *is_counted), columns)
         }
         From::Query(select) => {
             let query = bind(work, select, false)?.0;
@@ -857,7 +854,7 @@ fn scan_lines(
     indexes: &[&Index],
     (key, rest): (Vec<&Condition>, Vec<&Condition>),
 ) -> Vec<String> {
-    let label = if name == table.name { name.to_string() } else { format!("{} {name}", table.name) };
+    let label = label(&table.name, name);
     let names: Vec<&str> = indexes.iter().map(|index| &index.name[..]).collect();
     let mut lines = vec![match names[..] {
         [] => format!("Seq Scan on {label}"),
@@ -866,6 +863,16 @@ fn scan_lines(
     lines.extend(line("Index Cond", &key));
     lines.extend(line("Filter", &rest));
     lines
+}
+
+/// What EXPLAIN says about calling a function in FROM
+fn call_lines(own: &str, name: &str, conditions: &[&Condition]) -> Vec<String> {
+    [vec![format!("Function Scan on {}", label(own, name))], line("Filter", conditions)].concat()
+}
+
+/// The own name of what is read, and its other one if it has one
+fn label(own: &str, name: &str) -> String {
+    if name == own { name.to_string() } else { format!("{own} {name}") }
 }
 
 fn group_lines(select: &Select) -> Vec<String> {
@@ -1089,14 +1096,9 @@ impl Work<'_> {
                 let rows = self.fetch(table, &source.name, conditions, source.first, most)?;
                 Ok(rows.into_iter().map(|(_, row)| row).collect())
             }
-            Reads::Series(args) => {
-                let name = if source.hidden.is_some() { format!(" {}", source.name) } else { String::new() };
-                self.step(|| {
-                    let mut lines = vec![format!("Function Scan on generate_series{name}")];
-                    lines.extend(line("Filter", conditions));
-                    lines
-                });
-                self.series(args, &alone(), most)
+            Reads::Call(own, call, is_counted) => {
+                self.step(|| call_lines(own, &source.name, conditions));
+                self.called(call, *is_counted, &[], &alone(), most)
             }
             Reads::Query(inner) => {
                 let rows = self.query(inner)?;
@@ -1188,7 +1190,7 @@ impl Work<'_> {
         }
         let steps = self.steps();
         let others = self.others(query, at, &left)?;
-        let is_asked = matches!(others, Others::Asked(..));
+        let is_asked = !matches!(others, Others::Kept(..));
         let tests = query.conditions(at, if is_asked { &BEFORE } else { &[Use::Pair] });
         let after = query.conditions(at, &[Use::After]);
         if let Others::Kept(hashed, keys) = &others
@@ -1206,6 +1208,10 @@ impl Work<'_> {
                 Others::Kept(hashed, keys) => hashed.with(&keys[number]),
                 Others::Asked(table, preds) => {
                     asked = self.matching(table, &preds[number]).into_iter().map(|(_, row)| row).collect();
+                    &asked
+                }
+                Others::Called(call, is_counted) => {
+                    asked = self.called(call, *is_counted, &row, &[], usize::MAX)?;
                     &asked
                 }
             };
@@ -1256,6 +1262,12 @@ impl Work<'_> {
             && let Some(preds) = self.lookups(query, at, table, left)?
         {
             return Ok(Others::Asked(table, preds));
+        }
+        if let Reads::Call(own, call, is_counted) = &query.inputs[at].from
+            && call.has(&|part| matches!(part, Exp::Column(_)))
+        {
+            self.step(|| call_lines(own, &query.sources[at].name, &query.conditions(at, &BEFORE)));
+            return Ok(Others::Called(call, *is_counted));
         }
         let first = query.sources[at].first;
         let equal = query.conditions(at, &[Use::Equal]);
@@ -1370,10 +1382,10 @@ fn shifted(exp: &Exp, first: usize) -> Exp {
 
 /// The first number that `generate_series` gives, the step to the next one, and how many there are. There are none
 /// if an argument is NULL. The distance between two bigints can be too large for a third one.
-fn series(args: &[Exp], work: &Work) -> Result<(i128, i128, i128), Error> {
+fn series(args: &[Exp], left: &[Value], work: &Work) -> Result<(i128, i128, i128), Error> {
     let mut numbers = Vec::new();
     for arg in args {
-        match arg.eval(&[], work)? {
+        match arg.eval(left, work)? {
             Value::Int(number) => numbers.push(i128::from(number)),
             _ => return Ok((0, 1, 0)),
         }
@@ -1585,12 +1597,24 @@ impl Work<'_> {
         Ok(kept)
     }
 
-    /// The rows of `generate_series` that meet all conditions
-    fn series(&self, args: &[Exp], conditions: &[Exp], most: usize) -> Result<Vec<Row>, Error> {
-        let (start, step, count) = series(args, self)?;
+    /// The rows of a function in FROM that meet all conditions. It can use the row on its left.
+    fn called(
+        &self,
+        call: &Exp,
+        is_counted: bool,
+        left: &[Value],
+        conditions: &[Exp],
+        most: usize,
+    ) -> Result<Vec<Row>, Error> {
+        let numbers = if let Exp::Call(Op::Series, args) = call { Some(series(args, left, self)?) } else { None };
         let mut rows = Vec::new();
-        for at in 0..count {
-            let row = vec![Value::Int((start + at * step) as i64)];
+        for at in 0..numbers.map_or(1, |(_, _, count)| count) {
+            let mut row = Row::with_capacity(1 + usize::from(is_counted));
+            row.push(match numbers {
+                Some((start, step, _)) => Value::Int((start + at * step) as i64),
+                None => call.eval(left, self)?,
+            });
+            row.extend(is_counted.then_some(Value::Int(at as i64 + 1)));
             if are_true(conditions, &row, self)? {
                 self.makes(bytes_of(&row))?;
                 rows.push(row);
