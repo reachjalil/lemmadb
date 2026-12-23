@@ -1328,8 +1328,18 @@ class Writer:
                 f"SELECT current_setting('{name}'), set_config('{name}', {text}, false), current_setting('{name}')",
                 f"SELECT set_config('{name}', {text}, false), (SELECT current_setting('{name}', true))",
                 f"SELECT (SELECT set_config('{name}', {text}, NULL)) FROM generate_series(1, {self.rng.randint(0, 2)})",
-                "CREATE SCHEMA IF NOT EXISTS public", "DROP SCHEMA IF EXISTS other CASCADE", "DROP SCHEMA other"]
+                "CREATE SCHEMA IF NOT EXISTS public", "DROP SCHEMA IF EXISTS other CASCADE", "DROP SCHEMA other",
+                self.misspelled()]
         return Step(self.rng.choice(ways))
+
+    def misspelled(self):
+        """A column of one or two tables with another letter in its name, for the hint which one was meant"""
+        tables = list(zip("xy", self.rng.choices(self.tables, k=self.rng.randint(1, 2))))
+        name = self.rng.choice([name for _, table in tables for name, _ in table.columns])
+        at = self.rng.randint(0, len(name))
+        name = name[:at] + self.rng.choice("abcdem") + name[at + self.rng.randint(0, 1):]
+        front = self.rng.choice(["", "", *(f"{alias}." for alias, _ in tables)])
+        return f"SELECT {front}{name} FROM {', '.join(f'{table.name} {alias}' for alias, table in tables)} LIMIT 0"
 
     def hidden(self):
         """A statement while a table is only found if its schema is in front of its name"""

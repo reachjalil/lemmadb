@@ -688,6 +688,41 @@ fn unclear_function(name: &str, args: &[Typed], at: usize) -> Error {
         .at(at)
 }
 
+/// How many letters have to be changed, added or left out to make one name of the other
+fn distance(one: &str, other: &str) -> usize {
+    let mut least: Vec<usize> = (0..=other.chars().count()).collect();
+    for (at, letter) in one.chars().enumerate() {
+        let mut before = mem::replace(&mut least[0], at + 1);
+        for (place, wanted) in other.chars().enumerate() {
+            let changed = before + usize::from(letter != wanted);
+            before = least[place + 1];
+            least[place + 1] = changed.min(before + 1).min(least[place] + 1);
+        }
+    }
+    least[least.len() - 1]
+}
+
+/// PostgreSQL's hint for a column that isn't there, if one or two are more like it than all others. No more than three
+/// letters may differ, also those in the name of its table, and no more than half of its own.
+fn similar(sources: &[&Source], table: Option<&Name>, name: &str) -> Option<String> {
+    let (mut least, mut found) = (3, Vec::new());
+    for source in sources.iter().filter(|source| !source.shown().is_empty()) {
+        let before = table.map_or(0, |table| distance(&table.text, &source.name));
+        for column in &source.columns {
+            let own = distance(name, &column.name);
+            if own > name.len() / 2 || before + own > least {
+                continue;
+            }
+            if before + own < least {
+                (least, found) = (before + own, Vec::new());
+            }
+            found.push(format!("\"{}.{}\"", source.shown(), column.name));
+        }
+    }
+    let is_clear = matches!(found.len(), 1 | 2);
+    is_clear.then(|| format!("Perhaps you meant to reference the column {}.", found.join(" or the column ")))
+}
+
 /// The comparison that is true where this one is false
 fn opposite(how: Binary) -> Binary {
     match how {
@@ -1126,6 +1161,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let around = || self.work.context.around.iter().rev();
         let seen: Vec<&Source> = own.iter().chain(around().flat_map(|scope| &scope.sources)).collect();
         let hidden: Vec<&Source> = hidden.iter().chain(around().flat_map(|scope| &scope.barred)).collect();
+        let all: Vec<&Source> = hidden.iter().chain(&seen).copied().collect();
         // Those behind the first ones stand before a query in FROM.
         let hinted = |error: Error, place: usize, what: &str| match place {
             _ if (self.hidden..hidden.len()).contains(&place) => {
@@ -1156,14 +1192,16 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             let error = Error::new("42703", format!("column \"{}\" does not exist", name.text));
             let is_there = |source: &&Source| source.columns.iter().any(|column| column.name == name.text);
-            let Some(place) = hidden.iter().position(is_there) else { return error };
+            let Some(place) = hidden.iter().position(is_there) else {
+                return Error { hint: similar(&all, None, &name.text), ..error };
+            };
             let what = format!("column named \"{}\" in table \"{}\"", name.text, hidden[place].shown());
             return hinted(error.detail(format!("There is a {what}, {elsewhere}")), place, "column");
         };
         if has(table) {
-            return Error::new("42703", format!("column {}.{} does not exist", table.text, name.text));
+            let error = Error::new("42703", format!("column {}.{} does not exist", table.text, name.text));
+            return Error { hint: similar(&all, Some(table), &name.text), ..error };
         }
-        let all: Vec<&Source> = hidden.iter().copied().chain(seen).collect();
         let is_own = table.schema.is_none() || table.is_in("public");
         let is_it =
             |source: &&Source| source.name == table.text || is_own && source.hidden.as_ref() == Some(&table.text);
@@ -1835,6 +1873,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             ("bool_or", [Bool | Unknown]) => (Total::Greatest, Bool, Bool),
             ("string_agg", [Text | Unknown, Text | Unknown]) => (Total::Join, Text, Text),
             ("string_agg", [Bytea | Unknown, Bytea | Unknown]) => (Total::Join, Bytea, Bytea),
+            ("count", []) => {
+                let message = format!("{shown}(*) must be used to call a parameterless aggregate function");
+                return Err(Error::new("42809", message).at(at));
+            }
             _ => return Err(no_function(shown, &args, at)),
         };
         let wanted = if wanted == Unknown { Text } else { wanted };

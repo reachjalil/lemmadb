@@ -107,6 +107,93 @@ ERROR:  42883: function length() does not exist
 LINE 1: SELECT length();
                ^
 HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- If one or two columns are called nearly so, a hint names them.
+SELECT heigt FROM tree;
+ERROR:  42703: column "heigt" does not exist
+LINE 1: SELECT heigt FROM tree;
+               ^
+HINT:  Perhaps you meant to reference the column "tree.height".
+SELECT t.hieght, t.kind FROM tree t;
+ERROR:  42703: column t.hieght does not exist
+LINE 1: SELECT t.hieght, t.kind FROM tree t;
+               ^
+HINT:  Perhaps you meant to reference the column "t.height".
+SELECT knd FROM tree a JOIN tree b USING (id);
+ERROR:  42703: column "knd" does not exist
+LINE 1: SELECT knd FROM tree a JOIN tree b USING (id);
+               ^
+HINT:  Perhaps you meant to reference the column "a.kind" or the column "b.kind".
+SELECT b.knd FROM tree a, tree b;
+ERROR:  42703: column b.knd does not exist
+LINE 1: SELECT b.knd FROM tree a, tree b;
+               ^
+HINT:  Perhaps you meant to reference the column "b.kind".
+SELECT knd FROM tree a, tree b, tree c;
+ERROR:  42703: column "knd" does not exist
+LINE 1: SELECT knd FROM tree a, tree b, tree c;
+               ^
+SELECT xxxheight FROM tree;
+ERROR:  42703: column "xxxheight" does not exist
+LINE 1: SELECT xxxheight FROM tree;
+               ^
+HINT:  Perhaps you meant to reference the column "tree.height".
+SELECT xxxxheight FROM tree;
+ERROR:  42703: column "xxxxheight" does not exist
+LINE 1: SELECT xxxxheight FROM tree;
+               ^
+SELECT kinder FROM tree;
+ERROR:  42703: column "kinder" does not exist
+LINE 1: SELECT kinder FROM tree;
+               ^
+HINT:  Perhaps you meant to reference the column "tree.kind".
+SELECT kinderx FROM tree;
+ERROR:  42703: column "kinderx" does not exist
+LINE 1: SELECT kinderx FROM tree;
+               ^
+HINT:  Perhaps you meant to reference the column "tree.kind".
+SELECT iid, i, idd FROM tree;
+ERROR:  42703: column "iid" does not exist
+LINE 1: SELECT iid, i, idd FROM tree;
+               ^
+HINT:  Perhaps you meant to reference the column "tree.id".
+SELECT i FROM tree;
+ERROR:  42703: column "i" does not exist
+LINE 1: SELECT i FROM tree;
+               ^
+SELECT "Kind" FROM tree;
+ERROR:  42703: column "Kind" does not exist
+LINE 1: SELECT "Kind" FROM tree;
+               ^
+HINT:  Perhaps you meant to reference the column "tree.kind".
+SELECT (SELECT heigt FROM (SELECT 1 AS n) AS q) FROM tree;
+ERROR:  42703: column "heigt" does not exist
+LINE 1: SELECT (SELECT heigt FROM (SELECT 1 AS n) AS q) FROM tree;
+                       ^
+HINT:  Perhaps you meant to reference the column "tree.height".
+SELECT kin FROM (VALUES (1)) AS v (kind);
+ERROR:  42703: column "kin" does not exist
+LINE 1: SELECT kin FROM (VALUES (1)) AS v (kind);
+               ^
+HINT:  Perhaps you meant to reference the column "v.kind".
+UPDATE tree SET height = hight + 1;
+ERROR:  42703: column "hight" does not exist
+LINE 1: UPDATE tree SET height = hight + 1;
+                                 ^
+HINT:  Perhaps you meant to reference the column "tree.height".
+UPDATE tree SET hight = height + 1;
+ERROR:  42703: column "hight" of relation "tree" does not exist
+LINE 1: UPDATE tree SET hight = height + 1;
+                        ^
+DELETE FROM tree WHERE kinds = 'oak' RETURNING id;
+ERROR:  42703: column "kinds" does not exist
+LINE 1: DELETE FROM tree WHERE kinds = 'oak' RETURNING id;
+                               ^
+HINT:  Perhaps you meant to reference the column "tree.kind".
+CREATE TABLE forest (id int, tree int CHECK (trees > 0));
+ERROR:  42703: column "trees" does not exist
+LINE 1: CREATE TABLE forest (id int, tree int CHECK (trees > 0));
+                                                     ^
+HINT:  Perhaps you meant to reference the column "forest.tree".
 -- Case folds unless there are quotes.
 SELECT ID, "id", Tree.Kind FROM TREE;
  id | id | kind 

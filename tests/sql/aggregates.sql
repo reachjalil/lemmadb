@@ -147,3 +147,6 @@ SELECT sum(count(*)) FROM sale;
 SELECT sum(shop) FROM sale;
 SELECT shop FROM sale GROUP BY count(*);
 SELECT count(*) FROM sale GROUP BY 2;
+SELECT count() FROM sale;
+SELECT pg_catalog.count() FROM sale;
+SELECT sum() FROM sale;
