@@ -36,6 +36,7 @@ use ast::{CreateIndex, CreateTable, Isolation, Name, Statement};
 use bind::{Context, now};
 pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
+use catalog::Known;
 pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::copy_value;
@@ -86,6 +87,8 @@ pub struct Connection {
     has_begun: bool,
     /// The engine's transaction, if the next statement needs the same one
     transaction: Option<Transaction>,
+    /// The tables that it has looked up
+    known: Known,
     settings: Settings,
     /// The settings before the transaction, which come back if it fails
     before: Settings,
@@ -142,6 +145,7 @@ impl Connection {
     pub(crate) fn new(store: Arc<Store>, login: Login) -> Connection {
         Connection {
             store,
+            known: Known::default(),
             settings: Settings::of(&login),
             login: Arc::new(login),
             state: State::Idle,
@@ -244,10 +248,11 @@ impl Connection {
             // Nobody keeps what this looks up, so outside of a transaction the snapshot that all share will do.
             let is_whole = self.state == State::Idle;
             let (turn, transaction, is_lent) = self.turn_for(&store, &statement, is_whole)?;
-            let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
+            let known = mem::take(&mut self.known);
+            let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), false);
             let columns = work.bind(&statement).map(|ready| ready.columns().map(<[Column]>::to_vec));
-            let Work { mut turn, context: settled, transaction, .. } = work;
-            context = settled;
+            let Work { mut turn, context: settled, transaction, known, .. } = work;
+            (context, self.known) = (settled, known);
             if is_lent {
                 // All that it has seen was durable before.
                 drop(turn);
@@ -591,7 +596,8 @@ impl Connection {
         }
         let values = Some(call.values.iter().map(copy_value).collect());
         let context = Context::new(self.login.clone(), self.now, call.params.to_vec(), values);
-        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), call.is_alone);
+        let known = mem::take(&mut self.known);
+        let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), call.is_alone);
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
             if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {
@@ -599,7 +605,8 @@ impl Connection {
             }
             work.run(&ready)
         });
-        let Work { mut turn, transaction, .. } = work;
+        let Work { mut turn, transaction, known, .. } = work;
+        self.known = known;
         if is_lent {
             // All that it has seen was durable before.
             drop(turn);

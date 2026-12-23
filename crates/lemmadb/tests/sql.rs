@@ -1436,6 +1436,36 @@ fn a_duplicate_names_the_key_that_is_taken() {
     assert_eq!(error(&mut other, "INSERT INTO t VALUES (6, 'f', 2)"), taken("one", "(n)=(2)"));
 }
 
+/// A session keeps the definitions that it has looked up, so it has to notice when somebody changes one.
+#[test]
+fn a_session_notices_each_change_of_a_definition() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let all = "SELECT * FROM account ORDER BY 1";
+    let old = "1 100\n2 100";
+    let seen = |me: &mut Connection| rows(me, all).replace('|', " ");
+    assert_eq!(seen(&mut me), old);
+    // A snapshot goes on with the table that it sees, and that isn't the one to take afterwards.
+    run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+    let anew = |table: &str| format!("BEGIN; DROP TABLE account; {table}; COMMIT");
+    run(&mut other, &anew("CREATE TABLE account (name text); INSERT INTO account VALUES ('Ada')"));
+    assert_eq!(seen(&mut me), old);
+    run(&mut me, "COMMIT");
+    assert_eq!(seen(&mut me), "Ada");
+    // Its own change counts for itself at once, and for nobody after a ROLLBACK.
+    run(&mut me, "BEGIN; DROP TABLE account; CREATE TABLE account (n int); INSERT INTO account VALUES (7)");
+    assert_eq!((seen(&mut me), seen(&mut other)), ("7".to_string(), "Ada".to_string()));
+    run(&mut me, "ROLLBACK");
+    assert_eq!((seen(&mut me), seen(&mut other)), ("Ada".to_string(), "Ada".to_string()));
+    // A shorter log gives the tables other numbers.
+    run(&mut other, "CREATE TABLE gone (n int); CREATE TABLE stays (n int); INSERT INTO stays VALUES (8)");
+    assert_eq!(rows(&mut me, "SELECT n FROM stays"), "8");
+    run(&mut other, "DROP TABLE gone");
+    assert_eq!(rows(&mut me, "SELECT n FROM stays"), "8");
+    run(&mut other, "VACUUM");
+    assert_eq!((rows(&mut me, "SELECT n FROM stays"), seen(&mut me)), ("8".to_string(), "Ada".to_string()));
+}
+
 #[test]
 fn a_circle_of_waits_can_go_through_a_table() {
     let db = fresh();
