@@ -41,7 +41,6 @@ SELECT small FROM (SELECT small, 1 / (small - 1) AS part FROM much) AS m ORDER B
 -- none does here.
 SELECT 1 / 0 FROM much WHERE small = 9;
 SELECT CASE WHEN small = 9 THEN 1 / 0 END FROM much;
-UPDATE much SET small = 3000000000 WHERE small = 9;
 
 -- PostgreSQL's grammar has no BETWEEN, IN or LIKE behind DEFAULT, unless there are parentheses around it.
 CREATE TABLE strict (inside boolean DEFAULT 1 BETWEEN 0 AND 2);

@@ -574,9 +574,11 @@ fn a_column_without_a_value_gets_its_default() {
     assert_eq!(rows(&mut me, "INSERT INTO t DEFAULT VALUES RETURNING id, name, n IS NULL"), "3|NONE|t");
     assert_eq!(run(&mut me, "INSERT INTO t (n) SELECT n * 10 FROM t WHERE n IS NOT NULL"), "INSERT 0 2");
     assert_eq!(rows(&mut me, "SELECT id, n FROM t WHERE id > 3"), "4|10\n5|20");
-    // What an error has used is used up, as with PostgreSQL's sequences.
+    // As with PostgreSQL's sequences, a row that is taken back or refused has used its number up. But what is the same
+    // for each row is worked out before there is one.
     assert!(error(&mut me, "INSERT INTO t (n) VALUES (1 / 0)").starts_with("22012"));
     run(&mut me, "BEGIN; INSERT INTO t (n) VALUES (0); ROLLBACK");
+    assert!(error(&mut me, "INSERT INTO t (n) SELECT 3000000000 + n FROM t").starts_with("22003"));
     assert_eq!(rows(&mut me, "INSERT INTO t (n) VALUES (0) RETURNING id"), "8");
     // Another start of the database goes on where this one is.
     let mut again = reopened(&db).connect();

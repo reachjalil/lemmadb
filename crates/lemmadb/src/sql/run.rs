@@ -7,7 +7,7 @@
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{Counter, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
-use super::eval::{Exp, Op, internal, is_null, is_true};
+use super::eval::{Exp, Op, internal, is_null, is_setting, is_true};
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
 use super::sequence::{Asked, Phase};
 use super::subquery::{Queries, Stage, Sub};
@@ -699,13 +699,33 @@ impl<'a> Work<'a> {
             only.append(&mut fills);
             in_order(only);
         }
-        let conflict =
+        let mut conflict =
             insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, alias, conflict)).transpose()?;
         let returning = self.bind_returning(table, alias, &insert.returning)?;
         let update = conflict.iter().filter_map(|conflict| conflict.update.as_ref());
         let update = update.flat_map(|(set, filter)| values(set).chain(filter));
         let asks = asks(update.chain(returning.iter().flat_map(|(_, items)| items)))?;
+        self.work_out(&mut fills)?;
+        if let Some(Conflict { update: Some((set, _)), .. }) = &mut conflict {
+            self.work_out(set)?;
+        }
+        if let Supply::Values(sets) = &mut rows {
+            sets.iter_mut().try_for_each(|set| self.work_out(set))?;
+        }
         Ok(Insert { rows, fills, conflict, returning, asks, rules })
+    }
+
+    /// Works out what is the same for each row before there is one, as PostgreSQL does. So if a value doesn't fit, that
+    /// is the error, whatever else is wrong with the rows, and no sequence has counted for it.
+    fn work_out(&self, set: &mut Set) -> Result<(), Error> {
+        self.limits.check()?;
+        let is_known = |exp: &Exp| matches!(exp, Exp::Call(..)) && exp.is_fixed() && !exp.has(&is_setting);
+        // Without values the statement is only prepared.
+        let is_run = self.context.values.is_some();
+        for (_, exp) in set.iter_mut().filter(|(_, exp)| is_run && is_known(exp)) {
+            *exp = Exp::value(exp.eval(&[], self)?);
+        }
+        Ok(())
     }
 
     /// One row of VALUES. `defaults` has those that a row before has asked for.
@@ -817,10 +837,11 @@ impl<'a> Work<'a> {
         };
         let returning = self.bind_returning(table, alias.as_ref(), returning)?;
         // PostgreSQL finds a mistake in SET last.
-        let set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
+        let mut set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
         let filters = conditions.iter().map(|it| &it.exp);
         let new = set.iter().flat_map(values).chain(returning.iter().flat_map(|(_, items)| items));
         let asks = asks(filters.chain(new))?;
+        set.iter_mut().try_for_each(|set| self.work_out(set))?;
         let label = labelled(&table.name, &sources[0].name);
         Ok(Change { rules, label, conditions, set, returning, asks })
     }

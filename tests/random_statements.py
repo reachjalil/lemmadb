@@ -1016,9 +1016,15 @@ class Writer:
             return str(self.rng.randint(1, 15))
         if self.some(0.05):
             return "DEFAULT"
+        if self.some(0.01):
+            return self.broken(kind)
         if kind in WHOLE and self.sequences and self.some(0.05):
             return self.next()
         return self.literal(kind, 0.15, settled=True) if self.some(0.8) else self.safe(kind, 1)
+
+    def broken(self, kind):
+        """A value that fails without any row. Then nothing else is wrong yet, and no sequence has counted."""
+        return f"(1 / 0)::text::{kind}"
 
     def conflict(self, table):
         rng = self.rng
@@ -1029,7 +1035,9 @@ class Writer:
             return " ON CONFLICT DO NOTHING" if self.some(0.5) else f" ON CONFLICT ({', '.join(key)}) DO NOTHING"
         name, kind = rng.choice(table.columns)
         value = f"excluded.{name}" if self.some(0.6) else self.literal(kind, settled=True)
-        if self.some(0.2):
+        if self.some(0.03):
+            value = self.broken(kind)
+        elif self.some(0.2):
             outer, sides = self.scope, (table.name, table.full, "excluded")
             self.scope = [(f"{side}.{column}", kind) for side in sides for column, kind in table.columns]
             value, self.scope = self.safe(kind, 1), outer
@@ -1091,6 +1099,8 @@ class Writer:
             value = self.literal(kind, settled=True)  # The same for every row, so the order of the rows doesn't matter
         elif kind in WHOLE and self.some(0.4):
             value = self.risky()
+        elif self.some(0.03):
+            value = self.broken(kind)
         else:
             value = "DEFAULT" if self.some(0.1) and name not in table.counted else self.safe(kind, 1)
         free = [c for c in table.columns if c[0] != name and not any(c[0] in key for key in table.keys)]

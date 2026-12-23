@@ -202,3 +202,58 @@ INSERT INTO label (size, name) VALUES (100000, 'long');
 ERROR:  22001: value too long for type character varying(3)
 INSERT INTO label (size, name) VALUES (100000, 'long'), (1, 'a');
 ERROR:  22003: smallint out of range
+-- What is the same for each row is worked out before there is one. So a value that doesn't fit is the error, whatever
+-- else is wrong with the rows, and a serial hasn't counted for it.
+INSERT INTO label (size, name) VALUES (2, 'b') RETURNING *;
+ id | name | size 
+----+------+------
+  4 | b    |    2
+(1 row)
+
+INSERT INTO label (size, name) VALUES (2, 'b'), (3, repeat('b', 4));
+ERROR:  22001: value too long for type character varying(3)
+INSERT INTO label (size) VALUES (1 / 0);
+ERROR:  22012: division by zero
+INSERT INTO label (size, name) VALUES (2, 'c') RETURNING *;
+ id | name | size 
+----+------+------
+  5 | c    |    2
+(1 row)
+
+INSERT INTO book (id, title) VALUES (1, 'There already'), (8, left('Nana', 1 / 0));
+ERROR:  22012: division by zero
+INSERT INTO book (id, title) VALUES (8, NULL), (8 / 0, 'Nana');
+ERROR:  22012: division by zero
+INSERT INTO book (id, title) VALUES (1, 'There already') ON CONFLICT (id) DO UPDATE SET id = 1 / 0;
+ERROR:  22012: division by zero
+INSERT INTO book (id, title) VALUES (8, 'Nana') ON CONFLICT (id) DO UPDATE SET id = 1 / 0;
+ERROR:  22012: division by zero
+CREATE TABLE broken (id serial, share int DEFAULT 1 / 0, size int);
+INSERT INTO broken DEFAULT VALUES;
+ERROR:  22012: division by zero
+INSERT INTO broken (share) VALUES (DEFAULT), (1);
+ERROR:  22012: division by zero
+INSERT INTO broken (size) VALUES (1), (2);
+ERROR:  22012: division by zero
+INSERT INTO broken (size) SELECT size FROM raw;
+ERROR:  22012: division by zero
+INSERT INTO broken (share) VALUES (1) RETURNING *;
+ id | share | size 
+----+-------+------
+  1 |     1 |     
+(1 row)
+
+UPDATE label SET size = 100000 WHERE id = 1000;
+ERROR:  22003: smallint out of range
+UPDATE label SET size = 1 / 0 WHERE false;
+ERROR:  22012: division by zero
+-- But not what a row before can change.
+INSERT INTO label (name) VALUES (set_config('application_name', 'x', false)), (current_setting('application_name'))
+RETURNING name;
+ name 
+------
+ x
+ x
+(2 rows)
+
+RESET application_name;
