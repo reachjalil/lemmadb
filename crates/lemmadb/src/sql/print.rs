@@ -18,6 +18,11 @@ fn clause_of<T: Display>(word: &str, parts: &[T]) -> String {
     if parts.is_empty() { String::new() } else { format!(" {word} {}", list(parts)) }
 }
 
+/// A list in parentheses, or nothing
+fn tuple<T: Display>(parts: &[T]) -> String {
+    if parts.is_empty() { String::new() } else { format!(" ({})", list(parts)) }
+}
+
 fn when(flag: bool, word: &'static str) -> &'static str {
     if flag { word } else { "" }
 }
@@ -76,6 +81,8 @@ impl Display for Statement {
             Statement::Delete(delete) => delete.fmt(out),
             Statement::Select(select) => select.fmt(out),
             Statement::Explain(inner) => write!(out, "EXPLAIN {inner}"),
+            Statement::Prepare(name, kinds, inner) => write!(out, "PREPARE {name}{} AS {inner}", tuple(kinds)),
+            Statement::Execute(name, args) => write!(out, "EXECUTE {name}{}", tuple(args)),
             Statement::Vacuum(tables) if tables.is_empty() => out.write_str("VACUUM"),
             Statement::Vacuum(tables) => write!(out, "VACUUM {}", list(tables)),
             Statement::Set(name, Some(value)) => write!(out, "SET {name} = {}", literal(value)),
@@ -137,20 +144,14 @@ impl Display for Drop {
 
 impl Display for Insert {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        write!(out, "INSERT INTO {}{}", self.table, clause("AS", &self.alias))?;
-        if !self.columns.is_empty() {
-            write!(out, " ({})", list(&self.columns))?;
-        }
+        write!(out, "INSERT INTO {}{}{}", self.table, clause("AS", &self.alias), tuple(&self.columns))?;
         match &self.rows {
             Rows::Defaults => out.write_str(" DEFAULT VALUES")?,
             Rows::Select(select) => write!(out, " {select}")?,
             Rows::Values(rows) => write!(out, " {}", values(rows, value_or_default))?,
         }
         if let Some(conflict) = &self.conflict {
-            out.write_str(" ON CONFLICT")?;
-            if !conflict.columns.is_empty() {
-                write!(out, " ({})", list(&conflict.columns))?;
-            }
+            write!(out, " ON CONFLICT{}", tuple(&conflict.columns))?;
             match &conflict.update {
                 None => out.write_str(" DO NOTHING")?,
                 Some((set, filter)) => write!(out, " DO UPDATE SET {}{}", list(set), clause("WHERE", filter))?,
@@ -241,8 +242,7 @@ impl Display for Source {
             }
             From::Values(rows) => out.write_str(&values(rows, Expr::to_string))?,
         }
-        out.write_str(&clause("AS", &self.alias))?;
-        if self.columns.is_empty() { Ok(()) } else { write!(out, " ({})", list(&self.columns)) }
+        write!(out, "{}{}", clause("AS", &self.alias), tuple(&self.columns))
     }
 }
 

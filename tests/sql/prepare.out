@@ -1,0 +1,324 @@
+-- PREPARE, EXECUTE and DEALLOCATE. SQL and the protocol have the same prepared statements, by the same names.
+CREATE TABLE stock (id int PRIMARY KEY, what text, pieces int);
+PREPARE add (int, text, int) AS INSERT INTO stock VALUES ($1, $2, $3) RETURNING id, what;
+EXECUTE add(1, 'nail', 100);
+ id | what 
+----+------
+  1 | nail
+(1 row)
+
+EXECUTE add (2, lower('HOOK'), 10 * 5);
+ id | what 
+----+------
+  2 | hook
+(1 row)
+
+EXECUTE add(1, 'nut', 1);
+ERROR:  23505: duplicate key value violates unique constraint "stock_pkey"
+DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_pkey
+EXECUTE add(3, NULL, NULL);
+ id | what 
+----+------
+  3 | 
+(1 row)
+
+PREPARE more AS UPDATE stock SET pieces = pieces + $2 WHERE id = $1;
+EXECUTE more(2, 7);
+PREPARE few AS SELECT id, what, pieces FROM stock WHERE pieces < $1 ORDER BY id;
+EXECUTE few(1000);
+ id | what | pieces 
+----+------+--------
+  1 | nail |    100
+  2 | hook |     57
+(2 rows)
+
+EXECUTE few('60');
+ id | what | pieces 
+----+------+--------
+  2 | hook |     57
+(1 row)
+
+PREPARE "Drop it" AS DELETE FROM stock WHERE id = $1;
+EXECUTE "Drop it"(3);
+PREPARE count AS (SELECT count(*) FROM stock);
+EXECUTE count;
+ count 
+-------
+     2
+(1 row)
+
+PREPARE pairs AS VALUES (1, 'a'), (2, 'b');
+EXECUTE pairs;
+ column1 | column2 
+---------+---------
+       1 | a
+       2 | b
+(2 rows)
+
+-- A value becomes one of the parameter's type as if it were stored in a column.
+PREPARE next (int) AS SELECT $1 + 1 AS next;
+EXECUTE next(41);
+ next 
+------
+   42
+(1 row)
+
+EXECUTE next('41');
+ next 
+------
+   42
+(1 row)
+
+EXECUTE next(41.5);
+ next 
+------
+   43
+(1 row)
+
+EXECUTE next(NULL);
+ next 
+------
+     
+(1 row)
+
+EXECUTE next(1::bigint);
+ next 
+------
+    2
+(1 row)
+
+EXECUTE next(3000000000);
+ERROR:  22003: integer out of range
+EXECUTE next('one');
+ERROR:  22P02: invalid input syntax for type integer: "one"
+LINE 1: EXECUTE next('one');
+                     ^
+EXECUTE next(true);
+ERROR:  42804: parameter $1 of type boolean cannot be coerced to the expected type integer
+LINE 1: EXECUTE next(true);
+                     ^
+HINT:  You will need to rewrite or cast the expression.
+EXECUTE next('2024-02-29'::date);
+ERROR:  42804: parameter $1 of type date cannot be coerced to the expected type integer
+LINE 1: EXECUTE next('2024-02-29'::date);
+                     ^
+HINT:  You will need to rewrite or cast the expression.
+EXECUTE next(1 / 0);
+ERROR:  22012: division by zero
+-- Its length isn't a part of the type.
+PREPARE short (varchar(3), numeric(3, 1)) AS SELECT $1 AS one, $2 AS two;
+EXECUTE short('longer', 12.345);
+  one   |  two   
+--------+--------
+ longer | 12.345
+(1 row)
+
+-- A parameter without a type takes one from where it stands, and one can have a type and not be used.
+PREPARE open AS SELECT $1 AS any, $2::int * 2 AS twice;
+EXECUTE open('x', '4');
+ any | twice 
+-----+-------
+ x   |     8
+(1 row)
+
+EXECUTE open(5, 4);
+ any | twice 
+-----+-------
+ 5   |     8
+(1 row)
+
+PREPARE rest (int, text) AS SELECT $3::int - $1 AS rest;
+EXECUTE rest(1, 'nobody looks at this one', 10);
+ rest 
+------
+    9
+(1 row)
+
+PREPARE none AS SELECT $2::int;
+ERROR:  42P18: could not determine data type of parameter $1
+PREPARE none (nothing) AS SELECT 1;
+ERROR:  42704: type "nothing" does not exist
+LINE 1: PREPARE none (nothing) AS SELECT 1;
+                      ^
+-- As many values as parameters. Without any parameters, nobody looks at the values.
+EXECUTE next;
+ERROR:  42601: wrong number of parameters for prepared statement "next"
+DETAIL:  Expected 1 parameters but got 0.
+EXECUTE next(1, 2);
+ERROR:  42601: wrong number of parameters for prepared statement "next"
+DETAIL:  Expected 1 parameters but got 2.
+EXECUTE rest(1, 'two');
+ERROR:  42601: wrong number of parameters for prepared statement "rest"
+DETAIL:  Expected 3 parameters but got 2.
+EXECUTE pairs(1 / 0);
+ column1 | column2 
+---------+---------
+       1 | a
+       2 | b
+(2 rows)
+
+EXECUTE next();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: EXECUTE next();
+                     ^
+-- No column, no query and no aggregate can be in a value.
+EXECUTE next(pieces);
+ERROR:  42703: column "pieces" does not exist
+LINE 1: EXECUTE next(pieces);
+                     ^
+EXECUTE next((SELECT 1));
+ERROR:  0A000: cannot use subquery in EXECUTE parameter
+LINE 1: EXECUTE next((SELECT 1));
+                     ^
+EXECUTE next(count(*));
+ERROR:  42803: aggregate functions are not allowed in EXECUTE parameters
+LINE 1: EXECUTE next(count(*));
+                     ^
+EXECUTE next($1);
+ERROR:  42P02: there is no parameter $1
+LINE 1: EXECUTE next($1);
+                     ^
+-- Names
+EXECUTE nobody(1 / 0);
+ERROR:  26000: prepared statement "nobody" does not exist
+DEALLOCATE nobody;
+ERROR:  26000: prepared statement "nobody" does not exist
+PREPARE next AS SELECT 1;
+ERROR:  42P05: prepared statement "next" already exists
+PREPARE next AS SELECT nothing;
+ERROR:  42703: column "nothing" does not exist
+LINE 1: PREPARE next AS SELECT nothing;
+                               ^
+DEALLOCATE next;
+EXECUTE next(1);
+ERROR:  26000: prepared statement "next" does not exist
+PREPARE next AS SELECT 1 AS one;
+EXECUTE next;
+ one 
+-----
+   1
+(1 row)
+
+DEALLOCATE PREPARE next;
+PREPARE execute AS SELECT 2 AS two; EXECUTE execute; DEALLOCATE execute;
+ two 
+-----
+   2
+(1 row)
+
+-- Only a query or a change can be prepared.
+PREPARE t AS CREATE TABLE t (a int);
+ERROR:  42601: syntax error at or near "CREATE"
+LINE 1: PREPARE t AS CREATE TABLE t (a int);
+                     ^
+PREPARE t AS BEGIN;
+ERROR:  42601: syntax error at or near "BEGIN"
+LINE 1: PREPARE t AS BEGIN;
+                     ^
+PREPARE t AS EXECUTE few(1);
+ERROR:  42601: syntax error at or near "EXECUTE"
+LINE 1: PREPARE t AS EXECUTE few(1);
+                     ^
+PREPARE t AS;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: PREPARE t AS;
+                    ^
+PREPARE t;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: PREPARE t;
+                 ^
+PREPARE t () AS SELECT 1;
+ERROR:  42601: syntax error at or near ")"
+LINE 1: PREPARE t () AS SELECT 1;
+                   ^
+PREPARE t SELECT 1;
+ERROR:  42601: syntax error at or near "SELECT"
+LINE 1: PREPARE t SELECT 1;
+                  ^
+PREPARE null AS SELECT 1;
+ERROR:  42601: syntax error at or near "null"
+LINE 1: PREPARE null AS SELECT 1;
+                ^
+-- A rollback takes back what a statement did, but not that it was prepared.
+BEGIN;
+EXECUTE add(4, 'bolt', 1);
+ id | what 
+----+------
+  4 | bolt
+(1 row)
+
+PREPARE late AS SELECT count(*) FROM stock;
+EXECUTE late;
+ count 
+-------
+     3
+(1 row)
+
+SELECT 1 / 0;
+ERROR:  22012: division by zero
+EXECUTE late;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+PREPARE later AS SELECT 1;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK;
+EXECUTE late;
+ count 
+-------
+     2
+(1 row)
+
+-- What a client has prepared in the protocol, and the other way round
+SELECT $1::int + 1 AS n \parse driver
+EXECUTE driver(41);
+ n  
+----
+ 42
+(1 row)
+
+PREPARE driver AS SELECT 1;
+ERROR:  42P05: prepared statement "driver" already exists
+PREPARE mine (int) AS SELECT $1 * 2 AS twice;
+\bind_named mine 21 \g
+ twice 
+-------
+    42
+(1 row)
+
+BEGIN \parse begin
+EXECUTE begin;
+EXECUTE begin;
+WARNING:  25001: there is already a transaction in progress
+ROLLBACK;
+SHOW timezone \parse show
+EXECUTE show;
+ TimeZone 
+----------
+ UTC
+(1 row)
+
+-- The table is another one later on. Then a statement either gives the same columns or none.
+DROP TABLE stock;
+EXECUTE few(1);
+ERROR:  42P01: relation "stock" does not exist
+CREATE TABLE stock (pieces int, what text, id bigint);
+EXECUTE few(1);
+ERROR:  0A000: cached plan must not change result type
+DROP TABLE stock;
+CREATE TABLE stock (pieces int, what text, id int);
+INSERT INTO stock VALUES (1, 'nail', 1);
+EXECUTE few(1000);
+ id | what | pieces 
+----+------+--------
+  1 | nail |      1
+(1 row)
+
+DEALLOCATE ALL;
+EXECUTE few(1);
+ERROR:  26000: prepared statement "few" does not exist
+PREPARE few AS SELECT 1;
+DISCARD ALL;
+EXECUTE few;
+ERROR:  26000: prepared statement "few" does not exist

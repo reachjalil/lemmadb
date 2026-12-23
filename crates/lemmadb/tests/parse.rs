@@ -44,6 +44,7 @@ fn one_statement_has_many_spellings() {
         ("SET TIME ZONE LOCAL", "SET timezone = DEFAULT"),
         ("DEALLOCATE PREPARE s", "DEALLOCATE s"),
         ("DEALLOCATE PREPARE ALL", "DEALLOCATE ALL"),
+        ("PREPARE transaction (int4) AS SELECT 1", "PREPARE TRANSACTION (integer) AS SELECT 1"),
         ("SHOW TRANSACTION ISOLATION LEVEL", "SHOW transaction_isolation"),
         ("SHOW SESSION AUTHORIZATION", "SHOW session_authorization"),
         ("RESET SESSION AUTHORIZATION", "RESET session_authorization"),
@@ -398,6 +399,8 @@ fn what_is_missing_is_refused_by_its_name() {
         ("DROP SCHEMA s", 5, "SCHEMA"),
         ("DROP ACCESS METHOD m", 5, "ACCESS METHOD"),
         ("SAVEPOINT s", 0, "SAVEPOINT"),
+        ("EXPLAIN EXECUTE s", 8, "EXPLAIN EXECUTE"),
+        ("PREPARE TRANSACTION 's'", 8, "PREPARE TRANSACTION"),
         ("SET SCHEMA 'public'", 4, "SCHEMA"),
         ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
@@ -718,9 +721,11 @@ impl Random {
             table: self.name(),
             columns: self.some(1, Random::name),
         };
-        match self.below(25) {
+        match self.below(27) {
             0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
             24 => Statement::Deallocate(self.maybe(Random::name)),
+            25 => Statement::Prepare(self.name(), self.some(0, Random::kind), Box::new(self.change())),
+            26 => Statement::Execute(self.name(), self.some(0, |random| random.expr(2))),
             1 => Statement::SetIsolation(isolation),
             2 => {
                 let tables = if self.flag() { self.some(1, Random::name) } else { Vec::new() };

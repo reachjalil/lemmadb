@@ -1204,6 +1204,48 @@ fn a_statement_can_be_forgotten_in_sql() {
     }
 }
 
+/// A driver sends an EXECUTE like any query, and asks for its columns before it runs.
+#[test]
+fn a_statement_of_sql_runs_through_the_protocol() {
+    let mut client = Client::connect(server());
+    let ask = |sql: &str, formats: &[u16]| {
+        let bound = bind("", "", &[], &[], formats);
+        [parse("", sql, &[]), describe(b'S', ""), bound, describe(b'P', ""), execute("", 0), sync()].concat()
+    };
+    assert_eq!(client.ask(&[ask("PREPARE plus (int) AS SELECT $1 + 1 AS n", &[])])[4..], ["n", "C PREPARE", "Z I"]);
+    let answers = client.ask(&[ask("EXECUTE plus(32)", &[1])]);
+    assert_eq!(answers, ["1", "t", "T n:23", "2", "T n:23:binary", "D [0, 0, 0, 33]", "C SELECT 1", "Z I"]);
+    let own = [describe(b'S', "plus"), bind("", "plus", &[], &[Some(b"41")], &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&own), ["t 23", "T n:23", "2", "D 42", "C SELECT 1", "Z I"]);
+    // It has no parameters of its own.
+    let wrong = "E ERROR 42P02 there is no parameter $1 @14";
+    assert_eq!(client.ask(&[ask("EXECUTE plus($1)", &[])])[1..], ["t", "T n:23", "2", "T n:23", wrong, "Z I"]);
+    // Only running it says that there is no such statement.
+    let none = "E ERROR 26000 prepared statement \"none\" does not exist";
+    assert_eq!(client.ask(&[ask("EXECUTE none", &[])]), ["1", "t", "n", "2", "n", none, "Z I"]);
+    let twice = "E ERROR 42P05 prepared statement \"plus\" already exists";
+    assert_eq!(client.ask(&[parse("plus", "SELECT 1", &[]), sync()]), [twice, "Z I"]);
+}
+
+/// The client goes by the columns that it was told of.
+#[test]
+fn lemmadb_refuses_an_execute_that_gives_other_columns_by_now() {
+    let mut client = Client::connect(server());
+    client.query("PREPARE it AS SELECT 1");
+    client.ask(&[parse("run", "EXECUTE it", &[]), sync()]);
+    client.query("DEALLOCATE it; PREPARE it AS SELECT 'one'");
+    let run_it = [bind("", "run", &[], &[], &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&run_it), ["2", "E ERROR 0A000 cached plan must not change result type", "Z I"]);
+}
+
+#[test]
+fn lemmadb_refuses_a_statement_that_runs_itself() {
+    let mut client = Client::connect(server());
+    client.ask(&[parse("me", "EXECUTE me", &[]), sync()]);
+    let refused = "EXECUTE of a statement that is an EXECUTE too is not supported by LemmaDB yet";
+    assert_eq!(client.query("EXECUTE me"), [&format!("E ERROR 0A000 {refused} @9"), "Z I"]);
+}
+
 /// What the pools of psycopg, asyncpg, Npgsql and others send when a connection comes back to them
 #[test]
 fn a_session_can_be_made_as_new() {

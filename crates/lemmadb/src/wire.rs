@@ -9,7 +9,7 @@
 //! should be on a loopback address, which only this machine can reach.
 
 use crate::sql::types::check_text;
-use crate::sql::{Connection, Login, PreparedText, Settings, Status, no_statement};
+use crate::sql::{Connection, Login, PreparedText, Settings, Status, check_room, no_statement};
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -21,8 +21,6 @@ use std::{mem, thread, vec};
 
 /// How many clients there can be at once
 const CLIENTS: usize = 100;
-/// How many prepared statements one client may keep, and how many portals
-const KEPT: usize = 1000;
 /// The largest message. One commit can't write more than this either.
 const LARGEST: usize = 64 << 20;
 /// The largest row of an answer, as in PostgreSQL
@@ -448,16 +446,6 @@ fn split_words(text: &str) -> Vec<String> {
     words
 }
 
-impl PreparedText {
-    fn params(&self) -> &[Type] {
-        self.prepared.as_ref().map_or(&[], |prepared| &prepared.params)
-    }
-
-    fn columns(&self) -> Option<&[Column]> {
-        self.prepared.as_ref()?.columns.as_deref()
-    }
-}
-
 /// A statement with its parameters, before it runs and while its rows are fetched.
 struct Portal {
     statement: Arc<PreparedText>,
@@ -635,14 +623,10 @@ impl<'a> Session<'a> {
         body.end()?;
         if name.is_empty() {
             self.sql.statements.remove("");
-        } else if self.sql.statements.contains_key(name) {
-            return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")).into());
         }
-        check_room(self.sql.statements.len(), "prepared statements")?;
         let prepared = self.sql.prepare_any(text, &types).map_err(|error| Stop::within(text, error));
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
-        let prepared = prepared?;
-        self.sql.statements.insert(name.to_string(), Arc::new(PreparedText { text: text.to_string(), prepared }));
+        self.sql.add_statement(name, PreparedText { text: text.to_string(), prepared: prepared? })?;
         message(&mut self.client.out, b'1', |_| {});
         Ok(())
     }
@@ -770,13 +754,6 @@ fn ends_portals(tag: &str) -> bool {
 
 fn no_portal(name: &str) -> Error {
     Error::new("34000", format!("portal \"{name}\" does not exist"))
-}
-
-fn check_room(count: usize, what: &str) -> Result<(), Error> {
-    if count < KEPT {
-        return Ok(());
-    }
-    Err(Error::new("53400", format!("too many {what}")).hint(format!("A connection can keep {KEPT}. Close some.")))
 }
 
 /// Types that LemmaDB lacks and drivers send, for a `Decimal` or a list for one. An error can name them.

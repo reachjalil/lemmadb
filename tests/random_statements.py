@@ -74,6 +74,8 @@ class Writer:
         self.indexes = 0
         self.scope = []  # Columns that an expression may name, with their types
         self.params = None
+        self.prepared = []  # Statements that PREPARE has given a name, each with the types of its parameters
+        self.names = 0  # How many it has given, since each is used only once
         self.can_ask = False  # Whether an expression may have a subquery, which no definition can
 
     def some(self, share):
@@ -89,8 +91,11 @@ class Writer:
         """A value as SQL. `settled` says that its place gives a parameter or a bare literal this type."""
         value = None if self.some(null) else self.value(kind)
         if self.params is not None and self.some(0.7):
-            self.params.append((binary(kind, value) if self.some(0.5) else value, value))
+            self.params.append((binary(kind, value) if self.some(0.5) else value, value, kind))
             return f"?{len(self.params) - 1}?" + ("" if settled else f"::{kind}")
+        return self.written(kind, value, settled)
+
+    def written(self, kind, value, settled=False):
         if value is None:
             return "NULL" if settled else f"NULL::{kind}"
         if kind in ("integer", "numeric") and value[-1].isdigit() and self.some(0.7):
@@ -681,23 +686,52 @@ class Writer:
         self.can_ask = True
         step = self.rng.choice(ways)()
         self.can_ask = False
+        steps = [step]
         if extended:
-            self.number(step)
+            kinds = self.number(step)
             step.binary = self.some(0.5)
+            steps = self.prepare(step, kinds) if self.some(0.3) else steps
         self.params = None
-        return step
+        return steps
 
     def number(self, step):
-        """Gives numbers to the parameters that are left in the text, and drops the others."""
-        step.params, step.plain = [], []
+        """Gives numbers to the parameters that are left in the text, and drops the others. The result is their types."""
+        step.params, step.plain, kinds = [], [], []
 
         def next_number(place):
-            sent, plain = self.params[int(place[1])]
+            sent, plain, kind = self.params[int(place[1])]
             step.params.append(sent)
             step.plain.append(plain)
+            kinds.append(kind)
             return f"${len(step.params)}"
 
         step.sql = re.sub(r"\?(\d+)\?", next_number, step.sql)
+        return kinds
+
+    def prepare(self, step, kinds):
+        """The same in SQL alone: PREPARE gives the statement a name, and EXECUTE has the values."""
+        self.names += 1
+        name = f"p{self.names}"
+        types = f" ({', '.join(kinds)})" if kinds and self.some(0.4) else ""
+        steps = [Step(f"PREPARE {name}{types} AS {step.sql}"), self.execute(name, step, zip(kinds, step.plain))]
+        # What an UPDATE or a DELETE does later on can depend on the order of the rows.
+        if step.sql.startswith(("UPDATE", "DELETE")):
+            return steps + [Step(f"DEALLOCATE {name}")] * self.some(0.5)
+        self.prepared.append((name, step, kinds))
+        return steps
+
+    def execute(self, name, step, values):
+        args = ", ".join(self.written(kind, value, settled=self.some(0.6)) for kind, value in values)
+        return Step(f"EXECUTE {name}{args and f'({args})'}", keys=step.keys, loose=True)
+
+    def execute_again(self):
+        """A statement that was prepared before, with other values"""
+        name, step, kinds = self.rng.choice(self.prepared)
+        return self.execute(name, step, [(kind, None if self.some(0.1) else self.value(kind)) for kind in kinds])
+
+    def forget(self):
+        self.prepared = []
+        return Step(self.rng.choice(["DEALLOCATE ALL", "DISCARD ALL"]))
 
     def script(self, size):
         steps = [self.create_table() for _ in range(self.rng.randint(1, 3))]
@@ -712,7 +746,8 @@ class Writer:
             elif choice < 0.11 and not is_open:
                 steps.append(self.create_index())
             elif choice < 0.12 and not is_open:
-                steps += self.redefine() if self.some(0.6) else [self.drop_index()]
+                # A statement that was prepared for a table can't be used for another one.
+                steps += [self.forget(), *self.redefine()] if self.some(0.6) else [self.drop_index()]
             elif choice < 0.14 and not is_open:
                 steps.append(Step("VACUUM"))
                 for table in self.tables:
@@ -720,9 +755,11 @@ class Writer:
             elif choice < 0.16:
                 steps.append(Step("", crash=True))
                 steps += [self.everything(table) for table in self.tables]
-                is_open = False
+                is_open, self.prepared = False, []
+            elif choice < 0.2 and self.prepared:
+                steps.append(self.execute_again())
             else:
-                steps.append(self.statement())
+                steps += self.statement()
         steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables]
         for step in steps:
             if step.params is None and self.some(0.3):

@@ -447,6 +447,8 @@ pub const DEFAULTS: &str = "DEFAULT expressions";
 
 pub const CHECKS: &str = "check constraints";
 
+pub const ARGUMENTS: &str = "EXECUTE parameters";
+
 impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
         Binder { sources, hidden: 0, work, aggregates: Vec::new(), places: Vec::new(), place, names: Vec::new() }
@@ -538,6 +540,17 @@ impl<'a, 'w> Binder<'a, 'w> {
         let mut exp = self.convert(it, kind)?.exp;
         plain(&mut exp);
         Ok(exp)
+    }
+
+    /// What EXECUTE has for the parameter with this number, which is of this type
+    pub fn argument(&mut self, expr: &Expr, number: usize, kind: Type) -> Result<Exp, Error> {
+        let it = self.expr(expr)?;
+        if it.kind != Unknown && !can_store(it.kind, kind) {
+            let types = format!("{} cannot be coerced to the expected type {}", it.kind.name(), kind.name());
+            let error = Error::new("42804", format!("parameter ${number} of type {types}"));
+            return Err(error.hint("You will need to rewrite or cast the expression.").at(it.at));
+        }
+        Ok(self.convert(it, kind)?.exp)
     }
 
     /// The number in LIMIT or OFFSET, which `what` names. It can't depend on a row.
@@ -649,7 +662,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// Settles the names of a subquery. It can't use the columns around it, so it is run only once, and as soon as
     /// they are settled.
     fn subquery<'q>(&mut self, select: &'q Select, at: usize) -> Result<Query<'q>, Error> {
-        if let CHECKS | DEFAULTS = self.place {
+        if let ARGUMENTS | CHECKS | DEFAULTS = self.place {
             let place = self.place.trim_end_matches('s');
             return Err(Error::new("0A000", format!("cannot use subquery in {place}")).at(at));
         }

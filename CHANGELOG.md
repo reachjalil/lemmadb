@@ -10,6 +10,8 @@ of those before it, from 0.1.0 on.
   so are the mean of whole numbers and what `extract` gives.
 - **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
   FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
+- **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
+  statements can be executed by their names, and the other way round.
 - **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.
 - **Functions**: `div`, `exp`, `gcd`, `lcm`, `ln`, `log` and `log10`, and a number of places for `round` and `trunc`.
   The aggregates `stddev` and `variance`, each also for all values and not only for a sample.

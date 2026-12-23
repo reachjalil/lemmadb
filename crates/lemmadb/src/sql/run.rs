@@ -5,7 +5,7 @@
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
 use super::ast::{self, Assign, Expr, Identity, Item, Name, Rows, Statement};
-use super::bind::{Binder, CHECKS, Context, DEFAULTS, Source};
+use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source};
 use super::catalog::{Index, Kept, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
@@ -428,6 +428,14 @@ impl<'a> Work<'a> {
 
     pub fn bind_defaults(&mut self, table: &Table) -> Result<(), Error> {
         (0..table.columns.len()).try_for_each(|column| self.default(table, column).map(|_| ()))
+    }
+
+    /// The values that EXECUTE gives to parameters of these types. All types are settled before any of them is worked out.
+    pub fn arguments(&mut self, args: &[Expr], kinds: &[Type]) -> Result<Row, Error> {
+        let mut binder = Binder::new(&[], self, ARGUMENTS);
+        let exps = args.iter().zip(kinds).zip(1..).map(|((arg, kind), number)| binder.argument(arg, number, *kind));
+        let exps = exps.collect::<Result<Vec<_>, _>>()?;
+        exps.iter().map(|exp| exp.eval(&[], &self.limits)).collect()
     }
 
     fn bind_insert<'q>(&mut self, insert: &'q ast::Insert) -> Result<Insert<'q>, Error> {

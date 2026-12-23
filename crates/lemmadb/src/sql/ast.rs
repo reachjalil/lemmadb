@@ -37,6 +37,10 @@ pub enum Statement {
     Delete(Delete),
     Select(Box<Select>),
     Explain(Box<Statement>),
+    /// `PREPARE name (types) AS` a query or a change
+    Prepare(Name, Vec<Type>, Box<Statement>),
+    /// With the values for the parameters
+    Execute(Name, Vec<Expr>),
     /// Frees dead rows and writes a shorter log. That is always done for all tables, and those that the text names
     /// only have to be there.
     Vacuum(Vec<Name>),

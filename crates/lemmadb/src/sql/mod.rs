@@ -32,7 +32,7 @@ pub mod types;
 
 use crate::store::{CancelToken, Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
-use ast::{CreateIndex, CreateTable, Isolation, Name, Statement};
+use ast::{CreateIndex, CreateTable, Expr, Isolation, Name, Statement};
 use bind::{Context, now};
 pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
@@ -91,19 +91,32 @@ pub struct Connection {
     /// The settings before the transaction, which come back if it fails
     before: Settings,
     limits: Limits,
-    /// The prepared statements that the client has given a name, and the one without. The protocol uses them, and
-    /// SQL can drop them.
+    /// The prepared statements that the client has given a name, and the one without. The protocol and SQL share them.
     pub(crate) statements: HashMap<String, Arc<PreparedText>>,
     /// What to say about the text that was read last, before anything else is said about it
     pub(crate) notices: Vec<Error>,
 }
 
-/// A text that the protocol keeps as a prepared statement
+/// What is kept as a prepared statement
 pub(crate) struct PreparedText {
+    /// What the protocol has sent, and nothing for a PREPARE
     pub text: String,
     /// `None` if there is no statement in the text
     pub prepared: Option<Prepared>,
 }
+
+impl PreparedText {
+    pub fn params(&self) -> &[Type] {
+        self.prepared.as_ref().map_or(&[], |prepared| &prepared.params)
+    }
+
+    pub fn columns(&self) -> Option<&[Column]> {
+        self.prepared.as_ref()?.columns.as_deref()
+    }
+}
+
+/// How many prepared statements or portals a connection can keep
+const KEPT: usize = 1000;
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
@@ -223,19 +236,15 @@ impl Connection {
     /// open transaction: drivers send such a text at any time, to see if the server is there.
     pub fn prepare_any(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Option<Prepared>, Error> {
         self.limits.forget();
-        let statements = self.read(sql)?;
-        self.describe(statements, params).inspect_err(|_| self.fail())
+        let mut statements = self.read(sql)?;
+        let several = Error::new("42601", "cannot insert multiple commands into a prepared statement");
+        let last = statements.pop().map(|(_, statement)| statement);
+        let prepared =
+            if statements.is_empty() { last.map(|it| self.describe(it, params)) } else { Some(Err(several)) };
+        prepared.transpose().inspect_err(|_| self.fail())
     }
 
-    fn describe(
-        &mut self,
-        mut statements: Vec<(usize, Statement)>,
-        params: &[Option<Type>],
-    ) -> Result<Option<Prepared>, Error> {
-        if statements.len() > 1 {
-            return Err(Error::new("42601", "cannot insert multiple commands into a prepared statement"));
-        }
-        let Some((_, statement)) = statements.pop() else { return Ok(None) };
+    fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
         self.check_state(&statement)?;
         self.start_clock();
         let params = params.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
@@ -253,11 +262,24 @@ impl Connection {
             self.keep(&mut turn, transaction, columns.is_ok());
             turn.finish()?;
             columns?
+        } else if let Statement::Execute(name, _) = &statement {
+            // If it isn't there, that is an error once this runs.
+            self.statements.get(&name.text).and_then(|named| Some(named.columns()?.to_vec()))
         } else {
             settings::columns(&statement).transpose()?
         };
         context.check_params()?;
-        Ok(Some(Prepared { statement, params: context.params, columns }))
+        Ok(Prepared { statement, params: context.params, columns })
+    }
+
+    /// Keeps a prepared statement by its name.
+    pub(crate) fn add_statement(&mut self, name: &str, statement: PreparedText) -> Result<(), Error> {
+        if !name.is_empty() && self.statements.contains_key(name) {
+            return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")));
+        }
+        check_room(self.statements.len(), "prepared statements")?;
+        self.statements.insert(name.to_string(), Arc::new(statement));
+        Ok(())
     }
 
     /// Runs a prepared statement. If no transaction is open it starts one, which `sync` commits.
@@ -381,6 +403,13 @@ impl Connection {
                 tagged("RESET", None)
             }
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
+            Statement::Prepare(name, kinds, statement) => {
+                let kinds: Vec<_> = kinds.iter().map(|kind| Some(kind.plain())).collect();
+                let prepared = Some(self.describe((**statement).clone(), &kinds)?);
+                self.add_statement(&name.text, PreparedText { text: String::new(), prepared })?;
+                tagged("PREPARE", None)
+            }
+            Statement::Execute(name, args) => self.execute_named(name, args, call)?,
             Statement::Deallocate(name) => self.deallocate(name.as_ref())?,
             Statement::Nothing(_, tag) => tagged(tag, None),
             Statement::Vacuum(_) | Statement::DropIndex(_) | Statement::DiscardAll if !is_alone => {
@@ -436,6 +465,47 @@ impl Connection {
         }
         self.state = State::Open;
         Ok(tagged(words, notice))
+    }
+
+    /// Runs the prepared statement with this name.
+    fn execute_named(&mut self, name: &Name, args: &[Expr], call: Call) -> Result<Answer, Error> {
+        let named = self.statements.get(&name.text).cloned().ok_or_else(|| no_statement(&name.text))?;
+        let Some(prepared) = &named.prepared else { return Ok(tagged("EXECUTE", None)) };
+        if let Statement::Execute(..) = prepared.statement {
+            // The protocol can prepare one that would run itself, without end.
+            return Err(Error::unsupported("EXECUTE of a statement that is an EXECUTE too").at(name.at));
+        }
+        if call.columns.is_some_and(|columns| *columns != prepared.columns) {
+            return Err(other_columns());
+        }
+        let values = self.arguments(name, args, &prepared.params)?;
+        let (params, columns) = (&prepared.params[..], Some(&prepared.columns));
+        let answer = self.step(&prepared.statement, Call { params, values: &values, columns, ..call });
+        // Its places are in the text that was prepared, and not in this one.
+        answer.map_err(|error| Error { at: None, ..error })
+    }
+
+    /// The values that EXECUTE gives to parameters of these types. As in PostgreSQL, nobody looks at any if there are
+    /// no parameters.
+    fn arguments(&mut self, name: &Name, args: &[Expr], kinds: &[Type]) -> Result<Vec<Value>, Error> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        if args.len() != kinds.len() {
+            let message = format!("wrong number of parameters for prepared statement \"{}\"", name.text);
+            let counts = format!("Expected {} parameters but got {}.", kinds.len(), args.len());
+            return Err(Error::new("42601", message).detail(counts));
+        }
+        let store = self.store.clone();
+        let mut turn = store.enter()?;
+        let transaction = self.take(&mut turn)?;
+        let context = Context::new(self.login.clone(), self.now, Vec::new(), Some(Vec::new()));
+        let mut work = Work::new(&store, turn, transaction, context, self.limits.clone(), false);
+        let values = work.limits.check().and_then(|()| work.arguments(args, kinds));
+        let Work { mut turn, transaction, .. } = work;
+        self.keep(&mut turn, transaction, values.is_ok());
+        turn.finish()?;
+        values
     }
 
     /// Forgets the prepared statement with this name, or all that have one. A rollback doesn't bring them back.
@@ -551,7 +621,7 @@ impl Connection {
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
             if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {
-                return Err(Error::new("0A000", "cached plan must not change result type"));
+                return Err(other_columns());
             }
             work.run(&ready)
         });
@@ -571,6 +641,18 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.rollback();
     }
+}
+
+/// PostgreSQL's error for a prepared statement that would give something else than when it was prepared
+fn other_columns() -> Error {
+    Error::new("0A000", "cached plan must not change result type")
+}
+
+pub(crate) fn check_room(count: usize, what: &str) -> Result<(), Error> {
+    if count < KEPT {
+        return Ok(());
+    }
+    Err(Error::new("53400", format!("too many {what}")).hint(format!("A connection can keep {KEPT}. Close some.")))
 }
 
 /// PostgreSQL's error for a prepared statement that isn't there

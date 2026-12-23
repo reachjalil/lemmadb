@@ -155,6 +155,18 @@ After an error, a transaction only takes its end, as in PostgreSQL, with [one ex
 
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
+## Prepared statements
+
+`PREPARE` gives a query or a change a name, and `EXECUTE` runs it with values for its parameters:
+
+```sql run
+PREPARE larger (int) AS SELECT name FROM city WHERE people > $1 ORDER BY name;
+EXECUTE larger(1000000);
+DEALLOCATE larger;
+```
+
+The list of types can be left out, and then each parameter takes its type from what stands beside it. What a driver has prepared can be executed by its name in SQL, and the other way round. A prepared statement lasts until `DEALLOCATE`, `DEALLOCATE ALL`, `DISCARD ALL` or the end of the connection, and a `ROLLBACK` leaves it there.
+
 ## Types
 
 | Type | Also written | Values |
@@ -333,7 +345,7 @@ Each of these is refused by name:
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
 | `UPDATE city SET people = 0 FROM country` | Look up the keys first |
 | `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
-| `PREPARE one AS SELECT 1` | Prepare it with your driver, which works |
+| `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
 | `TRUNCATE city` | `DELETE FROM city` |
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |

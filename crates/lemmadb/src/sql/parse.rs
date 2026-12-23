@@ -58,8 +58,8 @@ pub(super) static OPERATORS: [(&str, Binary, u8); 15] = [
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
 const STATEMENTS: &str = "alter index|alter table|alter|analyze|call|checkpoint|close|cluster|comment|copy|\
-    declare|discard|do|execute|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    prepare|reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|with";
+    declare|discard|do|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
+    reassign|refresh|reindex|release|revoke|savepoint|security label|table|truncate|unlisten|with";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
@@ -391,7 +391,7 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "select|values|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|\
-            explain|deallocate|discard all",
+            explain|prepare|execute|deallocate|discard all",
         );
         match first {
             Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
@@ -405,6 +405,8 @@ impl Parser<'_> {
             Some("reset" | "show") => self.reset_or_show(),
             Some("vacuum") => self.vacuum(),
             Some("explain") => self.explain(),
+            Some("prepare") => self.prepare(),
+            Some("execute") => self.execute(),
             Some("deallocate") => self.deallocate(),
             Some("discard all") => self.expect("discard all").map(|_| Statement::DiscardAll),
             Some(_) => self.finish(),
@@ -568,10 +570,37 @@ impl Parser<'_> {
         if !self.eat("( costs off )") && self.is("(") && !self.opens_query() {
             return self.refuse("EXPLAIN with an option other than COSTS OFF");
         }
-        if self.is("begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|explain") {
-            return Err(self.unexpected());
+        if self.is("execute") {
+            return self.refuse("EXPLAIN EXECUTE");
         }
-        Ok(Statement::Explain(Box::new(self.statement()?)))
+        self.without("declare|refresh")?;
+        self.query_or_change().map(Statement::Explain)
+    }
+
+    /// What can stand behind EXPLAIN and PREPARE
+    fn query_or_change(&mut self) -> Parsed<Box<Statement>> {
+        if self.is("(|select|values|insert|update|delete|merge|table|with") {
+            self.statement().map(Box::new)
+        } else {
+            Err(self.unexpected())
+        }
+    }
+
+    fn prepare(&mut self) -> Parsed<Statement> {
+        self.expect("prepare")?;
+        if self.is("transaction") && self.word(1).kind == Kind::Text {
+            return self.refuse("PREPARE TRANSACTION");
+        }
+        let name = self.name()?;
+        let kinds = if self.is("(") { self.tuple(Self::kind)? } else { Vec::new() };
+        self.expect("as")?;
+        Ok(Statement::Prepare(name, kinds, self.query_or_change()?))
+    }
+
+    fn execute(&mut self) -> Parsed<Statement> {
+        self.expect("execute")?;
+        let name = self.name()?;
+        Ok(Statement::Execute(name, if self.is("(") { self.tuple(Self::expr)? } else { Vec::new() }))
     }
 }
 
