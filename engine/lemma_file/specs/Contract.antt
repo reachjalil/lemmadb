@@ -16,15 +16,19 @@
 -- says which call comes next in each case. A contract that only says what isn't lost would be too little: a program that
 -- does nothing satisfies it (`Lemmas.Needed.idle_loses_nothing`).
 --
--- Two things are beyond it. The loop has to do each call as it is told, once, and to say truly whether it worked. And
--- the code keeps three numbers from one step to the next, so its contracts have to say too what they are after an
--- answer: `len` is the length of the log that was confirmed, `whole` is what the head says, and `room` is how long the
--- file is. If one of the first two is wrong, something can be lost (`Lemmas.Needed.second_writer_loses` and
--- `one_less_goes_on`). With a wrong `room` nothing is, but if it is too small, each commit writes zeros that are there
--- already, and if it is too large, none are written, and each flush has to store a new length too.
+-- A start knows only in the middle how much of the log is good, since the engine reads it there. So it can be two
+-- functions, one for `opens` and one for `cuts`. `Lemmas.Contracts.and_then` puts their runs together to one of the
+-- whole plan (`start_in_two`).
+--
+-- Two things are beyond all this. The loop has to do each call as it is told, once, and to say truly whether it worked.
+-- And the code keeps two numbers from one step to the next, so its contracts have to say too what they are after an
+-- answer: `len` is the length of the log that was confirmed, and `room` is how long the file is. With a wrong `len` the
+-- next commit can go over the last one (`Lemmas.Needed.second_writer_loses`). With a wrong `room` nothing is lost. But
+-- if it is too small, each commit writes zeros that are there already, and if it is too large, none are written, and
+-- each flush has to store a new length too.
 
 from Rattle.lemma_file.specs.Disk use Broken, Call, Folder, worked
-from Rattle.lemma_file.specs.Steps use Answer, End, Killed, Outcome, Plan, Said, Then
+from Rattle.lemma_file.specs.Steps use Answer, Done, End, Failed, Killed, Outcome, Plan, Refused, Said, Then
 from std.Bool use Bool, false, true
 from std.Path use ◌≡◌
 
@@ -42,6 +46,13 @@ abbrev pub rest : (has_worked : Bool) → Plan → Plan
 rest _ (End answer) = End answer
 rest true (Then _ next _) = next
 rest false (Then _ _ other) = other
+
+-- One plan, and where that says `Done` another one
+abbrev pub onto : Plan → (next : Plan) → Plan
+onto (End Done) next = next
+onto (End Failed) _ = End Failed
+onto (End Refused) _ = End Refused
+onto (Then call if_worked if_failed) next = Then call (onto if_worked next) (onto if_failed next)
 
 -- The contracts
 abbrev pub Follows : {State : Type 0} (asks : State → Next) (hears : Bool → State → State) (left : State → Plan) → Type 0

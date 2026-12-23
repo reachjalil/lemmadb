@@ -1,10 +1,20 @@
 -- Code that keeps the contracts of `Contract` does what the plans of `Steps` say, and nothing else.
 
-from Rattle.lemma_file.specs.Contract use Ask, Dies, Does, DoesNot, Follows, Loop, Next, Tell, Tells, first, rest
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_file.specs.Contract use
+    Ask, Dies, Does, DoesNot, Follows, Loop, Next, Tell, Tells, first, onto, rest
 from Rattle.lemma_file.specs.Disk use Call, Folder, worked
-from Rattle.lemma_file.specs.Steps use Answer, End, Ends, Fails, Killed, Outcome, Plan, Runs, Said, Stops, Then, Works
+from Rattle.lemma_file.specs.Form use HEAD, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Steps use
+    Answer, Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, cuts, opens,
+    starts, starts_with
+from Rattle.lemma_file.types use Headed, Old
+from native.List use drop, take
 from std.Bool use Bool, false, true
-from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from std.List use List, []
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- What a plan is, from its first thing
 
@@ -52,3 +62,38 @@ does_all Ends = Tells refl
 does_all (Works more) = Does refl (does_all more)
 does_all (Fails broken more) = DoesNot refl broken (does_all more)
 does_all (Stops broken) = Dies refl broken
+
+-- ---- A step in two parts
+
+-- If the first part has said `Done`, the second one goes on from there.
+pub and_then : {plan next : Plan} {before between after : Folder} {outcome : Outcome}
+    → Runs plan before (Said Done) between → Runs next between outcome after → Runs (onto plan next) before outcome after
+and_then Ends then_ = then_
+and_then (Works more) then_ = Works (and_then more then_)
+and_then (Fails broken more) then_ = Fails broken (and_then more then_)
+
+-- Otherwise that is all.
+pub or_not : {plan next : Plan} {before after : Folder} {outcome : Outcome}
+    → Runs plan before outcome after → outcome ≢ Said Done → Runs (onto plan next) before outcome after
+or_not (Ends {answer = Done}) never = absurd (never refl)
+or_not (Ends {answer = Failed}) _ = Ends
+or_not (Ends {answer = Refused}) _ = Ends
+or_not (Works more) other = Works (or_not more other)
+or_not (Fails broken more) other = Fails broken (or_not more other)
+or_not (Stops broken) _ = Stops broken
+
+-- A start is `opens` and then `cuts`, for a file with a head,
+pub start_in_two : {seen : List ℕ} {whole : ℕ} (good : ℕ) → kind seen ≡ Headed whole
+    → starts (some seen) good
+      ≡ onto (opens true (End Done)) (cuts HEAD whole (take good (log_in seen)) (drop good (log_in seen)))
+start_in_two {seen} good is = ap (λ k. starts_with k seen good) is
+
+-- for one without,
+pub old_start_in_two : {seen : List ℕ} (good : ℕ) → kind seen ≡ Old
+    → starts (some seen) good
+      ≡ onto (opens true (End Done)) (cuts 0 0 (take good (old_log_in seen)) (drop good (old_log_in seen)))
+old_start_in_two {seen} good is = ap (λ k. starts_with k seen good) is
+
+-- and if there is no file.
+pub new_start_in_two : (good : ℕ) → starts none good ≡ onto (opens false (End Done)) (cuts HEAD 0 [] [])
+new_start_in_two good = refl
