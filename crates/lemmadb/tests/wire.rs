@@ -99,7 +99,9 @@ fn show(kind: u8, body: &[u8]) -> String {
             let place = if field('P').is_empty() { String::new() } else { format!("@{}", field('P')) };
             // The only routine that drivers know by its name
             let routine = Some(field('R')).filter(|name| *name == "RevalidateCachedQuery").unwrap_or_default();
-            let words = [field('S'), field('C'), field('M'), &place, routine];
+            // Where PostgreSQL was, which is left out unless it is about a parameter
+            let context = if field('W').contains(" parameter $") { format!("[{}]", field('W')) } else { String::new() };
+            let words = [field('S'), field('C'), field('M'), &place, routine, &context];
             words.iter().filter(|word| !word.is_empty()).map(|word| word.to_string()).collect()
         }
         b'v' => {
@@ -1027,12 +1029,13 @@ fn a_numeric_says_how_many_digits_it_has() {
         sync(),
     ];
     let row = "D [0, 3, 0, 1, 64, 0, 0, 2, 0, 1, 9, 41, 26, 144]|[0, 1, 255, 255, 0, 0, 0, 1, 19, 136]";
-    let wrong = "E ERROR 22P03 invalid digit in external \"numeric\" value";
+    let wrong = "E ERROR 22P03 invalid digit in external \"numeric\" value [unnamed portal parameter $1]";
     let types = ["1", "t 1700", "T a:1700(10,2) b:1700", "2"];
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C SELECT 1", wrong, "Z I"]].concat());
     // PostgreSQL looks at the sign before it misses what comes behind.
     let ask = [parse("", "SELECT $1::numeric", &[]), bind("", "", &[1], &[Some(&[0, 1, 0, 0, 0, 1])], &[]), sync()];
-    assert_eq!(client.ask(&ask), ["1", "E ERROR 22P03 invalid sign in external \"numeric\" value", "Z I"]);
+    let wrong = "E ERROR 22P03 invalid sign in external \"numeric\" value [unnamed portal parameter $1]";
+    assert_eq!(client.ask(&ask), ["1", wrong, "Z I"]);
 }
 
 #[test]
@@ -1048,7 +1051,7 @@ fn a_real_has_four_bytes() {
         sync(),
     ];
     let row = "D [63, 192, 0, 0]|[64, 4, 0, 0, 0, 0, 0, 0]";
-    let wrong = "E ERROR 22P03 incorrect binary data format in bind parameter 1";
+    let wrong = "E ERROR 22P03 incorrect binary data format in bind parameter 1 [unnamed portal parameter $1]";
     let types = ["1", "t 700", "T a:700 ?column?:701", "2"];
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C INSERT 0 1", wrong, "Z I"]].concat());
 }
@@ -1113,7 +1116,7 @@ fn an_array_goes_both_ways() {
     assert_eq!(client.ask(&ask), ["1", "2", "D {7,8}", "C INSERT 0 1", "Z I"]);
     let mut wrong = |bytes: &[u8]| {
         let ask = [parse("", "SELECT $1", &[1007]), bind("", "", &[1], &[Some(bytes)], &[]), sync()];
-        client.ask(&ask)[1].clone()
+        client.ask(&ask)[1].strip_suffix(" [unnamed portal parameter $1]").unwrap().to_string()
     };
     assert_eq!(
         wrong(&small),
@@ -1173,7 +1176,7 @@ fn a_name_has_at_most_63_bytes() {
     for (bytes, format) in [(63, 0), (64, 0), (63, 1)] {
         assert_eq!(ask(bytes, format), ["1", "2", "D 63", "C SELECT 1", "Z I"], "{bytes} bytes");
     }
-    assert_eq!(ask(64, 1), ["1", "E ERROR 42622 identifier too long", "Z I"]);
+    assert_eq!(ask(64, 1), ["1", "E ERROR 42622 identifier too long [unnamed portal parameter $1]", "Z I"]);
 }
 
 /// Two long names can become the same one, so whoever writes them hears of it.
@@ -1249,7 +1252,7 @@ fn an_error_skips_everything_until_sync() {
     let insert = "INSERT INTO pipeline VALUES ($1)";
     let first = [run(insert, &["1"]), run(insert, &["no"]), run(insert, &["2"]), query("SELECT 1"), sync()].concat();
     let second = [run(insert, &["3"]), sync()].concat();
-    let wrong = "E ERROR 22P02 invalid input syntax for type integer: \"no\"";
+    let wrong = "E ERROR 22P02 invalid input syntax for type integer: \"no\" [unnamed portal parameter $1 = '...']";
     client.send(&[first, second].concat());
     // The query is skipped too, and the first insert is undone, since they were one transaction.
     assert_eq!(client.answers(), ["1", "2", "C INSERT 0 1", "1", wrong, "Z I"]);
@@ -1667,19 +1670,30 @@ fn wrong_messages_are_named() {
         ),
         (bind("", "s", &[0, 0, 0], &both, &[]), "08P01 bind message has 3 parameter formats but 2 parameters"),
         (bind("", "s", &[], &both, &[0, 0, 0]), "08P01 bind message has 3 result formats but query has 2 columns"),
-        (bind("", "s", &[7], &both, &[]), "22023 unsupported format code: 7"),
-        (bind("", "s", &[1], &[Some(b"123"), Some(b"b")], &[]), "08P01 insufficient data left in message"),
+        // An error in a value says which parameter it is.
         (
-            bind("", "s", &[1], &[Some(b"12345"), Some(b"b")], &[]),
-            "22P03 incorrect binary data format in bind parameter 1",
+            bind("", "s", &[1], &[Some(b"123"), Some(b"b")], &[]),
+            "08P01 insufficient data left in message [unnamed portal parameter $1]",
+        ),
+        (
+            bind("p", "s", &[1], &[Some(b"12345"), Some(b"b")], &[]),
+            "22P03 incorrect binary data format in bind parameter 1 [portal \"p\" parameter $1]",
+        ),
+        (
+            bind("p", "s", &[], &[Some(b"x"), Some(b"b")], &[]),
+            "22P02 invalid input syntax for type integer: \"x\" [portal \"p\" parameter $1 = '...']",
+        ),
+        (
+            bind("", "s", &[], &[Some(b""), Some(b"b")], &[]),
+            "22P02 invalid input syntax for type integer: \"\" [unnamed portal parameter $1 = '']",
         ),
         (
             bind("", "s", &[], &[Some(b"1"), Some(b"a\0b")], &[]),
-            "22021 invalid byte sequence for encoding \"UTF8\": 0x00",
+            "22021 invalid byte sequence for encoding \"UTF8\": 0x00 [unnamed portal parameter $2]",
         ),
         (
             bind("", "s", &[], &[Some(b"1"), Some(b"\xe2\x82")], &[]),
-            "22021 invalid byte sequence for encoding \"UTF8\": 0xe2 0x82",
+            "22021 invalid byte sequence for encoding \"UTF8\": 0xe2 0x82 [unnamed portal parameter $2]",
         ),
         (message(b'B', &[b"\0s\0", &[0; 1]]), "08P01 insufficient data left in message"),
         (describe(b'X', ""), "08P01 invalid DESCRIBE message subtype 88"),
@@ -1689,6 +1703,9 @@ fn wrong_messages_are_named() {
     ] {
         assert_eq!(client.ask(&[wrong, sync()]), [format!("E ERROR {expected}"), "Z I".to_string()]);
     }
+    // PostgreSQL says for which parameter that is.
+    let wrong = client.ask(&[bind("", "s", &[7], &both, &[]), sync()]);
+    assert!(wrong[0].starts_with("E ERROR 22023 unsupported format code: 7"), "{wrong:?}");
 }
 
 // ---- Too much of everything

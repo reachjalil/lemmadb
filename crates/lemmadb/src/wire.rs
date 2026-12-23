@@ -151,7 +151,7 @@ fn talk(connect: &Connect, stream: TcpStream, place: Place) -> io::Result<()> {
         Ok(()) => Ok(()),
         Err(Stop::Gone(error)) => Err(error),
         Err(Stop::Fatal(error) | Stop::Error(error) | Stop::Sql(error)) => {
-            put_problem(&mut client.out, b'E', "FATAL", &error);
+            put_problem(&mut client.out, b'E', "FATAL", &error, None);
             client.flush()
         }
     }
@@ -487,12 +487,15 @@ struct Session<'a> {
     /// What still belongs to the statement that failed: a Bind of the statement with this name, and then an Execute
     /// of the portal with this name
     expected: (u8, String),
+    /// The parameter whose value can't be read, if that is the error
+    context: Option<String>,
 }
 
 impl<'a> Session<'a> {
     fn new(client: &'a mut Client, sql: Connection) -> Session<'a> {
         let known = sql.settings().clone();
-        Session { client, sql, known, portals: HashMap::new(), skipping: false, expected: (0, String::new()) }
+        let expected = (0, String::new());
+        Session { client, sql, known, portals: HashMap::new(), skipping: false, expected, context: None }
     }
 
     fn run(mut self) -> Result<(), Stop> {
@@ -580,7 +583,7 @@ impl<'a> Session<'a> {
             _ => return Err(stop),
         };
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
-        put_problem(&mut self.client.out, b'E', "ERROR", &error);
+        put_problem(&mut self.client.out, b'E', "ERROR", &error, self.context.take().as_deref());
         Ok(self.client.flush()?)
     }
 
@@ -683,7 +686,7 @@ impl<'a> Session<'a> {
         let size = size + statement.text.len();
         self.sql.check_state(statement.statement())?;
         self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
-        let params = body.params(source, statement.params(), self.sql.style())?;
+        let params = body.params(name, source, statement.params(), self.sql.style(), &mut self.context)?;
         let formats = body.formats()?;
         body.end()?;
         let columns = statement.columns().map_or(0, <[Column]>::len);
@@ -875,8 +878,16 @@ impl<'a> Body<'a> {
         Ok(formats)
     }
 
-    /// The parameters of the statement with this name, which has these types for them.
-    fn params(&mut self, statement: &str, types: &[Type], style: Style) -> Result<Vec<Value>, Error> {
+    /// The parameters of a portal, for the statement with this name, which has these types for them. If one can't be
+    /// read, `context` gets to know which.
+    fn params(
+        &mut self,
+        portal: &str,
+        statement: &str,
+        types: &[Type],
+        style: Style,
+        context: &mut Option<String>,
+    ) -> Result<Vec<Value>, Error> {
         let formats = self.formats()?;
         let count = self.int16()?;
         if formats.len() > 1 && formats.len() != count {
@@ -889,6 +900,7 @@ impl<'a> Body<'a> {
                 types.len()
             )));
         }
+        let portal = if portal.is_empty() { "unnamed portal".to_string() } else { format!("portal \"{portal}\"") };
         let mut params = Vec::new();
         for (i, kind) in types.iter().enumerate() {
             let size = self.int32()?;
@@ -897,16 +909,22 @@ impl<'a> Body<'a> {
                 continue;
             }
             let bytes = self.take(usize::try_from(size).map_err(|_| too_short())?)?;
-            params.push(if is_binary(&formats, i) {
+            // As in PostgreSQL, this says whether there is a text, and nothing of what stands in it.
+            let mut shown = "";
+            let value = if is_binary(&formats, i) {
                 kind.receive(bytes).map_err(|error| match &error.message[..] {
                     "incorrect binary data format" => {
                         Error::new("22P03", format!("incorrect binary data format in bind parameter {}", i + 1))
                     }
                     _ => error,
-                })?
+                })
             } else {
-                kind.parse_in(check_text(bytes)?, style)?
-            });
+                check_text(bytes).and_then(|text| {
+                    shown = if text.is_empty() { " = ''" } else { " = '...'" };
+                    kind.parse_in(text, style)
+                })
+            };
+            params.push(value.inspect_err(|_| *context = Some(format!("{portal} parameter ${}{shown}", i + 1)))?);
         }
         Ok(params)
     }
@@ -992,12 +1010,12 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
 
 fn put_notices(out: &mut Vec<u8>, notices: &[Error]) {
     for notice in notices {
-        put_problem(out, b'N', notice.severity(), notice);
+        put_problem(out, b'N', notice.severity(), notice, None);
     }
 }
 
 /// An error or a notice, as fields that each start with a letter.
-fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error) {
+fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, context: Option<&str>) {
     let place = error.at.map(|place| place.to_string());
     let names = error.names.as_deref();
     let fields = [
@@ -1009,6 +1027,7 @@ fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error) {
         (b'D', error.detail.as_deref()),
         (b'H', error.hint.as_deref()),
         (b'P', place.as_deref()),
+        (b'W', context),
         (b's', names.map(|_| "public")),
         (b't', names.map(|names| names.table.as_str())),
         (b'c', names.and_then(|names| names.column.as_deref())),

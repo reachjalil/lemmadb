@@ -81,7 +81,8 @@ of those before it, from 0.1.0 on.
   answer too, and names PostgreSQL's routine. That name is how some drivers, such as asyncpg and pgjdbc, know that they
   have to prepare the statement again.
 - **Hints**: if a column isn't there and another one is called nearly so, the error names it, as in `Perhaps you meant to
-  reference the column "city.name".`
+  reference the column "city.name".` An error in the value of a parameter says which of them it is, such as
+  `unnamed portal parameter $2`, and never what stands in it.
 - **Nothing to join**: if there are no rows on the left of a join, or in the first query of an `INTERSECT` or `EXCEPT`,
   nobody reads the other side any more. An error in it no longer ends the statement either, as in PostgreSQL.
 - **Time limits**: an `UPDATE` or `INSERT` that asks a subquery for each of many rows ends once its `statement_timeout`
