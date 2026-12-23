@@ -765,6 +765,24 @@ fn a_parameter_beside_a_numeric_is_one() {
     }
 }
 
+/// Drivers ask for many rows at once by a list in a parameter, whose numbers may be of a smaller type.
+#[test]
+fn an_array_in_a_parameter_is_looked_up_in_an_index() {
+    let mut me = Database::memory().connect();
+    run(&mut me, "CREATE TABLE event (id int PRIMARY KEY)");
+    run(&mut me, "INSERT INTO event SELECT * FROM generate_series(1, 5000)");
+    for kind in [None, Some(Type::Int2.array()), Some(Type::Int8.array())] {
+        let find = me.prepare("SELECT id FROM event WHERE id = ANY ($1)", &[kind]).unwrap();
+        let list = find.params[0].parse("{4999,NULL,17,5001}").unwrap();
+        assert_eq!(find.params, [kind.unwrap_or(Type::Int4.array())]);
+        assert_eq!(table(&me.execute(&find, &[list]).unwrap()), "17\n4999");
+        let plan = me.prepare("EXPLAIN SELECT id FROM event WHERE id = ANY ($1)", &[kind]).unwrap();
+        let list = plan.params[0].parse("{4999,NULL,17,5001}").unwrap();
+        let wanted = "Index Scan using event_pkey on event\n  Index Cond: (id = ANY ($1))";
+        assert_eq!(table(&me.execute(&plan, &[list]).unwrap()), wanted);
+    }
+}
+
 /// The blanks at the end of a char(n) aren't kept. So an index on one is of use, whatever is looked for in it.
 #[test]
 fn a_char_is_found_through_its_index() {
@@ -1051,6 +1069,12 @@ fn conditions_are_met_through_an_index() {
             "SELECT id FROM event WHERE id IN (7, 4, 9, 7) AND tenant IN (4, 9) AND id % 2 = 1",
             "Index Scan using event_pkey on event\n  Index Cond: (id IN (7, 4, 9, 7))\n  \
              Filter: ((tenant IN (4, 9)) AND (id % 2 = 1))",
+            "9",
+        ),
+        (
+            "SELECT id FROM event WHERE id = ANY ('{7,4,9,7}') AND tenant <> ALL ('{4,7}'::bigint[])",
+            "Index Scan using event_pkey on event\n  Index Cond: (id = ANY ('{7,4,9,7}'))\n  \
+             Filter: (tenant <> ALL ('{4,7}'::bigint[]))",
             "9",
         ),
         (

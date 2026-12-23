@@ -38,6 +38,16 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
             cursor.execute("SELECT name, price FROM item WHERE id = %s", [n + 2])
             assert cursor.fetchone() == {"name": f"it's {n} €", "price": None}
 
+    # A list is an array. This one has the smallest integer type that its numbers fit.
+    some = connection.execute("SELECT id FROM item WHERE id = ANY(%s) ORDER BY id", [[2, 99, 1]]).fetchall()
+    assert some == [{"id": 1}, {"id": 2}]
+    lists = {"words": ["two words", None, '"\\'], "numbers": [[1, 2**40], [None, 3]], "exact": [Decimal("1.50")]}
+    for is_binary in (False, True):
+        with connection.cursor(binary=is_binary) as cursor:
+            sql = "SELECT %(words)s::text[] AS words, %(numbers)s AS numbers, %(exact)s AS exact"
+            assert cursor.execute(sql, lists).fetchone() == lists
+            assert cursor.execute("SELECT id FROM item WHERE name = ANY(%s)", [["lamp", "x"]]).fetchall() == [{"id": 1}]
+
     # An error ends the transaction, and nothing of it stays.
     try:
         with connection.transaction():

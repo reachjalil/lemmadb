@@ -116,6 +116,10 @@ class Writer:
     # ---- Values
 
     def value(self, kind):
+        if kind not in VALUES:  # An array of values of another type
+            quoted = lambda text: '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            some = [self.value(kind[:-2]) for _ in range(self.rng.randint(0, 4))]
+            return f"{{{','.join('NULL' if self.some(0.1) else quoted(value) for value in some)}}}"
         values = VALUES[kind]
         return self.rng.choice(values[:4] if self.some(0.7) else values)
 
@@ -346,6 +350,13 @@ class Writer:
             ways.append(lambda: f"{left} {rng.choice(['', '!'])}{rng.choice(['~~', '~~*'][:len(like)])} '{pattern}'")
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
+        if kind in ARRAYS:
+            ways += 2 * [lambda: f"{self.atom(kind[:-2])} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} ({left})"]
+        else:
+            other = rng.choice(family)
+            ways += [lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} "
+                             f"({self.literal(f'{kind}[]', 0.03, settled=True)})",
+                     lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} ({self.literal(f'{other}[]')})"]
         if self.can_ask and self.some(0.1):
             ways = [lambda: f"{left} {rng.choice(['', 'NOT '])}IN {self.subquery(family)}",
                     lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} {self.subquery(family)}",
@@ -712,6 +723,8 @@ class Writer:
         return f" WHERE {' AND '.join(parts)}" if parts else ""
 
     def equal(self, name, kind):
+        if kind not in ARRAYS and self.some(0.15):
+            return f"{name} = ANY ({self.literal(f'{kind}[]', 0.03, settled=True)})"
         values = [self.literal(kind, 0.03, settled=True) for _ in range(self.rng.choice([1, 1, 1, 2, 3]))]
         return f"{name} = {values[0]}" if len(values) == 1 else f"{name} IN ({', '.join(values)})"
 
@@ -1085,7 +1098,7 @@ def binary(kind, value):
         return bytes.fromhex(value.replace("-", ""))
     if kind == "date":
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
-    if kind in ARRAYS:
+    if kind.endswith("[]"):
         return value  # As a text. The tests of the types send arrays in binary.
     if kind in ("timestamp", "timestamptz"):
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)

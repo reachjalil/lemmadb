@@ -87,6 +87,16 @@ func main() {
 	must(db.QueryRow(ctx, "SELECT count(*) FROM item WHERE price IS NULL AND id > $1", 1).Scan(&count))
 	expect("rows without a price", count, int64(20))
 
+	// A list is an array, in binary both ways.
+	rows, err = db.Query(ctx, "SELECT id FROM item WHERE id = ANY ($1) ORDER BY id", []int32{2, 99, 1})
+	must(err)
+	some, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	must(err)
+	expect("some rows", fmt.Sprint(some), "[1 2]")
+	var words []string
+	must(db.QueryRow(ctx, "SELECT $1::text[]", []string{"two words", `"\`}).Scan(&words))
+	expect("words", fmt.Sprintf("%q", words), `["two words" "\"\\"]`)
+
 	// An error ends the transaction, and nothing of it stays.
 	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "UPDATE item SET count = count + $1 WHERE name = $2", 100, "lamp"); err != nil {

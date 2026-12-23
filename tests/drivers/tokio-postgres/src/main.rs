@@ -37,6 +37,13 @@ async fn main() -> Result<(), Error> {
     assert_eq!(client.query_one(&by_id, &[&1i32]).await?.get::<_, Option<f64>>(1), Some(19.5));
     assert_eq!(client.query_one(&by_id, &[&2i32]).await?.get::<_, Option<f64>>(1), None);
 
+    // A list is an array, in binary both ways.
+    let some = client.query("SELECT id FROM item WHERE id = ANY ($1) ORDER BY id", &[&vec![2i32, 9, 1]]).await?;
+    assert_eq!(some.iter().map(|row| row.get(0)).collect::<Vec<i32>>(), [1, 2]);
+    let words = vec![Some("two words".to_string()), None, Some("\"\\".to_string())];
+    let back = client.query_one("SELECT $1::text[], '{1,2}'::bigint[]", &[&words]).await?;
+    assert_eq!((back.get::<_, Vec<Option<String>>>(0), back.get::<_, Vec<i64>>(1)), (words, vec![1, 2]));
+
     // An error ends the transaction, and nothing of it stays.
     let transaction = client.transaction().await?;
     let changed = transaction.execute("UPDATE item SET count = count + $1 WHERE id = 1", &[&100i32]).await?;

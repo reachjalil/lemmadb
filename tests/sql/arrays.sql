@@ -105,3 +105,54 @@ EXECUTE find (1, NULL);
 PREPARE put AS INSERT INTO post (id, votes) VALUES ($1, $2) RETURNING votes;
 EXECUTE put (8, '{8}');
 SELECT 'n: ' || '{1}'::int[]::text, concat('{1,2}'::int[], '-', '{t}'::bool[]), count(*) FROM post WHERE votes IS NOT NULL GROUP BY 1;
+
+-- ANY and ALL compare with each entry, and a NULL among them can leave the answer open.
+CREATE TABLE city (id int PRIMARY KEY, small smallint, big bigint, name text, code varchar(5), land char(3), tags text[], near int[], since date, seen timestamptz, size real);
+INSERT INTO city VALUES (1, 1, 1, 'Bonn', 'a', 'DE', '{a,b}', '{1,2}', '2026-01-01', '2026-01-01', 1.1), (2, 2, 2, 'Oslo', 'b', 'NO', '{b,NULL}', NULL, '2026-01-02', '2026-01-02', 2.2),
+  (3, NULL, 3, NULL, NULL, NULL, '{}', '{3}', NULL, NULL, NULL), (4, 4, 4, 'Rome', 'c ', 'IT', NULL, '{{1,4},{5,NULL}}', '2026-01-04', '2026-01-04', 4.5);
+SELECT id FROM city WHERE id = ANY ('{3,1,7,1}') ORDER BY id;
+SELECT id FROM city WHERE id <> ALL ('{3,1,7,1}') ORDER BY id;
+SELECT id, id = ANY (near), id <> ALL (near), id < ALL (near), id >= ANY (near), 'b' = ANY (tags), 'b' <> ALL (tags), 'c' = ANY (tags) FROM city ORDER BY id;
+SELECT 1 = ANY (NULL::int[]), 1 <> ALL (NULL), NULL = ANY ('{}'::int[]), NULL <> ALL ('{1}'::int[]), 1 = ANY ('{NULL}'), 1 = ANY ('{1,NULL}'), 1 <> ALL ('{2,NULL}'), NULL <> ALL ('{}'::int[]);
+SELECT 1 = SOME ('{{1,2},{3,4}}'::int[]), NOT 1 = ANY ('{1,2}'), -1 = ANY ('{-1}'), 1 + 1 = ANY ('{2}'), 1 = ANY ('{1}') = true, 2 = ALL ('{2,2}') IS TRUE, 'x' = ANY ('{x}');
+SELECT id FROM city WHERE name = ANY ('{Oslo,"Bonn "}') OR code = ANY ('{a}'::text[]) ORDER BY id;
+SELECT id FROM city WHERE land = ANY ('{"DE  ",NO}') ORDER BY id;
+SELECT id FROM city WHERE land = ANY ('{"DE  ",NO}'::text[]) OR name = ANY ('{"Rome  "}'::char(6)[]) ORDER BY id;
+SELECT id FROM city WHERE small = ANY ('{1,99999}'::int[]) OR big = ANY ('{2}'::smallint[]) OR id = ANY ('{3.0,1.5}'::numeric[]) ORDER BY id;
+SELECT id FROM city WHERE size = ANY ('{1.1,4.5}'::real[]) ORDER BY id;
+SELECT id FROM city WHERE size = ANY ('{1.1,4.5}'::float8[]) ORDER BY id;
+SELECT id FROM city WHERE seen = ANY ('{5874897-12-31,2026-01-01}'::date[]) OR since > ALL ('{2026-01-02 12:00}'::timestamp[]) ORDER BY id;
+SELECT id FROM city WHERE id = ANY (SELECT 1) OR id = ANY ((VALUES (3), (4))) OR id = ANY ((SELECT near FROM city WHERE id = 1)::int[]) ORDER BY id;
+SELECT c.id, d.id FROM city AS c JOIN city AS d ON d.id = ANY (c.near) ORDER BY 1, 2;
+SELECT id FROM city WHERE EXISTS (SELECT FROM city AS other WHERE other.id = ANY (city.near) AND other.id <> city.id) ORDER BY id;
+SELECT count(*) FROM city HAVING count(*) = ANY ('{4}');
+UPDATE city SET name = 'Köln' WHERE id = ANY ('{1,3}') RETURNING id, name;
+DELETE FROM city WHERE id = ANY ('{3,9}') AND name <> ALL ('{Bonn}') RETURNING id;
+
+-- A parameter takes its type from the other side.
+PREPARE few AS SELECT id, name FROM city WHERE id = ANY ($1) ORDER BY id;
+EXECUTE few ('{2,4,8}');
+EXECUTE few ('{2}'::smallint[]);
+EXECUTE few (NULL);
+EXECUTE few ('{}');
+EXECUTE few ('{a}');
+EXECUTE few (2);
+PREPARE others AS SELECT id FROM city WHERE code = ANY ($1) OR $2 = ANY (tags) OR land = ANY ($3) OR since > ALL ($4) ORDER BY id;
+EXECUTE others ('{c}', 'a', '{IT}', '{2026-01-01}');
+PREPARE small (int[]) AS SELECT id FROM city WHERE big = ANY ($1::int[]) ORDER BY id;
+EXECUTE small ('{1,2}');
+
+-- A check can have a list too.
+CREATE TABLE task (state text CHECK (state = ANY ('{open,done}'::text[])), level int CHECK (level <> ALL ('{0,13}')));
+INSERT INTO task VALUES ('open', 1), (NULL, NULL);
+INSERT INTO task VALUES ('gone', 1);
+INSERT INTO task VALUES ('done', 13);
+
+SELECT id FROM city WHERE 1 = ANY (id);
+SELECT id FROM city WHERE id = ANY (tags);
+SELECT id FROM city WHERE near = ANY ('{1}');
+SELECT id FROM city WHERE near = ANY (near);
+SELECT id FROM city WHERE id = ANY ('1,2');
+SELECT id FROM city WHERE id = ANY ('{1,x}');
+SELECT id FROM city WHERE small = ANY ('{1,99999}');
+SELECT id FROM city WHERE id = ANY ();

@@ -35,6 +35,12 @@ for (const [id, name] of [[1, "lamp"], [2, "it's a café"]]) {
   assert.deepEqual(found.rows, [{ name }]);
 }
 
+// A list is an array.
+const some = await client.query("SELECT id FROM item WHERE id = ANY ($1) ORDER BY id", [[2, 99, 1]]);
+assert.deepEqual(some.rows, [{ id: 1 }, { id: 2 }]);
+const words = ["two words", null, '"\\'];
+assert.deepEqual((await client.query("SELECT $1::text[] AS words", [words])).rows, [{ words }]);
+
 // An error ends the transaction, and ROLLBACK takes back what it did.
 await client.query("BEGIN");
 await client.query("UPDATE item SET count = count + $1 WHERE name = $2", [100, "lamp"]);

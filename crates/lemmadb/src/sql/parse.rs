@@ -1615,12 +1615,8 @@ impl Parser<'_> {
             && let Some(word) = self.phrase("any|some|all")
         {
             self.next += 1;
-            if self.opens_query() {
-                let select = self.query(false)?;
-                return self.node(at, Node::AnyQuery(entry.1, Box::new(left), select, word == "all"));
-            }
-            // It is about an array, which is refused by this word.
-            self.next -= 1;
+            let all = Box::new(self.parentheses(true)?);
+            return self.node(at, Node::Any(entry.1, Box::new(left), all, word == "all"));
         }
         let right = Box::new(self.operators(level + 1)?);
         self.node(at, Node::Binary(entry.1, Box::new(left), right))
@@ -1724,7 +1720,7 @@ impl Parser<'_> {
             Some("~") => self.invert(),
             Some("-") => self.minus(),
             Some("+") => self.plus(),
-            Some("(") => self.parentheses(),
+            Some("(") => self.parentheses(false),
             Some("case") => self.case(),
             Some(_) => self.cast(),
             None => self.value_or_name(),
@@ -1813,7 +1809,8 @@ impl Parser<'_> {
         Ok(select)
     }
 
-    fn parentheses(&mut self) -> Parsed<Expr> {
+    /// An expression or a query. There can't be several, though a row would be a value if it weren't behind ANY.
+    fn parentheses(&mut self, is_any: bool) -> Parsed<Expr> {
         let at = self.at();
         if self.is_query() {
             let select = self.query(false)?;
@@ -1824,7 +1821,7 @@ impl Parser<'_> {
         if self.is(BEHIND) {
             inner = self.longer(inner)?;
         }
-        if self.is(",") {
+        if self.is(",") && !is_any {
             return self.refuse("a row as a value");
         }
         self.expect(")")?;

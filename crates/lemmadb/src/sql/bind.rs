@@ -10,6 +10,7 @@ use super::lex::{LONGEST, clip};
 use super::run::Work;
 use super::select::{self, Query};
 use super::subquery::{Asks, Scope, from_outside};
+use super::types::array::Array;
 use super::types::{DateOrder, Math, NUMERIC, Type, check_text, day_of, from_float};
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
@@ -789,10 +790,14 @@ impl<'a, 'w> Binder<'a, 'w> {
                 unless(*not, self.one_of(args, if *not { "<>" } else { "=" }, at)?)
             }
             Node::InQuery(left, select, not) => unless(*not, self.any_query(Binary::Equal, "=", left, select, at)?),
-            Node::AnyQuery(how, left, select, is_all) => {
+            Node::Any(how, left, all, is_all) => {
                 // It is true of all if the opposite isn't true of any.
-                let asked = if *is_all { opposite(*how) } else { *how };
-                unless(*is_all, self.any_query(asked, how.written().0, left, select, at)?)
+                let (asked, sign) = (if *is_all { opposite(*how) } else { *how }, how.written().0);
+                let any = match &all.node {
+                    Node::Query(select) => self.any_query(asked, sign, left, select, at)?,
+                    _ => self.any_entry(asked, sign, left, all, at)?,
+                };
+                unless(*is_all, any)
             }
             Node::Exists(select) => {
                 let (query, args) = self.subquery(select, at)?;
@@ -871,7 +876,29 @@ impl<'a, 'w> Binder<'a, 'w> {
         let mut both = self.alike(vec![left, Typed::new(Exp::Column(0), kind, at)], sign, at)?.0;
         let own = both.pop().expect("there are as many as before");
         both.push(self.work.subquery(query, args, Asks::Set(own), select));
-        Ok(Exp::Call(if how == Binary::Equal { Op::In } else { Op::Any(how) }, both))
+        Ok(Exp::Call(any(how), both))
+    }
+
+    /// `left = ANY (array)`, or another comparison with each entry. An array that is known by now is a list as behind IN.
+    fn any_entry(&mut self, how: Binary, sign: &str, left: &Expr, array: &Expr, at: usize) -> Result<Exp, Error> {
+        let (left, array) = (self.expr(left)?, self.expr(array)?);
+        if array.kind != Unknown && array.kind.element().is_none() {
+            return Err(Error::new("42809", "op ANY/ALL (array) requires array on right side").at(at));
+        }
+        let both = [left, Typed::new(Exp::Column(0), array.kind.each(), at)];
+        let kind = common_type(&both, sign, at)?;
+        if kind.element().is_some() {
+            return Err(Error::new("42704", format!("could not find array type for data type {}", kind.name())).at(at));
+        }
+        let [left, _] = both;
+        let (left, array) = (self.comparable(left, kind)?, self.comparable(array, kind.array())?);
+        Ok(match array {
+            Exp::Const(Const(Value::Null)) => array,
+            Exp::Const(Const(array)) => {
+                Exp::Call(any(how), vec![left, Exp::Set(Arc::new(Set::new(Array::of(&array).entries)))])
+            }
+            _ => Exp::Call(Op::Entry(how), vec![left, array]),
+        })
     }
 
     fn param(&mut self, number: usize, at: usize) -> Result<Typed, Error> {
@@ -977,27 +1004,21 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// Values that are compared with each other, all as one type
     fn alike(&mut self, args: Vec<Typed>, operator: &str, at: usize) -> Result<(Vec<Exp>, Type), Error> {
-        let mut kind = Unknown;
-        for arg in &args {
-            kind = match (kind, arg.kind) {
-                (_, Unknown) => kind,
-                (Unknown, other) => other.plain(),
-                (one, other) => common(one, other).ok_or_else(|| {
-                    let first = args.iter().find(|arg| arg.kind != Unknown).unwrap_or(arg);
-                    no_operator(Some(first), operator, arg, at)
-                })?,
-            };
-        }
-        let kind = if matches!(kind, Unknown | Varchar(_)) { Text } else { kind };
-        let exps = args.into_iter().map(|arg| match each(arg.kind, kind) {
-            // What a numeric with a scale or a char(n) is kept as is all that counts here, and so an index on it is of use.
-            (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(arg.exp),
-            _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(arg, kind)?.exp]).known()),
-            // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
-            (Date, Timestamp | Timestamptz) => Ok(Exp::Call(Op::Moment, vec![arg.exp])),
-            _ => Ok(self.convert(arg, kind)?.exp),
-        });
+        let kind = common_type(&args, operator, at)?;
+        let exps = args.into_iter().map(|arg| self.comparable(arg, kind));
         Ok((exps.collect::<Result<_, Error>>()?, kind))
+    }
+
+    /// What a value is compared by, or each entry of an array, if this is the type that it has in common with others
+    fn comparable(&mut self, it: Typed, kind: Type) -> Result<Exp, Error> {
+        match each(it.kind, kind) {
+            // What a numeric with a scale or a char(n) is kept as is all that counts here, and so an index on it is of use.
+            (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(it.exp),
+            _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(it, kind)?.exp]).known()),
+            // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
+            (Date, Timestamp | Timestamptz) => Ok(Exp::Call(Op::Moment, vec![it.exp]).known()),
+            _ => Ok(self.convert(it, kind)?.exp),
+        }
     }
 
     /// `x IN (a, b)`. PostgreSQL gives two or more values without a column one type, and compares each of the others on
@@ -1416,6 +1437,27 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 }
 
+/// The type as which values are compared with each other
+fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error> {
+    let mut kind = Unknown;
+    for arg in args {
+        kind = match (kind, arg.kind) {
+            (_, Unknown) => kind,
+            (Unknown, other) => other.plain(),
+            (one, other) => common(one, other).ok_or_else(|| {
+                let first = args.iter().find(|arg| arg.kind != Unknown).unwrap_or(arg);
+                no_operator(Some(first), operator, arg, at)
+            })?,
+        };
+    }
+    Ok(if matches!(kind, Unknown | Varchar(_)) { Text } else { kind })
+}
+
+/// The operation that compares with each value of a set
+fn any(how: Binary) -> Op {
+    if how == Binary::Equal { Op::In } else { Op::Any(how) }
+}
+
 /// `x IN (1, 2, 3)`. Values that are known by now become a set.
 fn one_of(args: Vec<Exp>) -> Exp {
     let known = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
@@ -1451,7 +1493,7 @@ fn start(expr: &Expr) -> usize {
         | Node::IsDistinct(left, ..)
         | Node::In(left, ..)
         | Node::InQuery(left, ..)
-        | Node::AnyQuery(_, left, ..)
+        | Node::Any(_, left, ..)
         | Node::Between(left, ..)
         | Node::Like(left, ..)
         | Node::Cast(left, _) => expr.at.min(start(left)),

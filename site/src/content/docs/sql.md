@@ -302,6 +302,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `1 < 2 AND NOT 2 <> 2` | `t` |
 | `5 BETWEEN 1 AND 10` | `t` |
 | `'b' IN ('a', 'b')` | `t` |
+| `'b' = ANY ('{a,b}')` | `t` |
+| `3 <> ALL ('{1,2}')` | `t` |
 | `'Banana' LIKE 'B_n%'` | `t` |
 | `'Banana' ILIKE '%AN%'` | `t` |
 | `'100%' LIKE '100!%' ESCAPE '!'` | `t` |
@@ -311,6 +313,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `CASE WHEN 1 > 2 THEN 'more' ELSE 'less' END` | `less` |
 
 `NOT` works in front of `BETWEEN`, `IN`, `LIKE` and `ILIKE`, and `IS NOT` in front of `NULL`, `TRUE`, `FALSE` and `DISTINCT FROM`. The bounds, the lists and the patterns can be any expression. `LIKE` and `ILIKE` can also be written as `~~` and `~~*`, and as `!~~` and `!~~*` with `NOT`, which is what `pg_dump` does.
+
+`ANY` and `ALL` stand behind any comparison, and the array can be a parameter. A driver sends a list as one, so `WHERE id = ANY ($1)` asks for many rows at once, and each is looked up in an index just as with `IN`.
 
 `&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
 
@@ -459,7 +463,7 @@ Each of these is refused by name:
 | `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
-| `SELECT * FROM city WHERE id = ANY ('{1,2}')` | `id IN (1, 2)` |
+| `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |

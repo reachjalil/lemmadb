@@ -106,6 +106,8 @@ pub enum Op {
     In,
     /// Whether this comparison is true of the first argument and one of a set
     Any(Binary),
+    /// The same with an entry of an array
+    Entry(Binary),
     /// A condition and its value, as often as there are some, and then the value of ELSE
     Case,
     Coalesce,
@@ -392,11 +394,15 @@ impl Op {
                 Text(there.collect::<Vec<_>>().join(&between[..]))
             }
             (Op::Format, [Text(format), values @ ..]) => Text(formatted(check_text(format)?, values)?.into()),
+            (Op::Entry(how), [it, array]) if !is_null(array) => Set::new(Array::of(array).entries).has(how, it),
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, order)?,
             (Op::Moment, [Int(days)]) => Int(moment(*days)),
+            (Op::Moment, [days]) => {
+                Array::of(days).map(|day| self.apply(slice::from_ref(day), limits, order))?.keep(Type::Timestamp)
+            }
             (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
             (Op::Bare(kind), [it]) => kind.bare(it),
             (Op::Math(math, NUMERIC), [a, more @ ..]) => {

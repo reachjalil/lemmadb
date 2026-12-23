@@ -422,8 +422,9 @@ impl Expr {
         show(&mut self.node);
         let parts: Vec<&mut Expr> = match &mut self.node {
             Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
-            Node::Cast(one, _) | Node::InQuery(one, ..) | Node::AnyQuery(_, one, ..) => vec![one],
-            Node::Binary(_, one, two) | Node::IsDistinct(one, two, _) | Node::Like(one, two, ..) => vec![one, two],
+            Node::Cast(one, _) | Node::InQuery(one, ..) => vec![one],
+            Node::Binary(_, one, two) | Node::IsDistinct(one, two, _) => vec![one, two],
+            Node::Like(one, two, ..) | Node::Any(_, one, two, _) => vec![one, two],
             Node::Between(one, two, three, _) => vec![one, two, three],
             Node::In(one, list, _) => iter::once(&mut **one).chain(list).collect(),
             Node::Case(operand, arms, otherwise) => {
@@ -477,8 +478,8 @@ pub enum Node {
     Exists(Box<Select>),
     /// `IN (SELECT ...)`, or `NOT IN` if the flag is set
     InQuery(Box<Expr>, Box<Select>, bool),
-    /// `x < ANY (SELECT ...)`, or ALL if the flag is set
-    AnyQuery(Binary, Box<Expr>, Box<Select>, bool),
+    /// `x < ANY (...)`, or ALL if the flag is set. Behind it is a query or an array.
+    Any(Binary, Box<Expr>, Box<Expr>, bool),
 }
 
 /// `WHEN test THEN value`
