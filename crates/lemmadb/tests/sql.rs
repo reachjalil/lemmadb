@@ -1245,6 +1245,51 @@ fn a_subquery_can_depend_on_the_row() {
     assert_eq!(error(&mut me, &sql), refused);
 }
 
+/// Nothing runs before somebody needs its rows, and a recursion makes one round after the other.
+#[test]
+fn a_with_makes_the_rows_that_are_needed() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE part (id int PRIMARY KEY, whole int); CREATE INDEX part_of ON part (whole)");
+    run(&mut me, "INSERT INTO part SELECT n, n / 2 FROM generate_series(1, 5000) AS n");
+    let count = "WITH RECURSIVE x AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM x)";
+    for (sql, plan, found) in [
+        (
+            "WITH RECURSIVE tree AS (SELECT id FROM part WHERE id = 7 \
+             UNION ALL SELECT p.id FROM part p JOIN tree ON p.whole = tree.id) SELECT count(*), max(id) FROM tree",
+            "Aggregate\n  ->  CTE Scan on tree\n  CTE tree\n    ->  Recursive Union\n          \
+             ->  Index Scan using part_pkey on part\n                Index Cond: (id = 7)\n          \
+             ->  Nested Loop\n                ->  WorkTable Scan on tree\n                \
+             ->  Index Scan using part_of on part p\n                      Index Cond: (p.whole = tree.id)",
+            "1023|4095",
+        ),
+        (
+            "WITH wrong AS (SELECT 1 / 0), few AS (SELECT id FROM part LIMIT 2) SELECT a.id FROM few a JOIN few b ON a.id < b.id",
+            "Nested Loop\n  Join Filter: (a.id < b.id)\n  ->  CTE Scan on few a\n  ->  CTE Scan on few b\n  \
+             CTE few\n    ->  Limit\n          ->  Seq Scan on part",
+            "1",
+        ),
+        (
+            &format!("{count} SELECT n FROM x LIMIT 3"),
+            "Limit\n  ->  CTE Scan on x\n  CTE x\n    ->  Recursive Union\n          ->  Result\n          \
+             ->  WorkTable Scan on x",
+            "1\n2\n3",
+        ),
+        (
+            &format!("{count} SELECT EXISTS (SELECT FROM x WHERE n = 100)"),
+            "Result\n  CTE x\n    ->  Recursive Union\n          ->  Result\n          ->  WorkTable Scan on x\n  \
+             InitPlan 2\n    ->  CTE Scan on x\n          Filter: (n = 100)",
+            "t",
+        ),
+    ] {
+        assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
+        assert_eq!(rows(&mut me, sql), found, "{sql}");
+    }
+    run(&mut me, "SET statement_timeout = '50ms'");
+    let late = "57014 canceling statement due to statement timeout";
+    assert_eq!(error(&mut me, &format!("{count} SELECT count(*) FROM x")), late);
+}
+
 /// Each of its queries can use an index, and equal rows are looked for once.
 #[test]
 fn a_union_runs_its_queries_one_after_the_other() {
@@ -2259,6 +2304,14 @@ fn a_parameter_gets_its_type_from_where_it_stands() {
     assert_eq!(part.params, [Type::Int4, Type::Text]);
     let answer = me.execute(&part, &[Value::Int(4), Value::Text(b"Rex".to_vec())]).unwrap();
     assert_eq!(table(&answer), "1|25");
+    let with = "WITH RECURSIVE x AS (SELECT $1 * 2 AS n UNION ALL SELECT n + 1 FROM x WHERE n < $2), \
+                y AS (SELECT age FROM person WHERE name = $3) SELECT max(n), sum(age) FROM x, y WHERE age > $4";
+    let with = me.prepare(with, &[]).unwrap();
+    assert_eq!(with.params, [Type::Int4, Type::Int4, Type::Text, Type::Int4]);
+    assert_eq!(with.columns.as_ref().unwrap()[1].kind, Type::Int8);
+    let answer =
+        me.execute(&with, &[Value::Int(2), Value::Int(6), Value::Text(b"Ada".to_vec()), Value::Int(9)]).unwrap();
+    assert_eq!(table(&answer), "6|108");
     let uuid = me.prepare("SELECT $1::uuid", &[]).unwrap();
     assert!(me.execute(&uuid, &[Value::Text(vec![1, 2, 3])]).is_err_and(|error| error.code == "42804"));
     let array = me.prepare("SELECT $1::int[]", &[]).unwrap();

@@ -4,10 +4,11 @@
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::ast::{self, Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
-use super::bind::{Aggregate, Binder, Source, Total, Typed, float, plain};
+use super::bind::{Aggregate, Binder, RECURSION, Source, Total, Typed, float, plain};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::run::{Row, Work};
+use super::subquery::Stack;
 use super::types::{NUMERIC, Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
@@ -33,6 +34,9 @@ const MOST_PAIRS: usize = 1_000_000_000;
 
 /// How many bytes of memory the rows can take that the queries of a statement make, beside those that they read
 const MOST_MEMORY: usize = 1 << 30;
+
+/// How many bytes of the stack the queries that wait for another one can take. A debug build needs more for each.
+const MOST_STACK: usize = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
 
 /// How many comparisons the engine makes for each row at most. It reads a table in one step, which nobody can stop,
 /// so with more of them `eval` looks at the rows afterwards.
@@ -82,6 +86,14 @@ impl Query {
         let limits = self.having.iter().chain(&self.limit).chain(&self.offset);
         self.items.iter().chain(conditions).chain(groups).chain(limits).any(|exp| exp.has(&test))
             || self.inputs.iter().any(|input| input.from.has(test))
+    }
+
+    /// The parts of a UNION or the like, and whether it has ALL
+    pub fn into_parts(self) -> Option<(bool, Vec<Part>)> {
+        match self.inputs.into_iter().next()?.from {
+            Reads::Set(_, is_all, parts) => Some((is_all, parts)),
+            _ => None,
+        }
     }
 
     /// The conditions that are tested once this source is there, if they decide one of these things
@@ -136,8 +148,11 @@ enum Others<'t> {
     Kept(Rc<Hashed>, Vec<Option<Vec<u8>>>),
 }
 
-enum Reads {
+pub enum Reads {
     Table(Arc<Table>),
+    /// The rows of the query of a WITH with this number. With the flag, these are only the ones of its last round, for
+    /// the recursive query itself.
+    With(usize, bool),
     /// The name of a function, the call of it, and whether its rows get numbers
     Call(String, Exp, bool),
     /// A subquery
@@ -151,6 +166,8 @@ enum Reads {
 impl Reads {
     fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
         match self {
+            // What a recursive query has of its own rows comes from outside, and changes with each round.
+            Reads::With(_, is_last) => *is_last && test(&Exp::Outer(0)),
             Reads::Table(_) => false,
             Reads::Call(_, call, _) => call.has(&test),
             Reads::Query(query) => query.has(test),
@@ -161,12 +178,19 @@ impl Reads {
 }
 
 /// One of the queries of a UNION or the like
-struct Part {
-    query: Query,
-    /// What the columns of the whole are for its rows
-    items: Vec<Exp>,
+pub struct Part {
+    pub query: Query,
+    /// What the columns of the whole are for its rows. There are none if they are the same.
+    pub items: Vec<Exp>,
     /// Where its own columns are in the text
-    places: Vec<usize>,
+    pub places: Vec<usize>,
+}
+
+impl Part {
+    /// The only part of a query
+    pub fn of(query: Query) -> Part {
+        Part { query, items: Vec::new(), places: Vec::new() }
+    }
 }
 
 /// One of the conditions that AND puts together.
@@ -212,12 +236,17 @@ pub fn conditions(binder: &mut Binder, expr: &Expr, what: &str) -> Result<Vec<Co
     for text in all {
         let mut exp = binder.condition(text, what)?;
         plain(&mut exp);
-        let needs = |source: &Source| exp.has(&|part| matches!(part, Exp::Column(at) if *at >= source.first));
-        let level = binder.sources.iter().rposition(needs).unwrap_or(0);
+        let level = level(&exp, binder.sources);
         found.push(Condition { exp, text: binder.shown(text), level, what: Use::After });
     }
     found.sort_by_key(|condition| condition.exp.has(&|part| matches!(part, Exp::Sub(..))));
     Ok(found)
+}
+
+/// The last source that an expression needs
+fn level(exp: &Exp, sources: &[Source]) -> usize {
+    let needs = |source: &Source| exp.has(&|part| matches!(part, Exp::Column(at) if *at >= source.first));
+    sources.iter().rposition(needs).unwrap_or(0)
 }
 
 pub fn passes<'c>(
@@ -228,7 +257,7 @@ pub fn passes<'c>(
     are_true(conditions.into_iter().map(|condition| &condition.exp), row, work)
 }
 
-fn are_true<'e>(exps: impl IntoIterator<Item = &'e Exp>, row: &[Value], work: &Work) -> Result<bool, Error> {
+pub fn are_true<'e>(exps: impl IntoIterator<Item = &'e Exp>, row: &[Value], work: &Work) -> Result<bool, Error> {
     work.limits.check()?;
     for exp in exps {
         if !is_true(&exp.eval(row, work)?) {
@@ -264,7 +293,8 @@ fn tables(work: &mut Work, from: &[Join]) -> Result<Tables, Error> {
         if join.kind == JoinKind::Comma {
             comma = at;
         }
-        let (source, input) = source(work, join, &sources)?;
+        let reason = (join.kind == JoinKind::Left).then_some("within an outer join");
+        let (source, input) = work.within(reason, |work| source(work, join, &sources))?;
         if !source.name.is_empty() && sources.iter().any(|other: &Source| other.name == source.name) {
             return Err(Error::new("42712", format!("table name \"{}\" specified more than once", source.name)));
         }
@@ -280,14 +310,44 @@ fn tables(work: &mut Work, from: &[Join]) -> Result<Tables, Error> {
             all.extend(found);
         }
     }
+    let is_round = |input: &Input| matches!(input.from, Reads::With(_, true));
+    if let Some(at) = inputs.iter().position(is_round)
+        && !inputs[..at].iter().any(|input| input.is_left)
+    {
+        read_first(at, &mut sources, &mut inputs, &mut all);
+    }
     Ok((sources, inputs, all))
+}
+
+/// Lets a query begin with this source. A round of a recursive query has few rows as a rule, and then an index finds
+/// what goes with them.
+fn read_first(at: usize, sources: &mut [Source], inputs: &mut [Input], all: &mut [Condition]) {
+    let (before, width) = (sources[at].first, sources[at].columns.len());
+    sources[..at].iter_mut().for_each(|source| source.first += width);
+    sources[at].first = 0;
+    sources[..=at].rotate_right(1);
+    inputs[..=at].rotate_right(1);
+    for condition in all {
+        condition.exp = condition.exp.replace(&mut |part| match part {
+            Exp::Column(column) if *column < before => Some(Exp::Column(column + width)),
+            Exp::Column(column) if *column < before + width => Some(Exp::Column(column - before)),
+            _ => None,
+        });
+        // One that stands behind a LEFT JOIN further on stays with that.
+        if condition.level <= at {
+            condition.level = level(&condition.exp, sources);
+        }
+    }
 }
 
 /// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
 /// can stay `open`, since it gets its type there.
 pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<Typed>), Error> {
+    let known = work.context.with.len();
+    work.name_queries(&select.with)?;
     let (sources, inputs, mut all) = tables(work, &select.from)?;
-    let mut binder = Binder::new(&sources, work, "");
+    let place = if inputs.iter().any(|it| matches!(it.from, Reads::With(_, true))) { RECURSION } else { "" };
+    let mut binder = Binder::new(&sources, work, place);
     let mut outputs = outputs(&mut binder, &select.items)?;
     if let [Input { from: Reads::Set(_, _, parts), .. }] = &inputs[..] {
         // PostgreSQL points at the first query for a column of the whole.
@@ -296,7 +356,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     if let Some(filter) = &select.filter {
         binder.place = "WHERE";
         all.extend(conditions(&mut binder, filter, "WHERE")?);
-        binder.place = "";
+        binder.place = place;
     }
     for condition in all.iter_mut().filter(|_| !inputs.is_empty()) {
         let first = sources[condition.level].first;
@@ -357,6 +417,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     }
     query.items.iter_mut().chain(&mut query.having).for_each(plain);
     query.sources = sources;
+    work.context.with.truncate(known);
     Ok((query, values))
 }
 
@@ -369,11 +430,14 @@ fn source(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, In
     let first = before.last().map_or(0, |last| last.first + last.columns.len());
     let ast::Source { from, alias, columns: names } = &join.source;
     let (own, from, mut columns) = match from {
-        From::Table(name) => {
-            let table = work.table(name)?;
-            let columns = columns_of(&table);
-            (&name.text[..], Reads::Table(table), columns)
-        }
+        From::Table(name) => match work.named(name)? {
+            Some((from, columns)) => (&name.text[..], from, columns),
+            None => {
+                let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
+                let columns = columns_of(&table);
+                (&name.text[..], Reads::Table(table), columns)
+            }
+        },
         From::Call(call, is_counted) => {
             let own = &call.name.text[..];
             let mut it = Binder::new(before, work, "functions in FROM").call(call, call.name.at)?;
@@ -388,7 +452,7 @@ fn source(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, In
             ("unnamed_subquery", Reads::Query(Box::new(query)), columns)
         }
         From::Set(kind, is_all, selects) => {
-            let (parts, columns) = set(work, *kind, selects)?;
+            let (parts, columns) = set(work, *kind, *is_all, selects)?;
             // The name of the first one in PostgreSQL's messages
             ("*SELECT* 1", Reads::Set(*kind, *is_all, parts), columns)
         }
@@ -398,30 +462,47 @@ fn source(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, In
         }
     };
     let (name, hidden) = match (alias, &from) {
-        (Some(alias), Reads::Table(_)) => (&alias.text[..], Some(own.to_string())),
+        (Some(alias), Reads::Table(_) | Reads::With(..)) => (&alias.text[..], Some(own.to_string())),
         (Some(alias), _) => (&alias.text[..], None),
         (None, Reads::Query(_)) => ("", Some(own.to_string())),
         (None, _) => (own, None),
     };
-    if names.len() > columns.len() {
-        let counts = format!("{} columns available but {} columns specified", columns.len(), names.len());
-        return Err(Error::new("42P10", format!("table \"{name}\" has {counts}")));
-    }
-    columns.iter_mut().zip(names).for_each(|(column, name)| column.name.clone_from(&name.text));
+    rename(&mut columns, names, &format!("table \"{name}\""))?;
     let is_table = alias.is_none() && matches!(from, Reads::Table(_));
-    let source = Source { name: name.to_string(), hidden, is_table, columns, first };
+    let source = Source { name: name.to_string(), hidden, is_table, columns, first, place: first };
     let changes = from.has(&|part| is_outer(part) || is_random(part));
     let is_left = join.kind == JoinKind::Left;
     Ok((source, Input { from, is_left, changes, looks: Cell::default(), kept: RefCell::default() }))
 }
 
+/// Gives the first columns of something other names.
+pub fn rename(columns: &mut [Column], names: &[Name], what: &str) -> Result<(), Error> {
+    if names.len() > columns.len() {
+        let counts = format!("{} columns available but {} columns specified", columns.len(), names.len());
+        return Err(Error::new("42P10", format!("{what} has {counts}")));
+    }
+    columns.iter_mut().zip(names).for_each(|(column, name)| column.name.clone_from(&name.text));
+    Ok(())
+}
+
 /// The queries of a UNION or the like, and its columns. PostgreSQL settles the types with each query that it comes to,
 /// and then a literal has got its type, also one in the first query.
-fn set(work: &mut Work, kind: SetKind, selects: &[Select]) -> Result<(Vec<Part>, Vec<Column>), Error> {
+fn set(work: &mut Work, kind: SetKind, is_all: bool, selects: &[Select]) -> Result<(Vec<Part>, Vec<Column>), Error> {
     let what = kind.to_string();
     let (mut parts, mut whole) = (Vec::<(Query, Vec<Typed>)>::new(), Vec::<Typed>::new());
+    let columns = |parts: &[(Query, _)], whole: &[Typed]| {
+        parts[0].0.columns.iter().zip(whole).map(|(it, all)| column(&it.name, all.kind)).collect::<Vec<_>>()
+    };
     for select in selects {
-        let (query, mut columns) = bind(work, select, true)?;
+        if parts.len() + 1 == selects.len() {
+            work.opens(selects, columns(&parts, &whole))?;
+        }
+        let reason = match kind {
+            SetKind::Intersect => is_all.then_some("within INTERSECT"),
+            SetKind::Except => (!parts.is_empty()).then_some("within EXCEPT"),
+            SetKind::Union => None,
+        };
+        let (query, mut columns) = work.within(reason, |work| bind(work, select, true))?;
         if parts.is_empty() {
             whole = columns.clone();
         } else if columns.len() != whole.len() {
@@ -442,7 +523,7 @@ fn set(work: &mut Work, kind: SetKind, selects: &[Select]) -> Result<(Vec<Part>,
         }
         parts.push((query, columns));
     }
-    let columns = parts[0].0.columns.iter().zip(whole).map(|(it, all)| column(&it.name, all.kind)).collect();
+    let columns = columns(&parts, &whole);
     let part = |(query, columns): (Query, Vec<Typed>)| {
         let (mut items, places): (Vec<Exp>, _) = columns.into_iter().map(|it| (it.exp, it.at)).unzip();
         items.iter_mut().for_each(plain);
@@ -491,7 +572,11 @@ pub fn outputs(binder: &mut Binder, items: &[Item]) -> Result<Vec<(String, Typed
             Item::All(star) if binder.sources.is_empty() => {
                 return Err(Error::new("42601", "SELECT * with no tables specified is not valid").at(star.at));
             }
-            Item::All(star) => binder.sources.iter().for_each(|source| all.extend(all_of(source, star.at))),
+            Item::All(star) => {
+                let mut sources: Vec<&Source> = binder.sources.iter().collect();
+                sources.sort_by_key(|source| source.place);
+                sources.into_iter().for_each(|source| all.extend(all_of(source, star.at)));
+            }
             Item::AllOf(name) => match binder.sources.iter().find(|source| source.is(name)) {
                 Some(source) => all.extend(all_of(source, name.at)),
                 None => return Err(binder.no_column(Some(name), name).at(name.at)),
@@ -927,12 +1012,12 @@ fn bytes(value: &Value) -> usize {
 }
 
 /// How many bytes a row takes in memory. Its list has a length and a place, and so has the memory of its values.
-fn bytes_of(row: &[Value]) -> usize {
+pub fn bytes_of(row: &[Value]) -> usize {
     2 * size_of::<Row>() + row.iter().map(bytes).sum::<usize>()
 }
 
 /// The values of a row as a key of a hash table, where equal rows have the same. This needs the types of the values.
-fn same(row: &[Value], kinds: &[Type]) -> Option<Vec<u8>> {
+pub fn same(row: &[Value], kinds: &[Type]) -> Option<Vec<u8>> {
     if !kinds.iter().any(|kind| kind.has_twins()) {
         return encode_row(row);
     }
@@ -1121,9 +1206,21 @@ impl Work<'_> {
                 });
                 self.kept_rows(rows, |row| row, &alone(), most)
             }
+            Reads::With(at, is_last) => {
+                let rows = self.read_with(*at, *is_last, &alone(), most)?;
+                self.step(|| {
+                    let label =
+                        source.hidden.as_ref().map_or(source.name.clone(), |own| format!("{own} {}", source.name));
+                    let mut lines = vec![format!("{} Scan on {label}", if *is_last { "WorkTable" } else { "CTE" })];
+                    lines.extend(line("Filter", conditions));
+                    lines
+                });
+                Ok(rows)
+            }
             Reads::Set(kind, is_all, parts) => self.set(*kind, *is_all, parts, &kinds_of(&source.columns)),
             Reads::Values(rows) => {
-                self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
+                let step = if rows.len() == 1 { "Result" } else { "Values Scan on \"*VALUES*\"" };
+                self.step(|| vec![step.to_string()]);
                 rows.iter().map(|row| self.values(&Vec::new(), row)).collect()
             }
         }
@@ -1136,12 +1233,9 @@ impl Work<'_> {
             _ => format!("HashSetOp {kind:?}{}", if is_all { " All" } else { "" }),
         }];
         let mut rows = Vec::new();
-        for (at, Part { query, items, .. }) in parts.iter().enumerate() {
+        for (at, part) in parts.iter().enumerate() {
             let before = self.queries.made.get();
-            let mut found = self.query(query)?;
-            if items.iter().enumerate().any(|(at, item)| *item != Exp::Column(at)) {
-                found = self.project(found, items)?;
-            }
+            let found = self.part(part)?;
             self.keeps(&found, before)?;
             if at == 0 || kind == SetKind::Union {
                 rows.extend(found);
@@ -1161,6 +1255,13 @@ impl Work<'_> {
             }
         }
         Ok(rows)
+    }
+
+    /// The rows of one part, as the whole has them
+    pub fn part(&self, Part { query, items, .. }: &Part) -> Result<Vec<Row>, Error> {
+        let rows = self.query(query)?;
+        let is_same = items.iter().enumerate().all(|(at, item)| *item == Exp::Column(at));
+        if is_same { Ok(rows) } else { self.project(rows, items) }
     }
 
     /// Those of the rows that are among the others too, or those that aren't. With ALL, each of the others only counts
@@ -1590,9 +1691,9 @@ fn count(exp: &Option<Exp>, code: &'static str, what: &str, work: &Work) -> Resu
 
 impl Work<'_> {
     /// Those of them whose row meets all conditions, up to so many
-    fn kept_rows<T>(
+    pub fn kept_rows<T>(
         &self,
-        all: Vec<T>,
+        all: impl IntoIterator<Item = T>,
         row: impl Fn(&T) -> &Row,
         conditions: &[Exp],
         most: usize,
@@ -1706,7 +1807,7 @@ impl Work<'_> {
     }
 
     /// Counts so many bytes for a new row. All rows stay in memory, so there has to be an end to it.
-    fn makes(&self, bytes: usize) -> Result<(), Error> {
+    pub fn makes(&self, bytes: usize) -> Result<(), Error> {
         let made = &self.queries.made;
         made.set(made.get().saturating_add(bytes));
         if made.get().saturating_add(self.queries.kept.get()) > MOST_MEMORY { Err(too_large()) } else { Ok(()) }
@@ -1732,6 +1833,10 @@ impl Work<'_> {
 
     /// The same if nobody needs more rows than `most`
     pub fn first_rows(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
+        // Queries that wait for each other, such as those of a WITH, all have their place on the stack.
+        if self.queries.stack.0.abs_diff(Stack::default().0) > MOST_STACK {
+            return Err(Error::new("54001", "stack depth limit exceeded"));
+        }
         query.runs.set(query.runs.get() + 1);
         let offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
         let limit = count(&query.limit, "2201W", "LIMIT", self)?;

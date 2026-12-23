@@ -64,11 +64,11 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 
 | | |
 |---|---|
-| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
+| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions, unique and multi-column indexes, primary keys, `CHECK`, identity columns, inner, cross and left joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
-| **Not yet** | Foreign keys, `WITH`, window functions, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
+| **Not yet** | Foreign keys, window functions, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
 
 Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.

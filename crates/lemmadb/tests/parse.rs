@@ -426,7 +426,10 @@ fn what_is_missing_is_refused_by_its_name() {
         ("ALTER TABLE t ADD CHECK (a > 0) NOT VALID", 32, "NOT VALID"),
         ("ALTER INDEX i SET (fillfactor = 70)", 14, "ALTER INDEX with anything but RENAME TO"),
         ("ALTER SEQUENCE s RESTART", 0, "ALTER"),
-        ("WITH x AS (SELECT 1) SELECT 1", 0, "WITH"),
+        ("WITH x AS (DELETE FROM t) SELECT 1", 11, "INSERT, UPDATE or DELETE in WITH"),
+        ("WITH x AS (SELECT 1) MERGE INTO t USING u ON true", 21, "MERGE"),
+        ("WITH RECURSIVE x AS (SELECT 1) SEARCH DEPTH FIRST BY a SET b SELECT 1", 31, "SEARCH"),
+        ("WITH RECURSIVE x AS (SELECT 1) CYCLE a SET b USING c SELECT 1", 31, "CYCLE"),
         ("SECURITY LABEL ON TABLE t IS 'x'", 0, "SECURITY LABEL"),
         ("CREATE VIEW v AS SELECT 1", 7, "VIEW"),
         ("CREATE TABLE t AS EXECUTE s", 18, "CREATE TABLE AS EXECUTE"),
@@ -482,7 +485,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 26] = [
+    let nests: [(usize, Nest); 27] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -509,6 +512,7 @@ fn nothing_is_too_deep_for_the_stack() {
         (18, |n| "(".to_string() + &"SELECT a UNION (".repeat(n) + "SELECT a" + &")".repeat(n) + ")"),
         (17, |n| "(".repeat(n + 1) + "SELECT a" + &" UNION SELECT a)".repeat(n) + ")"),
         (17, |n| "((SELECT a) UNION SELECT ".repeat(n) + "a" + &")".repeat(n)),
+        (21, |n| "(WITH a AS ".repeat(n) + "(SELECT a)" + &" SELECT a)".repeat(n)),
     ];
     for (deepest, nest) in nests {
         // What is taken once is taken again after it was printed, since the catalog does that.
@@ -778,6 +782,19 @@ impl Random {
         AlterTable { is_index, if_exists: self.flag(), name: Name::new("t", 0), actions }
     }
 
+    /// Most often none. Its queries are small ones, since a query with too many others in it would never end.
+    fn with(&mut self) -> With {
+        let count = if self.below(4) == 0 { 1 + self.below(2) } else { 0 };
+        let named = |random: &mut Random| {
+            let (name, columns, table) =
+                (random.name(), random.some(0, Random::name), From::Table(random.table_name()));
+            let (with, filter) = (random.with(), random.maybe(|random| random.expr(2)));
+            Named { name, columns, query: Box::new(Select { with, filter, ..Select::around(table, 0) }) }
+        };
+        let queries: Vec<Named> = (0..count).map(|_| named(self)).collect();
+        With { is_recursive: count > 0 && self.flag(), queries }
+    }
+
     fn select(&mut self) -> Select {
         if self.below(4) == 0 {
             let mut parts = vec![self.select()];
@@ -786,7 +803,8 @@ impl Random {
             let rows = self.some(1, |random| random.some(1, |random| random.expr(2)));
             let set = From::Set(self.one_of(&kinds), is_all, parts);
             let body = self.one_of(&[set, From::Values(rows)]);
-            return Select { limit: self.maybe(|random| random.expr(1)), ..Select::around(body, 0) };
+            let (with, limit) = (self.with(), self.maybe(|random| random.expr(1)));
+            return Select { with, limit, ..Select::around(body, 0) };
         }
         let mut from = self.some(0, |random| {
             let kind = random.one_of(&[JoinKind::Comma, JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
@@ -808,6 +826,7 @@ impl Random {
             Order { expr: random.expr(2), descending: random.flag(), nulls_first }
         };
         Select {
+            with: self.with(),
             distinct: self.flag(),
             items: self.some(1, Random::item),
             from,
@@ -862,6 +881,14 @@ impl Random {
         let (table, alias) = (self.table_name(), self.maybe(Random::name));
         let filter = self.maybe(|random| random.expr(3));
         let returning = self.some(0, Random::item);
+        let with = self.with();
+        if !with.queries.is_empty() {
+            let mut inner = self.change();
+            while let Statement::Select(_) | Statement::With(..) = inner {
+                inner = self.change();
+            }
+            return Statement::With(with, Box::new(inner));
+        }
         match self.below(4) {
             0 => Statement::Insert(self.insert()),
             1 => Statement::Update(Update { table, alias, set: self.some(1, Random::assign), filter, returning }),

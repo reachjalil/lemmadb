@@ -72,6 +72,8 @@ pub enum Statement {
     Update(Update),
     Delete(Delete),
     Select(Box<Select>),
+    /// `WITH` before an INSERT, UPDATE or DELETE. A SELECT has its own.
+    With(With, Box<Statement>),
     Explain(Box<Statement>),
     /// `PREPARE name (types) AS` a query or a change
     Prepare(Name, Vec<Option<Type>>, Box<Statement>),
@@ -101,8 +103,8 @@ impl Statement {
     /// Whether it looks at tables as soon as it is prepared. The others have no parameters to settle, and after a SET,
     /// for example, the transaction can still change its isolation.
     pub fn is_query(&self) -> bool {
-        use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update};
-        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | Explain(_) | CreateTableAs(_))
+        use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update, With};
+        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | With(..) | Explain(_) | CreateTableAs(_))
     }
 }
 
@@ -298,8 +300,25 @@ pub struct Delete {
     pub returning: Vec<Item>,
 }
 
+/// `WITH`, which gives names to queries. There are none without one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct With {
+    /// `RECURSIVE`, so that a query can use its own name
+    pub is_recursive: bool,
+    pub queries: Vec<Named>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
+    pub name: Name,
+    /// Other names for its first columns
+    pub columns: Vec<Name>,
+    pub query: Box<Select>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Select {
+    pub with: With,
     pub distinct: bool,
     /// Can be empty, and then each row is
     pub items: Vec<Item>,
@@ -375,6 +394,7 @@ pub struct Source {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum From {
+    /// A table, or a query of a WITH if it has no schema in front of it
     Table(Name),
     /// `generate_series(1, 10)`, or any other function. The flag is for WITH ORDINALITY.
     Call(Box<Call>, bool),

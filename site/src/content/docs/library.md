@@ -47,7 +47,7 @@ Run it again, and it is visit 2. `Database::open` takes a folder, and makes it i
 
 `db.connect()` gives a `Connection`, which is one session with its own transactions. A `Database` can be cloned cheaply, and all clones are the same database. So give each thread a clone or a reference, and let it connect for itself.
 
-Such a thread also needs more stack than Rust gives it. Expressions can stand 200 deep inside each other, and in a debug build that takes about 6 MiB, but a new thread has 2 MiB. If they run out, the whole program ends. So start it with `std::thread::Builder::new().stack_size(16 << 20)`, as LemmaDB's own server does. Only what is used of these 16 MiB takes memory. The first thread of a program has 8 MiB on Linux and on a Mac, and that is enough.
+Such a thread also needs more stack than Rust gives it. Expressions can stand 200 deep inside each other, and queries can wait for each other. In a debug build that takes up to 10 MiB, but a new thread has 2 MiB. If they run out, the whole program ends. So start it with `std::thread::Builder::new().stack_size(16 << 20)`, as LemmaDB's own server does. Only what is used of these 16 MiB takes memory. The first thread of a program has 8 MiB on Linux and on a Mac, and that is enough for a release build.
 
 `run` takes one statement or several, with semicolons between them. Without a `BEGIN`, those in one call are one transaction together, as in PostgreSQL. When it returns, whatever it committed is on the disk.
 

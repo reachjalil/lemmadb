@@ -108,6 +108,7 @@ impl Display for Statement {
             Statement::Update(update) => update.fmt(out),
             Statement::Delete(delete) => delete.fmt(out),
             Statement::Select(select) => select.fmt(out),
+            Statement::With(with, inner) => write!(out, "{with}{inner}"),
             Statement::Explain(inner) => write!(out, "EXPLAIN {inner}"),
             Statement::Prepare(name, kinds, inner) => {
                 let kinds: Vec<_> = kinds.iter().map(|kind| kind.unwrap_or(Type::Unknown)).collect();
@@ -282,8 +283,24 @@ impl Display for Delete {
     }
 }
 
+impl Display for With {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        if self.queries.is_empty() {
+            return Ok(());
+        }
+        write!(out, "WITH {}{} ", when(self.is_recursive, "RECURSIVE "), list(&self.queries))
+    }
+}
+
+impl Display for Named {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        write!(out, "{}{} AS ({})", self.name, tuple(&self.columns), self.query)
+    }
+}
+
 impl Display for Select {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        self.with.fmt(out)?;
         if self.body().is_some() {
             self.from[0].source.fmt(out)?;
         } else {

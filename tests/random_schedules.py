@@ -65,6 +65,7 @@ def writing(rng, k):
         # After a wait, a subquery about the same id gives what it gave when the statement began.
         f"UPDATE t SET v = v + 1 + (SELECT count(*) FROM t AS o WHERE o.id <> t.id AND o.v > {x}) WHERE id = {k}",
         f"DELETE FROM t WHERE id = {k} AND EXISTS (SELECT FROM t AS o WHERE o.id <> t.id AND o.v > {x})",
+        f"WITH w AS (SELECT count(*) AS n FROM t WHERE v > {x}) UPDATE t SET v = v + (SELECT n FROM w) + 1 WHERE id = {k}",
         # A row that comes back after its id was deleted has a place at the end of the order, so new ids do too.
         f"INSERT INTO t VALUES ({k}, {n}, NULL)", f"INSERT INTO t VALUES ({rng.randint(5, 7)}, {n}, {u})",
         f"INSERT INTO t VALUES ({k}, {n}, NULL) ON CONFLICT (id) DO UPDATE SET v = t.v + excluded.v RETURNING v",

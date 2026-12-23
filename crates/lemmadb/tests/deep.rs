@@ -102,6 +102,7 @@ fn deep_subqueries_are_answered() {
             (6, "(SELECT max(a) FROM t WHERE a IN (SELECT a FROM t WHERE EXISTS (SELECT 1 FROM t WHERE a = ", ")))"),
             (8, "(SELECT max(a) FROM (SELECT a FROM t WHERE a = ", ") AS x)"),
             (17, "((SELECT 1) UNION SELECT ", ")"),
+            (9, "(WITH x AS (SELECT a FROM t WHERE a = ", ") SELECT a FROM x)"),
             (6, "(SELECT max(a) FROM ((SELECT a FROM t) UNION SELECT 1 + ", ") AS x)"),
             // Each of these asks for a row of the one around it, so they all run at once.
             (
@@ -116,5 +117,28 @@ fn deep_subqueries_are_answered() {
             session.run(&format!("SELECT {deep} FROM t AS x WHERE a = 2")).unwrap()[0].text(0, 0)
         })
     });
-    assert_eq!(answers, ["1", "3", "1", "1", "8", "2"].map(|answer| Some(answer.to_string())));
+    assert_eq!(answers, ["1", "3", "1", "1", "1", "8", "2"].map(|answer| Some(answer.to_string())));
+}
+
+/// Each query of a WITH can need the rows of the one before, and then all of them wait at once.
+#[test]
+fn a_long_with_is_answered_or_refused() {
+    let answer = |count: usize, before: &str, behind: &str| {
+        let mut sql = "WITH x0 AS (SELECT 1 AS a)".to_string();
+        for n in 1..=count {
+            sql += &format!(", x{n} AS (SELECT {before}(SELECT max(a) FROM x{} WHERE a <= y.a){behind} AS a", n - 1);
+            sql += " FROM (SELECT 1000000 AS a) AS y)";
+        }
+        sql += &format!(" SELECT a FROM x{count}");
+        within_a_minute(move || match Database::memory().connect().run(&sql) {
+            Ok(answers) => answers[0].text(0, 0).unwrap(),
+            Err(error) => format!("{} {}", error.code, error.message),
+        })
+    };
+    let (before, behind) = ("(1 + ".repeat(160), ")".repeat(160));
+    assert_eq!(answer(40, "1 + ", ""), "41");
+    assert_eq!(answer(1, &before, &behind), "161");
+    for refused in [answer(5000, "", ""), answer(200, &before, &behind)] {
+        assert_eq!(refused, "54001 stack depth limit exceeded");
+    }
 }

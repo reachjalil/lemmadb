@@ -77,7 +77,7 @@ impl Binary {
 
 const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
     declare|discard|do|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
-    reassign|refresh|reindex|release|revoke|savepoint|security label|table|unlisten|with";
+    reassign|refresh|reindex|release|revoke|savepoint|security label|table|unlisten";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
@@ -406,11 +406,18 @@ impl Parser<'_> {
             return Ok(Statement::Nothing(text, tag));
         }
         let first = self.phrase(
-            "select|values|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|vacuum|\
-            explain|prepare|execute|deallocate|discard all|alter table|alter index|alter database|truncate",
+            "select|values|with|insert|update|delete|begin|start|commit|end|rollback|abort|create|drop|set|reset|show|\
+            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter database|truncate",
         );
         match first {
             Some("select" | "values") => self.select().map(|select| Statement::Select(Box::new(select))),
+            Some("with") => {
+                let (at, with) = (self.at(), self.with()?);
+                if self.is("insert|update|delete|merge") {
+                    return Ok(Statement::With(with, Box::new(self.statement()?)));
+                }
+                self.select_with(with, at).map(|select| Statement::Select(Box::new(select)))
+            }
             Some("insert") => self.insert().map(Statement::Insert),
             Some("update") => self.update().map(Statement::Update),
             Some("delete") => self.delete().map(Statement::Delete),
@@ -1178,18 +1185,55 @@ impl Parser<'_> {
 
 /// Queries and changes
 impl Parser<'_> {
-    /// A query. The SELECT that it begins with can be in parentheses, and what is in them is a query too.
+    /// A query, which can begin with a WITH
     fn select(&mut self) -> Parsed<Select> {
-        let mut open = 0;
+        let (at, with) = (self.at(), self.with()?);
+        self.select_with(with, at)
+    }
+
+    /// A query behind its WITH, which stands at this place. The SELECT that it begins with can be in parentheses, and
+    /// what is in them is a query too.
+    fn select_with(&mut self, with: With, at: usize) -> Parsed<Select> {
+        let mut open = vec![(with, at)];
         while self.eat("(") {
-            open += 1;
+            let at = self.at();
+            open.push((self.with()?, at));
         }
         let mut select = self.one_select()?;
-        for _ in 0..open {
+        while let Some((with, at)) = open.pop() {
             select = self.whole(select)?;
-            self.expect(")")?;
+            if !with.queries.is_empty() {
+                once(select.with.queries.is_empty(), "WITH", at)?;
+                select.with = with;
+            }
+            if !open.is_empty() {
+                self.expect(")")?;
+            }
         }
-        self.whole(select)
+        Ok(select)
+    }
+
+    /// `WITH` and its queries, if one stands here
+    fn with(&mut self) -> Parsed<With> {
+        if !self.eat("with") {
+            return Ok(With::default());
+        }
+        Ok(With { is_recursive: self.eat("recursive"), queries: self.list(Self::named)? })
+    }
+
+    fn named(&mut self) -> Parsed<Named> {
+        let name = self.name()?;
+        let columns = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
+        self.expect("as")?;
+        // Such a query runs once at most, so nobody can see a difference.
+        let _ = self.eat("not materialized") || self.eat("materialized");
+        if self.is("( insert|( update|( delete|( merge") {
+            self.expect("(")?;
+            return self.refuse("INSERT, UPDATE or DELETE in WITH");
+        }
+        let query = self.query(false)?;
+        self.without("search|cycle")?;
+        Ok(Named { name, columns, query })
     }
 
     /// The query that begins with this one, with others behind UNION and the like, an order and limits
@@ -1252,7 +1296,7 @@ impl Parser<'_> {
 
     /// `VALUES` with its rows, or `SELECT` with its clauses up to HAVING
     fn one_select(&mut self) -> Parsed<Select> {
-        self.without("table|with")?;
+        self.without("table")?;
         let at = self.at();
         if self.eat("values") {
             return Ok(Select::around(From::Values(self.list(|parser| parser.tuple(Self::no_default))?), at));

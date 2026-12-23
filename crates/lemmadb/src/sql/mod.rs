@@ -38,6 +38,7 @@ mod subquery;
 mod sums;
 mod text;
 pub mod types;
+mod with;
 
 use crate::databases;
 use crate::store::{CancelToken, Limits, Store, Turn};

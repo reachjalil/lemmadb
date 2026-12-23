@@ -472,6 +472,10 @@ impl<'a> Work<'a> {
                 &delete.filter,
                 &delete.returning,
             )?),
+            Statement::With(with, inner) => {
+                self.name_queries(with)?;
+                self.bind(inner)?
+            }
             Statement::Explain(inner) => {
                 // The subqueries run while their names are settled, and it shows their steps too.
                 self.plan.replace(Some(Vec::new()));
@@ -738,10 +742,14 @@ impl<'a> Work<'a> {
             Ready::Explain(inner, columns) => {
                 self.explain(inner)?;
                 let mut lines = self.plan.take().unwrap_or_default();
-                for (at, (kind, sub)) in self.subplans.take().into_iter().enumerate() {
+                let with = self.queries.with.take();
+                let with: Vec<_> = with.iter().flatten().map(|it| it.lines()).filter(|it| !it.is_empty()).collect();
+                let first = with.len() + 1;
+                lines.extend(with.into_iter().flatten());
+                for (number, (kind, sub)) in (first..).zip(self.subplans.take()) {
                     let steps = sub.steps.take();
                     let note = if steps.is_empty() { " (never executed)" } else { "" };
-                    lines.push(format!("  {kind} {}{note}", at + 1));
+                    lines.push(format!("  {kind} {number}{note}"));
                     lines.extend(under(steps).map(|line| format!("  {line}")));
                 }
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
@@ -1283,7 +1291,7 @@ fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
 pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let name = alias.map_or(&table.name, |alias| &alias.text).clone();
     let hidden = alias.map(|_| table.name.clone());
-    Source { name, hidden, is_table: alias.is_none(), columns: columns_of(table), first }
+    Source { name, hidden, is_table: alias.is_none(), columns: columns_of(table), first, place: first }
 }
 
 /// The place of a column that a statement writes to

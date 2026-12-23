@@ -8,11 +8,11 @@ order: 3
 LemmaDB has a part of the SQL of PostgreSQL 18. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused, nearly always by its name and with the error code `0A000`:
 
 ```console run
-$ lemmadb try -c "WITH one AS (SELECT 1) SELECT * FROM one"
+$ lemmadb try -c "WITH gone AS (DELETE FROM city) SELECT 1"
 This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.
-ERROR:  WITH is not supported by LemmaDB yet
-LINE 1: WITH one AS (SELECT 1) SELECT * FROM one
-        ^
+ERROR:  INSERT, UPDATE or DELETE in WITH is not supported by LemmaDB yet
+LINE 1: WITH gone AS (DELETE FROM city) SELECT 1
+                      ^
 ```
 
 So if a statement runs, you can expect PostgreSQL's answer, apart from [the differences at the end](#differences-from-postgresql). To keep that so, the folder [`tests/sql`](https://github.com/reachjalil/lemmadb/tree/main/tests/sql) has {{scripts compared}} scripts with what a real PostgreSQL answered. If you find a difference that isn't on this page, it is a mistake, and [we want to hear of it](/docs/contributing).
@@ -199,6 +199,18 @@ SELECT code, n, letter
   WHERE name = 'Italy';
 SELECT * FROM generate_series(10, 30, 10) WITH ORDINALITY AS g (value, place);
 ```
+
+`WITH` gives names to queries for the statement behind it, which can be a `SELECT`, `INSERT`, `UPDATE` or `DELETE`. After `RECURSIVE`, such a query can read its own rows too, in the last part of a `UNION`. That part runs again for the rows that it has just made, until there are no new ones:
+
+```sql run
+WITH small AS (SELECT * FROM city WHERE people < 1000)
+  SELECT name, (SELECT count(*) FROM small) AS of FROM small;
+WITH RECURSIVE powers (n, two) AS (
+  VALUES (0, 1) UNION ALL SELECT n + 1, two * 2 FROM powers WHERE n < 10
+) SELECT * FROM powers WHERE n > 8;
+```
+
+Each of these queries runs once, when its rows are first needed, and everybody gets the same ones, also from `gen_random_uuid()`. All of its rows stay in memory until the statement ends. So put a condition inside of it and not behind it, as for a query in `FROM`. `MATERIALIZED` and `NOT MATERIALIZED` change nothing about that. A recursion without an end goes on until the rows are enough for a `LIMIT`, or until `statement_timeout` or the limit for memory stops it. With `UNION` instead of `UNION ALL`, a row that is there already isn't new, and that ends one that goes in a circle.
 
 ## Transactions
 
@@ -492,7 +504,9 @@ Each of these is refused by name:
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
-| `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |
+| `WITH gone AS (DELETE FROM city RETURNING *) SELECT * FROM gone` | The `DELETE` by itself, and then what its `RETURNING` gave as values. The same goes for `INSERT` and `UPDATE` |
+| `SELECT (WITH a AS (SELECT c.people) SELECT * FROM a) FROM city c` | `SELECT (SELECT * FROM (SELECT c.people) AS a) FROM city c`. A query of a `WITH` can't use a column of a query around it |
+| `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
 | `SELECT * FROM city RIGHT JOIN country ON true` | `LEFT JOIN` with the tables the other way round |
@@ -554,7 +568,7 @@ These run, and do something else than in PostgreSQL:
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
 | An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it |
 | An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
-| An error inside a subquery in `FROM`, in a row or a column that the query around it doesn't use | Often isn't met, since only what is used is worked out | Ends the statement |
+| An error inside of a query in `FROM` or in a `WITH`, in a row or a column that the query around it doesn't use | Often isn't met, since only what is used is worked out | Ends the statement |
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
 | `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
@@ -572,7 +586,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Entries of an array | 2 million |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
-| Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION` or in an `IN` gives counts in any case, and so do the rows that a subquery keeps to run again | 1 GiB |
+| Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION`, in an `IN` or in a `WITH` gives counts in any case, and so do the rows that a subquery keeps to run again | 1 GiB |
 | Pairs of rows that the equations in the joins and subqueries of a statement leave | 1 billion |
 | Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |
@@ -580,4 +594,5 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Columns of an index | 32, as in PostgreSQL |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
+| Queries of a `WITH` that each read the one before | Some 200, or fewer if there is much in each |
 | Statements at work at the same time | As many as only read. One that writes works alone, so it waits for the queries under way, and a query that begins after it lets it go first. So while a long query runs, one write can hold up everybody else until that query has ended. Those who wait come in no certain order |

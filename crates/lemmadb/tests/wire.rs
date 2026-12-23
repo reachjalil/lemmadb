@@ -753,9 +753,11 @@ fn a_statement_can_be_canceled() {
     thread::sleep(Duration::from_millis(50));
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
     let (a, b) = ("generate_series(1, 9000) a", "generate_series(1, 9000) b WHERE a > b + 9000");
-    for long in
-        [format!("SELECT count(*) FROM {a}, {b}"), format!("SELECT count(*) FROM {a} WHERE EXISTS (SELECT 1 FROM {b})")]
-    {
+    for long in [
+        format!("SELECT count(*) FROM {a}, {b}"),
+        format!("SELECT count(*) FROM {a} WHERE EXISTS (SELECT 1 FROM {b})"),
+        "WITH RECURSIVE x AS (SELECT 1 UNION ALL SELECT 1 FROM x) SELECT count(*) FROM x".to_string(),
+    ] {
         client.send(&query(&long));
         // PostgreSQL has told the names of the columns by then.
         let answers = canceled(&mut client, address, &request);

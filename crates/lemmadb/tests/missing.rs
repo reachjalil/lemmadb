@@ -79,7 +79,10 @@ SELECT * FROM t WHERE 'a' LIKE ANY ('{a}')
 SELECT * FROM t WHERE 'a' LIKE ANY (SELECT 'b')
 UPDATE t SET a[1] = 5
 INSERT INTO t (a[1]) VALUES (5)
-WITH s AS (SELECT 1) SELECT * FROM s
+WITH s AS (DELETE FROM t RETURNING a) SELECT * FROM s
+WITH RECURSIVE s AS (SELECT * FROM v), v AS (SELECT 1) SELECT * FROM s
+WITH RECURSIVE s AS (SELECT 1 AS n UNION ALL (WITH v AS (SELECT n FROM s) SELECT n + 1 FROM v)) SELECT * FROM s
+SELECT (WITH s AS (SELECT t.a) SELECT a FROM s) FROM t
 SELECT * FROM ((SELECT 1) AS s CROSS JOIN t)
 SELECT * FROM t RIGHT JOIN u ON true
 SELECT * FROM t FULL JOIN u ON true
@@ -210,6 +213,8 @@ fn a_query_whose_rows_are_too_large_is_refused() {
         // Nobody makes these rows, but they are all there at once.
         &format!("SELECT count(*) FROM ({}) AS x", vec!["SELECT t FROM long"; 300].join(" UNION ALL ")),
         &format!("SELECT {}", vec!["'x' IN (SELECT t FROM long)"; 300].join(", ")),
+        // This has no end, and it keeps the rows of all rounds.
+        "WITH RECURSIVE x AS (SELECT t FROM long UNION ALL SELECT t FROM x) SELECT count(*) FROM x",
     ] {
         let error = me.run(sql).err().unwrap_or_else(|| panic!("{sql} ran"));
         assert_eq!(error.to_string(), "ERROR 54000: a query can't make rows of more than 1 GiB in LemmaDB", "{sql}");

@@ -105,6 +105,7 @@ class Writer:
     def __init__(self, rng):
         self.rng = rng
         self.tables = []
+        self.queries = []  # Those of the WITH before a statement, which it can read like tables
         self.indexes = 0
         self.renames = 0
         self.scope = []  # Columns that an expression may name, with their types
@@ -155,7 +156,8 @@ class Writer:
 
     def named(self, table):
         """The columns of a table without an alias, some with its name in front of theirs or its schema too"""
-        front = self.rng.choice(["", "", "", f"{table.name}.", f"{table.full}."])
+        fronts = ["", "", "", f"{table.name}.", f"{table.full}."]
+        front = self.rng.choice(fronts[:4] if table in self.queries else fronts)
         return [(front + name, kind) for name, kind in table.columns]
 
     def atom(self, kind):
@@ -166,9 +168,14 @@ class Writer:
             return f"current_setting('{self.rng.choice(list(SETTINGS))}')"
         return name if name and self.some(0.8) else self.literal(kind)
 
+    def readable(self):
+        """A table for FROM"""
+        return self.rng.choice(self.queries if self.queries and self.some(0.6) else self.tables)
+
     def subquery(self, kinds, one=False):
         """The values of a column with one of these types, or the first of them. Some depend on the columns around it."""
-        found = [(table, name, kind) for table in self.tables for name, kind in table.columns if kind in kinds]
+        tables = self.tables + self.queries
+        found = [(table, name, kind) for table in tables for name, kind in table.columns if kind in kinds]
         if not found:
             return f"(SELECT {self.literal(self.rng.choice(kinds))})"
         if not one and self.some(0.15):
@@ -747,7 +754,7 @@ class Writer:
 
     def insert_select(self):
         rng = self.rng
-        table, source = rng.choice(self.tables), rng.choice(self.tables)
+        table, source = rng.choice(self.tables), self.readable()
         self.scope = self.named(source)
         columns = [c for c in table.columns if c[0] not in table.counted]
         items = ", ".join(self.even(kind, self.safe(kind, 1)) for _, kind in columns)
@@ -825,12 +832,13 @@ class Writer:
     def select(self):
         """One table, with one expression that can fail or with a LIMIT."""
         rng = self.rng
-        table = rng.choice(self.tables)
+        table = self.readable()
         self.scope = self.named(table)
         kinds = [rng.choice(table.columns)[1] for _ in range(rng.randint(1, 3))]
         items = [self.even(kind, self.safe(kind, rng.randint(0, 2))) for kind in kinds]
         where, order, keys, limit = self.filter(table), "", (), ""
-        special = rng.choice(["", "limit", "limit", "item", "item", "where"])
+        # PostgreSQL works out some values of a WITH while it plans, and then they fail also if there is no row.
+        special = rng.choice(["", "limit"] if table in self.queries else ["", "limit", "limit", "item", "item", "where"])
         if special == "item":
             items.append(self.risky())
         if special == "where":
@@ -847,7 +855,7 @@ class Writer:
     def select_range(self):
         """Columns as they are, between bounds and in an order that an index can give."""
         rng = self.rng
-        table = rng.choice(self.tables)
+        table = self.readable()
         columns, down = self.indexed(table), self.some(0.5)
         words = []
         for name, _ in columns:
@@ -885,7 +893,7 @@ class Writer:
 
     def select_groups(self):
         rng = self.rng
-        table = rng.choice(self.tables)
+        table = self.readable()
         self.scope = self.named(table)
         groups = [self.even(kind, self.safe(kind, rng.randint(0, 1)))
                   for _, kind in rng.choices(table.columns, k=rng.randint(0, 2))]
@@ -907,10 +915,11 @@ class Writer:
 
     def select_join(self):
         rng = self.rng
-        tables = [rng.choice(self.tables) for _ in range(rng.choice([2, 2, 3]))]
+        # A WITH can have so many rows that no more than two of them can be joined soon.
+        tables = [self.readable(), self.readable(), rng.choice(self.tables)][: rng.choice([2, 2, 3])]
         text, everything = "", []
         for place, (name, table) in enumerate(zip("xyz", tables)):
-            if table not in tables[:place] and self.some(0.15):
+            if table not in tables[:place] + self.queries and self.some(0.15):
                 source, columns, name = table.full, table.columns, table.full
             elif self.some(0.15):
                 outer, self.scope = self.scope, everything
@@ -979,7 +988,7 @@ class Writer:
                 text += self.values(kinds, one)
                 continue
             if not items or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
-                table = rng.choice(self.tables)
+                table = self.readable()
                 self.scope = self.named(table)
                 items = [one(kind) for kind in kinds]
             select = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
@@ -1021,6 +1030,50 @@ class Writer:
         self.scope = both
         return " = ".join(sides)
 
+    def with_queries(self):
+        """A WITH, whose names the statement behind it can read"""
+        rng, queries, is_recursive = self.rng, [], self.some(0.5)
+        for _ in range(rng.choice([1, 1, 2])):
+            table = Table(f"w{len(self.queries)}")
+            table.columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bc"[:rng.randint(0, 2)]]
+            table.in_order = False
+            kinds = [kind for _, kind in table.columns]
+            if is_recursive and self.some(0.7):
+                table.columns.append(("m", "integer"))
+                query = self.recursion(table, kinds)
+            else:
+                query = "".join(self.rng.choice(SETS) * (n > 0) + self.rows(kinds) for n in range(rng.choice([1, 1, 2])))
+            how = rng.choice(["", "", "MATERIALIZED ", "NOT MATERIALIZED "])
+            queries.append(f"{table.name} ({', '.join(name for name, _ in table.columns)}) AS {how}({query})")
+            self.queries.append(table)
+        return f"WITH {'RECURSIVE ' if is_recursive else ''}{', '.join(queries)} "
+
+    def rows(self, kinds, more=""):
+        """A query that has columns of exactly these types"""
+        table = self.readable()
+        self.scope = table.columns
+        items = ", ".join(self.exact(kind) for kind in kinds)
+        return f"SELECT {items}{more} FROM {table.name}{self.filter(table)}"
+
+    def exact(self, kind):
+        """In PostgreSQL, a text also has the collation of the names that it was made of, and a recursion can't change it."""
+        return f"{self.even(kind, self.atom(kind) if kind in TEXTS else self.safe(kind, 1))}::{kind}"
+
+    def recursion(self, own, kinds):
+        """Rows, and a few times what a table has beside them"""
+        rng, table = self.rng, self.rng.choice(self.tables)
+        first = self.rows(kinds, ", 0")
+        words = [f"{own.name} x", f"{table.name} y"]
+        way = rng.choice(["JOIN", "JOIN", ",", "LEFT JOIN"])
+        if way != "LEFT JOIN" and self.some(0.5):
+            words.reverse()
+        self.scope = [(f"{side}.{name}", kind) for side, it in (("x", own), ("y", table)) for name, kind in it.columns]
+        on = f"y.a = x.a {rng.choice(['+ 1::bigint', '- 1::bigint', '+ 0'])}" + (f" AND ({self.condition(1)})" if self.some(0.3) else "")
+        items = ", ".join(self.exact(kind) for kind in kinds)
+        where = " AND " if way == "," else " WHERE "
+        return (f"{first} UNION {rng.choice(['', 'ALL '])}SELECT {items}, m + 1 FROM {f' {way} '.join(words)}"
+                f" {'WHERE' if way == ',' else 'ON'} {on}{where}m < {rng.randint(1, 3)}")
+
     # ---- A script
 
     def aside(self):
@@ -1051,8 +1104,10 @@ class Writer:
         extended = self.some(0.35)
         self.params = [] if extended else None
         self.can_ask = True
+        before = self.with_queries() if self.some(0.15) else ""
         step = self.rng.choice(ways)()
-        self.can_ask = False
+        step.sql = before + step.sql
+        self.can_ask, self.queries = False, []
         steps = [step]
         if extended:
             kinds = self.number(step)
@@ -1094,7 +1149,7 @@ class Writer:
         types = f" ({', '.join(kinds)})" if kinds and self.some(0.4) else ""
         steps = [Step(f"PREPARE {name}{types} AS {step.sql}"), self.execute(name, step, zip(kinds, step.plain))]
         # What an UPDATE or a DELETE does later on can depend on the order of the rows.
-        if step.sql.startswith(("UPDATE", "DELETE")):
+        if re.match(r"(WITH .*\) )?(UPDATE|DELETE)", step.sql):
             return steps + [Step(f"DEALLOCATE {name}")] * self.some(0.5)
         self.prepared.append((name, step, kinds))
         return steps

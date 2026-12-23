@@ -1,0 +1,671 @@
+-- WITH: queries that have a name, and queries that go on with their own rows.
+CREATE TABLE staff (id int PRIMARY KEY, name text, boss int);
+CREATE TABLE note (id int, says text);
+CREATE INDEX staff_boss ON staff (boss);
+INSERT INTO staff VALUES (1, 'Ada', NULL), (2, 'Bo', 1), (3, 'Cy', 1), (4, 'Di', 3), (5, 'Ed', 4), (6, 'Flo', 9);
+-- Each query sees those before it, and what stands behind them sees all, also in its subqueries.
+WITH one AS (SELECT 1) SELECT * FROM one;
+ ?column? 
+----------
+        1
+(1 row)
+
+WITH lead AS (SELECT DISTINCT boss AS id FROM staff), named AS (SELECT s.* FROM staff s JOIN lead ON lead.id = s.id)
+    SELECT name, (SELECT count(*) FROM lead) FROM named ORDER BY id;
+ name | count 
+------+-------
+ Ada  |     5
+ Cy   |     5
+ Di   |     5
+(3 rows)
+
+WITH x AS MATERIALIZED (SELECT 1 AS a), y AS NOT MATERIALIZED (SELECT a + 1 AS b FROM x) SELECT * FROM x, y;
+ a | b 
+---+---
+ 1 | 2
+(1 row)
+
+WITH team AS (SELECT boss, count(*) AS size FROM staff GROUP BY boss)
+    SELECT name, (SELECT size FROM team WHERE team.boss = staff.id) FROM staff ORDER BY id;
+ name | size 
+------+------
+ Ada  |    2
+ Bo   |     
+ Cy   |    1
+ Di   |    1
+ Ed   |     
+ Flo  |     
+(6 rows)
+
+WITH x AS (VALUES (1, 'a'), (2, 'b')) SELECT * FROM x WHERE column1 = 2;
+ column1 | column2 
+---------+---------
+       2 | b
+(1 row)
+
+WITH x AS (SELECT 1 AS a) SELECT a FROM x UNION ALL SELECT a + 1 FROM x ORDER BY a DESC LIMIT 5;
+ a 
+---
+ 2
+ 1
+(2 rows)
+
+WITH x AS (SELECT 1 AS a) VALUES ((SELECT a FROM x)), (2);
+ column1 
+---------
+       1
+       2
+(2 rows)
+
+WITH x AS (SELECT 'a' AS t, NULL AS n) SELECT t || 'b', pg_typeof(t), pg_typeof(n) FROM x;
+ ?column? | pg_typeof | pg_typeof 
+----------+-----------+-----------
+ ab       | text      | text
+(1 row)
+
+-- Other names for its columns, or for the first of them
+WITH x (p, q) AS (SELECT id, name FROM staff) SELECT p, x.q FROM x ORDER BY 1 LIMIT 2;
+ p |  q  
+---+-----
+ 1 | Ada
+ 2 | Bo
+(2 rows)
+
+WITH x (p) AS (SELECT id, name FROM staff) SELECT * FROM x ORDER BY 1 LIMIT 1;
+ p | name 
+---+------
+ 1 | Ada
+(1 row)
+
+WITH x (p, q, r) AS (SELECT id, name FROM staff) SELECT * FROM x;
+ERROR:  42P10: WITH query "x" has 2 columns available but 3 columns specified
+LINE 1: WITH x (p, q, r) AS (SELECT id, name FROM staff) SELECT * FR...
+             ^
+WITH x (p, p) AS (SELECT id, name FROM staff) SELECT p FROM x;
+ERROR:  42702: column reference "p" is ambiguous
+LINE 1: ...TH x (p, p) AS (SELECT id, name FROM staff) SELECT p FROM x;
+                                                              ^
+WITH x AS (SELECT 1 AS a) SELECT * FROM x AS y (b), x;
+ b | a 
+---+---
+ 1 | 1
+(1 row)
+
+WITH x AS (SELECT 1 AS a) SELECT x.a FROM x AS y;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "x"
+LINE 1: WITH x AS (SELECT 1 AS a) SELECT x.a FROM x AS y;
+                                         ^
+HINT:  Perhaps you meant to reference the table alias "y".
+-- It runs once, however often it is read, and not at all if nobody reads it.
+WITH x AS (SELECT gen_random_uuid() AS u) SELECT a.u = b.u, a.u = (SELECT u FROM x) FROM x a, x b;
+ ?column? | ?column? 
+----------+----------
+ t        | t
+(1 row)
+
+WITH x AS NOT MATERIALIZED (SELECT gen_random_uuid() AS u) SELECT a.u = b.u FROM x a, x b;
+ ?column? 
+----------
+ t
+(1 row)
+
+WITH x AS (SELECT id / 0 FROM staff) SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+WITH x AS (SELECT nope) SELECT 1;
+ERROR:  42703: column "nope" does not exist
+LINE 1: WITH x AS (SELECT nope) SELECT 1;
+                          ^
+-- A name means the nearest query that has it, and then a table. With a schema it is always the table.
+WITH staff AS (SELECT name FROM staff WHERE id = 1) SELECT * FROM staff;
+ name 
+------
+ Ada
+(1 row)
+
+WITH staff AS (SELECT 7 AS n) SELECT n, s.id FROM staff, public.staff AS s WHERE s.id < 3 ORDER BY 2;
+ n | id 
+---+----
+ 7 |  1
+ 7 |  2
+(2 rows)
+
+WITH x AS (SELECT 1 AS a), y AS (WITH x AS (SELECT a + 1 AS a FROM x) SELECT a FROM x) SELECT * FROM y, x;
+ a | a 
+---+---
+ 2 | 1
+(1 row)
+
+SELECT * FROM (WITH x AS (SELECT 1 AS a) SELECT * FROM x) AS q, x;
+ERROR:  42P01: relation "x" does not exist
+LINE 1: ... * FROM (WITH x AS (SELECT 1 AS a) SELECT * FROM x) AS q, x;
+                                                                     ^
+WITH x AS (SELECT * FROM y), y AS (SELECT 1) SELECT * FROM x;
+ERROR:  42P01: relation "y" does not exist
+LINE 1: WITH x AS (SELECT * FROM y), y AS (SELECT 1) SELECT * FROM x...
+                                 ^
+DETAIL:  There is a WITH item named "y", but it cannot be referenced from this part of the query.
+HINT:  Use WITH RECURSIVE, or re-order the WITH items to remove forward references.
+WITH x AS (SELECT * FROM x) SELECT * FROM x;
+ERROR:  42P01: relation "x" does not exist
+LINE 1: WITH x AS (SELECT * FROM x) SELECT * FROM x;
+                                 ^
+DETAIL:  There is a WITH item named "x", but it cannot be referenced from this part of the query.
+HINT:  Use WITH RECURSIVE, or re-order the WITH items to remove forward references.
+WITH x AS (SELECT 1), x AS (SELECT 2) SELECT * FROM x;
+ERROR:  42712: WITH query name "x" specified more than once
+LINE 1: WITH x AS (SELECT 1), x AS (SELECT 2) SELECT * FROM x;
+                              ^
+-- Where one can stand
+WITH x AS (SELECT 1) (SELECT * FROM x);
+ ?column? 
+----------
+        1
+(1 row)
+
+WITH x AS (SELECT 1) (SELECT 5 ORDER BY 1) LIMIT 1;
+ ?column? 
+----------
+        5
+(1 row)
+
+WITH x AS (SELECT 1) (WITH y AS (SELECT 2) SELECT * FROM x, y);
+ERROR:  42601: multiple WITH clauses not allowed
+LINE 1: WITH x AS (SELECT 1) (WITH y AS (SELECT 2) SELECT * FROM x, ...
+        ^
+SELECT 1 UNION (WITH x AS (SELECT 2 AS a) SELECT a FROM x) ORDER BY 1;
+ ?column? 
+----------
+        1
+        2
+(2 rows)
+
+SELECT 1 UNION WITH x AS (SELECT 2 AS a) SELECT a FROM x;
+ERROR:  42601: syntax error at or near "WITH"
+LINE 1: SELECT 1 UNION WITH x AS (SELECT 2 AS a) SELECT a FROM x;
+                       ^
+SELECT id, (WITH x AS (SELECT 1 AS a) SELECT a + id FROM x), id IN (WITH x AS (SELECT 1 AS a) SELECT a FROM x) FROM staff WHERE id < 3;
+ id | ?column? | ?column? 
+----+----------+----------
+  1 |        2 | t
+  2 |        3 | f
+(2 rows)
+
+WITH x AS () SELECT 1;
+ERROR:  42601: syntax error at or near ")"
+LINE 1: WITH x AS () SELECT 1;
+                   ^
+WITH x AS (SELECT 1);
+ERROR:  42601: syntax error at or near ";"
+LINE 1: WITH x AS (SELECT 1);
+                            ^
+WITH x AS (SELECT 1), SELECT 1;
+ERROR:  42601: syntax error at or near "SELECT"
+LINE 1: WITH x AS (SELECT 1), SELECT 1;
+                              ^
+WITH x AS (SELECT 1) CREATE TABLE q (a int);
+ERROR:  42601: syntax error at or near "CREATE"
+LINE 1: WITH x AS (SELECT 1) CREATE TABLE q (a int);
+                             ^
+-- Before a statement that writes. All of it sees the rows from before.
+WITH x AS (SELECT id, name FROM staff WHERE boss = 1) INSERT INTO note SELECT * FROM x RETURNING *, (SELECT count(*) FROM x);
+ id | says | count 
+----+------+-------
+  2 | Bo   |     2
+  3 | Cy   |     2
+(2 rows)
+
+WITH x AS (SELECT 7 AS a) INSERT INTO note VALUES ((SELECT a FROM x), 'seven') RETURNING *;
+ id | says  
+----+-------
+  7 | seven
+(1 row)
+
+INSERT INTO note WITH x AS (SELECT 8 AS a) SELECT a, 'eight' FROM x RETURNING *;
+ id | says  
+----+-------
+  8 | eight
+(1 row)
+
+WITH x AS (SELECT 1 AS a) INSERT INTO note WITH x AS (SELECT a + 8 AS a FROM x) SELECT a, 'nine' FROM x RETURNING *;
+ id | says 
+----+------
+  9 | nine
+(1 row)
+
+WITH most AS (SELECT max(id) AS id, count(*) AS n FROM note) UPDATE note SET says = (SELECT n FROM most) || ' notes',
+    id = id + 1 WHERE id = (SELECT id FROM most) RETURNING *, (SELECT id FROM most);
+ id |  says   | id 
+----+---------+----
+ 10 | 5 notes |  9
+(1 row)
+
+WITH x AS (SELECT id FROM note) DELETE FROM note WHERE id IN (SELECT id + 1 FROM x) RETURNING *, (SELECT count(*) FROM x);
+ id | says  | count 
+----+-------+-------
+  3 | Cy    |     5
+  8 | eight |     5
+(2 rows)
+
+WITH note AS (SELECT 2 AS id) DELETE FROM note WHERE id = 7 RETURNING *;
+ id | says  
+----+-------
+  7 | seven
+(1 row)
+
+WITH x AS (SELECT 1 AS id) DELETE FROM x;
+ERROR:  42P01: relation "x" does not exist
+LINE 1: WITH x AS (SELECT 1 AS id) DELETE FROM x;
+                                               ^
+SELECT * FROM note ORDER BY id;
+ id |  says   
+----+---------
+  2 | Bo
+ 10 | 5 notes
+(2 rows)
+
+-- A recursive query begins with some rows, and then reads its own last ones until there are no new ones.
+WITH RECURSIVE t (n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+ 5
+(5 rows)
+
+WITH RECURSIVE t (n) AS (VALUES (1), (10) UNION ALL SELECT n + 1 FROM t WHERE n < 13 AND n <> 3) SELECT * FROM t;
+ n  
+----
+  1
+ 10
+  2
+ 11
+  3
+ 12
+ 13
+(7 rows)
+
+WITH RECURSIVE t AS (SELECT 0 AS a, 1 AS b UNION ALL SELECT b, a + b FROM t WHERE b < 50) SELECT a FROM t;
+ a  
+----
+  0
+  1
+  1
+  2
+  3
+  5
+  8
+ 13
+ 21
+ 34
+(10 rows)
+
+WITH RECURSIVE under (id, name, depth, path) AS (SELECT id, name, 0, name FROM staff WHERE id = 1
+    UNION ALL SELECT s.id, s.name, depth + 1, path || ' > ' || s.name FROM staff s JOIN under ON s.boss = under.id)
+    SELECT * FROM under ORDER BY id;
+ id | name | depth |        path        
+----+------+-------+--------------------
+  1 | Ada  |     0 | Ada
+  2 | Bo   |     1 | Ada > Bo
+  3 | Cy   |     1 | Ada > Cy
+  4 | Di   |     2 | Ada > Cy > Di
+  5 | Ed   |     3 | Ada > Cy > Di > Ed
+(5 rows)
+
+WITH RECURSIVE above AS (SELECT * FROM staff WHERE name = 'Ed' UNION ALL SELECT staff.* FROM above, staff WHERE staff.id = above.boss)
+    SELECT name FROM above ORDER BY id;
+ name 
+------
+ Ada
+ Cy
+ Di
+ Ed
+(4 rows)
+
+WITH RECURSIVE t (id, boss, x, y) AS (SELECT id, boss, 0, 0 FROM staff WHERE id = 5
+    UNION ALL SELECT * FROM (SELECT id, boss FROM staff) AS s JOIN (SELECT id, boss FROM t) AS u ON s.id = u.boss) SELECT * FROM t;
+ id | boss | x | y 
+----+------+---+---
+  5 |    4 | 0 | 0
+  4 |    3 | 5 | 4
+  3 |    1 | 4 | 3
+  1 |      | 3 | 1
+(4 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT staff.id FROM t LEFT JOIN staff ON boss = n WHERE n < 5) SELECT * FROM t ORDER BY 1;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+ 5
+  
+(6 rows)
+
+WITH RECURSIVE t (id, n) AS (SELECT id, 1 FROM staff UNION ALL SELECT b.id, n + 1 FROM staff a JOIN t ON a.id = t.id
+    LEFT JOIN staff b ON b.boss = a.id AND t.id > 1 WHERE n < 3) SELECT * FROM t ORDER BY n, id;
+ id | n 
+----+---
+  1 | 1
+  2 | 1
+  3 | 1
+  4 | 1
+  5 | 1
+  6 | 1
+  4 | 2
+  5 | 2
+    | 2
+    | 2
+    | 2
+    | 2
+  5 | 3
+    | 3
+(14 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 9 AND EXISTS (SELECT FROM staff WHERE id = n)) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+ 5
+ 6
+ 7
+(7 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT a.n, b.n, (SELECT count(*) FROM t) FROM t a JOIN t b ON a.n = b.n + 1;
+ n | n | count 
+---+---+-------
+ 2 | 1 |     3
+ 3 | 2 |     3
+(2 rows)
+
+-- With UNION, a row that is there already isn't new. So one that goes in a circle ends too.
+WITH RECURSIVE t (n) AS (SELECT 1 UNION SELECT (n + 1) % 3 FROM t) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+ 0
+(3 rows)
+
+WITH RECURSIVE t (n) AS (VALUES (1), (1), (2) UNION SELECT n FROM t) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+(2 rows)
+
+WITH RECURSIVE t (n) AS (VALUES (1.0) UNION SELECT 1.00 FROM t) SELECT * FROM t;
+  n  
+-----
+ 1.0
+(1 row)
+
+-- Nobody has to come to its end.
+WITH RECURSIVE t (n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM t) SELECT * FROM t LIMIT 3;
+ n 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+WITH RECURSIVE t (n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM t) SELECT (SELECT n FROM t WHERE n > 3 LIMIT 1), EXISTS (SELECT FROM t);
+ n | exists 
+---+--------
+ 4 | t
+(1 row)
+
+WITH RECURSIVE t (n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM t) SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+-- What its parts can be. Only the last one can read its rows.
+WITH RECURSIVE t AS (SELECT 1 AS n) SELECT * FROM t;
+ n 
+---
+ 1
+(1 row)
+
+WITH RECURSIVE t AS (SELECT 1 AS n UNION ALL SELECT 2) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+(2 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT n + 2 FROM t WHERE n < 5) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+ 5
+ 6
+(6 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL (SELECT n + 1 FROM t WHERE n < 5 UNION ALL SELECT 9)) SELECT * FROM t LIMIT 5;
+ n 
+---
+ 1
+ 2
+ 9
+ 3
+ 9
+(5 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL (SELECT n + 1 FROM t WHERE n < 4 ORDER BY 1 LIMIT 1)) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT DISTINCT n + 1 FROM t WHERE n < 4 GROUP BY n) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+WITH RECURSIVE t (n) AS (WITH x AS (SELECT 1 AS a) SELECT a FROM x UNION ALL SELECT n + a FROM t, x WHERE n < 3) SELECT * FROM t;
+ n 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3), u (m) AS (SELECT n FROM t UNION ALL SELECT m * 10 FROM u WHERE m < 100)
+    SELECT * FROM u;
+  m  
+-----
+   1
+   2
+   3
+  10
+  20
+  30
+ 100
+ 200
+ 300
+(9 rows)
+
+WITH RECURSIVE t (n) AS (SELECT n + 1 FROM t) SELECT * FROM t;
+ERROR:  42P19: recursive query "t" does not have the form non-recursive-term UNION [ALL] recursive-term
+LINE 1: WITH RECURSIVE t (n) AS (SELECT n + 1 FROM t) SELECT * FROM ...
+                       ^
+WITH RECURSIVE t (n) AS (SELECT 1 EXCEPT SELECT n FROM t) SELECT * FROM t;
+ERROR:  42P19: recursive query "t" does not have the form non-recursive-term UNION [ALL] recursive-term
+LINE 1: WITH RECURSIVE t (n) AS (SELECT 1 EXCEPT SELECT n FROM t) SE...
+                       ^
+WITH RECURSIVE t (n) AS (SELECT n + 1 FROM t UNION ALL SELECT 1) SELECT * FROM t;
+ERROR:  42P19: recursive reference to query "t" must not appear within its non-recursive term
+LINE 1: WITH RECURSIVE t (n) AS (SELECT n + 1 FROM t UNION ALL SELEC...
+                                                   ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t UNION ALL SELECT n + 2 FROM t WHERE n < 5) SELECT * FROM t;
+ERROR:  42P19: recursive reference to query "t" must not appear within its non-recursive term
+LINE 1: ...VE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t UNION AL...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT a.n + 1 FROM t a, t b WHERE a.n < 5) SELECT * FROM t;
+ERROR:  42P19: recursive reference to query "t" must not appear more than once
+LINE 1: ...) AS (SELECT 1 UNION ALL SELECT a.n + 1 FROM t a, t b WHERE ...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < (SELECT max(n) FROM t)) SELECT * FROM t;
+ERROR:  42P19: recursive reference to query "t" must not appear within a subquery
+LINE 1: ...SELECT n + 1 FROM t WHERE n < (SELECT max(n) FROM t)) SELECT...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT id FROM staff LEFT JOIN t ON id = n) SELECT * FROM t;
+ERROR:  42P19: recursive reference to query "t" must not appear within an outer join
+LINE 1: ...SELECT 1 UNION ALL SELECT id FROM staff LEFT JOIN t ON id = ...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL (SELECT 5 INTERSECT ALL SELECT n FROM t)) SELECT * FROM t;
+ERROR:  42P19: recursive reference to query "t" must not appear within INTERSECT
+LINE 1: ...1 UNION ALL (SELECT 5 INTERSECT ALL SELECT n FROM t)) SELECT...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL (SELECT 5 EXCEPT SELECT n FROM t)) SELECT * FROM t;
+ERROR:  42P19: recursive reference to query "t" must not appear within EXCEPT
+LINE 1: ...SELECT 1 UNION ALL (SELECT 5 EXCEPT SELECT n FROM t)) SELECT...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT max(n) + 1 FROM t WHERE n < 4) SELECT * FROM t;
+ERROR:  42P19: aggregate functions are not allowed in a recursive query's recursive term
+LINE 1: ...ITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT max(n) + 1...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 4 ORDER BY 1) SELECT * FROM t;
+ERROR:  0A000: ORDER BY in a recursive query is not implemented
+LINE 1: ...NION ALL SELECT n + 1 FROM t WHERE n < 4 ORDER BY 1) SELECT ...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t LIMIT 4) SELECT * FROM t;
+ERROR:  0A000: LIMIT in a recursive query is not implemented
+LINE 1: ... AS (SELECT 1 UNION ALL SELECT n + 1 FROM t LIMIT 4) SELECT ...
+                                                             ^
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t OFFSET 4) SELECT * FROM t;
+ERROR:  0A000: OFFSET in a recursive query is not implemented
+LINE 1: ...AS (SELECT 1 UNION ALL SELECT n + 1 FROM t OFFSET 4) SELECT ...
+                                                             ^
+-- The first parts decide the types. Without RECURSIVE its name means something else.
+WITH RECURSIVE t (n) AS (SELECT 'a' UNION ALL SELECT n || 'b' FROM t WHERE length(n) < 4) SELECT * FROM t;
+  n   
+------
+ a
+ ab
+ abb
+ abbb
+(4 rows)
+
+WITH RECURSIVE t (n) AS (SELECT NULL UNION ALL SELECT 'x' FROM t WHERE n IS NULL) SELECT n, pg_typeof(n) FROM t;
+ n | pg_typeof 
+---+-----------
+   | text
+ x | text
+(2 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1::bigint UNION ALL SELECT 2 FROM t WHERE n < 2) SELECT n, pg_typeof(n) FROM t;
+ n | pg_typeof 
+---+-----------
+ 1 | bigint
+ 2 | bigint
+(2 rows)
+
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1.5 FROM t WHERE n < 5) SELECT * FROM t;
+ERROR:  42804: recursive query "t" column 1 has type integer in non-recursive term but type numeric overall
+LINE 1: WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1.5 F...
+                                        ^
+HINT:  Cast the output of the non-recursive term to the correct type.
+WITH RECURSIVE t (n) AS (SELECT 'a'::varchar(3) UNION ALL SELECT n || 'b' FROM t WHERE length(n) < 4) SELECT * FROM t;
+ERROR:  42804: recursive query "t" column 1 has type character varying(3) in non-recursive term but type character varying overall
+LINE 1: WITH RECURSIVE t (n) AS (SELECT 'a'::varchar(3) UNION ALL SE...
+                                        ^
+HINT:  Cast the output of the non-recursive term to the correct type.
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1, 5 FROM t WHERE n < 5) SELECT * FROM t;
+ERROR:  42601: each UNION query must have the same number of columns
+LINE 1: ...ITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1, 5 F...
+                                                             ^
+WITH RECURSIVE t (n, m) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT * FROM t;
+ERROR:  42P10: WITH query "t" has 1 columns available but 2 columns specified
+LINE 1: WITH RECURSIVE t (n, m) AS (SELECT 1 UNION ALL SELECT n + 1 ...
+                       ^
+WITH RECURSIVE staff (n) AS (SELECT id FROM staff UNION ALL SELECT n + 1 FROM staff WHERE n < 3) SELECT * FROM staff;
+ERROR:  42P19: recursive reference to query "staff" must not appear within its non-recursive term
+LINE 1: WITH RECURSIVE staff (n) AS (SELECT id FROM staff UNION ALL ...
+                                                    ^
+WITH RECURSIVE staff AS (SELECT id FROM public.staff WHERE id < 3) SELECT * FROM staff ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+WITH t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT * FROM t;
+ERROR:  42P01: relation "t" does not exist
+LINE 1: ...TH t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n ...
+                                                             ^
+DETAIL:  There is a WITH item named "t", but it cannot be referenced from this part of the query.
+HINT:  Use WITH RECURSIVE, or re-order the WITH items to remove forward references.
+-- Statements that write can have one too.
+WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) INSERT INTO note SELECT n, 'note ' || n FROM t RETURNING *;
+ id |  says  
+----+--------
+  1 | note 1
+  2 | note 2
+  3 | note 3
+(3 rows)
+
+WITH RECURSIVE under (id) AS (SELECT 3 UNION ALL SELECT staff.id FROM staff JOIN under ON boss = under.id)
+    DELETE FROM staff WHERE id IN (SELECT id FROM under) RETURNING name;
+ name 
+------
+ Cy
+ Di
+ Ed
+(3 rows)
+
+-- A table can be made of one.
+CREATE TABLE few AS WITH low AS (SELECT * FROM staff WHERE id < 3) SELECT name, boss FROM low;
+SELECT * FROM few ORDER BY name;
+ name | boss 
+------+------
+ Ada  |     
+ Bo   |    1
+(2 rows)
+
+CREATE TABLE steps (n) AS WITH RECURSIVE t (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT n, -n AS m FROM t;
+SELECT * FROM steps ORDER BY n;
+ n | m  
+---+----
+ 1 | -1
+ 2 | -2
+ 3 | -3
+(3 rows)
+
+CREATE TABLE none AS (WITH t (n) AS (VALUES (1, 'a')) SELECT * FROM t) WITH NO DATA;
+SELECT * FROM none;
+ n | column2 
+---+---------
+(0 rows)
+
+CREATE TABLE few AS WITH t AS (SELECT 1) SELECT * FROM t;
+ERROR:  42P07: relation "few" already exists
+CREATE TABLE wrong AS WITH t (n, m) AS (SELECT 1) SELECT * FROM t;
+ERROR:  42P10: WITH query "t" has 1 columns available but 2 columns specified
+LINE 1: CREATE TABLE wrong AS WITH t (n, m) AS (SELECT 1) SELECT * F...
+                                   ^
+WITH t AS (SELECT 1) CREATE TABLE wrong AS SELECT * FROM t;
+ERROR:  42601: syntax error at or near "CREATE"
+LINE 1: WITH t AS (SELECT 1) CREATE TABLE wrong AS SELECT * FROM t;
+                             ^

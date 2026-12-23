@@ -11,6 +11,7 @@ use super::eval::{Exp, Set, check_size, internal, is_random, is_setting, size};
 use super::run::{Row, Work, failure};
 use super::select::Query;
 use super::types::Type;
+use super::with::Rounds;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::{copy_value, encode_row};
@@ -117,6 +118,20 @@ pub struct Queries {
     pub kept: Cell<usize>,
     /// How many pairs of rows their joins have looked at
     pub pairs: Cell<usize>,
+    /// Those of each WITH, once their names are settled
+    pub with: RefCell<Vec<Option<Rc<Rounds>>>>,
+    /// Where it began
+    pub stack: Stack,
+}
+
+/// About where the stack of this thread ends, as an address
+pub struct Stack(pub usize);
+
+impl Default for Stack {
+    fn default() -> Stack {
+        let here = 0_u8;
+        Stack(&raw const here as usize)
+    }
 }
 
 impl Work<'_> {

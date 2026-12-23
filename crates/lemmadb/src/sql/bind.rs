@@ -13,6 +13,7 @@ use super::select::{self, Query};
 use super::subquery::{Asks, Scope, from_outside};
 use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{DateOrder, Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, check_text, day_of, from_float};
+use super::with::WithQuery;
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
 use Slot::{Entry, List, Of, Whole};
@@ -77,7 +78,13 @@ pub struct Context {
     /// Whether a value has got a type that it doesn't have by itself, other than a wider integer
     pub converts: bool,
     /// The queries around a subquery, the outermost one first
-    around: Vec<Scope>,
+    pub around: Vec<Scope>,
+    /// The queries of each WITH that can be seen, the innermost last
+    pub with: Vec<WithQuery>,
+    /// How many of `around` the WITH query that is being read stands in, and so can't depend on
+    pub outside: usize,
+    /// So many of `with` can't use themselves here, for this reason.
+    pub barred: (usize, &'static str),
 }
 
 impl Context {
@@ -103,6 +110,9 @@ impl Context {
             copied: 0,
             converts: false,
             around: Vec::new(),
+            with: Vec::new(),
+            outside: 0,
+            barred: (0, ""),
         }
     }
 
@@ -131,6 +141,8 @@ pub struct Source {
     pub columns: Vec<Column>,
     /// Where its columns begin in a row of all sources
     pub first: usize,
+    /// Where `*` has them, in the order of the text
+    pub place: usize,
 }
 
 impl Source {
@@ -633,6 +645,8 @@ pub const ARGUMENTS: &str = "EXECUTE parameters";
 /// The place of a value for a column that gets another type
 pub const CASTS: &str = "transform expressions";
 
+pub const RECURSION: &str = "a recursive query's recursive term";
+
 impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
         Binder { sources, hidden: 0, work, aggregates: Vec::new(), places: Vec::new(), place, names: Vec::new() }
@@ -912,7 +926,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let sources = self.sources[self.hidden..].to_vec();
         self.work.context.around.push(Scope { sources, place: self.place, args: Vec::new() });
-        let query = select::bind(self.work, select, false);
+        let query = self.work.within(Some("within a subquery"), |work| select::bind(work, select, false));
         let scope = self.work.context.around.pop().expect("each subquery takes its own away");
         Ok((query?.0, scope.args))
     }
@@ -999,6 +1013,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         while level > 0 && !is_there {
             level -= 1;
             if let Some((place, kind)) = find(&around[level].sources, table, name, at)? {
+                if level < self.work.context.outside {
+                    return Err(Error::unsupported("a WITH query that uses a column of the query around it").at(at));
+                }
                 return Ok(Typed::new(from_outside(&mut around[level..], place, at), kind, at));
             }
             is_there = has_table(&around[level].sources);
@@ -1577,7 +1594,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             place => Some(format!("aggregate functions are not allowed in {place}")),
         };
         if let Some(message) = message {
-            return Err(Error::new("42803", message).at(at));
+            return Err(Error::new(if self.place == RECURSION { "42P19" } else { "42803" }, message).at(at));
         }
         let aggregate = Aggregate { what, args, kind: of, distinct: call.distinct };
         // One that is there twice is only worked out once.
