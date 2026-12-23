@@ -15,6 +15,8 @@ of those before it, from 0.1.0 on.
   and the binary format, in casts and comparisons, and in keys and indexes. `= ANY (array)`, `<> ALL (array)` and the
   other comparisons with each entry. A list in a parameter is looked up in an index, as one behind `IN` is.
   `ARRAY[1, 2]` and `ARRAY(SELECT ..)`, entries and parts as in `tags[1]` and `tags[2:3]`, `||`, `@>`, `<@` and `&&`.
+  Functions such as `array_length`, `cardinality`, `array_position`, `array_append`, `array_remove`, `array_fill`,
+  `array_to_string` and `string_to_array`.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,

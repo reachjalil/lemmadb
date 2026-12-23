@@ -244,7 +244,8 @@ class Writer:
                         lambda: f"position({self.atom('bytea')} IN {self.safe('bytea', depth - 1)})",
                         lambda: f"get_byte({self.safe('bytea', depth - 1)} || '\\x41', 0)",
                         lambda: f"get_bit({self.safe('bytea', depth - 1)} || '\\x41', {rng.randint(0, 7)})",
-                        lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer"],
+                        lambda: f"extract({rng.choice(PARTS)} FROM {self.time(depth - 1)})::integer",
+                        lambda: self.about_array(depth - 1)],
             "bigint": [lambda: f"({self.atom('integer')}::bigint {rng.choice('+-*')} {self.atom('integer')})"],
             # None of these makes a number larger or gives it more and more digits, however often it is stored again.
             "numeric": [lambda: f"(({some()} {rng.choice('+-')} {self.atom(kind)}) / 2)", lambda: f"({some()} % 7)",
@@ -289,7 +290,9 @@ class Writer:
                      lambda: f"md5({self.safe(rng.choice(['bytea', 'text']), depth - 1)})",
                      lambda: f"to_hex({self.safe(rng.choice(WHOLE[1:]), depth - 1)})",
                      lambda: f"encode({self.safe('bytea', depth - 1)}, '{rng.choice(ENCODINGS)}')",
-                     lambda: f"convert_from(convert_to({some()}, 'UTF8'), 'utf-8')"],
+                     lambda: f"convert_from(convert_to({some()}, 'UTF8'), 'utf-8')",
+                     lambda: f"array_to_string({self.safe(rng.choice(ARRAYS), depth - 1)}, {self.atom(kind)}"
+                             f"{rng.choice(['', ', ' + self.atom(kind)])})"],
             "bytea": [lambda: f"sha{rng.choice([224, 256, 384, 512])}({some()})",
                       lambda: f"decode(md5({self.safe('text', depth - 1)}), '{rng.choice(ENCODINGS)}')",
                       lambda: f"convert_to({self.safe('text', depth - 1)}, 'UTF8')", lambda: f"reverse({some()})",
@@ -328,17 +331,43 @@ class Writer:
         return f"%{rng.choice(['', '1$', '2$'])}{rng.choice(['', '-'])}{rng.choice(['', '', '4'])}{rng.choice('sL')}"
 
     def array_ways(self, kind, depth):
-        """Arrays that are made of others or of their entries. Only those with one dimension fit any other."""
+        """Arrays that are made of others or of their entries"""
         rng = self.rng
         # A numeric of any length may not fit into what `even` makes of it.
         single = "numeric(8,3)" if kind == "numeric[]" else kind[:-2]
-        one = lambda: self.safe(single, depth)
+        one, some = lambda: self.safe(single, depth), lambda: self.safe(kind, depth)
+        flat = lambda: self.flat(single, depth)
         bound = lambda: rng.choice(["", -1, 0, 1, 2, 3])
-        ways = [lambda: f"({self.safe(kind, depth)})[{bound()}:{bound()}]", lambda: f"ARRAY[{one()}, {one()}]::{kind}",
-                lambda: f"({one()} || ARRAY[{one()}] || {one()})", lambda: f"(ARRAY[{one()}] || ARRAY[{one()}, {one()}])"]
+        ways = [lambda: f"({some()})[{bound()}:{bound()}]", lambda: f"{flat()}::{kind}",
+                lambda: f"({one()} || {flat()} || {one()})", lambda: f"({flat()} || {flat()})",
+                lambda: f"array_append({flat()}, {one()})", lambda: f"array_prepend({one()}, {flat()})",
+                lambda: f"array_cat({flat()}, {flat()})", lambda: f"array_remove({flat()}, {one()})",
+                lambda: f"array_replace({some()}, {one()}, {one()})"]
+        if kind == "integer[]":
+            other = rng.choice(ARRAYS)[:-2]
+            ways.append(lambda: f"array_positions({self.flat(other, depth)}, {self.atom(other)})")
+        if kind == "text[]":
+            ways.append(lambda: f"string_to_array({one()}, {one()}{rng.choice(['', ', ' + one()])})")
         if self.can_ask:
             ways.append(lambda: f"ARRAY(SELECT x FROM {self.subquery([single])} AS x (x) ORDER BY x)::{kind}")
         return ways
+
+    def flat(self, kind, depth):
+        """An array of one dimension. Those of a column can have more, and then they don't fit to any other."""
+        rng = self.rng
+        one = lambda: self.safe(kind, depth)
+        fill = f"array_fill({one()}, ARRAY[{rng.randint(0, 3)}]{rng.choice(['', ', ARRAY[2]'])})"
+        return rng.choice([f"ARRAY[{one()}]", f"ARRAY[{one()}, {one()}]", fill])
+
+    def about_array(self, depth):
+        """A number that says something about an array"""
+        rng = self.rng
+        kind = rng.choice(ARRAYS)
+        ways = ["cardinality({})", "array_ndims({})",
+                f"array_{rng.choice(['length', 'lower', 'upper'])}({{}}, {rng.randint(0, 2)})"]
+        if self.some(0.3):
+            return f"array_position({self.flat(kind[:-2], depth)}, {self.atom(kind[:-2])})"
+        return rng.choice(ways).format(self.safe(kind, depth))
 
     def time(self, depth):
         return self.safe(self.rng.choice(TIMES), depth)
@@ -430,7 +459,10 @@ class Writer:
         if array and self.some(0.4):
             both = [array, self.literal("integer[]", 0)]
             rng.shuffle(both)
-            return rng.choice([f"({' || '.join(both)})", f"(ARRAY[{', '.join(both)}])[1]", f"({name} || {array})"]) + "[1]"
+            if self.some(0.3):
+                return f"array_position({array}, {name}::integer)"
+            return rng.choice([f"({' || '.join(both)})", f"(ARRAY[{', '.join(both)}])[1]", f"({name} || {array})",
+                               f"(array_remove({array}, {name}))", f"(array_append({array}, {name}))"]) + "[1]"
         if self.some(0.1):
             return f"{name}::smallint"
         return rng.choice(ways)

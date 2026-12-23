@@ -38,7 +38,10 @@ fn too_large() -> Error {
 }
 
 /// How many entries dimensions with these sizes and lower bounds have, if an array can have so many.
-fn room(bounds: &[(i32, i32)]) -> Result<usize, Error> {
+pub fn room(bounds: &[(i32, i32)]) -> Result<usize, Error> {
+    if bounds.len() > DEEPEST {
+        return Err(Error::new("54000", too_deep(bounds.len())));
+    }
     let mut count = usize::from(!bounds.is_empty());
     for (size, _) in bounds {
         let all = usize::try_from(*size).ok().and_then(|size| count.checked_mul(size));
@@ -120,15 +123,13 @@ pub fn bare(kept: &[u8]) -> &[u8] {
 impl Array {
     /// An array with these bounds, if one can be so large. It is empty if one of its dimensions is.
     pub fn new(bounds: Vec<(i32, i32)>, entries: Vec<Value>) -> Result<Array, Error> {
-        if bounds.len() > DEEPEST {
-            return Err(Error::new("54000", too_deep(bounds.len())));
-        }
         Ok(if room(&bounds)? == 0 { Array::default() } else { Array { bounds, entries } })
     }
 
-    /// An array of one dimension
-    pub fn list(entries: Vec<Value>) -> Result<Array, Error> {
-        Array::new(vec![(entries.len().try_into().map_err(|_| too_large())?, 1)], entries)
+    /// An array of one dimension. It doesn't ask for more entries than it can have.
+    pub fn list(entries: impl IntoIterator<Item = Value>) -> Result<Array, Error> {
+        let entries: Vec<Value> = entries.into_iter().take(MOST + 1).collect();
+        Array::new(vec![(entries.len() as i32, 1)], entries)
     }
 
     /// The parts of a value. A caller of the library can bring bytes that are no array, and these are an empty one.
@@ -177,15 +178,17 @@ impl Array {
 
     // ---- As a text
 
+    /// The bounds, such as `[1:2][0:3]`
+    pub fn dims(&self) -> String {
+        self.bounds.iter().map(|(size, first)| format!("[{first}:{}]", first + size - 1)).collect()
+    }
+
     pub fn print(&self, kind: Type) -> String {
         if self.entries.is_empty() {
             return "{}".to_string();
         }
-        let mut text = String::new();
-        if self.bounds.iter().any(|(_, first)| *first != 1) {
-            text.extend(self.bounds.iter().map(|(size, first)| format!("[{first}:{}]", first + size - 1)));
-            text.push('=');
-        }
+        let is_plain = self.bounds.iter().all(|(_, first)| *first == 1);
+        let mut text = if is_plain { String::new() } else { self.dims() + "=" };
         // How many entries stand between two braces of each dimension
         let sizes = |place: usize| self.bounds[place..].iter().map(|(size, _)| *size as usize).product();
         let steps: Vec<usize> = (0..self.bounds.len()).map(sizes).collect();

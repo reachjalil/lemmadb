@@ -1,9 +1,9 @@
 //! What operators and functions do with arrays. `bind` has seen to it that the entries of all of them are of one type.
 
 use super::ast::Binary;
-use super::eval::{Set, is_null, is_true};
-use super::types::Type;
-use super::types::array::Array;
+use super::eval::{Set, check_size, is_null, is_true, listed, size};
+use super::types::array::{Array, room};
+use super::types::{Type, check_text};
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::copy_value;
 
@@ -13,27 +13,58 @@ pub enum Act {
     Make,
     /// An array of these rows, which are arrays
     Stack,
+    /// `array_fill`
+    Fill,
+    /// `||`. The flags say which side is an entry and no array.
+    Join(bool, bool),
+    /// `string_to_array`
+    Split,
     /// `a[1]`
     Entry,
     /// `a[1:2]`. The bounds stand in pairs behind the array, and a flag is one that was left out.
     Part,
-    /// `||`. The flags say which side is an entry and no array.
-    Join(bool, bool),
     /// `@>`
     Contains,
     /// `&&`
     Overlaps,
+    /// `cardinality`
+    Count,
+    /// `array_ndims`
+    Depth,
+    /// `array_dims`
+    Dims,
+    /// `array_length`
+    Length,
+    /// `array_lower`
+    Lower,
+    /// `array_upper`
+    Upper,
+    /// `array_position`
+    Position,
+    /// `array_positions`
+    Positions,
+    /// `array_remove`
+    Remove,
+    /// `array_replace`
+    Replace,
+    /// `array_to_string`
+    Text,
 }
 
 impl Act {
     /// What it gives for arrays with entries of this type
     pub fn call(self, kind: Type, args: &[Value]) -> Result<Value, Error> {
-        let is_open = matches!(self, Act::Make | Act::Stack | Act::Join(..));
-        if !is_open && args.iter().any(is_null) || self == Act::Join(false, false) && args.iter().all(is_null) {
+        // How many arguments can't be NULL without the result being one. An array of a NULL is none.
+        let strict = match self {
+            Act::Make | Act::Stack | Act::Fill | Act::Join(..) => 0,
+            Act::Split | Act::Text | Act::Position | Act::Positions | Act::Remove | Act::Replace => 1,
+            _ => args.len(),
+        };
+        if args[..strict].iter().any(is_null) || self == Act::Join(false, false) && args.iter().all(is_null) {
             return Ok(Value::Null);
         }
         let array = match (self, args) {
-            (Act::Make, entries) => Array::list(entries.iter().map(copy_value).collect())?,
+            (Act::Make, entries) => Array::list(entries.iter().map(copy_value))?,
             (Act::Stack, rows) => {
                 let rows: Vec<Array> = rows.iter().map(Array::of).collect();
                 let bounds = rows.iter().map(|row| &row.bounds).max().cloned().unwrap_or_default();
@@ -42,11 +73,7 @@ impl Act {
                 let wrong = "multidimensional arrays must have array expressions with matching dimensions";
                 if fits { array } else { return Err(Error::new("2202E", wrong)) }
             }
-            (Act::Entry, [array, at @ ..]) => {
-                let array = Array::of(array);
-                return Ok(place(&array.bounds, at).map_or(Value::Null, |place| copy_value(&array.entries[place])));
-            }
-            (Act::Part, [array, bounds @ ..]) => part(Array::of(array), bounds)?,
+            (Act::Fill, [entry, lists @ ..]) => fill(entry, lists)?,
             (Act::Join(is_first, is_last), [one, other]) => {
                 let side = |it: &Value, is_entry| match is_entry {
                     true => Array { bounds: Vec::new(), entries: vec![copy_value(it)] },
@@ -54,15 +81,116 @@ impl Act {
                 };
                 join(side(one, is_first), side(other, is_last))?
             }
-            (_, [one, other]) => {
-                let (all, other) = (Set::new(Array::of(one).entries), Array::of(other).entries);
-                let mut found = other.iter().map(|entry| is_true(&all.has(Binary::Equal, entry)));
-                return Ok(Value::Flag(if self == Act::Contains { found.all(|it| it) } else { found.any(|it| it) }));
-            }
+            (Act::Split, [Value::Text(text), more @ ..]) => split(check_text(text)?, more)?,
+            (_, [array, args @ ..]) => return self.on(Array::of(array), kind, args),
             _ => Array::default(),
         };
         Ok(array.keep(kind))
     }
+
+    /// What it gives for one array and the other arguments
+    fn on(self, mut array: Array, kind: Type, args: &[Value]) -> Result<Value, Error> {
+        let is = |entry: &Value, other: &Value| kind.compare(entry, other) == 1;
+        Ok(match (self, args) {
+            (Act::Entry, at) => place(&array.bounds, at).map_or(Value::Null, |place| array.entries.swap_remove(place)),
+            (Act::Part, bounds) => part(array, bounds)?.keep(kind),
+            (Act::Contains | Act::Overlaps, [other]) => {
+                let (all, other) = (Set::new(array.entries), Array::of(other).entries);
+                let mut found = other.iter().map(|entry| is_true(&all.has(Binary::Equal, entry)));
+                Value::Flag(if self == Act::Contains { found.all(|it| it) } else { found.any(|it| it) })
+            }
+            (Act::Count, _) => Value::Int(array.entries.len() as i64),
+            (Act::Depth | Act::Dims, _) if array.bounds.is_empty() => Value::Null,
+            (Act::Depth, _) => Value::Int(array.bounds.len() as i64),
+            (Act::Dims, _) => Value::Text(array.dims().into()),
+            (Act::Length | Act::Lower | Act::Upper, [Value::Int(at)]) => {
+                let bound = usize::try_from(at - 1).ok().and_then(|at| array.bounds.get(at));
+                let number = |(size, first): &(i32, i32)| match self {
+                    Act::Length => *size,
+                    Act::Lower => *first,
+                    _ => first + size - 1,
+                };
+                bound.map_or(Value::Null, |bound| Value::Int(number(bound).into()))
+            }
+            (Act::Position | Act::Positions | Act::Remove, _) if array.bounds.len() > 1 => {
+                let what = if self == Act::Remove { "removing elements from" } else { "searching for elements in" };
+                return Err(Error::new("0A000", format!("{what} multidimensional arrays is not supported")));
+            }
+            (Act::Position | Act::Positions, [wanted, start @ ..]) => {
+                let start = match start {
+                    [] => i64::MIN,
+                    [Value::Int(start)] => *start,
+                    _ => return Err(Error::new("22004", "initial position must not be null")),
+                };
+                let first = array.bounds.first().map_or(1, |(_, first)| i64::from(*first));
+                let places = (first..).zip(&array.entries).filter(|(at, entry)| *at >= start && is(entry, wanted));
+                let mut places = places.map(|(at, _)| Value::Int(at));
+                match self {
+                    Act::Position => places.next().unwrap_or(Value::Null),
+                    _ => Array::list(places)?.keep(Type::Int4),
+                }
+            }
+            (Act::Remove, [gone]) => {
+                array.entries.retain(|entry| !is(entry, gone));
+                let size = array.entries.len() as i32;
+                Array::new(array.bounds.iter().map(|(_, first)| (size, *first)).collect(), array.entries)?.keep(kind)
+            }
+            (Act::Replace, [old, new]) => {
+                let count = array.entries.iter().filter(|entry| is(entry, old)).count();
+                check_size(count.saturating_mul(size(new)))?;
+                array.entries.iter_mut().filter(|entry| is(entry, old)).for_each(|entry| *entry = copy_value(new));
+                array.keep(kind)
+            }
+            (Act::Text, [Value::Text(between), null @ ..]) => {
+                let shown: Vec<_> = array.entries.iter().map(|entry| kind.print(entry)).collect();
+                listed(between, shown.iter().filter_map(|it| it.as_ref().map(|it| it.as_bytes()).or(text(null))))?
+            }
+            _ => Value::Null,
+        })
+    }
+}
+
+/// The text that stands for a NULL, if a function got one
+fn text(null: &[Value]) -> Option<&[u8]> {
+    if let [Value::Text(text)] = null { Some(text) } else { None }
+}
+
+/// The parts of a text. Behind it are what stands between them and what is a NULL among them. Without the first one each
+/// character is a part, and if that is empty, the whole text is.
+fn split<'t>(whole: &'t str, more: &[Value]) -> Result<Array, Error> {
+    let between = if let [Value::Text(between), ..] = more { Some(check_text(between)?) } else { None };
+    let parts: Box<dyn Iterator<Item = &'t str>> = match between {
+        Some(between) if !between.is_empty() && !whole.is_empty() => Box::new(whole.split(between)),
+        _ => Box::new(whole.split_inclusive(|_| between.is_none())),
+    };
+    let null = text(&more[1..]);
+    Array::list(parts.map(|part| if Some(part.as_bytes()) == null { Value::Null } else { Value::Text(part.into()) }))
+}
+
+/// An array with this entry everywhere. The lists have the sizes of its dimensions, and maybe their lower bounds.
+fn fill(entry: &Value, lists: &[Value]) -> Result<Array, Error> {
+    if lists.iter().any(is_null) {
+        return Err(Error::new("22004", "dimension array or low bound array cannot be null"));
+    }
+    let wrong = |detail| Error::new("2202E", "wrong number of array subscripts").detail(detail);
+    let numbers = |list: &Value| {
+        let list = Array::of(list);
+        if list.bounds.len() > 1 {
+            return Err(wrong("Dimension array must be one dimensional."));
+        }
+        let number = |it: &Value| if let Value::Int(it) = it { Some(*it as i32) } else { None };
+        let numbers = list.entries.iter().map(number).collect::<Option<Vec<_>>>();
+        numbers.ok_or_else(|| Error::new("22004", "dimension values cannot be null"))
+    };
+    let sizes = numbers(&lists[0])?;
+    let firsts = lists.get(1).map_or_else(|| Ok(vec![1; sizes.len()]), numbers)?;
+    if firsts.len() != sizes.len() {
+        return Err(wrong("Low bound array has different size than dimensions array."));
+    }
+    let bounds: Vec<_> = sizes.into_iter().zip(firsts).collect();
+    let count = room(&bounds)?;
+    check_size(count.saturating_mul(size(entry)))?;
+    Array::new(bounds, (0..count).map(|_| copy_value(entry)).collect())
 }
 
 /// An array whose rows are arrays that all have these bounds

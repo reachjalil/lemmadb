@@ -15,6 +15,7 @@ use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{DateOrder, Math, NUMERIC, TIMESTAMP, TIMESTAMPTZ, Type, check_text, day_of, from_float};
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
+use Slot::{Entry, List, Of, Whole};
 use Type::{
     Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Numeric, Text, Timestamp, Timestamptz, Unknown, Uuid,
     Varchar,
@@ -311,6 +312,41 @@ const FUNCTIONS: &[Function] = &[
     ("width_bucket", &[NUMERIC, NUMERIC, NUMERIC, Int4], Int4, Op::Bucket(NUMERIC)),
 ];
 
+/// What a function on arrays takes or gives
+enum Slot {
+    /// An array. The entries of all arrays of a call and its single entries are of one type.
+    Whole,
+    Entry,
+    /// A value of this type, whatever the entries are
+    Of(Type),
+    /// An array of this type
+    List(Type),
+}
+
+/// The functions on arrays. No two of one name have the same number of arguments.
+const ON_ARRAYS: &[(&str, &[Slot], Slot, Act)] = &[
+    ("array_append", &[Whole, Entry], Whole, Act::Join(false, true)),
+    ("array_cat", &[Whole, Whole], Whole, Act::Join(false, false)),
+    ("array_dims", &[Whole], Of(Text), Act::Dims),
+    ("array_fill", &[Entry, List(Int4)], Whole, Act::Fill),
+    ("array_fill", &[Entry, List(Int4), List(Int4)], Whole, Act::Fill),
+    ("array_length", &[Whole, Of(Int4)], Of(Int4), Act::Length),
+    ("array_lower", &[Whole, Of(Int4)], Of(Int4), Act::Lower),
+    ("array_ndims", &[Whole], Of(Int4), Act::Depth),
+    ("array_position", &[Whole, Entry], Of(Int4), Act::Position),
+    ("array_position", &[Whole, Entry, Of(Int4)], Of(Int4), Act::Position),
+    ("array_positions", &[Whole, Entry], List(Int4), Act::Positions),
+    ("array_prepend", &[Entry, Whole], Whole, Act::Join(true, false)),
+    ("array_remove", &[Whole, Entry], Whole, Act::Remove),
+    ("array_replace", &[Whole, Entry, Entry], Whole, Act::Replace),
+    ("array_to_string", &[Whole, Of(Text)], Of(Text), Act::Text),
+    ("array_to_string", &[Whole, Of(Text), Of(Text)], Of(Text), Act::Text),
+    ("array_upper", &[Whole, Of(Int4)], Of(Int4), Act::Upper),
+    ("cardinality", &[Whole], Of(Int4), Act::Count),
+    ("string_to_array", &[Of(Text), Of(Text)], List(Text), Act::Split),
+    ("string_to_array", &[Of(Text), Of(Text), Of(Text)], List(Text), Act::Split),
+];
+
 const INTEGERS: &[Type] = &[Int2, Int4, Int8];
 const WHOLE: &[Type] = &[Int4, Int8, NUMERIC];
 const EXACT: &[Type] = &[NUMERIC];
@@ -377,6 +413,10 @@ const SUMS: [(&str, Total); 11] = [
     ("variance", Total::Spread(true, false)),
 ];
 
+fn is_on_arrays(name: &str) -> bool {
+    ON_ARRAYS.iter().any(|(own, ..)| *own == name)
+}
+
 fn is_aggregate(name: &str) -> bool {
     AGGREGATES.contains(&name) || SUMS.iter().any(|(own, _)| *own == name)
 }
@@ -386,6 +426,7 @@ fn is_missing(name: &str) -> bool {
     let is_here = FUNCTIONS.iter().any(|(own, ..)| *own == name) || MATH.iter().any(|(own, ..)| *own == name);
     !is_here
         && !OTHERS.contains(&name)
+        && !is_on_arrays(name)
         && !is_aggregate(name)
         && include_str!("functions.txt").split_whitespace().any(|other| other == name)
 }
@@ -534,6 +575,11 @@ fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
     Error::new("42883", format!("function {name}({}) does not exist", names(args)))
         .hint("No function matches the given name and argument types. You might need to add explicit type casts.")
         .at(at)
+}
+
+/// An array of arrays has no type of its own.
+fn no_array(kind: Type) -> Error {
+    Error::new("42704", format!("could not find array type for data type {}", kind.name()))
 }
 
 fn unclear_function(name: &str, args: &[Typed], at: usize) -> Error {
@@ -910,7 +956,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let both = [left, Typed::new(Exp::Column(0), array.kind.each(), at)];
         let kind = common_type(&both, sign, at)?;
         if kind.element().is_some() {
-            return Err(Error::new("42704", format!("could not find array type for data type {}", kind.name())).at(at));
+            return Err(no_array(kind).at(at));
         }
         let [left, _] = both;
         let (left, array) = (self.comparable(left, kind)?, self.comparable(array, kind.array())?);
@@ -1111,7 +1157,13 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// `||` takes any type on one side if there is a text on the other.
     fn join(&mut self, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
         if let (Type::Array(_), _) | (_, Type::Array(_)) = (left.kind, right.kind) {
-            return self.join_arrays(left, right, at);
+            let is_entry = |it: &Typed| it.kind != Unknown && it.kind.element().is_none();
+            let name = match (is_entry(&left), is_entry(&right)) {
+                (true, _) => "array_prepend",
+                (_, true) => "array_append",
+                _ => "array_cat",
+            };
+            return self.on_arrays(name, "||", vec![left, right], at);
         }
         let is_open = |it: &Typed| it.kind == Unknown || it.kind.is_text();
         let kind = match (left.kind, right.kind) {
@@ -1120,19 +1172,6 @@ impl<'a, 'w> Binder<'a, 'w> {
             _ => return Err(no_operator(Some(&left), "||", &right, at)),
         };
         Ok(Typed::call(Op::Join, self.convert_all([left, right], kind)?, kind, at))
-    }
-
-    /// `||` with an array on one side, or on both. What has no type is an array too.
-    fn join_arrays(&mut self, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
-        let is_entry = |it: &Typed| it.kind != Unknown && it.kind.element().is_none();
-        let act = Act::Join(is_entry(&left), is_entry(&right));
-        let error = no_operator(Some(&left), "||", &right, at);
-        let entry = |it: &Typed| Typed::new(Exp::Column(0), it.kind.each(), at);
-        let kind = self.same_type(vec![entry(&left), entry(&right)], "||").map_err(|_| error)?.1.plain();
-        let args =
-            [left, right].map(|it| if is_entry(&it) { self.convert(it, kind) } else { self.convert(it, kind.array()) });
-        let args = args.into_iter().map(|it| Ok(it?.exp)).collect::<Result<_, Error>>()?;
-        Ok(Typed::act(act, kind, args, kind.array(), at))
     }
 
     /// `@>`, `<@` or `&&`, between two arrays of one type
@@ -1423,6 +1462,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             _ => {}
         }
+        if is_on_arrays(name) {
+            return self.on_arrays(name, shown, args, at);
+        }
         if let ("pg_typeof", [it]) = (name, &args[..]) {
             return Ok(Typed::new(Exp::value(Value::Text(it.kind.name().into())), Text, at));
         }
@@ -1437,6 +1479,40 @@ impl<'a, 'w> Binder<'a, 'w> {
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
             _ => Typed::call(op, args, kind, at),
         })
+    }
+
+    /// A function on arrays. Its arrays and single entries get the type of the entries that they have in common.
+    fn on_arrays(&mut self, name: &str, shown: &str, args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
+        let kind_of = |slot: &Slot, entry: Type| match slot {
+            Whole => entry.array(),
+            Entry => entry,
+            Of(kind) => *kind,
+            List(kind) => kind.array(),
+        };
+        let fits = |(arg, slot): (&Typed, &Slot)| match slot {
+            Entry => true,
+            _ if arg.kind == Unknown => true,
+            Whole => arg.kind.element().is_some(),
+            _ => widens(arg.kind, kind_of(slot, Unknown)),
+        };
+        let mut ways = ON_ARRAYS.iter().filter(|way| way.0 == name && way.1.len() == args.len());
+        let way = ways.find(|way| args.iter().zip(way.1).all(fits));
+        let (_, wanted, result, act) = way.ok_or_else(|| no_function(shown, &args, at))?;
+        let entry = |(arg, slot): (&Typed, &Slot)| match slot {
+            Whole => Some(Typed::new(Exp::Column(0), arg.kind.each(), at)),
+            Entry => Some(Typed::new(Exp::Column(0), arg.kind, at)),
+            _ => None,
+        };
+        let entries: Vec<Typed> = args.iter().zip(*wanted).filter_map(entry).collect();
+        if let [Typed { kind: Unknown, .. }] = entries[..] {
+            return Err(Error::new("42804", "could not determine polymorphic type because input has type unknown"));
+        }
+        let entry = self.same_type(entries, name).map_err(|_| no_function(shown, &args, at))?.1.plain();
+        if entry.element().is_some() {
+            return Err(no_array(entry));
+        }
+        let args = args.into_iter().zip(*wanted).map(|(arg, slot)| Ok(self.convert(arg, kind_of(slot, entry))?.exp));
+        Ok(Typed::act(*act, entry, args.collect::<Result<_, Error>>()?, kind_of(result, entry), at))
     }
 
     /// The value of a function without arguments, which is the same for the whole statement

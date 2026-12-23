@@ -399,6 +399,17 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `extract` | `extract(year FROM '2026-12-22'::date)` | `2026` |
 | `date_part` | `date_part('second', '2026-12-22 10:20:30.5'::timestamp)` | `30.5` |
 | `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
+| `cardinality` | `cardinality(ARRAY[[1, 2], [3, 4]])` | `4` |
+| `array_length` | `array_length(ARRAY[[1, 2, 3], [4, 5, 6]], 2)` | `3` |
+| `array_lower`, `array_upper` | `array_upper(ARRAY['a', 'b'], 1)` | `2` |
+| `array_ndims`, `array_dims` | `array_dims(ARRAY[[1, 2, 3], [4, 5, 6]])` | `[1:2][1:3]` |
+| `array_position`, `array_positions` | `array_positions(ARRAY['a', 'b', 'a'], 'a')` | `{1,3}` |
+| `array_append`, `array_prepend`, `array_cat` | `array_append(ARRAY[1, 2], 3)` | `{1,2,3}` |
+| `array_remove` | `array_remove(ARRAY[1, 2, 1], 1)` | `{2}` |
+| `array_replace` | `array_replace(ARRAY[1, 2, 1], 1, 5)` | `{5,2,5}` |
+| `array_fill` | `array_fill(0, ARRAY[3])` | `{0,0,0}` |
+| `array_to_string` | `array_to_string(ARRAY[1, NULL, 3], ',', '?')` | `1,?,3` |
+| `string_to_array` | `string_to_array('a,b,c', ',')` | `{a,b,c}` |
 | `pg_typeof` | `pg_typeof(1::bigint)` | `bigint` |
 | `current_schema` | `current_schema()` | `public` |
 | `current_database`, `current_catalog` | `current_database()` | `lemmadb` |
@@ -410,6 +421,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 `format` puts its other arguments where a `%` stands: `%s` as they are, `%I` as a name and `%L` as a literal, each with quotes where it needs them. `%2$s` is the second of them. `%10s` makes it 10 characters wide, and `%-10s` puts the blanks behind it. LemmaDB refuses `%*s`, where the width is an argument too.
 
 A `bytea` can stand in place of a text in `length`, `octet_length`, `bit_length`, `substring`, `position`, `overlay`, `reverse`, `trim(x FROM y)`, `md5`, `string_agg` and `LIKE`, which then go by its bytes. `encode` and `decode` know `hex`, `base64` and `escape`, and `convert_to` and `convert_from` only `UTF8`. For `get_bit` and `set_bit`, the first bit is the least one of the first byte.
+
+An empty array has no dimension, so `array_length(tags, 1)` is `NULL` for `{}`, where `cardinality(tags)` is `0`. `array_to_string` leaves out each `NULL`, unless a third argument says what to write for it.
 
 `date_trunc` goes back to the beginning of a `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `milliseconds` or `microseconds`. `extract` and `date_part` take these too, and `isoyear`, `dow`, `isodow`, `doy` and `epoch`. `extract` gives a `numeric`, and `date_part` a `double precision`.
 

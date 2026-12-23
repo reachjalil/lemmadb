@@ -392,11 +392,10 @@ impl Op {
             (Op::IsNull, [it]) => Flag(is_null(it)),
             (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
             (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),
-            (Op::Listed, [Text(between), texts @ ..]) => {
-                let there = texts.iter().filter_map(|text| if let Text(text) = text { Some(&text[..]) } else { None });
-                check_size(there.clone().map(|text| text.len() + between.len()).sum())?;
-                Text(there.collect::<Vec<_>>().join(&between[..]))
-            }
+            (Op::Listed, [Text(between), texts @ ..]) => listed(
+                between,
+                texts.iter().filter_map(|text| if let Text(text) = text { Some(&text[..]) } else { None }),
+            )?,
             (Op::Format, [Text(format), values @ ..]) => Text(formatted(check_text(format)?, values)?.into()),
             (Op::Entry(how), [it, array]) if !is_null(array) => Set::new(Array::of(array).entries).has(how, it),
             (Op::Array(act, kind), _) => act.call(kind, args)?,
@@ -696,6 +695,12 @@ fn most(greatest: bool, kind: Type, args: &[Exp], row: &[Value], room: Room) -> 
 
 /// The most bytes of a text that an expression makes. A transaction couldn't write a larger one either.
 const LARGEST: usize = 64 << 20;
+
+/// One text of these, with another one between them
+pub fn listed<'t>(between: &[u8], texts: impl Iterator<Item = &'t [u8]> + Clone) -> Result<Value, Error> {
+    check_size(texts.clone().map(|text| text.len() + between.len()).sum())?;
+    Ok(Value::Text(texts.collect::<Vec<_>>().join(between)))
+}
 
 /// Refuses a text that gets too large before it takes up the memory.
 pub fn check_size(bytes: usize) -> Result<(), Error> {

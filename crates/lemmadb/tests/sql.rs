@@ -925,6 +925,20 @@ fn an_expression_cannot_use_up_the_memory() {
     ] {
         assert_eq!(error(&mut me, &format!("SELECT {large}")), refused, "{large}");
     }
+    // So does what makes many entries of an array, and what makes a text of them.
+    for (large, refused) in [
+        (format!("array_fill({million}, ARRAY[70])"), refused),
+        (format!("array_replace(array_fill(1::text, ARRAY[70]), '1', {million})"), refused),
+        (format!("array_to_string(array_fill(1, ARRAY[70]), {million})"), refused),
+        (format!("array_to_string(array_fill(NULL::int, ARRAY[70]), '', {million})"), refused),
+        ("array_fill(1, ARRAY[2000001])".to_string(), "54000 array size exceeds the maximum allowed (2000000)"),
+        (
+            "string_to_array(repeat('a', 2000001), NULL)".to_string(),
+            "54000 array size exceeds the maximum allowed (2000000)",
+        ),
+    ] {
+        assert_eq!(error(&mut me, &format!("SELECT {large}")), refused, "{large}");
+    }
     // Each text here is small enough, but all of them are there at once.
     run(
         &mut me,
