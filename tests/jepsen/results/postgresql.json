@@ -1,0 +1,114 @@
+{
+ "server": "postgres (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg26.04+5)",
+ "commit": "2f180871d87be43b53c04f578ba823663045ced4",
+ "date": "2026-12-23T09:15:29Z",
+ "run": "https://github.com/reachjalil/lemmadb/actions/runs/51292647852",
+ "machine": {
+  "name": "a virtual machine of GitHub Actions",
+  "system": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+  "processor": "AMD EPYC 9V74 80-Core Processor",
+  "cores": 4,
+  "memory_bytes": 16759402496
+ },
+ "versions": {
+  "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+  "test": {
+   "org.clojure/clojure": "1.12.7",
+   "jepsen": "0.3.16",
+   "io.jepsen/sql": "0.1.1",
+   "com.github.seancorfield/next.jdbc": "1.3.1118",
+   "org.postgresql/postgresql": "42.7.13"
+  }
+ },
+ "settings": {
+  "seconds": 180,
+  "rate": 200,
+  "clients": 16,
+  "keys": 6,
+  "pause": 20
+ },
+ "mistake": null,
+ "expect": null,
+ "results": [
+  {
+   "isolation": "read-committed",
+   "writes": "upsert",
+   "model": "strong-read-committed",
+   "anomalies": [
+    "cycle-search-timeout"
+   ],
+   "elle": "unknown",
+   "errors": {
+    "40P01": 185
+   },
+   "valid": "unknown",
+   "broken": {},
+   "rules": true,
+   "answers": {
+    "ok": 10680,
+    "fail": 185
+   },
+   "reads": 14271
+  },
+  {
+   "isolation": "read-committed",
+   "writes": "insert",
+   "model": "strong-read-committed",
+   "anomalies": [
+    "cycle-search-timeout"
+   ],
+   "elle": "unknown",
+   "errors": {
+    "40P01": 285,
+    "23505": 548
+   },
+   "valid": "unknown",
+   "broken": {},
+   "rules": true,
+   "answers": {
+    "ok": 13405,
+    "fail": 833
+   },
+   "reads": 17862
+  },
+  {
+   "isolation": "repeatable-read",
+   "writes": "upsert",
+   "model": "strong-snapshot-isolation",
+   "anomalies": [],
+   "elle": true,
+   "errors": {
+    "40001": 5186,
+    "40P01": 114
+   },
+   "valid": true,
+   "broken": {},
+   "rules": true,
+   "answers": {
+    "ok": 14962,
+    "fail": 5300
+   },
+   "reads": 20338
+  },
+  {
+   "isolation": "repeatable-read",
+   "writes": "insert",
+   "model": "strong-snapshot-isolation",
+   "anomalies": [],
+   "elle": true,
+   "errors": {
+    "40001": 4608,
+    "23505": 1108,
+    "40P01": 157
+   },
+   "valid": true,
+   "broken": {},
+   "rules": true,
+   "answers": {
+    "ok": 17034,
+    "fail": 5873
+   },
+   "reads": 22877
+  }
+ ]
+}

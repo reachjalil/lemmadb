@@ -153,6 +153,9 @@ compiler's own questions. Only the Rattle compiler can check those, and it has.
 
 The first two belong together. The code does what its contracts say, and the theorems say what that is good for.
 
+One of the tests is Jepsen's. We [ran its open-source list-append test](tests/jepsen/README.md#results) against one server,
+and its checker found nothing that `READ COMMITTED` or `REPEATABLE READ` rules out. No server crashed in those runs.
+
 One small program puts both to work, [`lemma_restart`](engine/DESIGN.md#one-whole-program). It takes any bytes for a list of
 calls to the engine, starts again from the log whenever the list says so, and compares what the old and the new database
 show. The compiler has given its verdict on this program as a whole, with all eight parts in it: whatever it reads, its exit
