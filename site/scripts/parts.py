@@ -26,9 +26,11 @@ code, proof, bugs = (sum(r[i] for r in rows) for i in (2, 3, 4))
 # Loop invariants and answers for the compiler. Only it can check them, so they are a number of their own.
 answers = sum(lines(f"engine/lemma_{p}/proofs", "antt") for p, _ in PARTS)
 around = lines("crates/lemmadb/src", "rs")
+# The small model of the disk. No proof ties the code to it.
+model = code_lines((ROOT / "engine/lemma_core/specs").rglob("Disk*.antt"))
 if "--counts" in sys.argv:
     names = ("name", "what", "rattle", "proof", "bugs")
-    print(json.dumps({"parts": [dict(zip(names, r)) for r in rows], "around": around}))
+    print(json.dumps({"parts": [dict(zip(names, r)) for r in rows], "around": around, "model": model}))
     sys.exit()
 most = max(r[3] for r in rows)
 WIDE, STEP, TOP = 300, 30, 62
@@ -54,6 +56,7 @@ made, target = "\n".join(out), ROOT / "docs/parts.svg"
 readme = (ROOT / "README.md").read_text()
 passed = json.loads((ROOT / "proofs/results/corpus.json").read_text())["counts"]["passed"]
 for number in (f"{code:,} lines of Rattle", f"{proof:,} lines of definitions and proofs", f"Another {answers:,} lines",
+               f"{model:,} lines are about a small model",
                f"refused all {bugs}", f"LemmaDB to {passed:,} by ours"):
     if number not in readme:
         sys.exit(f"README.md should say: {number}")

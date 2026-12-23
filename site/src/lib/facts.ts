@@ -18,11 +18,14 @@ export const count = (n: number) => n.toLocaleString('en-US');
 const counted = JSON.parse(execFileSync('python3', ['scripts/parts.py', '--counts'], { encoding: 'utf8' })) as {
   parts: { name: string; what: string; rattle: number; proof: number; bugs: number }[];
   around: number;
+  model: number;
 };
 /** The engine part by part: lines of Rattle, lines of definitions and proofs, and planted bugs */
 export const parts = counted.parts;
 /** The Rust around the engine */
 export const around = counted.around;
+/** Definitions and proofs about the small model of the disk. No proof ties the code to it */
+export const model = counted.model;
 const sum = (of: 'rattle' | 'proof' | 'bugs') => parts.reduce((all, it) => all + it[of], 0);
 export const all = { rattle: sum('rattle'), proof: sum('proof'), bugs: sum('bugs') };
 

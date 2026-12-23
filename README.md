@@ -126,8 +126,10 @@ The Rattle compiler has proved every such line of the engine.
 
 ![Lines of Rattle, lines of definitions and proofs, and planted bugs for each part of the engine](docs/parts.svg)
 
-These are lines with code in them. Comments, empty lines, imports and tests don't count. The ordinary Rust around the engine has
-about 9,000 lines, and no proof covers those.
+These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
+339 lines are about a small model
+of the disk, and no proof ties our code to it. The ordinary Rust around the engine has about 9,000 lines, and no proof
+covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has
