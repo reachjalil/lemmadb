@@ -594,8 +594,9 @@ whose lock is in the way, and whoever doesn't has nobody in the way. No lock out
 
 </Theorem>
 
-Before a transaction waits, the engine writes down whom it would wait for, and looks for a circle. A call that builds an index isn't
-part of a transaction. It holds nothing while it waits, so no circle can go through it, and its waits aren't written down.
+Before a transaction waits, the engine writes down whom it would wait for, and looks for a circle. `create_index` builds an index in
+one step, and isn't part of a transaction. It holds nothing while it waits, so no circle can go through it, and its waits aren't
+written down.
 
 <Theorem id="deadlock">
 
