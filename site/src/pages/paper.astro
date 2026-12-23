@@ -3,6 +3,7 @@ import '../components/paper/paper.css';
 import { references, result, sections } from '../components/paper/paper';
 import Text from '../components/paper/Text.mdx';
 import Page from '../layouts/Page.astro';
+import { fill } from '../lib/docs';
 import { all, code, count } from '../lib/facts';
 import { day, results } from '../lib/results';
 
@@ -20,7 +21,7 @@ const contents = [...sections, { id: 'references', title: 'References' }];
     <header>
       <h1>LemmaDB: a small database core with machine-checked proofs</h1>
       <p class="byline">
-        The LemmaDB contributors<br />{day(newest)}, version 0.1<span class="noprint">, <a href="/lemmadb-paper.pdf">PDF</a></span><span class="paperonly">, <a href="https://lemmadb.com/paper">lemmadb.com/paper</a></span>
+        The LemmaDB contributors<br />{day(newest)}, {fill('version {{version}}')}<span class="noprint">, <a href="/lemmadb-paper.pdf">PDF</a></span><span class="paperonly">, <a href="https://lemmadb.com/paper">lemmadb.com/paper</a></span>
       </p>
       <div class="abstract">
         <h2>Abstract</h2>
