@@ -2,20 +2,20 @@
   "check": "tests",
   "asks": "Does the Rust around the engine pass its tests?",
   "command": "cargo test --workspace",
-  "commit": "7ccb1a0186d49c231b9f2e300579246c620007c7",
-  "date": "2026-12-23T07:20:03Z",
-  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "49e622d0c07b0fb1f39c97d9aa47aaf8987bc9bb",
+  "date": "2026-12-23T07:43:01Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51274580205",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51278652268",
   "counts": {
     "tests": 280
   },
-  "seconds": 45.2,
+  "seconds": 49.1,
   "outcome": "passed",
   "reads": {
     "files": 60,
-    "sha256": "99b6bbc7f958aa6fc3f6c620f6c95e7d84a4f221bd7f2c99edff540310e91379"
+    "sha256": "d94b36c3a1d430104005f6de769c2408eda07bfe5d817221b8ff4320b3f199aa"
   }
 }
