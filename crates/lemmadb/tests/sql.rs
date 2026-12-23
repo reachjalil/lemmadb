@@ -1622,6 +1622,30 @@ fn an_index_gets_its_turn() {
     assert_eq!(rows(&mut me, "SELECT id FROM account WHERE balance = 100 ORDER BY id"), "1\n2\n3\n4");
 }
 
+/// In PostgreSQL the second one fails with 23505 each time. Here it sees what the first one has done.
+#[test]
+fn two_indexes_at_the_same_time_are_made_one_by_one() {
+    let db = fresh();
+    let (mut me, mut other, mut third) = (db.connect(), db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (a int)");
+    let made = Ok("CREATE INDEX".to_string());
+    let taken = Err("42P07 relation \"i\" already exists".to_string());
+    for (sql, wanted) in [
+        ("CREATE INDEX ON t (a)", &made),
+        ("CREATE INDEX i ON t (a)", &taken),
+        ("CREATE INDEX IF NOT EXISTS j ON t (a)", &made),
+    ] {
+        run(&mut me, "BEGIN; INSERT INTO t VALUES (1)");
+        let mut two = Vec::new();
+        let one = waits(&mut other, sql, || two.push(waits(&mut third, sql, || drop(run(&mut me, "COMMIT")))));
+        two.push(one);
+        two.sort();
+        assert_eq!([&two[0], &two[1]], [&made, wanted], "{sql}");
+    }
+    let names = rows(&mut me, "SELECT name FROM lemma_schema WHERE kind = 'index' ORDER BY name");
+    assert_eq!(names, "i\nj\nt_a_idx\nt_a_idx1");
+}
+
 /// Each statement writes the counters that have moved, also those of a session that waits. If that came between an
 /// index and its name, a start after a crash there would have to make a shorter log. As it is, a start only cuts.
 #[test]

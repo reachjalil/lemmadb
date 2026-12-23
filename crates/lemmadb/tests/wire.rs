@@ -609,7 +609,8 @@ fn ready_for_query_says_how_the_transaction_is() {
 fn a_prepared_statement_can_set_the_isolation_level() {
     let mut client = Client::connect(server());
     let level = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ";
-    for before in ["BEGIN", "SET lock_timeout = 5000", "SHOW lock_timeout"] {
+    // For PostgreSQL a DEALLOCATE is a query, and then it is too late.
+    for before in ["BEGIN", "SET lock_timeout = 5000", "SHOW lock_timeout", "DEALLOCATE ALL"] {
         client.query("BEGIN");
         client.ask(&[run(before, &[]), sync()]);
         assert_eq!(client.ask(&[run(level, &[]), sync()]), ["1", "2", "C SET", "Z T"], "{before}");
