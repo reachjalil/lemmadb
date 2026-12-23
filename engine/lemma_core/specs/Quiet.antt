@@ -99,12 +99,12 @@ Brought = Option (ℕ × ℕ × RefValue (List ℕ))
 
 abbrev pub Brings : Files → Brought → Type 0
 Brings _ none = Unit {0}
-Brings files (some it) = it.1.now ≡ files it.0.0 it.0.1
+Brings files (some it) = it.2.now ≡ files it.0 it.1
 
 -- In which file they stand, and where
 abbrev pub brought_from : Brought → Option (ℕ × ℕ)
 brought_from none = none
-brought_from (some it) = some it.0
+brought_from (some it) = some (it.0, it.1)
 
 -- A call that answers gives this answer. One that asks for a leaf says nothing of it.
 abbrev pub Says : Option (List Value) → Got → Type 0
