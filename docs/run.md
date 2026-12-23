@@ -111,9 +111,10 @@ RATTLE=.local/rattle python3 proofs/record.py rattle
 
 The first command gets Rattle's source and its compiler into `.local/rattle`. The second takes a quarter of an hour on four
 cores. Nearly all of that goes into Rattle's own logic and library, once, and two minutes into the engine.
-`proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and what it said. All
-eight should be accepted, with no goal left open, and so should [the whole program](../engine/DESIGN.md#one-whole-program) that
-links them. [The README](../README.md#what-is-proved-and-what-isnt) says what such a verdict covers, and what it doesn't.
+`proofs/results/rattle.json` then has the verdict on each part of the engine, the compiler's checksum and our script's summary.
+All eight should be accepted, with no goal left open, and so should [the whole program](../engine/DESIGN.md#one-whole-program)
+that links them. Add `--logs target/logs` to keep all that the compiler prints.
+[The README](../README.md#what-is-proved-and-what-isnt) says what such a verdict covers, and what it doesn't.
 
 AnTT checks the compiler's proofs, and it has a second kernel. You can have that one read them again:
 

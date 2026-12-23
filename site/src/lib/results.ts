@@ -64,7 +64,7 @@ export interface Result {
   counts: Record<string, number | Record<string, number>>;
   seconds: number;
   outcome: string;
-  /** Where GitHub shows all that it printed, if it ran there */
+  /** The run on GitHub's machine, if it ran there */
   run?: string;
   reads: { files: number; sha256: string };
 }

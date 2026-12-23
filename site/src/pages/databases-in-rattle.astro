@@ -110,7 +110,7 @@ const words = {
       <h2 id="thanks">Thank you</h2>
       <p>
         We thank the authors of all of these, and the people at Anthropic who made Rattle. We have copied no code from any of them, and
-        reading it has taught us a lot. Four ideas of theirs are in LemmaDB now:
+        reading it has taught us a lot. Five ideas of theirs are in LemmaDB now:
       </p>
       <ul>
         <li set:html={linked(`A public score that also [names what is missing](lemmadb/proofs/results/corpus.json), as rattleDB has it. It rests on
@@ -122,13 +122,14 @@ const words = {
         <li set:html={linked(`Telling damage from a torn end, as [rattle-wal](rattle-wal/src/lib.rt#L122-L174) does. LemmaDB
           [says how many whole commits stand behind the damage](lemmadb/site/src/content/docs/crash.md#L77-L83).`)} />
         <li set:html={linked(`Having the finished proofs read again by [AnTT's second kernel](lemmadb/docs/run.md#L93-L95), as
-          [PraxisGrove](rattle-ci/verify/action.yml#L80-L81) does and [Rattle's authors advise](lemmadb/proofs/README.md#L251).`)} />
+          [PraxisGrove](rattle-ci/verify/action.yml#L80-L81) does and [Rattle's authors advise](rattle/antt/README.md#L69).`)} />
+        <li set:html={linked(`[Publishing all that the compiler prints](lemmadb/docs/run.md#L102-L104). JomoDB_rattle keeps
+          [its log](JomoDB_rattle/docs/verification-build-output.txt) in the repository, and GitHub keeps ours for 90 days.`)} />
       </ul>
-      <p set:html={linked(`We want to take up a fifth: a proof about the code that puts a commit on the disk before it is answered. Stele has
+      <p set:html={linked(`We want to take up a sixth: a proof about the code that puts a commit on the disk before it is answered. Stele has
         one for a disk that may keep any part of what wasn't synced, and JomoDB_rattle has one that reaches as far as the sync of its log.
         LemmaDB has [a test with such a disk](lemmadb/tests/power.py#L2-L13), and a proof about a small model of one, but none about
-        its own code yet. We also want to learn from JomoDB_rattle to publish all that the compiler says, and from mpedb-rattle to
-        measure before moving code.`)} />
+        its own code yet. From mpedb-rattle we want to learn to measure before moving code.`)} />
     </div>
   </div>
 </Page>

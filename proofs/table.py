@@ -188,7 +188,7 @@ def compiler(results):
         every = len(results["rattle"]["crates"])
         which = f"all {every} crates of the engine" if len(code) == every else f"{len(code)} of the {every} crates of the engine"
         return (f"The Rattle compiler has accepted the code of {which}: {', '.join(code)}.\n"
-                "[Its record](results/rattle.json) has the command, the compiler's checksum and what it said. It is about the source in\n"
+                "[Its record](results/rattle.json) has the command, the compiler's checksum and our script's summary. It is about the source in\n"
                 "`engine/`, and any change there makes it old. The first two [gaps](#known-gaps) say what it doesn't cover."
                 + (f"\nThe compiler ran on [GitHub's machine]({run}), which keeps all that it printed for 90 days."
                    if (run := results["rattle"].get("run")) else "")

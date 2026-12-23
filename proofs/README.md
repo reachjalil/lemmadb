@@ -16,7 +16,7 @@ sentence, the exact condition for it, and what it rests on.
 | missing | Not supported yet. | 9 |
 
 The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_row, lemma_key, lemma_mvcc, lemma_lock, lemma_index, lemma_wal, lemma_exec, lemma_core.
-[Its record](results/rattle.json) has the command, the compiler's checksum and what it said. It is about the source in
+[Its record](results/rattle.json) has the command, the compiler's checksum and our script's summary. It is about the source in
 `engine/`, and any change there makes it old. The first two [gaps](#known-gaps) say what it doesn't cover.
 The compiler ran on [GitHub's machine](https://github.com/reachjalil/lemmadb/actions/runs/51232814793), which keeps all that it printed for 90 days.
 

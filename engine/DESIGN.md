@@ -238,7 +238,7 @@ takes the place of the old one from time to time.
 4. **The code against its contracts, for every input.** That takes the Rattle compiler, on x86-64 Linux
    with AVX2. `engine/tools/verify.py` compiles each crate, tries its proofs, lists every goal that
    stays open, builds [the whole program](#one-whole-program) for its verdict, and plants the bugs again.
-   Only this makes a claim proved-code, and `python3 proofs/record.py rattle` keeps what it said in
+   Only this makes a claim proved-code, and `python3 proofs/record.py rattle` keeps the verdicts in
    `proofs/results/rattle.json`.
 
 `./check engine`, `./check bugs`, `./check proofs` and `./check postgres` run the first three for a
