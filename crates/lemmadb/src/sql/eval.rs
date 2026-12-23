@@ -238,107 +238,27 @@ impl Op {
     /// Some operations stop at the first argument that decides, so a CASE can guard a division.
     fn call(self, args: &[Exp], row: &[Value], mut room: Room) -> Result<Value, Error> {
         match self {
-            Op::And | Op::Or => {
-                let decides = self == Op::Or;
-                let mut result = Value::Flag(!decides);
-                for arg in args {
-                    match arg.within(row, room)? {
-                        Value::Null => result = Value::Null,
-                        Value::Flag(it) if it == decides => return Ok(Value::Flag(decides)),
-                        _ => {}
-                    }
-                }
-                Ok(result)
-            }
-            Op::In => {
-                let wanted = args[0].within(row, room)?;
-                if let [_, Exp::Set(set)] = args {
-                    return Ok(set.has(&wanted));
-                }
-                room = room.beside(size(&wanted))?;
-                let mut result = if is_null(&wanted) { Value::Null } else { Value::Flag(false) };
-                for arg in &args[1..] {
-                    match arg.within(row, room)? {
-                        Value::Null => result = Value::Null,
-                        it if compare(&wanted, &it) == 1 => return Ok(Value::Flag(true)),
-                        _ => {}
-                    }
-                }
-                Ok(result)
-            }
-            Op::Case => {
-                let mut rest = args;
-                while let [condition, value, more @ ..] = rest {
-                    if is_true(&condition.within(row, room)?) {
-                        return value.within(row, room);
-                    }
-                    rest = more;
-                }
-                rest.first().map_or(Ok(Value::Null), |last| last.within(row, room))
-            }
-            Op::Coalesce => {
-                for arg in args {
-                    let value = arg.within(row, room)?;
-                    if !is_null(&value) {
-                        return Ok(value);
-                    }
-                }
-                Ok(Value::Null)
-            }
-            Op::Listed => {
-                let first = args[0].within(row, room)?;
-                let separator = if let Value::Text(separator) = &first { &separator[..] } else { &[] };
-                let (mut all, mut between) = (Vec::new(), &[][..]);
-                for arg in &args[1..] {
-                    if let Value::Text(text) = arg.within(row, room.beside(separator.len() + all.len())?)? {
-                        check_size(all.len() + between.len() + text.len())?;
-                        all.extend_from_slice(between);
-                        all.extend(text);
-                        between = separator;
-                    }
-                }
-                Ok(if is_null(&first) { Value::Null } else { Value::Text(all) })
-            }
-            Op::Concat | Op::Join => {
-                let (mut all, mut has_null) = (Vec::new(), false);
-                for arg in args {
-                    match arg.within(row, room.beside(all.len())?)? {
-                        Value::Text(text) if all.is_empty() => all = text,
-                        Value::Text(text) => {
-                            check_size(all.len() + text.len())?;
-                            all.extend(text);
-                        }
-                        _ => has_null = true,
-                    }
-                }
-                Ok(if has_null && self == Op::Join { Value::Null } else { Value::Text(all) })
-            }
-            Op::Most(greatest) => {
-                // NULLs don't count here, unless there is nothing else.
-                let (mut best, wins) = (Value::Null, if greatest { 2 } else { 0 });
-                for arg in args {
-                    let value = arg.within(row, room.beside(size(&best))?)?;
-                    if is_null(&best) || !is_null(&value) && compare(&value, &best) == wins {
-                        best = value;
-                    }
-                }
-                Ok(best)
-            }
-            _ => {
-                // None of these has more arguments, and a list on the heap would take longer than most of them.
-                let mut values = [const { Value::Null }; 3];
-                for (value, arg) in values.iter_mut().zip(args) {
-                    *value = arg.within(row, room)?;
-                    if let Value::Text(text) = value {
-                        room = room.beside(text.len())?;
-                    }
-                }
-                let value = self.apply(&values[..args.len()], room.limits)?;
-                // A bytea is twice as long when it is a text.
-                check_size(size(&value))?;
-                Ok(value)
+            Op::And | Op::Or => return either(self == Op::Or, args, row, room),
+            Op::In => return one_of(args, row, room),
+            Op::Case => return case(args, row, room),
+            Op::Coalesce => return coalesce(args, row, room),
+            Op::Listed => return listed(args, row, room),
+            Op::Concat | Op::Join => return joined(self == Op::Join, args, row, room),
+            Op::Most(greatest) => return most(greatest, args, row, room),
+            _ => {}
+        }
+        // None of the others has more arguments, and a list on the heap would take longer than most of them.
+        let mut values = [const { Value::Null }; 3];
+        for (value, arg) in values.iter_mut().zip(args) {
+            *value = arg.within(row, room)?;
+            if let Value::Text(text) = value {
+                room = room.beside(text.len())?;
             }
         }
+        let value = self.apply(&values[..args.len()], room.limits)?;
+        // A bytea is twice as long when it is a text.
+        check_size(size(&value))?;
+        Ok(value)
     }
 
     fn apply(self, args: &[Value], limits: &Limits) -> Result<Value, Error> {
@@ -426,14 +346,7 @@ impl Op {
         Ok(match (self, more) {
             (Op::Lower, []) => Text(text.to_ascii_lowercase().into()),
             (Op::Upper, []) => Text(text.to_ascii_uppercase().into()),
-            (Op::Capitals, []) => {
-                let mut is_inside = false;
-                let letters = text.chars().map(|letter| {
-                    let was_inside = mem::replace(&mut is_inside, letter.is_ascii_alphanumeric());
-                    if was_inside { letter.to_ascii_lowercase() } else { letter.to_ascii_uppercase() }
-                });
-                Text(letters.collect::<String>().into())
-            }
+            (Op::Capitals, []) => Text(capitals(text).into()),
             (Op::Reverse, []) => Text(text.chars().rev().collect::<String>().into()),
             (Op::Repeat, [Int(count)]) => {
                 let count = usize::try_from(*count).unwrap_or(0);
@@ -443,9 +356,7 @@ impl Op {
             (Op::Pad(_), [Int(wanted), ..]) if *wanted <= size => Text(cut(text, 1, 1 + wanted)),
             (Op::Pad(is_left), [Int(wanted), more @ ..]) => {
                 let fill = if let [Text(fill)] = more { check_text(fill)? } else { " " };
-                let missing = (wanted - size) as usize;
-                check_size((missing / fill.chars().count().max(1)).saturating_mul(fill.len()))?;
-                let fill: String = fill.chars().cycle().take(missing).collect();
+                let fill = padding(fill, (wanted - size) as usize)?;
                 Text(if is_left { fill + text } else { text.to_string() + &fill }.into())
             }
             (Op::Split, [Text(between), Int(place)]) => Text(part_of(text, check_text(between)?, *place)?.into()),
@@ -475,21 +386,109 @@ impl Op {
                 let text = if start { text.trim_start_matches(|it| away.contains(&it)) } else { text };
                 Text(if end { text.trim_end_matches(|it| away.contains(&it)) } else { text }.into())
             }
-            (Op::Replace, [Text(old), Text(new)]) => {
-                let (old, new) = (check_text(old)?, check_text(new)?);
-                if old.is_empty() {
-                    return Ok(Text(text.into()));
-                }
-                let count = text.matches(old).count();
-                check_size((text.len() - count * old.len()).saturating_add(new.len().saturating_mul(count)))?;
-                Text(text.replace(old, new).into())
-            }
+            (Op::Replace, [Text(old), Text(new)]) => Text(replace(text, check_text(old)?, check_text(new)?)?.into()),
             (Op::Find, [Text(part)]) => {
                 Int(text.find(check_text(part)?).map_or(0, |at| text[..at].chars().count() as i64 + 1))
             }
             _ => return Err(internal("an operation got a text")),
         })
     }
+}
+
+/// OR, which ends at the first argument that is true, or AND, which ends at the first that is false
+fn either(decides: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let mut result = Value::Flag(!decides);
+    for arg in args {
+        match arg.within(row, room)? {
+            Value::Null => result = Value::Null,
+            Value::Flag(it) if it == decides => return Ok(Value::Flag(decides)),
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+/// Whether the first argument equals one of the others, for IN
+fn one_of(args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let wanted = args[0].within(row, room)?;
+    if let [_, Exp::Set(set)] = args {
+        return Ok(set.has(&wanted));
+    }
+    let room = room.beside(size(&wanted))?;
+    let mut result = if is_null(&wanted) { Value::Null } else { Value::Flag(false) };
+    for arg in &args[1..] {
+        match arg.within(row, room)? {
+            Value::Null => result = Value::Null,
+            it if compare(&wanted, &it) == 1 => return Ok(Value::Flag(true)),
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+fn case(args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let mut rest = args;
+    while let [condition, value, more @ ..] = rest {
+        if is_true(&condition.within(row, room)?) {
+            return value.within(row, room);
+        }
+        rest = more;
+    }
+    rest.first().map_or(Ok(Value::Null), |last| last.within(row, room))
+}
+
+fn coalesce(args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    for arg in args {
+        let value = arg.within(row, room)?;
+        if !is_null(&value) {
+            return Ok(value);
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// `concat_ws`: the texts with the first one between them, without those that are NULL
+fn listed(args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let first = args[0].within(row, room)?;
+    let separator = if let Value::Text(separator) = &first { &separator[..] } else { &[] };
+    let (mut all, mut between) = (Vec::new(), &[][..]);
+    for arg in &args[1..] {
+        if let Value::Text(text) = arg.within(row, room.beside(separator.len() + all.len())?)? {
+            check_size(all.len() + between.len() + text.len())?;
+            all.extend_from_slice(between);
+            all.extend(text);
+            between = separator;
+        }
+    }
+    Ok(if is_null(&first) { Value::Null } else { Value::Text(all) })
+}
+
+/// `||`, or `concat`, which leaves out what is NULL
+fn joined(is_strict: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let (mut all, mut has_null) = (Vec::new(), false);
+    for arg in args {
+        match arg.within(row, room.beside(all.len())?)? {
+            Value::Text(text) if all.is_empty() => all = text,
+            Value::Text(text) => {
+                check_size(all.len() + text.len())?;
+                all.extend(text);
+            }
+            _ => has_null = true,
+        }
+    }
+    Ok(if has_null && is_strict { Value::Null } else { Value::Text(all) })
+}
+
+/// `greatest` or `least`. NULLs don't count here, unless there is nothing else.
+fn most(greatest: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let (mut best, wins) = (Value::Null, if greatest { 2 } else { 0 });
+    for arg in args {
+        let value = arg.within(row, room.beside(size(&best))?)?;
+        if is_null(&best) || !is_null(&value) && compare(&value, &best) == wins {
+            best = value;
+        }
+    }
+    Ok(best)
 }
 
 /// The most bytes of a text that an expression makes. A transaction couldn't write a larger one either.
@@ -579,6 +578,31 @@ fn cut(text: &str, start: i64, end: i64) -> Vec<u8> {
     let start = start.max(1);
     let count = end.saturating_sub(start).max(0);
     text.chars().skip(start as usize - 1).take(count as usize).collect::<String>().into()
+}
+
+/// Each word with a large letter first. LemmaDB only knows the letters from A to Z.
+fn capitals(text: &str) -> String {
+    let mut is_inside = false;
+    let letters = text.chars().map(|letter| {
+        let was_inside = mem::replace(&mut is_inside, letter.is_ascii_alphanumeric());
+        if was_inside { letter.to_ascii_lowercase() } else { letter.to_ascii_uppercase() }
+    });
+    letters.collect()
+}
+
+/// So many characters of a text that is repeated for as long as it takes, or none if it is empty
+fn padding(fill: &str, count: usize) -> Result<String, Error> {
+    check_size((count / fill.chars().count().max(1)).saturating_mul(fill.len()))?;
+    Ok(fill.chars().cycle().take(count).collect())
+}
+
+fn replace(text: &str, old: &str, new: &str) -> Result<String, Error> {
+    if old.is_empty() {
+        return Ok(text.to_string());
+    }
+    let count = text.matches(old).count();
+    check_size((text.len() - count * old.len()).saturating_add(new.len().saturating_mul(count)))?;
+    Ok(text.replace(old, new))
 }
 
 /// The part of a text at this place, between separators. A negative place counts from the end.

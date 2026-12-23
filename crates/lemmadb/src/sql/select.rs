@@ -149,13 +149,14 @@ fn is_behind(exp: &Exp, first: usize) -> bool {
 
 // ---- Names and types
 
-/// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
-/// can stay `open`, since it gets its type there.
-pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Query<'q>, Vec<Typed>), Error> {
+/// What FROM names, what each of them reads, and all conditions behind ON
+type Tables<'q> = (Vec<Source>, Vec<Input<'q>>, Vec<Condition<'q>>);
+
+fn tables<'q>(work: &mut Work, from: &'q [Join]) -> Result<Tables<'q>, Error> {
     let (mut sources, mut inputs, mut all) = (Vec::new(), Vec::new(), Vec::new());
     // JOIN binds more tightly than a comma, so an ON only sees the tables from the last comma on.
     let mut comma = 0;
-    for (at, join) in select.from.iter().enumerate() {
+    for (at, join) in from.iter().enumerate() {
         if at == MOST_COLUMNS {
             return Err(Error::unsupported(format!("a query of more than {MOST_COLUMNS} tables")));
         }
@@ -178,6 +179,13 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
             all.extend(found);
         }
     }
+    Ok((sources, inputs, all))
+}
+
+/// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
+/// can stay `open`, since it gets its type there.
+pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Query<'q>, Vec<Typed>), Error> {
+    let (sources, inputs, mut all) = tables(work, &select.from)?;
     let mut binder = Binder::new(&sources, work, "");
     // DISTINCT has to compare a literal first.
     let mut outputs = outputs(&mut binder, &select.items, open && !select.distinct)?;
