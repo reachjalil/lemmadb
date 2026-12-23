@@ -5,15 +5,17 @@ mod Holding ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌<◌
 use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_lock.specs use deadlock
-from Rattle.lemma_core.specs use active_at, fail, failed, fresh_snapshot, stopped, undo, with_active, with_waits
+from Rattle.lemma_core.specs use
+    active_at, fail, failed, fresh_snapshot, free_rows, logged, stopped, undo, with_active, with_row_locks, with_waits
 from Rattle.lemma_core.specs.Lemmas.Loops use deadlock_is
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use
-    active_fits, fail_is, fail_none, fail_stops, hold_off, hold_on, wait_blocks, wait_fails
+    active_fits, fail_is, fail_none, fail_stops, hold_off, hold_on, status_kept, wait_blocks, wait_fails
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_set
-from Rattle.lemma_core.specs.Lemmas.Loops.Logging use log_keeps
+from Rattle.lemma_core.specs.Lemmas.Loops.Logging use abort_is, commit_done, log_keeps, logged_is, logged_none
 from Rattle.lemma_core.types use Active, Blocked, Db, Done
 from native.List use get_elem?, length, set
 from std.Bool use false, true
+from std.List use []
 from std.Logic use inl, inr
 from std.Option use some
 from std.Path use ap, sym, ◌∙◌, ◌≡◌
@@ -37,19 +39,13 @@ impl-Db-hold-returns known =
                 grind only (way.element-value-2.is, way.deref_mut.ensures.before, runs) in
           let snap : way.fresh_snapshot-snapshot.result ≡ fresh_snapshot args.xid db =
                 way.fresh_snapshot-snapshot.ensures.value in
-          let first : Active = record {
-                xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed;
-                marked = mine.marked; stopped = mine.stopped; snapshot = fresh_snapshot args.xid db; ops = mine.ops
-              } in
+          let first : Active = record mine { snapshot = fresh_snapshot args.xid db } in
           let mid : known.if-on.self-active ≡ set db.active at first =
                 grind only (way.self-active-is, way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value,
                   old, snap) in
           let next : known.element-value-2.value ≡ first =
                 grind only (known.element-value-2.is, before, mid, at_set db.active at first (at_fits db.active at runs)) in
-          let last : Active = record {
-                xid = mine.xid; repeatable = mine.repeatable; held = args.on; failed = mine.failed;
-                marked = mine.marked; stopped = mine.stopped; snapshot = fresh_snapshot args.xid db; ops = mine.ops
-              } in
+          let last : Active = record mine { held = args.on; snapshot = fresh_snapshot args.xid db } in
           let done : known.borrow-deref_mut-2.new ≡ set (set db.active at first) at last =
                 grind only (known.deref_mut-2.ensures.after, known.end-value, before, mid, next) in
           (λ j. ((known.end-self ∙ ap (λ active. with_active active db) done) j, Done))
@@ -57,10 +53,7 @@ impl-Db-hold-returns known =
       | inr way ↦
           let next : known.element-value-2.value ≡ mine =
                 grind only (known.element-value-2.is, before, way.self-active-is, runs) in
-          let last : Active = record {
-                xid = mine.xid; repeatable = mine.repeatable; held = args.on; failed = mine.failed;
-                marked = mine.marked; stopped = mine.stopped; snapshot = mine.snapshot; ops = mine.ops
-              } in
+          let last : Active = record mine { held = args.on } in
           let done : known.borrow-deref_mut-2.new ≡ set db.active at last =
                 grind only (known.deref_mut-2.ensures.after, known.end-value, before, way.self-active-is, next) in
           (λ j. ((known.end-self ∙ ap (λ active. with_active active db) done) j, Done))
@@ -90,23 +83,36 @@ impl-Db-fail-returns-clause-unnamed-2 known =
                 ∙ fail_stops at db runs marked
             | inr ends ↦
                 let unmarked : mine.marked ≡ false = grind only (ends.if-marked.is, again) in
-                let old : ends.element-value-3.value ≡ mine =
-                      grind only (ends.element-value-3.is, ends.deref_mut-else-marked.ensures.before, runs) in
-                let first : Active = record {
-                      xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = true;
-                      marked = mine.marked; stopped = mine.stopped; snapshot = mine.snapshot; ops = mine.ops
-                    } in
+                let held : ends.element-value-3.value ≡ mine =
+                      grind only (ends.element-value-3.is, ends.deref-else-marked.ensures.value, runs) in
+                let old : ends.element-value-4.value ≡ mine =
+                      grind only (ends.element-value-4.is, ends.deref_mut-else-marked.ensures.before, runs) in
+                let first : Active = record mine { failed = true } in
                 let mid : ends.borrow-deref_mut-else-marked.new ≡ set db.active at first =
                       grind only (ends.deref_mut-else-marked.ensures.before, ends.deref_mut-else-marked.ensures.after,
                         ends.end-value, old) in
-                let next : ends.element-value-4.value ≡ first =
-                      grind only (ends.element-value-4.is, ends.deref_mut-else-marked-2.ensures.before, mid,
+                let next : ends.element-value-5.value ≡ first =
+                      grind only (ends.element-value-5.is, ends.deref_mut-else-marked-2.ensures.before, mid,
                         at_set db.active at first (at_fits db.active at runs)) in
-                let done : ends.borrow-deref_mut-else-marked-2.new ≡ set (set db.active at first) at (failed mine) =
+                let second : Active = record first { ops = [] } in
+                let more : ends.borrow-deref_mut-else-marked-2.new ≡ set (set db.active at first) at second =
                       grind only (ends.deref_mut-else-marked-2.ensures.after, ends.deref_mut-else-marked-2.ensures.before,
                         ends.end-value-2, mid, next, ends.new-ops.ensures.value) in
-                fail_is at db runs unmarked known.args.self.new first
-                  (ends.undo.ensures.value ∙ ap (λ active. undo mine.xid (with_active active db)) done)
+                let last : ends.element-value-6.value ≡ second =
+                      grind only (ends.element-value-6.is, ends.deref_mut-else-marked-3.ensures.before, more,
+                        at_set (set db.active at first) at second
+                          (at_fits (set db.active at first) at (at_set db.active at first (at_fits db.active at runs)))) in
+                let done : ends.borrow-deref_mut-else-marked-3.new
+                          ≡ set (set (set db.active at first) at second) at (failed mine) =
+                      grind only (ends.deref_mut-else-marked-3.ensures.after, ends.deref_mut-else-marked-3.ensures.before,
+                        ends.end-value-3, more, last, ends.new-locked.ensures.value) in
+                let frees : ends.borrow-free_rows.new ≡ free_rows mine.xid mine.locked db.row_locks =
+                      ends.free_rows.ensures.value
+                      ∙ ap (λ locked. free_rows mine.xid locked db.row_locks)
+                          (ends.deref-else-marked-2.ensures.value ∙ ap (λ (it : Active). it.locked) held) in
+                fail_is at db runs unmarked known.args.self.new first second ends.borrow-free_rows.new frees
+                  (ends.undo.ensures.value
+                    ∙ ap (λ active. undo mine.xid (with_active active (with_row_locks ends.borrow-free_rows.new db))) done)
           ]
       | inr way ↦ way.end-self ∙ fail_none at db (omega only (way.if-at-len.is, known.len.ensures.value))
     ]
@@ -137,7 +143,7 @@ impl-Db-wait-returns known =
 
 pub impl-Db-commit-remove-_ended-allowed {𝓁} : needs.impl-Db-commit-remove-_ended-allowed-goal {𝓁}
 impl-Db-commit-remove-_ended-allowed known =
-    let db = known.args.self.old in
+    let db : Db = with_row_locks known.borrow-free_rows.new known.args.self.old in
     let at = known.in-Some.field-0 in
     let inside : at < length db.active =
           active_fits known.args.xid db.active at
@@ -153,3 +159,58 @@ impl-Db-commit-remove-_ended-allowed known =
     let undone : length known.borrow-undo.new.active ≡ length known.after-if-is_failed-2.self.active =
           ap (λ (db : Db). length db.active) known.undo.ensures.value in
     λ past. absurd (omega only (past, inside, same, undone))
+
+pub impl-Db-commit-returns {𝓁} : needs.impl-Db-commit-returns-goal {𝓁}
+impl-Db-commit-returns known =
+    let xid = known.args.xid in
+    let db = known.args.self.old in
+    let at = known.in-Some.field-0 in
+    let mine = known.element-value.value in
+    let mid = known.not-then-len-gt0.self in
+    let place : some at ≡ active_at xid db.active =
+          sym known.in-Some.is ∙ known.active_at-at.ensures.value ∙ ap (active_at xid) known.deref.ensures.value in
+    let found : get_elem? db.active at ≡ some mine =
+          grind only (known.element-value.is, known.deref-2.ensures.value) in
+    let free : Db = with_row_locks known.borrow-free_rows.new db in
+    let frees : free ≡ with_row_locks (free_rows xid mine.locked db.row_locks) db =
+          ap (λ row_locks. with_row_locks row_locks db)
+            (known.free_rows.ensures.value ∙ ap (λ locked. free_rows xid locked db.row_locks) known.deref-3.ensures.value) in
+    let runs : get_elem? free.active at ≡ some known.element-value-2.value =
+          grind only (known.element-value-2.is, known.deref-else-is_failed.ensures.value) in
+    let wrote : (mid, true) ≡ logged at free = elim known.not-then-len-gt0.branch [
+          | inl way ↦
+              (λ j. (way.self-is j, true))
+              ∙ logged_none at free runs (omega only (way.if-len-gt0.is, known.len.ensures.value))
+          | inr way ↦
+              (λ j. (way.self-is j, sym way.if-not-write_log.is j))
+              ∙ logged_is at free runs way.borrow-write_log.new way.write_log.result
+                  (omega only (way.if-len-gt0.is, known.len.ensures.value)) way.write_log.ensures.value
+        ] in
+    let status : known.if-xid-len.self-status ≡ set mid.status xid 1 = elim known.if-xid-len.branch [
+          | inl way ↦
+              grind only (way.self-status-is, way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value)
+          | inr way ↦
+              way.self-status-is ∙ status_kept mid.status xid 1 (omega only (way.if-xid-len.is, known.len-2.ensures.value))
+        ] in
+    (λ j. ((known.end-self ∙ λ k. record mid {
+      status = status k; active = known.remove-_ended-2.ensures.rest k; locks = known.release_all.ensures.value k;
+      waits = known.forget_waits.ensures.value k
+    }) j, Done))
+    ∙ commit_done xid db place found free frees (sym known.if-is_failed.is ∙ known.is_failed.ensures.value) mid wrote
+
+pub impl-Db-abort-returns {𝓁} : needs.impl-Db-abort-returns-goal {𝓁}
+impl-Db-abort-returns known =
+    let xid = known.args.xid in
+    let db = known.args.self.old in
+    let mine = known.element-value.value in
+    let now = known.borrow-undo.new in
+    let place : some known.in-Some.field-0 ≡ active_at xid db.active =
+          sym known.in-Some.is ∙ known.active_at-at.ensures.value ∙ ap (active_at xid) known.deref.ensures.value in
+    let found : get_elem? db.active known.in-Some.field-0 ≡ some mine =
+          grind only (known.element-value.is, known.deref-2.ensures.value) in
+    let free : Db = with_row_locks known.borrow-free_rows.new db in
+    let frees : free ≡ with_row_locks (free_rows xid mine.locked db.row_locks) db =
+          ap (λ row_locks. with_row_locks row_locks db)
+            (known.free_rows.ensures.value ∙ ap (λ locked. free_rows xid locked db.row_locks) known.deref-3.ensures.value) in
+    (λ j. ((known.end-self ∙ ap (λ active. with_active active now) known.remove-_ended.ensures.rest) j, Done))
+    ∙ abort_is xid db place found free frees now known.undo.ensures.value

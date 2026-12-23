@@ -1,12 +1,14 @@
 -- `undo_to` keeps the versions of every row in their order, and nobody else notices it.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use seen, state
-from Rattle.lemma_core.specs.Engine use apart_from, back_to, opened, resumed, undo_to, with_active, with_waits
+from Rattle.lemma_core.specs.Engine use
+    apart_from, back_to, opened, resumed, undo_to, with_active, with_row_locks, with_waits
 from Rattle.lemma_core.specs.Heap use Ascending, ids
 from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use quiet_same
-from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use Quiet, entry_quiet, held, quiet_through, reads_by, who, who_at
+from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
+    Quiet, bare_quiet, entry_quiet, held, quiet_through, reads_by, who, who_at
 from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Ended_well, Follows, Holds, IsRow, IsTable, Linked, Stamped, Through
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use count, stands
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, good_at, reach_good, reach_truth
@@ -18,6 +20,7 @@ from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
 from Rattle.lemma_core.specs.Lemmas.Running use All, IsActive, all_at, undo_cases
 from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use ops_undone, reach_sound
 from Rattle.lemma_core.specs.Lemmas.Undoing.Versions use length_undone, rows_undone
+from Rattle.lemma_core.specs.RowLock use free_since, kept_locks
 from Rattle.lemma_core.specs.Sound use Reach
 from Rattle.lemma_core.types use Active, Db, Table, heap-Record as Record, heap-Version as Version
 from native.Bool use eqb
@@ -148,29 +151,35 @@ undo_quiet xid to db reach fine = undo_cases (Quiet xid db) xid to db (quiet_sam
         others = λ _ _. refl;
         reads = λ other its apart is again.
             reads_by between after other its is refl again λ table _ low.
-              (omega only (low, length_undone mine.xid (drop to mine.ops) db.tables),
-                rows_undone db.status (held its) mine.xid (unseen other its apart is) (drop to mine.ops) table db.tables);
+              (omega only (low, length_undone mine.xid (drop first mine.ops) db.tables),
+                rows_undone db.status (held its) mine.xid (unseen other its apart is) (drop first mine.ops) table db.tables);
       };
       commits_nothing = same_view after between start.kept.fine.transactions start.kept.fine.transactions good_after good
-          (all_undone mine.xid (drop to mine.ops) db.tables).0
-          (shown_undone db.tables db.status db.active at mine fine.transactions here on truth.holds to);
+          (all_undone mine.xid (drop first mine.ops) db.tables).0
+          (shown_undone db.tables db.status db.active at mine fine.transactions here on truth.holds first to);
     })
       where
+        first : ℕ
+        first = to - length (kept_locks to mine.locked)
+        freed : Db
+        freed = with_row_locks (free_since mine.xid to mine.locked db.row_locks) db
         between : Db
-        between = with_active (set db.active at (resumed to mine)) (with_waits (apart_from mine.xid db.waits) db)
+        between = with_active (set db.active at (resumed first to mine)) (with_waits (apart_from mine.xid db.waits) freed)
         after : Db
         after = back_to at to mine db
 
         start : Quiet mine.xid db between
-        start = entry_quiet at mine (resumed to) (apart_from mine.xid db.waits) db fine here (λ _. refl) refl refl
-            λ _ _ old stay. old (grind only stay)
+        start = quiet_through mine.xid db freed between
+            (bare_quiet mine.xid db fine db.locks db.waits db.log db.frames freed.row_locks)
+            (entry_quiet at mine (resumed first to) (apart_from mine.xid db.waits) freed fine here (λ _. refl) refl refl
+              λ _ _ old stay. old (grind only stay))
 
         truth : Truth db
         truth = reach_truth db reach
         good : Good db.tables
         good = reach_good db reach
         good_after : Good after.tables
-        good_after = good_at after.tables (ops_undone mine.xid (drop to mine.ops) db.tables (reach_sound db reach))
+        good_after = good_at after.tables (ops_undone mine.xid (drop first mine.ops) db.tables (reach_sound db reach))
 
         it : IsActive db.status mine
         it = all_at (IsActive db.status) db.active at mine here fine.transactions.each
@@ -185,11 +194,11 @@ undo_quiet xid to db reach fine = undo_cases (Quiet xid db) xid to db (quiet_sam
 
         rows : All (IsTable db.status between.active) after.tables
         rows = cells_fine db.status between.active mine.xid it.real now fine.transactions.first after.tables good_after λ t id.
-            let stage : Stage (state db.status) mine.xid (take to mine.ops) t id (the db.tables t).next_id
-                  (back mine.xid (drop to mine.ops) t id (cell db.tables t id)) =
-              all_at (Working db.tables (state db.status)) db.active at mine here truth.holds.working on t id to in
-            rw (cell_then db.tables db.status db.active at mine fine.transactions here on truth.holds to t id)
+            let stage : Stage (state db.status) mine.xid (take first mine.ops) t id (the db.tables t).next_id
+                  (back mine.xid (drop first mine.ops) t id (cell db.tables t id)) =
+              all_at (Working db.tables (state db.status)) db.active at mine here truth.holds.working on t id first in
+            rw (cell_then db.tables db.status db.active at mine fine.transactions here on truth.holds first to t id)
               (fine_back db.status between.active mine.xid it.real now fine.transactions.first
-                (back mine.xid (drop to mine.ops) t id (cell db.tables t id)) (cell db.tables t id)
-                (came_back mine.xid (drop to mine.ops) t id (cell db.tables t id)) (stage.cell.single mine.xid now) stage.tidy
+                (back mine.xid (drop first mine.ops) t id (cell db.tables t id)) (cell db.tables t id)
+                (came_back mine.xid (drop first mine.ops) t id (cell db.tables t id)) (stage.cell.single mine.xid now) stage.tidy
                 (fine_cells db.status between.active mine.xid it.real now fine.transactions.first db.tables start.kept.fine.rows t id))

@@ -1,0 +1,256 @@
+-- The table of row locks, place by place: what taking and giving back change, and what stays.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use In, entry, holds, is_entry, released, tried, without_lock
+from Rattle.lemma_lock.specs.Lemmas.Table use released_from, released_keeps
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_core.specs.Engine use changed_at
+from Rattle.lemma_core.specs.Lemmas.Running use All
+from Rattle.lemma_core.specs.RowLock use RowLocks, at_row, free_each, free_rows, grown, row_tried, way_of
+from Rattle.lemma_core.specs.Table use remove_at
+from Rattle.lemma_core.types use rowlock-Locked as Locked
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One of a list
+
+mod _ {A : Type 0} where
+  abbrev pub Any : (A → Type 0) → List A → Type 0
+  Any _ [] = ⊥
+  Any P (x ∷ rest) = P x ⊎ Any P rest
+
+  pub any_map : (P Q : A → Type 0) → ((x : A) → P x → Q x) → (xs : List A) → Any P xs → Any Q xs
+  any_map _ _ _ [] is = absurd is
+  any_map _ _ each (x ∷ _) (inl here) = inl (each x here)
+  any_map P Q each (_ ∷ rest) (inr later) = inr (any_map P Q each rest later)
+
+  pub any_front : (P : A → Type 0) (xs ys : List A) → Any P xs → Any P (xs ++ ys)
+  any_front _ [] _ is = absurd is
+  any_front _ (_ ∷ _) _ (inl here) = inl here
+  any_front P (_ ∷ rest) ys (inr later) = inr (any_front P rest ys later)
+
+  pub any_last : (P : A → Type 0) (xs : List A) (y : A) → P y → Any P (xs ++ [ y ])
+  any_last _ [] _ here = inl here
+  any_last P (_ ∷ rest) y here = inr (any_last P rest y here)
+
+  -- Both lists together, for one that is in the first
+  pub any_with : (P Q : A → Type 0) (xs : List A) → Any P xs → All Q xs → Any (λ x. P x × Q x) xs
+  any_with _ _ [] is _ = absurd is
+  any_with _ _ (_ ∷ _) (inl here) all = inl (here, all.0)
+  any_with P Q (_ ∷ rest) (inr later) all = inr (any_with P Q rest later all.1)
+
+  pub any_never : (P : A → Type 0) (xs : List A) → ((x : A) → P x → ⊥) → Any P xs → ⊥
+  any_never _ [] _ is = is
+  any_never _ (x ∷ _) none_ (inl here) = none_ x here
+  any_never P (_ ∷ rest) none_ (inr later) = any_never P rest none_ later
+
+  pub any_split : (P : A → Type 0) (k : ℕ) (xs : List A) → Any P xs → Any P (take k xs) ⊎ Any P (drop k xs)
+  any_split _ zero _ is = inr is
+  any_split _ (suc _) [] is = absurd is
+  any_split _ (suc _) (_ ∷ _) (inl here) = inl (inl here)
+  any_split P (suc k) (_ ∷ rest) (inr later) = elim (any_split P k rest later) [
+    | inl front ↦ inl (inr front)
+    | inr back ↦ inr back
+  ]
+
+  pub any_remove : (P : A → Type 0) (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → (P x → ⊥)
+      → Any P xs → Any P (remove_at i xs)
+  any_remove _ [] _ _ _ _ is = absurd is
+  any_remove P (_ ∷ _) zero _ here none_ (inl it) = absurd (none_ (subst P (cc only here) it))
+  any_remove _ (_ ∷ _) zero _ _ _ (inr later) = later
+  any_remove _ (_ ∷ _) (suc _) _ _ _ (inl it) = inl it
+  any_remove P (_ ∷ rest) (suc i) x here none_ (inr later) = inr (any_remove P rest i x here none_ later)
+
+  pub any_put : (P : A → Type 0) (xs : List A) (i : ℕ) (x : A) → Any P (remove_at i xs) → Any P (set xs i x)
+  any_put _ [] _ _ is = absurd is
+  any_put _ (_ ∷ _) zero _ is = inr is
+  any_put _ (_ ∷ _) (suc _) _ (inl it) = inl it
+  any_put P (_ ∷ rest) (suc i) x (inr later) = inr (any_put P rest i x later)
+
+  pub any_set : (P : A → Type 0) (xs : List A) (i : ℕ) (old new : A) → get_elem? xs i ≡ some old → (P old → P new)
+      → Any P xs → Any P (set xs i new)
+  any_set _ [] _ _ _ _ _ is = absurd is
+  any_set P (_ ∷ _) zero _ _ here same (inl it) = inl (same (subst P (cc only here) it))
+  any_set _ (_ ∷ _) zero _ _ _ _ (inr later) = inr later
+  any_set _ (_ ∷ _) (suc _) _ _ _ _ (inl it) = inl it
+  any_set P (_ ∷ rest) (suc i) old new here same (inr later) = inr (any_set P rest i old new here same later)
+
+  pub all_first : (P : A → Type 0) (k : ℕ) (xs : List A) → All P xs → All P (take k xs)
+  all_first _ zero _ _ = tt
+  all_first _ (suc _) [] _ = tt
+  all_first P (suc k) (_ ∷ rest) all = (all.0, all_first P k rest all.1)
+
+  pub all_rest : (P : A → Type 0) (k : ℕ) (xs : List A) → All P xs → All P (drop k xs)
+  all_rest _ zero _ all = all
+  all_rest _ (suc _) [] _ = tt
+  all_rest P (suc k) (_ ∷ rest) all = all_rest P k rest all.1
+
+  pub any_there : (P : A → Type 0) (xs : List A) (i : ℕ) (old new : A) → get_elem? xs i ≡ some old → P new → Any P (set xs i new)
+  any_there _ [] _ _ _ is _ = absurd cc
+  any_there _ (_ ∷ _) zero _ _ _ here = inl here
+  any_there P (_ ∷ rest) (suc i) old new is here = inr (any_there P rest i old new is here)
+
+-- ---- One place of the table of row locks
+
+abbrev pub held_at : (t w : ℕ) → RowLocks → List Held
+held_at t w all = get_or (get_or all t []) w []
+
+mod _ {A : Type 0} (change : List A → List A) where
+  grown_is : (n m : ℕ) (all : List (List A))
+      → get_or (grown n change all) m [] ≡ cond (eqb n m) (change (get_or all m [])) (get_or all m [])
+  grown_is zero zero [] = refl
+  grown_is zero zero (_ ∷ _) = refl
+  grown_is zero (suc m) [] = let isnt : eqb 0 (suc m) ≡ false = grind in rw isnt refl
+  grown_is zero (suc m) (_ ∷ _) = let isnt : eqb 0 (suc m) ≡ false = grind in rw isnt refl
+  grown_is (suc n) zero [] = let isnt : eqb (suc n) 0 ≡ false = grind in rw isnt refl
+  grown_is (suc n) zero (_ ∷ _) = let isnt : eqb (suc n) 0 ≡ false = grind in rw isnt refl
+  grown_is (suc n) (suc m) [] = let same : eqb (suc n) (suc m) ≡ eqb n m = grind in rw same (grown_is n m [])
+  grown_is (suc n) (suc m) (_ ∷ rest) = let same : eqb (suc n) (suc m) ≡ eqb n m = grind in rw same (grown_is n m rest)
+
+  changed_is : change [] ≡ [] → (n m : ℕ) (all : List (List A))
+      → get_or (changed_at n change all) m [] ≡ cond (eqb n m) (change (get_or all m [])) (get_or all m [])
+  changed_is none_ n m [] = by_bool (eqb n m) (λ is. rw is (sym none_)) λ isnt. rw isnt refl
+  changed_is _ zero zero (_ ∷ _) = refl
+  changed_is _ zero (suc m) (_ ∷ _) = let isnt : eqb 0 (suc m) ≡ false = grind in rw isnt refl
+  changed_is _ (suc n) zero (_ ∷ _) = let isnt : eqb (suc n) 0 ≡ false = grind in rw isnt refl
+  changed_is none_ (suc n) (suc m) (_ ∷ rest) =
+      let same : eqb (suc n) (suc m) ≡ eqb n m = grind in rw same (changed_is none_ n m rest)
+
+-- This place is the row's.
+abbrev pub here_is : (t w table id : ℕ) → Bool
+here_is t w table id = eqb table t && eqb (way_of id) w
+
+pub tried_at : (t w xid table id mode : ℕ) (all : RowLocks) → held_at t w (row_tried xid table id mode all)
+    ≡ cond (here_is t w table id) (tried xid id mode (held_at t w all)) (held_at t w all)
+tried_at t w xid table id mode all =
+    ap (λ row. get_or row w []) (grown_is (grown (way_of id) (tried xid id mode)) table t all)
+    ∙ by_bool (eqb table t) (λ is. rw is (grown_is (tried xid id mode) (way_of id) w (get_or all t []))) λ isnt. rw isnt refl
+
+at_row_is : (t w table id : ℕ) (change : List Held → List Held) → change [] ≡ [] → (all : RowLocks)
+    → held_at t w (at_row table id change all) ≡ cond (here_is t w table id) (change (held_at t w all)) (held_at t w all)
+at_row_is t w table id change none_ all =
+    ap (λ row. get_or row w []) (changed_is (changed_at (way_of id) change) refl table t all)
+    ∙ by_bool (eqb table t) (λ is. rw is (changed_is change none_ (way_of id) w (get_or all t []))) λ isnt. rw isnt refl
+
+-- ---- What leaves a place, and what stays
+
+entry_is : (owner object mode : ℕ) (held : Held) → is_entry owner object mode held ≡ true → entry owner object mode ≡ held
+entry_is owner object mode held is =
+    let a : owner ≡ held.owner = grind only is in
+    let b : object ≡ held.object = grind only is in
+    let c : mode ≡ held.mode = grind only is in
+    λ i. record { owner = a i; object = b i; mode = c i }
+
+is_entry_of : (owner object mode : ℕ) (held : Held) → owner ≡ held.owner → object ≡ held.object → mode ≡ held.mode
+    → is_entry owner object mode held ≡ true
+is_entry_of owner object mode held a b c = grind only (a, b, c)
+
+pub holds_of : (owner object mode : ℕ) (l : List Held) → In (entry owner object mode) l → holds owner object mode l ≡ true
+holds_of _ _ _ [] is = absurd is
+holds_of owner object mode (first ∷ rest) (inl same) =
+    let here : is_entry owner object mode first ≡ true = subst (λ it. is_entry owner object mode it ≡ true) (sym same)
+          (is_entry_of owner object mode (entry owner object mode) refl refl refl) in
+    rw here refl
+holds_of owner object mode (first ∷ rest) (inr later) =
+    let there = holds_of owner object mode rest later in grind only there
+
+pub true_not_false : true ≡ false → ⊥
+true_not_false is = cc only is
+
+mod _ (owner object mode : ℕ) (held : Held) where
+  abbrev Other : Type 0
+  Other = is_entry owner object mode held ≡ false
+
+  from_first : (first : Held) (rest left : List Held) → (In held left → In held rest × Other)
+      → (b : Bool) → is_entry owner object mode first ≡ b → In held (cond b left (first ∷ left)) → In held (first ∷ rest) × Other
+  from_first _ _ _ rests true _ later = let (old, other) = rests later in (inr old, other)
+  from_first _ _ _ _ false b (inl same) = (inl same, subst (λ it. is_entry owner object mode it ≡ false) same b)
+  from_first _ _ _ rests false _ (inr later) = let (old, other) = rests later in (inr old, other)
+
+  without_from : (l : List Held) → In held (without_lock owner object mode l) → In held l × Other
+  without_from [] is = absurd is
+  without_from (first ∷ rest) is = from_first first rest (without_lock owner object mode rest) (without_from rest)
+      (is_entry owner object mode first) refl is
+
+  keeps_first : (first : Held) (rest left : List Held) → Other → (In held rest → In held left)
+      → (b : Bool) → is_entry owner object mode first ≡ b → In held (first ∷ rest) → In held (cond b left (first ∷ left))
+  keeps_first _ _ _ other _ true b (inl same) =
+      absurd (true_not_false (sym b ∙ ap (is_entry owner object mode) same ∙ other))
+  keeps_first _ _ _ _ rests true _ (inr later) = rests later
+  keeps_first _ _ _ _ _ false _ (inl same) = inl same
+  keeps_first _ _ _ _ rests false _ (inr later) = inr (rests later)
+
+  without_keeps : (l : List Held) → In held l → Other → In held (without_lock owner object mode l)
+  without_keeps [] is _ = absurd is
+  without_keeps (first ∷ rest) is other = keeps_first first rest (without_lock owner object mode rest) other
+      (λ later. without_keeps rest later other) (is_entry owner object mode first) refl is
+
+-- `it` is the note of this lock.
+abbrev pub Is : (t w : ℕ) → Held → Locked → Type 0
+Is t w held it = (it.table ≡ t) × (way_of it.id ≡ w) × (it.id ≡ held.object) × (it.mode ≡ held.mode)
+
+mod _ (xid t w : ℕ) (held : Held) where
+  -- Everything of `xid` is gone from the places that it notes.
+  pub rows_from : (locked : List Locked) (all : RowLocks) → In held (held_at t w (free_rows xid locked all))
+      → In held (held_at t w all) × (Any (Is t w held) locked → held.owner ≢ xid)
+  rows_from [] _ is = (is, λ none_. absurd none_)
+  rows_from (it ∷ rest) all is =
+      let (left, others) = rows_from rest (at_row it.table it.id (released xid) all) is in
+      by_bool (here_is t w it.table it.id)
+        (λ b.
+          let (old, other) = released_from xid (held_at t w all) held
+                (subst (In held) (at_row_is t w it.table it.id (released xid) refl all ∙ rw b refl) left) in
+          (old, λ _. other))
+        (λ b. (subst (In held) (at_row_is t w it.table it.id (released xid) refl all ∙ rw b refl) left,
+          λ noted. elim noted [
+            | inl here ↦ absurd (grind only (b, here.0, here.1))
+            | inr later ↦ others later
+          ]))
+
+  pub rows_keep : held.owner ≢ xid → (locked : List Locked) (all : RowLocks) → In held (held_at t w all)
+      → In held (held_at t w (free_rows xid locked all))
+  rows_keep _ [] _ is = is
+  rows_keep other (it ∷ rest) all is = rows_keep other rest (at_row it.table it.id (released xid) all)
+      (subst (In held) (sym (at_row_is t w it.table it.id (released xid) refl all))
+        (by_bool (here_is t w it.table it.id)
+          (λ b. rw b (released_keeps xid (held_at t w all) held is other)) λ b. rw b is))
+
+  -- Going back takes away only what it notes.
+  abbrev pub Not_this : Locked → Type 0
+  Not_this it = Is t w held it → held.owner ≢ xid
+
+  pub each_from : (later : List Locked) (all : RowLocks) → In held (held_at t w (free_each xid later all))
+      → In held (held_at t w all) × All Not_this later
+  each_from [] _ is = (is, tt)
+  each_from (it ∷ rest) all is =
+      let after = free_each xid rest all in
+      let now = at_row_is t w it.table it.id (without_lock xid it.id it.mode) refl after in
+      by_bool (here_is t w it.table it.id)
+        (λ b.
+          let (left, other) = without_from xid it.id it.mode held (held_at t w after) (subst (In held) (now ∙ rw b refl) is) in
+          let (old, others) = each_from rest all left in
+          (old, ((λ this mine. absurd (true_not_false
+            (sym (is_entry_of xid it.id it.mode held (sym mine) this.2 this.3) ∙ other))), others)))
+        (λ b.
+          let (old, others) = each_from rest all (subst (In held) (now ∙ rw b refl) is) in
+          (old, ((λ this. absurd (grind only (b, this.0, this.1))), others)))
+
+  pub each_keeps : (later : List Locked) (all : RowLocks) → In held (held_at t w all) → All Not_this later
+      → In held (held_at t w (free_each xid later all))
+  each_keeps [] _ is _ = is
+  each_keeps (it ∷ rest) all is others =
+      let after = free_each xid rest all in
+      let left = each_keeps rest all is others.1 in
+      subst (In held) (sym (at_row_is t w it.table it.id (without_lock xid it.id it.mode) refl after))
+        (by_bool (here_is t w it.table it.id)
+          (λ b. rw b (without_keeps xid it.id it.mode held (held_at t w after) left
+            (by_bool (is_entry xid it.id it.mode held)
+              (λ this. absurd (others.0 (grind only b, grind only b, grind only this, grind only this) (grind only this)))
+              λ isnt. isnt)))
+          λ b. rw b left)

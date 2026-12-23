@@ -1,0 +1,99 @@
+-- Row locks: who has to wait for whom, and what a transaction gives back.
+--
+-- An UPDATE or DELETE holds a lock like any other, so `row_blocker` alone says who waits for a row. Two open
+-- transactions never hold one row in modes that conflict: `Lemmas/Locked`. Whoever hears `Done` has the row:
+-- `Lemmas/RowsTaken`. Going back to a mark gives back the locks since then and no others: `Lemmas/Marking`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌-◌
+from Rattle.lemma_lock.specs use blocker, holds, released, tried, without_lock
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_core.types use
+    KeyShare, NoKeyUpdate, Share, Update, rowlock-Locked as Locked, rowlock-RowMode as RowMode
+from native.Bool use ltb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Who holds a row, by table and then by the row's id modulo `WAYS`
+abbrev pub RowLocks : Type 0
+RowLocks = List (List (List Held))
+
+abbrev pub WAYS : ℕ
+WAYS = 1024
+
+abbrev pub way_of : (id : ℕ) → ℕ
+way_of id = id % WAYS
+
+-- The mode in the table of conflicts: ACCESS SHARE, ROW SHARE, EXCLUSIVE and ACCESS EXCLUSIVE
+abbrev pub strength : RowMode → ℕ
+strength KeyShare = 1
+strength Share = 2
+strength NoKeyUpdate = 7
+strength Update = 8
+
+abbrev pub row_locks_at : (table id : ℕ) → RowLocks → List Held
+row_locks_at table id all = get_or (get_or all table []) (way_of id) []
+
+-- Whoever holds a conflicting lock on this row
+abbrev pub row_blocker : (xid table id mode : ℕ) → RowLocks → Option ℕ
+row_blocker xid table id mode all = blocker xid id mode (row_locks_at table id all)
+
+abbrev pub nobody : Option ℕ → Bool
+nobody none = true
+nobody (some _) = false
+
+abbrev pub row_is_new : (xid table id mode : ℕ) → RowLocks → Bool
+row_is_new xid table id mode all =
+    nobody (row_blocker xid table id mode all) && not (holds xid id mode (row_locks_at table id all))
+
+-- The list at this place changes. Up to there the list grows, by empty ones.
+abbrev pub grown : {A : Type 0} → ℕ → (List A → List A) → List (List A) → List (List A)
+grown zero change [] = [ change [] ]
+grown zero change (x ∷ rest) = change x ∷ rest
+grown (suc n) change [] = [] ∷ grown n change []
+grown (suc n) change (x ∷ rest) = x ∷ grown n change rest
+
+abbrev pub row_tried : (xid table id mode : ℕ) → RowLocks → RowLocks
+row_tried xid table id mode = grown table (grown (way_of id) (tried xid id mode))
+
+-- ---- Giving back
+
+-- The element at this place changes, if there is one.
+abbrev pub changed_at : {A : Type 0} → ℕ → (A → A) → List A → List A
+changed_at _ _ [] = []
+changed_at zero change (x ∷ rest) = change x ∷ rest
+changed_at (suc i) change (x ∷ rest) = x ∷ changed_at i change rest
+
+abbrev pub at_row : (table id : ℕ) → (List Held → List Held) → RowLocks → RowLocks
+at_row table id change = changed_at table (changed_at (way_of id) change)
+
+abbrev pub free_row : (xid : ℕ) → Locked → RowLocks → RowLocks
+free_row xid it = at_row it.table it.id (without_lock xid it.id it.mode)
+
+abbrev pub free_rows : (xid : ℕ) → List Locked → RowLocks → RowLocks
+free_rows _ [] all = all
+free_rows xid (it ∷ rest) all = free_rows xid rest (at_row it.table it.id (released xid) all)
+
+-- A mark counts the changes and the locks before it. The lock at place `i` came before the mark, if fewer than
+-- that came before the lock: `i` locks, and the changes that it notes.
+abbrev pub came_before : (mark i : ℕ) → Locked → Bool
+came_before mark i it = ltb i mark && ltb it.before (mark - i)
+
+-- How many of the first `n` locks are left, when those since the mark are taken off the end
+abbrev pub still : (mark n : ℕ) → List Locked → ℕ
+still _ zero _ = 0
+still mark (suc n) locked =
+    cond (came_before mark n (get_or locked n (record { table = 0; id = 0; mode = 0; before = 0 }))) (suc n)
+      (still mark n locked)
+
+abbrev pub kept_locks : (mark : ℕ) → List Locked → List Locked
+kept_locks mark locked = take (still mark (length locked) locked) locked
+
+-- The newest goes first.
+abbrev pub free_each : (xid : ℕ) → List Locked → RowLocks → RowLocks
+free_each _ [] all = all
+free_each xid (it ∷ later) all = free_row xid it (free_each xid later all)
+
+abbrev pub free_since : (xid mark : ℕ) → List Locked → RowLocks → RowLocks
+free_since xid mark locked = free_each xid (drop (still mark (length locked) locked) locked)

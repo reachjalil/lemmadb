@@ -8,17 +8,17 @@ from Rattle.lemma_lock.specs.Lemmas.Table use blocked_keeps
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Place, Rows, Spot, WRITING, active_at, fail, fail_with, failed, fresh_snapshot, hold, hold_with,
-    index_scan, is_failed, is_held,
-    lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of, stays, stop, stopped,
-    table_at, target, target_at, target_seen, undo, wait, waiting, with_active, with_locks, with_waits, without_waiter,
-    writer, writer_at
+    Place, Rows, Spot, WRITING, active_at, fail, fail_with, failed, fresh_snapshot, hold, hold_with, index_scan,
+    is_failed, is_held, lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of,
+    stays, stop, stopped, table_at, target, target_at, target_seen, undo, wait, waiting, with_active, with_locks,
+    with_row_locks, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use place_fits, seen_fits
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, at_past
 from Rattle.lemma_core.specs.Lemmas.Running use active_there
 from Rattle.lemma_core.specs.Lemmas.Scanning use rows_through_is
+from Rattle.lemma_core.specs.RowLock use RowLocks, free_rows
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use has_null, ids_with, key_bytes, no_record
 from Rattle.lemma_core.types use
@@ -54,6 +54,11 @@ snapshot_none at db past = rw (at_past db.active at past) refl
 abbrev pub copied : Active → Snapshot
 copied mine = record { own = mine.xid; next = mine.snapshot.next; running = mine.snapshot.running }
 
+-- What `fail` does without a mark
+abbrev failing : ℕ → Db → Active → Db
+failing at db mine = undo mine.xid (with_active (set db.active at (failed mine))
+    (with_row_locks (free_rows mine.xid mine.locked db.row_locks) db))
+
 mod _ (at : ℕ) (db : Db) {mine : Active} (found : get_elem? db.active at ≡ some mine) where
   pub snapshot_new : stays mine ≡ false → fresh_snapshot mine.xid db ≡ snapshot_of at db
   snapshot_new again = rw (found, again) refl
@@ -69,18 +74,23 @@ mod _ (at : ℕ) (db : Db) {mine : Active} (found : get_elem? db.active at ≡ s
 
   -- ---- `fail`
 
-  -- The code writes the two fields one after the other, and `undo` reads the list after that.
-  pub fail_is : mine.marked ≡ false → (now : Db) (first : Active)
-      → now ≡ undo mine.xid (with_active (set (set db.active at first) at (failed mine)) db) → now ≡ fail at db
-  fail_is unmarked now first is =
-      is ∙ ap (λ l. undo mine.xid (with_active l db)) (set-set db.active at first (failed mine))
-      ∙ sym (ap (λ b. cond b (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db))) unmarked)
+  -- The code writes the three fields one after the other, and `undo` reads the list after that.
+  pub fail_is : mine.marked ≡ false → (now : Db) (first second : Active) (free : RowLocks)
+      → free ≡ free_rows mine.xid mine.locked db.row_locks
+      → now ≡ undo mine.xid (with_active (set (set (set db.active at first) at second) at (failed mine))
+            (with_row_locks free db))
+      → now ≡ fail at db
+  fail_is unmarked now first second free frees is =
+      is
+      ∙ (λ j. undo mine.xid (with_active ((ap (λ l. set l at (failed mine)) (set-set db.active at first second)
+            ∙ set-set db.active at second (failed mine)) j) (with_row_locks (frees j) db)))
+      ∙ sym (ap (λ b. cond b (stop at mine db) (failing at db mine)) unmarked)
       ∙ ap (λ it. fail_with at it db) (sym found)
 
   -- With a mark it only stops, and waits for nobody.
   pub fail_stops : mine.marked ≡ true → stop at mine db ≡ fail at db
   fail_stops marked =
-      sym (ap (λ b. cond b (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db))) marked)
+      sym (ap (λ b. cond b (stop at mine db) (failing at db mine)) marked)
       ∙ ap (λ it. fail_with at it db) (sym found)
 
 pub failed_past : (at : ℕ) (db : Db) → length db.active ≤ at → true ≡ is_failed at db
@@ -101,7 +111,7 @@ fail_long at db = go (get_elem? db.active at)
     go (some mine) = split mine.marked
       where
         split : (marked : Bool)
-            → length (cond marked (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db))).active
+            → length (cond marked (stop at mine db) (failing at db mine)).active
               ≡ length db.active
         split true = length-set db.active at (stopped mine)
         split false = length-set db.active at (failed mine)
@@ -137,10 +147,7 @@ mod _ (xid : ℕ) (on : Bool) (db : Db) where
 
       mod _ (looks : mine.repeatable ≡ false) where
         abbrev held_with : Snapshot → Active
-        held_with snap = record {
-          xid = mine.xid; repeatable = mine.repeatable; held = on; failed = mine.failed; marked = mine.marked;
-          stopped = mine.stopped; snapshot = snap; ops = mine.ops
-        }
+        held_with snap = record mine { held = on; snapshot = snap }
 
         abbrev holds_with : Snapshot → Db × Outcome
         holds_with snap = (with_active (set db.active at (held_with snap)) db, Done)

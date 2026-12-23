@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use ◌++◌, ◌≡◌
 from Rattle.lemma_lock.crate.given use
-    blocker-given, has-given, holds-given, pass-given, reach-given, without-given
+    blocker-given, has-given, holds-given, pass-given, reach-given, without-given, without_lock-given
 use Rattle.lemma_lock.specs as specs
 
 abbrev pub blocker {𝓁} : blocker-given {𝓁, _}
@@ -22,6 +22,12 @@ abbrev pub without {𝓁} : without-given {𝓁, _}
 without = record {
   loop-held = λ now. now.kept ++ specs.released now.owner now.held-iterator
       ≡ specs.released now.owner now.table.now;
+}
+
+abbrev pub without_lock {𝓁} : without_lock-given {𝓁, _}
+without_lock = record {
+  loop-held = λ now. now.kept ++ specs.without_lock now.owner now.object now.mode now.held-iterator
+      ≡ specs.without_lock now.owner now.object now.mode now.table.now;
 }
 
 abbrev pub reach {𝓁} : reach-given {𝓁, _}

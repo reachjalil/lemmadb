@@ -13,15 +13,14 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs use
-    AllReady, Rows, Tree, changed, cut_out, finish, gathered, new_table, put_in, raised, records_of, with_index, with_next,
-    with_rows
+    AllReady, Rows, Tree, changed, cut_out, finish, gathered, new_table, put_in, raised, records_of, with_index,
+    with_next, with_rows
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use SmallId
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use table_past, table_set
 from Rattle.lemma_core.specs.Lemmas.Loops.Starting use
-    Finishing, Gathering_ops, Putting, Refilled, finished, finishing_next, gathering_op, keeps_finished, keeps_noted_id,
-    keeps_noted_index,
-    noted_gone, noted_index, noted_low, noted_no_gone,
-    noted_no_index, noted_no_put, noted_put, putting_start, refilled_end
+    Finishing, Gathering_ops, Putting, Refilled, finished, finishing_next, gathering_op, keeps_finished,
+    keeps_noted_id, keeps_noted_index, noted_gone, noted_index, noted_low, noted_no_gone, noted_no_index,
+    noted_no_put, noted_put, putting_start, refilled_end
 from Rattle.lemma_core.specs.Lemmas.Replaying use Brings, gathered_ready, ready_pair
 from Rattle.lemma_core.types use Db, Keyed, Put, Table, heap-Record as Record, ops-Op as Op
 from Rattle.std.specs.Collections.BTree use altered

@@ -93,6 +93,12 @@ record_holds status own (version ∷ rest) columns key =
     or_else (cond (same_bytes (key_of columns version.row) key) (holds_key status own version) Free)
       (record_holds status own rest columns key)
 
+-- The same key in every unique index
+abbrev pub same_keys : (a b : List Value) → List Keyed → Bool
+same_keys _ _ [] = true
+same_keys a b (it ∷ rest) =
+    not (it.unique && not (same_bytes (key_of it.columns a) (key_of it.columns b))) && same_keys a b rest
+
 abbrev pub no_record : Record
 no_record = record { id = 0; versions = [] }
 

@@ -120,9 +120,7 @@ impl-Db-create_index-invariant_of-deref_mut known =
     let one : later ≡ its = grind only (known.element-value-2.is, known.deref_mut.ensures.before, still) in
     let tree : known.borrow-fill.new ≡ fill its.records columns first =
           grind only (known.fill.ensures.value, known.deref-4.ensures.value, known.deref-5.ensures.value) in
-    let after : Table = record {
-          columns = later.columns; next_id = later.next_id; records = later.records; indexes = known.borrow-push-2.new
-        } in
+    let after : Table = record later { indexes = known.borrow-push-2.new } in
     let sorted : Sorted first = elim known.not-then-unique.branch [
           | inl way ↦ subst Sorted (sym (way.tree-is ∙ known.new-tree.ensures.value)) tt
           | inr way ↦ first_sorted db.status its.records columns first
@@ -183,9 +181,7 @@ impl-Db-create_index-returns known =
     let one : later ≡ its = grind only (known.element-value-2.is, known.deref_mut.ensures.before, still) in
     let tree : known.borrow-fill.new ≡ fill its.records columns first =
           grind only (known.fill.ensures.value, known.deref-4.ensures.value, known.deref-5.ensures.value) in
-    let after : Table = record {
-          columns = later.columns; next_id = later.next_id; records = later.records; indexes = known.borrow-push-2.new
-        } in
+    let after : Table = record later { indexes = known.borrow-push-2.new } in
     let is : after ≡ with_index columns unique known.borrow-fill.new its =
           grind only (known.push-2.ensures.value, one) in
     let tables : known.borrow-deref_mut.new ≡ set now.tables table after =

@@ -7,16 +7,17 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
 from Rattle.lemma_core.crate.given use
-    active_at-given, any_with_key-given, can_apply-given, can_apply_all-given, fill-given,
-    fill_unique-given, finish-given, finish_all-given, forget_both-given, forget_waits-given, has_null-given, heap-position-given,
+    active_at-given, any_with_key-given, can_apply-given, can_apply_all-given, fill-given, fill_unique-given,
+    finish-given, finish_all-given, forget_both-given, forget_waits-given, has_null-given, heap-position-given,
     heap-seen_version-given, impl-Db-create_index-given, impl-Db-index_scan-given, impl-Db-recover-given,
-    impl-Db-scan-given, impl-Db-stored-given, impl-Db-undo_to-given, impl-Db-vacuum-given, index_entries-given, index_row-given,
-    key_allows-given, key_bytes-given, ops-columns_at-given, ops-decode_ops-given, ops-encode_ops-given,
-    ops-put_op-given, ops-put_word-given, ops-word_at-given, plan-bounds-given, plan-fewest-given, plan-in_order-given,
-    plan-index_for-given, plan-rising-given, plan-rows_all-given, plan-rows_by-given, plan-ties-given,
-    plan-tries-given, plan-walk-given, plan-with_nulls-given, plan-without_ids-given, project-given,
-    record_holds-given, records_of-given, reopen-given, running-given, same_bytes-given, unindex_row-given, unique_allows-given, vacuum_record-given, vacuum_table-given,
-    waited_for-given
+    impl-Db-scan-given, impl-Db-stored-given, impl-Db-undo_to-given, impl-Db-vacuum-given, index_entries-given,
+    index_row-given, key_allows-given, key_bytes-given, ops-columns_at-given, ops-decode_ops-given,
+    ops-encode_ops-given, ops-put_op-given, ops-put_word-given, ops-word_at-given, plan-bounds-given,
+    plan-fewest-given, plan-in_order-given, plan-index_for-given, plan-rising-given, plan-rows_all-given,
+    plan-rows_by-given, plan-ties-given, plan-tries-given, plan-walk-given, plan-with_nulls-given,
+    plan-without_ids-given, project-given, record_holds-given, records_of-given, reopen-given,
+    rowlock-free_rows-given, rowlock-free_since-given, rowlock-try_row-given, running-given, same_bytes-given,
+    same_keys-given, unindex_row-given, unique_allows-given, vacuum_record-given, vacuum_table-given, waited_for-given
 use Rattle.lemma_core.specs as specs
 from Rattle.lemma_core.specs.Lemmas.Loops use Forgetting, rising, shifted
 from Rattle.lemma_core.specs.Lemmas.Loops.Building use Applies, Building, Built
@@ -27,15 +28,16 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Decoding use Columns, Decoding
 from Rattle.lemma_core.specs.Lemmas.Loops.Once use Once
 from Rattle.lemma_core.specs.Lemmas.Loops.Pages use Ordering_by, Seeking, Tying, Walking
 from Rattle.lemma_core.specs.Lemmas.Loops.Plans use Bounding, Fewest, Keeping, Padding, Picking, Trying
+from Rattle.lemma_core.specs.Lemmas.Loops.RowLocks use Backing, Freeing, Keeping_keys, Padded
 from Rattle.lemma_core.specs.Lemmas.Loops.Starting use
     Entering, Entering_row, Finishing, Gathering, Gathering_ops, Putting, Recording, Refilled
 from Rattle.lemma_core.specs.Lemmas.Loops.Tables use Cleaning, Indexed, Sweeping, Swept, Unindexed
-from Rattle.lemma_core.specs.Lemmas.Loops.Undoing use Behind, Leaving, Taking
+from Rattle.lemma_core.specs.Lemmas.Loops.Undoing use Behind, Leaving, Taking, before_loop
 from Rattle.lemma_row.specs use little_endian
 from Rattle.lemma_core.types use Table, heap-Record as Record
 from RattleOwnership.References use RefValue
-from native.List use drop, get_elem?, length, take
-from std.List use ◌++◌
+from native.List use drop, get_elem?, get_or, length, take
+from std.List use [], ◌++◌
 from std.Option use some
 from std.Path use ◌≡◌
 
@@ -109,6 +111,30 @@ key_bytes = record {
 abbrev pub same_bytes {𝓁} : same_bytes-given {𝓁, _}
 same_bytes = record {
   loop-i = λ now. (length now.a.now ≡ length now.b.now) × (take now.i now.a.now ≡ take now.i now.b.now);
+}
+
+abbrev pub same_keys {𝓁} : same_keys-given {𝓁, _}
+same_keys = record { loop-i = λ now. Keeping_keys now.a.now now.b.now now.indexes.now now.i; }
+
+-- ---- rowlock.rt
+
+abbrev pub rowlock-try_row {𝓁} : rowlock-try_row-given {𝓁, _}
+rowlock-try_row = record {
+  tables = λ now. Padded now.table now.args.all.old now.all.old;
+  tables-measure = λ now. now.table + 1 - length now.all;
+  ways = λ now. Padded now.way (get_or now.args.all.old now.table []) now.ways.old;
+  ways-measure = λ now. now.way + 1 - length now.ways;
+}
+
+abbrev pub rowlock-free_rows {𝓁} : rowlock-free_rows-given {𝓁, _}
+rowlock-free_rows = record {
+  locked = λ now. Freeing now.xid now.locked.now now.args.all.old now.all.old now.i;
+}
+
+abbrev pub rowlock-free_since {𝓁} : rowlock-free_since-given {𝓁, _}
+rowlock-free_since = record {
+  locked = λ now. Backing now.xid now.mark now.args.locked.old now.args.all.old now.locked.old now.all.old;
+  locked-measure = λ now. length now.locked;
 }
 
 -- ---- lib.rt: one table
@@ -189,7 +215,8 @@ reopen = record {
 
 abbrev pub impl-Db-undo_to {𝓁} : impl-Db-undo_to-given {𝓁, _}
 impl-Db-undo_to = record {
-  newest = λ now. Taking now.args.self.old now.at now.xid now.mark now.self.old;
+  newest = λ now.
+      Taking (before_loop now.at now.xid now.mark now.args.self.old) now.at now.xid now.first now.self.old;
   newest-measure = λ now. length (specs.ops_at now.at now.self.active);
 }
 

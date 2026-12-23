@@ -66,6 +66,11 @@ mod _ {A : Type 0} where
       go (_ ∷ _) zero = refl
       go (x ∷ l) (suc i) = ap (λ l. x ∷ l) (go l i)
 
+  pub changed_long : (l : List A) (i : ℕ) (change : A → A) → length (changed_at i change l) ≡ length l
+  changed_long [] _ _ = refl
+  changed_long (_ ∷ _) zero _ = refl
+  changed_long (_ ∷ l) (suc i) change = ap suc (changed_long l i change)
+
   pub changed_set : (l : List A) (i : ℕ) (change : A → A) {x : A} → get_elem? l i ≡ some x
       → set l i (change x) ≡ changed_at i change l
   changed_set [] _ _ found = absurd cc

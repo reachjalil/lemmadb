@@ -1,11 +1,10 @@
 -- Recovery reads back the log that it kept, frame by frame, for any bytes that it was given.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
-from Rattle.lemma_wal.specs use
-    Ends, Fits, HEADER, MAX_PAYLOAD, frame, frames, inside, recover as recovered_frames
-from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, fits-append, frames-append, inside_is, recover_finds, round_trip, torn
-from Rattle.lemma_core.specs.Engine use LAST, append, fresh, recover, replay, with_tables
+from Rattle.lemma_wal.specs use Ends, Fits, MAX_PAYLOAD, frame, frames, inside, recover as recovered_frames
+from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, fits-append, frames-append, round_trip, torn
+from Rattle.lemma_core.specs.Engine use LAST, append, fresh, recover, replay
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use cell
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, Numbers, Plain, all_applied
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
@@ -14,7 +13,7 @@ from Rattle.lemma_core.specs.Table use apply_all, can_apply_all
 from Rattle.lemma_core.types use Db, Table, ops-Op as Op
 from native.Bool use eqb, leb, leb-eq-true_iff
 from native.List use length, length-append, take
-from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Bool use false, not, true, ◌&&◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
@@ -23,9 +22,8 @@ from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 -- ---- One frame
 
 abbrev pub with_frame : List Table → (payload : List ℕ) → Db → Db
-with_frame tables payload db = record {
-  tables = tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
-  log = db.log ++ frame (suc db.frames) payload; frames = suc db.frames
+with_frame tables payload db = record db {
+  tables = tables; log = db.log ++ frame (suc db.frames) payload; frames = suc db.frames
 }
 
 abbrev pub Room : (payload : List ℕ) → Db → Type 0
@@ -104,6 +102,7 @@ pub record Kept (ps : List (List ℕ)) (db : Db) : Type 0 where
   pub fits : Fits ps
   pub status : db.status ≡ [ 2, 1 ]
   pub active : db.active ≡ []
+  pub row_locks : db.row_locks ≡ []
   pub good : Good db.tables
   pub plain : (t id : ℕ) → Plain (cell db.tables t id)
   pub numbers : Numbers db.tables
@@ -116,7 +115,7 @@ one_more ps payload = sym (append-nil _) ∙ append_assoc (frames 1 ps) (frame (
 
 pub kept : (ps : List (List ℕ)) (db : Db) → Replayed ps db → Kept ps db
 kept _ _ nothing = record {
-  log = refl; count = refl; fits = tt; status = refl; active = refl;
+  log = refl; count = refl; fits = tt; status = refl; active = refl; row_locks = refl;
   good = λ _. new_sound 0; plain = λ _ _. inl refl; numbers = λ _. (omega, omega, refl);
 }
 kept _ _ (more {ps} {db} payload ops can before) =
@@ -126,7 +125,7 @@ kept _ _ (more {ps} {db} payload ops can before) =
       log = ap₂ (λ log n. log ++ frame (suc n) payload) was.log was.count ∙ one_more ps payload;
       count = omega only (was.count, length-append ps [ payload ]);
       fits = fits-append ps [ payload ] was.fits (can.2.1, tt);
-      status = was.status; active = was.active;
+      status = was.status; active = was.active; row_locks = was.row_locks;
       good = now.good; plain = now.plain was.plain; numbers = now.numbers was.numbers;
     }
 

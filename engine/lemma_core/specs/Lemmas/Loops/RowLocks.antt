@@ -1,0 +1,289 @@
+-- The loops of `rowlock.rt`
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_lock.specs use after, blocker, holds, released, tried
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, changed_set, turn
+from Rattle.lemma_core.specs.RowLock use
+    RowLocks, at_row, came_before, changed_at, free_each, free_row, free_rows, free_since, grown, kept_locks, nobody,
+    row_is_new, row_locks_at, row_tried, still, way_of
+from Rattle.lemma_core.specs.Table use key_of, same_bytes, same_keys
+from Rattle.lemma_core.types use Keyed, rowlock-Locked as Locked
+from native.Bool use ltb
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, length-append, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `try_row`: the lists grow until the place is there
+
+mod _ {A : Type 0} where
+  -- What the loop has made of `old` so far: to `grown`, and to a reader of place `n`, it's the same list.
+  pub record Padded (n : ℕ) (old now : List (List A)) : Type 0 where
+    pub grows : (change : List A → List A) → grown n change now ≡ grown n change old
+    pub reads : get_or now n [] ≡ get_or old n []
+
+  pub padded_start : (n : ℕ) (old now : List (List A)) → now ≡ old → Padded n old now
+  padded_start n old now is = record {
+    grows = λ change. ap (grown n change) is;
+    reads = ap (λ l. get_or l n []) is;
+  }
+
+  one_more : (n : ℕ) (l : List (List A)) (change : List A → List A) → length l ≤ n
+      → grown n change (l ++ [ [] ]) ≡ grown n change l
+  one_more zero [] _ _ = refl
+  one_more zero (_ ∷ _) _ short = absurd omega
+  one_more (suc _) [] _ _ = refl
+  one_more (suc n) (x ∷ l) change short = ap (λ l. x ∷ l) (one_more n l change omega)
+
+  still_empty : (n : ℕ) (l : List (List A)) → length l ≤ n → get_or (l ++ [ [] ]) n [] ≡ get_or l n []
+  still_empty zero [] _ = refl
+  still_empty zero (_ ∷ _) short = absurd omega
+  still_empty (suc _) [] _ = refl
+  still_empty (suc n) (_ ∷ l) short = still_empty n l omega
+
+  pub padded_next : (n : ℕ) (old now next : List (List A)) → length now ≤ n → next ≡ now ++ [ [] ]
+      → Padded n old now → Padded n old next
+  padded_next n old now next short is pads = record {
+    grows = λ change. ap (grown n change) is ∙ one_more n now change short ∙ pads.grows change;
+    reads = ap (λ l. get_or l n []) is ∙ still_empty n now short ∙ pads.reads;
+  }
+
+  grown_set : (n : ℕ) (l : List (List A)) (change : List A → List A) {x : List A} → get_elem? l n ≡ some x
+      → grown n change l ≡ set l n (change x)
+  grown_set _ [] _ found = absurd cc
+  grown_set zero (y ∷ l) change {x} found =
+      let same : y ≡ x = cc only found in ap (λ x. change x ∷ l) same
+  grown_set (suc n) (y ∷ l) change found = ap (λ l. y ∷ l) (grown_set n l change found)
+
+  pub padded_end : (n : ℕ) (old now : List (List A)) (change : List A → List A) {x : List A} → Padded n old now
+      → get_elem? now n ≡ some x → set now n (change x) ≡ grown n change old
+  padded_end n old now change pads found = sym (grown_set n now change found) ∙ pads.grows change
+
+  pub padded_reads : (n : ℕ) (old now : List (List A)) {x : List A} → Padded n old now → get_elem? now n ≡ some x
+      → x ≡ get_or old n []
+  padded_reads n old now pads found = sym (at_or now n [] found) ∙ pads.reads
+
+mod _ (xid table id mode : ℕ) (old all : RowLocks) (ways now : List (List Held)) (held : List Held)
+    (outer : Padded table old all) (there : get_elem? all table ≡ some ways)
+    (inner : Padded (way_of id) (get_or old table []) now) (found : get_elem? now (way_of id) ≡ some held) where
+  pub trying_held : held ≡ row_locks_at table id old
+  trying_held = padded_reads (way_of id) (get_or old table []) now inner found
+
+  pub trying_all : (after : List Held) → after ≡ tried xid id mode held
+      → set all table (set now (way_of id) after) ≡ row_tried xid table id mode old
+  trying_all after is =
+      let first = get_or old table [] in
+      let step = grown (way_of id) (tried xid id mode) in
+      ap (λ held. set all table (set now (way_of id) held)) is
+      ∙ ap (set all table) (padded_end (way_of id) first now (tried xid id mode) inner found
+          ∙ ap step (sym (padded_reads table old all outer there)))
+      ∙ padded_end table old all step outer there
+
+-- A lock is new, if the list got longer.
+longer : (xid id mode : ℕ) (held : List Held)
+    → ltb (length held) (length (tried xid id mode held))
+      ≡ nobody (blocker xid id mode held) && not (holds xid id mode held)
+longer xid id mode held = go (blocker xid id mode held)
+  where
+    same : ltb (length held) (length held) ≡ false
+    same = grind
+    more : ltb (length held) (length (held ++ [ record { owner = xid; object = id; mode = mode } ])) ≡ true
+    more = grind only (length-append held [ record { owner = xid; object = id; mode = mode } ])
+    fresh : (has : Bool) → ltb (length held) (length (cond has held (held ++ [ record { owner = xid; object = id; mode = mode } ])))
+        ≡ not has
+    fresh true = same
+    fresh false = more
+    go : (who : _) → ltb (length held) (length (after xid id mode who held)) ≡ nobody who && not (holds xid id mode held)
+    go none = fresh (holds xid id mode held)
+    go (some _) = same
+
+pub trying_new : (xid table id mode : ℕ) (old : RowLocks) (held after : List Held) → held ≡ row_locks_at table id old
+    → after ≡ tried xid id mode held → ltb (length held) (length after) ≡ row_is_new xid table id mode old
+trying_new xid table id mode old held after is made =
+    ap (λ after. ltb (length held) (length after)) made ∙ longer xid id mode held
+    ∙ ap (λ held. nobody (blocker xid id mode held) && not (holds xid id mode held)) is
+
+-- ---- Giving back one lock
+
+pub changed_past : {A : Type 0} (l : List A) (i : ℕ) (change : A → A) → length l ≤ i → l ≡ changed_at i change l
+changed_past [] _ _ _ = refl
+changed_past (_ ∷ _) zero _ past = absurd omega
+changed_past (y ∷ l) (suc i) change past = ap (λ l. y ∷ l) (changed_past l i change omega)
+
+set_same : {A : Type 0} (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → set l i x ≡ l
+set_same [] _ found = absurd cc
+set_same (y ∷ l) zero {x} found =
+    let same : x ≡ y = cc only found in ap (λ x. x ∷ l) same
+set_same (y ∷ l) (suc i) found = ap (λ l. y ∷ l) (set_same l i found)
+
+mod _ (table id : ℕ) (change : List Held → List Held) (all : RowLocks) where
+  pub at_row_no_table : length all ≤ table → all ≡ at_row table id change all
+  at_row_no_table past = changed_past all table (changed_at (way_of id) change) past
+
+  mod _ {ways : List (List Held)} (there : get_elem? all table ≡ some ways) where
+    pub at_row_no_way : length ways ≤ way_of id → all ≡ at_row table id change all
+    at_row_no_way past =
+        sym (set_same all table there) ∙ ap (set all table) (changed_past ways (way_of id) change past)
+        ∙ changed_set all table (changed_at (way_of id) change) there
+
+    pub at_row_is : {held : List Held} → get_elem? ways (way_of id) ≡ some held
+        → set all table (set ways (way_of id) (change held)) ≡ at_row table id change all
+    at_row_is found =
+        ap (set all table) (changed_set ways (way_of id) change found)
+        ∙ changed_set all table (changed_at (way_of id) change) there
+
+-- ---- `free_rows`
+
+abbrev pub Freeing : (xid : ℕ) (locked : List Locked) (old now : RowLocks) (i : ℕ) → Type 0
+Freeing xid locked old now i = free_rows xid (drop i locked) now ≡ free_rows xid locked old
+
+pub freeing_start : (xid : ℕ) (locked : List Locked) (old now : RowLocks) → now ≡ old → Freeing xid locked old now 0
+freeing_start xid locked old now is = ap (free_rows xid locked) is
+
+mod _ (xid : ℕ) (locked : List Locked) (old now : RowLocks) (i : ℕ) (so_far : Freeing xid locked old now i) where
+  pub freeing_next : (next : RowLocks) {it : Locked} → get_elem? locked i ≡ some it
+      → next ≡ at_row it.table it.id (released xid) now → Freeing xid locked old next (i + 1)
+  freeing_next next found is =
+      ap (free_rows xid (drop (i + 1) locked)) is ∙ ap (λ l. free_rows xid l now) (sym (turn locked i found)) ∙ so_far
+
+  pub freeing_end : length locked ≤ i → now ≡ free_rows xid locked old
+  freeing_end past = ap (λ l. free_rows xid l now) (sym (drop_of_length-le locked past)) ∙ so_far
+
+-- ---- `free_since`, from the newest lock back
+
+pub record Backing (xid mark : ℕ) (locked : List Locked) (old : RowLocks) (left : List Locked) (now : RowLocks) : Type 0 where
+  pub front : left ≡ take (length left) locked
+  pub stays : still mark (length locked) locked ≡ still mark (length left) locked
+  pub freed : now ≡ free_each xid (drop (length left) locked) old
+
+take_all : {A : Type 0} (l : List A) → l ≡ take (length l) l
+take_all [] = refl
+take_all (x ∷ l) = ap (λ l. x ∷ l) (take_all l)
+
+drop_all : {A : Type 0} (l : List A) → drop (length l) l ≡ []
+drop_all [] = refl
+drop_all (_ ∷ l) = drop_all l
+
+pub backing_start : (xid mark : ℕ) (locked : List Locked) (old : RowLocks) → Backing xid mark locked old locked old
+backing_start xid mark locked old = record {
+  front = take_all locked;
+  stays = refl;
+  freed = sym (ap (λ l. free_each xid l old) (drop_all locked));
+}
+
+take_get : {A : Type 0} (l : List A) (n i : ℕ) {x : A} → get_elem? (take n l) i ≡ some x → get_elem? l i ≡ some x
+take_get [] zero _ found = absurd cc
+take_get [] (suc _) _ found = absurd cc
+take_get (_ ∷ _) zero _ found = absurd cc
+take_get (_ ∷ _) (suc _) zero found = found
+take_get (_ ∷ l) (suc n) (suc i) found = take_get l n i found
+
+take_less : {A : Type 0} (l : List A) (n : ℕ) → suc n ≤ length l → take n (take (suc n) l) ≡ take n l
+take_less [] _ fits = absurd omega
+take_less (_ ∷ _) zero _ = refl
+take_less (x ∷ l) (suc n) fits = ap (λ l. x ∷ l) (take_less l n omega)
+
+take_long : {A : Type 0} (l : List A) (n : ℕ) → length (take n l) ≤ length l
+take_long [] zero = omega
+take_long [] (suc _) = omega
+take_long (_ ∷ _) zero = omega
+take_long (_ ∷ l) (suc n) = omega (take_long l n)
+
+last_off : {A : Type 0} (l : List A) (n : ℕ) → length l ≡ suc n → take n l ++ drop (suc n) l ≡ take n l
+last_off [] _ long = absurd omega
+last_off (_ ∷ []) zero _ = refl
+last_off (_ ∷ _ ∷ _) zero long = absurd omega
+last_off (x ∷ l) (suc n) long = ap (λ l. x ∷ l) (last_off l n omega)
+
+take_length : {A : Type 0} (l : List A) (n : ℕ) → n ≤ length l → length (take n l) ≡ n
+take_length _ zero _ = refl
+take_length [] (suc _) fits = absurd omega
+take_length (_ ∷ l) (suc n) fits = ap suc (take_length l n omega)
+
+mod _ (xid mark : ℕ) (locked : List Locked) (old : RowLocks) (left : List Locked) (now : RowLocks)
+    (so_far : Backing xid mark locked old left now) where
+  fits : length left ≤ length locked
+  fits = subst (λ l. length l ≤ length locked) (sym so_far.front) (take_long locked (length left))
+
+  pub backing_empty : length left ≡ 0 → (left ≡ kept_locks mark locked) × (now ≡ free_since xid mark locked old)
+  backing_empty none_ =
+      let zero_ : still mark (length locked) locked ≡ 0 = so_far.stays ∙ ap (λ n. still mark n locked) none_ in
+      ( so_far.front ∙ ap (λ n. take n locked) (none_ ∙ sym zero_)
+      , so_far.freed ∙ ap (λ n. free_each xid (drop n locked) old) (none_ ∙ sym zero_))
+
+  mod _ (n : ℕ) (long : length left ≡ suc n) {it : Locked} (last : get_elem? left n ≡ some it) where
+    there : get_elem? locked n ≡ some it
+    there = take_get locked (length left) n (ap (λ l. get_elem? l n) (sym so_far.front) ∙ last)
+
+    asks : (d : Locked) → came_before mark n (get_or locked n d) ≡ came_before mark n it
+    asks d = ap (came_before mark n) (at_or locked n d there)
+
+    pub backing_stop : came_before mark n it ≡ true
+        → (left ≡ kept_locks mark locked) × (now ≡ free_since xid mark locked old)
+    backing_stop before =
+        let all_ : still mark (length locked) locked ≡ length left =
+              so_far.stays ∙ ap (λ n. still mark n locked) long
+              ∙ ap (λ b. cond b (suc n) (still mark n locked)) (asks _ ∙ before) ∙ sym long in
+        ( so_far.front ∙ ap (λ n. take n locked) (sym all_)
+        , so_far.freed ∙ ap (λ n. free_each xid (drop n locked) old) (sym all_))
+
+    pub backing_next : came_before mark n it ≡ false → (rest : List Locked) (next : RowLocks)
+        → rest ≡ take n left ++ drop (n + 1) left → next ≡ free_row xid it now → Backing xid mark locked old rest next
+    backing_next after_ rest next is frees =
+        let next_is : n + 1 ≡ suc n = omega in
+        let shorter : rest ≡ take n locked =
+              is ∙ ap (λ m. take n left ++ drop m left) next_is ∙ last_off left n long ∙ ap (take n) (so_far.front ∙ ap (λ n. take n locked) long)
+              ∙ take_less locked n (omega only (fits, long)) in
+        let now_long : length rest ≡ n = ap length shorter ∙ take_length locked n (omega only (fits, long)) in
+        record {
+          front = shorter ∙ ap (λ n. take n locked) (sym now_long);
+          stays = so_far.stays ∙ ap (λ n. still mark n locked) long
+            ∙ ap (λ b. cond b (suc n) (still mark n locked)) (asks _ ∙ after_) ∙ ap (λ n. still mark n locked) (sym now_long);
+          freed = frees ∙ ap (free_row xid it) (so_far.freed ∙ ap (λ n. free_each xid (drop n locked) old) (long ∙ omega))
+            ∙ ap (λ l. free_each xid l old) (sym (turn locked n there)) ∙ ap (λ n. free_each xid (drop n locked) old) (sym now_long);
+        }
+
+-- `undo_to` takes the number of locks that stay off the mark.
+still_low : (mark n : ℕ) (locked : List Locked) → still mark n locked ≤ mark
+still_low _ zero _ = omega
+still_low mark (suc n) locked = go (ltb n mark) refl _ (still_low mark n locked)
+  where
+    go : (low : Bool) → ltb n mark ≡ low → (more : Bool) → still mark n locked ≤ mark
+        → cond (low && more) (suc n) (still mark n locked) ≤ mark
+    go true low true _ = grind only low
+    go true _ false less = less
+    go false _ _ less = less
+
+take_most : {A : Type 0} (l : List A) (n : ℕ) → length (take n l) ≤ n
+take_most _ zero = omega
+take_most [] (suc _) = omega
+take_most (_ ∷ l) (suc n) = omega (take_most l n)
+
+pub kept_few : (mark : ℕ) (locked : List Locked) → length (kept_locks mark locked) ≤ mark
+kept_few mark locked =
+    omega (take_most locked (still mark (length locked) locked), still_low mark (length locked) locked)
+
+-- ---- `same_keys`
+
+abbrev pub Keeping_keys : (a b : List Value) (indexes : List Keyed) (i : ℕ) → Type 0
+Keeping_keys a b indexes i = same_keys a b (drop i indexes) ≡ same_keys a b indexes
+
+mod _ (a b : List Value) (indexes : List Keyed) (i : ℕ) (so_far : Keeping_keys a b indexes i) where
+  pub same_keys_end : length indexes ≤ i → true ≡ same_keys a b indexes
+  same_keys_end past = ap (same_keys a b) (sym (drop_of_length-le indexes past)) ∙ so_far
+
+  mod _ {it : Keyed} (found : get_elem? indexes i ≡ some it) where
+    pub same_keys_stop : it.unique ≡ true → same_bytes (key_of it.columns a) (key_of it.columns b) ≡ false
+        → false ≡ same_keys a b indexes
+    same_keys_stop unique apart =
+        (λ j. not (sym unique j && not (sym apart j)) && same_keys a b (drop (i + 1) indexes))
+        ∙ ap (same_keys a b) (sym (turn indexes i found)) ∙ so_far
+
+    pub same_keys_next : (it.unique && not (same_bytes (key_of it.columns a) (key_of it.columns b))) ≡ false
+        → Keeping_keys a b indexes (i + 1)
+    same_keys_next goes =
+        (λ j. not (sym goes j) && same_keys a b (drop (i + 1) indexes))
+        ∙ ap (same_keys a b) (sym (turn indexes i found)) ∙ so_far

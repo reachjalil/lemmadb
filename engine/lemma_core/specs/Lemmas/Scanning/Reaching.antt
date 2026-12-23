@@ -1,18 +1,19 @@
 -- Every call keeps every table sound.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
 from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, recover as recovered_frames
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index,
-    commit, commit_logged, create_index, create_table, delete, delete_at_place, end_version, fail,
-    fail_with, failed, fresh, hold, if_free, insert, insert_at_place, is_failed, is_held, lock_table, logged,
-    mark, may_target, no_version, oldest, ops_at, replace, replay, snapshot_of, stop, store, table_at, target,
-    taken_back, target_at, target_seen, undo, undo_op, undo_ops, undo_to, update, update_at_place, vacuum, wait, waiting, with_active, with_locks,
-    with_new_row, with_new_version, with_tables, with_waits, without_waiter, writer, writer_at
+    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index, commit,
+    commit_logged, create_index, create_table, delete, delete_at_place, end_version, fail, fail_with, fresh, hold,
+    if_free, insert, insert_at_place, is_failed, is_held, let_go, lock, lock_table, logged, mark, may_target,
+    no_version, old_row, oldest, ops_at, replace, replay, rolled, snapshot_of, stop, store, table_at, target,
+    taken_back, target_at, target_seen, undo_op, undo_ops, undo_to, update, update_at_place, update_mode, vacuum,
+    wait, waiting, with_active, with_locks, with_new_row, with_new_version, with_row_locks, with_tables, with_waits,
+    without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.Running use hold_cases, mark_cases, undo_cases
@@ -20,20 +21,23 @@ from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sort
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
     delete_sound, drop_sound, index_sound, insert_sound, new_sound, put_sound, taken_sound,
     update_sound, vacuum_sound
+from Rattle.lemma_core.specs.Lemmas.Taking use lock_cases, taking_goes
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.RowLock use kept_locks
 from Rattle.lemma_core.specs.Sound use
-    Abort, AllSound, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Mark, Reach, Sound, UndoTo, Update, Vacuum,
-    called, recovers, start
+    Abort, AllSound, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, Sound,
+    UndoTo, Update, Vacuum, called, recovers, start
 from Rattle.lemma_core.specs.Table use
     RecordsIn, Tree, all_under, apply, apply_all, can_apply, can_apply_all, changed, drop_row, fill,
     fill_unique, fits_width, new_table, no_record, put_row, unique_allows, vacuum_tables, width,
     with_index
 from Rattle.lemma_core.types use
-    AddIndex, AddTable, Db, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Wait,
-    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
+    AddIndex, AddTable, Db, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Update as RowUpdate, Wait,
+    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op, rowlock-RowMode as
+    RowMode
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
-from native.List use drop, get_elem?, get_or, length, set
+from native.List use drop, get_elem?, get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -67,8 +71,7 @@ fail_good at db good = go (get_elem? db.active at)
     go (some mine) = by_cond mine.marked
       where
         by_cond : (marked : Bool)
-            → Good (cond marked (stop at mine db)
-                (undo mine.xid (with_active (set db.active at (failed mine)) db)))
+            → Good (cond marked (stop at mine db) (rolled at mine db))
         by_cond true = good
         by_cond false = good
 
@@ -217,11 +220,15 @@ update_good xid table id row db good =
           (λ is.
             let found = target_is at xid table id db good in
             rw is (
-              at_target id table db (target at xid table id db) (replace at xid table id row)
-                found.0 found.1
+              at_target id table db (target at xid table id db) _ found.0 found.1
                 λ spot there.
-                  if_free_good at xid Duplicate
-                    (unique_allows db.status xid (table_at table db) (some id) row) _ db good
+                  taking_goes (λ it. Good it.0) at xid table id
+                    (update_mode (old_row table spot db) row (table_at table db).indexes)
+                    (replace at xid table id row spot) db
+                    (λ holder active all. wait_good at xid holder (with_active active (with_row_locks all db)) good)
+                    λ active all. if_free_good at xid Duplicate
+                    (unique_allows db.status xid (table_at table db) (some id) row) _
+                    (with_active active (with_row_locks all db)) good
                     (table_changes table (with_new_version xid id row spot) db.tables good
                       λ it is sound. update_sound xid id row spot it sound (
                         subst (λ (it : Table). get_elem? (ids it.records) spot.0 ≡ some id) is
@@ -240,23 +247,31 @@ delete_good xid table id db good =
     go at db good =
         let found = target_is at xid table id db good in
         at_target id table db (target at xid table id db) _ found.0 found.1 λ spot there.
-          table_changes table (end_version xid spot) db.tables good λ it is sound.
+          taking_goes (λ it. Good it.0) at xid table id RowUpdate _ db
+            (λ holder active all. wait_good at xid holder (with_active active (with_row_locks all db)) good)
+            λ _ _. table_changes table (end_version xid spot) db.tables good λ it is sound.
             delete_sound xid id spot it sound
               (subst (λ (it : Table). get_elem? (ids it.records) spot.0 ≡ some id) is there)
 
 -- ---- The other calls
+
+lock_row_good : (xid table id : ℕ) (mode : RowMode) (waits : Bool) (db : Db)
+    → Good db → Good (lock xid table id mode waits db).0
+lock_row_good xid table id mode waits db good =
+    lock_cases Good xid table id mode db waits good (λ _ _. good)
+      λ at _ _ _ _. ((λ all its. fail_good at (with_waits its (with_row_locks all db)) good), λ _ _ _. good)
 
 commit_good : (xid : ℕ) (db : Db) → Good db → Good (commit xid db).0
 commit_good xid db good =
     by_option (λ (it : Db × Outcome). Good it.0) _ _ (active_at xid db.active) good
       λ at.
         by_bool (is_failed at db) (λ is. rw is good)
-          λ isnt. rw isnt (last at (logged at db) (written at))
+          λ isnt. rw isnt (last at (logged at (let_go at xid db)) (written at))
   where
-    written : (at : ℕ) → Good (logged at db).0
+    written : (at : ℕ) → Good (logged at (let_go at xid db)).0
     written at =
         by_bool (eqb (length (ops_at at db.active)) 0) (λ is. rw is good)
-          λ isnt. rw isnt (append_good (ops_bytes (ops_at at db.active)) db good)
+          λ isnt. rw isnt (append_good (ops_bytes (ops_at at db.active)) (let_go at xid db) good)
 
     last : (at : ℕ) (step : Db × Bool) → Good step.0 → Good (commit_logged at xid step).0
     last _ (_, true) good = good
@@ -396,7 +411,8 @@ ops_undone xid (op ∷ later) tables sound = one op (undo_ops xid later tables) 
 
 -- So after `undo_to`, too, an index gives what a full scan gives.
 undo_good : (xid to : ℕ) (db : Db) → Good db → Good (undo_to xid to db).0
-undo_good xid to db good = undo_cases Good xid to db good λ _ mine _ _ _. ops_undone mine.xid (drop to mine.ops) db.tables good
+undo_good xid to db good = undo_cases Good xid to db good λ _ mine _ _ _.
+    ops_undone mine.xid (drop (to - length (kept_locks to mine.locked)) mine.ops) db.tables good
 
 call_good : (db after : Db) → Call db after → Good db → Good after
 call_good db _ (Begin _) good = good
@@ -406,6 +422,7 @@ call_good db _ (UndoTo xid to _ _) good = undo_good xid to db good
 call_good db _ (Insert xid table row _ _ _) good = insert_good xid table row db good
 call_good db _ (Update xid table id row _ _ _ _) good = update_good xid table id row db good
 call_good db _ (Delete xid table id _ _ _) good = delete_good xid table id db good
+call_good db _ (Lock xid table id mode waits _ _ _) good = lock_row_good xid table id mode waits db good
 call_good db _ (Commit xid _) good = commit_good xid db good
 call_good db _ (Abort xid _) good = abort_good xid db good
 call_good db _ Vacuum good = vacuum_good db good

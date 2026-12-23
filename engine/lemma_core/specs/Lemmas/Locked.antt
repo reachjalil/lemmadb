@@ -1,0 +1,584 @@
+-- Who holds which row, in every database that calls can reach.
+--
+-- 1. Two open transactions never hold a row in modes that conflict: `one_holder`. Which ones do is PostgreSQL's
+--    table: `as_postgres`.
+-- 2. Who asks for a row waits exactly for the open transactions that hold it so: `waits_for`, `free_to_take`.
+-- 3. No lock outlives its transaction: `held_by_open`. A transaction that hasn't ended has every lock that it
+--    notes: `has_noted`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use Compatible, In, after, blocker, conflicts, entry, holds, released, tried
+from Rattle.lemma_lock.specs.Lemmas.Table use
+    blocked_keeps, blocker_none, blocker_real, granted_holds_it, recorded_from, tried_compatible, tried_keeps
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_core.specs.Engine use
+    BUILDING, append_ops, begun, changed_at, create_index, create_table, failed, holding, locking, marking, noted,
+    recover, resumed, stopped, table_at, with_locks, with_tables
+from Rattle.lemma_core.specs.Heap use Ascending
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use At
+from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Truth, by_call, by_option, reach_good, reach_truth
+from Rattle.lemma_core.specs.Lemmas.RecoveryRunning use changed_is
+from Rattle.lemma_core.specs.Lemmas.Replay use kept, recover_keeps
+from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good
+from Rattle.lemma_core.specs.Lemmas.RowPlaces use
+    Any, Is, Not_this, all_first, all_rest, any_front, any_last, any_map, any_put, any_remove, any_set, any_split,
+    any_there, any_with, each_from, each_keeps, held_at, here_is, holds_of, rows_from, rows_keep, true_not_false,
+    tried_at
+from Rattle.lemma_core.specs.Lemmas.Running use
+    All, all_append, all_at, all_both, all_map, all_put, all_remove, all_set, all_true, hold_cases, mark_cases,
+    others_apart, undo_cases, xids
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, held_in, insert_keeps, lock_keeps, update_keeps
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.RowLock use
+    RowLocks, came_before, free_each, free_rows, kept_locks, row_blocker, row_is_new, row_locks_at, row_tried,
+    still, strength, way_of
+from Rattle.lemma_core.specs.Sound use
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, UndoTo, Update as
+    Updates, Vacuum
+from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, remove_at, with_index
+from Rattle.lemma_core.types use
+    Active, AddIndex, AddTable, BadInput, Db, Done, Gone, KeyShare, NoKeyUpdate, Outcome, Put, Share, Update, ops-Op
+    as Op, rowlock-Locked as Locked, rowlock-RowMode as RowMode
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, get_or, length, length-append, length-take, length-take_of_le, set, take
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- PostgreSQL's table 13.3
+
+abbrev pub row_conflict : (held wanted : RowMode) → Bool
+row_conflict KeyShare Update = true
+row_conflict KeyShare _ = false
+row_conflict Share NoKeyUpdate = true
+row_conflict Share Update = true
+row_conflict Share _ = false
+row_conflict NoKeyUpdate KeyShare = false
+row_conflict NoKeyUpdate _ = true
+row_conflict Update _ = true
+
+pub as_postgres : (held wanted : RowMode) → conflicts (strength held) (strength wanted) ≡ row_conflict held wanted
+as_postgres KeyShare KeyShare = refl
+as_postgres KeyShare Share = refl
+as_postgres KeyShare NoKeyUpdate = refl
+as_postgres KeyShare Update = refl
+as_postgres Share KeyShare = refl
+as_postgres Share Share = refl
+as_postgres Share NoKeyUpdate = refl
+as_postgres Share Update = refl
+as_postgres NoKeyUpdate KeyShare = refl
+as_postgres NoKeyUpdate Share = refl
+as_postgres NoKeyUpdate NoKeyUpdate = refl
+as_postgres NoKeyUpdate Update = refl
+as_postgres Update KeyShare = refl
+as_postgres Update Share = refl
+as_postgres Update NoKeyUpdate = refl
+as_postgres Update Update = refl
+
+-- ---- What one transaction has noted
+
+-- The same row in the same mode
+abbrev Same : Locked → Locked → Type 0
+Same a b = (a.table ≡ b.table) × (a.id ≡ b.id) × (a.mode ≡ b.mode)
+
+abbrev Other : Locked → Locked → Type 0
+Other a b = Same a b → ⊥
+
+abbrev Once : List Locked → Type 0
+Once [] = Unit {0}
+Once (it ∷ rest) = All (Other it) rest × Once rest
+
+once_end : (l : List Locked) (new : Locked) → Once l → All (λ it. Other it new) l → Once (l ++ [ new ])
+once_end [] _ _ _ = (tt, tt)
+once_end (it ∷ rest) new once others = (all_append (Other it) rest [ new ] once.0 (others.0, tt), once_end rest new once.1 others.1)
+
+once_first : (k : ℕ) (l : List Locked) → Once l → Once (take k l)
+once_first zero _ _ = tt
+once_first (suc _) [] _ = tt
+once_first (suc k) (it ∷ rest) once = (all_first (Other it) k rest once.0, once_first k rest once.1)
+
+once_split : (k : ℕ) (l : List Locked) → Once l → All (λ it. All (Other it) (drop k l)) (take k l)
+once_split zero _ _ = tt
+once_split (suc _) [] _ = tt
+once_split (suc k) (it ∷ rest) once = (all_rest (Other it) k rest once.0, once_split k rest once.1)
+
+-- What was done before each lock: never less than before the one in front of it
+abbrev pub Rising : (low high : ℕ) → List Locked → Type 0
+Rising low high [] = low ≤ high
+Rising low high (it ∷ rest) = (low ≤ it.before) × Rising it.before high rest
+
+pub rising_more : (low high more : ℕ) (l : List Locked) → high ≤ more → Rising low high l → Rising low more l
+rising_more low high more [] less rises = omega only (less, rises)
+rising_more _ high more (it ∷ rest) less rises = (rises.0, rising_more it.before high more rest less rises.1)
+
+pub rising_end : (low : ℕ) (l : List Locked) (new : Locked) → Rising low new.before l → Rising low new.before (l ++ [ new ])
+rising_end low [] new rises = (rises, omega)
+rising_end _ (it ∷ rest) new rises = (rises.0, rising_end it.before rest new rises.1)
+
+abbrev pub no_lock : Locked
+no_lock = record { table = 0; id = 0; mode = 0; before = 0 }
+
+pub rising_below : (low high j : ℕ) (l : List Locked) → Rising low high l → j < length l → (get_or l j no_lock).before ≤ high
+rising_below _ _ _ [] _ there = absurd omega
+rising_below _ high zero (it ∷ rest) rises _ = low_high it.before rest rises.1
+  where
+    low_high : (low : ℕ) (l : List Locked) → Rising low high l → low ≤ high
+    low_high _ [] rises = rises
+    low_high _ (it ∷ rest) rises = let more = low_high it.before rest rises.1 in omega only (more, rises.0)
+rising_below _ high (suc j) (it ∷ rest) rises there = rising_below it.before high j rest rises.1 omega
+
+rising_first : (low high most j : ℕ) (l : List Locked) → Rising low high l → j < length l → (get_or l j no_lock).before ≤ most
+    → Rising low most (take (suc j) l)
+rising_first _ _ _ _ [] _ there _ = absurd omega
+rising_first _ _ _ zero (_ ∷ _) rises _ less = (rises.0, less)
+rising_first _ high most (suc j) (it ∷ rest) rises there less = (rises.0, rising_first it.before high most j rest rises.1 omega less)
+
+-- ---- Everything that is held, and everything that is noted
+
+abbrev pub Places : Type 0
+Places = (t w : ℕ) → List Held
+
+abbrev pub places : RowLocks → Places
+places all t w = held_at t w all
+
+abbrev pub Has : (xid : ℕ) → Places → Locked → Type 0
+Has xid at it = In (entry xid it.id it.mode) (at it.table (way_of it.id))
+
+-- This transaction has noted this lock.
+abbrev pub Owns : (t w : ℕ) → Held → Active → Type 0
+Owns t w held mine = (mine.xid ≡ held.owner) × Any (Is t w held) mine.locked
+
+pub record Notes (at : Places) (mine : Active) : Type 0 where
+  pub there : All (Has mine.xid at) mine.locked
+  pub once : Once mine.locked
+  pub rises : Rising 0 (length mine.ops) mine.locked
+
+pub record Rows_held (active : List Active) (at : Places) : Type 0 where
+  pub apart : (t w : ℕ) → Compatible (at t w)
+  pub noted : (t w : ℕ) (held : Held) → In held (at t w) → Any (Owns t w held) active
+  pub each : All (Notes at) active
+
+no_notes : (at : Places) (mine : Active) → mine.locked ≡ [] → Notes at mine
+no_notes at mine none_ = record {
+  there = rw none_ tt; once = rw none_ tt; rises = rw none_ omega;
+}
+
+fewer_compatible : (old new : List Held) → ((held : Held) → In held new → In held old) → Compatible old → Compatible new
+fewer_compatible _ _ from fine a b in_a in_b = fine a b (from a in_a) (from b in_b)
+
+mod _ (active : List Active) (i : ℕ) (mine : Active) (here : get_elem? active i ≡ some mine) where
+  -- It changes in something else, or does more.
+  pub held_same : (other : Active) (at : Places) → other.xid ≡ mine.xid → other.locked ≡ mine.locked → length mine.ops ≤ length other.ops
+      → Rows_held active at → Rows_held (set active i other) at
+  held_same other at own locks more was = record {
+    apart = was.apart;
+    noted = λ t w held is. any_set (Owns t w held) active i mine other here
+      (λ owns. (own ∙ owns.0, subst (Any (Is t w held)) (sym locks) owns.1)) (was.noted t w held is);
+    each = all_set (Notes at) active i other was.each (
+      let mine_ = all_at (Notes at) active i mine here was.each in record {
+        there = subst (λ xid. All (Has xid at) other.locked) (sym own) (subst (All (Has mine.xid at)) (sym locks) mine_.there);
+        once = subst Once (sym locks) mine_.once;
+        rises = rising_more 0 (length mine.ops) (length other.ops) other.locked more
+          (subst (Rising 0 (length mine.ops)) (sym locks) mine_.rises);
+      });
+  }
+
+  -- It gets one more.
+  mod _ (at : Places) (table id mode : ℕ) (free : blocker mine.xid id mode (at table (way_of id)) ≡ none)
+      (new : holds mine.xid id mode (at table (way_of id)) ≡ false) (was : Rows_held active at) where
+    abbrev lock : Locked
+    lock = record { table = table; id = id; mode = mode; before = length mine.ops }
+
+    abbrev more : Active
+    more = record mine { locked = mine.locked ++ [ lock ] }
+
+    abbrev after_it : Places
+    after_it t w = cond (here_is t w table id) (tried mine.xid id mode (at t w)) (at t w)
+
+    stays : (t w : ℕ) (held : Held) → In held (at t w) → In held (after_it t w)
+    stays t w held is = by_bool (here_is t w table id)
+        (λ b. rw b (tried_keeps mine.xid id mode (at t w) held is)) λ b. rw b is
+
+    mine_now : Notes at mine
+    mine_now = all_at (Notes at) active i mine here was.each
+
+    granted : Has mine.xid after_it lock
+    granted =
+        let b : here_is table (way_of id) table id ≡ true = grind in
+        rw b (held_in mine.xid id mode (tried mine.xid id mode (at table (way_of id)))
+          (granted_holds_it mine.xid id mode (at table (way_of id)) free))
+
+    comes_from : (t w : ℕ) (held : Held) → here_is t w table id ≡ true → In held (tried mine.xid id mode (at t w))
+        → In held (at t w) ⊎ (entry mine.xid id mode ≡ held)
+    comes_from t w held b is =
+        let t_is : table ≡ t = grind only b in
+        let w_is : way_of id ≡ w = grind only b in
+        let clear : blocker mine.xid id mode (at t w) ≡ none = subst (λ w. blocker mine.xid id mode (at t w) ≡ none) w_is
+              (subst (λ t. blocker mine.xid id mode (at t (way_of id)) ≡ none) t_is free) in
+        recorded_from mine.xid id mode (at t w) held
+          (subst (In held) (ap (λ b. after mine.xid id mode b (at t w)) clear) is)
+
+    pub held_more : Rows_held (set active i more) after_it
+    held_more = record {
+      apart = λ t w. by_bool (here_is t w table id)
+        (λ b. rw b (tried_compatible mine.xid id mode (at t w) (was.apart t w))) λ b. rw b (was.apart t w);
+      noted = λ t w held is.
+        let old = λ (is : In held (at t w)). any_set (Owns t w held) active i mine more here
+              (λ owns. (owns.0, any_front (Is t w held) mine.locked [ lock ] owns.1)) (was.noted t w held is) in
+        by_bool (here_is t w table id)
+          (λ b. elim (comes_from t w held b (rw b at is)) [
+            | inl before ↦ old before
+            | inr is_it ↦ any_there (Owns t w held) active i mine more here (ap (λ (it : Held). it.owner) is_it,
+                any_last (Is t w held) mine.locked lock
+                  (grind only b, grind only b, ap (λ (it : Held). it.object) is_it, ap (λ (it : Held). it.mode) is_it))
+          ])
+          (λ b. old (rw b at is));
+      each = all_set (Notes after_it) active i more
+        (all_map (Notes at) (Notes after_it) (λ it notes. record {
+          there = all_map (Has it.xid at) (Has it.xid after_it)
+            (λ lock. stays lock.table (way_of lock.id) (entry it.xid lock.id lock.mode)) it.locked notes.there;
+          once = notes.once; rises = notes.rises;
+        }) active was.each)
+        (record {
+          there = all_append (Has mine.xid after_it) mine.locked [ lock ]
+            (all_map (Has mine.xid at) (Has mine.xid after_it)
+              (λ lock. stays lock.table (way_of lock.id) (entry mine.xid lock.id lock.mode)) mine.locked mine_now.there) (granted, tt);
+          once = once_end mine.locked lock mine_now.once (all_map (Has mine.xid at) (λ it. Other it lock)
+            (λ it has same. absurd (true_not_false (sym (holds_of mine.xid id mode (at table (way_of id))
+              (subst (λ t. In (entry mine.xid id mode) (at t (way_of id))) same.0
+                (subst (λ id. In (entry mine.xid id mode) (at it.table (way_of id))) same.1
+                  (subst (λ mode. In (entry mine.xid it.id mode) (at it.table (way_of it.id))) same.2 has)))) ∙ new)))
+            mine.locked mine_now.there);
+          rises = rising_end 0 mine.locked lock mine_now.rises;
+        });
+    }
+
+  -- It gives back.
+  mod _ (all : RowLocks) (ascending : Ascending (xids active)) (was : Rows_held active (places all)) where
+    others : All (λ (it : Active). it.xid ≢ mine.xid) (remove_at i active)
+    others = others_apart active i mine ascending here
+
+    abbrev gone : RowLocks
+    gone = free_rows mine.xid mine.locked all
+
+    left : All (Notes (places gone)) (remove_at i active)
+    left = all_both (λ (it : Active). it.xid ≢ mine.xid) (Notes (places all)) (Notes (places gone))
+        (λ it differ notes. record {
+          there = all_map (Has it.xid (places all)) (Has it.xid (places gone))
+            (λ lock has. rows_keep mine.xid lock.table (way_of lock.id) (entry it.xid lock.id lock.mode) differ mine.locked all has)
+            it.locked notes.there;
+          once = notes.once; rises = notes.rises;
+        }) (remove_at i active) others (all_remove (Notes (places all)) active i was.each)
+
+    left_noted : (t w : ℕ) (held : Held) → In held (held_at t w gone) → Any (Owns t w held) (remove_at i active)
+    left_noted t w held is =
+        let (old, not_its) = rows_from mine.xid t w held mine.locked all is in
+        any_remove (Owns t w held) active i mine here (λ owns. not_its owns.1 (sym owns.0)) (was.noted t w held old)
+
+    left_apart : (t w : ℕ) → Compatible (held_at t w gone)
+    left_apart t w = fewer_compatible (held_at t w all) (held_at t w gone)
+        (λ held is. (rows_from mine.xid t w held mine.locked all is).0) (was.apart t w)
+
+    pub held_left : Rows_held (remove_at i active) (places gone)
+    held_left = record { apart = left_apart; noted = left_noted; each = left }
+
+    pub held_failed : (other : Active) → other.locked ≡ [] → Rows_held (set active i other) (places gone)
+    held_failed other none_ = record {
+      apart = left_apart;
+      noted = λ t w held is. any_put (Owns t w held) active i other (left_noted t w held is);
+      each = all_put (Notes (places gone)) active i other left (no_notes (places gone) other none_);
+    }
+
+    mod _ (k : ℕ) (other : Active) (own : other.xid ≡ mine.xid) (locks : other.locked ≡ take k mine.locked)
+        (rises : Rising 0 (length other.ops) (take k mine.locked)) where
+      abbrev since : List Locked
+      since = drop k mine.locked
+
+      abbrev back : RowLocks
+      back = free_each mine.xid since all
+
+      mine_was : Notes (places all) mine
+      mine_was = all_at (Notes (places all)) active i mine here was.each
+
+      its_own : All (Has mine.xid (places back)) (take k mine.locked)
+      its_own = all_both (Has mine.xid (places all)) (λ it. All (Other it) since) (Has mine.xid (places back))
+          (λ it has apart. each_keeps mine.xid it.table (way_of it.id) (entry mine.xid it.id it.mode) since all has
+            (all_map (Other it) (Not_this mine.xid it.table (way_of it.id) (entry mine.xid it.id it.mode))
+              (λ later other is. absurd (other (sym is.0, sym is.2, sym is.3))) since apart))
+          (take k mine.locked) (all_first (Has mine.xid (places all)) k mine.locked mine_was.there) (once_split k mine.locked mine_was.once)
+
+      pub held_back : Rows_held (set active i other) (places back)
+      held_back = record {
+        apart = λ t w. fewer_compatible (held_at t w all) (held_at t w back)
+          (λ held is. (each_from mine.xid t w held since all is).0) (was.apart t w);
+        noted = λ t w held is.
+          let (old, not_since) = each_from mine.xid t w held since all is in
+          any_set (Owns t w held) active i mine other here
+            (λ owns. (own ∙ owns.0, subst (Any (Is t w held)) (sym locks) (elim (any_split (Is t w held) k mine.locked owns.1) [
+              | inl front ↦ front
+              | inr later ↦ absurd (never since (any_with (Is t w held) (Not_this mine.xid t w held) since later not_since) (sym owns.0))
+            ]))) (was.noted t w held old);
+        each = all_put (Notes (places back)) active i other
+          (all_both (λ (it : Active). it.xid ≢ mine.xid) (Notes (places all)) (Notes (places back))
+            (λ it differ notes. record {
+              there = all_map (Has it.xid (places all)) (Has it.xid (places back))
+                (λ lock has. each_keeps mine.xid lock.table (way_of lock.id) (entry it.xid lock.id lock.mode) since all has
+                  (all_true (Not_this mine.xid lock.table (way_of lock.id) (entry it.xid lock.id lock.mode)) (λ _ _. differ) since))
+                it.locked notes.there;
+              once = notes.once; rises = notes.rises;
+            }) (remove_at i active) others (all_remove (Notes (places all)) active i was.each))
+          (record {
+            there = subst (λ xid. All (Has xid (places back)) other.locked) (sym own)
+              (subst (All (Has mine.xid (places back))) (sym locks) its_own);
+            once = subst Once (sym locks) (once_first k mine.locked mine_was.once);
+            rises = subst (Rising 0 (length other.ops)) (sym locks) rises;
+          });
+      }
+        where
+          never : (l : List Locked) → {t w : ℕ} {held : Held}
+              → Any (λ it. Is t w held it × Not_this mine.xid t w held it) l → held.owner ≢ mine.xid
+          never [] is = absurd is
+          never (_ ∷ _) (inl both) = both.1 both.0
+          never (_ ∷ rest) (inr later) = never rest later
+
+-- ---- What `undo_to` leaves noted
+
+mod _ (mark : ℕ) (locked : List Locked) where
+  abbrev pub Last_kept : (n k : ℕ) → Type 0
+  Last_kept n k = (k ≡ 0) ⊎ ((j : ℕ) × (k ≡ suc j) × (j < n) × (came_before mark j (get_or locked j no_lock) ≡ true))
+
+  pub last_kept : (n : ℕ) → Last_kept n (still mark n locked)
+  last_kept zero = inl refl
+  last_kept (suc n) = by_bool (came_before mark n (get_or locked n no_lock))
+      (λ is. rw is (inr (n, refl, omega, is)))
+      (λ isnt. rw isnt (elim (last_kept n) [
+        | inl none_ ↦ inl none_
+        | inr (j, is, there, before) ↦ inr (j, is, omega, before)
+      ]))
+
+  pub rises_back : (done : List Op) → Rising 0 (length done) locked
+      → Rising 0 (length (take (mark - length (kept_locks mark locked)) done)) (kept_locks mark locked)
+  rises_back done rises = go (still mark (length locked) locked) (last_kept (length locked))
+    where
+      go : (k : ℕ) → Last_kept (length locked) k → Rising 0 (length (take (mark - length (take k locked)) done)) (take k locked)
+      go _ (inl none_) = rw none_ omega
+      go _ (inr (j, is, there, before)) =
+          let long : length (take (suc j) locked) ≡ suc j = length-take_of_le (suc j) locked omega in
+          let low = rising_below 0 (length done) j locked rises there in
+          rw (is, long, length-take (mark - suc j) done)
+            (rising_first 0 (length done) _ j locked rises there (grind only (before, low)))
+
+-- ---- Every call keeps it
+
+abbrev pub Row_locks_fit : Db → Type 0
+Row_locks_fit db = Rows_held db.active (places db.row_locks)
+
+same_places : (active : List Active) {old new : Places} → ((t w : ℕ) → new t w ≡ old t w) → Rows_held active old → Rows_held active new
+same_places active same = subst (Rows_held active) (λ i t w. sym (same t w) i)
+
+not_new : (xid table id mode : ℕ) (all : RowLocks) → row_is_new xid table id mode all ≡ false
+    → tried xid id mode (held_at table (way_of id) all) ≡ held_at table (way_of id) all
+not_new xid table id mode all is = go (blocker xid id mode there) refl
+  where
+    there : List Held
+    there = held_at table (way_of id) all
+    go : (b : Option ℕ) → blocker xid id mode there ≡ b → tried xid id mode there ≡ there
+    go (some other) blocked = blocked_keeps xid id mode there other blocked
+    go none free =
+        let had : holds xid id mode there ≡ true = grind only (rw free at is) in
+        ap (λ b. after xid id mode b there) free ∙ ap (λ b. cond b there (there ++ [ entry xid id mode ])) had
+
+asked_same : (xid table id mode : ℕ) (all : RowLocks) → row_is_new xid table id mode all ≡ false
+    → (t w : ℕ) → held_at t w (row_tried xid table id mode all) ≡ held_at t w all
+asked_same xid table id mode all is t w = tried_at t w xid table id mode all
+    ∙ by_bool (here_is t w table id)
+      (λ b. rw b (
+        let t_is : table ≡ t = grind only b in
+        let w_is : way_of id ≡ w = grind only b in
+        subst (λ w. tried xid id mode (held_at t w all) ≡ held_at t w all) w_is
+          (subst (λ t. tried xid id mode (held_at t (way_of id) all) ≡ held_at t (way_of id) all) t_is (not_new xid table id mode all is))))
+      (λ b. rw b refl)
+
+did_more : (at xid : ℕ) (op : Op) (db : Db) → At at xid db.active → Row_locks_fit db
+    → Rows_held (changed_at at (noted op) db.active) (places db.row_locks)
+did_more at xid op db it was = subst (λ active. Rows_held active (places db.row_locks))
+    (sym (changed_is (noted op) db.active at it.mine it.here))
+    (held_same db.active at it.mine it.here (noted op it.mine) (places db.row_locks) refl refl
+      (omega only (length-append it.mine.ops [ op ])) was)
+
+keeps_held : (old : List ℕ) → Keeps Row_locks_fit old
+keeps_held old = record {
+  waits = λ _ _ was. was;
+  asks = λ xid table id mode db is was. same_places db.active (asked_same xid table id (strength mode) db.row_locks is) was;
+  takes = λ at table id mode mine db here free new was.
+      same_places (set db.active at (locking table id (strength mode) mine)) (λ t w. tried_at t w mine.xid table id (strength mode) db.row_locks)
+        (held_more db.active at mine here (places db.row_locks) table id (strength mode) free new was);
+  locks = λ _ _ _ was. was;
+  logs = λ _ _ was. was;
+  leaves = λ at mine db running here was. held_left db.active at mine here db.row_locks running.ascending was;
+  fails = λ at mine db running here was. held_failed db.active at mine here db.row_locks running.ascending was (failed mine) refl;
+  stops = λ at mine db here was. held_same db.active at mine here (stopped mine) (places db.row_locks) refl refl omega was;
+  settles = λ _ _ _ _ _ _ was. was;
+  inserts = λ xid table at row db w _ _ was. did_more at xid (Put table (table_at table db).next_id row) db w.it was;
+  updates = λ xid table at id _ _ row db aim _ _ was. did_more at xid (Put table id row) db aim.writing.it was;
+  deletes = λ xid table at id _ _ db aim _ was. did_more at xid (Gone table id) db aim.writing.it was;
+}
+
+-- CREATE TABLE and CREATE INDEX leave the transactions and their locks alone.
+abbrev pub Same_work : Db → Db → Type 0
+Same_work db after = (after.active ≡ db.active) × (after.status ≡ db.status) × (after.row_locks ≡ db.row_locks)
+
+pub create_table_same : (columns : ℕ) (db : Db) → Same_work db (create_table columns db).0
+create_table_same columns db = go (append_ops (ops_bytes [ AddTable columns ]) db) (append_ops_is [ AddTable columns ] db)
+  where
+    go : (step : Db × Bool) → Logged [ AddTable columns ] db step
+        → Same_work db (cond {A = Db × Option ℕ} step.1
+          (with_tables (step.0.tables ++ [ new_table columns ]) step.0, some (length db.tables)) (step.0, none)).0
+    go _ refused_it = (refl, refl, refl)
+    go _ (wrote _ _ _) = (refl, refl, refl)
+
+pub create_index_same : (table : ℕ) (columns : List ℕ) (unique : Bool) (db : Db) → Same_work db (create_index table columns unique db).0
+create_index_same table columns unique db = by_bool
+    (leb (length db.tables) table || (eqb (length columns) 0 || not (all_under (table_at table db).columns columns)))
+    (λ is. rw is (refl, refl, refl))
+    (λ isnt. rw isnt (by_option (λ (it : Db × Outcome). Same_work db it.0) _ _ (blocker 0 table BUILDING db.locks)
+      (by_bool first.1
+        (λ is. rw is (go (append_ops (ops_bytes [ op ]) free) (append_ops_is [ op ] free)))
+        (λ isnt. rw isnt (refl, refl, refl)))
+      (λ _. (refl, refl, refl))))
+  where
+    op : Op
+    op = AddIndex table unique columns
+    free : Db
+    free = with_locks (released 0 (tried 0 table BUILDING db.locks)) db
+    first : Tree × Bool
+    first = cond unique (fill_unique db.status (table_at table db).records columns []) ([], true)
+    tree : Tree
+    tree = fill (table_at table db).records columns first.0
+    go : (step : Db × Bool) → Logged [ op ] free step
+        → Same_work db (cond {A = Db × Outcome} step.1
+          (with_tables (changed table (with_index columns unique tree) step.0.tables) step.0, Done) (step.0, BadInput)).0
+    go _ refused_it = (refl, refl, refl)
+    go _ (wrote _ _ _) = (refl, refl, refl)
+
+same_fit : (db after : Db) → Same_work db after → Row_locks_fit db → Row_locks_fit after
+same_fit db after same was = subst (λ active. Rows_held active (places after.row_locks)) (sym same.0)
+    (subst (λ all. Rows_held db.active (places all)) (sym same.2) was)
+
+step_held : (db after : Db) → Reach db → Call db after → Row_locks_fit db → Row_locks_fit after
+step_held db after reach call was = go after call
+  where
+    story : Truth db
+    story = reach_truth db reach
+    good : Good db.tables
+    good = reach_good db reach
+    keeps : Keeps Row_locks_fit db.log
+    keeps = keeps_held db.log
+    go : (after : Db) → Call db after → Row_locks_fit after
+    go _ (Begin repeatable) = record {
+      apart = was.apart;
+      noted = λ t w held is. any_front (Owns t w held) db.active [ begun repeatable db ] (was.noted t w held is);
+      each = all_append (Notes (places db.row_locks)) db.active [ begun repeatable db ] was.each
+          (no_notes (places db.row_locks) (begun repeatable db) refl, tt);
+    }
+    go _ (Hold xid on _) = hold_cases Row_locks_fit xid on db was λ at mine here _ _ _.
+        held_same db.active at mine here (holding on db mine) (places db.row_locks) refl refl omega was
+    go _ (Mark xid _) = mark_cases Row_locks_fit xid db was λ at mine here _.
+        held_same db.active at mine here (marking mine) (places db.row_locks) refl refl omega was
+    go _ (UndoTo xid to _ _) = undo_cases Row_locks_fit xid to db was λ at mine here _ _.
+        let first = to - length (kept_locks to mine.locked) in
+        held_back db.active at mine here db.row_locks story.running.ascending was (still to (length mine.locked) mine.locked)
+          (resumed first to mine) refl refl
+          (rises_back to mine.locked mine.ops (all_at (Notes (places db.row_locks)) db.active at mine here was.each).rises)
+    go _ (Insert xid table row _ _ _) = insert_keeps Row_locks_fit db.log keeps xid table row db good story was
+    go _ (Updates xid table id row _ _ _ _) = update_keeps Row_locks_fit db.log keeps xid table id row db good story was
+    go _ (Delete xid table id _ _ _) = delete_keeps Row_locks_fit db.log keeps xid table id db good story was
+    go _ (Lock xid table id mode waits _ _ _) = lock_keeps Row_locks_fit db.log keeps xid table id mode waits db story was
+    go _ (Commit xid _) = commit_keeps Row_locks_fit db.log keeps xid db story was
+    go _ (Abort xid _) = abort_keeps Row_locks_fit db.log keeps xid db story was
+    go _ Vacuum = was
+    go _ (CreateTable columns _) = same_fit db (create_table columns db).0 (create_table_same columns db) was
+    go _ (CreateIndex table columns unique _ _ _) =
+        same_fit db (create_index table columns unique db).0 (create_index_same table columns unique db) was
+
+nothing_held : Rows_held [] (places [])
+nothing_held = record {
+  apart = λ _ _ _ _ is _ _ _. absurd is;
+  noted = λ _ _ _ is. absurd is;
+  each = tt;
+}
+
+-- A crash ends every transaction, so recovery starts with no locks.
+pub rows_held : (db : Db) → Reach db → Row_locks_fit db
+rows_held = by_call Row_locks_fit nothing_held
+    (λ bytes.
+      let is = kept (recover_keeps bytes).0 (recover bytes).0 (recover_keeps bytes).1 in
+      subst (λ all. Rows_held (recover bytes).0.active (places all)) (sym is.row_locks)
+        (subst (λ active. Rows_held active (places [])) (sym is.active) nothing_held))
+    step_held
+
+-- ---- What it means
+
+-- Two open transactions never hold one row in modes that conflict.
+pub one_holder : (db : Db) → Reach db
+    → (i j : ℕ) (one two : Active) → get_elem? db.active i ≡ some one → get_elem? db.active j ≡ some two → one.xid ≢ two.xid
+    → (p q : ℕ) (its other : Locked) → get_elem? one.locked p ≡ some its → get_elem? two.locked q ≡ some other
+    → its.table ≡ other.table → its.id ≡ other.id
+    → conflicts its.mode other.mode ≡ false
+one_holder db reach i j one two is_one is_two differ p q its other is_its is_other same_table same_id =
+    let at = places db.row_locks in
+    let fit = rows_held db reach in
+    let first = all_at (Has one.xid at) one.locked p its is_its (all_at (Notes at) db.active i one is_one fit.each).there in
+    let second = all_at (Has two.xid at) two.locked q other is_other (all_at (Notes at) db.active j two is_two fit.each).there in
+    fit.apart its.table (way_of its.id) (entry one.xid its.id its.mode) (entry two.xid other.id other.mode) first
+      (subst (λ t. In (entry two.xid other.id other.mode) (at t (way_of its.id))) (sym same_table)
+        (subst (λ id. In (entry two.xid other.id other.mode) (at other.table (way_of id))) (sym same_id) second)) differ same_id
+
+-- It has noted a lock on this row that stands in the way of `mode`.
+abbrev pub Stands_in : (table id : ℕ) → RowMode → Active → Type 0
+Stands_in table id mode mine =
+    Any (λ (it : Locked). (it.table ≡ table) × (it.id ≡ id) × (conflicts it.mode (strength mode) ≡ true)) mine.locked
+
+-- Whoever has to wait for a row waits for another open transaction that stands in the way.
+pub waits_for : (db : Db) → Reach db → (xid table id : ℕ) (mode : RowMode) (holder : ℕ)
+    → row_blocker xid table id (strength mode) db.row_locks ≡ some holder
+    → (holder ≢ xid) × Any (λ (it : Active). (it.xid ≡ holder) × Stands_in table id mode it) db.active
+waits_for db reach xid table id mode holder is =
+    let (held, there, owner, other, object, stands) = blocker_real xid id (strength mode) (row_locks_at table id db.row_locks) holder is in
+    (other, any_map (Owns table (way_of id) held) (λ (it : Active). (it.xid ≡ holder) × Stands_in table id mode it)
+      (λ mine owns. (owns.0 ∙ owner, any_map (Is table (way_of id) held)
+        (λ (it : Locked). (it.table ≡ table) × (it.id ≡ id) × (conflicts it.mode (strength mode) ≡ true))
+        (λ it is. (is.0, is.2 ∙ object, ap (λ m. conflicts m (strength mode)) is.3 ∙ stands)) mine.locked owns.1))
+      db.active ((rows_held db reach).noted table (way_of id) held there))
+
+-- Whoever doesn't have to wait has nobody in the way.
+pub free_to_take : (db : Db) → Reach db → (xid table id : ℕ) (mode : RowMode)
+    → row_blocker xid table id (strength mode) db.row_locks ≡ none
+    → (i : ℕ) (mine : Active) → get_elem? db.active i ≡ some mine → mine.xid ≢ xid
+    → (p : ℕ) (it : Locked) → get_elem? mine.locked p ≡ some it → it.table ≡ table → it.id ≡ id
+    → conflicts it.mode (strength mode) ≡ false
+free_to_take db reach xid table id mode free i mine here differ p it is same_table same_id =
+    let at = places db.row_locks in
+    let has = all_at (Has mine.xid at) mine.locked p it is (all_at (Notes at) db.active i mine here (rows_held db reach).each).there in
+    blocker_none xid id (strength mode) (row_locks_at table id db.row_locks) free (entry mine.xid it.id it.mode)
+      (subst (λ t. In (entry mine.xid it.id it.mode) (at t (way_of id))) same_table
+        (subst (λ id. In (entry mine.xid it.id it.mode) (at it.table (way_of id))) same_id has)) differ same_id
+
+-- No lock outlives its transaction.
+pub held_by_open : (db : Db) → Reach db → (table id : ℕ) (held : Held) → In held (row_locks_at table id db.row_locks)
+    → Any (Owns table (way_of id) held) db.active
+held_by_open db reach table id held = (rows_held db reach).noted table (way_of id) held
+
+-- And a transaction has every lock that it notes, until it gives it back.
+pub has_noted : (db : Db) → Reach db → (i : ℕ) (mine : Active) → get_elem? db.active i ≡ some mine
+    → (p : ℕ) (it : Locked) → get_elem? mine.locked p ≡ some it
+    → holds mine.xid it.id it.mode (row_locks_at it.table it.id db.row_locks) ≡ true
+has_noted db reach i mine here p it is =
+    let at = places db.row_locks in
+    holds_of mine.xid it.id it.mode (row_locks_at it.table it.id db.row_locks)
+      (all_at (Has mine.xid at) mine.locked p it is (all_at (Notes at) db.active i mine here (rows_held db reach).each).there)

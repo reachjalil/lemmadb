@@ -83,6 +83,13 @@ released _ [] = []
 released owner (held ∷ rest) =
     cond (eqb held.owner owner) (released owner rest) (held ∷ released owner rest)
 
+-- The entries but this one, in their order.
+abbrev pub without_lock : (owner object mode : ℕ) → List Held → List Held
+without_lock _ _ _ [] = []
+without_lock owner object mode (held ∷ rest) =
+    cond (is_entry owner object mode held) (without_lock owner object mode rest)
+      (held ∷ without_lock owner object mode rest)
+
 abbrev pub In : Held → List Held → Type 0
 In _ [] = ⊥
 In held (other ∷ rest) = (other ≡ held) ⊎ In held rest

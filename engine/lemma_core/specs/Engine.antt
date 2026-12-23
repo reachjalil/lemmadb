@@ -1,7 +1,7 @@
 -- Transactions over the tables. Each function here is one call of `Db`, and gives the database after
 -- it and the answer.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌
 from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
 from Rattle.lemma_lock.types use Held
 from Rattle.lemma_mvcc.specs use horizon, state
@@ -10,14 +10,18 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame, recover as recovered_frames
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.RowLock use
+    RowLocks, free_rows, free_since, kept_locks, row_blocker, row_is_new, row_tried, strength
+pub from Rattle.lemma_core.specs.RowLock use changed_at
 from Rattle.lemma_core.specs.Table use
     all_under, apply_all, can_apply_all, changed, fill, fill_unique, has_null, ids_with, index_row,
-    key_bytes, key_of, new_table, no_record, remove_at, same_bytes, unindex_row, unique_allows,
+    key_bytes, key_of, new_table, no_record, remove_at, same_bytes, same_keys, unindex_row, unique_allows,
     vacuum_tables, versions_at, with_index, with_rows, with_versions
 from Rattle.lemma_core.types use
     Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Duplicate, Free, Gone,
-    Keyed, Missing, NoTransaction, Outcome, Put, RolledBack, Row, Table, TooLate, Wait,
-    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op
+    Keyed, KeyShare, Missing, NoKeyUpdate, NoTransaction, Outcome, Put, RolledBack, Row, Share, Table, TooLate,
+    Update, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op,
+    rowlock-Locked as Locked, rowlock-RowMode as RowMode
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, get_or, length, set, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -45,35 +49,26 @@ statuses db = db.status
 
 abbrev pub empty : Db
 empty = record {
-  tables = []; status = [ 2 ]; active = []; locks = []; waits = []; log = []; frames = 0
+  tables = []; status = [ 2 ]; active = []; locks = []; waits = []; log = []; frames = 0; row_locks = []
 }
 
 abbrev pub is_empty : Db → Type 0
 is_empty db = db ≡ empty
 
 abbrev pub with_tables : List Table → Db → Db
-with_tables tables db = record {
-  tables = tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
-  log = db.log; frames = db.frames
-}
+with_tables tables db = record db { tables = tables }
 
 abbrev pub with_active : List Active → Db → Db
-with_active active db = record {
-  tables = db.tables; status = db.status; active = active; locks = db.locks; waits = db.waits;
-  log = db.log; frames = db.frames
-}
+with_active active db = record db { active = active }
 
 abbrev pub with_waits : List (ℕ × ℕ) → Db → Db
-with_waits waits db = record {
-  tables = db.tables; status = db.status; active = db.active; locks = db.locks; waits = waits;
-  log = db.log; frames = db.frames
-}
+with_waits waits db = record db { waits = waits }
 
 abbrev pub with_locks : List Held → Db → Db
-with_locks locks db = record {
-  tables = db.tables; status = db.status; active = db.active; locks = locks; waits = db.waits;
-  log = db.log; frames = db.frames
-}
+with_locks locks db = record db { locks = locks }
+
+abbrev pub with_row_locks : RowLocks → Db → Db
+with_row_locks row_locks db = record db { row_locks = row_locks }
 
 -- ---- Transactions
 
@@ -112,45 +107,41 @@ snapshot_of at db = snapshot_for (get_elem? db.active at) db
 abbrev pub begun : (repeatable : Bool) → Db → Active
 begun repeatable db = record {
   xid = length db.status; repeatable = repeatable; held = false; failed = false; marked = false; stopped = false;
-  snapshot = fresh_snapshot (length db.status) db; ops = []
+  snapshot = fresh_snapshot (length db.status) db; ops = []; locked = []
 }
 
 abbrev pub begin : (repeatable : Bool) → Db → Db
-begin repeatable db = record {
-  tables = db.tables; status = db.status ++ [ 0 ]; active = db.active ++ [ begun repeatable db ];
-  locks = db.locks; waits = db.waits; log = db.log; frames = db.frames
-}
+begin repeatable db =
+    record db { status = db.status ++ [ 0 ]; active = db.active ++ [ begun repeatable db ] }
 
 -- Its status becomes final, and it holds and waits for nothing.
 abbrev pub settle : (outcome xid : ℕ) → Db → Db
-settle outcome xid db = record {
-  tables = db.tables; status = set db.status xid outcome; active = db.active;
-  locks = released xid db.locks; waits = without_waiter xid db.waits; log = db.log; frames = db.frames
+settle outcome xid db = record db {
+  status = set db.status xid outcome; locks = released xid db.locks; waits = without_waiter xid db.waits
 }
 
 abbrev pub undo : (xid : ℕ) → Db → Db
 undo = settle 2
 
 abbrev pub failed : Active → Active
-failed mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = true; marked = mine.marked;
-  stopped = mine.stopped; snapshot = mine.snapshot; ops = []
-}
+failed mine = record mine { failed = true; ops = []; locked = [] }
 
 -- It has a mark, so what it did stays until it goes back to one, or ends.
 abbrev pub stopped : Active → Active
-stopped mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed; marked = mine.marked;
-  stopped = true; snapshot = mine.snapshot; ops = mine.ops
-}
+stopped mine = record mine { stopped = true }
 
 abbrev pub stop : (at : ℕ) → Active → Db → Db
 stop at mine db = with_active (set db.active at (stopped mine)) (with_waits (without_waiter mine.xid db.waits) db)
 
+-- It is rolled back whole, and its rows are free.
+abbrev pub rolled : (at : ℕ) → Active → Db → Db
+rolled at mine db =
+    undo mine.xid (with_active (set db.active at (failed mine))
+      (with_row_locks (free_rows mine.xid mine.locked db.row_locks) db))
+
 abbrev pub fail_with : (at : ℕ) → Option Active → Db → Db
 fail_with _ none db = db
-fail_with at (some mine) db = cond mine.marked (stop at mine db)
-    (undo mine.xid (with_active (set db.active at (failed mine)) db))
+fail_with at (some mine) db = cond mine.marked (stop at mine db) (rolled at mine db)
 
 abbrev pub fail : (at : ℕ) → Db → Db
 fail at db = fail_with at (get_elem? db.active at) db
@@ -170,10 +161,8 @@ is_failed at db = elim (get_elem? db.active at) [
 
 -- A statement of READ COMMITTED gets one snapshot, or lets it go.
 abbrev pub holding : (on : Bool) → Db → Active → Active
-holding on db mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; held = on; failed = mine.failed; marked = mine.marked;
-  stopped = mine.stopped; snapshot = cond on (fresh_snapshot mine.xid db) mine.snapshot; ops = mine.ops
-}
+holding on db mine =
+    record mine { held = on; snapshot = cond on (fresh_snapshot mine.xid db) mine.snapshot }
 
 abbrev pub hold_with : (at : ℕ) → Option Active → (on : Bool) → Db → Db × Outcome
 hold_with _ none _ db = (db, NoTransaction)
@@ -228,15 +217,7 @@ abbrev pub table_at : ℕ → Db → Table
 table_at table db = get_or db.tables table (new_table 0)
 
 abbrev pub noted : Op → Active → Active
-noted op mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed; marked = mine.marked;
-  stopped = mine.stopped; snapshot = mine.snapshot; ops = mine.ops ++ [ op ]
-}
-
-abbrev pub changed_at : {A : Type 0} → ℕ → (A → A) → List A → List A
-changed_at _ _ [] = []
-changed_at zero change (x ∷ rest) = change x ∷ rest
-changed_at (suc i) change (x ∷ rest) = x ∷ changed_at i change rest
+noted op mine = record mine { ops = mine.ops ++ [ op ] }
 
 -- A table changes, and the transaction notes how to do it again.
 abbrev pub did : (at table : ℕ) → (Table → Table) → Op → Db → Db
@@ -247,7 +228,7 @@ abbrev pub made : (xid : ℕ) → List Value → Version
 made xid row = record { xmin = xid; xmax = 0; row = row }
 
 abbrev pub ended : (xid : ℕ) → Version → Version
-ended xid version = record { xmin = version.xmin; xmax = xid; row = version.row }
+ended xid version = record version { xmax = xid }
 
 -- ---- INSERT
 
@@ -270,6 +251,32 @@ insert_at_place xid table row at db =
 
 abbrev pub insert : (xid table : ℕ) → List Value → Db → Db × Outcome
 insert xid table row db = and_then (writer xid table db) (insert_at_place xid table row)
+
+-- ---- Row locks
+
+abbrev pub with_locked : List Locked → Active → Active
+with_locked locked mine = record mine { locked = locked }
+
+abbrev pub locking : (table id mode : ℕ) → Active → Active
+locking table id mode mine = with_locked
+    (mine.locked ++ [ record { table = table; id = id; mode = mode; before = length mine.ops } ]) mine
+
+-- The lock is noted if it is free and not there yet.
+abbrev pub take_row : (at xid table id : ℕ) → RowMode → Db → Db × Option ℕ
+take_row at xid table id mode db =
+    let how = strength mode in
+    (record db {
+      row_locks = row_tried xid table id how db.row_locks;
+      active = cond (row_is_new xid table id how db.row_locks) (changed_at at (locking table id how) db.active) db.active
+    }, row_blocker xid table id how db.row_locks)
+
+-- Goes on once the row is its own.
+abbrev pub if_taken : (at xid : ℕ) → Db × Option ℕ → (Db → Db × Outcome) → Db × Outcome
+if_taken _ _ (db, none) next = next db
+if_taken at xid (db, some holder) _ = wait at xid holder db
+
+abbrev pub taking : (at xid table id : ℕ) → RowMode → (Db → Db × Outcome) → Db → Db × Outcome
+taking at xid table id mode next db = if_taken at xid (take_row at xid table id mode db) next
 
 -- ---- UPDATE and DELETE
 
@@ -317,10 +324,21 @@ replace at xid table id row spot db =
     if_free at xid Duplicate (unique_allows db.status xid (table_at table db) (some id) row)
       (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db, Done)) db
 
+-- The version that the transaction is about to end
+abbrev pub old_row : (table : ℕ) → Spot → Db → List Value
+old_row table spot db =
+    (get_or (get_or (table_at table db).records spot.0 no_record).versions spot.1 no_version).row
+
+-- What an UPDATE takes: as long as the key stays, a foreign key doesn't mind.
+abbrev pub update_mode : (old row : List Value) → List Keyed → RowMode
+update_mode old row indexes = cond (same_keys old row indexes) NoKeyUpdate Update
+
 abbrev pub update_at_place : (xid table id : ℕ) → List Value → (at : ℕ) → Db → Db × Outcome
 update_at_place xid table id row at db =
     cond (eqb (length row) (table_at table db).columns)
-      (and_then (target at xid table id db) (replace at xid table id row))
+      (and_then (target at xid table id db) λ spot db.
+        taking at xid table id (update_mode (old_row table spot db) row (table_at table db).indexes)
+          (replace at xid table id row spot) db)
       (db, BadInput)
 
 abbrev pub update : (xid table id : ℕ) → List Value → Db → Db × Outcome
@@ -328,10 +346,70 @@ update xid table id row db = and_then (writer xid table db) (update_at_place xid
 
 abbrev pub delete_at_place : (xid table id : ℕ) → (at : ℕ) → Db → Db × Outcome
 delete_at_place xid table id at db = and_then (target at xid table id db)
-    λ spot db. (did at table (end_version xid spot) (Gone table id) db, Done)
+    λ spot. taking at xid table id Update (λ db. (did at table (end_version xid spot) (Gone table id) db, Done))
 
 abbrev pub delete : (xid table id : ℕ) → Db → Db × Outcome
 delete xid table id db = and_then (writer xid table db) (delete_at_place xid table id)
+
+-- ---- SELECT FOR UPDATE and its weaker forms
+
+abbrev pub is_key_share : RowMode → Bool
+is_key_share KeyShare = true
+is_key_share Share = false
+is_key_share NoKeyUpdate = false
+is_key_share Update = false
+
+-- What is committed by now, or its own, still has this row's keys.
+abbrev pub key_stays : (old : List Value) → List Version → Option ℕ → List Keyed → Bool
+key_stays _ _ none _ = false
+key_stays old versions (some now) indexes = same_keys old (get_or versions now no_version).row indexes
+
+abbrev pub lock_seen : (xid : ℕ) → RowMode → List Version → Option ℕ → List Keyed → Db → Option Verdict
+lock_seen _ _ _ none _ _ = none
+lock_seen xid mode versions (some seen) indexes db =
+    let old = get_or versions seen no_version in
+    some (cond (is_key_share mode
+          && key_stays old.row versions (seen_version db.status (fresh_snapshot xid db) versions) indexes)
+      Free (may_end db.status xid old.xmax))
+
+-- What the row's versions say about locking it. Who holds it, `take_row` says.
+abbrev pub may_lock : (at xid table id : ℕ) → RowMode → Db → Option Verdict
+may_lock at xid table id mode db =
+    let it = table_at table db in
+    let versions = versions_at it.records (find id (ids it.records)) in
+    lock_seen xid mode versions (seen_version db.status (snapshot_of at db) versions) it.indexes db
+
+-- It waits, or only hears who is in the way.
+abbrev pub in_the_way : (at xid : ℕ) → (waits : Bool) → (holder : ℕ) → Db → Db × Outcome
+in_the_way at xid waits holder db = cond waits (wait at xid holder db) (db, Blocked holder)
+
+abbrev pub lock_taken : (at xid : ℕ) → (waits : Bool) → Db × Option ℕ → Db × Outcome
+lock_taken _ _ _ (db, none) = (db, Done)
+lock_taken at xid waits (db, some holder) = in_the_way at xid waits holder db
+
+abbrev pub lock_if : (at xid table id : ℕ) → RowMode → (waits : Bool) → Option Verdict → Db → Db × Outcome
+lock_if _ _ _ _ _ _ none db = (db, Missing)
+lock_if at xid table id mode waits (some Free) db = lock_taken at xid waits (take_row at xid table id mode db)
+lock_if at xid _ _ _ waits (some (Wait holder)) db = in_the_way at xid waits holder db
+lock_if at _ _ _ _ _ (some TooLate) db = (fail at db, Conflict)
+
+abbrev pub lock_at_place : (xid table id : ℕ) → RowMode → (waits : Bool) → (at : ℕ) → Db → Db × Outcome
+lock_at_place xid table id mode waits at db =
+    lock_if at xid table id mode waits (may_lock at xid table id mode db) db
+
+-- As `writer`, without the lock on the table
+abbrev pub locker_at : Option ℕ → (xid table : ℕ) → Db → Db × Place
+locker_at none _ _ db = (db, Err NoTransaction)
+locker_at (some at) xid table db =
+    cond (is_failed at db) (db, Err NoTransaction)
+    (cond (is_held at db || leb (length db.tables) table) (db, Err BadInput)
+      (with_waits (without_waiter xid db.waits) db, Ok at))
+
+abbrev pub locker : (xid table : ℕ) → Db → Db × Place
+locker xid table db = locker_at (active_at xid db.active) xid table db
+
+abbrev pub lock : (xid table id : ℕ) → RowMode → (waits : Bool) → Db → Db × Outcome
+lock xid table id mode waits db = and_then (locker xid table db) (lock_at_place xid table id mode waits)
 
 -- ---- Reading
 
@@ -431,10 +509,7 @@ rows_through status snap table keyed key = cond (has_null key) []
 
 abbrev pub append : List ℕ → Db → Db × Bool
 append payload db = cond (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
-    (record {
-      tables = db.tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
-      log = db.log ++ frame (suc db.frames) payload; frames = suc db.frames
-    }, true)
+    (record db { log = db.log ++ frame (suc db.frames) payload; frames = suc db.frames }, true)
     (db, false)
 
 abbrev pub append_ops : Option (List ℕ) → Db → Db × Bool
@@ -461,32 +536,53 @@ abbrev pub commit_logged : (at xid : ℕ) → Db × Bool → Db × Outcome
 commit_logged at xid (db, true) = (leave at (settle 1 xid db), Done)
 commit_logged at xid (db, false) = (leave at (undo xid db), RolledBack)
 
+abbrev pub locked_at : ℕ → List Active → List Locked
+locked_at at active = elim (get_elem? active at) [
+  | none ↦ []
+  | some mine ↦ mine.locked
+]
+
+-- The rows that it has locked are free.
+abbrev pub let_go : (at xid : ℕ) → Db → Db
+let_go at xid db = with_row_locks (free_rows xid (locked_at at db.active) db.row_locks) db
+
+abbrev pub commit_free : (at xid : ℕ) → Db → Db × Outcome
+commit_free at xid db =
+    cond (is_failed at db) (leave at (undo xid db), RolledBack) (commit_logged at xid (logged at db))
+
 abbrev pub commit : (xid : ℕ) → Db → Db × Outcome
 commit xid db = elim (active_at xid db.active) [
   | none ↦ (db, NoTransaction)
-  | some at ↦ cond (is_failed at db) (leave at (undo xid db), RolledBack) (commit_logged at xid (logged at db))
+  | some at ↦ commit_free at xid (let_go at xid db)
 ]
 
 abbrev pub abort : (xid : ℕ) → Db → Db × Outcome
 abort xid db = elim (active_at xid db.active) [
   | none ↦ (db, NoTransaction)
-  | some at ↦ (leave at (undo xid db), Done)
+  | some at ↦ (leave at (undo xid (let_go at xid db)), Done)
 ]
 
 -- ---- SAVEPOINT and ROLLBACK TO
 
 abbrev pub marking : Active → Active
-marking mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; held = mine.held; failed = mine.failed; marked = true;
-  stopped = mine.stopped; snapshot = mine.snapshot; ops = mine.ops
-}
+marking mine = record mine { marked = true }
+
+-- How far it is: its changes and its row locks
+abbrev pub reached_by : Active → ℕ
+reached_by mine = length mine.ops + length mine.locked
+
+abbrev pub reached : (at : ℕ) → Db → ℕ
+reached at db = elim (get_elem? db.active at) [
+  | none ↦ 0
+  | some mine ↦ reached_by mine
+]
 
 abbrev pub mark_with : (at : ℕ) → Option Active → Db → Db × Option ℕ
 mark_with _ none db = (db, none)
 mark_with at (some mine) db = cond (mine.failed || mine.stopped) (db, none)
-    (with_active (set db.active at (marking mine)) db, some (length mine.ops))
+    (with_active (set db.active at (marking mine)) db, some (reached_by mine))
 
--- A mark is how many changes the transaction has made.
+-- A mark is how far the transaction is.
 abbrev pub mark : (xid : ℕ) → Db → Db × Option ℕ
 mark xid db = elim (active_at xid db.active) [
   | none ↦ (db, none)
@@ -505,7 +601,7 @@ popped xid (v ∷ []) = cond (eqb v.xmin xid) [] [ v ]
 popped xid (v ∷ (w ∷ rest)) = v ∷ popped xid (w ∷ rest)
 
 abbrev pub opened : Version → Version
-opened v = record { xmin = v.xmin; xmax = 0; row = v.row }
+opened v = record v { xmax = 0 }
 
 abbrev pub ended_in : (xid : ℕ) → List Version → Bool
 ended_in _ [] = false
@@ -553,24 +649,28 @@ apart_from _ [] = []
 apart_from xid (wait ∷ rest) =
     cond (eqb wait.0 xid || eqb wait.1 xid) (apart_from xid rest) (wait ∷ apart_from xid rest)
 
-abbrev pub resumed : (mark : ℕ) → Active → Active
-resumed mark mine = record {
-  xid = mine.xid; repeatable = mine.repeatable; held = false; failed = mine.failed; marked = mine.marked;
-  stopped = false; snapshot = mine.snapshot; ops = take mark mine.ops
+-- The first `first` changes stay, and the row locks that are older than the mark.
+abbrev pub resumed : (first mark : ℕ) → Active → Active
+resumed first mark mine = record mine {
+  held = false; stopped = false; ops = take first mine.ops; locked = kept_locks mark mine.locked
 }
 
 -- Whoever waited for it has to ask again.
-abbrev pub back_to : (at mark : ℕ) → Active → Db → Db
-back_to at mark mine db = record {
-  tables = undo_ops mine.xid (drop mark mine.ops) db.tables; status = db.status;
-  active = set db.active at (resumed mark mine); locks = db.locks; waits = apart_from mine.xid db.waits;
-  log = db.log; frames = db.frames
+abbrev pub back_from : (at first mark : ℕ) → Active → Db → Db
+back_from at first mark mine db = record db {
+  tables = undo_ops mine.xid (drop first mine.ops) db.tables;
+  active = set db.active at (resumed first mark mine); waits = apart_from mine.xid db.waits;
+  row_locks = free_since mine.xid mark mine.locked db.row_locks
 }
+
+-- What the mark counts and is no row lock is a change.
+abbrev pub back_to : (at mark : ℕ) → Active → Db → Db
+back_to at mark mine = back_from at (mark - length (kept_locks mark mine.locked)) mark mine
 
 abbrev pub undo_with : (at mark : ℕ) → Option Active → Db → Db × Outcome
 undo_with _ _ none db = (db, NoTransaction)
 undo_with at mark (some mine) db = cond mine.failed (db, NoTransaction)
-    (cond (not mine.marked || ltb (length mine.ops) mark) (db, BadInput) (back_to at mark mine db, Done))
+    (cond (not mine.marked || ltb (reached_by mine) mark) (db, BadInput) (back_to at mark mine db, Done))
 
 abbrev pub undo_to : (xid mark : ℕ) → Db → Db × Outcome
 undo_to xid mark db = elim (active_at xid db.active) [
@@ -651,7 +751,7 @@ create_index table columns unique db =
 
 abbrev pub fresh : Db
 fresh = record {
-  tables = []; status = [ 2, 1 ]; active = []; locks = []; waits = []; log = []; frames = 0
+  tables = []; status = [ 2, 1 ]; active = []; locks = []; waits = []; log = []; frames = 0; row_locks = []
 }
 
 -- A frame applies whole or not at all, and nothing after a bad one counts.

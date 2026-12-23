@@ -1,18 +1,18 @@
 -- For every database that calls can reach: whoever is at work on a table holds its lock, and what a
 -- transaction has noted is only rows.
 
-from Prim.Native.Nat use suc, ℕ, ◌<◌
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_lock.specs use blocker, entry, released, tried
 from Rattle.lemma_lock.specs.Lemmas.Table use released_keeps, tried_keeps
 from Rattle.lemma_mvcc.specs use state
 from Rattle.lemma_wal.specs use frame
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, WRITING, abort, active_at, append_ops, begun, changed_at, commit, commit_logged, create_index, create_table, end_version, failed,
-    holding, is_failed, leave, marking, noted, oldest, ops_at, recover, resumed, settle, stopped, table_at, vacuum, with_locks, with_new_row,
-    with_new_version, with_tables
+    BUILDING, WRITING, abort, active_at, append_ops, begun, changed_at, commit, commit_logged, create_index,
+    create_table, end_version, failed, holding, is_failed, leave, let_go, locking, marking, noted, oldest, ops_at,
+    recover, resumed, settle, stopped, table_at, vacuum, with_locks, with_new_row, with_new_version, with_tables
 from Rattle.lemma_core.specs.Lemmas.Codec use ops_round_trip
-from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is, delete_story, insert_story, update_story
+from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is, delete_story, insert_story, lock_story, update_story
 from Rattle.lemma_core.specs.Lemmas.RecoveryLog use Logged, append_ops_is, refused_it, wrote
 from Rattle.lemma_core.specs.Lemmas.RecoveryReach use
     Truth, by_call, by_option, gone_cells, gone_now, reach_good, reach_truth
@@ -23,15 +23,18 @@ from Rattle.lemma_core.specs.Lemmas.Replay use Applies, Kept, kept, recover_keep
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use added_cell, width_low
 from Rattle.lemma_core.specs.Lemmas.Running use
     All, all_append, all_at, all_changed, all_remove, all_set, hold_cases, mark_cases, state_begun, state_set, undo_cases
-from Rattle.lemma_core.specs.Lemmas.UniqueCalls use Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, update_keeps
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, update_keeps
 from Rattle.lemma_core.specs.Lemmas.UniqueTables use
     Locked, changed_shapes, index_row_shapes, index_shapes, locked_delete, locked_ends, locked_fewer, locked_insert, locked_update, plain_locked,
     same_shapes, swept_shapes, undone_shapes
 from Rattle.lemma_core.specs.Lemmas.UniqueTracing use locked_undone
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, Shape, among_left, shapes
 from Rattle.lemma_core.specs.Ops use Words, ops_bytes
+from Rattle.lemma_core.specs.RowLock use kept_locks, strength
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Mark, Reach, Sound, UndoTo, Update, Vacuum
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Fits, Hold, Insert, Lock, Mark, Reach, Sound,
+    UndoTo, Update, Vacuum
 from Rattle.lemma_core.specs.Table use Tree, all_under, changed, fill, fill_unique, new_table, with_index
 from Rattle.lemma_core.types use Active, AddIndex, AddTable, BadInput, Db, Done, Gone, Outcome, Put, Table, heap-Version as Version, ops-Op as Op
 from native.Bool use eqb, leb
@@ -62,14 +65,20 @@ noted_rows op on at active = all_changed RowsOnly active at (noted op) λ mine _
 keeps_fine : (promises : List (List Shape)) (old : List ℕ) → Keeps (Fine promises) old
 keeps_fine promises old = record {
   waits = λ _ _ was. record { same = was.same; rows = was.rows; locked = was.locked };
+  asks = λ _ _ _ _ _ _ was. record { same = was.same; rows = was.rows; locked = was.locked };
+  takes = λ at table id mode mine db here _ _ was. record {
+    same = was.same; rows = all_set RowsOnly db.active at (locking table id (strength mode) mine) was.rows
+        (all_at RowsOnly db.active at mine here was.rows);
+    locked = was.locked;
+  };
   locks = λ xid table db was. record {
     same = was.same; rows = was.rows;
     locked = locked_fewer db.tables db.tables db.status db.locks (tried xid table WRITING db.locks) (λ _ _ _ is. is)
         (λ x t _. tried_keeps xid table WRITING db.locks (entry x t WRITING)) was.locked;
   };
   logs = λ _ _ was. record { same = was.same; rows = was.rows; locked = was.locked };
-  leaves = λ at db was. record { same = was.same; rows = all_remove RowsOnly db.active at was.rows; locked = was.locked };
-  fails = λ at mine db _ was. record { same = was.same; rows = all_set RowsOnly db.active at (failed mine) was.rows tt; locked = was.locked };
+  leaves = λ at _ db _ _ was. record { same = was.same; rows = all_remove RowsOnly db.active at was.rows; locked = was.locked };
+  fails = λ at mine db _ _ was. record { same = was.same; rows = all_set RowsOnly db.active at (failed mine) was.rows tt; locked = was.locked };
   stops = λ at mine db here was. record {
     same = was.same; rows = all_set RowsOnly db.active at (stopped mine) was.rows (all_at RowsOnly db.active at mine here was.rows);
     locked = was.locked;
@@ -146,7 +155,7 @@ commit_told xid db story was = go (active_at xid db.active) refl
   where
     Goal : Db → Type 0
     Goal after = Fine (map shapes db.tables) after → Told db after
-    ends : (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → (step : Db × Bool) → Logged mine.ops db step
+    ends : (at : ℕ) (mine : Active) → get_elem? db.active at ≡ some mine → (step : Db × Bool) → Logged mine.ops (let_go at xid db) step
         → Goal (commit_logged at xid step).0
     ends at mine here _ refused_it now = silent refl now
     ends at mine here _ (wrote payload is room) now =
@@ -154,7 +163,7 @@ commit_told xid db story was = go (active_at xid db.active) refl
         let rows = all_at RowsOnly db.active at mine here was.0 in
         told payload mine.ops
           (ops_round_trip mine.ops payload (are_ops mine.ops written.1 payload is (omega only room.1)) is, written.0, room) refl
-          (subst (λ l. Fine l (leave at (settle 1 xid (with_frame db.tables payload db))))
+          (subst (λ l. Fine l (leave at (settle 1 xid (with_frame db.tables payload (let_go at xid db)))))
             (sym (rows_promise mine.ops (map shapes db.tables) rows)) now)
     go : (found : Option ℕ) → active_at xid db.active ≡ found → Goal (commit xid db).0
     go none is = rw is (silent refl)
@@ -163,8 +172,9 @@ commit_told xid db story was = go (active_at xid db.active) refl
         let ops_are : ops_at at db.active ≡ mine.ops = rw here refl in
         by_bool (is_failed at db) (λ off. rw (is, off) (silent refl))
           λ on. by_bool (eqb (length (ops_at at db.active)) 0) (λ none_. rw (is, on, none_) (silent refl))
-            λ some_. rw (is, on, some_) (ends at mine here (append_ops (ops_bytes (ops_at at db.active)) db)
-              (subst (λ ops. Logged mine.ops db (append_ops (ops_bytes ops) db)) (sym ops_are) (append_ops_is mine.ops db)))
+            λ some_. let freed = let_go at xid db in
+              rw (is, on, some_) (ends at mine here (append_ops (ops_bytes (ops_at at db.active)) freed)
+                (subst (λ ops. Logged mine.ops freed (append_ops (ops_bytes ops) freed)) (sym ops_are) (append_ops_is mine.ops freed)))
 
 abort_log : (xid : ℕ) (db : Db) → (abort xid db).0.log ≡ db.log
 abort_log xid db = go (active_at xid db.active) refl
@@ -263,17 +273,22 @@ step_told db after reach step was = go after step
       rows = all_set RowsOnly db.active at (marking mine) was.0 (all_at RowsOnly db.active at mine here was.0);
       locked = was.1;
     })
-    go _ (UndoTo xid to _ _) = undo_cases (Told db) xid to db (silent refl (fine db was)) λ at mine here _ on. silent refl (record {
-      same = undone_shapes mine.xid (drop to mine.ops) db.tables;
-      rows = all_set RowsOnly db.active at (resumed to mine) was.0 (all_front OnRow to mine.ops (all_at RowsOnly db.active at mine here was.0));
-      locked = locked_undone db.tables db.status db.locks mine.xid (drop to mine.ops) story.running.first was.1;
-    })
+    go _ (UndoTo xid to _ _) = undo_cases (Told db) xid to db (silent refl (fine db was)) λ at mine here _ on.
+        let first = to - length (kept_locks to mine.locked) in
+        silent refl (record {
+          same = undone_shapes mine.xid (drop first mine.ops) db.tables;
+          rows = all_set RowsOnly db.active at (resumed first to mine) was.0
+              (all_front OnRow first mine.ops (all_at RowsOnly db.active at mine here was.0));
+          locked = locked_undone db.tables db.status db.locks mine.xid (drop first mine.ops) story.running.first was.1;
+        })
     go _ (Insert xid table row _ fits values) = silent (insert_story db.log xid table row db values fits good story).same_log
         (insert_keeps (Fine promises) db.log keeps xid table row db good story (fine db was))
     go _ (Update xid table id row _ fits _ values) = silent (update_story db.log xid table id row db values fits good story).same_log
         (update_keeps (Fine promises) db.log keeps xid table id row db good story (fine db was))
     go _ (Delete xid table id _ fits _) = silent (delete_story db.log xid table id db fits good story).same_log
         (delete_keeps (Fine promises) db.log keeps xid table id db good story (fine db was))
+    go _ (Lock xid table id mode waits _ _ _) = silent (lock_story db.log xid table id mode waits db story).same_log
+        (lock_keeps (Fine promises) db.log keeps xid table id mode waits db story (fine db was))
     go _ (Commit xid _) = commit_told xid db story was (commit_keeps (Fine promises) db.log keeps xid db story (fine db was))
     go _ (Abort xid _) = silent (abort_log xid db) (abort_keeps (Fine promises) db.log keeps xid db story (fine db was))
     go _ Vacuum = silent refl (record {

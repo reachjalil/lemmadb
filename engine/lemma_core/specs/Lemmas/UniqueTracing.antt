@@ -207,7 +207,7 @@ mod _ (tables tables' : List Table) (status : List ℕ) (active : List Active) (
 
 mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active) (fine : Running status active)
     (here : get_elem? active at ≡ some mine) (on : mine.failed ≡ false) (holds : Holds tables status active) (was : Safe tables status active)
-    (m : ℕ) where
+    (m mark : ℕ) where
   abbrev s : State
   s = state status
 
@@ -239,7 +239,7 @@ mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ
   now_after = parted_fewer tables after s (λ t id. back x undone t id (cell tables t id)) (cell after) same_after
       (λ t id v. subst (Among v) (cells_after t id)) (its_backs on m)
 
-  own_after : Backed after s (resumed m mine)
+  own_after : Backed after s (resumed m mark mine)
   own_after _ k =
       let (n, _, rest) = cut_place k m mine.ops in
       let whole = λ (t id : ℕ). ap (back x (drop k (take m mine.ops)) t id) (cells_after t id)
@@ -301,10 +301,10 @@ mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ
       go (inr one) (inl two) = apart_back s w v
           (both b a (λ e. apart_ (sym e)) w v two one (if_y b w two in_b) (if_x a v one in_a) (clash_back columns v.row w.row clash))
 
-  pub safe_undone : Safe after status (set active at (resumed m mine))
+  pub safe_undone : Safe after status (set active at (resumed m mark mine))
   safe_undone = record {
     now = now_after;
-    backs = all_put (Backed after s) active at (resumed m mine)
+    backs = all_put (Backed after s) active at (resumed m mark mine)
         (the_others status active at mine fine here (Backed tables s) (Backed after s) was.backs other_after) own_after;
   }
 

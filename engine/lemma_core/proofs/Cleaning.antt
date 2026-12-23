@@ -5,7 +5,8 @@ mod Cleaning ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌+◌
 use Rattle.lemma_core.crate.needs as needs
 from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
-from Rattle.lemma_core.specs use append, can_apply_all, fresh, live_snapshots, ops_of, replay, vacuum_table, with_rows, with_tables
+from Rattle.lemma_core.specs use
+    append, can_apply_all, fresh, live_snapshots, ops_of, replay, vacuum_table, with_rows, with_tables
 from Rattle.lemma_mvcc.specs use horizon
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use count_next, count_start, live_end
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use keeps_vacuum
@@ -33,10 +34,7 @@ ids_with-returns known =
 pub vacuum_table-invariant_of-table {𝓁} : needs.vacuum_table-invariant_of-table-goal {𝓁}
 vacuum_table-invariant_of-table known =
     let old = known.args.table.old in
-    let now : Table = record {
-          columns = old.columns; next_id = old.next_id;
-          records = known.records.table-records; indexes = known.records.table-indexes
-        } in
+    let now : Table = record old { records = known.records.table-records; indexes = known.records.table-indexes } in
     let (_, _, so_far) = known.records.invariant in
     let status = known.args.status.now in
     let horizon = known.args.horizon in

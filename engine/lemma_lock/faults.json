@@ -93,8 +93,8 @@
   {
     "name": "a release turns the order around",
     "file": "src/lib.rt",
-    "old": "kept.push(held)",
-    "new": "kept.insert(0, held)",
+    "old": "if held.owner != owner {\n            kept.push(held)",
+    "new": "if held.owner != owner {\n            kept.insert(0, held)",
     "breaks": "without"
   },
   {
@@ -145,5 +145,26 @@
     "old": "    if waiter != start && !has(waiter, reached) {",
     "new": "    if waiter != start {",
     "breaks": "leads"
+  },
+  {
+    "name": "releasing one lock drops everyone's of that mode on the object",
+    "file": "src/lib.rt",
+    "old": "held.owner != owner || held.object != object || held.mode != mode",
+    "new": "held.object != object || held.mode != mode",
+    "breaks": "without_lock"
+  },
+  {
+    "name": "releasing one lock drops the owner's on every object",
+    "file": "src/lib.rt",
+    "old": "held.owner != owner || held.object != object || held.mode != mode",
+    "new": "held.owner != owner || held.mode != mode",
+    "breaks": "without_lock"
+  },
+  {
+    "name": "releasing one lock drops the owner's other modes too",
+    "file": "src/lib.rt",
+    "old": "held.owner != owner || held.object != object || held.mode != mode",
+    "new": "held.owner != owner || held.object != object",
+    "breaks": "without_lock"
   }
 ]

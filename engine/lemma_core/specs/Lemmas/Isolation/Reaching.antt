@@ -17,8 +17,8 @@ from Rattle.lemma_core.specs.Heap use find, ids, position
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     all_left, all_left_records, records_left, removed_by, vacuum_shows
 from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
-    OnlyLog, abort_quiet, appended, begin_quiet, commit_kept, delete_quiet, hold_quiet, insert_quiet, log_quiet,
-    mark_quiet, quiet_same, update_quiet, written
+    OnlyLog, abort_quiet, appended, begin_quiet, commit_kept, delete_quiet, hold_quiet, insert_quiet, lock_quiet,
+    log_quiet, mark_quiet, quiet_same, update_quiet, written
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use
     Kept, Quiet, at_append, bare_quiet, changed_is, held, held_is, kept_through, quiet_through,
     reads_by, scan_is, snapshot_held, snapshot_new, view, who, who_at
@@ -29,8 +29,8 @@ from Rattle.lemma_core.specs.Lemmas.Running use
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
 from Rattle.lemma_core.specs.Lemmas.Isolation.Undoing use undo_quiet
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Mark, Reach, UndoTo, Update, Vacuum, called, committed,
-    recovers, start, table_rows
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, UndoTo, Update,
+    Vacuum, called, committed, recovers, start, table_rows
 from Rattle.lemma_core.specs.Table use
     Tree, all_under, alone, apply, apply_all, can_apply_all, changed, drop_at, drop_row, fill,
     fill_unique, insert_at, new_table, put_row, vacuum_tables, with_index
@@ -339,7 +339,7 @@ create_index_quiet xid table columns unique db fine =
     freed : Quiet xid db free
     freed =
         bare_quiet xid db fine (released 0 (tried 0 table BUILDING db.locks)) db.waits db.log
-          db.frames
+          db.frames db.row_locks
 
     build : (tree : Tree) (after : Db) (ok : Bool)
         → OnlyLog free after
@@ -508,6 +508,7 @@ caller (UndoTo xid _ _ _) = xid
 caller (Insert xid _ _ _ _ _) = xid
 caller (Update xid _ _ _ _ _ _ _) = xid
 caller (Delete xid _ _ _ _ _) = xid
+caller (Lock xid _ _ _ _ _ _ _) = xid
 caller (Commit xid _) = xid
 caller (Abort xid _) = xid
 caller _ = 0
@@ -545,6 +546,9 @@ call_does db _ reach fine call = go call
         by_quiet (Update xid table id row one two three four) xid (λ _ _ _ differs e. differs (sym e)) (update_quiet xid table id row db fine)
     go (Delete xid table id one two three) =
         by_quiet (Delete xid table id one two three) xid (λ _ _ _ differs e. differs (sym e)) (delete_quiet xid table id db fine)
+    go (Lock xid table id mode waits one two three) =
+        by_quiet (Lock xid table id mode waits one two three) xid (λ _ _ _ differs e. differs (sym e))
+          (lock_quiet xid table id mode waits db fine)
     go (Commit xid fits) =
         let kept = commit_kept xid db fine in
         record { kept = λ other _ _ differs. (xid, (λ e. differs (sym e)), kept); fine = kept.fine; silent = λ is. absurd (false≢true (sym is)) }

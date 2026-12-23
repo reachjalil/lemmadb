@@ -26,6 +26,7 @@ pub mod RecoveryViews
 pub mod RecoveryIndexes
 pub mod Recovery
 pub mod Loops
+pub mod Taking
 pub mod Undoing
 pub mod UniqueVersions
 pub mod UniqueTables
@@ -37,4 +38,8 @@ pub mod Unique
 pub mod RecoveryPast
 pub mod DiskKeeps
 pub mod DiskOrders
+pub mod RowPlaces
+pub mod RowsTaken
+pub mod Locked
+pub mod Marking
 pub mod UniqueForged

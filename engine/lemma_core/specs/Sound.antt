@@ -5,12 +5,12 @@ from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Rows, abort, begin, commit, create_index, create_table, delete, empty, fresh_snapshot, hold, insert,
+    Rows, abort, begin, commit, create_index, create_table, delete, empty, fresh_snapshot, hold, insert, lock,
     mark, recover, seen_rows, undo_to, update, vacuum
 from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Ops use Words
 from Rattle.lemma_core.specs.Table use Covered
-from Rattle.lemma_core.types use Db, Keyed, Table
+from Rattle.lemma_core.types use Db, Keyed, Table, rowlock-RowMode as RowMode
 from native.List use length
 from std.Bool use Bool
 from std.List use List, [], map, ◌∷◌
@@ -45,6 +45,8 @@ pub data Call (db : Db) : Db → Type 0 where
   Update : (xid table id : ℕ) (row : List Value) → Fits xid → Fits table → Fits id → AreValues row
       → Call db (update xid table id row db).0
   Delete : (xid table id : ℕ) → Fits xid → Fits table → Fits id → Call db (delete xid table id db).0
+  Lock : (xid table id : ℕ) (mode : RowMode) (waits : Bool) → Fits xid → Fits table → Fits id
+      → Call db (lock xid table id mode waits db).0
   Commit : (xid : ℕ) → Fits xid → Call db (commit xid db).0
   Abort : (xid : ℕ) → Fits xid → Call db (abort xid db).0
   Vacuum : Call db (vacuum db).0

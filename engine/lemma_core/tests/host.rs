@@ -4,6 +4,7 @@
 use lemma_exec::{Pred, eval, sort_by};
 use lemma_row::Value;
 use lemma_core::ops::{Op, encode_ops};
+use lemma_core::rowlock::RowMode::{self, KeyShare, NoKeyUpdate, Share, Update};
 use lemma_core::{Db, Outcome, plan};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -64,6 +65,27 @@ struct Unique {
     unique: bool,
 }
 
+/// Table 13.3 of PostgreSQL's manual, "Conflicting Row-Level Locks"
+fn conflicts(a: RowMode, b: RowMode) -> bool {
+    let row = match a {
+        KeyShare => "...X",
+        Share => "..XX",
+        NoKeyUpdate => ".XXX",
+        Update => "XXXX",
+    };
+    row.as_bytes()[MODES.iter().position(|it| *it == b).unwrap()] == b'X'
+}
+
+const MODES: [RowMode; 4] = [KeyShare, Share, NoKeyUpdate, Update];
+
+type Place = (usize, u64);
+
+enum Step {
+    Wrote(Place, Option<Row>),
+    /// With its turn: of several in the way, the oldest lock counts.
+    Locked(Place, RowMode, u64),
+}
+
 struct Txn {
     repeatable: bool,
     /// READ COMMITTED with a snapshot for its statement, which is then in `seen`.
@@ -75,8 +97,8 @@ struct Txn {
     seen: Vec<Rows>,
     /// What it wrote, with every row that it ever put at an id.
     wrote: BTreeMap<(usize, u64), (Option<Row>, Vec<Row>)>,
-    /// Each write in order, to start again from the first ones.
-    steps: Vec<((usize, u64), Option<Row>)>,
+    /// Each write and each row lock in order, to start again from the first ones.
+    steps: Vec<Step>,
 }
 
 impl Txn {
@@ -92,7 +114,11 @@ impl Txn {
         let entry = self.wrote.entry(place).or_insert((None, Vec::new()));
         entry.1.extend(row.as_ref().map(|row| copy(row)));
         entry.0 = row.as_ref().map(|row| copy(row));
-        self.steps.push((place, row));
+        self.steps.push(Step::Wrote(place, row));
+    }
+
+    fn locks(&self) -> impl Iterator<Item = (Place, RowMode, u64)> {
+        self.steps.iter().filter_map(|step| if let Step::Locked(place, mode, turn) = step { Some((*place, *mode, *turn)) } else { None })
     }
 }
 
@@ -107,9 +133,58 @@ struct Model {
     commits: usize,
     running: BTreeMap<u64, Txn>,
     waits: BTreeMap<u64, u64>,
+    turn: u64,
 }
 
 impl Model {
+    /// Notes the lock, or gives who is in the way.
+    fn take(&mut self, xid: u64, place: Place, mode: RowMode) -> Option<u64> {
+        let others = self.running.iter().filter(|(other, txn)| **other != xid && !txn.over());
+        let held = others.flat_map(|(other, txn)| txn.locks().map(|it| (it.2, *other, it.0, it.1)));
+        if let Some(it) = held.filter(|it| it.2 == place && conflicts(mode, it.3)).min_by_key(|it| it.0) {
+            return Some(it.1);
+        }
+        self.turn += 1;
+        let turn = self.turn;
+        let mine = self.running.get_mut(&xid).unwrap();
+        if !mine.locks().any(|it| it.0 == place && it.1 == mode) {
+            mine.steps.push(Step::Locked(place, mode, turn));
+        }
+        None
+    }
+
+    fn same_keys(&self, table: usize, a: &[Value], b: &[Value]) -> bool {
+        let mut columns = self.indexes[table].iter().filter(|it| it.unique).flat_map(|it| &it.columns);
+        columns.all(|c| text(&a[*c]) == text(&b[*c]))
+    }
+
+    fn lock(&mut self, xid: u64, table: usize, id: u64, mode: RowMode, wait: bool) -> Outcome {
+        match self.running.get(&xid) {
+            None => return Outcome::NoTransaction,
+            Some(txn) if txn.failed => return Outcome::NoTransaction,
+            Some(txn) if txn.held || table >= self.widths.len() => return Outcome::BadInput,
+            _ => {}
+        }
+        self.waits.remove(&xid);
+        let txn = &self.running[&xid];
+        let Some(old) = self.view(txn, table).remove(&id) else { return Outcome::Missing };
+        let own = txn.wrote.contains_key(&(table, id));
+        // Whoever only wants the key to stay looks at what is committed now.
+        let stays = own || self.rows[table].get(&id).is_some_and(|now| self.same_keys(table, &old, now));
+        let mut blocker = None;
+        if !(mode == KeyShare && stays) {
+            if !own && txn.repeatable && self.changed.get(&(table, id)).is_some_and(|at| *at > txn.start) {
+                return self.settle(xid, Outcome::Conflict);
+            }
+            blocker = self.holder(xid, table, id);
+        }
+        match blocker.or_else(|| self.take(xid, (table, id), mode)) {
+            None => Outcome::Done,
+            Some(holder) if wait => self.settle(xid, Outcome::Blocked(holder)),
+            Some(holder) => Outcome::Blocked(holder),
+        }
+    }
+
     fn view(&self, txn: &Txn, table: usize) -> Rows {
         let base = if txn.repeatable || txn.held { txn.seen.get(table) } else { self.rows.get(table) };
         let mut rows = base.map(copies).unwrap_or_default();
@@ -191,6 +266,7 @@ impl Model {
         txn.failed = true;
         if !txn.marked {
             txn.wrote.clear();
+            txn.steps.clear();
         }
         self.waits.remove(&xid);
     }
@@ -210,8 +286,11 @@ impl Model {
         }
         (txn.failed, txn.held) = (false, false);
         txn.wrote.clear();
-        for (place, row) in std::mem::take(&mut txn.steps).into_iter().take(mark as usize) {
-            txn.note(place, row);
+        for step in std::mem::take(&mut txn.steps).into_iter().take(mark as usize) {
+            match step {
+                Step::Wrote(place, row) => txn.note(place, row),
+                lock => txn.steps.push(lock),
+            }
         }
         self.waits.retain(|waiter, holder| *waiter != xid && *holder != xid);
         Outcome::Done
@@ -244,6 +323,11 @@ impl Model {
                 return self.settle(xid, Outcome::Conflict);
             }
             if let Some(holder) = self.holder(xid, table, id) {
+                return self.settle(xid, Outcome::Blocked(holder));
+            }
+            let old = self.view(&self.running[&xid], table).remove(&id).unwrap();
+            let keeps = row.as_ref().is_some_and(|row| self.same_keys(table, &old, row));
+            if let Some(holder) = self.take(xid, (table, id), if keeps { NoKeyUpdate } else { Update }) {
                 return self.settle(xid, Outcome::Blocked(holder));
             }
         }
@@ -392,6 +476,7 @@ struct Counts {
     plans: [u64; 3],
     outcomes: BTreeMap<&'static str, u64>,
     undone: BTreeMap<&'static str, u64>,
+    locked: BTreeMap<&'static str, u64>,
 }
 
 fn name(outcome: Outcome) -> &'static str {
@@ -417,7 +502,7 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
     let mut marks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     // The committed tables after each frame of the log, for the crash test.
     let mut frames: Vec<(usize, Vec<Rows>)> = vec![(0, Vec::new())];
-    let Counts { plans, outcomes, undone } = counts;
+    let Counts { plans, outcomes, undone, locked } = counts;
     let mut seen = |outcome: Outcome| *outcomes.entry(name(outcome)).or_default() += 1;
     for step in 0..steps {
         let what = format!("seed {seed} step {step}");
@@ -438,10 +523,11 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
         // Every other seed has transactions fight over a few rows, which is how deadlocks come about.
         let hot = seed % 2 == 0;
         let id = 1 + rng.below(if hot { 3 } else { model.next[table].min(6) + 1 });
-        let choice = if xids.is_empty() { rng.below(4) } else { rng.below(25) };
+        let choice = if xids.is_empty() { rng.below(4) } else { rng.below(28) };
         let stopped = model.running.get(&xid).is_some_and(|txn| txn.failed && txn.marked);
         let choice = if stopped && rng.below(2) == 0 { 22 } else { choice };
-        match if hot && !stopped && xids.len() > 1 && rng.below(2) == 0 { 7 } else { choice } {
+        let fight = if rng.below(3) == 0 { 25 } else { 7 };
+        match if hot && !stopped && xids.len() > 1 && rng.below(2) == 0 { fight } else { choice } {
             0..=2 if xids.len() < 4 => {
                 let repeatable = rng.below(2) == 0;
                 let xid = db.begin(repeatable);
@@ -533,6 +619,14 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
                     *undone.entry(if failed { "undone after a failure" } else { "undone" }).or_default() += 1;
                 }
             }
+            25..=27 => {
+                let (mode, wait) = (MODES[rng.below(4) as usize], rng.below(4) > 0);
+                let before = (db.log().len(), db.stored());
+                let want = model.lock(xid, table, id, mode, wait);
+                assert_eq!(db.lock(xid, table, id, mode, wait), want, "{what}: lock {id} for {mode:?}");
+                assert_eq!((db.log().len(), db.stored()), before, "{what}: a lock writes");
+                *locked.entry(name(want)).or_default() += 1;
+            }
             _ => {}
         }
         if db.log().len() > frames.last().unwrap().0 {
@@ -563,6 +657,14 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
     for xid in xids {
         assert_eq!(db.abort(xid), model.end(xid, false));
     }
+    // Nobody is left, so every row is free.
+    let last = db.begin(false);
+    for (table, rows) in model.rows.iter().enumerate() {
+        for id in rows.keys() {
+            assert_eq!(db.lock(last, table, *id, Update, false), Outcome::Done, "seed {seed}: a lock is left");
+        }
+    }
+    assert_eq!(db.abort(last), Outcome::Done);
     db.vacuum();
     let live: usize = model.rows.iter().map(|rows| rows.len()).sum();
     assert_eq!(db.stored(), live, "seed {seed}: vacuum left dead versions");
@@ -589,11 +691,14 @@ fn history(seed: u64, steps: usize, counts: &mut Counts) {
 
 #[test]
 fn random_histories_match_the_model() {
-    let mut counts = Counts { plans: [0; 3], outcomes: BTreeMap::new(), undone: BTreeMap::new() };
+    let mut counts = Counts { plans: [0; 3], outcomes: BTreeMap::new(), undone: BTreeMap::new(), locked: BTreeMap::new() };
     for seed in 1..=3000 {
         history(seed, 120, &mut counts);
     }
-    println!("{:?} {:?}", counts.outcomes, counts.undone);
+    println!("{:?} {:?} {:?}", counts.outcomes, counts.undone, counts.locked);
+    for kind in ["blocked", "deadlock", "conflict", "missing", "done", "bad input"] {
+        assert!(counts.locked.get(kind).copied().unwrap_or(0) > 30, "too few locks that are {kind}");
+    }
     assert!(counts.undone.len() == 2 && counts.undone.values().all(|n| *n > 300), "too few of a kind: {:?}", counts.undone);
     assert!(counts.plans.iter().all(|n| *n > 1000), "too few of a plan: {:?}", counts.plans);
     for kind in ["blocked", "deadlock", "conflict", "duplicate", "missing", "rolled back", "row", "done", "bad input"] {
@@ -1065,6 +1170,134 @@ fn undo_lets_a_held_snapshot_go() {
 }
 
 /// One move of two transactions, the first REPEATABLE READ and the second READ COMMITTED.
+/// Two rows (1, 10) and (2, 20). The first column has a unique index.
+fn parents() -> Db {
+    let mut db = Db::new();
+    db.create_table(2);
+    assert_eq!(db.create_index(0, vec![0], true), Outcome::Done);
+    let first = db.begin(false);
+    for i in 1..=2 {
+        assert_eq!(db.insert(first, 0, vec![Value::Int(i), Value::Int(10 * i)]), Outcome::Row(i as u64));
+    }
+    assert_eq!(db.commit(first), Outcome::Done);
+    db
+}
+
+fn pair(key: i64, value: i64) -> Row {
+    vec![Value::Int(key), Value::Int(value)]
+}
+
+#[test]
+fn row_locks_conflict_as_the_manual_says() {
+    for held in MODES {
+        for wanted in MODES {
+            let mut db = parents();
+            let (a, b) = (db.begin(false), db.begin(false));
+            assert_eq!(db.lock(a, 0, 1, held, true), Outcome::Done);
+            let want = if conflicts(held, wanted) { Outcome::Blocked(a) } else { Outcome::Done };
+            assert_eq!(db.lock(b, 0, 1, wanted, true), want, "{wanted:?} while {held:?} is held");
+            assert_eq!(db.lock(b, 0, 2, wanted, true), Outcome::Done, "another row");
+            assert_eq!(db.commit(a), Outcome::Done);
+            assert_eq!(db.lock(b, 0, 1, wanted, true), Outcome::Done, "after the holder's end");
+        }
+    }
+}
+
+#[test]
+fn a_mere_lock_leaves_nothing_behind() {
+    let mut db = parents();
+    let (log, stored) = (db.log().len(), db.stored());
+    let (old, locker) = (db.begin(true), db.begin(false));
+    assert_eq!(db.lock(locker, 0, 1, Update, true), Outcome::Done);
+    // Reading, and a row with the same key as the locked one, don't look at locks.
+    assert_eq!(all(&db, old), "1:1 2:2");
+    let other = db.begin(false);
+    assert_eq!(db.insert(other, 0, pair(1, 0)), Outcome::Duplicate);
+    assert_eq!(db.create_index(0, vec![1], false), Outcome::Done);
+    assert_eq!(db.update(old, 0, 1, pair(1, 11)), Outcome::Blocked(locker));
+    let indexed = db.log().len();
+    assert!(indexed > log, "the index is logged");
+    assert_eq!(db.commit(locker), Outcome::Done);
+    assert_eq!((db.log().len(), db.stored()), (indexed, stored));
+    // The snapshot is older than the lock, and still the row can be changed.
+    assert_eq!(db.update(old, 0, 1, pair(1, 11)), Outcome::Done);
+    assert_eq!(db.commit(old), Outcome::Done);
+}
+
+#[test]
+fn a_child_does_not_mind_a_change_beside_the_key() {
+    let mut db = parents();
+    let (parent, child, early) = (db.begin(false), db.begin(false), db.begin(true));
+    assert_eq!(db.update(parent, 0, 1, pair(1, 11)), Outcome::Done);
+    assert_eq!(db.lock(child, 0, 1, KeyShare, true), Outcome::Done);
+    assert_eq!(db.lock(child, 0, 1, Share, false), Outcome::Blocked(parent));
+    // Now the key has to stay.
+    assert_eq!(db.update(parent, 0, 1, pair(1, 12)), Outcome::Done);
+    assert_eq!(db.update(parent, 0, 1, pair(3, 12)), Outcome::Blocked(child));
+    assert_eq!(db.delete(parent, 0, 1), Outcome::Blocked(child));
+    assert_eq!(db.commit(parent), Outcome::Done);
+    // It has changed since this snapshot, but its key hasn't.
+    assert_eq!(db.lock(early, 0, 1, KeyShare, true), Outcome::Done);
+    assert_eq!(db.commit(child), Outcome::Done);
+    assert_eq!(db.lock(early, 0, 1, NoKeyUpdate, true), Outcome::Conflict);
+}
+
+#[test]
+fn the_key_of_every_unique_index_counts() {
+    let mut db = parents();
+    assert_eq!(db.create_index(0, vec![1], true), Outcome::Done);
+    let (child, parent) = (db.begin(false), db.begin(false));
+    assert_eq!(db.lock(child, 0, 1, KeyShare, true), Outcome::Done);
+    assert_eq!(db.update(parent, 0, 1, pair(1, 10)), Outcome::Done);
+    assert_eq!(db.update(parent, 0, 1, pair(1, 11)), Outcome::Blocked(child));
+}
+
+#[test]
+fn a_child_loses_a_parent_whose_key_has_gone() {
+    for deletes in [false, true] {
+        let mut db = parents();
+        let (parent, child, early) = (db.begin(false), db.begin(false), db.begin(true));
+        let gone = if deletes { db.delete(parent, 0, 1) } else { db.update(parent, 0, 1, pair(3, 10)) };
+        assert_eq!(gone, Outcome::Done);
+        assert_eq!(db.lock(child, 0, 1, KeyShare, true), Outcome::Blocked(parent));
+        assert_eq!(db.commit(parent), Outcome::Done);
+        let now = if deletes { Outcome::Missing } else { Outcome::Done };
+        assert_eq!(db.lock(child, 0, 1, KeyShare, true), now, "it reads again and sees the new key");
+        assert_eq!(db.lock(early, 0, 1, KeyShare, true), Outcome::Conflict);
+    }
+}
+
+#[test]
+fn undo_frees_the_rows_locked_since_the_mark() {
+    let mut db = parents();
+    let (a, b) = (db.begin(false), db.begin(false));
+    assert_eq!(db.lock(a, 0, 1, Share, true), Outcome::Done);
+    let mark = db.mark(a).unwrap();
+    assert_eq!(db.lock(a, 0, 1, Share, true), Outcome::Done, "it has this one already");
+    assert_eq!(db.mark(a), Some(mark), "so nothing is new");
+    assert_eq!(db.lock(a, 0, 1, Update, true), Outcome::Done);
+    assert_eq!(db.lock(a, 0, 2, Update, true), Outcome::Done);
+    assert_eq!(db.lock(b, 0, 1, Share, false), Outcome::Blocked(a));
+    assert_eq!(db.undo_to(a, mark), Outcome::Done);
+    // The older lock on row 1 is still there.
+    assert_eq!(db.lock(b, 0, 1, Share, false), Outcome::Done);
+    assert_eq!(db.lock(b, 0, 1, Update, false), Outcome::Blocked(a));
+    assert_eq!(db.lock(b, 0, 2, Update, false), Outcome::Done);
+}
+
+#[test]
+fn an_answer_without_a_wait_makes_no_deadlock() {
+    for wait in [false, true] {
+        let mut db = parents();
+        let (a, b) = (db.begin(false), db.begin(false));
+        assert_eq!(db.lock(a, 0, 1, Update, true), Outcome::Done);
+        assert_eq!(db.lock(b, 0, 2, Update, true), Outcome::Done);
+        assert_eq!(db.lock(a, 0, 2, Update, wait), Outcome::Blocked(b));
+        let last = if wait { Outcome::Deadlock } else { Outcome::Blocked(a) };
+        assert_eq!(db.lock(b, 0, 1, Update, true), last);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Move {
     Begin(usize),
@@ -1312,6 +1545,25 @@ fn timing() {
         assert_eq!(db.index_scan(xid, 0, 0, &int((i * 104_729 % rows) as i64)).unwrap().len(), 1);
     }
     println!("index lookup:      {:.0} ns each", start.elapsed().as_nanos() as f64 / rows as f64);
+    assert_eq!(db.commit(xid), Outcome::Done);
+    for (what, writes) in [("lock", false), ("update", true)] {
+        let xid = db.begin(false);
+        let start = std::time::Instant::now();
+        for i in 0..rows {
+            let id = 1 + i * 104_729 % rows;
+            let done = if writes {
+                let key = Value::Int(((id - 1) * 7919 % rows) as i64);
+                db.update(xid, 0, id, vec![key, Value::Text(b"some other text in a row".to_vec())])
+            } else {
+                db.lock(xid, 0, id, KeyShare, true)
+            };
+            assert_eq!(done, Outcome::Done);
+        }
+        println!("{what} in one go:  {:.0} ns each", start.elapsed().as_nanos() as f64 / rows as f64);
+        let start = std::time::Instant::now();
+        assert_eq!(db.commit(xid), Outcome::Done);
+        println!("  its commit:      {:.0} ns each", start.elapsed().as_nanos() as f64 / rows as f64);
+    }
     let start = std::time::Instant::now();
     let (_, good) = Db::recover(db.log());
     assert_eq!(good, db.log().len());

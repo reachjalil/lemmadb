@@ -1,0 +1,176 @@
+-- What a row lock changes, in a form that every proof about calls can use.
+--
+-- `lock`, UPDATE and DELETE take one. Apart from the lists of row locks and of waits, it changes at most what
+-- the transaction itself has noted. So whatever doesn't look at those three holds after it as before.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use deadlock, holds
+from Rattle.lemma_core.specs.Engine use
+    active_at, changed_at, fail, if_taken, in_the_way, is_failed, is_held, lock, lock_if, lock_taken, locking,
+    may_lock, take_row, taking, wait, with_active, with_locked, with_row_locks, with_waits, without_waiter
+from Rattle.lemma_core.specs.Lemmas.Running use active_there
+from Rattle.lemma_core.specs.RowLock use RowLocks, row_blocker, row_is_new, row_locks_at, row_tried, strength
+from Rattle.lemma_core.types use
+    Active, Db, Free, Outcome, TooLate, Wait, heap-Verdict as Verdict, rowlock-Locked as Locked,
+    rowlock-RowMode as RowMode
+from native.Bool use leb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- A transaction holds these rows, in a database with these row locks.
+abbrev pub holding_rows : (at : ℕ) → Active → List Locked → RowLocks → Db → Db
+holding_rows at mine locked all db =
+    with_active (set db.active at (with_locked locked mine)) (with_row_locks all db)
+
+pub set_same : (l : List Active) (at : ℕ) (mine : Active) → get_elem? l at ≡ some mine → set l at mine ≡ l
+set_same [] _ _ is = absurd cc
+set_same (first ∷ rest) zero mine is = let same : first ≡ mine = cc only is in ap (λ it. it ∷ rest) (sym same)
+set_same (first ∷ rest) (suc at) mine is = ap (λ l. first ∷ l) (set_same rest at mine is)
+
+set_change : (l : List Active) (at : ℕ) (change : Active → Active) (mine : Active)
+    → get_elem? l at ≡ some mine → changed_at at change l ≡ set l at (change mine)
+set_change [] _ _ _ is = absurd cc
+set_change (first ∷ rest) zero change mine is =
+    let same : first ≡ mine = cc only is in ap (λ it. change it ∷ rest) same
+set_change (first ∷ rest) (suc at) change mine is = ap (λ l. first ∷ l) (set_change rest at change mine is)
+
+-- UPDATE and DELETE wait for whoever is in the way, or go on. Tables, statuses and the log are as before.
+pub taking_goes : (P : Db × Outcome → Type 0) (at xid table id : ℕ) (mode : RowMode) (next : Db → Db × Outcome) (db : Db)
+    → ((holder : ℕ) (active : List Active) (all : RowLocks) → P (wait at xid holder (with_active active (with_row_locks all db))))
+    → ((active : List Active) (all : RowLocks) → P (next (with_active active (with_row_locks all db))))
+    → P (taking at xid table id mode next db)
+taking_goes P at xid table id mode next db blocked goes = go (row_blocker xid table id (strength mode) db.row_locks)
+  where
+    after : Db
+    after = (take_row at xid table id mode db).0
+
+    go : (holder : Option ℕ) → P (if_taken at xid (after, holder) next)
+    go none = goes after.active after.row_locks
+    go (some holder) = blocked holder after.active after.row_locks
+
+-- What asking for a row does to the row locks: nothing new, or one more lock, which the transaction notes.
+pub data Asked (xid table id : ℕ) (mode : RowMode) (mine : Active) (before : RowLocks) : List Locked → Type 0 where
+  nothing_new : row_is_new xid table id (strength mode) before ≡ false → Asked xid table id mode mine before mine.locked
+  one_more : row_blocker xid table id (strength mode) before ≡ none
+      → holds xid id (strength mode) (row_locks_at table id before) ≡ false
+      → Asked xid table id mode mine before (locking table id (strength mode) mine).locked
+
+-- `lock` may also stop before it asks.
+pub data May_ask (xid table id : ℕ) (mode : RowMode) (before : RowLocks) : RowLocks → Type 0 where
+  not_asked : May_ask xid table id mode before before
+  no_more : row_is_new xid table id (strength mode) before ≡ false
+      → May_ask xid table id mode before (row_tried xid table id (strength mode) before)
+
+-- `take_row` finds somebody in the way, or the transaction has the row.
+mod _ (at xid table id : ℕ) (mode : RowMode) (db : Db) (mine : Active) (here : get_elem? db.active at ≡ some mine)
+    where
+  abbrev after : RowLocks
+  after = row_tried xid table id (strength mode) db.row_locks
+
+  taken : (P : Db × Option ℕ → Type 0)
+      → ((holder : ℕ) → row_is_new xid table id (strength mode) db.row_locks ≡ false → P (with_row_locks after db, some holder))
+      → ((locked : List Locked) → Asked xid table id mode mine db.row_locks locked → P (holding_rows at mine locked after db, none))
+      → P (take_row at xid table id mode db)
+  taken P blocked goes =
+      go (row_blocker xid table id (strength mode) db.row_locks) refl
+    where
+      go : (holder : Option ℕ) → row_blocker xid table id (strength mode) db.row_locks ≡ holder
+          → P (take_row at xid table id mode db)
+      go (some holder) is = rw is (blocked holder (rw is refl))
+      go none is =
+          by_bool (holds xid id (strength mode) (row_locks_at table id db.row_locks))
+            (λ had. rw (is, had) (
+              subst (λ active. P (with_active active (with_row_locks after db), none))
+                (set_same db.active at mine here) (goes mine.locked (nothing_new (rw (is, had) refl)))))
+            λ new. rw (is, new) (
+              subst (λ active. P (with_active active (with_row_locks after db), none))
+                (sym (set_change db.active at (locking table id (strength mode)) mine here))
+                (goes (locking table id (strength mode) mine).locked (one_more is new)))
+
+  pub taking_exact : (P : Db × Outcome → Type 0) (next : Db → Db × Outcome)
+      → ((holder : ℕ) → row_is_new xid table id (strength mode) db.row_locks ≡ false → P (wait at xid holder (with_row_locks after db)))
+      → ((locked : List Locked) → Asked xid table id mode mine db.row_locks locked → P (next (holding_rows at mine locked after db)))
+      → P (taking at xid table id mode next db)
+  taking_exact P next blocked goes =
+      taken (λ it. P (if_taken at xid it next)) blocked goes
+
+  pub taking_cases : (P : Db × Outcome → Type 0) (next : Db → Db × Outcome)
+      → ((all : RowLocks) (holder : ℕ) → P (wait at xid holder (with_row_locks all db)))
+      → ((all : RowLocks) (locked : List Locked) → P (next (holding_rows at mine locked all db)))
+      → P (taking at xid table id mode next db)
+  taking_cases P next blocked goes = taking_exact P next (λ holder _. blocked after holder) λ locked _. goes after locked
+
+-- `lock` changes nothing, or only the waits and row locks, or it fails, or the transaction has the row.
+mod _ (P : Db → Type 0) (xid table id : ℕ) (mode : RowMode) (db : Db) where
+  abbrev start : Db
+  start = with_waits (without_waiter xid db.waits) db
+
+  abbrev May : RowLocks → Type 0
+  May = May_ask xid table id mode db.row_locks
+
+  abbrev asked : RowLocks
+  asked = row_tried xid table id (strength mode) db.row_locks
+
+  mod _ (at : ℕ) (mine : Active) (here : get_elem? db.active at ≡ some mine)
+      (beside : (all : RowLocks) (its : List (ℕ × ℕ)) → May all → P (with_waits its (with_row_locks all db)))
+      (fails : (all : RowLocks) (its : List (ℕ × ℕ)) → May all → P (fail at (with_waits its (with_row_locks all db))))
+      (goes : (its : List (ℕ × ℕ)) (locked : List Locked) → Asked xid table id mode mine db.row_locks locked
+        → P (with_waits its (holding_rows at mine locked asked db)))
+      where
+    blocked : (waits : Bool) (holder : ℕ) (all : RowLocks) → May all
+        → P (in_the_way at xid waits holder (with_row_locks all start)).0
+    blocked false _ all may = beside all start.waits may
+    blocked true holder all may =
+        let its = start.waits ++ [ (xid, holder) ] in
+        by_bool (deadlock its xid) (λ is. rw is (fails all its may)) λ isnt. rw isnt (beside all its may)
+
+    answer : (waits : Bool) (verdict : Option Verdict) → P (lock_if at xid table id mode waits verdict start).0
+    answer _ none = beside db.row_locks start.waits not_asked
+    answer _ (some TooLate) = fails db.row_locks start.waits not_asked
+    answer waits (some (Wait holder)) = blocked waits holder db.row_locks not_asked
+    answer waits (some Free) =
+        taken at xid table id mode start mine here (λ it. P (lock_taken at xid waits it).0)
+          (λ holder not_new. blocked waits holder asked (no_more not_new)) (goes start.waits)
+
+  pub lock_exact : (waits : Bool)
+      → P db
+      → ((all : RowLocks) (its : List (ℕ × ℕ)) → May all → P (with_waits its (with_row_locks all db)))
+      → ((at : ℕ) (mine : Active)
+        → get_elem? db.active at ≡ some mine
+        → mine.xid ≡ xid
+        → mine.failed || mine.stopped ≡ false
+        → ((all : RowLocks) (its : List (ℕ × ℕ)) → May all → P (fail at (with_waits its (with_row_locks all db))))
+          × ((its : List (ℕ × ℕ)) (locked : List Locked) → Asked xid table id mode mine db.row_locks locked
+            → P (with_waits its (holding_rows at mine locked asked db))))
+      → P (lock xid table id mode waits db).0
+  lock_exact waits same beside changes = place (active_at xid db.active) refl
+    where
+      place : (at : Option ℕ) → active_at xid db.active ≡ at → P (lock xid table id mode waits db).0
+      place none is = rw is same
+      place (some at) is =
+          let (mine, here, own) = active_there xid db.active at is in
+          rw is (
+            by_bool (is_failed at db) (λ off. rw off same)
+              λ on. rw on (
+                by_bool (is_held at db || leb (length db.tables) table) (λ out. rw out same)
+                  λ near. rw near (
+                    let (fails, goes) = changes at mine here own (rw here at on) in
+                    answer at mine here beside fails goes waits (may_lock at xid table id mode start))))
+
+  pub lock_cases : (waits : Bool)
+      → P db
+      → ((all : RowLocks) (its : List (ℕ × ℕ)) → P (with_waits its (with_row_locks all db)))
+      → ((at : ℕ) (mine : Active)
+        → get_elem? db.active at ≡ some mine
+        → mine.xid ≡ xid
+        → mine.failed || mine.stopped ≡ false
+        → ((all : RowLocks) (its : List (ℕ × ℕ)) → P (fail at (with_waits its (with_row_locks all db))))
+          × ((all : RowLocks) (its : List (ℕ × ℕ)) (locked : List Locked)
+            → P (with_waits its (holding_rows at mine locked all db))))
+      → P (lock xid table id mode waits db).0
+  lock_cases waits same beside changes = lock_exact waits same (λ all its _. beside all its) λ at mine here own on.
+      let (fails, goes) = changes at mine here own on in ((λ all its _. fails all its), λ its locked _. goes asked its locked)

@@ -28,6 +28,18 @@ pub data ops-Op : Type 0 where
   Put : ℕ → ℕ → List Value → ops-Op
   Gone : ℕ → ℕ → ops-Op
 
+pub data rowlock-RowMode : Type 0 where
+  KeyShare : rowlock-RowMode
+  Share : rowlock-RowMode
+  NoKeyUpdate : rowlock-RowMode
+  Update : rowlock-RowMode
+
+pub record rowlock-Locked : Type 0 where
+  pub table : ℕ
+  pub id : ℕ
+  pub mode : ℕ
+  pub before : ℕ
+
 pub data Outcome : Type 0 where
   Done : Outcome
   Row : ℕ → Outcome
@@ -60,6 +72,7 @@ pub record Active : Type 0 where
   pub stopped : Bool
   pub snapshot : Snapshot
   pub ops : List ops-Op
+  pub locked : List rowlock-Locked
 
 pub record Db : Type 0 where
   pub tables : List Table
@@ -69,3 +82,4 @@ pub record Db : Type 0 where
   pub waits : List (ℕ × ℕ)
   pub log : List ℕ
   pub frames : ℕ
+  pub row_locks : List (List (List Held))

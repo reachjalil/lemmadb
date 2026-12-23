@@ -7,7 +7,7 @@ from Rattle.lemma_mvcc.specs use Later, seen, state
 from Rattle.lemma_mvcc.specs.Lemmas.Seeing use never_changes
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_core.specs.Engine use
-    Rows, active_at, changed_at, did, fail, failed, fresh_snapshot, leave, noted, scan,
+    Rows, active_at, changed_at, did, fail, failed, fresh_snapshot, leave, noted, rolled, scan,
     seen_rows, settle, snapshot_for, stays, stop, stopped, table_at, undo,
     with_active, with_waits, without_waiter
 from Rattle.lemma_core.specs.Lemmas.Cleaning use seen_rows_same
@@ -15,6 +15,7 @@ from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use Blind, Holds, IsTable
 from Rattle.lemma_core.specs.Lemmas.Running use
     All, IsActive, Running, all_at, all_changed, all_remove, all_set, fail_cases, fails_running, later_set,
     later_through, leaves_running, notes_running, same_running, state_low, state_set
+from Rattle.lemma_core.specs.RowLock use RowLocks
 from Rattle.lemma_core.specs.Sound use committed, table_rows
 from Rattle.lemma_core.specs.Table use changed, new_table, remove_at
 from Rattle.lemma_core.types use Active, Db, Table, ops-Op as Op
@@ -330,7 +331,7 @@ views_same db after one two tables same =
 -- Locks, waits and the log are nobody's rows.
 pub bare_quiet : (xid : ℕ) (db : Db)
     → Holds db
-    → (locks : List Held) (waits : List (ℕ × ℕ)) (log : List ℕ) (frames : ℕ)
+    → (locks : List Held) (waits : List (ℕ × ℕ)) (log : List ℕ) (frames : ℕ) (row_locks : RowLocks)
     → Quiet xid db (record {
       tables = db.tables;
       status = db.status;
@@ -339,8 +340,9 @@ pub bare_quiet : (xid : ℕ) (db : Db)
       waits = waits;
       log = log;
       frames = frames;
+      row_locks = row_locks;
     })
-bare_quiet xid db fine locks waits log frames = record {
+bare_quiet xid db fine locks waits log frames row_locks = record {
   kept =
       passes xid db _ fine refl fine.transactions omega (λ _ _. refl) (λ _ _ _ all. all)
         λ _ _. refl;
@@ -393,7 +395,7 @@ fail_quiet at mine db fine here unfailed =
     fail_cases (Quiet mine.xid db) at mine db here stops
       (record {
         kept =
-            passes mine.xid db rolled fine refl transactions
+            passes mine.xid db gone fine refl transactions
               (omega (length-set db.status mine.xid 2))
               (later_set db.status mine.xid 2 it.low (inl zero_now))
               (λ a b _ all.
@@ -403,7 +405,7 @@ fail_quiet at mine db fine here unfailed =
                 ap (who other) (set_changes db.active at mine failed here)
                 ∙ who_changed other db.active at mine failed (λ _. refl) here λ e. apart (sym e);
         commits_nothing =
-            views_same db rolled fine.transactions transactions refl λ xid.
+            views_same db gone fine.transactions transactions refl λ xid.
               rw (state_set db.status mine.xid 2 xid it.low) (
                 by_bool (eqb xid mine.xid)
                   (λ e.
@@ -413,8 +415,8 @@ fail_quiet at mine db fine here unfailed =
                   λ e. rw e refl);
       })
   where
-    rolled : Db
-    rolled = undo mine.xid (with_active (set db.active at (failed mine)) db)
+    gone : Db
+    gone = rolled at mine db
 
     stops : Quiet mine.xid db (stop at mine db)
     stops =

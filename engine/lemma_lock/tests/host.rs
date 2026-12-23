@@ -1,6 +1,6 @@
 //! Compares the locks with PostgreSQL's printed table and a map of who holds what, and the
 //! deadlock check with the transitive closure of the wait graph.
-use lemma_lock::{Held, conflicts, deadlock, release_all, try_lock};
+use lemma_lock::{Held, conflicts, deadlock, release, release_all, try_lock};
 use std::collections::BTreeMap;
 
 /// Table 13.2, "Conflicting Lock Modes", as the manual prints it: a row for each requested
@@ -48,6 +48,7 @@ impl Locks {
         self.held.entry((owner, object, mode)).or_insert(turn);
         None
     }
+    fn free_one(&mut self, owner: u64, object: u64, mode: u8) { self.held.remove(&(owner, object, mode)); }
     fn free(&mut self, owner: u64) { self.held.retain(|key, _| key.0 != owner); }
     fn agrees(&self, table: &[Held]) {
         let mut expected: Vec<_> = self.held.iter().map(|(key, turn)| (*turn, *key)).collect();
@@ -105,7 +106,7 @@ impl Random {
 fn long_random_sessions() {
     let mut r = Random(3);
     let ids = [0, 1, 2, 3, 4, 1 << 32, u64::MAX];
-    let mut blocked = 0;
+    let (mut blocked, mut freed) = (0, 0);
     for _ in 0..400 {
         let (mut table, mut locks) = (Vec::new(), Locks::default());
         for _ in 0..200 {
@@ -113,6 +114,11 @@ fn long_random_sessions() {
             if r.below(12) == 0 {
                 release_all(&mut table, owner);
                 locks.free(owner);
+            } else if r.below(12) == 0 {
+                let (object, mode) = (ids[r.below(7) as usize], 1 + r.below(8) as u8);
+                release(&mut table, owner, object, mode);
+                freed += locks.held.contains_key(&(owner, object, mode)) as u64;
+                locks.free_one(owner, object, mode);
             } else {
                 let object = ids[r.below(7) as usize];
                 let mode = [0, 1, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 255][r.below(15) as usize];
@@ -123,7 +129,7 @@ fn long_random_sessions() {
             locks.agrees(&table);
         }
     }
-    assert!(blocked > 10_000, "{blocked}");
+    assert!(blocked > 10_000 && freed > 100, "{blocked} {freed}");
 }
 
 /// Warshall's closure: `to[a]` has a bit for each node that `a` reaches in one or more steps.

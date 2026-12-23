@@ -121,7 +121,7 @@ granted_once owner object mode table =
     let same = recorded owner object mode table in
     ap (λ b. cond b same (same ++ [ entry owner object mode ])) (granted_holds owner object mode table)
 
-recorded_from : (owner object mode : ℕ) (table : List Held) (held : Held)
+pub recorded_from : (owner object mode : ℕ) (table : List Held) (held : Held)
     → In held (recorded owner object mode table)
     → In held table ⊎ (entry owner object mode ≡ held)
 recorded_from owner object mode table held = go (holds owner object mode table)

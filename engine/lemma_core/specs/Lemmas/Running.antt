@@ -6,7 +6,7 @@ from Rattle.lemma_mvcc.specs use Finished, Later, Taken, has, state
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_core.specs.Engine use
     active_at, back_to, begin, begun, changed_at, fail, fail_with, failed, fresh_snapshot, hold, holding, mark, marking,
-    noted, running, stop, undo, undo_to, with_active
+    noted, reached_by, rolled, running, stop, undo_to, with_active
 from Rattle.lemma_core.specs.Heap use AllAbove, Ascending
 from Rattle.lemma_core.specs.Table use remove_at
 from Rattle.lemma_core.types use Active, BadInput, Db, Done, NoTransaction, Outcome, ops-Op as Op
@@ -553,6 +553,11 @@ notes_running status active at op fine = record {
 
 -- ---- A statement takes a snapshot, or lets it go
 
+pub set_there : {A : Type 0} (l : List A) (at : ℕ) (old new : A) → get_elem? l at ≡ some old → get_elem? (set l at new) at ≡ some new
+set_there [] _ _ _ is = absurd cc
+set_there (_ ∷ _) zero _ _ _ = refl
+set_there (_ ∷ rest) (suc at) old new is = set_there rest at old new is
+
 pub running_set : (active : List Active) (at : ℕ) (mine other : Active)
     → get_elem? active at ≡ some mine
     → other.xid ≡ mine.xid
@@ -633,13 +638,12 @@ same_running status active at mine other fine is same as_failed looks = record {
 pub fail_cases : (P : Db → Type 0) (at : ℕ) (mine : Active) (db : Db)
     → get_elem? db.active at ≡ some mine
     → P (stop at mine db)
-    → P (undo mine.xid (with_active (set db.active at (failed mine)) db))
+    → P (rolled at mine db)
     → P (fail at db)
 fail_cases P at mine db here stops rolls =
     subst (λ found. P (fail_with at found db)) (sym here) (go mine.marked)
   where
-    go : (marked : Bool)
-        → P (cond marked (stop at mine db) (undo mine.xid (with_active (set db.active at (failed mine)) db)))
+    go : (marked : Bool) → P (cond marked (stop at mine db) (rolled at mine db))
     go true = stops
     go false = rolls
 
@@ -684,7 +688,7 @@ undo_cases P xid mark db same goes = place (active_at xid db.active) refl
     place (some at) is =
         let (mine, here, own) = active_there xid db.active at is in
         rw (is, here)
-          (split at mine mine.failed (not mine.marked || ltb (length mine.ops) mark)
+          (split at mine mine.failed (not mine.marked || ltb (reached_by mine) mark)
             (goes at mine here own))
 
 -- `hold` changes nothing, or this one transaction.

@@ -4,6 +4,7 @@
 
 use super::*;
 use lemma_exec::Pred;
+use rowlock::RowMode::{KeyShare, NoKeyUpdate, Share, Update};
 
 struct Random(u64);
 
@@ -67,9 +68,10 @@ pub fn run(seed: u64, steps: usize) {
             2 | 3 if hot => 10,
             4 if hot => 31,
             _ if hot && open.len() < 3 && random.below(2) == 0 => 3,
+            _ if hot && random.below(4) == 0 => 45,
             _ if hot && random.below(4) > 0 => 16 + random.below(9),
             _ if hot && random.below(3) > 0 => 40 + random.below(5),
-            _ => random.below(45),
+            _ => random.below(48),
         };
         if choice == 0 && tables < if hot { 1 } else { 2 } {
             let columns = 1 + random.below(2) as usize;
@@ -120,6 +122,11 @@ pub fn run(seed: u64, steps: usize) {
             let on = random.below(3) > 0;
             let answer = db.hold(xid, on);
             println!("hold {xid} {on}\t{answer:?}\t{db:?}");
+        } else if choice >= 45 {
+            let mode = [KeyShare, Share, NoKeyUpdate, Update][random.below(4) as usize];
+            let wait = random.below(4) > 0;
+            let answer = db.lock(xid, table, id, mode, wait);
+            println!("lock {xid} {table} {id} {mode:?} {wait}\t{answer:?}\t{db:?}");
         } else if choice >= 43 {
             let answer = db.mark(xid);
             marks.extend(answer.map(|mark| (xid, mark)));

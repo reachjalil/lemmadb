@@ -8,12 +8,13 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from Rattle.lemma_core.specs.Engine use
-    LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, begin, begun,
-    change_versions, changed_at, commit, commit_logged, delete, delete_at_place, did, end_version,
-    ended as end_of, fail, fresh_snapshot, hold, holding, if_free, insert,
-    insert_at_place, is_failed, is_held, leave, lock_table, logged, made, mark, marking, may_target, no_version, ops_at, replace, snapshot_for, snapshot_of,
-    stays, store, table_at, target, target_at, target_seen, undo, update, update_at_place, wait, waiting,
-    with_active, with_new_row, with_new_version, with_waits, without_waiter, writer, writer_at
+    LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, begin, begun, change_versions, changed_at,
+    commit, commit_logged, delete, delete_at_place, did, end_version, ended as end_of, fail, fresh_snapshot, hold,
+    holding, if_free, insert, insert_at_place, is_failed, is_held, leave, let_go, lock, lock_table, logged, made,
+    mark, marking, may_target, no_version, old_row, ops_at, replace, snapshot_for, snapshot_of, stays, store,
+    table_at, target, target_at, target_seen, taking, undo, update, update_at_place, update_mode, wait, waiting,
+    with_active, with_locked, with_new_row, with_new_version, with_row_locks, with_waits, without_waiter, writer,
+    writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, newest, seen_version
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     rows_changed, rows_more, seen_by, seen_rows_is, shown, shown_changed, shown_more
@@ -26,16 +27,19 @@ from Rattle.lemma_core.specs.Lemmas.Isolation.Versions use
     linked_ended, linked_new, well_ended
 from Rattle.lemma_core.specs.Lemmas.Running use
     IsActive, Running, active_there, all_append, all_at, all_changed, all_set,
-    begins_running, hold_cases, holds_running, later_begun, mark_cases, state_begun, state_low
+    begins_running, hold_cases, holds_running, later_begun, mark_cases, running_set, set_there, state_begun, state_low
+from Rattle.lemma_core.specs.Lemmas.Taking use holding_rows, lock_cases, taking_cases
 from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.RowLock use RowLocks
 from Rattle.lemma_core.specs.Table use no_record, unique_allows, with_versions
 from Rattle.lemma_core.types use
-    Active, Db, Done, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Wait,
-    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+    Active, Db, Done, Duplicate, Free, Gone, Outcome, Put, Table, TooLate, Update as RowUpdate, Wait,
+    heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version,
+    rowlock-Locked as Locked, rowlock-RowMode as RowMode
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
 from native.List use get_elem?, get_or, length, length-append, set
-from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, ◌≢◌
 from std.Option use Option, none, some
@@ -89,6 +93,21 @@ pub record Aimed (at xid table : ℕ) (spot : Spot) (db : Db) : Type 0 where
   pub is_last : get_elem? it.versions spot.1 ≡ some last
   pub sees : visible db.status (snapshot_of at db) last.xmin last.xmax ≡ true
   pub free : may_end db.status xid last.xmax ≡ Free
+
+still_aimed : (at xid table : ℕ) (spot : Spot) (db now : Db)
+    → now.tables ≡ db.tables
+    → now.status ≡ db.status
+    → snapshot_of at now ≡ snapshot_of at db
+    → Aimed at xid table spot db
+    → Aimed at xid table spot now
+still_aimed at xid table spot db now tables status looks aim = record {
+  it = aim.it;
+  found = rw tables aim.found;
+  last = aim.last;
+  is_last = aim.is_last;
+  sees = rw (looks, status) aim.sees;
+  free = rw status aim.free;
+}
 
 mod _ (at xid table : ℕ) (mine : Active) (spot : Spot) (db : Db) (fine : Holds db)
     (ready : Ready at xid table mine db) (aim : Aimed at xid table spot db) where
@@ -220,7 +239,7 @@ mod _ (at xid table : ℕ) (mine : Active) (spot : Spot) (db : Db) (fine : Holds
 -- ---- The calls
 
 pub quiet_same : (xid : ℕ) (db : Db) → Holds db → Quiet xid db db
-quiet_same xid db fine = bare_quiet xid db fine db.locks db.waits db.log db.frames
+quiet_same xid db fine = bare_quiet xid db fine db.locks db.waits db.log db.frames db.row_locks
 
 fails : (at xid table : ℕ) (mine : Active) (db : Db)
     → Holds db
@@ -236,7 +255,7 @@ waits_quiet : (at xid table holder : ℕ) (mine : Active) (db : Db)
     → Quiet xid db (wait at xid holder db).0
 waits_quiet at xid table holder mine db fine ready =
     let now = waiting xid holder db in
-    let start : Quiet xid db now = bare_quiet xid db fine db.locks now.waits db.log db.frames in
+    let start : Quiet xid db now = bare_quiet xid db fine db.locks now.waits db.log db.frames db.row_locks in
     by_bool (deadlock now.waits xid)
       (λ is. rw is (
         quiet_through xid db now (fail at now) start (
@@ -276,7 +295,7 @@ writer_quiet xid table db fine = place (active_at xid db.active) refl
     start = with_waits (without_waiter xid db.waits) db
 
     begun_quiet : Quiet xid db start
-    begun_quiet = bare_quiet xid db fine db.locks (without_waiter xid db.waits) db.log db.frames
+    begun_quiet = bare_quiet xid db fine db.locks (without_waiter xid db.waits) db.log db.frames db.row_locks
 
     nothing : Quiet xid db db
     nothing = quiet_same xid db fine
@@ -289,7 +308,7 @@ writer_quiet xid table db fine = place (active_at xid db.active) refl
     locks at mine ready none is =
         rw is
           (bare_quiet xid db fine (recorded xid table WRITING db.locks)
-              (without_waiter xid db.waits) db.log db.frames,
+              (without_waiter xid db.waits) db.log db.frames db.row_locks,
             (mine,
             record {
               here = ready.here;
@@ -331,6 +350,54 @@ writer_quiet xid table db fine = place (active_at xid db.active) refl
         rw is (
           found at (get_elem? db.active at) refl
             (who_is xid db.active ∙ ap (at_place db.active) is))
+
+-- A row lock changes nothing for anyone else.
+row_quiet : (at : ℕ) (mine : Active) (locked : List Locked) (all : RowLocks) (its : List (ℕ × ℕ)) (db : Db)
+    → Holds db
+    → get_elem? db.active at ≡ some mine
+    → Quiet mine.xid db (with_waits its (holding_rows at mine locked all db))
+row_quiet at mine locked all its db fine here =
+    let start = with_row_locks all db in
+    quiet_through mine.xid db start (with_waits its (holding_rows at mine locked all db))
+      (bare_quiet mine.xid db fine db.locks db.waits db.log db.frames all)
+      (entry_quiet at mine (with_locked locked) its start fine here (λ _. refl) refl refl λ _ _ through. through)
+
+-- UPDATE or DELETE goes on with the row locked, and reads what it read before.
+taking_quiet : (at xid table id : ℕ) (mode : RowMode) (mine : Active) (next : Db → Db × Outcome) (db : Db)
+    → Holds db
+    → Ready at xid table mine db
+    → ((mine : Active) (now : Db)
+      → now.tables ≡ db.tables
+      → now.status ≡ db.status
+      → Holds now
+      → Ready at xid table mine now
+      → snapshot_of at now ≡ snapshot_of at db
+      → Quiet xid now (next now).0)
+    → Quiet xid db (taking at xid table id mode next db).0
+taking_quiet at xid table id mode mine next db fine ready goes =
+    taking_cases at xid table id mode db mine ready.here (λ it. Quiet xid db it.0) next
+      (λ all holder.
+        quiet_through xid db (with_row_locks all db) (wait at xid holder (with_row_locks all db)).0
+          (bare_quiet xid db fine db.locks db.waits db.log db.frames all)
+          (waits_quiet at xid table holder mine (with_row_locks all db) fine (record {
+            here = ready.here; same = ready.same; unfailed = ready.unfailed; there = ready.there
+          })))
+      λ all locked.
+        let now = holding_rows at mine locked all db in
+        let its = with_locked locked mine in
+        let start : Quiet xid db now =
+          subst (λ xid. Quiet xid db now) ready.same (row_quiet at mine locked all db.waits db fine ready.here) in
+        let here : get_elem? now.active at ≡ some its = set_there db.active at mine its ready.here in
+        let looks : snapshot_of at now ≡ snapshot_of at db =
+          ap (λ found. snapshot_for found now) here
+          ∙ ap (λ others. cond (stays mine)
+              (record { own = mine.xid; next = mine.snapshot.next; running = mine.snapshot.running })
+              (record { own = mine.xid; next = length db.status; running = others }))
+              (running_set db.active at mine its ready.here refl refl)
+          ∙ ap (λ found. snapshot_for found db) (sym ready.here) in
+        quiet_through xid db now (next now).0 start (
+          goes its now refl refl start.kept.fine
+            (record { here = here; same = ready.same; unfailed = ready.unfailed; there = ready.there }) looks)
 
 if_free_quiet :
     (at xid table : ℕ) (mine : Active) (late : Outcome) (verdict : Verdict)
@@ -470,17 +537,21 @@ update_quiet xid table id row db fine =
           (λ good.
             rw good
               let aim = target_quiet at xid table id mine after fine ready in
-                then_quiet (Aims at xid table mine) xid after (target at xid table id after)
-                  (replace at xid table id row) aim.0 aim.1
+                then_quiet (Aims at xid table mine) xid after (target at xid table id after) _ aim.0 aim.1
                   λ now spot fine aimed.
-                    if_free_quiet at xid table mine Duplicate
-                      (unique_allows now.status xid (table_at table now) (some id) row)
-                      (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db,
-                        Done))
-                      now fine aimed.0
-                      (did_quiet at xid table mine now fine aimed.0
-                        (with_new_version xid id row spot) (Put table id row)
-                        (update_allowed at xid table mine spot now fine aimed.0 aimed.1 id row)))
+                    taking_quiet at xid table id
+                      (update_mode (old_row table spot now) row (table_at table now).indexes) mine
+                      (replace at xid table id row spot) now fine aimed.0
+                      λ mine locked tables status fine ready looks.
+                        if_free_quiet at xid table mine Duplicate
+                          (unique_allows locked.status xid (table_at table locked) (some id) row)
+                          (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db,
+                            Done))
+                          locked fine ready
+                          (did_quiet at xid table mine locked fine ready
+                            (with_new_version xid id row spot) (Put table id row)
+                            (update_allowed at xid table mine spot locked fine ready
+                              (still_aimed at xid table spot now locked tables status looks aimed.1) id row)))
           λ bad. rw bad (quiet_same xid after fine)
 
 pub delete_quiet : (xid table id : ℕ) (db : Db) → Holds db → Quiet xid db (delete xid table id db).0
@@ -496,10 +567,31 @@ delete_quiet xid table id db fine =
     go after at fine (mine, ready) =
         let aim = target_quiet at xid table id mine after fine ready in
         then_quiet (Aims at xid table mine) xid after (target at xid table id after)
-          (λ spot db. (did at table (end_version xid spot) (Gone table id) db, Done)) aim.0 aim.1
+          _ aim.0 aim.1
           λ now spot fine aimed.
-            did_quiet at xid table mine now fine aimed.0 (end_version xid spot) (Gone table id)
-              (delete_allowed at xid table mine spot now fine aimed.0 aimed.1)
+            taking_quiet at xid table id RowUpdate mine _ now fine aimed.0
+              λ mine locked tables status fine ready looks.
+                did_quiet at xid table mine locked fine ready (end_version xid spot) (Gone table id)
+                  (delete_allowed at xid table mine spot locked fine ready
+                    (still_aimed at xid table spot now locked tables status looks aimed.1))
+
+-- ---- SELECT FOR UPDATE and its weaker forms
+
+pub lock_quiet : (xid table id : ℕ) (mode : RowMode) (waits : Bool) (db : Db)
+    → Holds db → Quiet xid db (lock xid table id mode waits db).0
+lock_quiet xid table id mode waits db fine =
+    lock_cases (Quiet xid db) xid table id mode db waits (quiet_same xid db fine) beside
+      λ at mine here own on. (
+        (λ all its.
+          let now = with_waits its (with_row_locks all db) in
+          quiet_through xid db now (fail at now) (beside all its)
+            (subst (λ xid. Quiet xid now (fail at now)) own (fail_quiet at mine now fine here (grind only on)))),
+        λ all its locked.
+          subst (λ xid. Quiet xid db (with_waits its (holding_rows at mine locked all db))) own
+            (row_quiet at mine locked all its db fine here))
+  where
+    beside : (all : RowLocks) (its : List (ℕ × ℕ)) → Quiet xid db (with_waits its (with_row_locks all db))
+    beside all its = bare_quiet xid db fine db.locks its db.log db.frames all
 
 -- ---- COMMIT and ROLLBACK
 
@@ -512,6 +604,7 @@ with_log log frames db = record {
   waits = db.waits;
   log = log;
   frames = frames;
+  row_locks = db.row_locks;
 }
 
 -- A write to the log changes the log, if it succeeds.
@@ -535,7 +628,19 @@ logged_only at db =
 
 pub log_quiet : (xid : ℕ) (db after : Db) → Holds db → OnlyLog db after → Quiet xid db after
 log_quiet xid db after fine (log, frames, is) =
-    subst (Quiet xid db) (sym is) (bare_quiet xid db fine db.locks db.waits log frames)
+    subst (Quiet xid db) (sym is) (bare_quiet xid db fine db.locks db.waits log frames db.row_locks)
+
+-- It gives its rows back, and leaves.
+freed_leaves : (at xid : ℕ) (mine : Active) (db : Db)
+    → Holds db
+    → get_elem? db.active at ≡ some mine
+    → mine.xid ≡ xid
+    → Quiet xid db (leave at (undo xid (let_go at xid db)))
+freed_leaves at xid mine db fine there same =
+    let freed = let_go at xid db in
+    quiet_through xid db freed (leave at (undo xid freed))
+      (bare_quiet xid db fine db.locks db.waits db.log db.frames freed.row_locks)
+      (subst (λ xid. Quiet xid freed (leave at (undo xid freed))) same (undo_quiet at mine freed fine there))
 
 pub abort_quiet : (xid : ℕ) (db : Db) → Holds db → Quiet xid db (abort xid db).0
 abort_quiet xid db fine = place (active_at xid db.active) refl
@@ -544,22 +649,21 @@ abort_quiet xid db fine = place (active_at xid db.active) refl
     place none is = rw is (quiet_same xid db fine)
     place (some at) is =
         let (mine, there, same) = active_there xid db.active at is in
-        rw is (
-          subst (λ xid. Quiet xid db (leave at (undo xid db))) same
-            (undo_quiet at mine db fine there))
+        rw is (freed_leaves at xid mine db fine there same)
 
 -- COMMIT succeeds, or it changes nothing that others see.
 pub commit_kept : (xid : ℕ) (db : Db) → Holds db → Kept xid db (commit xid db).0
 commit_kept xid db fine = place (active_at xid db.active) refl
   where
-    ends : (at : ℕ) (mine : Active)
+    ends : (at : ℕ) (mine : Active) (db : Db)
+        → Holds db
         → get_elem? db.active at ≡ some mine
         → mine.failed ≡ false
         → (after : Db) (ok : Bool) → OnlyLog db after
         → Kept mine.xid db (commit_logged at mine.xid (after, ok)).0
-    ends at mine there unfailed after ok (log, frames, is) =
+    ends at mine db fine there unfailed after ok (log, frames, is) =
         let now = with_log log frames db in
-        let start = bare_quiet mine.xid db fine db.locks db.waits log frames in
+        let start = bare_quiet mine.xid db fine db.locks db.waits log frames db.row_locks in
         subst (λ after. Kept mine.xid db (commit_logged at mine.xid (after, ok)).0) (sym is)
           (kept_through mine.xid db now (commit_logged at mine.xid (now, ok)).0 start.kept (go ok))
       where
@@ -579,13 +683,14 @@ commit_kept xid db fine = place (active_at xid db.active) refl
         let (mine, there, same) = active_there xid db.active at is in
         rw is (
           by_bool (is_failed at db)
-            (λ off. rw off (
-              subst (λ xid. Kept xid db (leave at (undo xid db))) same
-                (undo_quiet at mine db fine there).kept))
+            (λ off. rw off (freed_leaves at xid mine db fine there same).kept)
             λ on. rw on (
-              subst (λ xid. Kept xid db (commit_logged at xid (logged at db)).0) same
-                (ends at mine there (let running = rw there at on in grind only running) (logged at db).0 (logged at db).1
-                  (logged_only at db))))
+              let freed = let_go at xid db in
+              kept_through xid db freed (commit_logged at xid (logged at freed)).0
+                (bare_quiet xid db fine db.locks db.waits db.log db.frames freed.row_locks).kept
+                (subst (λ xid. Kept xid freed (commit_logged at xid (logged at freed)).0) same
+                  (ends at mine freed fine there (let running = rw there at on in grind only running)
+                    (logged at freed).0 (logged at freed).1 (logged_only at freed)))))
 
 -- ---- BEGIN
 

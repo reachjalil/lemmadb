@@ -11,8 +11,8 @@ from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     Rows, abort, active_at, begin, begun, commit, commit_logged, create_index, create_table, delete,
-    failed, fresh_snapshot, hold, insert, is_failed, leave, logged, mark, running, scan, seen_rows, settle,
-    snapshot_for, stays, table_at, update, vacuum, with_id
+    failed, fresh_snapshot, hold, insert, is_failed, leave, let_go, logged, mark, running, scan, seen_rows,
+    settle, snapshot_for, stays, table_at, update, vacuum, with_id
 from Rattle.lemma_core.specs.Lemmas.Cleaning use
     Rule, left, over, seen_by, seen_rows_among, seen_rows_is, seen_rows_same, shown, shown_rows
 from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use
@@ -411,14 +411,14 @@ commit_shows db reach xid mine is new done table rows here = place (active_at xi
 
     -- What it leaves, whatever the log holds
     shows : (at frames : ℕ) (log : List ℕ)
-        → (commit xid db).0 ≡ leave at (settle 1 xid (with_log log frames db))
+        → (commit xid db).0 ≡ leave at (settle 1 xid (with_log log frames (let_go at xid db)))
         → Shows (commit xid db).0
     shows at frames log left =
         subst Shows (sym left)
           (committed_at after db.tables table ∙ rw near (ap some (same_rows ∙ found.2)))
       where
         after : Db
-        after = leave at (settle 1 xid (with_log log frames db))
+        after = leave at (settle 1 xid (with_log log frames (let_go at xid db)))
 
         near : leb (length db.tables) table ≡ false
         near = grind only found.1
@@ -474,7 +474,7 @@ commit_shows db reach xid mine is new done table rows here = place (active_at xi
               (snapshot_for (some mine) db) same_sight (table_at table db).records
 
     from_log : (at : ℕ) (wrote : Db × Bool)
-        → OnlyLog db wrote.0
+        → OnlyLog (let_go at xid db) wrote.0
         → commit xid db ≡ commit_logged at xid wrote
         → Shows (commit xid db).0
     from_log at (_, false) _ how =
@@ -491,7 +491,7 @@ commit_shows db reach xid mine is new done table rows here = place (active_at xi
         absurd (cc only (sym is ∙ who_is xid db.active ∙ ap (at_place db.active) none_there))
     place (some at) there =
         by_bool (is_failed at db) (λ off. absurd (cc only (rw (there, off) at done)))
-          λ on. from_log at (logged at db) (logged_only at db) (rw (there, on) refl)
+          λ on. from_log at (logged at (let_go at xid db)) (logged_only at (let_go at xid db)) (rw (there, on) refl)
 
 -- ---- 6. One version of a row
 

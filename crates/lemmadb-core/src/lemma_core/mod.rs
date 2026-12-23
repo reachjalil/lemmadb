@@ -8,6 +8,7 @@
 pub mod heap;
 pub mod ops;
 pub mod plan;
+pub mod rowlock;
 
 use crate::lemma_index::{Index, compare_bytes};
 use crate::lemma_key::encode_key;
@@ -19,6 +20,7 @@ use core::cmp::Ordering;
 use core::mem;
 use heap::{Record, Verdict, Version, find, holds_key, may_end, seen_version, state};
 use ops::{Op, decode_ops, encode_ops};
+use rowlock::{Locked, RowMode, free_rows, free_since, strength, try_row};
 use std::collections::BTreeMap;
 
 /// ROW EXCLUSIVE, which every write takes on its table.
@@ -81,6 +83,8 @@ struct Active {
     stopped: bool,
     snapshot: Snapshot,
     ops: Vec<Op>,
+    /// In the order in which it took them, each once.
+    locked: Vec<Locked>,
 }
 
 pub struct Db {
@@ -91,6 +95,8 @@ pub struct Db {
     waits: Vec<(u64, u64)>,
     log: Vec<u8>,
     frames: u64,
+    /// None of it is logged: a crash ends every transaction.
+    row_locks: Vec<Vec<Vec<Held>>>,
 }
 
 // ---- Keys
@@ -205,6 +211,17 @@ fn record_holds(status: &[u8], own: u64, versions: &[Version], columns: &[usize]
         }
     }
     Verdict::Free
+}
+
+/// Whether two rows have the same key in every unique index. A foreign key can't tell them apart then.
+fn same_keys(indexes: &[Keyed], a: &[Value], b: &[Value]) -> bool {
+    for i in 0..indexes.len() {
+        let columns = &indexes[i].columns;
+        if indexes[i].unique && !same_bytes(&key_bytes(&project(a, columns)), &key_bytes(&project(b, columns))) {
+            return false;
+        }
+    }
+    true
 }
 
 fn index_row(indexes: &mut Vec<Keyed>, id: u64, row: &[Value]) {
@@ -376,6 +393,7 @@ impl Db {
             waits: Vec::new(),
             log: Vec::new(),
             frames: 0,
+            row_locks: Vec::new(),
         }
     }
 
@@ -406,6 +424,7 @@ impl Db {
         snapshot.next = xid;
         self.status.push(RUNNING);
         let ops = Vec::new();
+        let locked = Vec::new();
         self.active.push(Active {
             xid,
             repeatable,
@@ -415,6 +434,7 @@ impl Db {
             stopped: false,
             snapshot,
             ops,
+            locked,
         });
         xid
     }
@@ -459,8 +479,10 @@ impl Db {
                 self.active[at].stopped = true;
                 forget_waits(&mut self.waits, xid);
             } else {
+                free_rows(&mut self.row_locks, xid, &self.active[at].locked);
                 self.active[at].failed = true;
                 self.active[at].ops = Vec::new();
+                self.active[at].locked = Vec::new();
                 self.undo(xid);
             }
         }
@@ -472,7 +494,15 @@ impl Db {
         at >= self.active.len() || self.active[at].failed || self.active[at].stopped
     }
 
-    /// Remembers this place in the transaction, for `undo_to`. The mark is how many changes there are so far.
+    /// How far a transaction is: the changes that it has made and the rows that it has locked.
+    fn reached(&self, at: usize) -> u64 {
+        if at >= self.active.len() {
+            return 0;
+        }
+        add_counts(self.active[at].ops.len(), self.active[at].locked.len()) as u64
+    }
+
+    /// Remembers this place in the transaction, for `undo_to`. The mark counts its changes and row locks so far.
     /// `None` if the transaction isn't running or has failed.
     pub fn mark(&mut self, xid: u64) -> Option<u64> {
         let at = active_at(&self.active, xid)?;
@@ -480,11 +510,11 @@ impl Db {
             return None;
         }
         self.active[at].marked = true;
-        Some(self.active[at].ops.len() as u64)
+        Some(self.reached(at))
     }
 
-    /// Takes back every change since the mark, the newest first, also after a failure. What came before stays,
-    /// and the mark can be used again. Marks that were made later no longer mean anything: forget them.
+    /// Takes back every change since the mark, the newest first, and frees the rows locked since, also after a
+    /// failure. What came before stays, and the mark can be used again. Marks that were made later no longer mean anything: forget them.
     ///
     /// The rows are free for others again, so whoever waits for this transaction has to ask again now, as at
     /// its end. The lock on a table stays. Tables and indexes don't belong to a transaction, and stay too.
@@ -496,10 +526,12 @@ impl Db {
         if self.active[at].failed {
             return Outcome::NoTransaction;
         }
-        if !self.active[at].marked || mark > self.active[at].ops.len() as u64 {
+        if !self.active[at].marked || mark > self.reached(at) {
             return Outcome::BadInput;
         }
-        'newest: while self.active[at].ops.len() as u64 > mark {
+        free_since(&mut self.row_locks, xid, &mut self.active[at].locked, mark);
+        let first = mark - self.active[at].locked.len() as u64;
+        'newest: while self.active[at].ops.len() as u64 > first {
             let last = self.active[at].ops.len() - 1;
             let op = self.active[at].ops.remove(last);
             self.undo_op(xid, &op);
@@ -550,6 +582,78 @@ impl Db {
         match try_lock(&mut self.locks, xid, table as u64, WRITING) {
             None => Ok(at),
             Some(holder) => Err(self.wait(at, xid, holder)),
+        }
+    }
+
+    /// Notes a lock on a row, or gives a transaction in the way: one that holds a conflicting lock, which is
+    /// also what an UPDATE or DELETE holds until its end.
+    fn take_row(&mut self, at: usize, xid: u64, table: usize, id: u64, mode: RowMode) -> Option<u64> {
+        let mode = strength(mode);
+        let (blocker, is_new) = try_row(&mut self.row_locks, xid, table, id, mode);
+        if is_new && at < self.active.len() {
+            let before = self.active[at].ops.len();
+            self.active[at].locked.push(Locked { table, id, mode, before });
+        }
+        blocker
+    }
+
+    /// Whether the transaction may lock the row that it sees, or `None` if it sees none. A row that has changed
+    /// since the snapshot is lost to it, unless it only wants the key to stay and the key is still the same.
+    fn may_lock(&self, at: usize, xid: u64, table: usize, id: u64, mode: RowMode) -> Option<Verdict> {
+        let place = find(&self.tables[table].records, id)?;
+        let versions = &self.tables[table].records[place].versions;
+        let seen = seen_version(&self.status, &self.snapshot_of(at), versions)?;
+        if let RowMode::KeyShare = mode {
+            if let Some(now) = seen_version(&self.status, &self.fresh_snapshot(xid), versions) {
+                if same_keys(&self.tables[table].indexes, &versions[seen].row, &versions[now].row) {
+                    return Some(Verdict::Free);
+                }
+            }
+        }
+        Some(may_end(&self.status, xid, versions[seen].xmax))
+    }
+
+    /// The transaction's place, if it can go on with a row lock. This is `writer` without its lock on the table,
+    /// since building an index doesn't have to wait for a row lock.
+    fn locker(&mut self, xid: u64, table: usize) -> Result<usize, Outcome> {
+        let Some(at) = active_at(&self.active, xid) else {
+            return Err(Outcome::NoTransaction);
+        };
+        if self.is_failed(at) {
+            return Err(Outcome::NoTransaction);
+        }
+        if self.active[at].held || table >= self.tables.len() {
+            return Err(Outcome::BadInput);
+        }
+        forget_waits(&mut self.waits, xid);
+        Ok(at)
+    }
+
+    /// Locks a row that the transaction sees until its end, or until `undo_to` goes back past it. It writes
+    /// nothing, so for others the row is the same as before.
+    ///
+    /// The answers are those of a write. `Conflict` means that the row has really changed since the snapshot,
+    /// never that somebody had locked it. With `wait` off, `Blocked` is only an answer and no wait is noted.
+    pub fn lock(&mut self, xid: u64, table: usize, id: u64, mode: RowMode, wait: bool) -> Outcome {
+        let at = match self.locker(xid, table) {
+            Ok(at) => at,
+            Err(outcome) => return outcome,
+        };
+        let blocker = match self.may_lock(at, xid, table, id, mode) {
+            None => return Outcome::Missing,
+            Some(Verdict::TooLate) => return self.fail(at, Outcome::Conflict),
+            Some(Verdict::Wait(holder)) => Some(holder),
+            Some(Verdict::Free) => self.take_row(at, xid, table, id, mode),
+        };
+        match blocker {
+            None => Outcome::Done,
+            Some(holder) => {
+                if wait {
+                    self.wait(at, xid, holder)
+                } else {
+                    Outcome::Blocked(holder)
+                }
+            }
         }
     }
 
@@ -607,6 +711,12 @@ impl Db {
             Ok(found) => found,
             Err(outcome) => return outcome,
         };
+        let old = &self.tables[table].records[place].versions[seen].row;
+        let keeps = same_keys(&self.tables[table].indexes, old, &row);
+        let mode = if keeps { RowMode::NoKeyUpdate } else { RowMode::Update };
+        if let Some(holder) = self.take_row(at, xid, table, id, mode) {
+            return self.wait(at, xid, holder);
+        }
         match unique_allows(&self.status, xid, &self.tables[table], Some(id), &row) {
             Verdict::Free => {}
             Verdict::Wait(holder) => return self.wait(at, xid, holder),
@@ -630,6 +740,9 @@ impl Db {
             Ok(found) => found,
             Err(outcome) => return outcome,
         };
+        if let Some(holder) = self.take_row(at, xid, table, id, RowMode::Update) {
+            return self.wait(at, xid, holder);
+        }
         self.tables[table].records[place].versions[seen].xmax = xid;
         self.active[at].ops.push(Op::Gone(table, id));
         Outcome::Done
@@ -699,6 +812,7 @@ impl Db {
         let Some(at) = active_at(&self.active, xid) else {
             return Outcome::NoTransaction;
         };
+        free_rows(&mut self.row_locks, xid, &self.active[at].locked);
         if self.is_failed(at) || (self.active[at].ops.len() > 0 && !self.write_log(at)) {
             self.undo(xid);
             let _ended = self.active.remove(at);
@@ -732,6 +846,7 @@ impl Db {
         let Some(at) = active_at(&self.active, xid) else {
             return Outcome::NoTransaction;
         };
+        free_rows(&mut self.row_locks, xid, &self.active[at].locked);
         self.undo(xid);
         let _ended = self.active.remove(at);
         Outcome::Done

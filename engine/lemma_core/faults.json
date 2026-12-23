@@ -520,8 +520,8 @@
   {
     "name": "get gives a row that the transaction can't see",
     "file": "src/lib.rt",
-    "old": "        let seen = seen_version(&self.status, &self.snapshot_of(at), versions)?;\n",
-    "new": "        let _snapshot = self.snapshot_of(at);\n        let seen = versions.len() - 1;\n",
+    "old": "        let seen = seen_version(&self.status, &self.snapshot_of(at), versions)?;\n        Some(copy_row(&versions[seen].row))\n",
+    "new": "        let _snapshot = self.snapshot_of(at);\n        let seen = versions.len() - 1;\n        Some(copy_row(&versions[seen].row))\n",
     "breaks": "get"
   },
   {
@@ -569,8 +569,8 @@
   {
     "name": "a write goes on while a snapshot is held",
     "file": "src/lib.rt",
-    "old": "        if self.active[at].held || table >= self.tables.len() {\n",
-    "new": "        if table >= self.tables.len() {\n",
+    "old": "        if self.active[at].held || table >= self.tables.len() {\n            return Err(Outcome::BadInput);\n        }\n        forget_waits(&mut self.waits, xid);\n        match try_lock(&mut self.locks, xid, table as u64, WRITING) {",
+    "new": "        if table >= self.tables.len() {\n            return Err(Outcome::BadInput);\n        }\n        forget_waits(&mut self.waits, xid);\n        match try_lock(&mut self.locks, xid, table as u64, WRITING) {",
     "breaks": "writer"
   },
   {
@@ -653,8 +653,8 @@
   {
     "name": "undo stops one change too early",
     "file": "src/lib.rt",
-    "old": "self.active[at].ops.len() as u64 > mark {\n            let last",
-    "new": "self.active[at].ops.len() as u64 > mark + 1 {\n            let last",
+    "old": "self.active[at].ops.len() as u64 > first {\n            let last",
+    "new": "self.active[at].ops.len() as u64 > first + 1 {\n            let last",
     "breaks": "undo_to"
   },
   {
@@ -695,7 +695,7 @@
   {
     "name": "undo takes a mark that is gone",
     "file": "src/lib.rt",
-    "old": "        if !self.active[at].marked || mark > self.active[at].ops.len() as u64 {",
+    "old": "        if !self.active[at].marked || mark > self.reached(at) {",
     "new": "        if !self.active[at].marked {",
     "breaks": "undo_to"
   },
@@ -733,5 +733,215 @@
     "old": "if !mine.failed && (mine.repeatable || mine.held) {",
     "new": "if !mine.failed && !mine.stopped && (mine.repeatable || mine.held) {",
     "breaks": "vacuum"
+  },
+  {
+    "name": "two shared locks shut each other out",
+    "file": "src/rowlock.rt",
+    "old": "RowMode::Share => 2,",
+    "new": "RowMode::Share => 7,",
+    "breaks": "strength"
+  },
+  {
+    "name": "a key lock shuts out a change beside the key",
+    "file": "src/rowlock.rt",
+    "old": "RowMode::KeyShare => 1,",
+    "new": "RowMode::KeyShare => 2,",
+    "breaks": "strength"
+  },
+  {
+    "name": "a change beside the key shuts out a key lock",
+    "file": "src/rowlock.rt",
+    "old": "RowMode::NoKeyUpdate => 7,",
+    "new": "RowMode::NoKeyUpdate => 8,",
+    "breaks": "strength"
+  },
+  {
+    "name": "rows of all tables share their locks",
+    "file": "src/rowlock.rt",
+    "old": "let ways = &mut all[table];",
+    "new": "let ways = &mut all[0];",
+    "breaks": "try_row"
+  },
+  {
+    "name": "a lock is noted again each time",
+    "file": "src/rowlock.rt",
+    "old": "(blocker, held.len() > before)",
+    "new": "(blocker, held.len() >= before)",
+    "breaks": "try_row"
+  },
+  {
+    "name": "the end of a transaction frees no row",
+    "file": "src/rowlock.rt",
+    "old": "            release_all(&mut all[table][way], xid);\n",
+    "new": "",
+    "breaks": "free_rows"
+  },
+  {
+    "name": "only the first row is freed",
+    "file": "src/rowlock.rt",
+    "old": "    'locked: for i in 0..locked.len() {",
+    "new": "    'locked: for i in 0..(if locked.len() > 0 { 1usize } else { 0usize }) {",
+    "breaks": "free_rows"
+  },
+  {
+    "name": "undo frees a row locked before the mark",
+    "file": "src/rowlock.rt",
+    "old": "        if (last as u64) < mark && (locked[last].before as u64) < mark - last as u64 {\n            return;\n        }\n",
+    "new": "",
+    "breaks": "free_since"
+  },
+  {
+    "name": "undo forgets how many locks came before",
+    "file": "src/rowlock.rt",
+    "old": "(locked[last].before as u64) < mark - last as u64",
+    "new": "(locked[last].before as u64) < mark",
+    "breaks": "free_since"
+  },
+  {
+    "name": "undo leaves the rows locked",
+    "file": "src/rowlock.rt",
+    "old": "        free_row(all, xid, &it);\n",
+    "new": "        let _left = &it;\n",
+    "breaks": "free_since"
+  },
+  {
+    "name": "undo frees an older lock on the same row",
+    "file": "src/rowlock.rt",
+    "old": "release(&mut all[it.table][way], xid, it.id, it.mode);",
+    "new": "release_all(&mut all[it.table][way], xid);",
+    "breaks": "free_row"
+  },
+  {
+    "name": "every index counts as a key",
+    "file": "src/lib.rt",
+    "old": "if indexes[i].unique && !same_bytes(",
+    "new": "if !same_bytes(",
+    "breaks": "same_keys"
+  },
+  {
+    "name": "only the first index counts as a key",
+    "file": "src/lib.rt",
+    "old": "        let columns = &indexes[i].columns;\n        if indexes[i].unique &&",
+    "new": "        let columns = &indexes[0].columns;\n        if indexes[i].unique &&",
+    "breaks": "same_keys"
+  },
+  {
+    "name": "an update of a key lets key locks in",
+    "file": "src/lib.rt",
+    "old": "let mode = if keeps { RowMode::NoKeyUpdate } else { RowMode::Update };",
+    "new": "let mode = if keeps { RowMode::NoKeyUpdate } else { RowMode::NoKeyUpdate };",
+    "breaks": "update"
+  },
+  {
+    "name": "an update beside the key keeps key locks out",
+    "file": "src/lib.rt",
+    "old": "let mode = if keeps { RowMode::NoKeyUpdate } else { RowMode::Update };",
+    "new": "let mode = if keeps { RowMode::Update } else { RowMode::Update };",
+    "breaks": "update"
+  },
+  {
+    "name": "an update goes past a row lock",
+    "file": "src/lib.rt",
+    "old": "        if let Some(holder) = self.take_row(at, xid, table, id, mode) {\n            return self.wait(at, xid, holder);\n        }\n",
+    "new": "        let _holder = self.take_row(at, xid, table, id, mode);\n",
+    "breaks": "update"
+  },
+  {
+    "name": "a delete goes past a key lock",
+    "file": "src/lib.rt",
+    "old": "self.take_row(at, xid, table, id, RowMode::Update)",
+    "new": "self.take_row(at, xid, table, id, RowMode::NoKeyUpdate)",
+    "breaks": "delete"
+  },
+  {
+    "name": "a key lock is lost to a change beside the key",
+    "file": "src/lib.rt",
+    "old": "        if let RowMode::KeyShare = mode {\n",
+    "new": "        if false {\n",
+    "breaks": "may_lock"
+  },
+  {
+    "name": "any lock goes past a change beside the key",
+    "file": "src/lib.rt",
+    "old": "        if let RowMode::KeyShare = mode {\n",
+    "new": "        if true {\n",
+    "breaks": "may_lock"
+  },
+  {
+    "name": "a key lock takes a row whose key has changed",
+    "file": "src/lib.rt",
+    "old": "                if same_keys(&self.tables[table].indexes, &versions[seen].row, &versions[now].row) {\n",
+    "new": "                if now < versions.len() {\n",
+    "breaks": "may_lock"
+  },
+  {
+    "name": "a lock notes a wait that nobody waits",
+    "file": "src/lib.rt",
+    "old": "Some(holder) => if wait { self.wait(at, xid, holder) } else { Outcome::Blocked(holder) },",
+    "new": "Some(holder) => self.wait(at, xid, holder),",
+    "breaks": "lock"
+  },
+  {
+    "name": "a lock waits without a note",
+    "file": "src/lib.rt",
+    "old": "Some(holder) => if wait { self.wait(at, xid, holder) } else { Outcome::Blocked(holder) },",
+    "new": "Some(holder) => Outcome::Blocked(holder),",
+    "breaks": "lock"
+  },
+  {
+    "name": "a transaction goes on after a lost row lock",
+    "file": "src/lib.rt",
+    "old": "Some(Verdict::TooLate) => return self.fail(at, Outcome::Conflict),\n            Some(Verdict::Wait(holder)) => Some(holder)",
+    "new": "Some(Verdict::TooLate) => return Outcome::Conflict,\n            Some(Verdict::Wait(holder)) => Some(holder)",
+    "breaks": "lock"
+  },
+  {
+    "name": "a lock keeps the wait before it",
+    "file": "src/lib.rt",
+    "old": "        forget_waits(&mut self.waits, xid);\n        Ok(at)\n",
+    "new": "        Ok(at)\n",
+    "breaks": "locker"
+  },
+  {
+    "name": "a row is locked while a snapshot is held",
+    "file": "src/lib.rt",
+    "old": "        if self.active[at].held || table >= self.tables.len() {\n            return Err(Outcome::BadInput);\n        }\n        forget_waits(&mut self.waits, xid);\n        Ok(at)\n",
+    "new": "        if table >= self.tables.len() {\n            return Err(Outcome::BadInput);\n        }\n        forget_waits(&mut self.waits, xid);\n        Ok(at)\n",
+    "breaks": "locker"
+  },
+  {
+    "name": "a failed transaction keeps its rows locked",
+    "file": "src/lib.rt",
+    "old": "                free_rows(&mut self.row_locks, xid, &self.active[at].locked);\n",
+    "new": "",
+    "breaks": "fail"
+  },
+  {
+    "name": "a commit leaves rows locked",
+    "file": "src/lib.rt",
+    "old": "        free_rows(&mut self.row_locks, xid, &self.active[at].locked);\n        if self.is_failed(at)",
+    "new": "        if self.is_failed(at)",
+    "breaks": "commit"
+  },
+  {
+    "name": "an abort leaves rows locked",
+    "file": "src/lib.rt",
+    "old": "        free_rows(&mut self.row_locks, xid, &self.active[at].locked);\n        self.undo(xid);",
+    "new": "        self.undo(xid);",
+    "breaks": "abort"
+  },
+  {
+    "name": "a mark doesn't count row locks",
+    "file": "src/lib.rt",
+    "old": "add_counts(self.active[at].ops.len(), self.active[at].locked.len()) as u64",
+    "new": "self.active[at].ops.len() as u64",
+    "breaks": "reached"
+  },
+  {
+    "name": "a lock forgets the changes before it",
+    "file": "src/lib.rt",
+    "old": "let before = self.active[at].ops.len();",
+    "new": "let before = 0;",
+    "breaks": "take_row"
   }
 ]

@@ -34,7 +34,7 @@ abbrev pub locked : (xid table : ℕ) → Db → Db
 locked xid table db = with_locks (recorded xid table WRITING db.locks) (with_waits (without_waiter xid db.waits) db)
 
 mod _ (P : Db → Type 0) where
-  waits_out : (at xid holder : ℕ) (db : Db) → If_done P (wait at xid holder db)
+  pub waits_out : (at xid holder : ℕ) (db : Db) → If_done P (wait at xid holder db)
   waits_out at xid holder db = by_bool (deadlock (waiting xid holder db).waits xid) (λ is. rw is tt) λ isnt. rw isnt tt
 
   pub writer_then : (xid table : ℕ) (db : Db) (next : ℕ → Db → Db × Outcome)

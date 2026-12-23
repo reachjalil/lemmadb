@@ -8,17 +8,17 @@ from Rattle.lemma_lock.specs.Lemmas.Table use blocked_keeps
 from Rattle.lemma_mvcc.specs use horizon
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, append as appended, frame, recover as recovered_frames
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, LAST, abort, active_at, append, append_ops, build_index, commit, commit_logged, create_index,
-    create_table, fresh, is_failed, leave, live_snapshots, logged, ops_at, recover, replay, settle,
-    table_at, undo, vacuum, with_active, with_locks, with_tables, write_log
+    BUILDING, LAST, abort, active_at, append, append_ops, build_index, commit, commit_free, commit_logged,
+    create_index, create_table, fresh, is_failed, leave, let_go, live_snapshots, logged, ops_at, recover, replay,
+    settle, table_at, undo, vacuum, with_active, with_locks, with_row_locks, with_tables, write_log
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, removed_is, table_set, turn
 from Rattle.lemma_core.specs.Ops use ops_bytes, ops_of
+from Rattle.lemma_core.specs.RowLock use free_rows
 from Rattle.lemma_core.specs.Table use
-    Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, vacuum_tables,
-    with_index
+    Tree, all_under, apply, apply_all, can_apply_all, changed, fill, fill_unique, new_table, vacuum_tables, with_index
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Blocked, Db, Done, Duplicate, NoTransaction, Outcome, RolledBack,
-    Table, heap-Record as Record, ops-Op as Op
+    Active, AddIndex, AddTable, BadInput, Blocked, Db, Done, Duplicate, NoTransaction, Outcome, RolledBack, Table,
+    heap-Record as Record, ops-Op as Op
 from native.Bool use eqb, leb
 from native.List use drop, drop_of_length-le, get_elem?, length, length-append, set, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -30,10 +30,7 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 -- ---- The log
 
 abbrev pub logging : List ℕ → (frames : ℕ) → Db → Db
-logging log frames db = record {
-  tables = db.tables; status = db.status; active = db.active; locks = db.locks; waits = db.waits;
-  log = log; frames = frames
-}
+logging log frames db = record db { log = log; frames = frames }
 
 mod _ (payload : List ℕ) (db : Db) where
   pub append_full : db.frames ≡ LAST → (db, false) ≡ append payload db
@@ -121,33 +118,34 @@ mod _ (xid : ℕ) (db : Db) where
   pub abort_none : none ≡ active_at xid db.active → (db, NoTransaction) ≡ abort xid db
   abort_none is = rw (sym is) refl
 
-  mod _ {at : ℕ} (place : some at ≡ active_at xid db.active) where
-    pub abort_is : (now : Db) → now ≡ undo xid db → (leaving at now, Done) ≡ abort xid db
+  -- `free` is the database once the rows that it had locked are free.
+  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active) (found : get_elem? db.active at ≡ some mine)
+      (free : Db) (frees : free ≡ with_row_locks (free_rows xid mine.locked db.row_locks) db) where
+    lets_go : free ≡ let_go at xid db
+    lets_go = frees ∙ rw found refl
+
+    pub abort_is : (now : Db) → now ≡ undo xid free → (leaving at now, Done) ≡ abort xid db
     abort_is now is =
-        ap (λ now. (now, Done)) (leaving_is at now ∙ ap (leave at) is) ∙ rw (sym place) refl
+        ap (λ now. (now, Done)) (leaving_is at now ∙ ap (leave at) (is ∙ ap (undo xid) lets_go)) ∙ rw (sym place) refl
 
-    split_commit : commit xid db
-        ≡ cond (is_failed at db) (leave at (undo xid db), RolledBack) (commit_logged at xid (logged at db))
-    split_commit = ap (λ it. elim it [
-        | none ↦ (db, NoTransaction)
-        | some at ↦ cond (is_failed at db) (leave at (undo xid db), RolledBack) (commit_logged at xid (logged at db))
-      ]) (sym place)
+    commits : commit_free at xid free ≡ commit xid db
+    commits = ap (commit_free at xid) lets_go ∙ rw (sym place) refl
 
-    pub commit_failed : (now : Db) → true ≡ is_failed at db → now ≡ undo xid db
+    pub commit_failed : (now : Db) → true ≡ is_failed at free → now ≡ undo xid free
         → (leaving at now, RolledBack) ≡ commit xid db
     commit_failed now gone is =
-        ap (λ now. (now, RolledBack)) (leaving_is at now ∙ ap (leave at) is) ∙ rw (sym gone) refl ∙ sym split_commit
+        ap (λ now. (now, RolledBack)) (leaving_is at now ∙ ap (leave at) is) ∙ rw (sym gone) refl ∙ commits
 
-    mod _ (going : false ≡ is_failed at db) where
-      ends : commit_logged at xid (logged at db) ≡ commit xid db
-      ends = rw (sym going) refl ∙ sym split_commit
+    mod _ (going : false ≡ is_failed at free) where
+      ends : commit_logged at xid (logged at free) ≡ commit xid db
+      ends = rw (sym going) refl ∙ commits
 
-      pub commit_lost : (mid now : Db) → (mid, false) ≡ logged at db → now ≡ undo xid mid
+      pub commit_lost : (mid now : Db) → (mid, false) ≡ logged at free → now ≡ undo xid mid
           → (leaving at now, RolledBack) ≡ commit xid db
       commit_lost mid now wrote is =
           ap (λ now. (now, RolledBack)) (leaving_is at now ∙ ap (leave at) is) ∙ ap (commit_logged at xid) wrote ∙ ends
 
-      pub commit_done : (mid : Db) → (mid, true) ≡ logged at db → (leaving at (settle 1 xid mid), Done) ≡ commit xid db
+      pub commit_done : (mid : Db) → (mid, true) ≡ logged at free → (leaving at (settle 1 xid mid), Done) ≡ commit xid db
       commit_done mid wrote =
           ap (λ now. (now, Done)) (leaving_is at (settle 1 xid mid)) ∙ ap (commit_logged at xid) wrote ∙ ends
 

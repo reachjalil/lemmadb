@@ -94,6 +94,25 @@ fn without(table: &[Held], owner: u64) -> Vec<Held>
     kept
 }
 
+/// Drops one lock of an owner, if it has it. The other entries keep their order.
+pub fn release(table: &mut Vec<Held>, owner: u64, object: u64, mode: u8)
+    ensures { table.new ≡ specs.without_lock owner object mode table.old }
+{
+    *table = without_lock(table, owner, object, mode);
+}
+
+fn without_lock(table: &[Held], owner: u64, object: u64, mode: u8) -> Vec<Held>
+    ensures { result ≡ specs.without_lock owner object mode table.now }
+{
+    let mut kept = Vec::new();
+    for &held in table {
+        if held.owner != owner || held.object != object || held.mode != mode {
+            kept.push(held);
+        }
+    }
+    kept
+}
+
 /// Whether a path of one or more waits, each from its waiter to its holder, leads from
 /// `start` back to it.
 pub fn deadlock(waits: &[(u64, u64)], start: u64) -> bool

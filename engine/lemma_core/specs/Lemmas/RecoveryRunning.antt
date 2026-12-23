@@ -328,7 +328,7 @@ all_front _ (suc _) [] _ = tt
 all_front P (suc m) (_ ∷ rest) all = (all.0, all_front P m rest all.1)
 
 mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ) (mine : Active) (fine : Running status active)
-    (here : get_elem? active at ≡ some mine) (on : mine.failed ≡ false) (holds : Holds tables status active) (m : ℕ) where
+    (here : get_elem? active at ≡ some mine) (on : mine.failed ≡ false) (holds : Holds tables status active) (m mark : ℕ) where
   abbrev back_then : List Table
   back_then = undo_ops mine.xid (drop m mine.ops) tables
 
@@ -348,7 +348,7 @@ mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ
   its_work = all_at (Working tables (state status)) active at mine here holds.working on
 
   -- Going back leaves a database like any other.
-  pub holds_undone : Holds back_then status (set active at (resumed m mine))
+  pub holds_undone : Holds back_then status (set active at (resumed m mark mine))
   holds_undone = record {
     cells = λ t id. rw (cell_then t id) (its_work t id m).cell;
     known = λ t id. rw (cell_then t id) (omega only (holds.known t id, back_less mine.xid (beyond (length status))
@@ -356,7 +356,7 @@ mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ
     numbers = λ t. let was = holds.numbers t in
         (omega only (was.0, next_then t), omega only (was.1, next_then t),
           cell_then t 0 ∙ ap (back mine.xid (drop m mine.ops) t 0) was.2 ∙ back_none mine.xid (drop m mine.ops) t 0);
-    working = all_put (Working back_then (state status)) active at (resumed m mine)
+    working = all_put (Working back_then (state status)) active at (resumed m mark mine)
         (the_others status active at mine fine here (Working tables (state status)) (Working back_then (state status)) holds.working
           λ it differ now was going t id. rw (cell_then t id, next_then t)
             (traced_while (state status) mine.xid it.xid differ runs_now (now going)
@@ -366,7 +366,7 @@ mod _ (tables : List Table) (status : List ℕ) (active : List Active) (at : ℕ
               (its_work t id m).cell (was going t id)))
         λ _ t id. rw (cell_then t id, next_then t)
           (traced_cut (state status) mine.xid m mine.ops t id (the tables t).next_id (cell tables t id) (its_work t id));
-    written = all_set (Written back_then) active at (resumed m mine)
+    written = all_set (Written back_then) active at (resumed m mark mine)
         (all_map (Written tables) (Written back_then) (λ it was. (can_all_grow tables back_then grown it.ops was.0, was.1, was.2)) active
           holds.written)
         (let was = all_at (Written tables) active at mine here holds.written in

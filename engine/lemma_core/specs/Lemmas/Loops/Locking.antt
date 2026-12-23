@@ -1,0 +1,246 @@
+-- `take_row`, `may_lock`, `locker` and `lock`: how their parts make up their contracts.
+-- In each lemma `now` is the database after the part before, as that part's contract has it.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_core.specs.Engine use
+    Place, active_at, and_then, changed_at, fail, fresh_snapshot, in_the_way, is_failed, is_key_share, key_stays,
+    lock, lock_at_place, lock_if, lock_seen, lock_taken, locker, locking, may_lock, no_version, reached, reached_by,
+    snapshot_of, take_row, wait, with_row_locks, with_waits, without_waiter
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use failed_here
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, at_past, changed_long, changed_set
+from Rattle.lemma_core.specs.Lemmas.Loops.RowLocks use changed_past
+from Rattle.lemma_core.specs.RowLock use RowLocks, row_blocker, row_is_new, row_tried, strength
+from Rattle.lemma_core.specs.Table use new_table, no_record, same_keys, versions_at
+from Rattle.lemma_core.types use
+    Active, BadInput, Blocked, Conflict, Db, Done, Free, KeyShare, Missing, NoTransaction, Outcome, Table, TooLate,
+    Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, rowlock-RowMode as RowMode
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use leb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `reached`
+
+pub reached_none : (at : ℕ) (db : Db) → length db.active ≤ at → 0 ≡ reached at db
+reached_none at db past = rw (at_past db.active at past) refl
+
+pub reached_is : (at : ℕ) (db : Db) {mine : Active} → get_elem? db.active at ≡ some mine → reached_by mine ≡ reached at db
+reached_is at db found = rw found refl
+
+-- ---- `take_row`
+
+mod _ (at xid table id : ℕ) (mode : RowMode) (db : Db) (how : ℕ) (locks : RowLocks) (blocked : Option ℕ) (adds : Bool)
+    (how_is : how ≡ strength mode)
+    (answer : ◌≡◌ {A = Option ℕ × Bool} (blocked, adds)
+        (row_blocker xid table id how db.row_locks, row_is_new xid table id how db.row_locks))
+    (change : locks ≡ row_tried xid table id how db.row_locks) where
+  abbrev with_mine : Bool → List Active
+  with_mine adds = cond adds (changed_at at (locking table id how) db.active) db.active
+
+  takes : (record db { row_locks = locks; active = with_mine adds }, blocked) ≡ take_row at xid table id mode db
+  takes =
+      (λ j. (record db { row_locks = change j; active = with_mine (answer j).1 }, (answer j).0))
+      ∙ ap (λ how. (record db {
+            row_locks = row_tried xid table id how db.row_locks;
+            active = cond (row_is_new xid table id how db.row_locks) (changed_at at (locking table id how) db.active) db.active
+          }, row_blocker xid table id how db.row_locks)) how_is
+
+  pub take_old : adds ≡ false → (with_row_locks locks db, blocked) ≡ take_row at xid table id mode db
+  take_old old = ap (λ adds. (record db { row_locks = locks; active = with_mine adds }, blocked)) (sym old) ∙ takes
+
+  pub take_past : length db.active ≤ at → (with_row_locks locks db, blocked) ≡ take_row at xid table id mode db
+  take_past past = go adds ∙ takes
+    where
+      go : (adds : Bool) → ◌≡◌ {A = Db × Option ℕ} (with_row_locks locks db, blocked)
+          (record db { row_locks = locks; active = with_mine adds }, blocked)
+      go false = refl
+      go true = ap (λ active. (record db { row_locks = locks; active = active }, blocked))
+          (changed_past db.active at (locking table id how) past)
+
+  pub take_new : {mine : Active} → adds ≡ true → get_elem? db.active at ≡ some mine
+      → (record db { row_locks = locks; active = set db.active at (locking table id how mine) }, blocked)
+        ≡ take_row at xid table id mode db
+  take_new new_ found =
+      ap (λ active. (record db { row_locks = locks; active = active }, blocked))
+        (changed_set db.active at (locking table id how) found)
+      ∙ ap (λ adds. (record db { row_locks = locks; active = with_mine adds }, blocked)) (sym new_) ∙ takes
+
+-- It changes nothing but the locks and the transaction's list of them.
+pub take_keeps : (at xid table id : ℕ) (mode : RowMode) (db now : Db) (blocked : Option ℕ)
+    → (now, blocked) ≡ take_row at xid table id mode db
+    → (now.tables ≡ db.tables) × (now.status ≡ db.status) × (length now.active ≡ length db.active)
+take_keeps at xid table id mode db now blocked is =
+    let same : now ≡ (take_row at xid table id mode db).0 = ap (λ (it : Db × Option ℕ). it.0) is in
+    ( ap (λ (db : Db). db.tables) same, ap (λ (db : Db). db.status) same
+    , ap (λ (db : Db). length db.active) same
+      ∙ as_long (row_is_new xid table id (strength mode) db.row_locks))
+  where
+    as_long : (adds : Bool)
+        → length (cond adds (changed_at at (locking table id (strength mode)) db.active) db.active) ≡ length db.active
+    as_long true = changed_long db.active at (locking table id (strength mode))
+    as_long false = refl
+
+-- ---- `may_lock`
+
+mod _ (at xid table id : ℕ) (mode : RowMode) (db : Db) {its : Table} (there : get_elem? db.tables table ≡ some its) where
+  abbrev asks : Table → Option Verdict
+  asks its =
+      let versions = versions_at its.records (find id (ids its.records)) in
+      lock_seen xid mode versions (seen_version db.status (snapshot_of at db) versions) its.indexes db
+
+  from_table : asks its ≡ may_lock at xid table id mode db
+  from_table = ap asks (sym (at_or db.tables table (new_table 0) there))
+
+  pub may_lock_none : none ≡ find id (ids its.records) → none ≡ may_lock at xid table id mode db
+  may_lock_none is = rw (sym is) refl ∙ from_table
+
+  mod _ {place : ℕ} {it : Record} (found : some place ≡ find id (ids its.records))
+      (here : get_elem? its.records place ≡ some it) where
+    abbrev asks_row : List Version → Option Verdict
+    asks_row versions = lock_seen xid mode versions (seen_version db.status (snapshot_of at db) versions) its.indexes db
+
+    from_place : asks_row it.versions ≡ may_lock at xid table id mode db
+    from_place =
+        ap (λ (it : Record). asks_row it.versions) (sym (at_or its.records place no_record here))
+        ∙ ap (λ place. asks_row (versions_at its.records place)) found ∙ from_table
+
+    pub may_lock_unseen : none ≡ seen_version db.status (snapshot_of at db) it.versions
+        → none ≡ may_lock at xid table id mode db
+    may_lock_unseen is = ap (λ seen. lock_seen xid mode it.versions seen its.indexes db) is ∙ from_place
+
+    mod _ {seen : ℕ} {v : Version} (sees : some seen ≡ seen_version db.status (snapshot_of at db) it.versions)
+        (that : get_elem? it.versions seen ≡ some v) where
+      abbrev answers : Version → Option Verdict
+      answers old = some (cond (is_key_share mode
+          && key_stays old.row it.versions (seen_version db.status (fresh_snapshot xid db) it.versions) its.indexes)
+        Free (may_end db.status xid old.xmax))
+
+      from_seen : answers v ≡ may_lock at xid table id mode db
+      from_seen =
+          ap answers (sym (at_or it.versions seen no_version that))
+          ∙ ap (λ seen. lock_seen xid mode it.versions seen its.indexes db) sees ∙ from_place
+
+      pub may_lock_free : {now : ℕ} {w : Version} → mode ≡ KeyShare
+          → some now ≡ seen_version db.status (fresh_snapshot xid db) it.versions → get_elem? it.versions now ≡ some w
+          → true ≡ same_keys v.row w.row its.indexes → some Free ≡ may_lock at xid table id mode db
+      may_lock_free {now} weak is here same =
+          let holds : is_key_share mode
+                  && key_stays v.row it.versions (seen_version db.status (fresh_snapshot xid db) it.versions) its.indexes
+                  ≡ true =
+                (λ j. is_key_share (weak j) && key_stays v.row it.versions (sym is j) its.indexes)
+                ∙ ap (λ (w : Version). same_keys v.row w.row its.indexes) (at_or it.versions now no_version here)
+                ∙ sym same in
+          sym (ap (λ b. some (cond b Free (may_end db.status xid v.xmax))) holds) ∙ from_seen
+
+      pub may_lock_is : (is_key_share mode
+              && key_stays v.row it.versions (seen_version db.status (fresh_snapshot xid db) it.versions) its.indexes) ≡ false
+          → some (may_end db.status xid v.xmax) ≡ may_lock at xid table id mode db
+      may_lock_is fails = sym (ap (λ b. some (cond b Free (may_end db.status xid v.xmax))) fails) ∙ from_seen
+
+      -- The three ways in which a weak lock isn't free by itself
+      pub not_weak : is_key_share mode ≡ false → some (may_end db.status xid v.xmax) ≡ may_lock at xid table id mode db
+      not_weak strong = may_lock_is (rw strong refl)
+
+      pub not_there : none ≡ seen_version db.status (fresh_snapshot xid db) it.versions
+          → some (may_end db.status xid v.xmax) ≡ may_lock at xid table id mode db
+      not_there is = may_lock_is (rw (sym is) (split (is_key_share mode)))
+        where
+          split : (b : Bool) → (b && false) ≡ false
+          split true = refl
+          split false = refl
+
+      pub not_same : {now : ℕ} {w : Version} → some now ≡ seen_version db.status (fresh_snapshot xid db) it.versions
+          → get_elem? it.versions now ≡ some w → false ≡ same_keys v.row w.row its.indexes
+          → some (may_end db.status xid v.xmax) ≡ may_lock at xid table id mode db
+      not_same {now} is here differ =
+          let fails : key_stays v.row it.versions (seen_version db.status (fresh_snapshot xid db) it.versions) its.indexes
+                  ≡ false =
+                (λ j. key_stays v.row it.versions (sym is j) its.indexes)
+                ∙ ap (λ (w : Version). same_keys v.row w.row its.indexes) (at_or it.versions now no_version here)
+                ∙ sym differ in
+          may_lock_is (rw fails (split (is_key_share mode)))
+        where
+          split : (b : Bool) → (b && false) ≡ false
+          split true = refl
+          split false = refl
+
+-- ---- `locker`
+
+mod _ (xid table : ℕ) (db : Db) where
+  pub locker_none : none ≡ active_at xid db.active → (db, Err NoTransaction) ≡ locker xid table db
+  locker_none is = rw (sym is) refl
+
+  mod _ {at : ℕ} {mine : Active} (place : some at ≡ active_at xid db.active)
+      (found : get_elem? db.active at ≡ some mine) where
+    pub locker_failed : true ≡ is_failed at db → (db, Err NoTransaction) ≡ locker xid table db
+    locker_failed gone = rw (sym place, found, failed_here at db found ∙ sym gone) refl
+
+    mod _ (runs : false ≡ is_failed at db) where
+      going : (mine.failed || mine.stopped) ≡ false
+      going = failed_here at db found ∙ sym runs
+
+      pub locker_past : (mine.held ≡ true) ⊎ (length db.tables ≤ table) → (db, Err BadInput) ≡ locker xid table db
+      locker_past out =
+          let holds : mine.held || leb (length db.tables) table ≡ true = grind only out in
+          rw (sym place, found, going, holds) refl
+
+      pub locker_is : mine.held ≡ false → table < length db.tables
+          → (with_waits (without_waiter xid db.waits) db, Ok at) ≡ locker xid table db
+      locker_is free inside =
+          let fits : leb (length db.tables) table ≡ false = grind only inside in
+          rw (sym place, found, going, free, fits) refl
+
+-- ---- `lock`. `mid` is what `locker` leaves, and `last` what `take_row` does.
+
+mod _ (xid table id : ℕ) (mode : RowMode) (waits : Bool) (db mid last : Db) where
+  pub lock_refused : (outcome : Outcome) → (mid, Err outcome) ≡ locker xid table db
+      → (mid, outcome) ≡ lock xid table id mode waits db
+  lock_refused outcome is = ap (λ (it : Db × Place). and_then it (lock_at_place xid table id mode waits)) is
+
+  mod _ {at : ℕ} (goes : (mid, Ok at) ≡ locker xid table db) where
+    locks : lock_if at xid table id mode waits (may_lock at xid table id mode mid) mid ≡ lock xid table id mode waits db
+    locks = ap (λ (it : Db × Place). and_then it (lock_at_place xid table id mode waits)) goes
+
+    with_verdict : (verdict : Option Verdict) → verdict ≡ may_lock at xid table id mode mid
+        → lock_if at xid table id mode waits verdict mid ≡ lock xid table id mode waits db
+    with_verdict verdict is = ap (λ verdict. lock_if at xid table id mode waits verdict mid) is ∙ locks
+
+    pub lock_missing : none ≡ may_lock at xid table id mode mid → (mid, Missing) ≡ lock xid table id mode waits db
+    lock_missing = with_verdict none
+
+    pub lock_late : (now : Db) → some TooLate ≡ may_lock at xid table id mode mid → now ≡ fail at mid
+        → (now, Conflict) ≡ lock xid table id mode waits db
+    lock_late now is gone = ap (λ now. (now, Conflict)) gone ∙ with_verdict (some TooLate) is
+
+    mod _ {holder : ℕ} (is : some (Wait holder) ≡ may_lock at xid table id mode mid) where
+      pub lock_waits : (now : Db) (outcome : Outcome) → waits ≡ true → (now, outcome) ≡ wait at xid holder mid
+          → (now, outcome) ≡ lock xid table id mode waits db
+      lock_waits now outcome agreed waited =
+          waited ∙ sym (ap (λ b. in_the_way at xid b holder mid) agreed) ∙ with_verdict (some (Wait holder)) is
+
+      pub lock_hears : waits ≡ false → (mid, Blocked holder) ≡ lock xid table id mode waits db
+      lock_hears refuses = sym (ap (λ b. in_the_way at xid b holder mid) refuses) ∙ with_verdict (some (Wait holder)) is
+
+    mod _ (free : some Free ≡ may_lock at xid table id mode mid) (blocked : Option ℕ)
+        (takes : (last, blocked) ≡ take_row at xid table id mode mid) where
+      taken : lock_taken at xid waits (last, blocked) ≡ lock xid table id mode waits db
+      taken = ap (lock_taken at xid waits) takes ∙ with_verdict (some Free) free
+
+      pub lock_done : blocked ≡ none → (last, Done) ≡ lock xid table id mode waits db
+      lock_done got = ap (λ blocked. lock_taken at xid waits (last, blocked)) (sym got) ∙ taken
+
+      mod _ {holder : ℕ} (held : blocked ≡ some holder) where
+        meets : in_the_way at xid waits holder last ≡ lock xid table id mode waits db
+        meets = ap (λ blocked. lock_taken at xid waits (last, blocked)) (sym held) ∙ taken
+
+        pub lock_blocked : (now : Db) (outcome : Outcome) → waits ≡ true → (now, outcome) ≡ wait at xid holder last
+            → (now, outcome) ≡ lock xid table id mode waits db
+        lock_blocked now outcome agreed waited = waited ∙ sym (ap (λ b. in_the_way at xid b holder last) agreed) ∙ meets
+
+        pub lock_told : waits ≡ false → (last, Blocked holder) ≡ lock xid table id mode waits db
+        lock_told refuses = sym (ap (λ b. in_the_way at xid b holder last) refuses) ∙ meets

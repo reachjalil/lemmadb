@@ -5,6 +5,7 @@ pub mod Heap
 pub mod Ops
 pub mod Plan
 pub mod Replaying
+pub mod RowLock
 pub mod Sound
 pub mod Table
 pub mod Lemmas
@@ -14,5 +15,6 @@ pub from Heap use *
 pub from Ops use *
 pub from Plan use *
 pub from Replaying use *
+pub from RowLock use *
 pub from Sound use *
 pub from Table use *

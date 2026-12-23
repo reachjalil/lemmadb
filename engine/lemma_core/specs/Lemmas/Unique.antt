@@ -9,8 +9,9 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_wal.specs use frame, frames, inside
 from Rattle.lemma_wal.specs.Lemmas.Recovering use frames-append, inside_is
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, Rows, append_ops, begun, build_index, create_index, create_table, did, empty, end_version, failed, holding, marking, oldest, recover,
-    stopped, table_at, vacuum, with_locks, with_new_row, with_new_version, with_tables
+    BUILDING, Rows, append_ops, begun, build_index, create_index, create_table, did, empty, end_version, failed,
+    holding, locking, marking, oldest, recover, stopped, table_at, vacuum, with_locks, with_new_row,
+    with_new_version, with_tables
 from Rattle.lemma_core.specs.Heap use Ascending, ids
 from Rattle.lemma_core.specs.Lemmas.Finding use above_at
 from Rattle.lemma_core.specs.Lemmas.Recovery use cut_keeps, mirror, part, recover_is_copy
@@ -26,7 +27,8 @@ from Rattle.lemma_core.specs.Lemmas.Replay use Kept, kept, recover_keeps
 from Rattle.lemma_core.specs.Lemmas.ReplayOps use Good, added_cell, shown
 from Rattle.lemma_core.specs.Lemmas.Running use
     All, Running, all_append, all_at, all_remove, all_set, hold_cases, later_begun, later_set, mark_cases, undo_cases
-from Rattle.lemma_core.specs.Lemmas.UniqueCalls use Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, update_keeps
+from Rattle.lemma_core.specs.Lemmas.UniqueCalls use
+    Keeps, abort_keeps, commit_keeps, delete_keeps, insert_keeps, lock_keeps, update_keeps
 from Rattle.lemma_core.specs.Lemmas.UniqueIndexes use same_indexes
 from Rattle.lemma_core.specs.Lemmas.UniqueReach use built_cell, reach_quiet
 from Rattle.lemma_core.specs.Lemmas.UniqueTables use
@@ -35,9 +37,10 @@ from Rattle.lemma_core.specs.Lemmas.UniqueTables use
 from Rattle.lemma_core.specs.Lemmas.UniqueTracing use Backed, Safe, safe_later, safe_left, safe_same, safe_undone, safe_write, untouched_if
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, among_at, shape, shapes
 from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.specs.RowLock use kept_locks, strength
 from Rattle.lemma_core.specs.Sound use
-    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Mark, Reach, UndoTo, Update, Vacuum, called, committed, recovers,
-    start, table_rows
+    Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, Hold, Insert, Lock, Mark, Reach, UndoTo, Update,
+    Vacuum, called, committed, recovers, start, table_rows
 from Rattle.lemma_core.specs.Table use Tree, all_under, bytes_or_none, changed, fill, fill_unique, has_null, new_table, project, with_index
 from Rattle.lemma_core.types use
     Active, AddIndex, AddTable, BadInput, Blocked, Db, Done, Duplicate, Gone, Keyed, Outcome, Put, Table, ops-Op as Op
@@ -70,10 +73,15 @@ Holds db = Safe db.tables db.status db.active
 keeps_unique : (old : List ℕ) → Keeps Holds old
 keeps_unique old = record {
   waits = λ _ _ was. was;
+  asks = λ _ _ _ _ _ _ was. was;
+  takes = λ at table id mode mine db here _ _ was. record {
+    now = was.now; backs = all_set (Backed db.tables (state db.status)) db.active at (locking table id (strength mode) mine) was.backs
+        (all_at (Backed db.tables (state db.status)) db.active at mine here was.backs)
+  };
   locks = λ _ _ _ was. was;
   logs = λ _ _ was. was;
-  leaves = λ at db was. record { now = was.now; backs = all_remove (Backed db.tables (state db.status)) db.active at was.backs };
-  fails = λ at mine db _ was. record {
+  leaves = λ at _ db _ _ was. record { now = was.now; backs = all_remove (Backed db.tables (state db.status)) db.active at was.backs };
+  fails = λ at mine db _ _ was. record {
     now = was.now; backs = all_set (Backed db.tables (state db.status)) db.active at (failed mine) was.backs λ no. absurd (false≢true (sym no));
   };
   stops = λ at mine db here was. record { now = was.now; backs = all_set (Backed db.tables (state db.status)) db.active at (stopped mine) was.backs
@@ -207,10 +215,11 @@ step_unique db after reach call was = go after call
     go _ (Hold xid on _) = hold_cases Holds xid on db was λ at mine here _ _ _. same_work at mine (holding on db mine) here λ it. it
     go _ (Mark xid _) = mark_cases Holds xid db was λ at mine here _. same_work at mine (marking mine) here λ it. it
     go _ (UndoTo xid to _ _) = undo_cases Holds xid to db was λ at mine here _ on.
-        safe_undone db.tables db.status db.active at mine story.running here on story.holds was to
+        safe_undone db.tables db.status db.active at mine story.running here on story.holds was (to - length (kept_locks to mine.locked)) to
     go _ (Insert xid table row _ _ _) = insert_keeps Holds db.log keeps xid table row db good story was
     go _ (Update xid table id row _ _ _ _) = update_keeps Holds db.log keeps xid table id row db good story was
     go _ (Delete xid table id _ _ _) = delete_keeps Holds db.log keeps xid table id db good story was
+    go _ (Lock xid table id mode waits _ _ _) = lock_keeps Holds db.log keeps xid table id mode waits db story was
     go _ (Commit xid _) = commit_keeps Holds db.log keeps xid db story was
     go _ (Abort xid _) = abort_keeps Holds db.log keeps xid db story was
     go _ Vacuum = safe_left db.tables (vacuum db).0.tables db.status db.active (gone_now db) (gone_dead db story.running.first)

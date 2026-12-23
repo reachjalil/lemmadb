@@ -1,0 +1,171 @@
+-- Which row locks `undo_to` leaves. A mark counts the changes and the locks before it; every lock notes the
+-- changes before it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_core.specs.Lemmas.Locked use Last_kept, Rising, last_kept, no_lock, rising_below
+from Rattle.lemma_core.specs.Lemmas.Running use All
+from Rattle.lemma_core.specs.RowLock use RowLocks, came_before, free_each, free_since, kept_locks, still
+from Rattle.lemma_core.types use rowlock-Locked as Locked
+from native.Bool use ltb
+from native.List use drop_of_length-le, get_or, length, length-append, length-take_of_le, take, take_left
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The changes that this mark counts
+abbrev pub first_of : (mark : ℕ) → List Locked → ℕ
+first_of mark locked = mark - length (kept_locks mark locked)
+
+get_front : (a b : List Locked) (i : ℕ) → i < length a → get_or (a ++ b) i no_lock ≡ get_or a i no_lock
+get_front [] _ _ there = absurd omega
+get_front (_ ∷ _) _ zero _ = refl
+get_front (_ ∷ a) b (suc i) there = get_front a b i omega
+
+get_later : (a b : List Locked) (i : ℕ) → get_or (a ++ b) (length a + i) no_lock ≡ get_or b i no_lock
+get_later [] b i = ap (λ i. get_or b i no_lock) omega
+get_later (x ∷ a) b i = ap (λ i. get_or (x ∷ (a ++ b)) i no_lock) {x = _} {y = suc (length a + i)} omega ∙ get_later a b i
+
+get_took : (l : List Locked) (k i : ℕ) → i < k → get_or (take k l) i no_lock ≡ get_or l i no_lock
+get_took _ zero _ there = absurd omega
+get_took [] (suc _) _ _ = refl
+get_took (_ ∷ _) (suc _) zero _ = refl
+get_took (_ ∷ l) (suc k) (suc i) there = get_took l k i omega
+
+all_or : (P : Locked → Type 0) (l : List Locked) (i : ℕ) → All P l → i < length l → P (get_or l i no_lock)
+all_or _ [] _ _ there = absurd omega
+all_or _ (_ ∷ _) zero all _ = all.0
+all_or P (_ ∷ l) (suc i) all there = all_or P l i all.1 omega
+
+pub take_more : {A : Type 0} (a b : List A) (n : ℕ) → take (length a + n) (a ++ b) ≡ a ++ take n b
+take_more [] b n = ap (λ n. take n b) omega
+take_more (x ∷ a) b n = ap (λ n. take n (x ∷ (a ++ b))) {x = _} {y = suc (length a + n)} omega ∙ ap (λ l. x ∷ l) (take_more a b n)
+
+-- ---- Going back twice is going back once.
+
+mod _ (mark : ℕ) (locked : List Locked) where
+  still_again : still mark (length (kept_locks mark locked)) (kept_locks mark locked) ≡ length (kept_locks mark locked)
+  still_again = go (still mark (length locked) locked) (last_kept mark locked (length locked))
+    where
+      go : (k : ℕ) → Last_kept mark locked (length locked) k → still mark (length (take k locked)) (take k locked) ≡ length (take k locked)
+      go _ (inl none_) = rw none_ refl
+      go _ (inr (j, is, there, before)) =
+          let long : length (take (suc j) locked) ≡ suc j = length-take_of_le (suc j) locked omega in
+          let same : came_before mark j (get_or (take (suc j) locked) j no_lock) ≡ true
+                = ap (came_before mark j) (get_took locked (suc j) j omega) ∙ before in
+          rw (is, long) (ap (λ b. cond b (suc j) (still mark j (take (suc j) locked))) same)
+
+  pub kept_twice : kept_locks mark (kept_locks mark locked) ≡ kept_locks mark locked
+  kept_twice = ap (λ k. take k (kept_locks mark locked)) (still_again ∙ omega) ∙ take_all (kept_locks mark locked)
+    where
+      take_all : (l : List Locked) → take (length l) l ≡ l
+      take_all [] = refl
+      take_all (x ∷ l) = ap (λ l. x ∷ l) (take_all l)
+
+  pub freed_twice : (xid : ℕ) (all : RowLocks) → free_since xid mark (kept_locks mark locked) all ≡ all
+  freed_twice xid all = ap (λ l. free_each xid l all)
+      (drop_of_length-le (kept_locks mark locked) (omega only still_again))
+
+  -- It stops at the first lock after the mark, if there is one.
+  abbrev Stops : (n k : ℕ) → Type 0
+  Stops n k = (k ≡ n) ⊎ ((k < n) × (came_before mark k (get_or locked k no_lock) ≡ false))
+
+  stops : (n : ℕ) → Stops n (still mark n locked)
+  stops zero = inl refl
+  stops (suc n) = by_bool (came_before mark n (get_or locked n no_lock))
+      (λ is. rw is (inl refl))
+      (λ isnt. rw isnt (elim (stops n) [
+        | inl all ↦ inr (omega only all, ap (λ k. came_before mark k (get_or locked k no_lock)) all ∙ isnt)
+        | inr (low, after) ↦ inr (omega only low, after)
+      ]))
+
+  -- What a mark counts and is no lock is a change that there is.
+  pub first_low : (done : ℕ) → Rising 0 done locked → mark ≤ done + length locked → first_of mark locked ≤ done
+  first_low done rises fits = go (still mark (length locked) locked) (stops (length locked))
+    where
+      go : (k : ℕ) → Stops (length locked) k → mark - length (take k locked) ≤ done
+      go k (inl all) = let long = length-take_of_le k locked (omega only all) in omega only (long, all, fits)
+      go k (inr (low, after)) =
+          let long = length-take_of_le k locked (omega only low) in
+          let less = rising_below 0 done k locked rises low in
+          grind only (long, less, after)
+
+-- ---- After more changes and locks, `undo_to` leaves the locks before the mark and gives back the others.
+
+mod _ (done : ℕ) (old later : List Locked) (rises : Rising 0 done old) (since : All (λ (it : Locked). done ≤ it.before) later) where
+  abbrev all : List Locked
+  all = old ++ later
+
+  abbrev the_mark : ℕ
+  the_mark = done + length old
+
+  after_mark : (n : ℕ) → n ≤ length later → still the_mark (length old + n) all ≡ still the_mark (length old) all
+  after_mark zero _ = ap (λ n. still the_mark n all) omega
+  after_mark (suc n) low =
+      let next : came_before the_mark (length old + n) (get_or all (length old + n) no_lock) ≡ false =
+            let it = all_or (λ (it : Locked). done ≤ it.before) later n since omega in
+            rw (get_later old later n) (grind only it) in
+      ap (λ n. still the_mark n all) {x = _} {y = suc (length old + n)} omega
+      ∙ ap (λ b. cond b (suc (length old + n)) (still the_mark (length old + n) all)) next ∙ after_mark n omega
+
+  at_mark : (n : ℕ) → n ≡ length old → still the_mark n all ≡ n
+  at_mark zero _ = refl
+  at_mark (suc j) is =
+      let low = rising_below 0 done j old rises (omega only is) in
+      let there : came_before the_mark j (get_or all j no_lock) ≡ true =
+            rw (get_front old later j (omega only is)) (grind only (is, low)) in
+      ap (λ b. cond b (suc j) (still the_mark j all)) there
+
+  still_old : still the_mark (length all) all ≡ length old
+  still_old = ap (λ n. still the_mark n all) (length-append old later) ∙ after_mark (length later) omega ∙ at_mark (length old) refl
+
+  pub kept_old : kept_locks the_mark all ≡ old
+  kept_old = ap (λ k. take k all) still_old ∙ take_left old later
+
+  pub first_old : first_of the_mark all ≡ done
+  first_old = ap (λ l. the_mark - length l) kept_old ∙ omega
+
+  -- A later mark leaves the old ones too, and every change before them.
+  mod _ (to : ℕ) (later_mark : the_mark ≤ to) where
+    not_less : (n : ℕ) → length old ≤ still to (length old + n) all
+    not_less zero = go (length old) refl
+      where
+        go : (n : ℕ) → n ≡ length old → n ≤ still to (n + 0) all
+        go zero _ = omega
+        go (suc j) is =
+            let low = rising_below 0 done j old rises (omega only is) in
+            let there : came_before to j (get_or all j no_lock) ≡ true =
+                  rw (get_front old later j (omega only is)) (grind only (is, low, later_mark)) in
+            subst (λ n. suc j ≤ still to n all) {x = suc j} omega
+              (rw there omega)
+    not_less (suc n) = subst (λ n. length old ≤ still to n all) {x = suc (length old + n)} omega
+        (by_bool (came_before to (length old + n) (get_or all (length old + n) no_lock))
+          (λ is. rw is omega) (λ isnt. rw isnt (not_less n)))
+
+    abbrev pub Left_later : Type 0
+    Left_later = (m : ℕ) × (kept_locks to all ≡ old ++ take m later) × (done ≤ first_of to all)
+
+    pub left_later : Left_later
+    left_later = go (still to (length all) all) (last_kept to all (length all))
+        (subst (λ n. length old ≤ still to n all) (sym (length-append old later)) (not_less (length later)))
+      where
+        go : (k : ℕ) → Last_kept to all (length all) k → length old ≤ k
+            → (m : ℕ) × (take k all ≡ old ++ take m later) × (done ≤ to - length (take k all))
+        go k last enough =
+            let k_is : k ≡ length old + (k - length old) = omega only enough in
+            (k - length old, ap (λ k. take k all) k_is ∙ take_more old later (k - length old), far k last enough)
+          where
+            far : (k : ℕ) → Last_kept to all (length all) k → length old ≤ k → done ≤ to - length (take k all)
+            far _ (inl none_) enough = rw none_ (omega only (none_, enough, later_mark))
+            far _ (inr (j, is, there, before)) enough =
+                let long = length-take_of_le (suc j) all omega in
+                rw is (by_bool (ltb j (length old))
+                  (λ in_old. grind only (in_old, long, is, enough, later_mark))
+                  (λ past.
+                    let j_is : j ≡ length old + (j - length old) = grind only past in
+                    let it = all_or (λ (it : Locked). done ≤ it.before) later (j - length old) since
+                          (omega only (j_is, there, length-append old later)) in
+                    let same : get_or all j no_lock ≡ get_or later (j - length old) no_lock =
+                          ap (λ j. get_or all j no_lock) j_is ∙ get_later old later (j - length old) in
+                    grind only (before, ap (λ (it : Locked). it.before) same, it, long)))

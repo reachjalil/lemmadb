@@ -1,0 +1,166 @@
+-- Whoever hears `Done` has the row: `lock_has`, `update_has`, `delete_has`. With `one_holder` in `Locked`, nobody
+-- else has it in a mode that conflicts.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock, holds, tried
+from Rattle.lemma_lock.specs.Lemmas.Table use granted_holds_it
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Spot, WRITING, active_at, and_then, delete, delete_at_place, did, end_version, if_free, if_taken, in_the_way,
+    is_failed, is_held, lock, lock_if, lock_taken, may_lock, may_target, no_version, old_row, refused, replace,
+    snapshot_of, table_at, take_row, taking, target, target_at, target_seen, update, update_at_place, wait, waiting,
+    with_locks, with_new_version, with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.RowPlaces use here_is, tried_at
+from Rattle.lemma_core.specs.RowLock use RowLocks, row_blocker, row_locks_at, row_tried, strength, way_of
+from Rattle.lemma_core.specs.Table use no_record, same_keys, unique_allows
+from Rattle.lemma_core.types use
+    Db, Done, Duplicate, Free, Gone, NoKeyUpdate, Outcome, Put, TooLate, Update, Wait, heap-Record as Record,
+    heap-Verdict as Verdict, heap-Version as Version, rowlock-RowMode as RowMode
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+mod _ (xid table id : ℕ) where
+  abbrev pub Has_row : RowMode → Db → Type 0
+  Has_row mode db = holds xid id (strength mode) (row_locks_at table id db.row_locks) ≡ true
+
+  abbrev If_done : (Db → Type 0) → Db × Outcome → Type 0
+  If_done Q it = it.1 ≡ Done → Q it.0
+
+  waits_on : (Q : Db → Type 0) (at holder : ℕ) (db : Db) → If_done Q (wait at xid holder db)
+  waits_on _ at holder db = by_bool (deadlock (waiting xid holder db).waits xid)
+      (λ is. rw is (λ e. absurd cc)) (λ isnt. rw isnt (λ e. absurd cc))
+
+  stands_by : (Q : Db → Type 0) (at holder : ℕ) (waits : Bool) (db : Db) → If_done Q (in_the_way at xid waits holder db)
+  stands_by _ _ _ false _ = λ e. absurd cc
+  stands_by Q at holder true db = waits_on Q at holder db
+
+  got_row : (mode : RowMode) (all : RowLocks) → row_blocker xid table id (strength mode) all ≡ none
+      → holds xid id (strength mode) (row_locks_at table id (row_tried xid table id (strength mode) all)) ≡ true
+  got_row mode all free =
+      let here : here_is table (way_of id) table id ≡ true = grind in
+      ap (holds xid id (strength mode)) (tried_at table (way_of id) xid table id (strength mode) all ∙ rw here refl)
+      ∙ granted_holds_it xid id (strength mode) (row_locks_at table id all) free
+
+  -- What goes on with the row, and leaves the row locks alone
+  abbrev Leaves_locks : (Db → Db × Outcome) → Type 0
+  Leaves_locks next = (db : Db) → (next db).1 ≡ Done → (next db).0.row_locks ≡ db.row_locks
+
+  taking_has : (at : ℕ) (mode : RowMode) (next : Db → Db × Outcome) (db : Db) → Leaves_locks next
+      → If_done (Has_row mode) (taking at xid table id mode next db)
+  taking_has at mode next db leaves = go (row_blocker xid table id (strength mode) db.row_locks) refl
+    where
+      after_it : Db
+      after_it = (take_row at xid table id mode db).0
+      go : (found : Option ℕ) → row_blocker xid table id (strength mode) db.row_locks ≡ found
+          → If_done (Has_row mode) (if_taken at xid (after_it, found) next)
+      go (some holder) _ = waits_on (Has_row mode) at holder after_it
+      go none free = λ done. ap (λ all. holds xid id (strength mode) (row_locks_at table id all)) (leaves after_it done)
+          ∙ got_row mode db.row_locks free
+
+  pub lock_has : (mode : RowMode) (waits : Bool) (db : Db) → If_done (Has_row mode) (lock xid table id mode waits db)
+  lock_has mode waits db = place (active_at xid db.active) refl
+    where
+      free : Db
+      free = with_waits (without_waiter xid db.waits) db
+      answer : (at : ℕ) (verdict : Option Verdict) → If_done (Has_row mode) (lock_if at xid table id mode waits verdict free)
+      answer _ none = λ e. absurd cc
+      answer _ (some TooLate) = λ e. absurd cc
+      answer at (some (Wait holder)) = stands_by (Has_row mode) at holder waits free
+      answer at (some Free) = go (row_blocker xid table id (strength mode) db.row_locks) refl
+        where
+          after_it : Db
+          after_it = (take_row at xid table id mode free).0
+          go : (found : Option ℕ) → row_blocker xid table id (strength mode) db.row_locks ≡ found
+              → If_done (Has_row mode) (lock_taken at xid waits (after_it, found))
+          go (some holder) _ = stands_by (Has_row mode) at holder waits after_it
+          go none is = λ _. got_row mode db.row_locks is
+      place : (found : Option ℕ) → active_at xid db.active ≡ found → If_done (Has_row mode) (lock xid table id mode waits db)
+      place none is = rw is (λ e. absurd cc)
+      place (some at) is = rw is (by_bool (is_failed at db) (λ off. rw off (λ e. absurd cc))
+          λ on. by_bool (is_held at db || leb (length db.tables) table) (λ out. rw (on, out) (λ e. absurd cc))
+            λ near. rw (on, near) (answer at (may_lock at xid table id mode free)))
+
+  -- A step before it that gives nothing doesn't say `Done`.
+  abbrev Refuses : {A : Type 0} → Db × Result A Outcome → Type 0
+  Refuses (_, Err outcome) = outcome ≢ Done
+  Refuses (_, Ok _) = Unit {0}
+
+  goes_after : {A : Type 0} (Q : Db → Type 0) (step : Db × Result A Outcome) (next : A → Db → Db × Outcome) → Refuses step
+      → ((it : A) (db : Db) → If_done Q (next it db)) → If_done Q (and_then step next)
+  goes_after _ (_, Err _) _ refuses _ = λ done. absurd (refuses done)
+  goes_after _ (db, Ok it) _ _ each = each it db
+
+  wait_refuses : {A : Type 0} (at holder : ℕ) (db : Db) → Refuses (refused {A = A} (wait at xid holder db))
+  wait_refuses at holder db = waits_on (λ _. ⊥) at holder db
+
+  writer_refuses : (db : Db) → Refuses (writer xid table db)
+  writer_refuses db = go (active_at xid db.active)
+    where
+      free : Db
+      free = with_waits (without_waiter xid db.waits) db
+      go : (found : Option ℕ) → Refuses (writer_at found xid table db)
+      go none = λ e. absurd cc
+      go (some at) = by_bool (is_failed at db) (λ off. rw off (λ e. absurd cc))
+          λ on. by_bool (is_held at db || leb (length db.tables) table) (λ out. rw (on, out) (λ e. absurd cc))
+            λ near. rw (on, near) (locks at (blocker xid table WRITING db.locks))
+        where
+          locks : (at : ℕ) (found : Option ℕ) → Refuses {A = ℕ} (elim found [
+            | none ↦ (with_locks (tried xid table WRITING db.locks) free, Ok at)
+            | some holder ↦ refused (wait at xid holder free)
+          ])
+          locks _ none = tt
+          locks at (some holder) = wait_refuses {A = ℕ} at holder free
+
+  target_refuses : (at : ℕ) (db : Db) → Refuses (target at xid table id db)
+  target_refuses at db = place (find id (ids records))
+    where
+      records : List Record
+      records = (table_at table db).records
+      may : (spot : Spot) (verdict : Verdict) → Refuses (may_target at xid spot verdict db)
+      may _ Free = tt
+      may _ (Wait holder) = wait_refuses {A = Spot} at holder db
+      may _ TooLate = λ e. absurd cc
+      seen : (place : ℕ) (versions : List Version) (found : Option ℕ) → Refuses (target_seen at xid place versions found db)
+      seen _ _ none = λ e. absurd cc
+      seen i versions (some n) = may (i, n) (may_end db.status xid (get_or versions n no_version).xmax)
+      place : (found : Option ℕ) → Refuses (target_at at xid records found db)
+      place none = λ e. absurd cc
+      place (some i) =
+          let versions = (get_or records i no_record).versions in
+          seen i versions (seen_version db.status (snapshot_of at db) versions)
+
+  -- An UPDATE has it as strongly as the change needs.
+  abbrev pub Has_to_change : Db → Type 0
+  Has_to_change db = Has_row NoKeyUpdate db ⊎ Has_row Update db
+
+  pub update_has : (row : List Value) (db : Db) → If_done Has_to_change (update xid table id row db)
+  update_has row db = goes_after Has_to_change (writer xid table db) (update_at_place xid table id row) (writer_refuses db) λ at db.
+      by_bool (eqb (length row) (table_at table db).columns)
+        (λ fits. rw fits (goes_after Has_to_change (target at xid table id db) _ (target_refuses at db) λ spot db.
+          by_bool (same_keys (old_row table spot db) row (table_at table db).indexes)
+            (λ same. rw same (λ done. inl (taking_has at NoKeyUpdate (replace at xid table id row spot) db (stays at spot) done)))
+            (λ other. rw other (λ done. inr (taking_has at Update (replace at xid table id row spot) db (stays at spot) done)))))
+        (λ isnt. rw isnt (λ e. absurd cc))
+    where
+      stays : (at : ℕ) (spot : Spot) → Leaves_locks (replace at xid table id row spot)
+      stays at spot db = go (unique_allows db.status xid (table_at table db) (some id) row)
+        where
+          change : Db → Db × Outcome
+          change db = (did at table (with_new_version xid id row spot) (Put table id row) db, Done)
+          go : (verdict : Verdict) → If_done (λ now. now.row_locks ≡ db.row_locks) (if_free at xid Duplicate verdict change db)
+          go Free = λ _. refl
+          go (Wait holder) = waits_on (λ now. now.row_locks ≡ db.row_locks) at holder db
+          go TooLate = λ e. absurd cc
+
+  pub delete_has : (db : Db) → If_done (Has_row Update) (delete xid table id db)
+  delete_has db = goes_after (Has_row Update) (writer xid table db) (delete_at_place xid table id) (writer_refuses db) λ at db.
+      goes_after (Has_row Update) (target at xid table id db) _ (target_refuses at db) λ spot db.
+        taking_has at Update (λ db. (did at table (end_version xid spot) (Gone table id) db, Done)) db (λ _ _. refl)

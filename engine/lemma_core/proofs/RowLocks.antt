@@ -1,0 +1,141 @@
+-- `rowlock.rt`: `free_row` and `free_since`, and `lib.rt`: `take_row`
+from RattleGenerated.Prelude use ThisTarget
+mod RowLocks ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌-◌
+use Rattle.lemma_core.crate.needs as needs
+from Rattle.lemma_lock.specs use without_lock
+from Rattle.lemma_lock.types use Held
+from Rattle.lemma_core.specs use came_before, locking, way_of
+from Rattle.lemma_core.specs.Lemmas.Loops.Locking use take_new, take_old, take_past
+from Rattle.lemma_core.specs.Lemmas.Loops.RowLocks use
+    at_row_is, at_row_no_table, at_row_no_way, backing_next, backing_start, backing_stop
+from Rattle.lemma_core.types use Active, Db
+from native.List use get_elem?, length, set
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub rowlock-free_row-returns {𝓁} : needs.rowlock-free_row-returns-goal {𝓁}
+rowlock-free_row-returns known =
+    let all = known.args.all in
+    let xid = known.args.xid in
+    let it = known.args.it.now in
+    let change : List Held → List Held = without_lock xid it.id it.mode in
+    let way_is = known.way_of-way.ensures.value in
+    elim known.after-if-table-len.branch [
+      | inl way ↦
+          let ways = way.element-value-2.value in
+          let held = way.element-value-3.value in
+          let there : get_elem? all.old it.table ≡ some ways =
+                grind only (way.element-value-2.is, way.deref_mut.ensures.before) in
+          let found : get_elem? ways (way_of it.id) ≡ some held =
+                grind only (way.element-value-3.is, way.deref_mut-then-way-len.ensures.before, way_is) in
+          let inner : way.borrow-deref_mut-then-way-len.new ≡ set ways (way_of it.id) (change held) =
+                grind only (way.deref_mut-then-way-len.ensures.before, way.deref_mut-then-way-len.ensures.after,
+                  way.end-value, way.release.ensures.value, way_is) in
+          let outer : all.new ≡ set all.old it.table (set ways (way_of it.id) (change held)) =
+                grind only (way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value-2, inner) in
+          outer ∙ at_row_is it.table it.id change all.old there found
+      | inr way ↦ way.end-all ∙ elim way.not-then-table-len.branch [
+          | inl past ↦ at_row_no_table it.table it.id change all.old (omega only (past.if-table-len.is, known.len.ensures.value))
+          | inr past ↦
+              let there : get_elem? all.old it.table ≡ some past.element-value.value =
+                    grind only (past.element-value.is, past.deref.ensures.value) in
+              at_row_no_way it.table it.id change all.old there
+                (omega only (past.if-way-len.is, past.len-then-table-len.ensures.value, way_is))
+        ]
+    ]
+
+pub rowlock-free_since-locked-init {𝓁} : needs.rowlock-free_since-locked-init-goal {𝓁}
+rowlock-free_since-locked-init known =
+    let args = known.args in backing_start args.xid args.mark args.locked.old args.all.old
+
+pub rowlock-free_since-returns-then-before-mark-clause-kept {𝓁} : needs.rowlock-free_since-returns-then-before-mark-clause-kept-goal {𝓁}
+rowlock-free_since-returns-then-before-mark-clause-kept known =
+    let args = known.args in
+    let left = known.locked.locked in
+    let n = known.last.result in
+    let long : length left ≡ suc n =
+          omega only (known.last.is, known.len-2.ensures.value, known.len.ensures.value, known.locked-test.is) in
+    let last : get_elem? left n ≡ some known.element-value.value =
+          grind only (known.element-value.is, known.deref.ensures.value) in
+    let before : came_before args.mark n known.element-value.value ≡ true =
+          grind only (known.if-last-mark.is, known.if-before-mark.is) in
+    known.end-locked
+    ∙ (backing_stop args.xid args.mark args.locked.old args.all.old left known.locked.all known.locked.invariant n long last
+        before).0
+
+pub rowlock-free_since-returns-then-before-mark-clause-unnamed-2 {𝓁} : needs.rowlock-free_since-returns-then-before-mark-clause-unnamed-2-goal {𝓁}
+rowlock-free_since-returns-then-before-mark-clause-unnamed-2 known =
+    let args = known.args in
+    let left = known.locked.locked in
+    let n = known.last.result in
+    let long : length left ≡ suc n =
+          omega only (known.last.is, known.len-2.ensures.value, known.len.ensures.value, known.locked-test.is) in
+    let last : get_elem? left n ≡ some known.element-value.value =
+          grind only (known.element-value.is, known.deref.ensures.value) in
+    let before : came_before args.mark n known.element-value.value ≡ true =
+          grind only (known.if-last-mark.is, known.if-before-mark.is) in
+    known.end-all
+    ∙ (backing_stop args.xid args.mark args.locked.old args.all.old left known.locked.all known.locked.invariant n long last
+        before).1
+
+pub rowlock-free_since-locked-preserved {𝓁} : needs.rowlock-free_since-locked-preserved-goal {𝓁}
+rowlock-free_since-locked-preserved known =
+    let args = known.args in
+    let left = known.locked.locked in
+    let n = known.last.result in
+    let it = known.remove-it.result in
+    let long : length left ≡ suc n =
+          omega only (known.last.is, known.len-2.ensures.value, known.len.ensures.value, known.locked-test.is) in
+    let last : get_elem? left n ≡ some it = known.remove-it.ensures.value in
+    let after_ : came_before args.mark n it ≡ false = elim known.not-then-last-mark.branch [
+          | inl way ↦ grind only (way.if-last-mark.is)
+          | inr way ↦
+              let same : way.element-value.value ≡ it =
+                    grind only (way.element-value.is, way.deref.ensures.value, last) in
+              grind only (way.if-last-mark.is, way.if-before-mark.is, same)
+        ] in
+    backing_next args.xid args.mark args.locked.old args.all.old left known.locked.all known.locked.invariant n long last after_
+      known.borrow-remove.new known.borrow-free_row.new known.remove-it.ensures.rest known.free_row.ensures.value
+
+pub impl-Db-take_row-returns {𝓁} : needs.impl-Db-take_row-returns-goal {𝓁}
+impl-Db-take_row-returns known =
+    let args = known.args in
+    let at = args.at in
+    let xid = args.xid in
+    let table = args.table in
+    let id = args.id in
+    let db = args.self.old in
+    let how = known.strength-mode.result in
+    let how_is = known.strength-mode.ensures.value in
+    let locks = known.borrow-try_row.new in
+    let (blocked, adds) = known.try_row-blocker.result in
+    let answer = known.try_row-blocker.ensures.answer in
+    let change = known.try_row-blocker.ensures.change in
+    let ends : List Active → Db = λ active. record db { row_locks = locks; active = active } in
+    elim known.after-if-is_new.branch [
+      | inl way ↦
+          let mine = way.element-value-2.value in
+          let found : get_elem? db.active at ≡ some mine =
+                grind only (way.element-value-2.is, way.deref_mut.ensures.before) in
+          let same : way.element-value.value ≡ mine =
+                grind only (way.element-value.is, way.deref.ensures.value, found) in
+          let count : way.len-before.result ≡ length mine.ops =
+                way.len-before.ensures.value ∙ ap (λ (it : Active). length it.ops) same in
+          let active : way.borrow-deref_mut.new ≡ set db.active at (locking table id how mine) =
+                grind only (way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value,
+                  way.push.ensures.value, count) in
+          (λ j. ((known.end-self ∙ ap ends (way.self-active-is ∙ active)) j, blocked))
+          ∙ take_new at xid table id args.mode db how locks blocked adds how_is answer change way.if-is_new.is found
+      | inr way ↦
+          (λ j. ((known.end-self ∙ ap ends way.self-active-is) j, blocked))
+          ∙ elim way.not-then-is_new.branch [
+            | inl old ↦ take_old at xid table id args.mode db how locks blocked adds how_is answer change old.if-is_new.is
+            | inr past ↦ take_past at xid table id args.mode db how locks blocked adds how_is answer change
+                (omega only (past.if-at-len.is, past.len.ensures.value))
+          ]
+    ]
