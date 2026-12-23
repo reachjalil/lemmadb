@@ -80,8 +80,14 @@ GitHub's machines made [these runs](https://github.com/reachjalil/lemmadb/action
 GitHub marks the set as failed because of the run on PostgreSQL without an answer. The counts of transactions don't
 compare the speed of the two databases.
 
-Four sets came before it, and LemmaDB was valid in all four runs of each. **They lack the reads of every list at the end.**
-That was a mistake in the test, and we published the fourth set before we noticed. Those runs would have missed an append
+[A newer set](https://github.com/reachjalil/lemmadb/actions/runs/51426614862) is from commit
+[`7b4ac66`](https://github.com/reachjalil/lemmadb/commit/7b4ac668), the first one here with reads that run side by side.
+Version 0.2.0 doesn't have that. LemmaDB was valid in 4 of 4 again, with 124,707 committed transactions, and every list was
+read at the end. Elle finished only one of the four runs on PostgreSQL, which is valid. The first two planted bugs were
+noticed as above. The third has no result, because GitHub stopped its runs after an hour.
+
+Four sets came before the one in the table, and LemmaDB was valid in all four runs of each. **They lack the reads of every
+list at the end.** That was a mistake in the test, and we published the fourth set before we noticed. Those runs would have missed an append
 that got lost after the last read of its list. The first three also differ in how long Elle may search, and in its memory.
 
 | Set | Limits | Runs without an answer |
