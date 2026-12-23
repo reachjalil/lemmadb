@@ -34,11 +34,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The tag has to be the version in Cargo.toml
+      - name: The tag has to be the version in Cargo.toml, and CHANGELOG.md can't call it unreleased
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "The tag is $GITHUB_REF_NAME, and Cargo.toml says $version."
+            exit 1
+          fi
+          # Each archive has this file, and would say so for good.
+          if [ "$GITHUB_REF_TYPE" = tag ] && grep -F "## $version (unreleased)" CHANGELOG.md; then
+            echo "Take that word out of CHANGELOG.md, and set the tag again."
             exit 1
           fi
           echo "NAME=lemmadb-$version-$TARGET" >> "$GITHUB_ENV"
