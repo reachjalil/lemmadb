@@ -59,6 +59,51 @@ SELECT mod(5, 0);
 SELECT abs(-7), abs(-7::smallint), abs((-9223372036854775807)::bigint);
 SELECT abs((-32768)::smallint);
 
+-- Only as many digits as every C library gives
+SELECT round(sin(1)::numeric, 12), round(cos(1)::numeric, 12), round(tan(1)::numeric, 12), round(cot(1)::numeric, 12);
+SELECT round(asin(0.3)::numeric, 12), round(acos(0.3)::numeric, 12), round(atan(3)::numeric, 12), round(atan2(-1, 3)::numeric, 12);
+SELECT round(cbrt(2.25)::numeric, 12), round(cbrt(-27)::numeric, 12), cbrt('-Infinity'), cbrt(0);
+SELECT degrees(1), degrees(pi()), radians(180), pi();
+SELECT sin(0), cos(0), tan(0), cot(0), asin(0), acos(1), atan(0), atan2(0, 0), atan2(0, -1), sin('NaN'), acos('NaN'), atan('Infinity');
+SELECT sin('Infinity');
+SELECT cot('-Infinity');
+SELECT asin(1.01);
+SELECT acos(-1.01);
+SELECT degrees(1e308);
+SELECT radians(5e-324);
+SELECT pg_typeof(sin(1::real)), pg_typeof(cbrt(1.5)), pg_typeof(pi()), sin('0'), atan2(0, '1');
+SELECT sin();
+SELECT atan2(1);
+SELECT pi(1);
+SELECT sin(true);
+
+-- Which of some equal parts a number is in. The upper bound is outside, and the bounds can be the other way round.
+SELECT width_bucket(4, 0, 10, 5), width_bucket(-1, 0, 10, 5), width_bucket(0, 0, 10, 5), width_bucket(9.99, 0, 10, 5), width_bucket(10, 0, 10, 5);
+SELECT width_bucket(4, 10, 0, 5), width_bucket(11, 10, 0, 5), width_bucket(10, 10, 0, 5), width_bucket(0.01, 10, 0, 5), width_bucket(0, 10, 0, 5);
+SELECT width_bucket(0.3::float8, 0, 1, 10), width_bucket(0.7::float8, 0, 1, 10), width_bucket(0.3, 0, 1, 10), width_bucket(0.7, 0, 1, 10);
+SELECT width_bucket(1e308::float8, -1e308, 1.5e308, 7), width_bucket(1 - 1e-16::float8, 0, 1, 2147483646), width_bucket(1e40, 0, 3e40, 3);
+SELECT width_bucket('Infinity'::float8, 0, 5, 3), width_bucket('Infinity'::numeric, 5, 0, 3), width_bucket(NULL, 0, 5, 3), width_bucket(1, 0, 5, NULL);
+SELECT width_bucket(4, 5, 5.0, 5);
+SELECT width_bucket(4::float8, 5, 5, 5);
+SELECT width_bucket(4, 0, 5, 0);
+SELECT width_bucket('NaN'::numeric, 0, 5, 1);
+SELECT width_bucket(1::float8, 0, 'Infinity', 1);
+SELECT width_bucket(6, 0, 5, 2147483647);
+SELECT width_bucket(4, 0, 10, 5::bigint);
+
+-- What is random is another number for each row, and the same wherever its name stands.
+CREATE TABLE drawn (n float8 DEFAULT random(), dice int);
+INSERT INTO drawn (dice) SELECT random(1, 6) FROM generate_series(1, 1000);
+SELECT count(DISTINCT n) > 900, min(n) >= 0, min(n) < 0.1, max(n) > 0.9, max(n) < 1, count(DISTINCT dice), min(dice), max(dice) FROM drawn;
+SELECT max(n) < 0.9 FROM (SELECT random() AS n FROM drawn ORDER BY n LIMIT 100) AS least;
+SELECT count(*) FROM (SELECT random() AS n FROM drawn) AS other WHERE n < 0.5 AND n >= 0.5;
+SELECT count(DISTINCT n) FROM (SELECT (SELECT random()) AS n FROM drawn) AS other;
+SELECT random() = random(), avg(random()) = avg(random()), count(random()) FROM drawn;
+SELECT random(-3, -3), random(NULL, 1), random(-2147483648, 2147483647) IS NULL, pg_typeof(random()), pg_typeof(random(1, 2));
+SELECT random(2, 1);
+SELECT random('1', '2');
+SELECT random(1);
+
 -- The type of what a function gives follows from its arguments.
 SELECT pg_typeof(1), pg_typeof(3000000000), pg_typeof('a'), pg_typeof(NULL), pg_typeof(true), pg_typeof(now());
 SELECT pg_typeof(abs(1::smallint)), pg_typeof(1::smallint + 1), pg_typeof(1 + 1::bigint), pg_typeof(2 * 1::float8);

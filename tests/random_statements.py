@@ -50,6 +50,7 @@ PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
 FINER = ["hour", "minute", "second", "milliseconds", "microseconds"]
 KINDS = list(VALUES) + ["integer"] * 4 + ["smallint", "bigint", "text", "numeric(8,3)", "double precision"]
 COMPARED = ["=", "=", "<>", "<", "<=", ">", ">="]
+CURVES = ["sin", "cos", "tan", "cot", "atan", "cbrt", "degrees", "radians"]
 
 
 @dataclass
@@ -220,7 +221,7 @@ class Writer:
                                  lambda: f"{self.safe(rng.choice(EXACT), depth - 1)}::double precision",
                                  lambda: f"{self.safe('integer', depth - 1)}::double precision",
                                  lambda: f"{rng.choice(['floor', 'ceil', 'round', 'abs', 'trunc', 'sign'])}({some()})",
-                                 lambda: f"sqrt(abs({some()}))",
+                                 lambda: f"sqrt(abs({some()}))", lambda: f"round(atan({some()}) * 1000)",
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
@@ -307,8 +308,10 @@ class Writer:
         if text and self.some(0.15):
             return f"{text}::integer"
         broken = self.column(["double precision", "numeric"])
-        if broken and self.some(0.15):
-            return f"{broken}::bigint"
+        if broken and self.some(0.3):
+            bounds = rng.choice(["-2, 3", "3, -2", "-2.25, 1.5", "0, 100"])
+            return rng.choice([f"{broken}::bigint", f"round({rng.choice([*CURVES, 'asin', 'acos'])}({broken}) * 1000)::text",
+                               f"width_bucket({broken}, {bounds}, {rng.randint(1, 9)})"])
         exact = self.column(EXACT)
         if exact and self.some(0.3):
             other = self.column(EXACT) if self.some(0.4) else rng.choice([self.literal("numeric", 0), self.decimal()])
@@ -319,7 +322,7 @@ class Writer:
         return rng.choice(ways)
 
     def calculate(self):
-        """Numerics of any length, since each result has as many digits as a rule of PostgreSQL says. None can fail."""
+        """Numbers of any length, since each numeric has as many digits as a rule of PostgreSQL says. None can fail."""
         rng = self.rng
         some = self.decimal
         less = lambda: f"{rng.randrange(20)}.{rng.randrange(10 ** rng.randint(0, 20))}"
@@ -329,6 +332,9 @@ class Writer:
             lambda: f"{rng.choice(['sqrt', 'ln', 'log'])}({some()}1)", lambda: f"log({some()}2, {some()}1)",
             lambda: f"exp({rng.choice(['', '-'])}{less()})", lambda: f"power({less()}1, {rng.choice(['', '-'])}{less()})",
             lambda: f"power({less()}1, {rng.randint(-99, 99)})",
+            lambda: f"width_bucket({some()}, {some()}, {some()}1, {rng.randint(1, 99)})",
+            # The C library decides the last digits.
+            lambda: f"round({rng.choice(CURVES)}({rng.choice(['', '-'])}{less()}) * 1e6)",
         ]
         return Step(f"SELECT {', '.join(rng.choice(ways)() for _ in range(5))}")
 

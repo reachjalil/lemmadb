@@ -256,6 +256,14 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `ln` | `ln(2.0)` | `0.6931471805599453` |
 | `log`, `log10` | `log(1000)` | `3` |
 | `log` to another base | `log(2, 64)` | `6.0000000000000000` |
+| `cbrt` | `cbrt(27)` | `3` |
+| `pi` | `pi()` | `3.141592653589793` |
+| `degrees`, `radians` | `degrees(pi())` | `180` |
+| `sin`, `cos`, `tan`, `cot` | `sin(radians(90))` | `1` |
+| `asin`, `acos`, `atan`, `atan2` | `degrees(atan2(1, 1))` | `45` |
+| `width_bucket` | `width_bucket(35, 0, 100, 4)` | `2` |
+| `random` | `random() < 1` | `t` |
+| `random` between two integers | `random(6, 6)` | `6` |
 | `greatest`, `least` | `greatest(3, NULL, 7)` | `7` |
 | `coalesce` | `coalesce(NULL, 'default')` | `default` |
 | `nullif` | `nullif('', '')` | `NULL` |
@@ -366,6 +374,7 @@ Each of these is refused by name:
 | `CREATE TABLE a (b jsonb)` | `text` |
 | `CREATE TABLE a (b int[])` | A second table |
 | `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
+| `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT count(*) FILTER (WHERE people > 0) FROM city` | `count(CASE WHEN people > 0 THEN 1 END)` |
@@ -385,7 +394,7 @@ These run, and do something else than in PostgreSQL:
 | What | In PostgreSQL | In LemmaDB |
 |---|---|---|
 | The order of text | By the rules of a language, unless the database has the locale `C` | By its bytes, as in the locale `C`: `Z` comes before `a`, and `é` after `z` |
-| The last digit of `power`, `exp`, `ln` and `log` of a `double precision` | From the C library of its system | From the C library that LemmaDB was built with |
+| The last digit of `power`, `exp`, `ln`, `log`, `cbrt` and the functions of angles, for a `double precision` | From the C library of its system | From the libraries that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `-0` in a `real` or a `double precision` | Is stored, and shown as `-0` | Is stored as `0`, which it is equal to |
 | A `real`, a `double precision` or a `numeric` in a text that has another base than 10, such as `'0x1F'` | Is read | Is an error |

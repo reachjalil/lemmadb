@@ -368,6 +368,13 @@ pub fn call(math: Math, a: Numeric, b: Numeric, limits: &Limits) -> Result<Numer
     result.checked()
 }
 
+/// How many of so many equal parts between two bounds end before a number, which is between them
+pub fn parts_before(number: Numeric, first: Numeric, last: Numeric, parts: i64) -> Result<i64, Error> {
+    let (Finite(number), Finite(first), Finite(last)) = (number, first, last) else { return Ok(0) };
+    let part = number.plus(&first, -1).times(&Number::from(i128::from(parts)));
+    Finite(part.over(&last.plus(&first, -1), 0, 0)).whole(Type::Int8)
+}
+
 impl Number {
     /// -1, 0 or 1
     fn sign(&self) -> i64 {

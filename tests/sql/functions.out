@@ -229,6 +229,174 @@ SELECT abs(-7), abs(-7::smallint), abs((-9223372036854775807)::bigint);
 
 SELECT abs((-32768)::smallint);
 ERROR:  22003: smallint out of range
+-- Only as many digits as every C library gives
+SELECT round(sin(1)::numeric, 12), round(cos(1)::numeric, 12), round(tan(1)::numeric, 12), round(cot(1)::numeric, 12);
+     round      |     round      |     round      |     round      
+----------------+----------------+----------------+----------------
+ 0.841470984808 | 0.540302305868 | 1.557407724655 | 0.642092615934
+(1 row)
+
+SELECT round(asin(0.3)::numeric, 12), round(acos(0.3)::numeric, 12), round(atan(3)::numeric, 12), round(atan2(-1, 3)::numeric, 12);
+     round      |     round      |     round      |      round      
+----------------+----------------+----------------+-----------------
+ 0.304692654015 | 1.266103672780 | 1.249045772398 | -0.321750554397
+(1 row)
+
+SELECT round(cbrt(2.25)::numeric, 12), round(cbrt(-27)::numeric, 12), cbrt('-Infinity'), cbrt(0);
+     round      |      round      |   cbrt    | cbrt 
+----------------+-----------------+-----------+------
+ 1.310370697104 | -3.000000000000 | -Infinity |    0
+(1 row)
+
+SELECT degrees(1), degrees(pi()), radians(180), pi();
+      degrees      | degrees |      radians      |        pi         
+-------------------+---------+-------------------+-------------------
+ 57.29577951308232 |     180 | 3.141592653589793 | 3.141592653589793
+(1 row)
+
+SELECT sin(0), cos(0), tan(0), cot(0), asin(0), acos(1), atan(0), atan2(0, 0), atan2(0, -1), sin('NaN'), acos('NaN'), atan('Infinity');
+ sin | cos | tan |   cot    | asin | acos | atan | atan2 |       atan2       | sin | acos |        atan        
+-----+-----+-----+----------+------+------+------+-------+-------------------+-----+------+--------------------
+   0 |   1 |   0 | Infinity |    0 |    0 |    0 |     0 | 3.141592653589793 | NaN |  NaN | 1.5707963267948966
+(1 row)
+
+SELECT sin('Infinity');
+ERROR:  22003: input is out of range
+SELECT cot('-Infinity');
+ERROR:  22003: input is out of range
+SELECT asin(1.01);
+ERROR:  22003: input is out of range
+SELECT acos(-1.01);
+ERROR:  22003: input is out of range
+SELECT degrees(1e308);
+ERROR:  22003: value out of range: overflow
+SELECT radians(5e-324);
+ERROR:  22003: value out of range: underflow
+SELECT pg_typeof(sin(1::real)), pg_typeof(cbrt(1.5)), pg_typeof(pi()), sin('0'), atan2(0, '1');
+    pg_typeof     |    pg_typeof     |    pg_typeof     | sin | atan2 
+------------------+------------------+------------------+-----+-------
+ double precision | double precision | double precision |   0 |     0
+(1 row)
+
+SELECT sin();
+ERROR:  42883: function sin() does not exist
+LINE 1: SELECT sin();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT atan2(1);
+ERROR:  42883: function atan2(integer) does not exist
+LINE 1: SELECT atan2(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pi(1);
+ERROR:  42883: function pi(integer) does not exist
+LINE 1: SELECT pi(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT sin(true);
+ERROR:  42883: function sin(boolean) does not exist
+LINE 1: SELECT sin(true);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- Which of some equal parts a number is in. The upper bound is outside, and the bounds can be the other way round.
+SELECT width_bucket(4, 0, 10, 5), width_bucket(-1, 0, 10, 5), width_bucket(0, 0, 10, 5), width_bucket(9.99, 0, 10, 5), width_bucket(10, 0, 10, 5);
+ width_bucket | width_bucket | width_bucket | width_bucket | width_bucket 
+--------------+--------------+--------------+--------------+--------------
+            3 |            0 |            1 |            5 |            6
+(1 row)
+
+SELECT width_bucket(4, 10, 0, 5), width_bucket(11, 10, 0, 5), width_bucket(10, 10, 0, 5), width_bucket(0.01, 10, 0, 5), width_bucket(0, 10, 0, 5);
+ width_bucket | width_bucket | width_bucket | width_bucket | width_bucket 
+--------------+--------------+--------------+--------------+--------------
+            4 |            0 |            1 |            5 |            6
+(1 row)
+
+SELECT width_bucket(0.3::float8, 0, 1, 10), width_bucket(0.7::float8, 0, 1, 10), width_bucket(0.3, 0, 1, 10), width_bucket(0.7, 0, 1, 10);
+ width_bucket | width_bucket | width_bucket | width_bucket 
+--------------+--------------+--------------+--------------
+            4 |            8 |            4 |            8
+(1 row)
+
+SELECT width_bucket(1e308::float8, -1e308, 1.5e308, 7), width_bucket(1 - 1e-16::float8, 0, 1, 2147483646), width_bucket(1e40, 0, 3e40, 3);
+ width_bucket | width_bucket | width_bucket 
+--------------+--------------+--------------
+            6 |   2147483646 |            2
+(1 row)
+
+SELECT width_bucket('Infinity'::float8, 0, 5, 3), width_bucket('Infinity'::numeric, 5, 0, 3), width_bucket(NULL, 0, 5, 3), width_bucket(1, 0, 5, NULL);
+ width_bucket | width_bucket | width_bucket | width_bucket 
+--------------+--------------+--------------+--------------
+            4 |            0 |              |             
+(1 row)
+
+SELECT width_bucket(4, 5, 5.0, 5);
+ERROR:  2201G: lower bound cannot equal upper bound
+SELECT width_bucket(4::float8, 5, 5, 5);
+ERROR:  2201G: lower bound cannot equal upper bound
+SELECT width_bucket(4, 0, 5, 0);
+ERROR:  2201G: count must be greater than zero
+SELECT width_bucket('NaN'::numeric, 0, 5, 1);
+ERROR:  2201G: operand, lower bound, and upper bound cannot be NaN
+SELECT width_bucket(1::float8, 0, 'Infinity', 1);
+ERROR:  2201G: lower and upper bounds must be finite
+SELECT width_bucket(6, 0, 5, 2147483647);
+ERROR:  22003: integer out of range
+SELECT width_bucket(4, 0, 10, 5::bigint);
+ERROR:  42883: function width_bucket(integer, integer, integer, bigint) does not exist
+LINE 1: SELECT width_bucket(4, 0, 10, 5::bigint);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- What is random is another number for each row, and the same wherever its name stands.
+CREATE TABLE drawn (n float8 DEFAULT random(), dice int);
+INSERT INTO drawn (dice) SELECT random(1, 6) FROM generate_series(1, 1000);
+SELECT count(DISTINCT n) > 900, min(n) >= 0, min(n) < 0.1, max(n) > 0.9, max(n) < 1, count(DISTINCT dice), min(dice), max(dice) FROM drawn;
+ ?column? | ?column? | ?column? | ?column? | ?column? | count | min | max 
+----------+----------+----------+----------+----------+-------+-----+-----
+ t        | t        | t        | t        | t        |     6 |   1 |   6
+(1 row)
+
+SELECT max(n) < 0.9 FROM (SELECT random() AS n FROM drawn ORDER BY n LIMIT 100) AS least;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT count(*) FROM (SELECT random() AS n FROM drawn) AS other WHERE n < 0.5 AND n >= 0.5;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(DISTINCT n) FROM (SELECT (SELECT random()) AS n FROM drawn) AS other;
+ count 
+-------
+     1
+(1 row)
+
+SELECT random() = random(), avg(random()) = avg(random()), count(random()) FROM drawn;
+ ?column? | ?column? | count 
+----------+----------+-------
+ f        | f        |  1000
+(1 row)
+
+SELECT random(-3, -3), random(NULL, 1), random(-2147483648, 2147483647) IS NULL, pg_typeof(random()), pg_typeof(random(1, 2));
+ random | random | ?column? |    pg_typeof     | pg_typeof 
+--------+--------+----------+------------------+-----------
+     -3 |        | f        | double precision | integer
+(1 row)
+
+SELECT random(2, 1);
+ERROR:  22023: lower bound must be less than or equal to upper bound
+SELECT random('1', '2');
+ERROR:  42725: function random(unknown, unknown) is not unique
+LINE 1: SELECT random('1', '2');
+               ^
+HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+SELECT random(1);
+ERROR:  42883: function random(integer) does not exist
+LINE 1: SELECT random(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 -- The type of what a function gives follows from its arguments.
 SELECT pg_typeof(1), pg_typeof(3000000000), pg_typeof('a'), pg_typeof(NULL), pg_typeof(true), pg_typeof(now());
  pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof |        pg_typeof         

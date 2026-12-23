@@ -4,7 +4,7 @@
 //! the one that their place wants. What PostgreSQL refuses is refused here, with its code and its text.
 
 use super::ast::{Arm, Binary, Call, Expr, Name, Node, Select};
-use super::eval::{Const, Exp, Op, Set, is_outer};
+use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::lex::{LONGEST, clip};
 use super::run::Work;
 use super::select::{self, Query};
@@ -16,6 +16,7 @@ use Type::{
     Varchar,
 };
 use lemmadb_core::lemma_row::copy_value;
+use std::f64::consts::PI;
 use std::mem;
 use std::sync::Arc;
 
@@ -173,8 +174,13 @@ const FUNCTIONS: &[Function] = &[
     ("octet_length", &[Char(None)], Int4, Op::Size),
     ("octet_length", &[Bytea], Int4, Op::Size),
     ("pg_advisory_unlock_all", &[], Text, Op::Known),
+    ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Missing),
+    ("random", &[], Float8, Op::Random),
+    ("random", &[Int4, Int4], Int4, Op::Random),
+    ("random", &[Int8, Int8], Int8, Op::Missing),
+    ("random", &[NUMERIC, NUMERIC], NUMERIC, Op::Missing),
     ("repeat", &[Text, Int4], Text, Op::Repeat),
     ("replace", &[Text, Text, Text], Text, Op::Replace),
     ("reverse", &[Text], Text, Op::Reverse),
@@ -204,18 +210,29 @@ const FUNCTIONS: &[Function] = &[
     ("trunc", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Trunc, NUMERIC)),
     ("upper", &[Text], Text, Op::Upper),
     ("version", &[], Text, Op::Known),
+    ("width_bucket", &[Float8, Float8, Float8, Int4], Int4, Op::Bucket(Float8)),
+    ("width_bucket", &[NUMERIC, NUMERIC, NUMERIC, Int4], Int4, Op::Bucket(NUMERIC)),
 ];
 
 const WHOLE: &[Type] = &[Int4, Int8, NUMERIC];
 const EXACT: &[Type] = &[NUMERIC];
+const FLOAT: &[Type] = &[Float8];
 const BROKEN: &[Type] = &[NUMERIC, Float8];
 
 /// The functions on numbers, how many arguments they have, and the types that they are there for. The arguments and
 /// the result are all of one type.
 const MATH: &[(&str, Math, usize, &[Type])] = &[
     ("abs", Math::Abs, 1, &[Int2, Int4, Int8, NUMERIC, Float4, Float8]),
+    ("acos", Math::Acos, 1, FLOAT),
+    ("asin", Math::Asin, 1, FLOAT),
+    ("atan", Math::Atan, 1, FLOAT),
+    ("atan2", Math::Atan2, 2, FLOAT),
+    ("cbrt", Math::Cbrt, 1, FLOAT),
     ("ceil", Math::Ceil, 1, BROKEN),
     ("ceiling", Math::Ceil, 1, BROKEN),
+    ("cos", Math::Cos, 1, FLOAT),
+    ("cot", Math::Cot, 1, FLOAT),
+    ("degrees", Math::Degrees, 1, FLOAT),
     ("div", Math::Div, 2, EXACT),
     ("exp", Math::Exp, 1, BROKEN),
     ("floor", Math::Floor, 1, BROKEN),
@@ -228,9 +245,12 @@ const MATH: &[(&str, Math, usize, &[Type])] = &[
     ("mod", Math::Modulo, 2, &[Int2, Int4, Int8, NUMERIC]),
     ("pow", Math::Power, 2, BROKEN),
     ("power", Math::Power, 2, BROKEN),
+    ("radians", Math::Radians, 1, FLOAT),
     ("round", Math::Round, 1, BROKEN),
     ("sign", Math::Sign, 1, BROKEN),
+    ("sin", Math::Sin, 1, FLOAT),
     ("sqrt", Math::Sqrt, 1, BROKEN),
+    ("tan", Math::Tan, 1, FLOAT),
     ("trunc", Math::Trunc, 1, BROKEN),
 ];
 
@@ -529,6 +549,15 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(Error::new("54001", "expression is too complex").at(it.at));
         }
         Ok(it.clone())
+    }
+
+    /// The same where PostgreSQL works the operand out only once. A random one would be another one each time.
+    fn same(&mut self, it: &Typed) -> Result<Typed, Error> {
+        if it.exp.has(&is_random) {
+            let hint = "Give it a name in a subquery in FROM, and compare that.";
+            return Err(Error::unsupported("a random value that CASE or NULLIF compares").hint(hint).at(it.at));
+        }
+        self.copy(it)
     }
 
     /// Gives a type to what has none. A text is read at any length here, and a cast sees to that later.
@@ -1002,7 +1031,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             tests.push(match &operand {
                 None => self.condition(test, "CASE/WHEN")?,
                 Some(operand) => {
-                    let (test, operand) = (self.expr(test)?, self.copy(operand)?);
+                    let (test, operand) = (self.expr(test)?, self.same(operand)?);
                     self.binary(Binary::Equal, operand, test, *at)?.exp
                 }
             });
@@ -1059,7 +1088,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 return Ok(Typed::call(op, args, kind, at));
             }
             ("nullif", 2) => {
-                let first = self.copy(&args[0])?;
+                let first = self.same(&args[0])?;
                 let (args, kind) = self.alike(args, "=", at)?;
                 // PostgreSQL can compare most types of one sort as they are. Then the first one stays.
                 let stays = match first.kind {
@@ -1114,6 +1143,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             "now" | "transaction_timestamp" | "current_timestamp" => Value::Int(self.work.context.now),
             "current_date" => Value::Int(day_of(self.work.context.now)),
             "current_schema" => Value::Text("public".into()),
+            "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
             // There are no such locks. Pools call this for each connection that comes back to them.
             "pg_advisory_unlock_all" => Value::Text("".into()),
@@ -1171,7 +1201,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let aggregate = Aggregate { what, args, kind: of, distinct: call.distinct };
         // One that is there twice is only worked out once.
-        let place = self.aggregates.iter().position(|other| *other == aggregate).unwrap_or_else(|| {
+        let is_same = |other: &Aggregate| *other == aggregate && !other.args.iter().any(|arg| arg.has(&is_random));
+        let place = self.aggregates.iter().position(is_same).unwrap_or_else(|| {
             self.aggregates.push(aggregate);
             self.aggregates.len() - 1
         });

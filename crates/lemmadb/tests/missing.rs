@@ -67,6 +67,9 @@ SELECT * FROM extensions.f(1)
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
 SELECT substring('abc' FROM '2' FOR '3')
 SELECT date_trunc('day', now(), 'UTC')
+SELECT random(1, 2.5)
+SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END
+SELECT nullif(random(), 1)
 SELECT json_object('a': 1)
 INSERT INTO u VALUES (1) ON CONFLICT ((a)) DO NOTHING
 INSERT INTO u VALUES (1) ON CONFLICT (a int4_ops) DO NOTHING
@@ -97,7 +100,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn a_missing_function_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
-    for call in ["md5('a')", "to_char(now(), 'YYYY')", "json_agg(1)", "json_agg(DISTINCT 1)", "random()"] {
+    for call in ["md5('a')", "to_char(now(), 'YYYY')", "json_agg(1)", "json_agg(DISTINCT 1)", "factorial(5)"] {
         let error = me.run(&format!("SELECT {call}")).err().unwrap_or_else(|| panic!("{call} is taken now"));
         let name = call.split('(').next().unwrap();
         assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));

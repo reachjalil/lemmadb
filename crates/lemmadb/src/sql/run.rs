@@ -1146,7 +1146,7 @@ fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
     let mut asks = false;
     for exp in exps {
         if let Some(Exp::Sub(sub, _)) = exp.find(&|part| matches!(part, Exp::Sub(sub, _) if sub.is_random)) {
-            let what = "a subquery with gen_random_uuid() that uses the rows of an INSERT, UPDATE or DELETE";
+            let what = "a subquery with a random value that uses the rows of an INSERT, UPDATE or DELETE";
             return Err(Error::unsupported(what).at(sub.places[0]));
         }
         asks |= exp.has(&|part| matches!(part, Exp::Sub(..)));

@@ -1,6 +1,7 @@
 //! Floats: their image among the integers, the text that PostgreSQL gives them, and how to calculate with them.
 
 use crate::Error;
+use std::f64::consts::PI;
 
 /// What can be done with one number or two. `double precision` and `numeric` have most of it, and integers some.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +30,18 @@ pub enum Math {
     Log10,
     /// The logarithm of the second number to the base of the first one
     Log,
+    // Only a `double precision` has the rest. The C library calculates most of it, and so decides the last digit.
+    Cbrt,
+    Degrees,
+    Radians,
+    Sin,
+    Cos,
+    Tan,
+    Cot,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
 }
 
 /// A number whose order among integers is the order of the numbers, as PostgreSQL sorts them: NaN is equal to itself
@@ -128,13 +141,29 @@ pub fn call(math: Math, a: f64, b: f64) -> Result<f64, Error> {
         }
         Math::Ln => a.ln(),
         Math::Log10 => a.log10(),
+        Math::Sin | Math::Cos | Math::Tan | Math::Cot if a.is_infinite() => {
+            return error("22003", "input is out of range");
+        }
+        Math::Asin | Math::Acos if a.abs() > 1.0 => return error("22003", "input is out of range"),
+        Math::Cbrt => a.cbrt(),
+        Math::Degrees => a / (PI / 180.0),
+        Math::Radians => a * (PI / 180.0),
+        Math::Sin => a.sin(),
+        Math::Cos => a.cos(),
+        Math::Tan => a.tan(),
+        // This is infinite for 0, and no error.
+        Math::Cot => return Ok(1.0 / a.tan()),
+        Math::Asin => a.asin(),
+        Math::Acos => a.acos(),
+        Math::Atan => a.atan(),
+        Math::Atan2 => a.atan2(b),
         // Only a `numeric` has these, and where they come here, one number isn't finite.
         Math::Log | Math::Gcd | Math::Lcm => f64::NAN,
     };
     // PostgreSQL refuses a result that is infinite or 0 only because it has no room for the right one.
     let is_exact = match math {
         Math::Times => a == 0.0 || b == 0.0,
-        Math::Divide | Math::Power => a == 0.0,
+        Math::Divide | Math::Power | Math::Degrees | Math::Radians => a == 0.0,
         Math::Exp => false,
         _ => true,
     };
@@ -145,6 +174,15 @@ pub fn call(math: Math, a: f64, b: f64) -> Result<f64, Error> {
         return Err(out_of_range("underflow"));
     }
     Ok(result)
+}
+
+/// How many of so many equal parts between two bounds end before this number, which is between them
+pub fn parts_before(number: f64, first: f64, last: f64, parts: f64) -> f64 {
+    // Two bounds can be further from each other than the largest number, and their halves can't.
+    let half = if (last - first).is_infinite() { 0.5 } else { 1.0 };
+    let share = (number * half - first * half) / (last * half - first * half);
+    // The share of a number just before the last bound can be rounded to 1.
+    (parts * share).floor().min(parts - 1.0)
 }
 
 /// The fewest digits that a reader takes for this number, such as `-1.5e-7`, as PostgreSQL chooses them

@@ -2,3 +2,4 @@
 # passed there and don't now, or PostgreSQL 18 gives another answer and didn't there. One line looks like this:
 # types/int4 31  It passed only because the table before it was refused.
 # A new record starts without them, so they have to leave this list with it.
+session/math 38  The C library that PostgreSQL uses there gives another last digit. LemmaDB's is the right one.

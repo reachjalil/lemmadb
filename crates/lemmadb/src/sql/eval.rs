@@ -15,6 +15,7 @@ use lemmadb_core::lemma_row::{compare, copy_value};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::File;
+use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -155,6 +156,9 @@ pub enum Op {
     Trim(bool, bool),
     Replace,
     Find,
+    /// `width_bucket`
+    Bucket(Type),
+    Random,
     RandomUuid,
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
@@ -184,7 +188,7 @@ pub fn is_outer(part: &Exp) -> bool {
 
 /// Whether it gives another value each time
 pub fn is_random(part: &Exp) -> bool {
-    matches!(part, Exp::Call(Op::RandomUuid, _)) || matches!(part, Exp::Sub(sub, _) if sub.is_random)
+    matches!(part, Exp::Call(Op::Random | Op::RandomUuid, _)) || matches!(part, Exp::Sub(sub, _) if sub.is_random)
 }
 
 impl Exp {
@@ -302,6 +306,7 @@ impl Op {
             Op::Listed => return listed(args, row, room),
             Op::Concat | Op::Join => return joined(self == Op::Join, args, row, room),
             Op::Most(greatest, kind) => return most(greatest, kind, args, row, room),
+            Op::Bucket(kind) => return bucket(kind, args, row, room),
             _ => {}
         }
         // None of the others has more arguments, and a list on the heap would take longer than most of them.
@@ -354,6 +359,11 @@ impl Op {
                     _ => part(&name, *moment)?.map_or(Null, |number| Int(from_float(number))),
                 }
             }
+            (Op::Random, []) => Int(from_float(chance())),
+            (Op::Random, [Int(least), Int(most)]) if least > most => {
+                return Err(Error::new("22023", "lower bound must be less than or equal to upper bound"));
+            }
+            (Op::Random, [Int(least), Int(most)]) => Int(least + (chance() * (most - least + 1) as f64) as i64),
             (Op::RandomUuid, []) => random_uuid()?,
             (Op::Size, [Text(it)]) => Int(it.len() as i64),
             (_, [Text(text), ..]) => self.on_text(check_text(text)?, &args[1..], limits)?,
@@ -762,6 +772,42 @@ fn ends(text: &str, part: &str, limits: &Limits) -> Result<bool, Error> {
         count => text.char_indices().map(|(at, _)| at).rev().nth(count - 1),
     };
     start.map_or(Ok(false), |start| Ok(begins(&text[start..], part)?.is_some()))
+}
+
+/// Which of some equal parts between two bounds a number is in. They count from 1, and what is outside is in one part
+/// more at either end.
+fn bucket(kind: Type, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+    let values = args.iter().map(|arg| arg.within(row, room)).collect::<Result<Vec<_>, _>>()?;
+    let [number, first, last, Value::Int(parts)] = &values[..] else { return Ok(Value::Null) };
+    if values.iter().any(is_null) {
+        return Ok(Value::Null);
+    }
+    let wrong = |message| Err(Error::new("2201G", message));
+    let is = |text, values: &[Value]| {
+        kind.parse(text).is_ok_and(|other| values.iter().any(|value| kind.compare(value, &other) == 1))
+    };
+    let order = kind.compare(first, last);
+    let place = match (number, first, last) {
+        _ if *parts <= 0 => return wrong("count must be greater than zero"),
+        _ if is("NaN", &values[..3]) => return wrong("operand, lower bound, and upper bound cannot be NaN"),
+        _ if is("Infinity", &values[1..3]) || is("-Infinity", &values[1..3]) => {
+            return wrong("lower and upper bounds must be finite");
+        }
+        _ if order == 1 => return wrong("lower bound cannot equal upper bound"),
+        _ if kind.compare(number, first) == order => 0,
+        _ if kind.compare(number, last) != order => parts + 1,
+        (Value::Int(number), Value::Int(first), Value::Int(last)) => {
+            float::parts_before(to_float(*number), to_float(*first), to_float(*last), *parts as f64) as i64 + 1
+        }
+        _ => 1 + numeric::parts_before(kind.number(number), kind.number(first), kind.number(last), *parts)?,
+    };
+    Type::Int4.fits(Value::Int(place))
+}
+
+/// A random number from 0 up to 1, but never 1. The standard library has a new random key for each table that it hashes
+/// for, and this is what it makes of nothing.
+fn chance() -> f64 {
+    (RandomState::new().hash_one(()) >> 11) as f64 / (1_u64 << 53) as f64
 }
 
 /// A random uuid of version 4, from the system's source for secrets
