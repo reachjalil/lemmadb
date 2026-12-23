@@ -63,11 +63,12 @@ UPDATE much SET small = 3000000000 WHERE small = 9;
 CREATE TABLE strict (inside boolean DEFAULT 1 BETWEEN 0 AND 2);
 
 -- If a constant settles a result, PostgreSQL leaves out what stands next to it. LemmaDB works out the parts from left to
--- right.
+-- right. Only the conditions of a WHERE that have no column in them come first there too.
 SELECT 1 / (small - 1) + NULL AS nothing FROM much WHERE small = 1;
 SELECT NULL + 1 / (small - 1) AS nothing FROM much WHERE small = 1;
+SELECT 1 / (small - 1) > 0 AND false AS no FROM much WHERE small = 1;
+SELECT false AND 1 / (small - 1) > 0 AS no FROM much WHERE small = 1;
 SELECT small FROM much WHERE 1 / (small - 1) > 0 AND false;
-SELECT small FROM much WHERE false AND 1 / (small - 1) > 0;
 
 -- PostgreSQL has a type for the names of types. Here they are texts.
 SELECT pg_typeof(1), pg_typeof(pg_typeof(1));

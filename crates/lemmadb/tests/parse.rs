@@ -71,6 +71,7 @@ fn one_statement_has_many_spellings() {
         ("((SELECT 1))", "SELECT 1"),
         ("SELECT ((SELECT 1)), EXISTS ((SELECT 1))", "SELECT (SELECT 1), EXISTS (SELECT 1)"),
         ("SELECT a IN ((SELECT 1))", "SELECT a IN (SELECT 1)"),
+        ("SELECT a = SOME (SELECT 1), a <= ALL ((SELECT 1))", "SELECT a = ANY ((SELECT 1)), a <= ALL (SELECT 1)"),
         ("(SELECT 1) ORDER BY 1 LIMIT 1", "SELECT 1 ORDER BY 1 LIMIT 1"),
         ("SELECT * FROM t x (a, b), ((SELECT 1))", "SELECT * FROM t AS x (a, b), (SELECT 1)"),
         ("SELECT 1 UNION SELECT 2 LIMIT 1", "((SELECT 1) UNION DISTINCT (SELECT 2)) LIMIT 1"),
@@ -272,6 +273,7 @@ SELECT a - b - c, a - (b - c), (a + b) * c, -a, -(-a), a - -5, (-5)::smallint, -
 SELECT (a = b) = c, a = (b = c), (a < b) IS NOT NULL, a IS DISTINCT FROM b, a IS NOT DISTINCT FROM (b = c), a IS NOT FALSE
 SELECT a IN (1, 2), a NOT IN (b + 1), a BETWEEN 1 AND 2, a NOT BETWEEN (b AND c) AND d, a LIKE 'x%', a NOT ILIKE b || '%'
 SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a IN (SELECT 1), a + 1 NOT IN (SELECT 1), (a IN (SELECT 1)) IN (SELECT true)
+SELECT a < ANY (SELECT 1), a + 1 <> ALL (SELECT 1), (a = ANY (SELECT 1)) = true, (a < b) >= ALL (VALUES (true))
 SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) ON x.a = 1, (SELECT 2) AS z (b, \"C\"), f(1) AS u (v), t AS w (d)
 (SELECT 1 ORDER BY a LIMIT 1) UNION ((SELECT 2) UNION ALL (SELECT 3)) UNION (SELECT 4) ORDER BY 1 LIMIT 2 OFFSET 1
 VALUES (1, 'a'), (2, a + 1) ORDER BY column1 LIMIT 1
@@ -409,7 +411,8 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
         ("SELECT * FROM f(1) x (a int)", 24, "a list of columns with types"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
-        ("SELECT a = ANY (SELECT 1)", 11, "ANY"),
+        ("SELECT a = ANY (b)", 11, "ANY"),
+        ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
         ("SELECT overlay(a PLACING b FROM 1)", 7, "OVERLAY"),
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
         ("SELECT ARRAY[1]", 7, "ARRAY"),
@@ -582,13 +585,28 @@ impl Random {
             8 if !matches!(one.node, Node::Int(_) | Node::Decimal(_)) => Node::Minus(one),
             8 | 9 => Node::IsNull(one, not),
             10 => self.one_of(&[Node::IsBool(one.clone(), flag, not), Node::IsDistinct(one, two, not)]),
-            11 => Node::In(one, self.some(1, |random| random.expr(depth)), not),
+            11 => match &self.some(1, |random| random.expr(depth))[..] {
+                // A list with nothing but a query in it is that query.
+                [Expr { node: Node::Query(query), .. }] => Node::InQuery(one, query.clone(), not),
+                all => Node::In(one, all.to_vec(), not),
+            },
             12 => self.one_of(&[Node::Between(one.clone(), two.clone(), three, not), Node::Like(one, two, not, flag)]),
             13 => {
                 let arms = self.some(1, |random| Arm { test: random.expr(depth), value: random.expr(depth), at: 0 });
                 Node::Case(flag.then_some(one), arms, not.then_some(two))
             }
             14 => Node::Cast(one, self.kind()),
+            15 if flag && not => {
+                let (filter, how) = (self.maybe(|random| random.expr(depth)), self.one_of(&logic[2..]));
+                let query = Box::new(Select { filter, ..Select::around(From::Table(self.name()), 0) });
+                let is_so = self.flag();
+                self.one_of(&[
+                    Node::Query(query.clone()),
+                    Node::Exists(query.clone()),
+                    Node::InQuery(one.clone(), query.clone(), is_so),
+                    Node::AnyQuery(how, one, query, is_so),
+                ])
+            }
             _ => {
                 let args = if flag { vec![] } else { self.some(1, |random| random.expr(depth)) };
                 let star = args.is_empty() && not;

@@ -275,7 +275,7 @@ impl Display for Operand<'_> {
 
 fn level(expr: &Expr) -> u8 {
     match &expr.node {
-        Node::Binary(operator, ..) => written(*operator).1,
+        Node::Binary(operator, ..) | Node::AnyQuery(operator, ..) => written(*operator).1,
         Node::Not(_) => NOT,
         Node::IsNull(..) | Node::IsBool(..) | Node::IsDistinct(..) => IS,
         Node::In(..) | Node::InQuery(..) | Node::Between(..) | Node::Like(..) => MATCH,
@@ -354,6 +354,10 @@ impl Expr {
             }
             Node::In(inner, all, not) => write!(out, "{} {}IN ({})", part(inner), or_not(not), list(all)),
             Node::InQuery(inner, select, not) => write!(out, "{} {}IN ({select})", part(inner), or_not(not)),
+            Node::AnyQuery(how, inner, select, is_all) => {
+                let word = if *is_all { "ALL" } else { "ANY" };
+                write!(out, "{} {} {word} ({select})", part(inner), written(*how).0)
+            }
             Node::Between(inner, low, high, not) => {
                 write!(out, "{} {}BETWEEN {} AND {}", part(inner), or_not(not), part(low), part(high))
             }

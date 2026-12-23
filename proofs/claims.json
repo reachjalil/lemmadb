@@ -885,8 +885,8 @@
       "id": "sql-queries",
       "area": "sql",
       "label": "missing",
-      "says": "There are no correlated subqueries, and there is no WITH, window function, or RIGHT and FULL join.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries that don't use the query around them, UNION, INTERSECT, EXCEPT, VALUES, inner, cross and LEFT joins, GROUP BY, HAVING and DISTINCT work.",
+      "says": "There is no WITH, window function, or RIGHT and FULL join.",
+      "means": "Each of them is refused by its name with SQLSTATE 0A000; subqueries, UNION, INTERSECT, EXCEPT, VALUES, inner, cross and LEFT joins, GROUP BY, HAVING and DISTINCT work.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -1023,7 +1023,7 @@
       "area": "sql",
       "label": "tested",
       "says": "A statement that goes beyond one of these six limits is refused, and leaves nothing behind.",
-      "means": "They are 64 MiB for what a transaction writes and for a text that an expression makes, 256 MiB for the texts that an expression needs at once, ten million rows for what a join or a generate_series gives, 1 GiB for the rows that a query makes beside those that it reads, and a billion pairs of rows for what a join looks at. The error has PostgreSQL's code for an exceeded limit, and words of our own. Below these limits a statement can still take much memory, and keep the other sessions waiting for as long as it runs.",
+      "means": "They are 64 MiB for what a transaction writes and for a text that an expression makes, 256 MiB for the texts that an expression needs at once, ten million rows for what a join or a generate_series gives, 1 GiB for the rows that a query makes beside those that it reads, and a billion pairs of rows for what the joins and subqueries of a statement look at. The error has PostgreSQL's code for an exceeded limit, and words of our own. Below these limits a statement can still take much memory, and keep the other sessions waiting for as long as it runs.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs", "crates/lemmadb/tests/sql.rs"]
     },

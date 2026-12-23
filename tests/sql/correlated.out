@@ -1,0 +1,653 @@
+-- Subqueries that use columns of the queries around them, and ANY and ALL.
+CREATE TABLE customer (id int PRIMARY KEY, name text, town text);
+CREATE TABLE purchase (id int PRIMARY KEY, customer int, amount int);
+INSERT INTO customer VALUES (1, 'Ada', 'Rome'), (2, 'Bo', 'Rome'), (3, 'Cy', NULL), (4, 'Di', 'Oslo');
+INSERT INTO purchase VALUES (1, 1, 50), (2, 1, 20), (3, 2, NULL), (4, 4, 70), (5, NULL, 10), (6, 4, 70);
+-- One value for each row
+SELECT name, (SELECT count(*) FROM purchase WHERE customer = c.id) FROM customer AS c ORDER BY id;
+ name | count 
+------+-------
+ Ada  |     2
+ Bo   |     1
+ Cy   |     0
+ Di   |     2
+(4 rows)
+
+SELECT name, (SELECT max(amount) FROM purchase p WHERE p.customer = customer.id) AS most FROM customer ORDER BY id;
+ name | most 
+------+------
+ Ada  |   50
+ Bo   |     
+ Cy   |     
+ Di   |   70
+(4 rows)
+
+SELECT id, (SELECT name FROM customer c WHERE c.id = p.customer), (SELECT p.amount + 1) FROM purchase p ORDER BY id;
+ id | name | ?column? 
+----+------+----------
+  1 | Ada  |       51
+  2 | Ada  |       21
+  3 | Bo   |         
+  4 | Di   |       71
+  5 |      |       11
+  6 | Di   |       71
+(6 rows)
+
+SELECT name FROM customer c WHERE (SELECT sum(amount) FROM purchase WHERE customer = c.id) > 60 ORDER BY id;
+ name 
+------
+ Ada
+ Di
+(2 rows)
+
+SELECT id FROM purchase p WHERE amount = (SELECT max(amount) FROM purchase WHERE customer = p.customer) ORDER BY id;
+ id 
+----
+  1
+  4
+  6
+(3 rows)
+
+SELECT name, (SELECT amount FROM purchase WHERE customer = c.id ORDER BY id DESC LIMIT 1) AS last FROM customer c ORDER BY id;
+ name | last 
+------+------
+ Ada  |   20
+ Bo   |     
+ Cy   |     
+ Di   |   70
+(4 rows)
+
+-- EXISTS and IN
+SELECT name FROM customer c WHERE EXISTS (SELECT 1 FROM purchase WHERE customer = c.id) ORDER BY id;
+ name 
+------
+ Ada
+ Bo
+ Di
+(3 rows)
+
+SELECT name FROM customer c WHERE NOT EXISTS (SELECT 1 FROM purchase WHERE customer = c.id AND amount > 60) ORDER BY id;
+ name 
+------
+ Ada
+ Bo
+ Cy
+(3 rows)
+
+SELECT name FROM customer c WHERE 70 IN (SELECT amount FROM purchase WHERE customer = c.id) ORDER BY id;
+ name 
+------
+ Di
+(1 row)
+
+SELECT name FROM customer c WHERE 70 NOT IN (SELECT amount FROM purchase WHERE customer = c.id) ORDER BY id;
+ name 
+------
+ Ada
+ Cy
+(2 rows)
+
+SELECT name, c.id IN (SELECT customer FROM purchase p WHERE p.id > c.id) AS later FROM customer c ORDER BY id;
+ name | later 
+------+-------
+ Ada  | t
+ Bo   | t
+ Cy   | 
+ Di   | t
+(4 rows)
+
+SELECT name FROM customer c WHERE EXISTS (SELECT 1 FROM customer d WHERE d.town = c.town AND d.id <> c.id) ORDER BY id;
+ name 
+------
+ Ada
+ Bo
+(2 rows)
+
+-- ANY, which is SOME too, and ALL. A NULL among the values can leave it open.
+SELECT id FROM purchase WHERE amount = ANY (SELECT amount FROM purchase WHERE id > 4) ORDER BY id;
+ id 
+----
+  4
+  5
+  6
+(3 rows)
+
+SELECT id FROM purchase WHERE amount >= ALL (SELECT amount FROM purchase WHERE amount IS NOT NULL) ORDER BY id;
+ id 
+----
+  4
+  6
+(2 rows)
+
+SELECT id, amount < SOME (SELECT amount FROM purchase q WHERE q.customer = p.customer) AS less,
+    amount >= ALL (SELECT amount FROM purchase q WHERE q.customer = p.customer) AS most FROM purchase p ORDER BY id;
+ id | less | most 
+----+------+------
+  1 | f    | t
+  2 | t    | f
+  3 |      | 
+  4 | f    | t
+  5 | f    | t
+  6 | f    | t
+(6 rows)
+
+SELECT 2 < ANY (SELECT 1), 2 <> ALL (SELECT 1), 2 <> ANY (VALUES (2), (3)), 2 = ALL (VALUES (2), (3)), 2 > ANY ((SELECT 1));
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ f        | t        | t        | f        | t
+(1 row)
+
+SELECT 1 < ANY (SELECT NULL::int), 1 < ANY (SELECT 1 WHERE false), 1 < ALL (SELECT NULL::int), 1 < ALL (SELECT 1 WHERE false);
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+          | f        |          | t
+(1 row)
+
+SELECT 1 < ALL (SELECT 1), 1 <= ALL (SELECT 1), 1 > ALL (SELECT 1), 1 >= ALL (SELECT 1), 1 < ANY (SELECT 1), 1 >= ANY (SELECT 1);
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ f        | t        | f        | t        | f        | t
+(1 row)
+
+SELECT NULL = ANY (SELECT 1), NULL = ANY (SELECT 1 WHERE false), 1 = ANY (VALUES (1), (NULL)), 1 <> ALL (VALUES (1), (NULL));
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+          | f        | t        | f
+(1 row)
+
+SELECT 1 = ANY (SELECT 1) = true, NOT 1 = ANY (SELECT 1), 1 + 1 <= ALL (SELECT 2) AND true, 'b' > ANY (SELECT 'a');
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | f        | t        | t
+(1 row)
+
+SELECT 1 = ANY (SELECT 1.0::float8), '2024-01-01' >= ALL (SELECT current_date - 100000);
+ ?column? | ?column? 
+----------+----------
+ t        | t
+(1 row)
+
+-- A name means a column of the nearest query that has one. Each query hands on what those inside of it need.
+SELECT name, (SELECT (SELECT c.town || count(*) FROM purchase p WHERE p.customer = c.id)) FROM customer c ORDER BY id;
+ name | ?column? 
+------+----------
+ Ada  | Rome2
+ Bo   | Rome1
+ Cy   | 
+ Di   | Oslo2
+(4 rows)
+
+SELECT id, (SELECT count(*) FROM purchase p WHERE p.customer = c.id
+    AND EXISTS (SELECT 1 FROM purchase q WHERE q.customer = c.id AND q.id <> p.id AND q.amount >= p.amount)) FROM customer c ORDER BY id;
+ id | count 
+----+-------
+  1 |     1
+  2 |     0
+  3 |     0
+  4 |     2
+(4 rows)
+
+SELECT id, (SELECT max(id) FROM purchase WHERE id = customer.id) AS own, (SELECT town) FROM customer ORDER BY id;
+ id | own | town 
+----+-----+------
+  1 |   1 | Rome
+  2 |   2 | Rome
+  3 |   3 | 
+  4 |   4 | Oslo
+(4 rows)
+
+SELECT c.id, d.id FROM customer c JOIN customer d ON d.id = (SELECT max(id) FROM purchase WHERE customer = c.id) - 2 ORDER BY 1;
+ id | id 
+----+----
+  2 |  1
+  4 |  4
+(2 rows)
+
+SELECT c.id, p.id FROM customer c LEFT JOIN purchase p ON p.customer = c.id
+    AND p.id = (SELECT min(id) FROM purchase WHERE customer = c.id) ORDER BY 1;
+ id | id 
+----+----
+  1 |  1
+  2 |  3
+  3 |   
+  4 |  4
+(4 rows)
+
+-- What a subquery can be
+SELECT id, (SELECT sum(n) FROM (SELECT amount + c.id AS n FROM purchase WHERE customer = c.id) AS x) FROM customer c ORDER BY id;
+ id | sum 
+----+-----
+  1 |  72
+  2 |    
+  3 |    
+  4 | 148
+(4 rows)
+
+SELECT id, (SELECT count(*) FROM (SELECT c.id UNION SELECT 1 UNION ALL SELECT id FROM purchase WHERE id = c.id) AS x)
+    FROM customer c ORDER BY id;
+ id | count 
+----+-------
+  1 |     2
+  2 |     3
+  3 |     3
+  4 |     3
+(4 rows)
+
+SELECT id, (SELECT max(column1) FROM (VALUES (c.id), (2)) AS x) AS most FROM customer c ORDER BY id;
+ id | most 
+----+------
+  1 |    2
+  2 |    2
+  3 |    3
+  4 |    4
+(4 rows)
+
+SELECT id, (SELECT sum(n) FROM generate_series(1, c.id) AS n) AS sum FROM customer c ORDER BY id;
+ id | sum 
+----+-----
+  1 |   1
+  2 |   3
+  3 |   6
+  4 |  10
+(4 rows)
+
+SELECT id, (SELECT count(*) FROM purchase p JOIN customer d ON d.id = p.customer AND d.town = c.town) FROM customer c ORDER BY id;
+ id | count 
+----+-------
+  1 |     3
+  2 |     3
+  3 |     0
+  4 |     2
+(4 rows)
+
+SELECT id, (SELECT count(d.id) FROM purchase p LEFT JOIN customer d ON d.id = p.customer AND d.id > c.id) FROM customer c ORDER BY id;
+ id | count 
+----+-------
+  1 |     3
+  2 |     2
+  3 |     2
+  4 |     0
+(4 rows)
+
+SELECT id, (SELECT count(*) FROM purchase p LEFT JOIN customer d ON d.id = p.customer WHERE d.id IS NULL OR d.id = c.id)
+    FROM customer c ORDER BY id;
+ id | count 
+----+-------
+  1 |     3
+  2 |     2
+  3 |     1
+  4 |     3
+(4 rows)
+
+SELECT id, (SELECT id FROM purchase ORDER BY id LIMIT 1 OFFSET c.id) AS next FROM customer c ORDER BY id;
+ id | next 
+----+------
+  1 |    2
+  2 |    3
+  3 |    4
+  4 |    5
+(4 rows)
+
+SELECT id, (SELECT count(*) FROM purchase HAVING c.id > 2), (SELECT 1 WHERE c.id = 1) FROM customer c ORDER BY id;
+ id | count | ?column? 
+----+-------+----------
+  1 |       |        1
+  2 |       |         
+  3 |     6 |         
+  4 |     6 |         
+(4 rows)
+
+SELECT id, (SELECT DISTINCT amount FROM purchase WHERE customer = c.id AND amount = 70) FROM customer c ORDER BY id;
+ id | amount 
+----+--------
+  1 |       
+  2 |       
+  3 |       
+  4 |     70
+(4 rows)
+
+-- In the other clauses
+SELECT count(*), sum((SELECT count(*) FROM purchase WHERE customer = c.id)) FROM customer c;
+ count | sum 
+-------+-----
+     4 |   5
+(1 row)
+
+SELECT id FROM customer c ORDER BY (SELECT sum(amount) FROM purchase WHERE customer = c.id) DESC, id;
+ id 
+----
+  2
+  3
+  4
+  1
+(4 rows)
+
+SELECT DISTINCT (SELECT count(*) FROM purchase WHERE customer = c.id) AS n FROM customer c ORDER BY n;
+ n 
+---
+ 0
+ 1
+ 2
+(3 rows)
+
+SELECT (SELECT count(*) FROM purchase WHERE customer = c.id) AS n, count(*) FROM customer c GROUP BY n ORDER BY n;
+ n | count 
+---+-------
+ 0 |     1
+ 1 |     1
+ 2 |     2
+(3 rows)
+
+SELECT town, (SELECT count(*) FROM customer d WHERE d.town = c.town) FROM customer c GROUP BY town ORDER BY town;
+ town | count 
+------+-------
+ Oslo |     1
+ Rome |     2
+      |     0
+(3 rows)
+
+SELECT town FROM customer c GROUP BY town HAVING count(*) > (SELECT count(*) FROM purchase WHERE amount > 60 AND c.town = 'Rome')
+    ORDER BY town;
+ town 
+------
+ Oslo
+ 
+(2 rows)
+
+SELECT id, (SELECT c.name) FROM customer c GROUP BY id ORDER BY id;
+ id | name 
+----+------
+  1 | Ada
+  2 | Bo
+  3 | Cy
+  4 | Di
+(4 rows)
+
+SELECT id FROM customer c WHERE id IN (SELECT customer FROM purchase WHERE amount > $1 AND customer = c.id) ORDER BY id \bind 30 \g
+ id 
+----
+  1
+  4
+(2 rows)
+
+SELECT id, $1 = ANY (SELECT amount FROM purchase WHERE customer = c.id) AS has FROM customer c ORDER BY id \bind 20 \g
+ id | has 
+----+-----
+  1 | t
+  2 | 
+  3 | f
+  4 | f
+(4 rows)
+
+-- 1.0 and 1.00 are equal and still two values.
+CREATE TABLE price (id int, amount numeric);
+INSERT INTO price VALUES (1, 1.0), (2, 1.00), (3, 2.5), (4, NULL);
+SELECT id, (SELECT p.amount::text), (SELECT count(*) FROM price AS q WHERE q.amount = p.amount) AS same,
+    1.000 = ANY (SELECT amount FROM price AS q WHERE q.id <> p.id) AS one,
+    amount >= ALL (SELECT amount FROM price AS q WHERE q.id < p.id) AS most FROM price AS p ORDER BY id;
+ id | amount | same | one | most 
+----+--------+------+-----+------
+  1 | 1.0    |    2 | t   | t
+  2 | 1.00   |    2 | t   | t
+  3 | 2.5    |    1 | t   | t
+  4 |        |    0 | t   | 
+(4 rows)
+
+-- Many rows: first an index is asked, and then all rows are kept by their values.
+CREATE TABLE many (id int PRIMARY KEY, part int, note text);
+INSERT INTO many SELECT n, nullif(n % 1500, 7), 'note ' || n FROM generate_series(1, 4000) AS n;
+SELECT count(*) FROM many m WHERE EXISTS (SELECT 1 FROM many WHERE id = m.part);
+ count 
+-------
+  3995
+(1 row)
+
+SELECT count(*) FROM many m WHERE id = (SELECT max(id) FROM many WHERE part = m.part);
+ count 
+-------
+  1499
+(1 row)
+
+SELECT sum(n), max(n), count(*) FROM (SELECT (SELECT count(*) FROM many WHERE part = m.id AND id > m.id) AS n FROM many m) AS x;
+ sum  | max | count 
+------+-----+-------
+ 2497 |   2 |  4000
+(1 row)
+
+SELECT count(*) FROM many m WHERE part NOT IN (SELECT id FROM many WHERE id = m.part);
+ count 
+-------
+     5
+(1 row)
+
+SELECT max(note) FROM many m WHERE note < ALL (SELECT note FROM many WHERE part = m.part AND id <> m.id);
+  max   
+--------
+ note 7
+(1 row)
+
+CREATE INDEX ON many (part, id);
+SELECT sum((SELECT id FROM many WHERE part = m.part ORDER BY id DESC LIMIT 1)) FROM many m;
+   sum    
+----------
+ 13242979
+(1 row)
+
+SELECT count(*) FROM many m WHERE id = (SELECT min(id) FROM many WHERE part = m.part);
+ count 
+-------
+  1499
+(1 row)
+
+-- A statement that writes asks before it writes, so its subqueries see the rows from before it.
+UPDATE purchase p SET amount = (SELECT sum(amount) FROM purchase WHERE customer = p.customer) RETURNING id, amount;
+ id | amount 
+----+--------
+  1 |     70
+  2 |     70
+  3 |       
+  4 |    140
+  5 |       
+  6 |    140
+(6 rows)
+
+UPDATE purchase p SET amount = amount + 1 WHERE EXISTS (SELECT 1 FROM purchase WHERE amount = p.amount AND id <> p.id)
+    RETURNING id, (SELECT count(*) FROM purchase q WHERE q.amount = p.amount) AS before;
+ id | before 
+----+--------
+  1 |      0
+  2 |      0
+  4 |      0
+  6 |      0
+(4 rows)
+
+DELETE FROM purchase p WHERE id = (SELECT max(id) FROM purchase WHERE customer = p.customer) AND id > 3
+    RETURNING id, (SELECT count(*) FROM purchase q WHERE q.customer = p.customer) AS before;
+ id | before 
+----+--------
+  6 |      2
+(1 row)
+
+DELETE FROM purchase p WHERE NOT EXISTS (SELECT 1 FROM purchase WHERE customer = p.customer AND id <> p.id);
+SELECT * FROM purchase ORDER BY id;
+ id | customer | amount 
+----+----------+--------
+  1 |        1 |     71
+  2 |        1 |     71
+(2 rows)
+
+INSERT INTO purchase SELECT id + 10, id, (SELECT count(*) FROM purchase WHERE customer = c.id) FROM customer c
+    ORDER BY id RETURNING *, (SELECT count(*) FROM purchase p WHERE p.customer = purchase.customer) AS before;
+ id | customer | amount | before 
+----+----------+--------+--------
+ 11 |        1 |      2 |      2
+ 12 |        2 |      0 |      0
+ 13 |        3 |      0 |      0
+ 14 |        4 |      0 |      0
+(4 rows)
+
+INSERT INTO purchase AS it VALUES (11, 1, 5), (12, 3, 5), (13, 3, 5) ON CONFLICT (id) DO UPDATE
+    SET amount = (SELECT max(amount) FROM purchase p WHERE p.customer = excluded.customer) + it.amount
+    WHERE EXISTS (SELECT 1 FROM customer WHERE id = it.id - 10 AND town IS NOT NULL)
+    RETURNING *, (SELECT name FROM customer WHERE id = it.customer);
+ id | customer | amount | name 
+----+----------+--------+------
+ 11 |        1 |     73 | Ada
+ 12 |        2 |      0 | Bo
+(2 rows)
+
+CREATE TABLE numbered (id int GENERATED ALWAYS AS IDENTITY, n int UNIQUE);
+INSERT INTO numbered (n) VALUES (5), (6), (7) RETURNING id, n, (SELECT count(*) FROM customer c WHERE c.id <= numbered.id);
+ id | n | count 
+----+---+-------
+  1 | 5 |     1
+  2 | 6 |     2
+  3 | 7 |     3
+(3 rows)
+
+UPDATE numbered SET id = DEFAULT, n = (SELECT count(*) FROM numbered m WHERE m.n < numbered.n) RETURNING *;
+ id | n 
+----+---
+  4 | 0
+  5 | 1
+  6 | 2
+(3 rows)
+
+SELECT * FROM numbered ORDER BY n;
+ id | n 
+----+---
+  4 | 0
+  5 | 1
+  6 | 2
+(3 rows)
+
+-- An error in a subquery only counts for a row that asks for it.
+SELECT id, (SELECT id FROM purchase WHERE customer = c.id) FROM customer c WHERE id = 2;
+ id | id 
+----+----
+  2 | 12
+(1 row)
+
+SELECT id, (SELECT id FROM purchase WHERE customer > c.id) FROM customer c WHERE id < 3 ORDER BY id;
+ERROR:  42702: ORDER BY "id" is ambiguous
+LINE 1: ...E customer > c.id) FROM customer c WHERE id < 3 ORDER BY id;
+                                                                    ^
+SELECT id, CASE WHEN id = 4 THEN (SELECT 1 / (c.id - 4)) END FROM customer c WHERE id < 4 ORDER BY id;
+ id | case 
+----+------
+  1 |     
+  2 |     
+  3 |     
+(3 rows)
+
+SELECT id, (SELECT 1 / (c.id - 4)) FROM customer c;
+ERROR:  22012: division by zero
+UPDATE customer c SET id = (SELECT id FROM purchase WHERE customer = c.id);
+ERROR:  21000: more than one row returned by a subquery used as an expression
+DELETE FROM customer c WHERE id = (SELECT customer FROM purchase WHERE amount > c.id);
+ERROR:  21000: more than one row returned by a subquery used as an expression
+SELECT count(*) FROM customer;
+ count 
+-------
+     4
+(1 row)
+
+-- Names
+SELECT id FROM customer c WHERE id = (SELECT nothing FROM purchase);
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT id FROM customer c WHERE id = (SELECT nothing FROM pu...
+                                                     ^
+SELECT id FROM customer c WHERE id = (SELECT c.nothing FROM purchase);
+ERROR:  42703: column c.nothing does not exist
+LINE 1: SELECT id FROM customer c WHERE id = (SELECT c.nothing FROM ...
+                                                     ^
+SELECT id FROM customer c WHERE id = (SELECT d.id FROM purchase);
+ERROR:  42P01: missing FROM-clause entry for table "d"
+LINE 1: SELECT id FROM customer c WHERE id = (SELECT d.id FROM purch...
+                                                     ^
+SELECT id FROM customer c WHERE id = (SELECT customer.id FROM purchase);
+ERROR:  42P01: invalid reference to FROM-clause entry for table "customer"
+LINE 1: SELECT id FROM customer c WHERE id = (SELECT customer.id FRO...
+                                                     ^
+HINT:  Perhaps you meant to reference the table alias "c".
+SELECT id FROM customer c WHERE EXISTS (SELECT 1 FROM purchase c WHERE c.nothing = 'Ada');
+ERROR:  42703: column c.nothing does not exist
+LINE 1: ...er c WHERE EXISTS (SELECT 1 FROM purchase c WHERE c.nothing ...
+                                                             ^
+SELECT 1 FROM customer c, customer d WHERE EXISTS (SELECT name);
+ERROR:  42702: column reference "name" is ambiguous
+LINE 1: ...CT 1 FROM customer c, customer d WHERE EXISTS (SELECT name);
+                                                                 ^
+SELECT 1 FROM customer c, customer d WHERE EXISTS (SELECT id FROM purchase WHERE purchase.id = c.id AND name = 'x');
+ERROR:  42702: column reference "name" is ambiguous
+LINE 1: ...ECT id FROM purchase WHERE purchase.id = c.id AND name = 'x'...
+                                                             ^
+SELECT 1 FROM customer c WHERE EXISTS (SELECT 1 FROM purchase WHERE customer = c.name);
+ERROR:  42883: operator does not exist: integer = text
+LINE 1: ...ERE EXISTS (SELECT 1 FROM purchase WHERE customer = c.name);
+                                                             ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+INSERT INTO purchase VALUES (20, 1, 1) RETURNING (SELECT excluded.id);
+ERROR:  42P01: missing FROM-clause entry for table "excluded"
+LINE 1: ...INTO purchase VALUES (20, 1, 1) RETURNING (SELECT excluded.i...
+                                                             ^
+-- Groups
+SELECT town, (SELECT count(*) FROM purchase WHERE customer = c.id) FROM customer c GROUP BY town;
+ERROR:  42803: subquery uses ungrouped column "c.id" from outer query
+LINE 1: ..., (SELECT count(*) FROM purchase WHERE customer = c.id) FROM...
+                                                             ^
+SELECT town || '', (SELECT c.town || '') FROM customer c GROUP BY town || '';
+ERROR:  42803: subquery uses ungrouped column "c.town" from outer query
+LINE 1: SELECT town || '', (SELECT c.town || '') FROM customer c GRO...
+                                   ^
+SELECT id, town, (SELECT c.id) FROM customer c GROUP BY town;
+ERROR:  42803: column "c.id" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT id, town, (SELECT c.id) FROM customer c GROUP BY town...
+               ^
+SELECT count(*), (SELECT c.id) FROM customer c;
+ERROR:  42803: subquery uses ungrouped column "c.id" from outer query
+LINE 1: SELECT count(*), (SELECT c.id) FROM customer c;
+                                 ^
+SELECT town FROM customer c GROUP BY town HAVING EXISTS (SELECT 1 FROM purchase WHERE customer = c.id);
+ERROR:  42803: subquery uses ungrouped column "c.id" from outer query
+LINE 1: ...AVING EXISTS (SELECT 1 FROM purchase WHERE customer = c.id);
+                                                                 ^
+SELECT DISTINCT town FROM customer c ORDER BY (SELECT count(*) FROM purchase WHERE customer = c.id);
+ERROR:  42P10: for SELECT DISTINCT, ORDER BY expressions must appear in select list
+LINE 1: SELECT DISTINCT town FROM customer c ORDER BY (SELECT count(...
+                                                      ^
+SELECT (SELECT 1 FROM purchase WHERE max(purchase.id) = 1) FROM customer;
+ERROR:  42803: aggregate functions are not allowed in WHERE
+LINE 1: SELECT (SELECT 1 FROM purchase WHERE max(purchase.id) = 1) F...
+                                             ^
+SELECT id FROM customer c LIMIT (SELECT c.id);
+ERROR:  42P10: argument of LIMIT must not contain variables
+LINE 1: SELECT id FROM customer c LIMIT (SELECT c.id);
+                                                ^
+-- What ANY and ALL can't compare
+SELECT 1 = ANY (SELECT 1, 2);
+ERROR:  42601: subquery has too many columns
+LINE 1: SELECT 1 = ANY (SELECT 1, 2);
+                 ^
+SELECT 1 = ALL (SELECT);
+ERROR:  42601: subquery has too few columns
+LINE 1: SELECT 1 = ALL (SELECT);
+                 ^
+SELECT 1 < ANY (SELECT 'x'::text);
+ERROR:  42883: operator does not exist: integer < text
+LINE 1: SELECT 1 < ANY (SELECT 'x'::text);
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 1 <> ALL (SELECT 'x'::text);
+ERROR:  42883: operator does not exist: integer <> text
+LINE 1: SELECT 1 <> ALL (SELECT 'x'::text);
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 1 = ANY ((SELECT 1), 2);
+ERROR:  42601: syntax error at or near ","
+LINE 1: SELECT 1 = ANY ((SELECT 1), 2);
+                                  ^
+SELECT 1 FROM customer WHERE id = ANY (SELECT nothing);
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT 1 FROM customer WHERE id = ANY (SELECT nothing);
+                                                      ^

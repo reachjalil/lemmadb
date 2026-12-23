@@ -10,6 +10,7 @@ of those before it, from 0.1.0 on.
   so are the mean of whole numbers and what `extract` gives. `real`, also as `float4` and `float(24)`.
 - **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
   FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
+  Subqueries can use the columns of the queries around them, and `ANY` and `ALL` compare with all values of one.
 - **Prepared statements** in SQL too: `PREPARE`, with and without the types of the parameters, and `EXECUTE`. A driver's
   statements can be executed by their names, and the other way round.
 - **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.

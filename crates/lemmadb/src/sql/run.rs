@@ -9,6 +9,7 @@ use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source};
 use super::catalog::{Index, Kept, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters};
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
+use super::subquery::{Queries, Stage, Sub};
 use super::types::Type;
 use crate::store::{Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
@@ -16,7 +17,9 @@ use lemmadb_core::lemma_core::rowlock::RowMode;
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
 use lemmadb_core::lemma_wal::MAX_PAYLOAD;
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -87,18 +90,17 @@ pub struct Work<'a> {
     waited: bool,
     pub notices: Vec<Error>,
     /// What EXPLAIN shows, if this is for one
-    pub plan: Option<Vec<String>>,
-    /// What it shows for each subquery
-    pub subplans: Vec<Vec<String>>,
-    /// How many bytes the rows take that its queries have made
-    pub made: usize,
+    pub plan: RefCell<Option<Vec<String>>>,
+    /// Its subqueries, with PostgreSQL's word for each
+    pub subplans: RefCell<Vec<(&'static str, Rc<Sub>)>>,
+    pub queries: Queries,
 }
 
 /// A statement whose names and types are settled.
 pub enum Ready<'q> {
-    Query(Query<'q>),
-    Insert(Insert<'q>),
-    Change(Change<'q>),
+    Query(Box<Query>),
+    Insert(Insert),
+    Change(Change),
     Explain(Box<Ready<'q>>, Vec<Column>),
     /// One that has no expressions to settle
     Other(&'q Statement),
@@ -124,20 +126,22 @@ type Set = Vec<(usize, Fill)>;
 /// The columns of the answer, and what they show of each row
 type Returning = Option<(Vec<Column>, Vec<Exp>)>;
 
-pub struct Insert<'q> {
+pub struct Insert {
     rules: Rules,
-    rows: Supply<'q>,
+    rows: Supply,
     /// What each column of the table gets where a row has nothing of its own for it
     fills: Vec<Fill>,
     conflict: Option<Conflict>,
     returning: Returning,
+    /// Whether it has subqueries that depend on its rows
+    asks: bool,
 }
 
 /// The new rows
-enum Supply<'q> {
+enum Supply {
     Values(Vec<Set>),
     /// Those of a query, whose columns the fills use
-    Query(Box<Query<'q>>),
+    Query(Box<Query>),
 }
 
 struct Conflict {
@@ -154,15 +158,23 @@ impl Conflict {
     }
 }
 
+/// What a new row has of its own, the row that the rest comes from, and what they give, if that is known by now
+type New<'i> = (&'i [(usize, Fill)], Row, Option<Result<Row, Error>>);
+
+/// The number of a row that is there, the row, and what becomes of it, if that is known by now
+type Found = (u64, Row, Option<Result<Row, Error>>);
+
 /// UPDATE or DELETE
-pub struct Change<'q> {
+pub struct Change {
     rules: Rules,
     /// The alias, or the name of the table
     name: String,
-    conditions: Vec<Condition<'q>>,
+    conditions: Vec<Condition>,
     /// `None` for DELETE
     set: Option<Set>,
     returning: Returning,
+    /// Whether it has subqueries that depend on its rows
+    asks: bool,
 }
 
 impl Ready<'_> {
@@ -233,7 +245,7 @@ fn duplicate(table: &Table, index: &Index, row: &[Value]) -> Error {
 
 impl Rules {
     /// Checks a row before it goes into the table.
-    fn check(&self, row: &[Value], limits: &Limits) -> Result<(), Error> {
+    fn check(&self, row: &[Value], work: &Work) -> Result<(), Error> {
         let table = &self.table;
         let refuse = |code, message: String| {
             let show = |(column, value): (&ast::ColumnDef, &Value)| clipped(column.kind.print(value));
@@ -249,7 +261,7 @@ impl Rules {
         }
         for (check, exp) in table.checks.iter().zip(&self.checks) {
             // NULL is fine, and only a plain no isn't.
-            if let Value::Flag(false) = exp.eval(row, limits)? {
+            if let Value::Flag(false) = exp.eval(row, work)? {
                 let what = format!("new row for relation \"{}\"", table.name);
                 let error = refuse("23514", format!("{what} violates check constraint \"{}\"", check.name.text));
                 return Err(error.constraint(&table.name, &check.name.text));
@@ -288,9 +300,9 @@ impl<'a> Work<'a> {
             is_alone,
             waited: false,
             notices: Vec::new(),
-            plan: None,
-            subplans: Vec::new(),
-            made: 0,
+            plan: RefCell::default(),
+            subplans: RefCell::default(),
+            queries: Queries::default(),
         }
     }
 
@@ -336,14 +348,17 @@ impl<'a> Work<'a> {
     }
 
     /// Puts a step on top of what EXPLAIN shows so far. The lines are only made if this is for one.
-    pub fn step(&mut self, lines: impl FnOnce() -> Vec<String>) {
-        if let Some(plan) = &mut self.plan {
+    pub fn step(&self, lines: impl FnOnce() -> Vec<String>) {
+        if let Some(steps) = self.steps() {
             let mut all = lines();
-            if !plan.is_empty() {
-                all.extend(under(std::mem::take(plan)));
-            }
-            *plan = all;
+            all.extend(under(steps));
+            self.plan.replace(Some(all));
         }
+    }
+
+    /// Takes what EXPLAIN shows so far, so that the next steps begin anew. `None` if this isn't for one.
+    pub fn steps(&self) -> Option<Vec<String>> {
+        self.plan.borrow_mut().as_mut().map(std::mem::take)
     }
 
     /// Lets others work until this transaction has ended, which has a row or a key that is wanted.
@@ -365,7 +380,7 @@ impl<'a> Work<'a> {
 
     pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
         Ok(match statement {
-            Statement::Select(select) => Ready::Query(select::bind(self, select, false)?.0),
+            Statement::Select(select) => Ready::Query(Box::new(select::bind(self, select, false)?.0)),
             Statement::Insert(insert) => Ready::Insert(self.bind_insert(insert)?),
             Statement::Update(update) => {
                 let (alias, filter) = (&update.alias, &update.filter);
@@ -380,7 +395,7 @@ impl<'a> Work<'a> {
             )?),
             Statement::Explain(inner) => {
                 // The subqueries run while their names are settled, and it shows their steps too.
-                self.plan = Some(Vec::new());
+                self.plan.replace(Some(Vec::new()));
                 let columns = vec![Column { name: "QUERY PLAN".to_string(), kind: Type::Text }];
                 Ready::Explain(Box::new(self.bind(inner)?), columns)
             }
@@ -435,10 +450,10 @@ impl<'a> Work<'a> {
         let mut binder = Binder::new(&[], self, ARGUMENTS);
         let exps = args.iter().zip(kinds).zip(1..).map(|((arg, kind), number)| binder.argument(arg, number, *kind));
         let exps = exps.collect::<Result<Vec<_>, _>>()?;
-        exps.iter().map(|exp| exp.eval(&[], &self.limits)).collect()
+        exps.iter().map(|exp| exp.eval(&[], self)).collect()
     }
 
-    fn bind_insert<'q>(&mut self, insert: &'q ast::Insert) -> Result<Insert<'q>, Error> {
+    fn bind_insert(&mut self, insert: &ast::Insert) -> Result<Insert, Error> {
         let rules = self.target(&insert.table)?;
         let (table, alias) = (&rules.table, insert.alias.as_ref());
         let mut targets = Vec::new();
@@ -490,7 +505,10 @@ impl<'a> Work<'a> {
         let conflict =
             insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, alias, conflict)).transpose()?;
         let returning = self.bind_returning(table, alias, &insert.returning)?;
-        Ok(Insert { rows, fills, conflict, returning, rules })
+        let update = conflict.iter().filter_map(|conflict| conflict.update.as_ref());
+        let update = update.flat_map(|(set, filter)| values(set).chain(filter));
+        let asks = asks(update.chain(returning.iter().flat_map(|(_, items)| items)))?;
+        Ok(Insert { rows, fills, conflict, returning, asks, rules })
     }
 
     /// One row of VALUES. A column with DEFAULT is left out.
@@ -571,14 +589,14 @@ impl<'a> Work<'a> {
         Ok(all)
     }
 
-    fn bind_change<'q>(
+    fn bind_change(
         &mut self,
         name: &Name,
         alias: &Option<Name>,
         set: Option<&[Assign]>,
-        filter: &'q Option<Expr>,
+        filter: &Option<Expr>,
         returning: &[Item],
-    ) -> Result<Change<'q>, Error> {
+    ) -> Result<Change, Error> {
         let rules = self.target(name)?;
         let table = &rules.table;
         let sources = [source(table, alias.as_ref(), 0)];
@@ -590,8 +608,11 @@ impl<'a> Work<'a> {
         let returning = self.bind_returning(table, alias.as_ref(), returning)?;
         // PostgreSQL finds a mistake in SET last.
         let set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
+        let filters = conditions.iter().map(|it| &it.exp);
+        let new = set.iter().flat_map(values).chain(returning.iter().flat_map(|(_, items)| items));
+        let asks = asks(filters.chain(new))?;
         let [Source { name, .. }] = sources;
-        Ok(Change { rules, name, conditions, set, returning })
+        Ok(Change { rules, name, conditions, set, returning, asks })
     }
 
     fn bind_returning(&mut self, table: &Table, alias: Option<&Name>, items: &[Item]) -> Result<Returning, Error> {
@@ -630,8 +651,10 @@ impl<'a> Work<'a> {
             Ready::Explain(inner, columns) => {
                 self.explain(inner)?;
                 let mut lines = self.plan.take().unwrap_or_default();
-                for (at, steps) in std::mem::take(&mut self.subplans).into_iter().enumerate() {
-                    lines.push(format!("  InitPlan {}", at + 1));
+                for (at, (kind, sub)) in self.subplans.take().into_iter().enumerate() {
+                    let steps = sub.steps.take();
+                    let note = if steps.is_empty() { " (never executed)" } else { "" };
+                    lines.push(format!("  {kind} {}{note}", at + 1));
                     lines.extend(under(steps).map(|line| format!("  {line}")));
                 }
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
@@ -654,20 +677,20 @@ impl<'a> Work<'a> {
         match ready {
             Ready::Query(query) => self.query(query).map(|_| ()),
             Ready::Change(change) => {
-                let conditions: Vec<&Condition> = change.conditions.iter().collect();
-                self.fetch(&change.rules.table, &change.name, &conditions, 0)?;
+                self.found(change)?;
                 let (what, table) = (if change.set.is_some() { "Update" } else { "Delete" }, &change.rules.table.name);
                 let alias = if change.name == *table { String::new() } else { format!(" {}", change.name) };
                 self.step(|| vec![format!("{what} on {table}{alias}")]);
                 Ok(())
             }
             Ready::Insert(insert) => {
+                self.new_rows(insert)?;
                 match &insert.rows {
                     Supply::Values(rows) if rows.len() > 1 => {
                         self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
                     }
                     Supply::Values(_) => self.step(|| vec!["Result".to_string()]),
-                    Supply::Query(query) => self.query(query).map(|_| ())?,
+                    Supply::Query(_) => {}
                 }
                 self.step(|| insert.lines());
                 Ok(())
@@ -679,7 +702,7 @@ impl<'a> Work<'a> {
     /// The value that a column gets, from a row with what the expression needs
     fn filled(&mut self, table: &Table, column: usize, fill: &Fill, row: &[Value]) -> Result<Value, Error> {
         match fill {
-            Fill::Value(exp) => exp.eval(row, &self.limits),
+            Fill::Value(exp) => exp.eval(row, self),
             Fill::Next => {
                 let mut kept = self.kept();
                 Ok(Value::Int(next_value(self.turn.db(), &mut kept, table, column)?))
@@ -687,26 +710,78 @@ impl<'a> Work<'a> {
         }
     }
 
+    fn filled_row(&mut self, table: &Table, fills: &[(usize, &Fill)], source: &Row) -> Result<Row, Error> {
+        fills.iter().map(|(column, fill)| self.filled(table, *column, fill, source)).collect()
+    }
+
+    /// The rows that an INSERT is about to write. If it has subqueries that use them, these are asked now.
+    fn new_rows<'i>(&mut self, insert: &'i Insert) -> Result<Vec<New<'i>>, Error> {
+        let mut rows: Vec<New> = match &insert.rows {
+            Supply::Values(rows) => rows.iter().map(|own| (&own[..], Vec::new(), None)).collect(),
+            Supply::Query(query) => self.query(query)?.into_iter().map(|row| (&[][..], row, None)).collect(),
+        };
+        if insert.asks {
+            self.prepare(|work| {
+                for (own, source, ready) in &mut rows {
+                    let row = work.filled_row(&insert.rules.table, &insert.fills(own), source);
+                    // An error waits until the turn of its row comes.
+                    _ = row.as_ref().map(|row| work.ask_for_insert(insert, row));
+                    *ready = Some(row);
+                }
+            });
+        }
+        Ok(rows)
+    }
+
     fn insert(&mut self, insert: &Insert) -> Result<Answer, Error> {
         let table = &insert.rules.table;
-        let sources: Vec<(&[(usize, Fill)], Row)> = match &insert.rows {
-            Supply::Values(rows) => rows.iter().map(|own| (&own[..], Vec::new())).collect(),
-            Supply::Query(query) => self.query(query)?.into_iter().map(|row| (&[][..], row)).collect(),
-        };
-        let mut touched = HashSet::new();
-        let mut done = Vec::new();
-        for (own, source) in sources {
+        let (mut touched, mut done) = (HashSet::new(), Vec::new());
+        for (own, source, ready) in self.new_rows(insert)? {
             self.limits.check()?;
-            let mut fills: Vec<&Fill> = insert.fills.iter().collect();
-            own.iter().for_each(|(column, fill)| fills[*column] = fill);
-            let mut row = Vec::with_capacity(fills.len());
-            for (column, fill) in fills.into_iter().enumerate() {
-                row.push(self.filled(table, column, fill, &source)?);
-            }
-            insert.rules.check(&row, &self.limits)?;
+            let row = match ready {
+                Some(row) => self.numbered(table, &insert.fills(own), row?)?,
+                None => self.filled_row(table, &insert.fills(own), &source)?,
+            };
             done.extend(self.insert_row(insert, row, &mut touched)?);
         }
         self.done(format!("INSERT 0 {}", done.len()), &insert.returning, done)
+    }
+
+    /// Does what a statement that writes has to do before, so that its subqueries see nothing of what it writes. The
+    /// numbers that identity columns got here are given back, since PostgreSQL takes one when a row is written.
+    fn prepare<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        self.queries.stage.set(Stage::Prepares);
+        let kept = self.kept();
+        let before = (kept.counters.clone(), kept.counted.clone());
+        drop(kept);
+        let done = work(self);
+        let mut kept = self.kept();
+        (kept.counters, kept.counted) = before;
+        self.queries.stage.set(Stage::Writes);
+        done
+    }
+
+    /// A row that was prepared, now with numbers that are used up
+    fn numbered(&mut self, table: &Table, fills: &[(usize, &Fill)], mut row: Row) -> Result<Row, Error> {
+        for (column, fill) in fills.iter().filter(|(_, fill)| matches!(fill, Fill::Next)) {
+            row[*column] = self.filled(table, *column, fill, &[])?;
+        }
+        Ok(row)
+    }
+
+    /// Asks the subqueries what they will be asked again once this row is written.
+    fn ask_for_insert(&mut self, insert: &Insert, row: &Row) -> Result<(), Error> {
+        let table = &insert.rules.table;
+        let mut new = Some(copy_row(row));
+        if let Some(conflict @ Conflict { update: Some(update), .. }) = &insert.conflict {
+            let (db, xid) = (self.turn.view(), self.transaction.xid);
+            let mut indexes = table.indexes.iter().filter(|index| conflict.is_about(index));
+            if let Some((_, old)) = indexes.find_map(|index| holder(db, xid, table, index, row, None)) {
+                new = self.merged(table, update, &old, row)?;
+            }
+        }
+        let items = insert.returning.as_ref().map_or(&[][..], |(_, items)| items);
+        self.project(new.into_iter().collect(), items).map(|_| ())
     }
 
     /// The answer of a statement that has written rows. RETURNING gives them as they are now.
@@ -723,6 +798,7 @@ impl<'a> Work<'a> {
     /// Inserts a row, or does what ON CONFLICT says, and gives the row that is there after it. `touched` has the
     /// rows that this statement has written, since it may not write one twice.
     fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
+        insert.rules.check(&row, self)?;
         let table = &insert.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
         let mut is_refused = false;
@@ -825,7 +901,7 @@ impl<'a> Work<'a> {
         touched: &mut HashSet<u64>,
     ) -> Result<Option<Option<Row>>, Error> {
         let table = &insert.rules.table;
-        let Some((set, filter)) = &conflict.update else { return Ok(Some(None)) };
+        let Some(update) = &conflict.update else { return Ok(Some(None)) };
         if touched.contains(&id) {
             let message = "ON CONFLICT DO UPDATE command cannot affect row a second time";
             let hint = "Ensure that no rows proposed for insertion within the same command have duplicate \
@@ -836,15 +912,8 @@ impl<'a> Work<'a> {
         if !self.lock_row(table, id, &old)? {
             return Ok(None);
         }
-        let mut both = copy_row(&old);
-        both.extend(copy_row(row));
-        if let Some(filter) = filter
-            && !is_true(&filter.eval(&both, &self.limits)?)
-        {
-            return Ok(Some(None));
-        }
-        let new = self.changed(table, set, &old, &both)?;
-        insert.rules.check(&new, &self.limits)?;
+        let Some(new) = self.merged(table, update, &old, row)? else { return Ok(Some(None)) };
+        insert.rules.check(&new, self)?;
         let before = self.turn.db().mark(self.transaction.xid);
         match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
@@ -857,6 +926,27 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// What DO UPDATE makes of a row that is there and a new one. `None` if its condition isn't true.
+    fn merged(
+        &mut self,
+        table: &Table,
+        (set, filter): &(Set, Option<Exp>),
+        old: &Row,
+        row: &Row,
+    ) -> Result<Option<Row>, Error> {
+        let mut both = copy_row(old);
+        both.extend(copy_row(row));
+        match filter {
+            Some(filter) if !is_true(&filter.eval(&both, self)?) => Ok(None),
+            _ => self.changed(table, set, old, &both).map(Some),
+        }
+    }
+
+    /// What becomes of a row, which is itself if it is deleted
+    fn new_row(&mut self, change: &Change, row: &Row) -> Result<Row, Error> {
+        change.set.as_ref().map_or(Ok(copy_row(row)), |set| self.changed(&change.rules.table, set, row, row))
+    }
+
     /// The row with new values. They are worked out from `from`, which has the row and perhaps more.
     fn changed(&mut self, table: &Table, set: &[(usize, Fill)], row: &Row, from: &Row) -> Result<Row, Error> {
         let mut new = copy_row(row);
@@ -866,12 +956,32 @@ impl<'a> Work<'a> {
         Ok(new)
     }
 
-    fn change(&mut self, change: &Change) -> Result<Answer, Error> {
+    /// The rows that an UPDATE or a DELETE is about. If it has subqueries that depend on them, these are asked now, and
+    /// each row has the new one beside it that they have seen.
+    fn found(&mut self, change: &Change) -> Result<Vec<Found>, Error> {
         let conditions: Vec<&Condition> = change.conditions.iter().collect();
+        let fetch = |work: &Self| work.fetch(&change.rules.table, &change.name, &conditions, 0, usize::MAX);
+        if !change.asks {
+            return Ok(fetch(self)?.into_iter().map(|(id, row)| (id, row, None)).collect());
+        }
+        let items = change.returning.as_ref().map_or(&[][..], |(_, items)| items);
+        self.prepare(|work| {
+            let mut found = Vec::new();
+            for (id, row) in fetch(work)? {
+                let new = work.new_row(change, &row);
+                // An error waits until the turn of its row comes.
+                _ = new.as_ref().map(|new| work.project(vec![copy_row(new)], items));
+                found.push((id, row, Some(new)));
+            }
+            Ok(found)
+        })
+    }
+
+    fn change(&mut self, change: &Change) -> Result<Answer, Error> {
         let mut done = Vec::new();
-        for (id, row) in self.fetch(&change.rules.table, &change.name, &conditions, 0)? {
+        for found in self.found(change)? {
             self.limits.check()?;
-            done.extend(self.change_row(change, &conditions, id, row)?);
+            done.extend(self.change_row(change, found)?);
         }
         let what = if change.set.is_some() { "UPDATE" } else { "DELETE" };
         self.done(format!("{what} {}", done.len()), &change.returning, done)
@@ -879,33 +989,30 @@ impl<'a> Work<'a> {
 
     /// Changes or deletes one row, and gives the new one, or the one that is gone. After a wait it looks at the
     /// row again. If that doesn't meet the condition any more, it stays as it is, and if it is gone, nothing happens.
-    fn change_row(
-        &mut self,
-        change: &Change,
-        conditions: &[&Condition],
-        id: u64,
-        mut row: Row,
-    ) -> Result<Option<Row>, Error> {
+    fn change_row(&mut self, change: &Change, (id, mut row, mut ready): Found) -> Result<Option<Row>, Error> {
         let table = &change.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
         loop {
             if self.waited {
                 let Some(now) = self.turn.db().get(xid, number, id) else { return Ok(None) };
-                if !passes(conditions, &now, &self.limits)? {
+                if !passes(&change.conditions, &now, self)? {
                     match self.lock_row(table, id, &now)? {
                         true => return Ok(None),
                         false => continue,
                     }
                 }
-                row = now;
+                (row, ready) = (now, None);
             }
-            let new = match &change.set {
-                Some(set) => self.changed(table, set, &row, &row)?,
-                None => copy_row(&row),
+            let new = match ready.take() {
+                Some(new) => {
+                    let fills: Vec<_> = change.set.iter().flatten().map(|(column, fill)| (*column, fill)).collect();
+                    self.numbered(table, &fills, new?)?
+                }
+                None => self.new_row(change, &row)?,
             };
             let before = self.turn.db().mark(xid);
             let outcome = if change.set.is_some() {
-                change.rules.check(&new, &self.limits)?;
+                change.rules.check(&new, self)?;
                 self.turn.update(xid, number, id, copy_row(&new))
             } else {
                 self.turn.db().delete(xid, number, id)
@@ -1003,7 +1110,14 @@ impl<'a> Work<'a> {
     }
 }
 
-impl Insert<'_> {
+impl Insert {
+    /// What each column gets for a row that has these of its own
+    fn fills<'f>(&'f self, own: &'f [(usize, Fill)]) -> Vec<(usize, &'f Fill)> {
+        let mut all: Vec<&Fill> = self.fills.iter().collect();
+        own.iter().for_each(|(column, fill)| all[*column] = fill);
+        all.into_iter().enumerate().collect()
+    }
+
     /// What EXPLAIN shows for the step that writes
     fn lines(&self) -> Vec<String> {
         let table = &self.rules.table;
@@ -1016,6 +1130,25 @@ impl Insert<'_> {
         }
         lines
     }
+}
+
+/// The expressions in a SET
+fn values(set: &Set) -> impl Iterator<Item = &Exp> {
+    set.iter().filter_map(|(_, fill)| if let Fill::Value(exp) = fill { Some(exp) } else { None })
+}
+
+/// Whether a statement that writes has subqueries that depend on its rows. They have to give the same answer again once
+/// it writes.
+fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
+    let mut asks = false;
+    for exp in exps {
+        if let Some(Exp::Sub(sub, _)) = exp.find(&|part| matches!(part, Exp::Sub(sub, _) if sub.is_random)) {
+            let what = "a subquery with gen_random_uuid() that uses the rows of an INSERT, UPDATE or DELETE";
+            return Err(Error::unsupported(what).at(sub.places[0]));
+        }
+        asks |= exp.has(&|part| matches!(part, Exp::Sub(..)));
+    }
+    Ok(asks)
 }
 
 fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {

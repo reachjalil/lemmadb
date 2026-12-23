@@ -363,6 +363,11 @@ impl Turn<'_> {
         self.engine.as_mut().expect("a turn has the engine")
     }
 
+    /// The engine, for whoever only reads
+    pub fn view(&self) -> &Db {
+        &self.engine().db
+    }
+
     /// Transactions begin and end through the turn, so that others hear of it, and it counts the updates. All else
     /// goes through this.
     pub fn db(&mut self) -> &mut Db {

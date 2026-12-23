@@ -711,18 +711,23 @@ fn a_statement_can_be_canceled() {
     cancel(address, &request);
     thread::sleep(Duration::from_millis(50));
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
-    let long = "SELECT count(*) FROM generate_series(1, 9000) a, generate_series(1, 9000) b WHERE a > b + 9000";
-    client.send(&query(long));
-    // PostgreSQL has told the names of the columns by then.
-    let answers = canceled(&mut client, address, &request);
-    assert_eq!(answers[answers.len() - 2..], CANCELED);
-    client.send(&[run(long, &[]), sync()].concat());
-    assert_eq!(canceled(&mut client, address, &request), ["1", "2", CANCELED[0], CANCELED[1]]);
-    client.query("SET statement_timeout = '50ms'");
-    let answers = client.query(long);
-    let late = ["E ERROR 57014 canceling statement due to statement timeout", "Z I"];
-    assert_eq!(answers[answers.len() - 2..], late);
-    assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+    let (a, b) = ("generate_series(1, 9000) a", "generate_series(1, 9000) b WHERE a > b + 9000");
+    for long in
+        [format!("SELECT count(*) FROM {a}, {b}"), format!("SELECT count(*) FROM {a} WHERE EXISTS (SELECT 1 FROM {b})")]
+    {
+        client.send(&query(&long));
+        // PostgreSQL has told the names of the columns by then.
+        let answers = canceled(&mut client, address, &request);
+        assert_eq!(answers[answers.len() - 2..], CANCELED);
+        client.send(&[run(&long, &[]), sync()].concat());
+        assert_eq!(canceled(&mut client, address, &request), ["1", "2", CANCELED[0], CANCELED[1]]);
+        client.query("SET statement_timeout = '50ms'");
+        let answers = client.query(&long);
+        let late = ["E ERROR 57014 canceling statement due to statement timeout", "Z I"];
+        assert_eq!(answers[answers.len() - 2..], late);
+        client.query("RESET statement_timeout");
+        assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+    }
 }
 
 #[test]

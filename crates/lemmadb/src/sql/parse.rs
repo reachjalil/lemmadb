@@ -1343,6 +1343,17 @@ impl Parser<'_> {
         let at = self.at();
         let entry = self.next_operator().expect("the level says that one comes next");
         self.next += 1;
+        if level == COMPARE
+            && let Some(word) = self.phrase("any|some|all")
+        {
+            self.next += 1;
+            if self.opens_query() {
+                let select = self.query(false)?;
+                return self.node(at, Node::AnyQuery(entry.1, Box::new(left), select, word == "all"));
+            }
+            // It is about an array, which is refused by this word.
+            self.next -= 1;
+        }
         let right = Box::new(self.operators(level + 1)?);
         self.node(at, Node::Binary(entry.1, Box::new(left), right))
     }

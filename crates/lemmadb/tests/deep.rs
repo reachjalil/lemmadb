@@ -99,12 +99,18 @@ fn deep_subqueries_are_answered() {
             (8, "(SELECT max(a) FROM (SELECT a FROM t WHERE a = ", ") AS x)"),
             (17, "((SELECT 1) UNION SELECT ", ")"),
             (6, "(SELECT max(a) FROM ((SELECT a FROM t) UNION SELECT 1 + ", ") AS x)"),
+            // Each of these asks for a row of the one around it, so they all run at once.
+            (
+                7,
+                "(SELECT max(y.a) FROM t AS y WHERE y.a = x.a AND y.a >= (SELECT x.a FROM t AS x WHERE x.a = y.a AND 0 < ",
+                "))",
+            ),
         ];
         nests.map(|(count, before, behind)| {
             let deep = before.repeat(count) + "1" + &behind.repeat(count);
-            session.run(&format!("EXPLAIN SELECT {deep}")).unwrap();
-            session.run(&format!("SELECT {deep}")).unwrap()[0].text(0, 0)
+            session.run(&format!("EXPLAIN SELECT {deep} FROM t AS x")).unwrap();
+            session.run(&format!("SELECT {deep} FROM t AS x WHERE a = 2")).unwrap()[0].text(0, 0)
         })
     });
-    assert_eq!(answers, ["1", "3", "1", "1", "8"].map(|answer| Some(answer.to_string())));
+    assert_eq!(answers, ["1", "3", "1", "1", "8", "2"].map(|answer| Some(answer.to_string())));
 }

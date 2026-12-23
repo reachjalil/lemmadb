@@ -4,10 +4,11 @@
 //! the one that their place wants. What PostgreSQL refuses is refused here, with its code and its text.
 
 use super::ast::{Arm, Binary, Call, Expr, Name, Node, Select};
-use super::eval::{Const, Exp, Op, Set};
+use super::eval::{Const, Exp, Op, Set, is_outer};
 use super::lex::{LONGEST, clip};
-use super::run::{Row, Work};
+use super::run::Work;
 use super::select::{self, Query};
+use super::subquery::{Asks, Scope, from_outside};
 use super::types::{Math, NUMERIC, Type, check_text, day_of, from_float};
 use crate::{Column, Error, Value};
 use Type::{
@@ -49,8 +50,8 @@ pub struct Context {
     pub untyped: Vec<(usize, usize)>,
     /// How many parts the copies of expressions have so far
     copied: usize,
-    /// What the queries around a subquery read. It can't use that.
-    around: Vec<Source>,
+    /// The queries around a subquery, the outermost one first
+    around: Vec<Scope>,
 }
 
 impl Context {
@@ -433,6 +434,18 @@ fn sign(operator: Binary) -> &'static str {
     }
 }
 
+/// The comparison that is true where this one is false
+fn opposite(how: Binary) -> Binary {
+    match how {
+        Binary::Equal => Binary::NotEqual,
+        Binary::NotEqual => Binary::Equal,
+        Binary::Less => Binary::GreaterEqual,
+        Binary::LessEqual => Binary::Greater,
+        Binary::Greater => Binary::LessEqual,
+        _ => Binary::Less,
+    }
+}
+
 /// Settles the names and types in expressions over the rows of some sources.
 pub struct Binder<'a, 'w> {
     pub sources: &'a [Source],
@@ -463,6 +476,11 @@ pub const ARGUMENTS: &str = "EXECUTE parameters";
 impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
         Binder { sources, hidden: 0, work, aggregates: Vec::new(), places: Vec::new(), place, names: Vec::new() }
+    }
+
+    /// A condition as EXPLAIN shows it, which nobody needs otherwise
+    pub fn shown(&self, expr: &Expr) -> String {
+        if self.work.plan.borrow().is_some() { expr.to_string() } else { String::new() }
     }
 
     /// The name that PostgreSQL gives to a column of an answer
@@ -571,8 +589,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             let message = format!("argument of {what} must be type bigint, not type {}", it.kind.name());
             return Err(Error::new("42804", message).at(it.at));
         }
-        if it.exp.has(&|part| matches!(part, Exp::Column(_))) {
-            let at = self.places.last().map_or(it.at, |(_, at)| *at);
+        if let Some((_, inside)) = it.exp.needs(&[]) {
+            let at = inside.or(self.places.last().map(|(_, at)| *at)).unwrap_or(it.at);
             return Err(Error::new("42P10", format!("argument of {what} must not contain variables")).at(at));
         }
         Ok(self.convert(it, Int8)?.exp)
@@ -636,8 +654,16 @@ impl<'a, 'w> Binder<'a, 'w> {
                 }
                 unless(*not, self.one_of(args, if *not { "<>" } else { "=" }, at)?)
             }
-            Node::InQuery(left, select, not) => unless(*not, self.in_query(left, select, at)?),
-            Node::Exists(select) => truth(self.exists(select, at)?),
+            Node::InQuery(left, select, not) => unless(*not, self.any_query(Binary::Equal, "=", left, select, at)?),
+            Node::AnyQuery(how, left, select, is_all) => {
+                // It is true of all if the opposite isn't true of any.
+                let asked = if *is_all { opposite(*how) } else { *how };
+                unless(*is_all, self.any_query(asked, sign(*how), left, select, at)?)
+            }
+            Node::Exists(select) => {
+                let (query, args) = self.subquery(select, at)?;
+                truth(self.work.subquery(query.without_items(), args, Asks::Exists, select))
+            }
             Node::Query(select) => self.one_value(select, at),
             Node::Between(inner, low, high, not) => {
                 let (mut inner, low, high) = (self.expr(inner)?, self.expr(low)?, self.expr(high)?);
@@ -670,54 +696,43 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
     }
 
-    /// Settles the names of a subquery. It can't use the columns around it, so it is run only once, and as soon as
-    /// they are settled.
-    fn subquery<'q>(&mut self, select: &'q Select, at: usize) -> Result<Query<'q>, Error> {
+    /// Settles the names of a subquery, and says what it gets from the rows here.
+    fn subquery(&mut self, select: &Select, at: usize) -> Result<(Query, Vec<(Exp, usize)>), Error> {
         if let ARGUMENTS | CHECKS | DEFAULTS = self.place {
             let place = self.place.trim_end_matches('s');
             return Err(Error::new("0A000", format!("cannot use subquery in {place}")).at(at));
         }
-        let outside = self.work.context.around.len();
-        self.work.context.around.extend_from_slice(&self.sources[self.hidden..]);
+        let sources = self.sources[self.hidden..].to_vec();
+        self.work.context.around.push(Scope { sources, place: self.place, args: Vec::new() });
         let query = select::bind(self.work, select, false);
-        self.work.context.around.truncate(outside);
-        Ok(query?.0)
+        let scope = self.work.context.around.pop().expect("each subquery takes its own away");
+        Ok((query?.0, scope.args))
     }
 
     fn one_value(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
-        let query = self.subquery(select, at)?;
+        let (query, args) = self.subquery(select, at)?;
         let [Column { kind, name }] = &query.columns[..] else {
             return Err(Error::new("42601", "subquery must return only one column").at(at));
         };
         self.names.push((at, name.clone()));
         let kind = *kind;
-        let exp = or_failed(self.work.subquery(&query, 2).and_then(|mut rows| match rows.len() {
-            0 | 1 => Ok(Exp::value(rows.pop().and_then(|mut row| row.pop()).unwrap_or(Value::Null))),
-            _ => Err(Error::new("21000", "more than one row returned by a subquery used as an expression")),
-        }));
-        Ok(Typed::new(exp, kind, at))
+        Ok(Typed::new(self.work.subquery(query, args, Asks::Value, select), kind, at))
     }
 
-    fn exists(&mut self, select: &Select, at: usize) -> Result<Exp, Error> {
-        let query = self.subquery(select, at)?.without_items();
-        Ok(or_failed(self.work.subquery(&query, 1).map(|rows| Exp::value(Value::Flag(!rows.is_empty())))))
-    }
-
-    fn in_query(&mut self, left: &Expr, select: &Select, at: usize) -> Result<Exp, Error> {
-        let query = self.subquery(select, at)?;
+    /// `left = ANY (SELECT ...)`, which is the same as IN, or another comparison. `sign` is for the error if the types
+    /// don't fit.
+    fn any_query(&mut self, how: Binary, sign: &str, left: &Expr, select: &Select, at: usize) -> Result<Exp, Error> {
+        let (query, args) = self.subquery(select, at)?;
         let left = self.expr(left)?;
         let kind = match query.columns[..] {
             [Column { kind, .. }] => kind,
             [] => return Err(Error::new("42601", "subquery has too few columns").at(at)),
             _ => return Err(Error::new("42601", "subquery has too many columns").at(at)),
         };
-        let mut args = self.alike(vec![left, Typed::new(Exp::Column(0), kind, at)], "=", at)?.0;
-        let own = args.pop().expect("there are as many as before");
-        let rows = self.work.subquery(&query, usize::MAX);
-        let limits = &self.work.limits;
-        let values = rows.and_then(|rows| rows.iter().map(|row| own.eval(row, limits)).collect::<Result<Row, _>>());
-        args.push(or_failed(values.map(|values| Exp::Set(Arc::new(Set::new(values))))));
-        Ok(Exp::Call(Op::In, args))
+        let mut both = self.alike(vec![left, Typed::new(Exp::Column(0), kind, at)], sign, at)?.0;
+        let own = both.pop().expect("there are as many as before");
+        both.push(self.work.subquery(query, args, Asks::Set(own), select));
+        Ok(Exp::Call(if how == Binary::Equal { Op::In } else { Op::Any(how) }, both))
     }
 
     fn param(&mut self, number: usize, at: usize) -> Result<Typed, Error> {
@@ -738,50 +753,43 @@ impl<'a, 'w> Binder<'a, 'w> {
         if self.place == DEFAULTS {
             return Err(Error::new("0A000", "cannot use column reference in DEFAULT expression").at(at));
         }
-        let mut found = None;
-        let seen = &self.sources[self.hidden..];
-        for source in seen.iter().filter(|source| table.is_none_or(|table| table.text == source.name)) {
-            for (place, column) in source.columns.iter().enumerate().filter(|(_, column)| column.name == name.text) {
-                if let Some((before, _)) = found.replace((source.first + place, column.kind)) {
-                    let (code, what, name) = match table {
-                        Some(table) if before < source.first => ("42P09", "table", table),
-                        _ => ("42702", "column", name),
-                    };
-                    return Err(Error::new(code, format!("{what} reference \"{}\" is ambiguous", name.text)).at(at));
-                }
-            }
+        if let Some((place, kind)) = find(&self.sources[self.hidden..], table, name, at)? {
+            self.places.push((place, at));
+            return Ok(Typed::new(Exp::Column(place), kind, at));
         }
-        match found {
-            Some((place, kind)) => {
-                self.places.push((place, at));
-                Ok(Typed::new(Exp::Column(place), kind, at))
+        // The nearest query around it that has such a column counts, or the nearest one that has the table.
+        let has_table = |sources: &[Source]| table.is_some_and(|table| sources.iter().any(|it| it.name == table.text));
+        let mut is_there = has_table(&self.sources[self.hidden..]);
+        let around = &mut self.work.context.around;
+        let mut level = around.len();
+        while level > 0 && !is_there {
+            level -= 1;
+            if let Some((place, kind)) = find(&around[level].sources, table, name, at)? {
+                return Ok(Typed::new(from_outside(&mut around[level..], place, at), kind, at));
             }
-            None => Err(self.no_column(table, name).at(at)),
+            is_there = has_table(&around[level].sources);
         }
+        Err(self.no_column(table, name).at(at))
     }
 
     pub fn no_column(&self, table: Option<&Name>, name: &Name) -> Error {
-        let (hidden, seen) = self.sources.split_at(self.hidden);
-        let has = |sources: &[Source], name: &str| sources.iter().any(|source| source.name == name);
+        let (hidden, own) = self.sources.split_at(self.hidden);
+        let around = self.work.context.around.iter().rev().flat_map(|scope| &scope.sources);
+        let seen: Vec<&Source> = own.iter().chain(around).collect();
+        let has = |name: &str| seen.iter().any(|source| source.name == name);
         let elsewhere = "but it cannot be referenced from this part of the query.";
         let first = &table.unwrap_or(name).text[..];
-        if self.place == "RETURNING" && matches!(first, "old" | "new") && !has(seen, first) {
+        let mut places = self.work.context.around.iter().map(|scope| scope.place).chain([self.place]);
+        if places.any(|place| place == "RETURNING") && matches!(first, "old" | "new") && !has(first) {
             return Error::unsupported(format!("{first} in RETURNING"));
         }
-        let has_table = if table.is_some() { has(seen, first) } else { !seen.is_empty() };
+        let has_table = if table.is_some() { has(first) } else { !seen.is_empty() };
         if has_table && is_system(&name.text) {
             return Error::unsupported(format!("the system column {}", name.text));
         }
-        let is_around = |source: &Source| match table {
-            Some(table) => !has(seen, &table.text) && source.name == table.text,
-            None => source.columns.iter().any(|column| column.name == name.text),
-        };
-        if self.work.context.around.iter().any(is_around) {
-            return Error::unsupported("a subquery that uses a column of the query around it");
-        }
         let Some(table) = table else {
             // PostgreSQL gives the whole row for the name of a table.
-            if has(seen, &name.text) {
+            if has(&name.text) {
                 return Error::unsupported("a row as a value");
             }
             let error = Error::new("42703", format!("column \"{}\" does not exist", name.text));
@@ -793,16 +801,17 @@ impl<'a, 'w> Binder<'a, 'w> {
                 None => error,
             };
         };
-        if has(seen, &table.text) {
+        if has(&table.text) {
             return Error::new("42703", format!("column {}.{} does not exist", table.text, name.text));
         }
-        let is_it = |source: &Source| source.name == table.text || source.hidden.as_ref() == Some(&table.text);
-        let Some(place) = self.sources.iter().position(is_it) else {
+        let all: Vec<&Source> = hidden.iter().chain(seen).collect();
+        let is_it = |source: &&Source| source.name == table.text || source.hidden.as_ref() == Some(&table.text);
+        let Some(place) = all.iter().position(is_it) else {
             return Error::new("42P01", format!("missing FROM-clause entry for table \"{}\"", table.text));
         };
-        let (error, name) = ("invalid reference to FROM-clause entry for table", self.sources[place].shown());
+        let (error, name) = ("invalid reference to FROM-clause entry for table", all[place].shown());
         let error = Error::new("42P01", format!("{error} \"{}\"", table.text));
-        if place < self.hidden || self.sources[place].name.is_empty() {
+        if place < self.hidden || all[place].name.is_empty() {
             error.detail(format!("There is an entry for table \"{name}\", {elsewhere}"))
         } else {
             error.hint(format!("Perhaps you meant to reference the table alias \"{name}\"."))
@@ -1136,6 +1145,15 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn aggregate(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
+        let outside = (mem::replace(&mut self.place, INSIDE), self.places.len());
+        let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>();
+        self.place = outside.0;
+        self.places.truncate(outside.1);
+        let (what, args, of, kind) = self.total(call, args?, at)?;
+        let is_own = |part: &Exp| matches!(part, Exp::Column(_));
+        if args.iter().any(|arg| arg.has(&is_outer)) && !args.iter().any(|arg| arg.has(&is_own)) {
+            return Err(Error::unsupported("a subquery with an aggregate of the query around it").at(at));
+        }
         let message = match self.place {
             "" => None,
             INSIDE => Some("aggregate function calls cannot be nested".to_string()),
@@ -1144,11 +1162,6 @@ impl<'a, 'w> Binder<'a, 'w> {
         if let Some(message) = message {
             return Err(Error::new("42803", message).at(at));
         }
-        let outside = (mem::replace(&mut self.place, INSIDE), self.places.len());
-        let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>();
-        self.place = outside.0;
-        self.places.truncate(outside.1);
-        let (what, args, of, kind) = self.total(call, args?, at)?;
         let aggregate = Aggregate { what, args, kind: of, distinct: call.distinct };
         // One that is there twice is only worked out once.
         let place = self.aggregates.iter().position(|other| *other == aggregate).unwrap_or_else(|| {
@@ -1210,9 +1223,21 @@ fn one_of(args: Vec<Exp>) -> Exp {
     }
 }
 
-/// What a subquery has given, or its error for whoever asks for that
-fn or_failed(result: Result<Exp, Error>) -> Exp {
-    result.unwrap_or_else(|error| Exp::Failed(Box::new(error)))
+/// The column that a name means among the tables of one query, and its type
+fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Result<Option<(usize, Type)>, Error> {
+    let mut found = None;
+    for source in sources.iter().filter(|source| table.is_none_or(|table| table.text == source.name)) {
+        for (place, column) in source.columns.iter().enumerate().filter(|(_, column)| column.name == name.text) {
+            if let Some((before, _)) = found.replace((source.first + place, column.kind)) {
+                let (code, what, name) = match table {
+                    Some(table) if before < source.first => ("42P09", "table", table),
+                    _ => ("42702", "column", name),
+                };
+                return Err(Error::new(code, format!("{what} reference \"{}\" is ambiguous", name.text)).at(at));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Where an expression begins. Its own `at` is where its operator is.
@@ -1224,6 +1249,7 @@ fn start(expr: &Expr) -> usize {
         | Node::IsDistinct(left, ..)
         | Node::In(left, ..)
         | Node::InQuery(left, ..)
+        | Node::AnyQuery(_, left, ..)
         | Node::Between(left, ..)
         | Node::Like(left, ..)
         | Node::Cast(left, _) => expr.at.min(start(left)),

@@ -4,6 +4,8 @@
 //! left for here is the work itself, the range of each type, and what NULL does.
 
 use super::ast::Binary;
+use super::run::Work;
+use super::subquery::Sub;
 use super::types::{
     Math, NUMERIC, Type, check_text, day_of, float, from_float, midnight, moment, numeric, part, to_float,
 };
@@ -14,8 +16,9 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
-use std::mem;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::{mem, slice};
 
 /// An expression over the columns of a row.
 #[derive(Clone, PartialEq)]
@@ -26,14 +29,18 @@ pub enum Exp {
     Param(usize),
     /// What an aggregate gave, by its place among those of the query
     Aggregate(usize),
-    /// Many values for `Op::In`, instead of a long list of arguments
+    /// In a subquery, what it got from the queries around it, by its place there
+    Outer(usize),
+    /// Many values for `Op::In` or `Op::Any`, instead of a long list of arguments
     Set(Arc<Set>),
     /// The error of a subquery. PostgreSQL runs one when a row asks for it, so without such a row there is no error.
     Failed(Box<Error>),
+    /// A subquery that needs something of the row, and what that is
+    Sub(Rc<Sub>, Vec<Exp>),
     Call(Op, Vec<Exp>),
 }
 
-/// The values behind an IN, in order and each of them once, so that one is found soon
+/// The values behind an IN or an ANY, in order and each of them once, so that one is found soon
 #[derive(PartialEq)]
 pub struct Set {
     pub values: Vec<Const>,
@@ -49,10 +56,15 @@ impl Set {
         Set { values, has_null }
     }
 
-    /// Whether the value is one of them. A NULL could be any value, so with one on either side only a value that is
-    /// there gives an answer, or that there are none at all.
-    fn has(&self, value: &Value) -> Value {
-        let is_found = self.values.binary_search_by(|it| order(&it.0, value)).is_ok();
+    /// Whether the comparison is true of the value and one of them. A NULL could be any value, so with one on either
+    /// side only a value that is there gives an answer, or that there are none at all.
+    fn has(&self, how: Binary, value: &Value) -> Value {
+        let is_true = |other: &Const| !is_null(value) && holds(how, compare(value, &other.0));
+        let is_found = match how {
+            Binary::Equal => self.values.binary_search_by(|it| order(&it.0, value)).is_ok(),
+            // If it is true of any of them, it is so of the least or of the greatest.
+            _ => [self.values.first(), self.values.last()].into_iter().flatten().any(is_true),
+        };
         let is_unclear = !is_found && (self.has_null || is_null(value) && !self.values.is_empty());
         if is_unclear { Value::Null } else { Value::Flag(is_found) }
     }
@@ -85,6 +97,8 @@ pub enum Op {
     Or,
     /// Whether the first argument equals one of the others, or one of a set
     In,
+    /// Whether this comparison is true of the first argument and one of a set
+    Any(Binary),
     /// A condition and its value, as often as there are some, and then the value of ELSE
     Case,
     Coalesce,
@@ -163,6 +177,16 @@ pub fn is_true(value: &Value) -> bool {
     matches!(value, Value::Flag(true))
 }
 
+/// Whether a part of an expression comes from outside of a subquery, and so changes with each run of it
+pub fn is_outer(part: &Exp) -> bool {
+    matches!(part, Exp::Outer(_))
+}
+
+/// Whether it gives another value each time
+pub fn is_random(part: &Exp) -> bool {
+    matches!(part, Exp::Call(Op::RandomUuid, _)) || matches!(part, Exp::Sub(sub, _) if sub.is_random)
+}
+
 impl Exp {
     pub fn value(value: Value) -> Exp {
         Exp::Const(Const(value))
@@ -170,53 +194,78 @@ impl Exp {
 
     /// Whether this or a part of it passes the test
     pub fn has(&self, test: &impl Fn(&Exp) -> bool) -> bool {
-        test(self) || matches!(self, Exp::Call(_, args) if args.iter().any(|arg| arg.has(test)))
+        self.find(test).is_some()
     }
 
-    /// The same, or its value if that is known by now. An error waits until a row asks for it.
-    pub fn known(self) -> Exp {
-        let is_known = matches!(&self, Exp::Call(_, args) if args.iter().all(|arg| matches!(arg, Exp::Const(_))));
-        match is_known.then(|| self.eval(&[], &Limits::default())) {
-            Some(Ok(value)) => Exp::value(value),
-            _ => self,
+    /// The first part that passes the test, which can be the whole
+    pub fn find(&self, test: &impl Fn(&Exp) -> bool) -> Option<&Exp> {
+        match self {
+            _ if test(self) => Some(self),
+            Exp::Call(_, args) | Exp::Sub(_, args) => args.iter().find_map(|arg| arg.find(test)),
+            _ => None,
         }
+    }
+
+    /// The first column of its row that it needs beside these parts, and where that stands if it is in a subquery
+    pub fn needs(&self, known: &[Exp]) -> Option<(usize, Option<usize>)> {
+        match self {
+            _ if known.contains(self) => None,
+            Exp::Column(at) => Some((*at, None)),
+            Exp::Call(_, args) => args.iter().find_map(|arg| arg.needs(known)),
+            Exp::Sub(sub, args) => {
+                args.iter().zip(&sub.places).find_map(|(arg, at)| Some((arg.needs(known)?.0, Some(*at))))
+            }
+            _ => None,
+        }
+    }
+
+    /// An operation on one value, or its result if that value is known by now. An error waits until a row asks for it.
+    pub fn known(self) -> Exp {
+        let Exp::Call(op, args) = &self else { return self };
+        let [Exp::Const(Const(value))] = &args[..] else { return self };
+        let result = op.apply(slice::from_ref(value), &Limits::default());
+        result.and_then(|value| check_size(size(&value)).map(|()| Exp::value(value))).unwrap_or(self)
     }
 
     /// How many parts it has. A long text counts as several.
     pub fn size(&self) -> usize {
         match self {
-            Exp::Call(_, args) => 1 + args.iter().map(Exp::size).sum::<usize>(),
+            Exp::Call(_, args) | Exp::Sub(_, args) => 1 + args.iter().map(Exp::size).sum::<usize>(),
             Exp::Const(Const(Value::Text(text))) => 1 + text.len() / 64,
             _ => 1,
         }
     }
 
-    /// Whether it gives the same for each row of a statement
+    /// Whether it gives the same for each row while a query runs
     pub fn is_fixed(&self) -> bool {
-        !self.has(&|part| {
-            matches!(part, Exp::Column(_) | Exp::Param(_) | Exp::Aggregate(_) | Exp::Call(Op::RandomUuid, _))
-        })
+        !self.has(&|part| is_random(part) || matches!(part, Exp::Column(_) | Exp::Param(_) | Exp::Aggregate(_)))
     }
 
     /// The same with other parts in it. `change` is asked about a part before those inside of it.
     pub fn replace(&self, change: &mut impl FnMut(&Exp) -> Option<Exp>) -> Exp {
-        match (change(self), self) {
-            (Some(other), _) => other,
-            (None, Exp::Call(op, args)) => Exp::Call(*op, args.iter().map(|arg| arg.replace(change)).collect()),
-            (None, _) => self.clone(),
+        if let Some(other) = change(self) {
+            return other;
+        }
+        let mut all = |args: &[Exp]| args.iter().map(|arg| arg.replace(change)).collect();
+        match self {
+            Exp::Call(op, args) => Exp::Call(*op, all(args)),
+            Exp::Sub(sub, args) => Exp::Sub(sub.clone(), all(args)),
+            _ => self.clone(),
         }
     }
 
     /// What it gives for a row
-    pub fn eval(&self, row: &[Value], limits: &Limits) -> Result<Value, Error> {
-        self.within(row, Room { limits, left: 4 * LARGEST })
+    pub fn eval(&self, row: &[Value], work: &Work) -> Result<Value, Error> {
+        self.within(row, Room { work, left: 4 * LARGEST })
     }
 
     fn within(&self, row: &[Value], room: Room) -> Result<Value, Error> {
         match self {
             Exp::Const(value) => Ok(copy_value(&value.0)),
             Exp::Column(at) => row.get(*at).map(copy_value).ok_or_else(|| internal("a row is too short")),
+            Exp::Outer(at) => room.work.outer(*at),
             Exp::Failed(error) => Err(*error.clone()),
+            Exp::Sub(sub, args) => room.work.answer_of(sub, args, row)?.within(row, room),
             Exp::Param(_) | Exp::Aggregate(_) | Exp::Set(_) => Err(internal("an expression isn't ready to run")),
             Exp::Call(op, args) => op.call(args, row, room),
         }
@@ -226,7 +275,8 @@ impl Exp {
 /// What an expression may still take while it is worked out.
 #[derive(Clone, Copy)]
 struct Room<'a> {
-    limits: &'a Limits,
+    /// The statement at work, for its limits and its subqueries
+    work: &'a Work<'a>,
     /// How many bytes more the texts can have that are there at once
     left: usize,
 }
@@ -234,7 +284,7 @@ struct Room<'a> {
 impl Room<'_> {
     /// What is left beside a text with so many bytes. Work on texts can take long, so this also asks the limits.
     fn beside(self, bytes: usize) -> Result<Self, Error> {
-        self.limits.check()?;
+        self.work.limits.check()?;
         let full = || Error::new("54000", "an expression can't hold more than 256 MiB of texts at once in LemmaDB");
         Ok(Room { left: self.left.checked_sub(bytes).ok_or_else(full)?, ..self })
     }
@@ -245,7 +295,8 @@ impl Op {
     fn call(self, args: &[Exp], row: &[Value], mut room: Room) -> Result<Value, Error> {
         match self {
             Op::And | Op::Or => return either(self == Op::Or, args, row, room),
-            Op::In => return one_of(args, row, room),
+            Op::In => return one_of(Binary::Equal, args, row, room),
+            Op::Any(how) => return one_of(how, args, row, room),
             Op::Case => return case(args, row, room),
             Op::Coalesce => return coalesce(args, row, room),
             Op::Listed => return listed(args, row, room),
@@ -261,7 +312,7 @@ impl Op {
                 room = room.beside(text.len())?;
             }
         }
-        let value = self.apply(&values[..args.len()], room.limits)?;
+        let value = self.apply(&values[..args.len()], &room.work.limits)?;
         // A bytea is twice as long when it is a text.
         check_size(size(&value))?;
         Ok(value)
@@ -407,15 +458,21 @@ fn either(decides: bool, args: &[Exp], row: &[Value], room: Room) -> Result<Valu
     Ok(result)
 }
 
-/// Whether the first argument equals one of the others, for IN
-fn one_of(args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
+/// Whether the first argument equals one of the others, or whether another comparison is true of it and one of a set
+fn one_of(how: Binary, args: &[Exp], row: &[Value], room: Room) -> Result<Value, Error> {
     let wanted = args[0].within(row, room)?;
-    if let [_, Exp::Set(set)] = args {
-        return Ok(set.has(&wanted));
+    let mut others = &args[1..];
+    let answer;
+    if let [Exp::Sub(sub, args)] = others {
+        answer = [room.work.answer_of(sub, args, row)?];
+        others = &answer;
+    }
+    if let [Exp::Set(set)] = others {
+        return Ok(set.has(how, &wanted));
     }
     let room = room.beside(size(&wanted))?;
     let mut result = if is_null(&wanted) { Value::Null } else { Value::Flag(false) };
-    for arg in &args[1..] {
+    for arg in others {
         match arg.within(row, room)? {
             Value::Null => result = Value::Null,
             it if compare(&wanted, &it) == 1 => return Ok(Value::Flag(true)),

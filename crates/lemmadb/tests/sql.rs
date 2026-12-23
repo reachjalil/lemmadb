@@ -583,7 +583,7 @@ fn a_join_of_too_many_rows_is_refused() {
     let refused = "54000 a query can't make more than 10000000 rows at once in LemmaDB";
     assert_eq!(error(&mut me, &format!("{count} a.a % 2 = b.b % 2")), refused);
     assert_eq!(error(&mut me, &format!("{count} a.a = b.b LEFT JOIN generate_series(1, 9000) c ON true")), refused);
-    let refused = "54000 a join can't look at more than 1000000000 pairs of rows in LemmaDB";
+    let refused = "54000 joins can't look at more than 1000000000 pairs of rows in LemmaDB";
     assert_eq!(error(&mut me, &format!("{count} a.a < b.b")), refused);
     assert_eq!(error(&mut me, &format!("{count} a.a % 1 = b.b % 1 AND a.a < b.b")), refused);
 }
@@ -864,6 +864,55 @@ fn a_subquery_is_run_once_and_first() {
     }
 }
 
+/// One that uses a column of the statement around it is asked for each row. It looks its rows up like a join.
+#[test]
+fn a_subquery_can_depend_on_the_row() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE event (id int PRIMARY KEY, tenant int)");
+    run(&mut me, "INSERT INTO event SELECT n, n % 10 FROM generate_series(1, 5000) AS n");
+    for (sql, plan, found) in [
+        (
+            "SELECT id, (SELECT count(*) FROM event o WHERE o.tenant = e.tenant AND o.id < e.id) FROM event e WHERE id = 25",
+            "Index Scan using event_pkey on event e\n  Index Cond: (id = 25)\n  SubPlan 1\n    ->  Aggregate\n          \
+             ->  Index Scan using event_pkey on event o\n                Index Cond: (o.id < e.id)\n                \
+             Filter: (o.tenant = e.tenant)",
+            "25|2",
+        ),
+        (
+            "SELECT count(*) FROM event e WHERE EXISTS (SELECT 1 FROM event o WHERE o.id = e.id + 4000)",
+            "Aggregate\n  ->  Seq Scan on event e\n        \
+             Filter: (EXISTS (SELECT 1 FROM event AS o WHERE o.id = e.id + 4000))\n  SubPlan 1\n    \
+             ->  Seq Scan on event o\n          Hash Cond: (o.id = e.id + 4000)",
+            "1000",
+        ),
+        (
+            "SELECT f.id FROM event e JOIN event f ON f.id = (SELECT e.id + 1) WHERE e.id < 3 AND f.id >= ALL (SELECT 3)",
+            "Nested Loop\n  ->  Index Scan using event_pkey on event e\n        Index Cond: (e.id < 3)\n  \
+             ->  Index Scan using event_pkey on event f\n        Index Cond: (f.id = (SELECT e.id + 1))\n        \
+             Filter: (f.id >= ALL (SELECT 3))\n  SubPlan 1\n    ->  Result\n  InitPlan 2\n    ->  Result",
+            "3",
+        ),
+        (
+            "INSERT INTO event SELECT 0, 5 WHERE false RETURNING (SELECT count(*) FROM event o WHERE o.id < event.id)",
+            "Insert on event\n  ->  Result\n        One-Time Filter: false\n  SubPlan 1 (never executed)",
+            "",
+        ),
+    ] {
+        assert_eq!(rows(&mut me, &format!("EXPLAIN {sql}")), plan, "{sql}");
+        assert_eq!(rows(&mut me, sql), found, "{sql}");
+    }
+    // To go through all rows for each row would be far more pairs than a statement may look at.
+    let (a, b) = ("generate_series(1, 100000) a", "generate_series(1, 100000) b");
+    assert_eq!(
+        rows(&mut me, &format!("SELECT count(*) FROM {a} WHERE EXISTS (SELECT FROM {b} WHERE b = a + 1)")),
+        "99999"
+    );
+    let refused = "54000 joins can't look at more than 1000000000 pairs of rows in LemmaDB";
+    let sql = format!("SELECT (SELECT count(*) FROM {a}, {b} WHERE a < b + n) FROM generate_series(1, 2) n");
+    assert_eq!(error(&mut me, &sql), refused);
+}
+
 /// Each of its queries can use an index, and equal rows are looked for once.
 #[test]
 fn a_union_runs_its_queries_one_after_the_other() {
@@ -1053,6 +1102,24 @@ fn two_payments_from_one_account_both_count() {
     run(&mut me, "BEGIN; DELETE FROM account WHERE id = 1");
     let pay = "UPDATE account SET balance = 1";
     assert_eq!(waits(&mut other, pay, || drop(run(&mut me, "COMMIT"))), Ok("UPDATE 1".to_string()));
+}
+
+/// The subquery was asked before the statement began to write. For the new row it can give the same answer again, but
+/// not one for another value, since what it would see now isn't what the statement began with.
+#[test]
+fn a_subquery_keeps_to_what_the_statement_began_with() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "CREATE TABLE fee (id int, amount int); INSERT INTO fee VALUES (1, 5), (2, 7)");
+    let conflict = Err("40001 could not serialize access due to concurrent update".to_string());
+    for (key, wanted, after) in [("id", Ok("UPDATE 2".to_string()), "45\n93"), ("balance / 50", conflict, "50\n100")] {
+        run(&mut me, "UPDATE account SET balance = 100");
+        run(&mut me, "BEGIN; UPDATE fee SET amount = 9 - amount; UPDATE account SET balance = 50 WHERE id = 1");
+        let pay =
+            format!("UPDATE account a SET balance = balance - (SELECT sum(amount) FROM fee WHERE fee.id = a.{key})");
+        assert_eq!(waits(&mut other, &pay, || drop(run(&mut me, "COMMIT"))), wanted, "{key}");
+        assert_eq!(rows(&mut me, BALANCES), after, "{key}");
+    }
 }
 
 /// Under REPEATABLE READ the second one can't have seen the first, so it has to begin again.

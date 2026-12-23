@@ -6,7 +6,7 @@
 use super::ast::{self, Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
 use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain, ways};
 use super::catalog::{Index, Table};
-use super::eval::{Exp, Op, check_size, is_null, is_true, size};
+use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, size};
 use super::run::{Row, Work};
 use super::types::{Type, numeric, to_float};
 use crate::store::Limits;
@@ -14,19 +14,21 @@ use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::plan;
 use lemmadb_core::lemma_exec::{Pred, count_sum, min_max, sort_by, top_k};
 use lemmadb_core::lemma_row::{copy_row, copy_value, encode_row};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::{iter, mem};
 
 /// All rows are kept in memory, so a query that makes more than this many at once is refused.
 const MOST_ROWS: usize = 10_000_000;
 
-/// Up to this many times, a step asks the engine for rows that an index finds: for each row on the left of a join, or
-/// for each value of an IN.
+/// Up to this many times, a step asks the engine for rows that an index finds: for each row on the left of a join, for
+/// each value of an IN, or for each run of a subquery.
 const LOOKUPS: usize = 1000;
 
-/// A join that looks at more pairs of rows than this would keep all other sessions waiting for minutes.
+/// Joins that look at more pairs of rows than this would keep all other sessions waiting for minutes.
 const MOST_PAIRS: usize = 1_000_000_000;
 
 /// How many bytes of memory the rows can take that the queries of a statement make, beside those that they read
@@ -40,12 +42,12 @@ const MOST_COMPARISONS: usize = 100;
 const MOST_COLUMNS: usize = 1664;
 
 /// A query whose names and types are settled.
-pub struct Query<'q> {
-    select: &'q Select,
+pub struct Query {
     pub columns: Vec<Column>,
+    distinct: bool,
     sources: Vec<Source>,
-    inputs: Vec<Input<'q>>,
-    conditions: Vec<Condition<'q>>,
+    inputs: Vec<Input>,
+    conditions: Vec<Condition>,
     groups: Option<Groups>,
     having: Option<Exp>,
     /// The columns of the answer, and behind them what only ORDER BY needs
@@ -54,9 +56,13 @@ pub struct Query<'q> {
     order: Vec<(usize, bool)>,
     limit: Option<Exp>,
     offset: Option<Exp>,
+    /// What EXPLAIN says of its groups and of its order
+    texts: [Vec<String>; 2],
+    /// How often it has run, with this time
+    runs: Cell<usize>,
 }
 
-impl Query<'_> {
+impl Query {
     /// The same for EXISTS, which only asks if there are rows and not what is in them. With OFFSET the items stay,
     /// since how many rows DISTINCT leaves depends on them.
     pub fn without_items(mut self) -> Self {
@@ -66,6 +72,31 @@ impl Query<'_> {
             self.order.clear();
         }
         self
+    }
+
+    /// Whether a part of an expression passes the test, here or in a query in FROM
+    pub fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
+        let groups =
+            self.groups.iter().flat_map(|it| it.keys.iter().chain(it.aggregates.iter().flat_map(|it| &it.args)));
+        let conditions = self.conditions.iter().map(|condition| &condition.exp);
+        let limits = self.having.iter().chain(&self.limit).chain(&self.offset);
+        self.items.iter().chain(conditions).chain(groups).chain(limits).any(|exp| exp.has(&test))
+            || self.inputs.iter().any(|input| input.from.has(test))
+    }
+
+    /// The conditions that are tested once this source is there, if they decide one of these things
+    fn conditions(&self, level: usize, what: &[Use]) -> Vec<&Condition> {
+        self.conditions.iter().filter(|it| it.level == level && what.contains(&it.what)).collect()
+    }
+
+    /// Whether the engine should find the rows of this run in the order of an index. A subquery runs again and again,
+    /// so there it has to begin with a column that has its value from outside. Otherwise, reading all rows once is less.
+    fn has_order(&self, index: Option<&Index>) -> bool {
+        let conditions: Vec<&Condition> = self.conditions.iter().collect();
+        let is_first = |(column, value): &(usize, Exp)| {
+            index.is_some_and(|index| index.columns[0] == *column) && value.has(&is_outer)
+        };
+        self.runs.get() == 1 || given(&conditions, 0).iter().any(is_first)
     }
 }
 
@@ -77,27 +108,59 @@ struct Groups {
     aggregates: Vec<Aggregate>,
 }
 
-struct Input<'q> {
-    from: Reads<'q>,
+struct Input {
+    from: Reads,
     /// Whether it is the right side of a LEFT JOIN
     is_left: bool,
+    /// Whether it has other rows each time that its query runs
+    changes: bool,
+    /// How many times the query wanted rows of it
+    looks: Cell<usize>,
+    /// Its rows, once the query has run twice
+    kept: RefCell<Option<Rc<Hashed>>>,
 }
 
-enum Reads<'q> {
+/// Rows of a source by what they have to equal, and the steps that read them, for EXPLAIN
+struct Hashed {
+    rows: HashMap<Vec<u8>, Vec<Row>>,
+    steps: Vec<String>,
+}
+
+/// Where a join finds the rows that can go with each row on the left
+enum Others<'t> {
+    /// An index of this table finds them, with a question for each
+    Asked(&'t Table, Vec<Pred>),
+    /// They are here, by what they have to equal, and so is that for each row on the left. A NULL equals nothing.
+    Kept(Rc<Hashed>, Vec<Option<Vec<u8>>>),
+}
+
+enum Reads {
     Table(Arc<Table>),
     /// `generate_series` with its arguments
     Series(Vec<Exp>),
     /// A subquery
-    Query(Box<Query<'q>>),
+    Query(Box<Query>),
     /// The queries that UNION, INTERSECT or EXCEPT puts together, and whether it has ALL
-    Set(SetKind, bool, Vec<Part<'q>>),
+    Set(SetKind, bool, Vec<Part>),
     /// The rows of a VALUES
     Values(Vec<Vec<Exp>>),
 }
 
+impl Reads {
+    fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
+        match self {
+            Reads::Table(_) => false,
+            Reads::Series(args) => args.iter().any(|arg| arg.has(&test)),
+            Reads::Query(query) => query.has(test),
+            Reads::Set(_, _, parts) => parts.iter().any(|part| part.query.has(test)),
+            Reads::Values(rows) => rows.iter().flatten().any(|exp| exp.has(&test)),
+        }
+    }
+}
+
 /// One of the queries of a UNION or the like
-struct Part<'q> {
-    query: Query<'q>,
+struct Part {
+    query: Query,
     /// What the columns of the whole are for its rows
     items: Vec<Exp>,
     /// Where its own columns are in the text
@@ -105,14 +168,31 @@ struct Part<'q> {
 }
 
 /// One of the conditions that AND puts together.
-pub struct Condition<'q> {
-    exp: Exp,
-    text: &'q Expr,
+#[derive(Clone)]
+pub struct Condition {
+    pub exp: Exp,
+    /// What EXPLAIN shows of it
+    text: String,
     /// The last source that it needs. It is tested as soon as that one is read.
     level: usize,
-    /// Whether it says what matches in a LEFT JOIN, and doesn't take rows away
-    is_match: bool,
+    what: Use,
 }
+
+/// What a condition decides once its source is there
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    /// Which rows of that source are read
+    Alone,
+    /// Which of them go with a row on the left, or with what a subquery got from outside, by what they have to equal
+    Equal,
+    /// The same by any other condition
+    Pair,
+    /// Which rows stay behind a LEFT JOIN, also of those that it filled with NULLs
+    After,
+}
+
+/// All that decide which rows a source gives
+const BEFORE: [Use; 3] = [Use::Alone, Use::Equal, Use::Pair];
 
 /// The parts of a condition that all have to be true
 fn parts(expr: &Expr) -> Vec<&Expr> {
@@ -122,8 +202,8 @@ fn parts(expr: &Expr) -> Vec<&Expr> {
     }
 }
 
-/// The conditions in WHERE or ON
-pub fn conditions<'q>(binder: &mut Binder, expr: &'q Expr, what: &str) -> Result<Vec<Condition<'q>>, Error> {
+/// The conditions in WHERE or ON. Those with a subquery come last, since they take the longest.
+pub fn conditions(binder: &mut Binder, expr: &Expr, what: &str) -> Result<Vec<Condition>, Error> {
     let all = parts(expr);
     let what = if all.len() > 1 { "AND" } else { what };
     let mut found = Vec::new();
@@ -132,19 +212,24 @@ pub fn conditions<'q>(binder: &mut Binder, expr: &'q Expr, what: &str) -> Result
         plain(&mut exp);
         let needs = |source: &Source| exp.has(&|part| matches!(part, Exp::Column(at) if *at >= source.first));
         let level = binder.sources.iter().rposition(needs).unwrap_or(0);
-        found.push(Condition { exp, text, level, is_match: false });
+        found.push(Condition { exp, text: binder.shown(text), level, what: Use::After });
     }
+    found.sort_by_key(|condition| condition.exp.has(&|part| matches!(part, Exp::Sub(..))));
     Ok(found)
 }
 
-pub fn passes(conditions: &[&Condition], row: &[Value], limits: &Limits) -> Result<bool, Error> {
-    are_true(conditions.iter().map(|condition| &condition.exp), row, limits)
+pub fn passes<'c>(
+    conditions: impl IntoIterator<Item = &'c Condition>,
+    row: &[Value],
+    work: &Work,
+) -> Result<bool, Error> {
+    are_true(conditions.into_iter().map(|condition| &condition.exp), row, work)
 }
 
-fn are_true<'e>(exps: impl IntoIterator<Item = &'e Exp>, row: &[Value], limits: &Limits) -> Result<bool, Error> {
-    limits.check()?;
+fn are_true<'e>(exps: impl IntoIterator<Item = &'e Exp>, row: &[Value], work: &Work) -> Result<bool, Error> {
+    work.limits.check()?;
     for exp in exps {
-        if !is_true(&exp.eval(row, limits)?) {
+        if !is_true(&exp.eval(row, work)?) {
             return Ok(false);
         }
     }
@@ -156,17 +241,17 @@ fn is_before(exp: &Exp, first: usize) -> bool {
     !exp.has(&|part| matches!(part, Exp::Column(at) if *at >= first))
 }
 
-/// Whether it uses only this one and those behind it
+/// Whether it uses only this one and those behind it, and nothing from outside of a subquery
 fn is_behind(exp: &Exp, first: usize) -> bool {
-    !exp.has(&|part| matches!(part, Exp::Column(at) if *at < first))
+    !exp.has(&|part| is_outer(part) || matches!(part, Exp::Column(at) if *at < first))
 }
 
 // ---- Names and types
 
 /// What FROM names, what each of them reads, and all conditions behind ON
-type Tables<'q> = (Vec<Source>, Vec<Input<'q>>, Vec<Condition<'q>>);
+type Tables = (Vec<Source>, Vec<Input>, Vec<Condition>);
 
-fn tables<'q>(work: &mut Work, from: &'q [Join]) -> Result<Tables<'q>, Error> {
+fn tables(work: &mut Work, from: &[Join]) -> Result<Tables, Error> {
     let (mut sources, mut inputs, mut all) = (Vec::new(), Vec::new(), Vec::new());
     // JOIN binds more tightly than a comma, so an ON only sees the tables from the last comma on.
     let mut comma = 0;
@@ -188,7 +273,7 @@ fn tables<'q>(work: &mut Work, from: &'q [Join]) -> Result<Tables<'q>, Error> {
             binder.hidden = comma;
             let mut found = conditions(&mut binder, on, "JOIN/ON")?;
             if join.kind == JoinKind::Left {
-                found.iter_mut().for_each(|condition| (condition.level, condition.is_match) = (at, true));
+                found.iter_mut().for_each(|condition| (condition.level, condition.what) = (at, Use::Pair));
             }
             all.extend(found);
         }
@@ -198,7 +283,7 @@ fn tables<'q>(work: &mut Work, from: &'q [Join]) -> Result<Tables<'q>, Error> {
 
 /// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
 /// can stay `open`, since it gets its type there.
-pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Query<'q>, Vec<Typed>), Error> {
+pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<Typed>), Error> {
     let (sources, inputs, mut all) = tables(work, &select.from)?;
     let mut binder = Binder::new(&sources, work, "");
     // DISTINCT has to compare a literal first.
@@ -211,6 +296,15 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
         binder.place = "WHERE";
         all.extend(conditions(&mut binder, filter, "WHERE")?);
         binder.place = "";
+    }
+    for condition in all.iter_mut().filter(|_| !inputs.is_empty()) {
+        let first = sources[condition.level].first;
+        condition.what = match &condition.exp {
+            _ if condition.what == Use::After && inputs[condition.level].is_left => Use::After,
+            exp if is_behind(exp, first) => Use::Alone,
+            exp if sides(exp, first).is_some() => Use::Equal,
+            _ => Use::Pair,
+        };
     }
     let having = select.having.as_ref().map(|having| binder.condition(having, "HAVING")).transpose()?;
     let shown = outputs.len();
@@ -227,9 +321,12 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
         binder.place = what;
         counts[count] = expr.as_ref().map(|expr| binder.count(expr, what)).transpose()?;
     }
+    let (mut aggregates, places) = (binder.aggregates, binder.places);
+    let texts =
+        if work.plan.borrow().is_some() { [group_lines(select), sort_lines(select)] } else { Default::default() };
     let mut query = Query {
-        select,
         columns,
+        distinct: select.distinct,
         items: outputs.into_iter().map(|(_, it)| it.exp).collect(),
         conditions: all,
         groups: None,
@@ -239,8 +336,9 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
         offset: counts[1].take(),
         sources: Vec::new(),
         inputs,
+        texts,
+        runs: Cell::new(0),
     };
-    let (mut aggregates, places) = (binder.aggregates, binder.places);
     if !keys.is_empty() || !aggregates.is_empty() || query.having.is_some() {
         add_dependent(&query.inputs, &sources, &mut keys);
         for exp in query.items.iter_mut().chain(&mut query.having) {
@@ -259,7 +357,7 @@ fn column(name: &str, kind: Type) -> Column {
 }
 
 /// Looks up what an entry of FROM reads, and gives it its place behind the ones before it.
-fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Source, Input<'q>), Error> {
+fn source(work: &mut Work, join: &Join, before: &[Source]) -> Result<(Source, Input), Error> {
     let first = before.last().map_or(0, |last| last.first + last.columns.len());
     let ast::Source { from, alias, columns: names } = &join.source;
     let (own, from, mut columns) = match from {
@@ -308,12 +406,14 @@ fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Sou
     }
     columns.iter_mut().zip(names).for_each(|(column, name)| column.name.clone_from(&name.text));
     let source = Source { name: name.to_string(), hidden, columns, first };
-    Ok((source, Input { from, is_left: join.kind == JoinKind::Left }))
+    let changes = from.has(&|part| is_outer(part) || is_random(part));
+    let is_left = join.kind == JoinKind::Left;
+    Ok((source, Input { from, is_left, changes, looks: Cell::default(), kept: RefCell::default() }))
 }
 
 /// The queries of a UNION or the like, and its columns. PostgreSQL settles the types with each query that it comes to,
 /// and then a literal has got its type, also one in the first query.
-fn set<'q>(work: &mut Work, kind: SetKind, selects: &'q [Select]) -> Result<(Vec<Part<'q>>, Vec<Column>), Error> {
+fn set(work: &mut Work, kind: SetKind, selects: &[Select]) -> Result<(Vec<Part>, Vec<Column>), Error> {
     let what = kind.to_string();
     let (mut parts, mut whole) = (Vec::<(Query, Vec<Typed>)>::new(), Vec::<Typed>::new());
     for select in selects {
@@ -339,7 +439,7 @@ fn set<'q>(work: &mut Work, kind: SetKind, selects: &'q [Select]) -> Result<(Vec
         parts.push((query, columns));
     }
     let columns = parts[0].0.columns.iter().zip(whole).map(|(it, all)| column(&it.name, all.kind)).collect();
-    let part = |(query, columns): (Query<'q>, Vec<Typed>)| {
+    let part = |(query, columns): (Query, Vec<Typed>)| {
         let (mut items, places): (Vec<Exp>, _) = columns.into_iter().map(|it| (it.exp, it.at)).unzip();
         items.iter_mut().for_each(plain);
         Part { query, items, places }
@@ -550,31 +650,31 @@ fn add_dependent(inputs: &[Input], sources: &[Source], keys: &mut Vec<Exp>) {
 
 /// The same expression over the rows that grouping gives, which have the keys first and then the aggregates
 fn over_groups(exp: &Exp, keys: &[Exp], sources: &[Source], places: &[(usize, usize)]) -> Result<Exp, Error> {
-    let mut alone = None;
-    let over = exp.replace(&mut |part| match part {
-        _ if keys.contains(part) => keys.iter().position(|key| key == part).map(Exp::Column),
-        Exp::Aggregate(at) => Some(Exp::Column(keys.len() + at)),
-        Exp::Column(at) => {
-            alone.get_or_insert(*at);
-            None
-        }
-        _ => None,
-    });
-    let Some(at) = alone else { return Ok(over) };
+    let Some((at, inside)) = exp.needs(keys) else {
+        return Ok(exp.replace(&mut |part| match part {
+            Exp::Aggregate(at) => Some(Exp::Column(keys.len() + at)),
+            _ => keys.iter().position(|key| key == part).map(Exp::Column),
+        }));
+    };
     let source = sources.iter().rfind(|source| source.first <= at).map_or("", |source| source.shown());
     let name = sources.iter().flat_map(|source| &source.columns).nth(at).map_or("", |column| &column.name);
-    let text = "must appear in the GROUP BY clause or be used in an aggregate function";
-    let error = Error::new("42803", format!("column \"{source}.{name}\" {text}"));
-    let place = places.iter().find(|(column, _)| *column == at);
-    Err(place.map_or(error.clone(), |(_, place)| error.at(*place)))
+    let text = match inside {
+        Some(_) => format!("subquery uses ungrouped column \"{source}.{name}\" from outer query"),
+        None => {
+            let rule = "must appear in the GROUP BY clause or be used in an aggregate function";
+            format!("column \"{source}.{name}\" {rule}")
+        }
+    };
+    let place = inside.or_else(|| Some(places.iter().find(|(column, _)| *column == at)?.1));
+    Err(Error { at: place, ..Error::new("42803", text) })
 }
 
 // ---- Reading
 
 /// The condition in the engine's words, if it has them
-fn pred(exp: &Exp, limits: &Limits) -> Option<Pred> {
+fn pred(exp: &Exp, work: &Work) -> Option<Pred> {
     let compare = |column: &usize, how: u8, value: &Exp| {
-        let value = Some(value).filter(|value| value.is_fixed())?.eval(&[], limits).ok()?;
+        let value = Some(value).filter(|value| value.is_fixed())?.eval(&[], work).ok()?;
         Some(Pred::Compare(*column, how, value))
     };
     let Exp::Call(op, args) = exp else {
@@ -582,9 +682,9 @@ fn pred(exp: &Exp, limits: &Limits) -> Option<Pred> {
     };
     match (op, &args[..]) {
         (Op::And | Op::Or, _) => {
-            all_preds(args.iter().map(|arg| pred(arg, limits)).collect::<Option<_>>()?, *op == Op::And)
+            all_preds(args.iter().map(|arg| pred(arg, work)).collect::<Option<_>>()?, *op == Op::And)
         }
-        (Op::Not, [inner]) => Some(Pred::Not(Box::new(pred(inner, limits)?))),
+        (Op::Not, [inner]) => Some(Pred::Not(Box::new(pred(inner, work)?))),
         (Op::IsNull, [Exp::Column(column)]) => Some(Pred::IsNull(*column)),
         (Op::Compare(how), [Exp::Column(column), value]) => compare(column, number(*how), value),
         (Op::Compare(how), [value, Exp::Column(column)]) => {
@@ -605,9 +705,12 @@ fn pred(exp: &Exp, limits: &Limits) -> Option<Pred> {
     }
 }
 
-/// The values behind an IN, or `None` if there are too many to look for each of them, or if copies of them take much
-/// memory
+/// The values behind an IN, or `None` if there are too many to look for each of them, if copies of them take much
+/// memory, or if only a row says which they are
 fn listed(args: &[Exp]) -> Option<Vec<Exp>> {
+    if let [Exp::Sub(..)] = args {
+        return None;
+    }
     let mut all = args.to_vec();
     if let [Exp::Set(set)] = args {
         if set.values.len() > LOOKUPS || set.values.iter().map(|value| size(&value.0)).sum::<usize>() > 1 << 20 {
@@ -685,15 +788,15 @@ fn limit(pred: &Pred, column: usize) -> Option<bool> {
 
 /// The conditions that the bounds of an index come from, and the others. Each column with one value counts, and the
 /// limits of the first one without.
-fn in_bounds<'c, 'q>(
+fn in_bounds<'c>(
     index: Option<&Index>,
-    conditions: &[&'c Condition<'q>],
+    conditions: &[&'c Condition],
     first: usize,
-    limits: &Limits,
-) -> (Vec<&'c Condition<'q>>, Vec<&'c Condition<'q>>) {
+    work: &Work,
+) -> (Vec<&'c Condition>, Vec<&'c Condition>) {
     let (mut key, mut rest) = (Vec::new(), conditions.to_vec());
     for column in index.map_or(&[][..], |index| &index.columns) {
-        let says = |it: &&Condition| limit(&pred(&shifted(&it.exp, first), limits)?, *column);
+        let says = |it: &&Condition| limit(&pred(&shifted(&it.exp, first), work)?, *column);
         let has_value = rest.iter().any(|it| says(it) == Some(true));
         let (more, others): (Vec<_>, Vec<_>) = rest.iter().partition(|it| says(it) == Some(has_value));
         key.extend(more);
@@ -773,6 +876,10 @@ fn group_lines(select: &Select) -> Vec<String> {
     lines
 }
 
+fn sort_lines(select: &Select) -> Vec<String> {
+    vec!["Sort".to_string(), format!("  Sort Key: {}", list(&select.order))]
+}
+
 fn list<T: Display>(all: &[T]) -> String {
     all.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
 }
@@ -806,8 +913,8 @@ fn same(row: &[Value], kinds: &[Type]) -> Option<Vec<u8>> {
 }
 
 /// The values that expressions give for a row, as a key of a hash table. `None` if one is NULL, which equals nothing
-fn key_of(exps: &[Exp], row: &[Value], limits: &Limits) -> Result<Option<Vec<u8>>, Error> {
-    let values = exps.iter().map(|exp| exp.eval(row, limits)).collect::<Result<Row, _>>()?;
+fn key_of(exps: &[&Exp], row: &[Value], work: &Work) -> Result<Option<Vec<u8>>, Error> {
+    let values = exps.iter().map(|exp| exp.eval(row, work)).collect::<Result<Row, _>>()?;
     Ok(if values.iter().any(is_null) { None } else { encode_row(&values) })
 }
 
@@ -824,30 +931,40 @@ fn check_pairs(count: usize, values: Option<usize>) -> Result<(), Error> {
         }
     }
     if count > MOST_PAIRS {
-        let message = format!("a join can't look at more than {MOST_PAIRS} pairs of rows in LemmaDB");
+        let message = format!("joins can't look at more than {MOST_PAIRS} pairs of rows in LemmaDB");
         return Err(Error::new("54000", message).hint("A condition such as a.x = b.y makes it fast."));
     }
     Ok(())
+}
+
+impl Hashed {
+    /// The rows that equal what a row on the left has
+    fn with(&self, key: &Option<Vec<u8>>) -> &[Row] {
+        key.as_ref().and_then(|key| self.rows.get(key)).map_or(&[], |rows| rows)
+    }
 }
 
 impl Work<'_> {
     /// The rows of one table that meet conditions about it alone. The engine looks at the conditions that it has
     /// words for, and uses an index if one helps.
     pub fn fetch(
-        &mut self,
+        &self,
         table: &Table,
         name: &str,
         conditions: &[&Condition],
         first: usize,
+        most: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
-        let exps: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
+        let mut exps: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
         if let Some((at, preds)) = self.by_choices(table, &exps) {
-            return self.fetch_choices(table, name, conditions, first, at, &preds);
+            let found = self.fetch_choices(table, name, conditions, first, at, &preds)?;
+            exps.remove(at);
+            return self.kept_rows(found, |(_, row)| row, &exps, most);
         }
         let xid = self.transaction.xid;
         let (mut known, mut others, mut count) = (Vec::new(), Vec::new(), 0);
         for exp in exps {
-            match pred(&exp, &self.limits).filter(|pred| count + comparisons(pred) <= MOST_COMPARISONS) {
+            match pred(&exp, self).filter(|pred| count + comparisons(pred) <= MOST_COMPARISONS) {
                 Some(pred) => {
                     count += comparisons(&pred);
                     known.push(pred);
@@ -857,41 +974,44 @@ impl Work<'_> {
         }
         let known = all_preds(known, true);
         let rows = match &known {
-            Some(pred) => plan::matching(self.turn.db(), xid, table.number, pred),
-            None => self.turn.db().scan(xid, table.number),
+            Some(pred) => plan::matching(self.turn.view(), xid, table.number, pred),
+            None => self.turn.view().scan(xid, table.number),
         };
-        if self.plan.is_some() {
-            let number = known.and_then(|pred| plan::uses_index(self.turn.db(), table.number, &pred));
-            let index = table.indexes.iter().find(|index| Some(index.number) == number);
-            let parts = in_bounds(index, conditions, first, &self.limits);
-            self.step(|| scan_lines(table, name, index.as_slice(), parts));
-        }
-        self.kept_rows(rows.unwrap_or_default(), |(_, row)| row, &others)
+        self.step(|| {
+            let index = self.index(table, &known);
+            scan_lines(table, name, index.as_slice(), in_bounds(index, conditions, first, self))
+        });
+        self.kept_rows(rows.unwrap_or_default(), |(_, row)| row, &others, most)
+    }
+
+    /// The index that the engine uses for the rows that meet a condition
+    fn index<'t>(&self, table: &'t Table, pred: &Option<Pred>) -> Option<&'t Index> {
+        let number = plan::uses_index(self.turn.view(), table.number, pred.as_ref()?)?;
+        table.indexes.iter().find(|index| index.number == number)
     }
 
     /// The number of a condition with OR or IN, and a question for the engine about each of its choices, since it
     /// would read the whole table for all of them together. `None` if it did so for a single one too, or if it finds
     /// an index for the other conditions.
-    fn by_choices(&mut self, table: &Table, exps: &[Exp]) -> Option<(usize, Vec<Pred>)> {
+    fn by_choices(&self, table: &Table, exps: &[Exp]) -> Option<(usize, Vec<Pred>)> {
         // Each choice goes with all other conditions, so of a great many only the first ones get this help.
         let mut open = (0..exps.len()).filter(|at| is_choice(&exps[*at])).take(MOST_COMPARISONS).peekable();
         open.peek()?;
-        let (db, limits) = (self.turn.db(), &self.limits);
-        let has_index = |pred: &Pred| plan::uses_index(db, table.number, pred).is_some();
+        let has_index = |pred: &Pred| plan::uses_index(self.turn.view(), table.number, pred).is_some();
         // What an index can have its bounds from
-        let is_bound = |exp: &&Exp| !is_choice(exp) && pred(exp, limits).is_some_and(|pred| comparisons(&pred) == 1);
+        let is_bound = |exp: &&Exp| !is_choice(exp) && pred(exp, self).is_some_and(|pred| comparisons(&pred) == 1);
         let bounds: Vec<&Exp> = exps.iter().filter(is_bound).take(MOST_COMPARISONS).collect();
-        let others = || bounds.iter().filter_map(|exp| pred(exp, limits));
+        let others = || bounds.iter().filter_map(|exp| pred(exp, self));
         if all_preds(others().collect(), true).is_some_and(|pred| has_index(&pred)) {
             return None;
         }
-        let ask = |choice: &Exp| all_preds(others().chain([pred(choice, limits)?]).collect(), true).filter(has_index);
+        let ask = |choice: &Exp| all_preds(others().chain([pred(choice, self)?]).collect(), true).filter(has_index);
         open.find_map(|at| Some((at, choices(&exps[at])?.iter().map(&ask).collect::<Option<_>>()?)))
     }
 
-    /// The same as `fetch`, with one question for each choice of the condition with this number
+    /// What the engine finds with one question for each choice of the condition with this number
     fn fetch_choices(
-        &mut self,
+        &self,
         table: &Table,
         name: &str,
         conditions: &[&Condition],
@@ -907,49 +1027,57 @@ impl Work<'_> {
         let mut found = BTreeMap::new();
         for pred in preds {
             self.limits.check()?;
-            found.extend(plan::matching(self.turn.db(), self.transaction.xid, table.number, pred).unwrap_or_default());
+            found.extend(self.matching(table, pred));
         }
-        if self.plan.is_some() {
+        self.step(|| {
             let mut indexes: Vec<&Index> = Vec::new();
             for pred in preds {
-                let number = plan::uses_index(self.turn.db(), table.number, pred);
+                let number = plan::uses_index(self.turn.view(), table.number, pred);
                 let known = |index: &&Index| Some(index.number) == number;
                 indexes.extend(table.indexes.iter().find(known).filter(|_| !indexes.iter().any(known)));
             }
             // The index of the first choice has its bounds from that one.
             let choice = choices(&conditions[at].exp).map(|mut choices| choices.swap_remove(0));
-            let choice = choice.map(|exp| Condition { exp, ..*conditions[at] });
+            let choice = choice.map(|exp| Condition { exp, ..conditions[at].clone() });
             let mut all = conditions.to_vec();
             all[at] = choice.as_ref().unwrap_or(all[at]);
-            let parts = in_bounds(indexes.first().copied(), &all, first, &self.limits);
-            self.step(|| scan_lines(table, name, &indexes, parts));
-        }
-        let others = (0..conditions.len()).filter(|other| *other != at);
-        let others: Vec<Exp> = others.map(|other| shifted(&conditions[other].exp, first)).collect();
-        self.kept_rows(found.into_iter().collect(), |(_, row)| row, &others)
+            scan_lines(table, name, &indexes, in_bounds(indexes.first().copied(), &all, first, self))
+        });
+        Ok(found.into_iter().collect())
     }
 
-    /// The rows of a query, before anything is grouped
-    fn rows_of(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+    /// The rows of a table that meet a condition, with their numbers
+    fn matching(&self, table: &Table, pred: &Pred) -> Vec<(u64, Row)> {
+        plan::matching(self.turn.view(), self.transaction.xid, table.number, pred).unwrap_or_default()
+    }
+
+    /// The rows of a query, before anything is grouped. Nobody needs more of them than `most`.
+    fn rows_of(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
+        // What no row decides is asked before any is read.
+        let is_left = |it: &Condition| query.inputs.get(it.level).is_none_or(|input| input.is_left);
+        let is_first = |it: &&Condition| query.inputs.is_empty() || it.exp.is_fixed() && !is_left(it);
+        if !passes(query.conditions.iter().filter(is_first), &[], self)? {
+            self.step(|| vec!["Result".to_string(), "  One-Time Filter: false".to_string()]);
+            return Ok(Vec::new());
+        }
         if query.inputs.is_empty() {
             self.step(|| vec!["Result".to_string()]);
-            let all: Vec<&Condition> = query.conditions.iter().collect();
-            return Ok(if passes(&all, &[], &self.limits)? { vec![Vec::new()] } else { Vec::new() });
         }
-        let mut rows = Vec::new();
+        let mut rows = vec![Row::new()];
         for at in 0..query.inputs.len() {
-            rows = self.join(query, at, rows)?;
+            let most = if at + 1 == query.inputs.len() { most } else { usize::MAX };
+            rows = self.join(query, at, rows, most)?;
         }
         Ok(rows)
     }
 
     /// Reads one source by itself.
-    fn read(&mut self, query: &Query, at: usize, conditions: &[&Condition]) -> Result<Vec<Row>, Error> {
+    fn read(&self, query: &Query, at: usize, conditions: &[&Condition], most: usize) -> Result<Vec<Row>, Error> {
         let source = &query.sources[at];
         let alone = || conditions.iter().map(|it| shifted(&it.exp, source.first)).collect::<Vec<Exp>>();
         match &query.inputs[at].from {
             Reads::Table(table) => {
-                let rows = self.fetch(table, &source.name, conditions, source.first)?;
+                let rows = self.fetch(table, &source.name, conditions, source.first, most)?;
                 Ok(rows.into_iter().map(|(_, row)| row).collect())
             }
             Reads::Series(args) => {
@@ -959,7 +1087,7 @@ impl Work<'_> {
                     lines.extend(line("Filter", conditions));
                     lines
                 });
-                self.series(args, &alone())
+                self.series(args, &alone(), most)
             }
             Reads::Query(inner) => {
                 let rows = self.query(inner)?;
@@ -968,7 +1096,7 @@ impl Work<'_> {
                     lines.extend(line("Filter", conditions));
                     lines
                 });
-                self.kept_rows(rows, |row| row, &alone())
+                self.kept_rows(rows, |row| row, &alone(), most)
             }
             Reads::Set(kind, is_all, parts) => self.set(*kind, *is_all, parts, &kinds_of(&source.columns)),
             Reads::Values(rows) => {
@@ -979,14 +1107,14 @@ impl Work<'_> {
     }
 
     /// The rows that UNION, INTERSECT or EXCEPT makes of those of its queries. Without ALL, each of them is there once.
-    fn set(&mut self, kind: SetKind, is_all: bool, parts: &[Part], kinds: &[Type]) -> Result<Vec<Row>, Error> {
+    fn set(&self, kind: SetKind, is_all: bool, parts: &[Part], kinds: &[Type]) -> Result<Vec<Row>, Error> {
         let mut lines = vec![match kind {
             SetKind::Union => "Append".to_string(),
             _ => format!("HashSetOp {kind:?}{}", if is_all { " All" } else { "" }),
         }];
         let mut rows = Vec::new();
         for (at, Part { query, items, .. }) in parts.iter().enumerate() {
-            let before = self.made;
+            let before = self.queries.made.get();
             let mut found = self.query(query)?;
             if items.iter().enumerate().any(|(at, item)| *item != Exp::Column(at)) {
                 found = self.project(found, items)?;
@@ -1000,7 +1128,7 @@ impl Work<'_> {
             if rows.len() > MOST_ROWS {
                 return Err(too_many());
             }
-            lines.extend(under(self.plan.as_mut().map(mem::take).unwrap_or_default()));
+            lines.extend(under(self.steps().unwrap_or_default()));
         }
         self.step(|| lines);
         if !is_all {
@@ -1041,41 +1169,59 @@ impl Work<'_> {
         Ok(kept)
     }
 
-    /// Joins the rows so far with the next source.
-    fn join(&mut self, query: &Query, at: usize, left: Vec<Row>) -> Result<Vec<Row>, Error> {
+    /// Joins the rows so far with the next source. The first one is joined with a single row without columns.
+    fn join(&self, query: &Query, at: usize, left: Vec<Row>, most: usize) -> Result<Vec<Row>, Error> {
         let (input, source) = (&query.inputs[at], &query.sources[at]);
-        let first = source.first;
-        let here = query.conditions.iter().filter(|condition| condition.level == at);
-        let (tests, after): (Vec<_>, Vec<_>) = here.partition(|it| it.is_match || !input.is_left);
-        let (alone, both): (Vec<&Condition>, Vec<&Condition>) = tests.iter().partition(|it| is_behind(&it.exp, first));
-        if at == 0 {
-            return self.read(query, at, &alone);
+        let (first, width) = (source.first, source.columns.len());
+        input.looks.set(input.looks.get() + left.len());
+        if at == 0 && (query.runs.get() == 1 || input.changes || self.finds(query)) {
+            return self.read(query, at, &query.conditions(at, &BEFORE), most);
         }
-        let plan = self.plan.as_mut().map(mem::take);
-        let (equal, rest): (Vec<_>, Vec<_>) = both.iter().partition(|it| sides(&it.exp, first).is_some());
-        let mut way = self.way(query, at, &left, &tests, &alone, &equal)?;
-        let is_all = rest.is_empty() && after.is_empty();
-        check_pairs(way.pairs(left.len()), is_all.then_some(first + source.columns.len()))?;
-        let tests = if let Way::Lookup(..) = way { &tests } else { &rest };
+        let steps = self.steps();
+        let others = self.others(query, at, &left)?;
+        let is_asked = matches!(others, Others::Asked(..));
+        let tests = query.conditions(at, if is_asked { &BEFORE } else { &[Use::Pair] });
+        let after = query.conditions(at, &[Use::After]);
+        if let Others::Kept(hashed, keys) = &others
+            && most == usize::MAX
+        {
+            let makes_all = tests.is_empty() && after.is_empty();
+            let pairs = keys.iter().map(|key| hashed.with(key).len()).sum();
+            check_pairs(pairs, makes_all.then_some(first + width))?;
+        }
         let mut rows = Vec::new();
         for (number, mut row) in left.into_iter().enumerate() {
             self.limits.check()?;
+            let asked: Vec<Row>;
+            let others = match &others {
+                Others::Kept(hashed, keys) => hashed.with(&keys[number]),
+                Others::Asked(table, preds) => {
+                    asked = self.matching(table, &preds[number]).into_iter().map(|(_, row)| row).collect();
+                    &asked
+                }
+            };
             let mut is_found = false;
-            for other in way.matches(self, number) {
+            for other in others {
                 row.truncate(first);
                 row.extend(other.iter().map(copy_value));
-                if passes(tests, &row, &self.limits)? {
+                self.queries.pairs.update(|pairs| pairs + 1);
+                if passes(tests.iter().copied(), &row, self)? {
                     is_found = true;
-                    if passes(&after, &row, &self.limits)? {
+                    if passes(after.iter().copied(), &row, self)? {
                         self.makes(bytes_of(&row))?;
-                        rows.push(copy_row(&row));
+                        let next = copy_row(&row[..first]);
+                        rows.push(mem::replace(&mut row, next));
                     }
                 }
+                if rows.len() >= most {
+                    break;
+                }
             }
+            check_pairs(self.queries.pairs.get(), None)?;
             if input.is_left && !is_found {
                 row.truncate(first);
-                row.extend(source.columns.iter().map(|_| Value::Null));
-                if passes(&after, &row, &self.limits)? {
+                row.extend((0..width).map(|_| Value::Null));
+                if passes(after.iter().copied(), &row, self)? {
                     self.makes(bytes_of(&row))?;
                     rows.push(row);
                 }
@@ -1083,150 +1229,128 @@ impl Work<'_> {
             if rows.len() > MOST_ROWS {
                 return Err(too_many());
             }
+            if rows.len() >= most {
+                break;
+            }
         }
-        if let Some(left) = plan {
-            self.join_step(left, &way, input.is_left, &equal, &rest, &after);
+        if let Some(steps) = steps {
+            self.join_step(query, at, steps, is_asked);
         }
         Ok(rows)
     }
 
-    /// Chooses how to find the rows that could match one on the left.
-    fn way<'t>(
-        &mut self,
-        query: &'t Query,
-        at: usize,
-        left: &[Row],
-        tests: &[&Condition],
-        alone: &[&Condition],
-        equal: &[&Condition],
-    ) -> Result<Way<'t>, Error> {
-        let first = query.sources[at].first;
-        let given = given(tests, first);
-        if let Reads::Table(table) = &query.inputs[at].from
-            && let Some((index, preds)) = self.lookups(table, &given, left)?
+    /// Finds the rows that can go with each of those on the left: with an index, as long as that isn't asked too often,
+    /// or among all rows that meet the conditions about them alone.
+    fn others<'q>(&self, query: &'q Query, at: usize, left: &[Row]) -> Result<Others<'q>, Error> {
+        if query.inputs[at].looks.get() <= LOOKUPS
+            && let Reads::Table(table) = &query.inputs[at].from
+            && let Some(preds) = self.lookups(query, at, table, left)?
         {
-            self.step(|| {
-                let has_value = |at: &&usize| given.iter().any(|(it, _)| it == *at);
-                let key: Vec<usize> = index.columns.iter().take_while(has_value).map(|at| first + at).collect();
-                let is_key = |it: &&&Condition| {
-                    sides(&it.exp, first).is_some_and(|(_, it)| matches!(it, Exp::Column(at) if key.contains(at)))
-                };
-                scan_lines(table, &query.sources[at].name, &[index], tests.iter().partition(is_key))
-            });
-            return Ok(Way::Lookup(table, preds, Vec::new()));
+            return Ok(Others::Asked(table, preds));
         }
-        let right = self.read(query, at, alone)?;
-        if equal.is_empty() {
-            return Ok(Way::All(right));
-        }
-        let equal = equal.iter().filter_map(|it| sides(&it.exp, first));
-        let (keys, own): (Vec<Exp>, Vec<Exp>) = equal.map(|(one, own)| (one.clone(), shifted(own, first))).unzip();
-        let (mut places, mut groups) = (HashMap::new(), vec![Vec::new()]);
-        for row in right {
-            self.limits.check()?;
-            let Some(key) = key_of(&own, &row, &self.limits)? else { continue };
-            let place = *places.entry(key).or_insert(groups.len());
-            if place == groups.len() {
-                groups.push(Vec::new());
-            }
-            groups[place].push(row);
-        }
-        let mut found = Vec::new();
-        for row in left {
-            self.limits.check()?;
-            found.push(key_of(&keys, row, &self.limits)?.and_then(|key| places.get(&key).copied()).unwrap_or(0));
-        }
-        Ok(Way::Equal(groups, found))
+        let first = query.sources[at].first;
+        let equal = query.conditions(at, &[Use::Equal]);
+        let (keys, own): (Vec<&Exp>, Vec<&Exp>) = equal.iter().filter_map(|it| sides(&it.exp, first)).unzip();
+        let hashed = self.hashed(query, at, &own)?;
+        let key = |row: &Row| self.limits.check().and_then(|()| key_of(&keys, row, self));
+        Ok(Others::Kept(hashed, left.iter().map(key).collect::<Result<_, _>>()?))
     }
 
-    /// What to ask the engine for, for each row on the left, and an index that it uses for that. `None` if there are
-    /// too many, or if it would read the whole table for one of them.
-    fn lookups<'t>(
-        &mut self,
-        table: &'t Table,
-        given: &[(usize, Exp)],
-        left: &[Row],
-    ) -> Result<Option<(&'t Index, Vec<Pred>)>, Error> {
-        if left.len() > LOOKUPS || given.iter().all(|(_, value)| value.is_fixed()) {
+    /// Whether an index finds the rows of the first table that a subquery asks for in this run
+    fn finds(&self, query: &Query) -> bool {
+        let Reads::Table(table) = &query.inputs[0].from else { return false };
+        let is_equal = |it: &Condition| it.level == 0 && it.what == Use::Equal;
+        if query.inputs[0].looks.get() > LOOKUPS && query.conditions.iter().any(is_equal) {
+            return false;
+        }
+        let tests = query.conditions(0, &BEFORE);
+        let exps: Vec<Exp> = tests.iter().map(|it| it.exp.clone()).collect();
+        if let Some((at, _)) = self.by_choices(table, &exps) {
+            return exps[at].has(&is_outer);
+        }
+        let known = exps.iter().filter_map(|exp| pred(exp, self)).take(MOST_COMPARISONS).collect();
+        let index = self.index(table, &all_preds(known, true));
+        in_bounds(index, &tests, 0, self).0.iter().any(|it| it.exp.has(&is_outer))
+    }
+
+    /// The rows of a source that meet the conditions about it alone, by the values that they have to equal. A query that
+    /// runs again keeps them.
+    fn hashed(&self, query: &Query, at: usize, own: &[&Exp]) -> Result<Rc<Hashed>, Error> {
+        let input = &query.inputs[at];
+        if let Some(kept) = &*input.kept.borrow() {
+            self.step(|| kept.steps.clone());
+            return Ok(kept.clone());
+        }
+        let own: Vec<Exp> = own.iter().map(|exp| shifted(exp, query.sources[at].first)).collect();
+        let own: Vec<&Exp> = own.iter().collect();
+        let (mut rows, mut bytes) = (HashMap::<_, Vec<Row>>::new(), 0);
+        for row in self.read(query, at, &query.conditions(at, &[Use::Alone]), usize::MAX)? {
+            self.limits.check()?;
+            if let Some(key) = key_of(&own, &row, self)? {
+                bytes += key.len() + bytes_of(&row);
+                rows.entry(key).or_default().push(row);
+            }
+        }
+        let hashed = Rc::new(Hashed { rows, steps: self.plan.borrow().clone().unwrap_or_default() });
+        if query.runs.get() > 1 && !input.changes {
+            self.keep(bytes)?;
+            input.kept.replace(Some(hashed.clone()));
+        }
+        Ok(hashed)
+    }
+
+    /// What to ask the engine for, for each row on the left, if an index finds that. `None` if it would read the whole
+    /// table for one of them.
+    fn lookups(&self, query: &Query, at: usize, table: &Table, left: &[Row]) -> Result<Option<Vec<Pred>>, Error> {
+        let (source, conditions) = (&query.sources[at], query.conditions(at, &BEFORE));
+        let first = source.first;
+        let given = given(&conditions, first);
+        if given.iter().all(|(_, value)| value.is_fixed()) {
             return Ok(None);
         }
         let begins = |index: &&Index| given.iter().any(|(column, _)| index.columns.first() == Some(column));
-        let mut number = table.indexes.iter().find(begins).map(|index| index.number);
+        let mut index = table.indexes.iter().find(begins);
         let mut preds = Vec::new();
         for row in left {
-            let equal = |(column, exp): &(usize, Exp)| Ok(Pred::Compare(*column, 0, exp.eval(row, &self.limits)?));
+            let equal = |(column, exp): &(usize, Exp)| Ok(Pred::Compare(*column, 0, exp.eval(row, self)?));
             let all = all_preds(given.iter().map(equal).collect::<Result<_, Error>>()?, true);
-            number = all.as_ref().and_then(|pred| plan::uses_index(self.turn.db(), table.number, pred));
-            let (Some(pred), Some(_)) = (all, number) else { return Ok(None) };
+            index = self.index(table, &all);
+            let (Some(pred), Some(_)) = (all, index) else { return Ok(None) };
             preds.push(pred);
         }
-        let index = table.indexes.iter().find(|index| Some(index.number) == number);
-        Ok(index.map(|index| (index, preds)))
+        let Some(index) = index else { return Ok(None) };
+        self.step(|| {
+            let has_value = |at: &&usize| given.iter().any(|(it, _)| it == *at);
+            let key: Vec<usize> = index.columns.iter().take_while(has_value).map(|at| first + at).collect();
+            let is_key = |it: &&&Condition| {
+                sides(&it.exp, first).is_some_and(|(_, it)| matches!(it, Exp::Column(at) if key.contains(at)))
+            };
+            scan_lines(table, &source.name, &[index], conditions.iter().partition(is_key))
+        });
+        Ok(Some(preds))
     }
 
-    /// Puts the step for a join on top of what EXPLAIN has for its two sides.
-    fn join_step(
-        &mut self,
-        left: Vec<String>,
-        way: &Way,
-        is_left: bool,
-        equal: &[&Condition],
-        rest: &[&Condition],
-        after: &[&Condition],
-    ) {
-        let right = self.plan.take().unwrap_or_default();
-        let kind = match (way, is_left) {
-            (Way::Equal(..), true) => "Hash Left Join",
-            (Way::Equal(..), false) => "Hash Join",
-            (_, true) => "Nested Loop Left Join",
-            (_, false) => "Nested Loop",
+    /// Puts the step for a join on top of what EXPLAIN has for its two sides. On the left of the first source is nothing.
+    /// If an index is asked for the rows, its own step has the conditions.
+    fn join_step(&self, query: &Query, at: usize, left: Vec<String>, is_asked: bool) {
+        let mut right = self.steps().unwrap_or_default();
+        let own = |what| if is_asked { Vec::new() } else { query.conditions(at, &[what]) };
+        let equal = own(Use::Equal);
+        let kind = match (equal.is_empty(), query.inputs[at].is_left) {
+            (false, true) => "Hash Left Join",
+            (false, false) => "Hash Join",
+            (true, true) => "Nested Loop Left Join",
+            (true, false) => "Nested Loop",
         };
-        let mut lines = vec![kind.to_string()];
-        // With an index, its own step has them.
-        if !matches!(way, Way::Lookup(..)) {
-            lines.extend(line("Hash Cond", equal));
-            lines.extend(line("Join Filter", rest));
+        let rest = line(if at == 0 { "Filter" } else { "Join Filter" }, &own(Use::Pair));
+        let after = line("Filter", &query.conditions(at, &[Use::After]));
+        let own: Vec<String> = [line("Hash Cond", &equal), rest, after].concat();
+        if at == 0 {
+            right.splice(1..1, own);
+        } else {
+            right = [kind.to_string()].into_iter().chain(own).chain(under(left)).chain(under(right)).collect();
         }
-        lines.extend(line("Filter", after));
-        lines.extend(under(left));
-        lines.extend(under(right));
-        self.plan = Some(lines);
-    }
-}
-
-/// How a join finds the rows that could match one on the left.
-enum Way<'t> {
-    /// The engine finds them through an index, by what is asked here for each row on the left. The rows are those
-    /// that it found last.
-    Lookup(&'t Table, Vec<Pred>, Vec<Row>),
-    /// A hash table has put those together that equal the same, and this has the group for each row on the left. The
-    /// first group is for a row that nothing equals.
-    Equal(Vec<Vec<Row>>, Vec<usize>),
-    /// Any row could match.
-    All(Vec<Row>),
-}
-
-impl Way<'_> {
-    /// How many pairs of rows there are to look at, if that is known before
-    fn pairs(&self, left: usize) -> usize {
-        match self {
-            Way::Lookup(..) => 0,
-            Way::Equal(groups, found) => found.iter().map(|place| groups[*place].len()).sum(),
-            Way::All(rows) => left.saturating_mul(rows.len()),
-        }
-    }
-
-    /// The rows that could match the one on the left with this number
-    fn matches(&mut self, work: &mut Work, number: usize) -> &[Row] {
-        match self {
-            Way::Lookup(table, preds, found) => {
-                let rows = plan::matching(work.turn.db(), work.transaction.xid, table.number, &preds[number]);
-                *found = rows.unwrap_or_default().into_iter().map(|(_, row)| row).collect();
-                found
-            }
-            Way::Equal(groups, found) => &groups[found[number]],
-            Way::All(rows) => rows,
-        }
+        self.plan.replace(Some(right));
     }
 }
 
@@ -1237,10 +1361,10 @@ fn shifted(exp: &Exp, first: usize) -> Exp {
 
 /// The first number that `generate_series` gives, the step to the next one, and how many there are. There are none
 /// if an argument is NULL. The distance between two bigints can be too large for a third one.
-fn series(args: &[Exp], limits: &Limits) -> Result<(i128, i128, i128), Error> {
+fn series(args: &[Exp], work: &Work) -> Result<(i128, i128, i128), Error> {
     let mut numbers = Vec::new();
     for arg in args {
-        match arg.eval(&[], limits)? {
+        match arg.eval(&[], work)? {
             Value::Int(number) => numbers.push(i128::from(number)),
             _ => return Ok((0, 1, 0)),
         }
@@ -1410,8 +1534,8 @@ fn sum_of(numbers: impl Iterator<Item = f64>, kind: Type, what: Total) -> Result
 }
 
 /// A number of rows, or `None` for all of them
-fn count(exp: &Option<Exp>, code: &'static str, what: &str, limits: &Limits) -> Result<Option<usize>, Error> {
-    match exp.as_ref().map(|exp| exp.eval(&[], limits)).transpose()? {
+fn count(exp: &Option<Exp>, code: &'static str, what: &str, work: &Work) -> Result<Option<usize>, Error> {
+    match exp.as_ref().map(|exp| exp.eval(&[], work)).transpose()? {
         Some(Value::Int(number)) if number < 0 => Err(Error::new(code, format!("{what} must not be negative"))),
         Some(Value::Int(number)) => Ok(Some(number as usize)),
         _ => Ok(None),
@@ -1419,33 +1543,45 @@ fn count(exp: &Option<Exp>, code: &'static str, what: &str, limits: &Limits) -> 
 }
 
 impl Work<'_> {
-    /// Those of them whose row meets all conditions
-    fn kept_rows<T>(&self, all: Vec<T>, row: impl Fn(&T) -> &Row, conditions: &[Exp]) -> Result<Vec<T>, Error> {
+    /// Those of them whose row meets all conditions, up to so many
+    fn kept_rows<T>(
+        &self,
+        all: Vec<T>,
+        row: impl Fn(&T) -> &Row,
+        conditions: &[Exp],
+        most: usize,
+    ) -> Result<Vec<T>, Error> {
         let mut kept = Vec::new();
         for it in all {
-            if are_true(conditions, row(&it), &self.limits)? {
+            if are_true(conditions, row(&it), self)? {
                 kept.push(it);
+                if kept.len() >= most {
+                    break;
+                }
             }
         }
         Ok(kept)
     }
 
     /// The rows of `generate_series` that meet all conditions
-    fn series(&mut self, args: &[Exp], conditions: &[Exp]) -> Result<Vec<Row>, Error> {
-        let (start, step, count) = series(args, &self.limits)?;
+    fn series(&self, args: &[Exp], conditions: &[Exp], most: usize) -> Result<Vec<Row>, Error> {
+        let (start, step, count) = series(args, self)?;
         let mut rows = Vec::new();
         for at in 0..count {
             let row = vec![Value::Int((start + at * step) as i64)];
-            if are_true(conditions, &row, &self.limits)? {
+            if are_true(conditions, &row, self)? {
                 self.makes(bytes_of(&row))?;
                 rows.push(row);
+                if rows.len() >= most {
+                    break;
+                }
             }
         }
         Ok(rows)
     }
 
     /// One row for each group: the keys, and what each aggregate gives. Groups are in the order of their first rows.
-    fn group(&mut self, rows: Vec<Row>, groups: &Groups) -> Result<Vec<Row>, Error> {
+    fn group(&self, rows: Vec<Row>, groups: &Groups) -> Result<Vec<Row>, Error> {
         let Groups { keys, kinds, aggregates } = groups;
         let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
         let needed: Vec<Exp> = keys.iter().chain(args).cloned().collect();
@@ -1479,17 +1615,17 @@ impl Work<'_> {
     }
 
     /// What the items of a select list or of RETURNING give for each row
-    pub fn project(&mut self, rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
+    pub fn project(&self, rows: Vec<Row>, items: &[Exp]) -> Result<Vec<Row>, Error> {
         rows.into_iter().map(|row| self.values(&row, items)).collect()
     }
 
     /// What expressions give for a row. The new one takes its place, so only what is longer counts.
-    fn values(&mut self, row: &Row, exps: &[Exp]) -> Result<Row, Error> {
+    fn values(&self, row: &Row, exps: &[Exp]) -> Result<Row, Error> {
         self.limits.check()?;
         let mut old = bytes_of(row);
         let mut new = Vec::with_capacity(exps.len());
         for exp in exps {
-            let value = exp.eval(row, &self.limits)?;
+            let value = exp.eval(row, self)?;
             self.makes(bytes(&value).saturating_sub(old))?;
             old = old.saturating_sub(bytes(&value));
             new.push(value);
@@ -1498,42 +1634,35 @@ impl Work<'_> {
     }
 
     /// Counts so many bytes for a new row. All rows stay in memory, so there has to be an end to it.
-    fn makes(&mut self, bytes: usize) -> Result<(), Error> {
-        self.made = self.made.saturating_add(bytes);
-        if self.made > MOST_MEMORY { Err(too_large()) } else { Ok(()) }
+    fn makes(&self, bytes: usize) -> Result<(), Error> {
+        let made = &self.queries.made;
+        made.set(made.get().saturating_add(bytes));
+        if made.get().saturating_add(self.queries.kept.get()) > MOST_MEMORY { Err(too_large()) } else { Ok(()) }
+    }
+
+    /// Counts so many bytes that stay until the statement ends.
+    pub fn keep(&self, bytes: usize) -> Result<(), Error> {
+        self.queries.kept.set(self.queries.kept.get().saturating_add(bytes));
+        self.makes(0)
     }
 
     /// Counts rows that stay while others are read, also if they are in a table and no step has made them. The steps
     /// since there were so many bytes `before` have counted the others.
-    fn keeps(&mut self, rows: &[Row], before: usize) -> Result<(), Error> {
+    pub fn keeps(&self, rows: &[Row], before: usize) -> Result<(), Error> {
         let bytes: usize = rows.iter().map(|row| bytes_of(row)).sum();
-        self.makes(bytes.saturating_sub(self.made - before))
-    }
-
-    /// Runs a subquery, of which nobody needs more rows than `most`. As long as the statement is only prepared, there
-    /// are none.
-    pub fn subquery(&mut self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
-        if self.context.values.is_none() {
-            return Ok(Vec::new());
-        }
-        let (outer, before) = (self.plan.as_mut().map(mem::take), self.made);
-        let rows = self.first_rows(query, most);
-        if let Some(outer) = outer {
-            self.subplans.extend(self.plan.replace(outer));
-        }
-        let rows = rows?;
-        self.keeps(&rows, before)?;
-        Ok(rows)
+        self.makes(bytes.saturating_sub(self.queries.made.get() - before))
     }
 
     /// Runs a query, and gives the rows of its answer.
-    pub fn query(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+    pub fn query(&self, query: &Query) -> Result<Vec<Row>, Error> {
         self.first_rows(query, usize::MAX)
     }
 
-    fn first_rows(&mut self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
-        let offset = count(&query.offset, "2201X", "OFFSET", &self.limits)?.unwrap_or(0);
-        let limit = count(&query.limit, "2201W", "LIMIT", &self.limits)?;
+    /// The same if nobody needs more rows than `most`
+    pub fn first_rows(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
+        query.runs.set(query.runs.get() + 1);
+        let offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
+        let limit = count(&query.limit, "2201W", "LIMIT", self)?;
         let end = limit.unwrap_or(usize::MAX).min(most).saturating_add(offset);
         let mut rows = match self.by_plan(query, end) {
             Some(rows) => self.project(rows, &query.items)?,
@@ -1551,7 +1680,7 @@ impl Work<'_> {
     /// The only table of a query, and all of its conditions in the engine's words, if it has them
     fn question<'t>(&self, query: &'t Query, more: Option<Pred>) -> Option<(&'t Table, Pred)> {
         let [Input { from: Reads::Table(table), .. }] = &query.inputs[..] else { return None };
-        let mut all = query.conditions.iter().map(|it| pred(&it.exp, &self.limits)).collect::<Option<Vec<_>>>()?;
+        let mut all = query.conditions.iter().map(|it| pred(&it.exp, self)).collect::<Option<Vec<_>>>()?;
         all.extend(more);
         if all.is_empty() {
             // One that is always true: a value is NULL or it isn't.
@@ -1561,31 +1690,35 @@ impl Work<'_> {
     }
 
     /// The first rows of one table in the order of one column, which the engine finds by itself.
-    fn by_plan(&mut self, query: &Query, end: usize) -> Option<Vec<Row>> {
+    fn by_plan(&self, query: &Query, end: usize) -> Option<Vec<Row>> {
         let [(item, down)] = query.order[..] else { return None };
         let Exp::Column(column) = query.items[item] else { return None };
-        if end == usize::MAX || query.groups.is_some() || query.select.distinct {
+        if end == usize::MAX || query.groups.is_some() || query.distinct {
             return None;
         }
         let (table, pred) = self.question(query, None)?;
-        let (xid, number) = (self.transaction.xid, table.number);
+        let (db, xid, number) = (self.turn.view(), self.transaction.xid, table.number);
+        if !query.has_order(ordered(table, &pred, column)) {
+            return None;
+        }
         let conditions: Vec<Exp> = query.conditions.iter().map(|it| it.exp.clone()).collect();
         let has_choice = conditions.iter().any(is_choice);
-        let is_early = (has_choice || self.plan.is_some())
-            && plan::stops_early(self.turn.db(), xid, number, &pred, column, down, end);
+        let is_early = (has_choice || self.plan.borrow().is_some())
+            && plan::stops_early(db, xid, number, &pred, column, down, end);
         if has_choice && !is_early && self.by_choices(table, &conditions).is_some() {
             return None;
         }
-        let rows = plan::query(self.turn.db(), xid, number, &pred, column, down, end)?;
-        if self.plan.is_some() {
-            let used = plan::uses_index(self.turn.db(), number, &pred);
-            let used = table.indexes.iter().find(|index| Some(index.number) == used);
-            let index = if is_early { ordered(table, &pred, column) } else { used };
-            let lines = self.table_lines(query, table, index, is_early && down);
-            self.step(|| lines);
-            if !is_early {
-                self.sort_step(query);
-            }
+        let rows = plan::query(db, xid, number, &pred, column, down, end)?;
+        let pred = Some(pred);
+        self.step(|| {
+            let index = match &pred {
+                Some(pred) if is_early => ordered(table, pred, column),
+                _ => self.index(table, &pred),
+            };
+            self.table_lines(query, table, index, is_early && down)
+        });
+        if !is_early {
+            self.step(|| query.texts[1].clone());
         }
         Some(rows)
     }
@@ -1593,7 +1726,7 @@ impl Work<'_> {
     /// What EXPLAIN says about reading the only table of a query, from the end of an index or as usual
     fn table_lines(&self, query: &Query, table: &Table, index: Option<&Index>, down: bool) -> Vec<String> {
         let conditions: Vec<&Condition> = query.conditions.iter().collect();
-        let parts = in_bounds(index, &conditions, 0, &self.limits);
+        let parts = in_bounds(index, &conditions, 0, self);
         let mut lines = scan_lines(table, &query.sources[0].name, index.as_slice(), parts);
         if down {
             lines[0] = lines[0].replacen("Scan", "Scan Backward", 1);
@@ -1602,7 +1735,7 @@ impl Work<'_> {
     }
 
     /// What `min` and `max` give for all rows of a query, if an index has each of these values at one of its ends
-    fn ends(&mut self, query: &Query, aggregates: &[Aggregate]) -> Option<Row> {
+    fn ends(&self, query: &Query, aggregates: &[Aggregate]) -> Option<Row> {
         let end = |aggregate: &Aggregate| match (aggregate.what, &aggregate.args[..]) {
             (what @ (Total::Least | Total::Greatest), [Exp::Column(column)]) => {
                 Some((*column, what == Total::Greatest))
@@ -1610,53 +1743,47 @@ impl Work<'_> {
             _ => None,
         };
         let ends = aggregates.iter().map(end).collect::<Option<Vec<_>>>()?;
-        let (mut row, mut lines) = (Row::new(), group_lines(query.select));
+        let (mut row, mut lines) = (Row::new(), query.texts[0].clone());
         for (column, down) in ends {
             let (table, pred) = self.question(query, Some(is_known(column)))?;
-            let (db, xid, number) = (self.turn.db(), self.transaction.xid, table.number);
-            if !plan::stops_early(db, xid, number, &pred, column, down, 1) {
+            let (db, xid, number) = (self.turn.view(), self.transaction.xid, table.number);
+            let index = ordered(table, &pred, column);
+            if !query.has_order(index) || !plan::stops_early(db, xid, number, &pred, column, down, 1) {
                 return None;
             }
             let rows = plan::query(db, xid, number, &pred, column, down, 1)?;
             row.push(rows.first().map_or(Value::Null, |row| copy_value(&row[column])));
-            if self.plan.is_some() {
-                lines.extend(under(self.table_lines(query, table, ordered(table, &pred, column), down)));
+            if self.plan.borrow().is_some() {
+                lines.extend(under(self.table_lines(query, table, index, down)));
             }
         }
-        if let Some(plan) = &mut self.plan {
-            *plan = lines;
-        }
+        self.step(|| lines);
         Some(row)
     }
 
-    fn sort_step(&mut self, query: &Query) {
-        self.step(|| vec!["Sort".to_string(), format!("  Sort Key: {}", list(&query.select.order))]);
-    }
-
     /// The rows of a query up to HAVING, which are groups if there are any
-    fn grouped(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
-        let Some(groups) = &query.groups else { return self.rows_of(query) };
+    fn grouped(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
+        let Some(groups) = &query.groups else { return self.rows_of(query, most) };
         if groups.keys.is_empty()
             && let Some(row) = self.ends(query, &groups.aggregates)
         {
             return Ok(vec![row]);
         }
-        let rows = self.rows_of(query)?;
+        let rows = self.rows_of(query, usize::MAX)?;
         let rows = self.group(rows, groups)?;
-        self.step(|| group_lines(query.select));
+        self.step(|| query.texts[0].clone());
         Ok(rows)
     }
 
-    fn by_steps(&mut self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
-        let mut rows = self.grouped(query)?;
+    fn by_steps(&self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
+        let most = if query.order.is_empty() && !query.distinct { end } else { usize::MAX };
+        let mut rows = self.grouped(query, most)?;
         if let Some(having) = &query.having {
-            rows = self.kept_rows(rows, |row| row, std::slice::from_ref(having))?;
+            rows = self.kept_rows(rows, |row| row, std::slice::from_ref(having), most)?;
         }
-        if query.order.is_empty() && !query.select.distinct {
-            rows.truncate(end);
-        }
+        rows.truncate(most);
         rows = self.project(rows, &query.items)?;
-        if query.select.distinct {
+        if query.distinct {
             rows = distinct(rows, &kinds_of(&query.columns), &self.limits)?;
             self.step(|| vec!["Unique".to_string()]);
         }
@@ -1669,7 +1796,7 @@ impl Work<'_> {
             };
         }
         if !query.order.is_empty() {
-            self.sort_step(query);
+            self.step(|| query.texts[1].clone());
         }
         Ok(rows)
     }

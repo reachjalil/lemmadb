@@ -123,14 +123,16 @@ class Writer:
         return name if name and self.some(0.8) else self.literal(kind)
 
     def subquery(self, kinds, one=False):
-        """The values of a column with one of these types, or the first of them. No column around it is in it."""
+        """The values of a column with one of these types, or the first of them. Some depend on the columns around it."""
         found = [(table, name, kind) for table in self.tables for name, kind in table.columns if kind in kinds]
         if not found:
             return f"(SELECT {self.literal(self.rng.choice(kinds))})"
         if not one and self.some(0.15):
-            return f"({self.values([self.rng.choice(kinds)])})"
+            return f"({self.values([self.rng.choice(kinds)], self.beside)})"
         outer = self.scope
         table, name, kind = self.rng.choice(found)
+        if outer and self.some(0.6):
+            return self.correlated(table, name, kind, one)
         name = self.even(kind, name) if one else name
         self.scope = table.columns
         distinct, by = self.rng.choice([("", ""), ("", ""), ("DISTINCT ", ""), ("", f" GROUP BY {name}")])
@@ -142,10 +144,25 @@ class Writer:
             text = f"({text}){self.rng.choice(SETS)}SELECT {self.literal(kinds[0])}"
         return f"({text})"
 
-    def values(self, kinds, exact=False):
-        """A VALUES with a column for each of these types, or for one that has room for it"""
+    def correlated(self, table, name, kind, one):
+        """A subquery whose own columns have an i before their names, or one more than those around it"""
+        outer, rng = self.scope, self.rng
+        own = "i" * (1 + max(len(known) - len(known.lstrip("i")) for known, _ in outer))
+        here = [(own + column, kind) for column, kind in table.columns]
+        name = self.even(kind, own + name) if one else own + name
+        self.scope = outer + here
+        words = f" FROM {table.name} {own} ({', '.join(column for column, _ in here)}) WHERE {self.pair(outer, here)}"
+        self.scope = outer
+        if one and kind == "bigint" and self.some(0.7):
+            return f"(SELECT count({rng.choice(['*', name])}){words})"
+        if one and kind not in ("boolean", "uuid") and self.some(0.4):
+            return f"(SELECT {rng.choice(['min', 'max'])}({name}){words})"
+        order = f" ORDER BY {name}{rng.choice(['', ' DESC'])} LIMIT 1" if one else ""
+        return f"(SELECT {name if one or self.some(0.8) else 'DISTINCT ' + name}{words}{order})"
+
+    def values(self, kinds, one):
+        """A VALUES with a column for each of these types, whose values this gives"""
         outer, self.scope = self.scope, []
-        one = lambda kind: self.safe(kind, 1) if exact else self.beside(kind)
         rows = [", ".join(map(one, kinds)) for _ in range(self.rng.randint(1, 4))]
         self.scope = outer
         return f"VALUES ({'), ('.join(rows)})"
@@ -245,6 +262,7 @@ class Writer:
         if self.can_ask and self.some(0.1):
             same = NUMBERS if kind in NUMBERS else [kind]
             ways = [lambda: f"{left} {rng.choice(['', 'NOT '])}IN {self.subquery(same)}",
+                    lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} {self.subquery(same)}",
                     lambda: f"EXISTS {self.subquery(list(VALUES))}"]
         return rng.choice([ways[0], *ways])()
 
@@ -429,6 +447,10 @@ class Writer:
             return " ON CONFLICT DO NOTHING" if self.some(0.5) else f" ON CONFLICT ({', '.join(key)}) DO NOTHING"
         name, kind = rng.choice(table.columns)
         value = f"excluded.{name}" if self.some(0.6) else self.literal(kind, settled=True)
+        if self.some(0.2):
+            outer = self.scope
+            self.scope = [(f"{side}.{column}", kind) for side in (table.name, "excluded") for column, kind in outer]
+            value, self.scope = self.safe(kind, 1), outer
         table.in_order = False
         limit = f" WHERE {table.name}.a {rng.choice(COMPARED)} excluded.a" if self.some(0.3) else ""
         return f" ON CONFLICT ({', '.join(key)}) DO UPDATE SET {name} = {value}{limit}"
@@ -614,7 +636,7 @@ class Writer:
         names, text, renamed = [name for name, _ in table.columns], table.name, 0
         kinds = [kind for _, kind in table.columns]
         if self.some(0.1):
-            text, renamed = f"({self.values(kinds, exact=True)})", len(names)
+            text, renamed = f"({self.values(kinds, lambda kind: self.safe(kind, 1))})", len(names)
         elif self.some(0.2):
             outer, self.scope = self.scope, table.columns
             text = f"SELECT * FROM {table.name}{self.filter(table)}"
@@ -631,18 +653,19 @@ class Writer:
         """What UNION and the like make of some queries. Their columns can have types that have to become one."""
         rng = self.rng
         kinds = [rng.choice(list(VALUES)) for _ in range(rng.randint(1, 3))]
+        one = lambda kind: self.even(kind, self.beside(kind))
         text, items = "", None
         for _ in range(rng.choice([1, 2, 2, 3, 4])):
             text += rng.choice(SETS) if text else ""
             if self.some(0.15):
-                text += self.values(kinds)
+                text += self.values(kinds, one)
                 continue
             if not items or self.some(0.6):  # Otherwise the same as before, so that two of them have rows in common
                 table = rng.choice(self.tables)
                 self.scope = table.columns
-                items = [self.even(kind, self.beside(kind)) for kind in kinds]
-            one = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
-            text += f"({one})" if self.some(0.2) else one
+                items = [one(kind) for kind in kinds]
+            select = f"SELECT {', '.join(items)} FROM {table.name}{self.filter(table)}"
+            text += f"({select})" if self.some(0.2) else select
         order, keys = self.order(len(kinds), everything=True) if self.some(0.5) else ("", ())
         limit = f" LIMIT {rng.randint(0, 9)}" if order and self.some(0.4) else ""
         return Step(f"{text}{order}{limit}", keys=keys)

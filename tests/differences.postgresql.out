@@ -98,7 +98,7 @@ ERROR:  42601: syntax error at or near "BETWEEN"
 LINE 1: CREATE TABLE strict (inside boolean DEFAULT 1 BETWEEN 0 AND ...
                                                       ^
 -- If a constant settles a result, PostgreSQL leaves out what stands next to it. LemmaDB works out the parts from left to
--- right.
+-- right. Only the conditions of a WHERE that have no column in them come first there too.
 SELECT 1 / (small - 1) + NULL AS nothing FROM much WHERE small = 1;
  nothing 
 ---------
@@ -111,12 +111,19 @@ SELECT NULL + 1 / (small - 1) AS nothing FROM much WHERE small = 1;
         
 (1 row)
 
-SELECT small FROM much WHERE 1 / (small - 1) > 0 AND false;
- small 
--------
-(0 rows)
+SELECT 1 / (small - 1) > 0 AND false AS no FROM much WHERE small = 1;
+ no 
+----
+ f
+(1 row)
 
-SELECT small FROM much WHERE false AND 1 / (small - 1) > 0;
+SELECT false AND 1 / (small - 1) > 0 AS no FROM much WHERE small = 1;
+ no 
+----
+ f
+(1 row)
+
+SELECT small FROM much WHERE 1 / (small - 1) > 0 AND false;
  small 
 -------
 (0 rows)

@@ -55,7 +55,7 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 - To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. The values can come from a subquery, if they have no more than 1 MiB together. `LIKE` doesn't use an index.
 - To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`. `min` and `max` of a column are found in the same way, in a query with no `GROUP BY` and no other aggregates.
-- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows.
+- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows. For a subquery that uses columns of the query around it, the same goes for the first 1000 times that it runs.
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
@@ -98,18 +98,24 @@ EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 
 Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave.
 
-A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, and in `FROM`:
+A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, and in `FROM`:
 
 ```sql run
 SELECT name FROM city WHERE people = (SELECT max(people) FROM city);
 SELECT name FROM city
   WHERE country IN (SELECT code FROM country WHERE name LIKE 'I%');
-SELECT EXISTS (SELECT 1 FROM city WHERE name = 'Rome');
+SELECT code, (SELECT count(*) FROM city WHERE country = c.code) AS cities
+  FROM country c
+  WHERE EXISTS (SELECT 1 FROM city WHERE country = c.code);
+SELECT name FROM city c
+  WHERE people >= ALL (SELECT people FROM city WHERE country = c.country);
 SELECT round(avg(c.cities), 1)
   FROM (SELECT country, count(*) AS cities FROM city GROUP BY country) AS c;
 ```
 
-LemmaDB runs such a query once, before it reads the tables of the statement around it. So it can't use a column of that statement, which PostgreSQL calls a correlated subquery. Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
+Everywhere but in `FROM`, such a query can use the columns of the queries around it. If it uses none, LemmaDB runs it once, before it reads the tables of the statement around it. Otherwise it is asked for each row, and what it gave is remembered for the same values. Tie it to the row by an equation, as `country = c.code` does. Then its rows are found with an index or a hash table, and without one, every row of the one table is compared with every row of the other.
+
+Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
 
 `UNION` gives the rows of several queries, `INTERSECT` those that are in both of two, and `EXCEPT` those of the first that aren't in the second:
 
@@ -335,16 +341,16 @@ Each of these is refused by name:
 | Refused | What to do instead |
 |---|---|
 | `ALTER TABLE city ADD COLUMN mayor text` | Make a new table, copy the rows with `INSERT … SELECT`, and drop the old one |
-| `SELECT * FROM country c WHERE EXISTS (SELECT 1 FROM city WHERE country = c.code)` | `WHERE code IN (SELECT country FROM city)` |
-| `SELECT code, (SELECT count(*) FROM city WHERE country = c.code) FROM country c` | `SELECT c.code, count(city.id) FROM country c LEFT JOIN city ON city.country = c.code GROUP BY c.code` |
-| `SELECT * FROM city WHERE id = ANY (SELECT 1)` | `IN` |
+| `SELECT * FROM city WHERE id = ANY ('{1,2}')` | `id IN (1, 2)` |
+| `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
+| `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and `gen_random_uuid()` |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT DISTINCT ON (country) * FROM city` | `GROUP BY` with `min` or `max` |
 | `SELECT * FROM city RIGHT JOIN country ON true` | `LEFT JOIN` with the tables the other way round |
 | `SELECT * FROM city JOIN country USING (name)` | `ON` |
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
-| `UPDATE city SET people = 0 FROM country` | Look up the keys first |
+| `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)` |
 | `SAVEPOINT one` | A transaction for each step, if one can stand without the next |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
@@ -389,11 +395,12 @@ These run, and do something else than in PostgreSQL:
 | Two transactions that make a table with the same name at the same time | The second fails with `23505`, for a duplicate key in PostgreSQL's own catalog | The second fails with `42P07`, since the table exists |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
+| An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
 | An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it |
-| An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right |
+| An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
 | An error inside a subquery in `FROM`, in a row or a column that the query around it doesn't use | Often isn't met, since only what is used is worked out | Ends the statement |
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
 | `pg_typeof(x)` | Gives a `regtype` | Gives a `text` |
@@ -412,8 +419,8 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
-| Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION` or in an `IN` gives counts in any case | 1 GiB |
-| Pairs of rows that the equations of a join leave | 1 billion |
+| Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION` or in an `IN` gives counts in any case, and so do the rows that a subquery keeps to run again | 1 GiB |
+| Pairs of rows that the equations in the joins and subqueries of a statement leave | 1 billion |
 | Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |
 | Keys and checks of a table | 1600 |

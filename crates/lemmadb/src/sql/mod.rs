@@ -10,6 +10,7 @@
 //! | `bind` | Names and types: which column is meant, and which operation of which type |
 //! | `eval` | What an expression gives for a row |
 //! | `select` | Queries: joins, groups, order, and which index helps |
+//! | `subquery` | What a subquery gets from the query around it, and when it runs |
 //! | `run` | Changes of rows, and what happens if another transaction is in the way |
 //! | `catalog` | What tables and indexes there are |
 //! | `check` | Whether the catalog fits the engine's tables |
@@ -28,6 +29,7 @@ mod print;
 mod run;
 mod select;
 mod settings;
+mod subquery;
 pub mod types;
 
 use crate::store::{CancelToken, Limits, Store, Turn};

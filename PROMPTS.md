@@ -14,7 +14,7 @@ is judged, and an issue first saves two people from doing the same.
 | [2](#2-interval) | The type `interval` | SQL |
 | [3](#3-an-index-on-any-numeric) | An index on a `numeric` without a scale | SQL |
 | [4](#4-add-column) | `ALTER TABLE .. ADD COLUMN` | SQL and storage |
-| [5](#5-correlated-subqueries) | Subqueries that use the query around them | SQL |
+| [5](#5-update-from) | `UPDATE .. FROM` and `DELETE .. USING` | SQL |
 | [6](#6-copy) | `COPY` | SQL and protocol |
 | [7](#7-passwords) | Passwords | Protocol |
 | [8](#8-for-update) | `SELECT .. FOR UPDATE` | SQL. The engine has the lock |
@@ -93,24 +93,23 @@ table with rows (23502), a crash test that kills the program during the statemen
 tables, and tests/sql/alter_table.sql with PostgreSQL's own answers. ./check and ./check postgres pass.
 ```
 
-## 5. Correlated subqueries
+## 5. UPDATE FROM
 
 ```text
-Read AGENTS.md. Let a subquery of LemmaDB use the columns of the query around it, as in
-SELECT name, (SELECT count(*) FROM pet WHERE pet.owner = person.id) FROM person, and in EXISTS and IN. Today
-`no_column` in crates/lemmadb/src/sql/bind.rs refuses such a name, and any other subquery runs once, while the
-names of the statement around it are settled.
+Read AGENTS.md. Let UPDATE take its values from other tables in LemmaDB, as in UPDATE city SET people = c.people
+FROM census AS c WHERE c.city = city.id, and let DELETE .. USING choose its rows in the same way. What can stand in
+the FROM of a SELECT can stand there too.
 
-What is hard: this one has an answer for each row around it. To run it for each is right and too slow, since it
-reads a table every time. So where an equation ties it to the outer row, read its table once and find the rows
-in a hash table, as a join does, or in an index. count(*) of no rows is 0 then, and max of them is NULL. An aggregate of
-nothing but outer columns belongs to the outer query, so SELECT (SELECT count(person.id)) FROM person has one
-row. A subquery can stand two levels below the table whose column it uses. If UPDATE has waited for a row under
-READ COMMITTED, the subquery is asked again about the row as it is then.
+What is hard: a row that goes with several others is changed once, and PostgreSQL doesn't say with which of them. So
+no test may depend on that. The statement sees nothing of what it writes, so the join has to be done before the first
+write, as `Stage` in crates/lemmadb/src/sql/subquery.rs does it for subqueries. If the statement has waited for a row
+under READ COMMITTED, it looks at that row as it is then, and joins it once more with the others as they were when
+the statement began. RETURNING can use the columns of all tables, and * gives those of the changed one first.
 
-Done means: these work in WHERE, in the select list, in HAVING, and in UPDATE and DELETE. 10,000 rows with 10,000
-in the subquery take less than a second, statement_timeout ends one that takes long, tests/sql/subqueries.sql has
-PostgreSQL's own answers, and tests/random_statements.py makes such queries. ./check and ./check postgres pass.
+Done means: an index or a hash table finds the pairs, and EXPLAIN shows it. 100,000 rows that each get a value from
+another table take less than twice as long as the join in a SELECT and an UPDATE without one together.
+tests/random_statements.py and tests/random_schedules.py have such statements, and tests/sql/update_from.sql has
+PostgreSQL's own answers, with 42712 for a name that is there twice. ./check and ./check postgres pass.
 ```
 
 ## 6. COPY

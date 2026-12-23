@@ -68,7 +68,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement runs at a time |
-| **Not yet** | `ALTER TABLE`, foreign keys, correlated subqueries, `WITH`, window functions, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
+| **Not yet** | `ALTER TABLE`, foreign keys, `WITH`, window functions, `json`, savepoints, `SERIALIZABLE`, `pg_catalog` (so `\d` in `psql` and most ORMs' schema tools), passwords and TLS |
 
 Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
@@ -131,7 +131,7 @@ The Rattle compiler has proved every such line of the engine.
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 339 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 10,500 lines, and no proof covers those.
+about 12,000 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has

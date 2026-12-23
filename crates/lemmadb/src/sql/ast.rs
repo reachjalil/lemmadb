@@ -347,6 +347,8 @@ pub enum Node {
     Exists(Box<Select>),
     /// `IN (SELECT ...)`, or `NOT IN` if the flag is set
     InQuery(Box<Expr>, Box<Select>, bool),
+    /// `x < ANY (SELECT ...)`, or ALL if the flag is set
+    AnyQuery(Binary, Box<Expr>, Box<Select>, bool),
 }
 
 /// `WHEN test THEN value`
