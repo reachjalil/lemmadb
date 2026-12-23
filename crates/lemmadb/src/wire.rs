@@ -599,6 +599,8 @@ impl<'a> Session<'a> {
         // The first answer has these, unless there is only an error.
         put_notices(&mut self.client.out, &mem::take(&mut self.sql.notices));
         if answers.is_empty() && done.is_ok() {
+            // The client hears next that no transaction is open, so what it did before without a Sync is committed.
+            self.sql.sync()?;
             message(&mut self.client.out, b'I', |_| {});
         }
         for answer in answers {

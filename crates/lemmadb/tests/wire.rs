@@ -1280,6 +1280,21 @@ fn an_empty_statement_leaves_the_work_as_it_is() {
     }
 }
 
+/// A client that hears that no transaction is open can leave, and what it did stays.
+#[test]
+fn ready_for_query_is_true_without_a_sync_too() {
+    let address = server();
+    Client::connect(address).query("CREATE TABLE behind (id int)");
+    for sql in ["", ";", "SELECT 1", "SELECT 1; SELECT 2"] {
+        let mut client = Client::connect(address);
+        client.query("DELETE FROM behind");
+        let answers = client.ask(&[run("INSERT INTO behind VALUES (1)", &[]), query(sql)]);
+        // PostgreSQL 18 leaves the transaction open behind a query of one statement or none.
+        let count = if answers.last().unwrap() == "Z I" { "D 1" } else { "D 0" };
+        assert_eq!(Client::connect(address).query("SELECT count(*) FROM behind")[1], count, "{sql:?} {answers:?}");
+    }
+}
+
 #[test]
 fn wrong_messages_are_named() {
     let mut client = Client::connect(server());
