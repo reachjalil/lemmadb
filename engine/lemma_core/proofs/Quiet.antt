@@ -3,9 +3,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod Quiet ⦃this_target : ThisTarget⦄ where
 
 use Rattle.lemma_core.crate.needs as needs
-from Rattle.lemma_core.specs use Brings, find, ids, is_some, snapshot_of, table_at, visible
+from Rattle.lemma_core.specs use Brings, find, ids, is_some, snapshot_of, table_at
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
 from Rattle.lemma_core.specs.Lemmas.Quiet use got_hot, got_nowhere, got_quiet, got_unseen
+from Rattle.lemma_mvcc.specs use visible
 from std.Bool use false, true
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
