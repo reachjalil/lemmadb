@@ -169,12 +169,13 @@ so write skew is possible. There is no SERIALIZABLE.
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
 LemmaDB isn't the only database in Rattle. We read the others on 22 December 2026 and ran none of them, so this is what their
-sources and their authors say. [rattleDB](https://github.com/Dampish0/rattledb) speaks PostgreSQL's protocol too and takes far
+sources and their authors say. [Databases in Rattle](https://lemmadb.com/databases-in-rattle) has more about each, with links to
+the lines that we read. [rattleDB](https://github.com/Dampish0/rattledb) speaks PostgreSQL's protocol too and takes far
 more of its SQL, and its README says that the whole program is proved memory safe.
 [Stele](https://github.com/larsgart/stele) is a key-value store with proofs that LemmaDB still lacks, about the code that
 changes the file on the disk. [JomoDB_rattle](https://github.com/ryogrid/JomoDB_rattle) is one too, with every contract proved.
-[QEDB](https://github.com/relationalproof/qedb) and [RattleSQL](https://github.com/RattleSQL/RattleSQL) have proofs about small
-parts of an SQL database and of a reader for SQLite's files. LemmaDB's theorems are about whole histories of transactions:
+[QEDB](https://github.com/relationalproof/qedb) and [RattleSQL](https://github.com/RattleSQL/RattleSQL) have proofs about parts
+of an SQL database and of a reader for SQLite's files. LemmaDB's theorems are about whole histories of transactions:
 what one of them sees while others run, and what is left when the log is cut.
 
 ## Who makes it

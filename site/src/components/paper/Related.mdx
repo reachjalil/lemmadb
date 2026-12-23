@@ -17,13 +17,14 @@ compiler that people use. Verus checks Rust code against contracts with an autom
 another judge, AnTT, which is a proof checker for cubical type theory <Cite id="cubical" />.
 
 **Databases in Rattle.** Others have begun one too. We read them on 22 December 2026 and ran none of them, so this is what their
-sources and their authors say.
+sources and their authors say. [A page of the site](/databases-in-rattle) has more about each, with links to the lines that we read.
 Stele is a key-value store in one file, and it is ahead of LemmaDB on the way to the disk. Its proofs are about the code that changes the file:
 whenever a crash comes, the file holds the old state or the new one, on a disk that may keep any part of what wasn't flushed <Cite id="stele" />.
 rattleDB is a server that takes far more of PostgreSQL's SQL than LemmaDB. Its README says that the whole program is proved memory safe,
 which says nothing about right answers <Cite id="rattledb" />. QEDB keeps one table in a tree with a log, and has contracts for 31 small
 functions about its pages, its log records and its arithmetic <Cite id="qedb" />.
-RattleSQL reads SQLite's files. Its decoder of row numbers is proved, and so are selected contracts of its storage <Cite id="rattlesql" />.
+RattleSQL reads SQLite's files. Its decoder of SQLite's numbers of variable length is proved, and so are selected contracts of its storage
+<Cite id="rattlesql" />. These two and JomoDB_rattle also build their programs with proofs on, and such a build needs a proof of memory safety.
 JomoDB_rattle is a key-value store whose contracts are all proved, down to its system calls, and it publishes the log of that build. It also has
 theorems about recovery and rollback, over a model whose tie to the code isn't proved <Cite id="jomodb" />. {code.covers === 'Nothing yet' && 'All five have proofs about code, and LemmaDB has none yet. '}LemmaDB's
 theorems are about whole histories of transactions: what one of them sees while others run, and what of them is left when the log is cut.
