@@ -455,6 +455,11 @@ fn numbers_stay_in_their_type_or_are_refused() {
         ("1e300::float8 * 1e300::float8", "22003 value out of range: overflow"),
         ("1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
         ("1 + 1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
+        ("1 % 1.5", "0A000 the type numeric is not supported by LemmaDB yet"),
+        ("1.5 % NULL", "0A000 the type numeric is not supported by LemmaDB yet"),
+        ("2::float8 % 1.5", "42883 operator does not exist: double precision % numeric"),
+        ("coalesce(true, 1.5)", "42804 COALESCE types boolean and numeric cannot be matched"),
+        ("CASE WHEN true THEN true ELSE 1.5 END", "42804 CASE types numeric and boolean cannot be matched"),
     ] {
         assert_eq!(error(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
     }

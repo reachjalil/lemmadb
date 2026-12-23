@@ -682,7 +682,12 @@ impl<'a> Binder<'a> {
             kinds => kinds,
         };
         let (op, kind, wanted) = match (how, kinds.0, kinds.1) {
-            (Binary::Modulo, Float8, _) | (Binary::Modulo, _, Float8) => return Err(missing()),
+            // PostgreSQL has this for a numeric, and not for a double precision.
+            (Binary::Modulo, Float8, _) | (Binary::Modulo, _, Float8) => {
+                let error = missing();
+                settle_decimals(&mut [left, right])?;
+                return Err(error);
+            }
             (_, one, other) if is_number(one) && is_number(other) => {
                 let kind = if widens(one, other) { other } else { one };
                 (Op::Math(how, kind), kind, kind)
@@ -715,8 +720,9 @@ impl<'a> Binder<'a> {
                 (Unknown, other) => other,
                 (one, other) if widens(other, one) => one,
                 (one, other) if widens(one, other) => other,
-                (one, other) => {
-                    let types = format!("{} and {}", one.name(), other.name());
+                (one, _) => {
+                    let first = args.iter().find(|arg| arg.kind == one).unwrap_or(arg);
+                    let types = format!("{} and {}", first.type_name(), arg.type_name());
                     return Err(Error::new("42804", format!("{what} types {types} cannot be matched")).at(arg.at));
                 }
             };
