@@ -95,13 +95,16 @@ money came or went, there is no result.
   around it, such as the protocol, goes on at the same time. So in the first published result 16 clients of the server
   read 2.7 times as much as one, and with PostgreSQL 4 times. Inside one program 16 threads read less than one alone.
   One long query makes everybody wait. PostgreSQL and SQLite use all processors for reads.
-- **A statement waits for the commits of others that are still on their way to the disk**, since it may have seen
-  them. PostgreSQL shows a commit to others only once it is there. So with 16 clients both updates of a transfer
-  can wait for a flush, and then its `COMMIT` waits for another.
+- **Some answers wait for a commit of others that is still on its way to the disk.** A query outside a transaction
+  shows what the disk has already, so it waits for nothing. But a transaction that has written sees the newest state.
+  If the rows of an answer aren't on the disk yet, the answer waits for that flush, also if the transaction has
+  changed them itself. PostgreSQL shows a commit to others only once it is there. When the first results were measured,
+  every statement waited for the commits before it, so both updates of a transfer could wait for a flush, and then its
+  `COMMIT` for another.
 - **Its log grew with each commit** when the first result was measured, and the file system had to write down the new
   length too. PostgreSQL writes into files that it made beforehand, and SQLite goes back to the beginning of its log
   once all of it is in the database's file. How much that is depends on the machine: compare `flush_us` with
-  `flush_within_us`. LemmaDB now makes room for 64 KiB at a time, and no result here has that yet.
+  `flush_within_us`. LemmaDB now makes room for 64 KiB at a time, and the results since the second one have that.
 
 ## What isn't compared
 

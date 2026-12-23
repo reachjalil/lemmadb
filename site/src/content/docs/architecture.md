@@ -59,7 +59,7 @@ Take `UPDATE account SET balance = balance - 30 WHERE id = 1`, sent by `psql`.
 2. **Take a turn.** The engine does one thing at a time, so a session takes its turn for each statement. It lets go while it waits for another transaction or for the disk.
 3. **Find the rows.** The transaction has a snapshot, which says whose changes it sees. Here the index of the primary key leads to the row. Where no index helps, the engine reads the whole table.
 4. **Write new versions.** The engine keeps the old version of the row for those who can still see it, and adds the new one behind it. If another open transaction has changed the row, this one waits.
-5. **Commit.** The engine appends one frame with all that the transaction did to its log, and from then on others see the new version. `store` writes the frame to the disk and waits until the disk says that it is there. Only then does the client hear `UPDATE 1`.
+5. **Commit.** The engine appends one frame with all that the transaction did to its log, and from then on others who write see the new version. `store` writes the frame to the disk and waits until the disk says that it is there. Only then does the client hear `UPDATE 1`, and those who only read see the new version.
 
 Without a `BEGIN`, a statement is a transaction of its own and all five steps happen. After a `BEGIN`, step 5 waits for the `COMMIT`.
 

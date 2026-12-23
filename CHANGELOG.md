@@ -37,6 +37,8 @@ of those before it, from 0.1.0 on.
 - **VACUUM**, also when LemmaDB runs it by itself, no longer compares all old versions of a row with each other. When a
   transaction had changed an indexed column of one row 100,000 times, its COMMIT took five minutes in 0.1.0. With all
   its updates it takes a second now.
+- **Many clients**: a SELECT outside a transaction shows what is on the disk already, so it never waits for it. In a
+  transaction most answers wait only if they tell of something that isn't there yet.
 - **Repairs**: a file `log` with nothing in it, as a copy to a full disk can leave it, is refused now, and stays as it is.
   0.1.0 opened a new database in its place. And an empty query commits what a pipeline has done before it. 0.1.0 said
   that no transaction was open, while the rows weren't committed yet.

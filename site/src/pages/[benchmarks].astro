@@ -197,10 +197,11 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
             )}
             {manyCommits.length > 0 && (
               <li>
-                <b>Several clients that commit, beside PostgreSQL.</b> {grew && 'A flush of LemmaDB’s had a new length to store here too.'} A
-                statement waits for the commits of others that are still on their way to the disk, since it may have seen them. So
-                each update of a transfer can wait for a flush, and then its <code>COMMIT</code> waits for another. PostgreSQL
-                shows a commit to others only once it is on the disk.
+                <b>Several clients that commit, beside PostgreSQL.</b> {grew && 'A flush of LemmaDB’s had a new length to store here too.'} When
+                this was measured, a statement waited for the commits of others that were still on their way to the disk, since it
+                could have seen them. So each update of a transfer could wait for a flush, and then its <code>COMMIT</code> waited
+                for another. PostgreSQL shows a commit to others only once it is on the disk. LemmaDB now lets an answer wait only
+                for what it depends on, and that isn’t measured here.
               </li>
             )}
             {inTurn.length > 0 && (

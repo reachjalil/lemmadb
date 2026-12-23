@@ -565,8 +565,8 @@ fn a_database_stops_when_its_folder_is_gone() {
     }
 }
 
-/// Others can see a commit that is still on its way to the disk. Whatever they learn from it, an error too,
-/// has to wait as long as the commit itself.
+/// While a commit is on its way to the disk, whoever only reads doesn't see it yet. Whatever others learn from it,
+/// an error too, has to wait as long as the commit itself.
 #[test]
 fn nobody_hears_of_a_commit_before_it_is_durable() {
     let log = Watched::default();
@@ -590,18 +590,22 @@ fn nobody_hears_of_a_commit_before_it_is_durable() {
             scope.spawn(move || hear(sql, db.connect().run(sql).map(|done| done.last().unwrap().tag.clone())));
         }
         scope.spawn(|| hear("prepare", db.connect().prepare("SELECT n FROM t", &[]).map(|_| "done".to_string())));
+        for _ in (0..10_000).take_while(|_| answers.lock().unwrap().len() < 3) {
+            thread::sleep(Duration::from_millis(1));
+        }
         thread::sleep(Duration::from_millis(50));
         early = answers.lock().unwrap().clone();
         log.states().held = false;
     });
-    assert!(early.is_empty(), "{early:?}");
+    early.sort();
+    assert_eq!(early, ["BEGIN; SELECT n FROM t: SELECT 0", "SELECT n FROM t: SELECT 0", "prepare: done"]);
     let mut answers = answers.into_inner().unwrap();
     answers.sort();
     let all = [
-        "BEGIN; SELECT n FROM t: SELECT 1",
+        "BEGIN; SELECT n FROM t: SELECT 0",
         "DELETE FROM t WHERE n > 1: DELETE 0",
         "INSERT INTO t VALUES (1): 23505",
-        "SELECT n FROM t: SELECT 1",
+        "SELECT n FROM t: SELECT 0",
         "prepare: done",
     ];
     assert_eq!(answers, all);

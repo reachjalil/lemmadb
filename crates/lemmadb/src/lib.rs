@@ -17,7 +17,7 @@
 //! |---|---|
 //! | [`lemmadb_core`] | The engine: rows, snapshots, locks, indexes, log and recovery. Its design is checked by machine. |
 //! | [`log`] | Puts the engine's log on disk |
-//! | `store` | Lets several sessions share one engine, and answers nobody before the log is durable |
+//! | `store` | Lets several sessions share one engine, and holds back each answer until what it rests on is durable |
 //! | `tables` | Who writes to which table, who has closed one, and who waits for whom |
 //! | [`sql`] | Turns SQL text into calls of the engine |
 //! | [`wire`] | Speaks PostgreSQL's protocol, for `psql` and ordinary drivers |
