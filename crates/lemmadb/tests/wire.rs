@@ -818,7 +818,7 @@ fn a_name_that_loses_its_end_gets_a_notice() {
     let cuts = [notice(&upper.to_lowercase(), &upper[1..].to_lowercase()), notice(&long, &short)];
     let sql = format!("CREATE TABLE {upper} (\"{long}\" int)");
     assert_eq!(client.query(&sql), [&cuts[0], &cuts[1], "C CREATE TABLE", "Z I"]);
-    let twice = format!("E ERROR 42P07 relation \"{}\" already exists", &upper[1..].to_lowercase());
+    let twice = format!("E ERROR 42P07 relation \"{}\" already exists", upper[1..].to_lowercase());
     assert_eq!(client.query(&sql), [&cuts[0], &cuts[1], &twice, "Z I"]);
     // The protocol says it once for each text and not for each run.
     let select = format!("SELECT 1 AS \"a\"\"{long}\"");
