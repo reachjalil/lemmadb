@@ -468,7 +468,7 @@ These run, and do something else than in PostgreSQL:
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
 | `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
 | `ALTER TABLE` or `CREATE INDEX` in a `REPEATABLE READ` transaction, after the table or its rows have changed since the transaction began, also by its own statements | Works | Is refused with `0A000` |
-| An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, after a `TRUNCATE`, or an `ALTER TABLE` that writes the rows again, since the transaction began | Works, but the rows from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
+| An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, if another one has emptied the table with `TRUNCATE` since it began, or has [written all rows of it again](#changing-tables), as a `CREATE INDEX` with other statements in its transaction does | Works, but after a `TRUNCATE`, or if PostgreSQL has written the rows again too, those from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
 | `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
 | What a statement gives notice of before it fails, such as `ALTER TABLE city DROP COLUMN IF EXISTS a, DROP COLUMN b` | Comes before the error | Doesn't come |
 | A table that somebody makes after a `REPEATABLE READ` transaction has begun | Is there, and empty | Isn't there. Its name is taken all the same, so `CREATE TABLE IF NOT EXISTS` fails with `42P07` |
@@ -479,7 +479,7 @@ These run, and do something else than in PostgreSQL:
 | An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
-| `DEALLOCATE`, `CLOSE ALL` or `DISCARD TEMP` as the first statement of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
+| `CLOSE ALL` or `DISCARD TEMP` as the first statement of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
 | A `SELECT` from `pg_catalog` or `information_schema` in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for [each Tab](/docs/connect#with-psql) |
 | An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it |
 | An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
@@ -494,10 +494,9 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 
 | What | How much |
 |---|---|
-| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
+| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a number, a short text and another number, whose log had 63 MB, took 590 MB at a start and 1.1 GB at a `VACUUM` |
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, and a few for each new row whose key is taken, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB, also for what [writes all rows of a table again](#changing-tables) |
-| Changes of one row in one transaction | As many as you like, but each one has to pass those before it. On a laptop 10,000 of them took 2 seconds, and 13 with an index on the changed column. 11 of these were the `COMMIT`, and everybody waits for that |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |

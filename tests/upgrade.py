@@ -26,7 +26,8 @@ from random_statements import Step, Writer
 from servers import ROOT, LemmaDB, lemmadb_program
 
 LOGS = ROOT / "crates/lemmadb/tests/logs"
-REFUSED = "0A000"
+# An earlier version refuses what it doesn't know by name, or takes it for a mistake in the syntax.
+UNKNOWN = ("0A000", "42601")
 UNREADABLE = "can't be read by this version of LemmaDB"
 
 
@@ -90,7 +91,7 @@ def play(seed, old, new):
     old.kill()
     old.start()
     for step in steps[:half]:
-        if old.ask(step)[-1].outcome == REFUSED:
+        if old.ask(step)[-1].outcome in UNKNOWN:
             newer.append(step)
     log = old.log()
     old.go_on_with(log)
@@ -98,7 +99,7 @@ def play(seed, old, new):
     compare_content(old.content(), new.content(), f"Seed {seed}, after the old one was killed")
     for step in steps[half:]:
         one = old.ask(step)
-        if one[-1].outcome == REFUSED:
+        if one[-1].outcome in UNKNOWN:
             newer.append(step)
             new.ask(Step("SELECT 1 / 0"))  # If a transaction is open, it has failed in the old one, and has to here too.
         else:
