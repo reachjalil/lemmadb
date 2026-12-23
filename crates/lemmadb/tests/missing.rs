@@ -106,7 +106,6 @@ SELECT width_bucket(5, '{1,3}')
 SELECT 1 FROM t WHERE generate_subscripts('{1}'::int[], 1) = 1
 INSERT INTO t (a.b) VALUES (1)
 SELECT 1 OPERATOR(mine.+) 2
-SELECT a.t.a.b FROM t
 SELECT * FROM extensions.f(1)
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
 SELECT substring('abc' FROM '2' FOR '3')

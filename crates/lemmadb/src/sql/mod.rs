@@ -261,7 +261,7 @@ impl Connection {
     /// The statements of a text
     fn read(&mut self, sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
         self.notices.clear();
-        let statements = parse::parse_with_notices(sql, &mut self.notices);
+        let statements = parse::parse_in(&self.login.database, sql, &mut self.notices);
         self.settings.filter(&mut self.notices);
         statements.map_err(|error| self.refused(sql, error))
     }

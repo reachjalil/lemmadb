@@ -356,6 +356,117 @@ SELECT pg_catalog.current_date;
 ERROR:  42P01: missing FROM-clause entry for table "pg_catalog"
 LINE 1: SELECT pg_catalog.current_date;
                ^
+-- In front of a schema the name of the database can stand, and no other one. dbt writes its tables like this.
+CREATE TABLE postgres.public.c (a int CHECK (postgres.public.c.a > 0), b postgres.pg_catalog.int4);
+INSERT INTO "postgres"."public"."c" VALUES (1, 2), (2, 3) RETURNING "postgres"."public"."c"."a";
+ a 
+---
+ 1
+ 2
+(2 rows)
+
+SELECT postgres.public.c.b, postgres.public.c.*, public.c.a, c.a FROM postgres.public.c ORDER BY postgres.public.c.a;
+ b | a | b | a | a 
+---+---+---+---+---
+ 2 | 1 | 2 | 1 | 1
+ 3 | 2 | 3 | 2 | 2
+(2 rows)
+
+SELECT postgres.pg_catalog.lower('A'), postgres.pg_catalog.count(*) FROM t WHERE EXISTS
+  (SELECT 1 FROM c AS t WHERE t.a = postgres.public.t.id);
+ lower | count 
+-------+-------
+ a     |     2
+(1 row)
+
+UPDATE postgres.public.c SET b = postgres.public.c.b + 1 WHERE postgres.public.c.a = 1 RETURNING postgres.public.c.*;
+ a | b 
+---+---
+ 1 | 3
+(1 row)
+
+DELETE FROM postgres.public.c WHERE postgres.public.c.a = 2;
+CREATE INDEX c_b ON postgres.public.c (b);
+ALTER TABLE postgres.public.c RENAME TO d;
+TRUNCATE postgres.public.d;
+DROP INDEX postgres.public.c_b;
+DROP TABLE postgres.public.d;
+DROP TABLE IF EXISTS postgres.public.d;
+NOTICE:  00000: table "d" does not exist, skipping
+SELECT * FROM postgres.public.d;
+ERROR:  42P01: relation "public.d" does not exist
+LINE 1: SELECT * FROM postgres.public.d;
+                      ^
+SELECT postgres.public.t.id FROM t AS a;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT postgres.public.t.id FROM t AS a;
+               ^
+HINT:  Perhaps you meant to reference the table alias "a".
+SELECT postgres.nothing.t.id FROM t;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "t"
+LINE 1: SELECT postgres.nothing.t.id FROM t;
+               ^
+DETAIL:  There is an entry for table "t", but it cannot be referenced from this part of the query.
+SELECT postgres.public.t.x FROM t;
+ERROR:  42703: column t.x does not exist
+LINE 1: SELECT postgres.public.t.x FROM t;
+               ^
+SELECT * FROM shop.public.t;
+ERROR:  0A000: cross-database references are not implemented: "shop.public.t"
+LINE 1: SELECT * FROM shop.public.t;
+                      ^
+SELECT * FROM "Postgres".public.t;
+ERROR:  0A000: cross-database references are not implemented: "Postgres.public.t"
+LINE 1: SELECT * FROM "Postgres".public.t;
+                      ^
+SELECT shop.public.t.id FROM t;
+ERROR:  0A000: cross-database references are not implemented: shop.public.t.id
+LINE 1: SELECT shop.public.t.id FROM t;
+               ^
+SELECT shop.public.t.* FROM t;
+ERROR:  0A000: cross-database references are not implemented: shop.public.t.*
+LINE 1: SELECT shop.public.t.* FROM t;
+               ^
+SELECT shop.pg_catalog.lower('A');
+ERROR:  0A000: cross-database references are not implemented: shop.pg_catalog.lower
+LINE 1: SELECT shop.pg_catalog.lower('A');
+               ^
+INSERT INTO shop.public.t VALUES (1);
+ERROR:  0A000: cross-database references are not implemented: "shop.public.t"
+LINE 1: INSERT INTO shop.public.t VALUES (1);
+                    ^
+UPDATE shop.public.t SET n = 1;
+ERROR:  0A000: cross-database references are not implemented: "shop.public.t"
+LINE 1: UPDATE shop.public.t SET n = 1;
+               ^
+DELETE FROM shop.public.t;
+ERROR:  0A000: cross-database references are not implemented: "shop.public.t"
+LINE 1: DELETE FROM shop.public.t;
+                    ^
+CREATE TABLE shop.public.x (a int);
+ERROR:  0A000: cross-database references are not implemented: "shop.public.x"
+LINE 1: CREATE TABLE shop.public.x (a int);
+                     ^
+SELECT * FROM a.shop.public.t;
+ERROR:  42601: improper qualified name (too many dotted names): a.shop.public.t
+LINE 1: SELECT * FROM a.shop.public.t;
+                      ^
+SELECT a.shop.public.t.id FROM t;
+ERROR:  42601: improper qualified name (too many dotted names): a.shop.public.t.id
+LINE 1: SELECT a.shop.public.t.id FROM t;
+               ^
+SELECT a.shop.public.t.* FROM t;
+ERROR:  42601: improper qualified name (too many dotted names): a.shop.public.t.*
+LINE 1: SELECT a.shop.public.t.* FROM t;
+               ^
+SELECT shop.public.t.;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT shop.public.t.;
+                             ^
+SELECT shop.public.;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT shop.public.;
+                           ^
 -- A definition keeps its meaning.
 CREATE TABLE c (a int CHECK (public.c.a > 0) DEFAULT pg_catalog.length('abc'), CHECK (c.a < 10));
 INSERT INTO c VALUES (0);

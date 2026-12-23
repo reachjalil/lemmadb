@@ -208,6 +208,8 @@ All tables are in the schema `public`. Its name can stand in front of a table's,
 SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 ```
 
+In front of `public` the name of the database can stand, as in `shop.public.city`. One statement can't reach another database.
+
 Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made, and this one can't be dropped.
 
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, behind `ARRAY`, and in `FROM`:

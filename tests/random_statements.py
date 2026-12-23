@@ -1393,7 +1393,8 @@ class Writer:
         self.can_ask = True
         before = self.with_queries() if self.some(0.15) else ""
         step = self.rng.choice(ways)()
-        step.sql = before + step.sql
+        # The name of the database can stand in front of any schema.
+        step.sql = re.sub(r"\bpublic\.", lambda _: "postgres." * self.some(0.1) + "public.", before + step.sql)
         self.can_ask, self.queries = False, []
         steps = [step]
         if extended:

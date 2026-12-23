@@ -172,12 +172,13 @@ pub(super) const SERIALS: [(&str, Type); 3] =
 
 /// All statements in a text, each with the byte offset where it starts.
 pub fn parse(sql: &str) -> Result<Vec<(usize, Statement)>, Error> {
-    Parser::new(sql).statements().map_err(|error| *error)
+    parse_in("", sql, &mut Vec::new())
 }
 
-/// Like `parse`, and also gives PostgreSQL's notice for each name that is too long, since it loses its end.
-pub(super) fn parse_with_notices(sql: &str, notices: &mut Vec<Error>) -> Result<Vec<(usize, Statement)>, Error> {
-    let mut parser = Parser::new(sql);
+/// Like `parse`, where names can have this database in front of them. It also gives PostgreSQL's notice for each name
+/// that is too long, since it loses its end.
+pub(super) fn parse_in(database: &str, sql: &str, notices: &mut Vec<Error>) -> Result<Vec<(usize, Statement)>, Error> {
+    let mut parser = Parser { database, ..Parser::new(sql) };
     let statements = parser.statements().map_err(|error| *error);
     for word in parser.words.iter().filter(|word| word.end - word.at > LONGEST) {
         let name = match word.kind {
@@ -275,6 +276,8 @@ fn once(is_first: bool, clause: &str, at: usize) -> Parsed<()> {
 
 struct Parser<'a> {
     sql: &'a str,
+    /// The name of the database
+    database: &'a str,
     words: Vec<Word<'a>>,
     /// Why the words end before the text does
     bad: Option<Error>,
@@ -291,7 +294,7 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn new(sql: &'a str) -> Parser<'a> {
         let (words, bad) = words(sql);
-        Parser { sql, words, bad, next: 0, depth: 0, height: 0, counts: false }
+        Parser { sql, database: "", words, bad, next: 0, depth: 0, height: 0, counts: false }
     }
 
     /// The word that far ahead, which is the end for whoever looks too far
@@ -413,28 +416,57 @@ impl<'a> Parser<'a> {
         self.name_in("public", Class::Name)
     }
 
+    /// How many names with points between them come next. A `*` can be the last one.
+    fn parts(&self) -> usize {
+        let is_part = |at| matches!(self.word(at).kind, Kind::Word | Kind::Quoted) || self.is_sign(at, "*");
+        1 + (0..).step_by(2).take_while(|at| self.is_sign(at + 1, ".") && is_part(at + 2)).count()
+    }
+
+    /// Goes behind the name of the database, if it stands in front of a name that has this many parts without it. Gives
+    /// the place where the whole name begins.
+    fn pass_database(&mut self, most: usize, quote: &str) -> Parsed<usize> {
+        let (at, count) = (self.at(), self.parts());
+        if count <= most || !self.is_name(Class::Name) {
+            return Ok(at);
+        }
+        let all: Vec<&str> = (0..count).map(|part| &self.word(2 * part).text[..]).collect();
+        let shown = all.join(".");
+        if count > most + 1 {
+            let message = format!("improper qualified name (too many dotted names): {shown}");
+            return stop(Error::new("42601", message).at(at));
+        }
+        if all[0] != self.database {
+            let message = format!("cross-database references are not implemented: {quote}{shown}{quote}");
+            return stop(Error::new("0A000", message).at(at));
+        }
+        self.next += 2;
+        Ok(at)
+    }
+
     /// A name that can have one of these schemas in front of it
     fn name_in(&mut self, schemas: &str, most: Class) -> Parsed<Name> {
-        let name = self.take_name(most)?;
+        // Only for a table PostgreSQL puts the name in quotes.
+        let at = self.pass_database(2, if schemas.starts_with("public") { "\"" } else { "" })?;
+        let name = Name { at, ..self.take_name(most)? };
         if !self.eat(".") {
             return Ok(name);
         }
         if schemas.split('|').all(|schema| schema != name.text) {
-            return stop(Error::unsupported("a schema other than public").at(name.at));
+            return stop(Error::unsupported("a schema other than public").at(at));
         }
         Ok(self.take_name(Class::Reserved)?.of(name))
     }
 
     /// The table in front of a column or of `*`, which can have a schema in front of it too
     fn owner(&mut self) -> Parsed<Option<Name>> {
+        let at = self.pass_database(3, "")?;
         let mut owner: Option<Name> = None;
         while self.is_sign(1, ".") && self.is_name(if owner.is_some() { Class::Reserved } else { Class::Name }) {
-            let name = self.take_name(Class::Reserved)?;
+            let name = Name { at, ..self.take_name(Class::Reserved)? };
             self.expect(".")?;
             owner = Some(match owner {
                 None => name,
-                Some(schema) if schema.schema.is_none() => name.of(schema),
-                Some(all) => return stop(Error::unsupported("a database in front of a schema").at(all.at)),
+                Some(schema) => name.of(schema),
             });
         }
         Ok(owner)
@@ -2439,7 +2471,7 @@ impl Parser<'_> {
 
     /// Whether a call comes next, also of a function with its schema
     fn opens_call(&self) -> bool {
-        self.is_sign(1, "(") || self.is_sign(1, ".") && self.is_sign(3, "(")
+        self.is_sign(2 * self.parts() - 1, "(")
     }
 
     /// Whether a type comes next, and then a text. The type can have numbers behind it, as in `varchar(2) 'abc'`.

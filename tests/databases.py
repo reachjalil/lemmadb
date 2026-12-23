@@ -90,6 +90,8 @@ def play_names(stage):
         stage.ask(name, "CREATE TABLE own (name text)", "INSERT INTO own VALUES (current_database())")
     for name in names:
         stage.ask(name, "SELECT name FROM own", "SELECT * FROM item")
+        front = '"{}".public.own'.format(name.replace('"', '""'))
+        stage.ask(name, f"SELECT {front}.name FROM {front}", "SELECT * FROM shop.public.own")
     stage.connect("cut", wide[1:])
     stage.ask("cut", "SELECT name FROM own")
     stage.connect("dev", "shop")

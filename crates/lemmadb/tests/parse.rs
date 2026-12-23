@@ -514,7 +514,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT * FROM other.t", 14, "a schema other than public"),
         ("SELECT 1, other.f(1)", 10, "a schema other than public"),
         ("SELECT 1::other.mood", 10, "a schema other than public"),
-        ("SELECT 1, a.b.c.d", 10, "a database in front of a schema"),
         ("SELECT count(a.b.*)", 17, "a row as a value"),
     ];
     for (sql, at, what) in missing {

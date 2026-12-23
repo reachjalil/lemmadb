@@ -88,6 +88,39 @@ SELECT public.count(1);
 SELECT public.uuid_generate_v4();
 SELECT pg_catalog.current_date;
 
+-- In front of a schema the name of the database can stand, and no other one. dbt writes its tables like this.
+CREATE TABLE postgres.public.c (a int CHECK (postgres.public.c.a > 0), b postgres.pg_catalog.int4);
+INSERT INTO "postgres"."public"."c" VALUES (1, 2), (2, 3) RETURNING "postgres"."public"."c"."a";
+SELECT postgres.public.c.b, postgres.public.c.*, public.c.a, c.a FROM postgres.public.c ORDER BY postgres.public.c.a;
+SELECT postgres.pg_catalog.lower('A'), postgres.pg_catalog.count(*) FROM t WHERE EXISTS
+  (SELECT 1 FROM c AS t WHERE t.a = postgres.public.t.id);
+UPDATE postgres.public.c SET b = postgres.public.c.b + 1 WHERE postgres.public.c.a = 1 RETURNING postgres.public.c.*;
+DELETE FROM postgres.public.c WHERE postgres.public.c.a = 2;
+CREATE INDEX c_b ON postgres.public.c (b);
+ALTER TABLE postgres.public.c RENAME TO d;
+TRUNCATE postgres.public.d;
+DROP INDEX postgres.public.c_b;
+DROP TABLE postgres.public.d;
+DROP TABLE IF EXISTS postgres.public.d;
+SELECT * FROM postgres.public.d;
+SELECT postgres.public.t.id FROM t AS a;
+SELECT postgres.nothing.t.id FROM t;
+SELECT postgres.public.t.x FROM t;
+SELECT * FROM shop.public.t;
+SELECT * FROM "Postgres".public.t;
+SELECT shop.public.t.id FROM t;
+SELECT shop.public.t.* FROM t;
+SELECT shop.pg_catalog.lower('A');
+INSERT INTO shop.public.t VALUES (1);
+UPDATE shop.public.t SET n = 1;
+DELETE FROM shop.public.t;
+CREATE TABLE shop.public.x (a int);
+SELECT * FROM a.shop.public.t;
+SELECT a.shop.public.t.id FROM t;
+SELECT a.shop.public.t.* FROM t;
+SELECT shop.public.t.;
+SELECT shop.public.;
+
 -- A definition keeps its meaning.
 CREATE TABLE c (a int CHECK (public.c.a > 0) DEFAULT pg_catalog.length('abc'), CHECK (c.a < 10));
 INSERT INTO c VALUES (0);
