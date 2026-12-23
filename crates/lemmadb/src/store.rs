@@ -31,9 +31,12 @@
 //!   numbers at its end.
 //! - COMMIT waits for its own bytes, and so for all before them. Without any it waits for nothing.
 //!
-//! The engine is behind a lock that readers share. How far the log is durable is behind a mutex of its own, on which
-//! everybody sleeps. Whoever wants both takes the engine first, and nobody waits for the engine while they have the
-//! mutex. A third one has what `sql` remembers, and it comes after the engine too.
+//! The engine is behind a lock that readers share. If others wait to have it alone, a read that begins later first lets
+//! one of them in. So sessions that read all the time leave room for those that write, and the other way round.
+//!
+//! Three mutexes come after the engine, and nobody waits for the engine while they have one. The first has what `sql`
+//! remembers. Then comes the one that says how far the log is durable, and on that everybody sleeps who waits for a flush
+//! or for another transaction. The last one is only for those who let somebody else go first.
 //!
 //! A shorter log needs a moment without any open transaction, and under a steady load none would come. So there is
 //! a gate where new transactions wait, for a second at most, while those that are open come to their end. The readers
@@ -51,7 +54,7 @@ use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -69,6 +72,13 @@ pub struct Recovered {
 
 pub struct Store {
     engine: RwLock<Engine>,
+    /// How many wait for the engine alone. A session that reads all the time would have it again before one of them is
+    /// awake, so whoever only reads first lets one of them in.
+    waiting: AtomicUsize,
+    /// Nobody asks for anything else while they have this.
+    aside: Mutex<Aside>,
+    /// Told when one of them has come in, if somebody sleeps until then
+    came_in: Condvar,
     /// Whoever wants both takes the engine first, and nobody waits for the engine while they have this.
     progress: Mutex<Progress>,
     /// Told each time that a transaction ends or the gate opens, and when nobody can go on
@@ -81,6 +91,15 @@ pub struct Store {
     failed: Condvar,
     /// What `sql` remembers about the content, so that it reads no definition twice
     pub kept: Mutex<Kept>,
+}
+
+/// Those who only read and let somebody go first
+#[derive(Default)]
+struct Aside {
+    /// How many have come in after they had to wait for the engine alone
+    let_in: u64,
+    /// How many sleep until the next one has
+    asleep: usize,
 }
 
 struct Engine {
@@ -303,7 +322,8 @@ impl Store {
         let progress = Progress { log: Some(log), is_next: false, durable: good, current: 0, broken: None };
         let (engine, progress, kept) = (RwLock::new(engine), Mutex::new(progress), Mutex::new(kept));
         let (ended, freed, flushed, failed) = Default::default();
-        let store = Store { engine, progress, ended, freed, flushed, failed, kept };
+        let (waiting, aside, came_in) = Default::default();
+        let store = Store { engine, waiting, aside, came_in, progress, ended, freed, flushed, failed, kept };
         Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
     }
 
@@ -313,10 +333,50 @@ impl Store {
 
     /// The engine for one session alone
     fn alone(&self) -> Held<'_> {
-        Held::Alone(self.engine.write().unwrap_or_else(|poisoned| {
+        // If it is free, nobody has to hear of this.
+        if let Ok(engine) = self.engine.try_write() {
+            return Held::Alone(engine);
+        }
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        let engine = self.engine.write().unwrap_or_else(|poisoned| {
             self.stopped();
             poisoned.into_inner()
-        }))
+        });
+        self.come_in();
+        Held::Alone(engine)
+    }
+
+    /// One of those who waited has the engine now.
+    fn come_in(&self) {
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+        let mut aside = self.aside.lock().unwrap_or_else(PoisonError::into_inner);
+        aside.let_in += 1;
+        self.wake_one(aside);
+    }
+
+    /// Waits until one of those who wait for the engine alone has it, if there are any. It is one and no more, or many
+    /// of them could keep the others out for ever.
+    fn step_aside(&self) {
+        if self.waiting.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut aside = self.aside.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = aside.let_in;
+        aside.asleep += 1;
+        let is_early = |aside: &mut Aside| aside.let_in == before && self.waiting.load(Ordering::Relaxed) > 0;
+        aside = self.came_in.wait_while(aside, is_early).unwrap_or_else(PoisonError::into_inner);
+        aside.asleep -= 1;
+        // One wakes the next. All of them at once would keep the processors from whoever has just come in.
+        self.wake_one(aside);
+    }
+
+    /// If nobody sleeps, this saves a call of the system.
+    fn wake_one(&self, aside: MutexGuard<'_, Aside>) {
+        let is_awaited = aside.asleep > 0;
+        drop(aside);
+        if is_awaited {
+            self.came_in.notify_one();
+        }
     }
 
     /// A panic in the middle of a change can leave half of it, so nobody may go on after one. One in a turn that shares
@@ -335,6 +395,7 @@ impl Store {
 
     /// Takes the engine together with others who only read.
     pub fn look(&self) -> Result<Turn<'_>, Error> {
+        self.step_aside();
         let held = self.engine.read().unwrap_or_else(|poisoned| {
             self.stopped();
             poisoned.into_inner()
@@ -1436,6 +1497,49 @@ mod tests {
         assert!(waits(&told));
         drop(progress);
         soon(&told);
+    }
+
+    /// Whether this comes true within a few seconds
+    fn is_soon(is_true: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !is_true() && Instant::now() < end {
+            thread::yield_now();
+        }
+        is_true()
+    }
+
+    #[test]
+    fn whoever_waits_for_the_engine_alone_says_so() {
+        let store = open(&Shared::default());
+        let read = store.look().unwrap();
+        let other = store.clone();
+        let writer = session(move || {
+            let _alone = other.enter().unwrap();
+            (other.waiting.load(Ordering::Relaxed), other.aside.lock().unwrap().let_in)
+        });
+        assert!(is_soon(|| store.waiting.load(Ordering::Relaxed) == 1));
+        assert!(waits(&writer), "somebody still reads");
+        drop(read);
+        assert_eq!(soon(&writer), (0, 1));
+    }
+
+    /// The engine is free here, as it is for a moment before one of those who wait for it is awake.
+    #[test]
+    fn a_read_lets_one_writer_in_and_no_more() {
+        let store = open(&Shared::default());
+        store.waiting.store(3, Ordering::Relaxed);
+        for left in [2, 1] {
+            let reads = [(); 3].map(|()| {
+                let other = store.clone();
+                session(move || other.look().map(|_| ()))
+            });
+            assert!(is_soon(|| store.aside.lock().unwrap().asleep == 3));
+            assert!(reads.iter().all(waits), "nobody has come in yet");
+            store.come_in();
+            assert_eq!(store.waiting.load(Ordering::Relaxed), left);
+            reads.iter().for_each(|read| soon(read).unwrap());
+            assert_eq!(store.aside.lock().unwrap().asleep, 0);
+        }
     }
 
     /// Whoever writes to the log next can get the engine from a session that has stopped in the middle of a change.

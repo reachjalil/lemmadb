@@ -92,10 +92,21 @@ money came or went, there is no result.
 - **It reads its whole log to open.** That takes longer the more there is, and rows that have changed count each
   time until LemmaDB writes a shorter log. PostgreSQL reads what was written since its last checkpoint.
 - **One statement at a time writes.** Statements that only read share the engine and run side by side, but one that
-  writes has it alone. So a write waits for a long query that is under way, and queries that come after that write can
-  wait too. PostgreSQL's readers and writers don't wait for each other. When the first results were measured, a query had
-  the engine alone as well. In the very first, 16 clients of the server read 2.7 times as much as one, and with PostgreSQL
-  4 times. Inside one program 16 threads read less than one alone.
+  writes has it alone. So a write waits for the queries that are under way, and a query that begins later waits until one
+  such write has had its turn. PostgreSQL's readers and writers don't wait for each other. [`beside.py`](beside.py)
+  measures that, and [two of GitHub's machines](https://github.com/reachjalil/lemmadb/actions/runs/51414492591) ran it on
+  December 23:
+  - One client changed one account after the other, and another one grouped all 100,000 accounts again and again.
+    LemmaDB made 31 and 45 changes in a second. Half of them took 32 and 21 ms or more, which is as long as one such
+    query. PostgreSQL made 4,947 and 5,718, and half of them took 0.2 ms at most. That query alone also ran three times
+    as often in PostgreSQL.
+  - 16 clients changed one account after the other, and another 16 read one after the other. LemmaDB made 13,894 and
+    22,053 changes in a second, and PostgreSQL 13,595 and 24,200. But LemmaDB did 15,313 and 20,935 reads beside them,
+    and PostgreSQL 33,134 and 85,222.
+
+  When the first results were measured, a query had the engine alone as well. In the very first, 16 clients of the
+  server read 2.7 times as much as one, and with PostgreSQL 4 times. Inside one program 16 threads read less than one
+  alone.
 - **Some answers wait for a commit of others that is still on its way to the disk.** A query outside a transaction
   shows what the disk has already, so it waits for nothing. But a transaction that has written sees the newest state.
   If the rows of an answer aren't on the disk yet, the answer waits for that flush, also if the transaction has
