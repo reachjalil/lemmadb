@@ -6,7 +6,9 @@
 
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source};
-use super::catalog::{Index, Kept, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters};
+use super::catalog::{
+    Index, Kept, Known, SCHEMA_HINT, SCHEMA_NAME, Table, next_value, number_at, rows_of, write_counters,
+};
 use super::eval::{Exp, internal, is_null, is_true};
 use super::select::{self, Condition, Query, columns_of, outputs, passes, under};
 use super::subquery::{Queries, Stage, Sub};
@@ -110,6 +112,8 @@ pub fn too_large() -> Error {
 pub struct Work<'a> {
     pub turn: Turn<'a>,
     pub store: &'a Store,
+    /// The tables that the session knows
+    pub known: Known,
     pub transaction: Transaction,
     pub context: Context,
     pub limits: Limits,
@@ -319,7 +323,7 @@ impl<'a> Work<'a> {
     pub fn new(
         store: &'a Store,
         turn: Turn<'a>,
-        transaction: Transaction,
+        (transaction, known): (Transaction, Known),
         context: Context,
         limits: Limits,
         is_alone: bool,
@@ -327,6 +331,7 @@ impl<'a> Work<'a> {
         Work {
             turn,
             store,
+            known,
             transaction,
             context,
             limits,
@@ -348,8 +353,16 @@ impl<'a> Work<'a> {
     /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         self.turn.read_definition(self.transaction.xid);
+        let last = self.turn.definitions(self.transaction.view()).filter(|_| !self.transaction.defines);
+        if let Some(table) = last.and_then(|last| self.known.since(last).get(&name.text)) {
+            return Ok(table.clone());
+        }
         let found = self.kept().table(self.turn.view(), self.transaction.xid, &name.text)?;
-        found.ok_or_else(|| no_relation(name))
+        let table = found.ok_or_else(|| no_relation(name))?;
+        if let Some(last) = last {
+            self.known.since(last).insert(name.text.clone(), table.clone());
+        }
+        Ok(table)
     }
 
     /// The rows of the catalog for the table with this name, once this transaction may write to it, or if it

@@ -100,6 +100,24 @@ pub fn row_named(db: &Db, xid: u64, name: &str) -> Option<(u64, Vec<Value>)> {
     db.index_scan(xid, SCHEMA, BY_NAME, &[Value::Text(name.into())])?.pop()
 }
 
+/// The tables that one session has looked up. It can take them from here as long as no definition changes.
+#[derive(Default)]
+pub struct Known {
+    /// When one was changed last, as a position in the log
+    at: u64,
+    tables: HashMap<String, Arc<Table>>,
+}
+
+impl Known {
+    /// What is known from this position on. All else is forgotten.
+    pub fn since(&mut self, at: u64) -> &mut HashMap<String, Arc<Table>> {
+        if self.at != at {
+            *self = Known { at, ..Known::default() };
+        }
+        &mut self.tables
+    }
+}
+
 impl Kept {
     /// The next value of a counter, if it has given one
     pub fn next(&self, db: &mut Db, counter: (usize, usize)) -> Option<i64> {
