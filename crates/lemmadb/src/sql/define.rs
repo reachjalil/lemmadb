@@ -8,7 +8,7 @@
 use super::ast::{
     Action, AlterTable, Check, ColumnDef, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Key, Name, Node,
 };
-use super::bind::{Binder, CASTS, DEFAULTS, is_system};
+use super::bind::{Binder, CASTS, is_system};
 use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, row_named, rows_of, text_at};
 use super::compact;
 use super::eval::{Exp, internal, is_null};
@@ -961,11 +961,12 @@ impl Work<'_> {
         if !matches!(kind, Type::Int2 | Type::Int4 | Type::Int8) {
             check_counts(&draft.table.columns[at], "another type than an integer")?;
         }
-        if let Some(default) = draft.table.columns[at].default.take() {
-            // It keeps its value, so it is worked out in the old type first.
-            let is_same = Binder::new(&[], self, DEFAULTS).expr(&default)?.kind == was;
-            let cast = |default| Expr { at: 0, node: Node::Cast(Box::new(default), was) };
-            draft.table.columns[at].default = Some(if is_same { default } else { cast(default) });
+        if let Some(default) = &mut draft.table.columns[at].default {
+            // It gives what it says, even if the old type had no room for that. Only a quoted literal has got its type
+            // from the column.
+            if matches!(default.node, Node::Text(_)) {
+                *default = Expr { at: 0, node: Node::Cast(Box::new(default.clone()), was.plain()) };
+            }
             self.default(&draft.table, at).map_err(|error| match error.code {
                 "42804" => {
                     let what = format!("cannot be cast automatically to type {}", kind.name());
