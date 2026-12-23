@@ -6,7 +6,7 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,279 lines of Rattle**.
-Beside them stand **26,639 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
+Beside them stand **24,744 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
 source of all eight parts of this engine against their contracts, and a whole program that links them. The SQL, the files
 and the network around the engine are tested, and not proved.
 [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
@@ -128,9 +128,8 @@ The Rattle compiler has proved every such line of the engine.
 ![Lines of Rattle, lines of definitions and proofs, and planted bugs for each part of the engine](docs/parts.svg)
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
-339 lines are about a small model
-of the disk, and no proof ties our code to it. The ordinary Rust around the engine has about 10,400 lines, and no proof
-covers those.
+339 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
+about 10,400 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets each of them too, and has

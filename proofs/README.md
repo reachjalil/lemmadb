@@ -15,20 +15,8 @@ sentence, the exact condition for it, and what it rests on.
 | trusted | Taken as given: Rattle and its checker, rustc and Rust's library, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
-The Rattle compiler has accepted the code of all 8 crates of the engine: lemma_row, lemma_key, lemma_mvcc, lemma_lock, lemma_index, lemma_wal, lemma_exec, lemma_core.
-[Its record](results/rattle.json) has the command, the compiler's checksum and our script's summary. It is about the source in
-`engine/`, and any change there makes it old. The first two [gaps](#known-gaps) say what it doesn't cover.
-The compiler ran on [GitHub's machine](https://github.com/reachjalil/lemmadb/actions/runs/51232814793), which keeps all that it printed for 90 days.
-
-It has also given its verdict on a whole program with all of them in it, [lemma_restart](../engine/lemma_restart/src/main.rt).
-This is the contract of its `main`, and [one of the claims](#recovery) says what that means:
-
-```rattle
-#![never_panics]
-fn main() -> u8
-    always io { specs.OnlyReads io.log }
-    ensures { result ≡ 0 }
-```
+Nothing is proved-code, because no Rattle compiler has accepted the engine as it is here. It runs only on
+x86-64 Linux with AVX2, where `python3 proofs/record.py rattle` would ask it.
 
 ## What was run
 
@@ -63,7 +51,6 @@ A declaration is a definition or a theorem.
 The proof checker came from [Rattle](https://github.com/anthropics/rattle) at 3237c1496bb7, and
 started with an empty cache, so that it took nothing on trust from an earlier run. It works out numbers,
 characters and strings by itself, which no proof covers.
-AnTT has a second kernel, in a program of its own. That has read each finished proof again, and accepted it.
 
 ## Rows
 
