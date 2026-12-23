@@ -5,8 +5,8 @@
 //! opens no file, starts no thread and reads no clock, so the same code runs under a program
 //! of its own, inside another server, or in a test that cuts the log at every byte.
 //!
-//! Every module here is generated from the Rattle source in `engine/`, where each function
-//! has a contract. `cargo` compiles the same statements without the contracts. So what you
+//! Every module here is generated from the Rattle source in `engine/`, where the functions
+//! have contracts. `cargo` compiles the same statements without the contracts. So what you
 //! run is tested, and not proved: see `proofs/README.md` for what each word covers.
 
 // The generated modules keep the statements of their source, which follows Rattle's style.
