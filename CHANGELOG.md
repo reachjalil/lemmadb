@@ -89,7 +89,8 @@ of those before it, from 0.1.0 on.
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
 - **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
-  after the next start another row could get the same numbers.
+  after the next start another row could get the same numbers. A server that can't write its log ends at once, also if
+  nobody reads what it says. Until now it could wait forever for room in the pipe behind its stderr.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0. Once the prepared statements
   and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one. Until now it

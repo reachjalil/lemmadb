@@ -204,7 +204,8 @@ fn end_with(db: &Database) {
             // The database is closed, since somebody has dropped it.
             return;
         }
-        complain(&format!("lemmadb: {}", failure.message));
+        // Nothing waits for this line, since a pipe that nobody reads can be full.
+        thread::spawn(move || complain(&format!("lemmadb: {}", failure.message)));
         // The clients that were at work hear of it first.
         thread::sleep(Duration::from_millis(200));
         process::exit(1);
@@ -326,6 +327,8 @@ fn count(number: usize, what: &str) -> String {
 mod tests {
     use super::*;
     use lemmadb::log::{Folder, Log};
+    use std::io::Read;
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
     use std::process::{Command, Stdio};
 
     /// A log in a folder that breaks off a VACUUM in the middle, as a mistake in LemmaDB would
@@ -367,19 +370,30 @@ mod tests {
         if let Ok(folder) = env::var(FOLDER) {
             return work_until_a_panic(&folder);
         }
-        for is_read in [true, false] {
-            let folder = env::temp_dir().join(format!("lemmadb-{}-panic-{is_read}", process::id()));
+        for way in ["read", "closed", "full"] {
+            let folder = env::temp_dir().join(format!("lemmadb-{}-panic-{way}", process::id()));
             let mut child = Command::new(env::current_exe().unwrap());
-            child.args(["--exact", "tests::a_panic_in_a_statement_ends_the_server", "--nocapture"]);
-            let mut child = child.env(FOLDER, &folder).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-            if !is_read {
-                child.stderr = None;
+            child.args(["--exact", "tests::a_panic_in_a_statement_ends_the_server"]);
+            let (mut ours, stderr) = UnixStream::pair().unwrap();
+            if way == "full" {
+                stderr.set_nonblocking(true).unwrap();
+                while (&stderr).write(b".").is_ok() {}
+                stderr.set_nonblocking(false).unwrap();
+            } else {
+                // Rust's own words about the panic go there too.
+                child.arg("--nocapture");
             }
-            let output = child.wait_with_output().unwrap();
+            child.env(FOLDER, &folder).stdout(Stdio::null()).stderr(OwnedFd::from(stderr));
+            let mut running = child.spawn().unwrap();
+            drop(child);
+            if way == "closed" {
+                ours = UnixStream::pair().unwrap().0;
+            }
             // A test that fails ends with status 101, and one that is fine with 0.
-            assert_eq!(output.status.code(), Some(1));
-            let said = String::from_utf8(output.stderr).unwrap();
-            assert_eq!(said.contains("lemmadb: a statement stopped in the middle"), is_read, "{said}");
+            assert_eq!(running.wait().unwrap().code(), Some(1), "{way}");
+            let mut said = String::new();
+            ours.read_to_string(&mut said).unwrap();
+            assert_eq!(said.contains("lemmadb: a statement stopped in the middle"), way == "read", "{said}");
             let db = Database::open(&folder).unwrap();
             assert_eq!(db.connect().run("SELECT count(*) FROM t").unwrap()[0].text(0, 0), Some("10".to_string()));
             drop(db);
