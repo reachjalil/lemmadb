@@ -1,4 +1,7 @@
 -- Any number of commits, starts, shorter logs, kills and power cuts, one after another, and what they can leave.
+--
+-- A log is only a list of bytes here. A shorter one can be any other list, and nothing says that it has the same rows.
+-- `Store` in lemma_core has the engine to these logs, and says what the program has to see to.
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Folder, Left, OnDisk, Shown, forgotten, on_disk
@@ -80,8 +83,9 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
       → length (take good (old_log_in seen)) < 2 ^ 64 → Runs (starts (some seen) good) before (Said Done) after
       → Reached after [ (length (take good (old_log_in seen)), take good (old_log_in seen)) ] true
 
-  -- A start on a file that has a log which no crash takes, wherever the file comes from. It can be a copy of another one,
-  -- or what a start on an old file has left that was killed (`Lemmas.Older.old_start_leaves`).
+  -- A start on a file that has a log which no crash takes, wherever the file comes from. It can be a copy of another
+  -- one, once that is on the disk, or what a start on an old file has left that was killed
+  -- (`Lemmas.Older.old_start_leaves`).
   Adopt : {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ}
       → before.log ≡ some file → Shown file seen → whole < 2 ^ 64 → whole ≤ length sure → Safe (whole, sure) file
       → length sure ≤ good → Enough (whole, take good (log_in seen)) file
@@ -92,7 +96,8 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
   -- lost of what was confirmed. But if it says `Done`, all that it has taken counts as confirmed, so the disk has to
   -- have what the start doesn't write again. `Lemmas.Confirming` says when it has: always if the start comes right
   -- after a power cut (`from_the_disk`), and always if it takes no more than what one write can have added to what was
-  -- confirmed (`within_one_write`).
+  -- confirmed (`within_one_write`). For the logs of an engine, that covers all but a start after a flush that failed
+  -- (`Lemmas.StoreStarts` in lemma_core).
   Start : {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
       {sure seen : List ℕ}
       → Reached before may false → before.log ≡ some file → Shown file seen
@@ -132,8 +137,8 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
       → Reached (on_disk found) may false
 
   -- The engine leaves out the last commit of a log, although it is whole and may be confirmed. It does that with one
-  -- half of a CREATE INDEX, which nobody has been told of. That it does it with nothing else isn't said here: it is up to
-  -- `half_an_index` in crates/lemmadb/src/sql/check.rs.
+  -- half of a CREATE INDEX, which nobody has been told of. That it does it with nothing else isn't said here: it is up
+  -- to `half_an_index` in crates/lemmadb/src/sql/check.rs.
   LeaveOut : {folder : Folder} {may : List Kept} {whole lsn : ℕ} {log payload : List ℕ}
       → Reached folder may false → AnyOf (λ it. it ≡ (whole, log ++ frame lsn payload)) may
       → whole ≤ length log → Reached folder ((whole, log) ∷ may) false

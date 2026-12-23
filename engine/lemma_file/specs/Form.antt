@@ -56,8 +56,8 @@ is_newer file =
     let digit = get_or file 7 0 in
     starts_with (take 7 FORM) file && (eqb digit 0x30 || (leb 0x32 digit && leb digit 0x39))
 
--- What a file is. Its first 20 bytes are enough to say it, and a file can have fewer. No crash leaves one with nothing in
--- it, but a copy that failed does. Taken for a new database, it would hide the loss.
+-- What a file is. Its first 20 bytes are enough to say it, and a file can have fewer. No crash leaves one with nothing
+-- in it, but a copy that failed does. Taken for a new database, it would hide the loss.
 abbrev pub kind : (file : List ℕ) → Kind
 kind file =
     cond (is_old file) Old
@@ -115,7 +115,8 @@ ROOM = 65536
 abbrev pub zeros_for : (end room : ℕ) → ℕ
 zeros_for end room = cond (ltb room end) ((end + (ROOM - 1)) / ROOM * ROOM - end) 0
 
--- The most that one write adds to the log: the 20 bytes before a commit, and 64 MiB
+-- The most that one write adds to the log: the 20 bytes before a commit, and 64 MiB. A start writes just as much again,
+-- and no more. So whatever makes a larger write possible, for example a commit in several pieces, has to count here.
 abbrev pub MOST : ℕ
 MOST = 67108884
 

@@ -3,21 +3,23 @@
 -- `Form` has the bytes of the file, `Disk` what a system and its disk do with it, `Steps` what the program does call
 -- for call, and `History` what can happen one after another. The theorems are in `Lemmas`:
 --
--- - `Histories.found_again`: whatever has happened, a start finds what was confirmed. `Commits.confirmed_commits` says
---   that of commits
--- - `Commits.nothing_made_up` and `killed_in_start`: if the program is only killed, a start finds the first ones of the
---   commits that were being written, whole, and nothing else
+-- - `Histories.found_again`: whatever has happened, a start finds the log that was confirmed last.
+--   `Commits.confirmed_commits` says that of commits
+-- - `Commits.nothing_made_up` and `killed_in_start`: if the program is only killed, and no flush of this file has
+--   failed, a start finds the first ones of the commits that were being written, whole, and nothing else
 -- - `Starting.too_few` and `not_ours`: what a start refuses, and that it changes nothing then
 -- - `Starting.start_keeps` and `start_confirms`: a start loses nothing of what was confirmed, however far it gets. Once
---   it says `Done`, no crash takes anything of what it has read
+--   it says `Done`, no crash takes anything of what it has read, if the disk has what stands before the last 64 MiB
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole
--- - `Older.old_start_whole` and `old_start_leaves`: a file from before version 0.1 gets the new form as a whole, also if
---   the first start is killed
+-- - `Older.old_start_whole` and `old_start_leaves`: a file from before version 0.1 gets the new form as a whole, also
+--   if the first start is killed
 -- - `Heads.read_back` and those behind it: what a head says when it is read back, or damaged
 --
 -- `Needed` has what is lost if the program leaves out one of its steps, or the disk does less than `Disk` says.
 --
--- All of this is about these definitions. The Rust that does the calls is tested.
+-- Two things are not in here. A shorter log can be any list of bytes, so these theorems alone don't say that a commit
+-- is still there after one: that is `Lemmas.StoreKeeps.acknowledged_rows` in lemma_core. And all of this is about
+-- these definitions. The Rust that does the calls is tested.
 pub mod Form
 pub mod Disk
 pub mod Steps

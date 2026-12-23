@@ -1,6 +1,6 @@
 -- What each step of the program is for, and each thing that is taken for granted about a disk. LemmaDB's steps lose
--- nothing (`Histories.found_again`). Others look nearly the same, and for each of them there is a history that loses
--- something. The bytes in these logs are no commits, only the fewest that show it.
+-- nothing that was confirmed (`Histories.found_again`). Others look nearly the same, and for each of them there is a
+-- history that loses something. The bytes in these logs are no commits, only the fewest that show it.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use

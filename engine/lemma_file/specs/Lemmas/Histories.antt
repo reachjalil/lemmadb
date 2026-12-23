@@ -308,7 +308,8 @@ sound_gives {folder} {may} (good, log, older, _) found finds =
     has all (AfterPowerCut is) = one_left may (folder.log ∷ folder.older) found all is
 
 -- Whatever has happened, and whatever a crash leaves now, a start finds a good head and one of the logs that it may
--- find. After a step that has said `Done` that is only the one that was confirmed then.
+-- find. After a step that has said `Done` that is only the one that was confirmed then. Whether this one has what an
+-- earlier one had is up to the program that made it (`Store` in lemma_core).
 pub found_again : {folder : Folder} {may : List Kept} {is_open : Bool} → Reached folder may is_open
     → (found : Option (List ℕ)) → Finds folder found → AnyOf (λ it. Gives it found) may
 found_again {folder} r = sound_gives {folder = folder} (sound r)

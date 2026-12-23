@@ -94,8 +94,8 @@ saves [] next = next
 saves (byte ∷ more) next = created Copy [ byte ∷ more ] (Then SyncFolder next (End Failed)) (End Failed)
 
 -- The end of the log is written once more, as many bytes as one write can have, and a mark behind it. If something
--- stands behind that, the file ends there from now on. That may get to the disk only after the mark: without it,
--- zeros at the end of the last commit would look like room.
+-- stands behind that, the file ends there from now on, and the mark is flushed before that. Nothing would be lost
+-- without this flush (`Lemmas.Needed.at_once_loses_nothing`).
 abbrev pub written_again : (most whole : ℕ) (log rest : List ℕ) → Plan
 written_again most whole log rest =
     let from = again_from most whole (length log) in

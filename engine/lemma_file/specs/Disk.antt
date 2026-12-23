@@ -1,13 +1,16 @@
--- What a system and its disk do with the files of a database, and what a crash leaves of them. This is a model, and
--- nothing proves that a disk does the same. These things are taken for granted:
+-- What a system and its disk do with the files of a database, and what a crash leaves of them. If a program is killed,
+-- the system goes on. A power cut stands for everything that stops the system too. This is a model, and nothing proves
+-- that a disk does the same. These things are taken for granted:
 --
--- 1. When a flush comes back without an error, the disk has all that this program has changed in the file since the
---    last flush that failed, and keeps it. That is what a flush is for. `sync_data` needn't store that a file got
---    shorter, and the model says that it doesn't.
--- 2. The disk keeps these bytes also if the power goes in the middle of a later write, right beside them or over
---    them. Where that one writes, the old byte is there or the new one. So a disk has to finish a block that it has
---    begun to write, or leave the old one. LemmaDB writes each commit right behind the last one, mostly into the
---    same block.
+-- 1. When a flush comes back without an error, the disk has every change to the file that was still waiting for it,
+--    whichever program has made it, and keeps it. So if the system couldn't store one of them by itself while the
+--    program had the file open, the next flush has to say so, as it does on Linux since 4.13. No change waits any more
+--    after a flush that failed. `sync_data` needn't store that a file got shorter, and the model says that it doesn't.
+-- 2. The disk keeps these bytes also if a later write goes wrong that is right beside them or over them, since the
+--    power goes in the middle of it or the disk can't do it. Where that one writes, the old byte is there or the new
+--    one. So a disk has to finish a block that it has begun to write, or leave the old one, and a block that it
+--    couldn't write must still be there to read. LemmaDB writes each commit right behind the last one, mostly into
+--    the same block.
 -- 3. A write that fails, or in the middle of which the program is killed, has written its first bytes, however many,
 --    and none behind them. Only `Lemmas.Kills` rests on that, and nothing that is said about a power cut.
 -- 4. If a program is killed, the system still has what it has written. The next program reads that.
@@ -15,8 +18,10 @@
 --    under this name or the new one, and never none or a mix. That needs a file system that has a journal or does as
 --    much, as ext4, XFS, Btrfs, APFS and ZFS do.
 -- 6. When a flush of the folder comes back without an error, the disk has every name in it, also one that was given
---    before another flush of the folder that failed. A file system with a journal stops for good when it can't write
---    that, so no later flush says that all is well.
+--    before another flush of the folder that failed. So a file system has to stop for good when it can't write its
+--    journal, as ext4, XFS and Btrfs do. Then no later flush says that all is well. On another one, a start could make
+--    a file and take it away again before it flushes the folder, so that there is something new to store. LemmaDB
+--    doesn't, since that would only help where a file system forgets that it has failed.
 -- 7. Nobody else writes to these files.
 --
 -- And these things are not, though many systems do better:
@@ -27,7 +32,7 @@
 -- - A flush that fails can lose any of the changes since the last one. The system can go on showing them all the
 --   same, and a later flush comes back without an error and has stored nothing of them. Only bytes that are written
 --   again count again.
--- - If nobody has the file open, such a flush of the system itself can fail, and nobody hears of it.
+-- - If nobody has the file open, the system can fail to store what waits, and nobody hears of it.
 --
 -- `Lemmas.Needed` shows for each of the first list what goes wrong without it.
 --
@@ -36,10 +41,13 @@
 -- cut or a flush that failed, a start can find bytes there that nobody has written like that, and only a checksum
 -- tells them from a commit (`Needed.with_a_hole`).
 --
--- If one fits by chance, there is a commit that nobody made, and still no other one is missing. In one case that isn't
--- all. After a flush that failed, with no power cut since, bytes that the disk doesn't have can pass for so many
--- commits that the next start doesn't write all of them again, which needs 64 MiB of them. Then the commits that come
--- behind them can be lost (`History.Enough`).
+-- If one fits by chance, there is a commit that nobody made, and still no other one is missing. One can also fit since
+-- it is an old commit, from a file that is gone. That takes a file system which shows what was in a block before, and
+-- there the commit has to begin exactly where the log ends and to have the next number.
+--
+-- In one case that isn't all. After a flush that failed, with no power cut since, bytes that the disk doesn't have can
+-- pass for so many commits that the next start doesn't write all of them again, which needs 64 MiB of them. Then the
+-- commits that come behind them can be lost (`History.Enough`).
 
 from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.List use drop, get_or, length, replicate, take
