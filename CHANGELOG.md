@@ -3,7 +3,7 @@
 What each version brings to somebody who uses LemmaDB. It is a research preview, so any version before 1.0 may
 change SQL behavior, the Rust interface or the files on disk, and says so here.
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 The first version. `proofs/README.md` says for each claim what it rests on.
 
