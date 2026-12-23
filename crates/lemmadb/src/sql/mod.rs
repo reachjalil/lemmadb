@@ -120,6 +120,7 @@ pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
     let mut turn = store.enter()?;
     catalog::prepare(&mut turn)?;
     let has_nameless = check::check(turn.db())?;
+    turn.forget_log();
     turn.finish()?;
     if has_nameless {
         // It would go on refusing rows if it is unique. The engine can't drop it, but a shorter log leaves it out. If

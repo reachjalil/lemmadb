@@ -21,6 +21,7 @@ use std::time::Duration;
 use std::{env, fs, io, thread};
 
 const FOLDER: &str = "LEMMADB_TEST_FOLDER";
+const SQL: &str = "LEMMADB_TEST_SQL";
 
 /// An empty folder for one test. The next test waits until this one lets go: a child that is just
 /// starting has all open files of its parent for a moment, and with them the lock of a database.
@@ -455,6 +456,72 @@ fn a_crash_takes_back_only_the_numbers_of_open_transactions() {
         assert_eq!(after(now), [[next]], "after {sql}");
         log.take_seen().into_iter().for_each(|state| drop(after(state)));
     }
+}
+
+/// Tables with indexes, a counter and rows that have changed
+const MANY_THINGS: &str = "CREATE TABLE a (id serial PRIMARY KEY, s text UNIQUE); CREATE TABLE b (n int, m int); \
+    CREATE INDEX ON b (m); INSERT INTO a (s) VALUES ('one'), ('two'), ('three'); INSERT INTO b SELECT id, id FROM a; \
+    UPDATE b SET m = m + 1 WHERE n > 1; DELETE FROM a WHERE id = 2;";
+
+#[test]
+#[ignore = "another test starts it"]
+fn child_runs_and_stays() {
+    let db = Database::open(env::var(FOLDER).unwrap()).unwrap();
+    db.connect().run(&env::var(SQL).unwrap()).unwrap();
+    println!("> done");
+    loop {
+        thread::park();
+    }
+}
+
+/// Runs this in a program that is killed as soon as it has said that it is done.
+fn killed_after(folder: &Path, sql: &str) {
+    let mut command = child("child_runs_and_stays", folder, None);
+    let mut program = command.env(SQL, sql).stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(program.stdout.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap().ends_with("> done")), "it ended before it was done");
+    program.kill().unwrap();
+    program.wait().unwrap();
+}
+
+/// Opens this folder a few times. Each time it has to have the same, and it goes on from there.
+fn stays(folder: &Path) {
+    let mut before = everything(&Database::open(folder).unwrap());
+    assert!(before.contains("three") && before.contains("b_m_idx"), "{before}");
+    for round in 0..3 {
+        let db = Database::open(folder).unwrap();
+        assert_eq!(everything(&db), before, "start {round}");
+        db.connect().run("INSERT INTO a (s) SELECT 'more ' || max(id) FROM a; UPDATE b SET m = m + 1").unwrap();
+        before = everything(&db);
+    }
+}
+
+#[test]
+fn a_database_that_was_closed_has_all_that_it_had() {
+    let (folder, _one) = place("closed");
+    make(&folder, MANY_THINGS);
+    stays(&folder);
+}
+
+#[test]
+fn a_database_that_was_killed_has_all_that_it_had() {
+    let (folder, _one) = place("killed-with-all");
+    killed_after(&folder, MANY_THINGS);
+    stays(&folder);
+    killed_after(&folder, "INSERT INTO b VALUES (9, 9)");
+    stays(&folder);
+}
+
+#[test]
+fn a_database_with_a_shorter_log_has_all_that_it_had() {
+    let (folder, _one) = place("shorter");
+    make(&folder, MANY_THINGS);
+    let long = fs::metadata(folder.join("log")).unwrap().len();
+    make(&folder, "VACUUM");
+    assert!(fs::metadata(folder.join("log")).unwrap().len() < long);
+    stays(&folder);
+    killed_after(&folder, "VACUUM");
+    stays(&folder);
 }
 
 /// Some statements take several commits, or write the log anew.
