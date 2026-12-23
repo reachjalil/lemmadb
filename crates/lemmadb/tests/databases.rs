@@ -669,6 +669,12 @@ fn a_wrong_name_hears_which_databases_there_are() {
     let hint = Client::hello(&server.address, "SHOP").unwrap().hint();
     assert_eq!(hint, format!("This server has {all}. {make} {rename}"));
     assert_eq!(boss.ask(every), "..\n50%\nShop\nc/d\npostgres\nshop\né\nSELECT 7");
+    // Ten names are in the hint, and no more.
+    for (number, last) in [(1, "\"é\". To"), (2, "\"é\". To"), (3, "\"é\". To"), (4, "\"shop\" and others. To")] {
+        assert_eq!(boss.ask(&format!("CREATE DATABASE more_{number}")), "CREATE DATABASE");
+        let hint = Client::hello(&server.address, "SHOP").unwrap().hint();
+        assert!(hint.contains(last), "{hint}");
+    }
 }
 
 /// Whoever looks into an older database with a tool can give it a wrong name, and is in there then.

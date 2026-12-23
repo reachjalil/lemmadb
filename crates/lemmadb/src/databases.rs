@@ -43,6 +43,9 @@ const OPTIONS: &str = "allow_connections true|connection_limit -1|encoding 6|enc
 const LOOKS: usize = 250;
 const REST: Duration = Duration::from_millis(20);
 
+/// How many names a hint has at most
+const MOST_NAMES: usize = 10;
+
 /// How a server opens one of its databases
 type Open = fn(&Path) -> Result<Database, Error>;
 
@@ -202,11 +205,13 @@ impl Databases {
     /// PostgreSQL's error for a name that no database has
     fn unknown(&self, names: &Names, name: &str) -> Error {
         let all = match self.list(names) {
-            Ok(all) => Vec::from_iter(all.iter().map(|name| format!("\"{name}\""))).join(", "),
+            Ok(all) => all,
             Err(error) => return error,
         };
+        let some = Vec::from_iter(all.iter().take(MOST_NAMES).map(|name| format!("\"{name}\""))).join(", ");
+        let others = if all.len() > MOST_NAMES { " and others" } else { "" };
         let make = format!("To make this one, connect to \"{ALWAYS}\" and use CREATE DATABASE.");
-        let mut hint = format!("This server has {all}. {make}");
+        let mut hint = format!("This server has {some}{others}. {make}");
         if let Some(first) = &names.first {
             let rename = format!("ALTER DATABASE {} RENAME TO {}", Name::new(first, 0), Name::new(name, 0));
             hint += &format!(" If \"{first}\" got its name by mistake, {rename} sets that right.");
