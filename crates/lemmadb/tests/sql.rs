@@ -2217,6 +2217,10 @@ fn a_parameter_gets_its_type_from_where_it_stands() {
     assert_eq!(table(&answer), "1|25");
     let uuid = me.prepare("SELECT $1::uuid", &[]).unwrap();
     assert!(me.execute(&uuid, &[Value::Text(vec![1, 2, 3])]).is_err_and(|error| error.code == "42804"));
+    let array = me.prepare("SELECT $1::int[]", &[]).unwrap();
+    let answer = me.execute(&array, &[array.params[0].parse("{1,NULL}").unwrap()]).unwrap();
+    assert_eq!(table(&answer), "{1,NULL}");
+    assert!(me.execute(&array, &[Value::Text(vec![1, 2, 3])]).is_err_and(|error| error.code == "42804"));
     assert!(me.prepare("SELECT $1 IS NULL", &[]).is_err_and(|error| error.code == "42P18"));
     assert!(me.prepare("SELECT 1; SELECT 2", &[]).is_err_and(|error| error.code == "42601"));
 }

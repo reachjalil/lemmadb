@@ -963,7 +963,11 @@ impl Parser<'_> {
 
     fn column(&mut self, table: &mut CreateTable) -> Parsed<()> {
         let name = self.name()?;
+        let at = self.at();
         let serial = SERIALS.iter().find(|(names, _)| self.eat(names));
+        if serial.is_some() && self.is("[|array") {
+            return stop(Error::new("0A000", "array of serial is not implemented").at(at));
+        }
         let kind = if let Some((_, kind)) = serial { *kind } else { self.kind()? };
         let identity = serial.map(|_| Identity::ByDefault);
         let mut column = ColumnDef { name, kind, not_null: serial.is_some(), default: None, identity };
@@ -1031,7 +1035,34 @@ impl Parser<'_> {
         Ok(if always { Identity::Always } else { Identity::ByDefault })
     }
 
+    /// A type, or an array of one, as in `int[]`, `int[3][3]` and `int ARRAY[3]`. No size changes anything, as in PostgreSQL.
     fn kind(&mut self) -> Parsed<Type> {
+        let kind = self.single_kind()?;
+        if self.eat("array") {
+            if self.eat("[") {
+                self.room()?;
+            }
+            return Ok(kind.array());
+        }
+        let is_array = self.is("[");
+        while self.eat("[") {
+            if !self.eat("]") {
+                self.room()?;
+            }
+        }
+        Ok(if is_array { kind.array() } else { kind })
+    }
+
+    /// The size of a dimension, and the bracket behind it
+    fn room(&mut self) -> Parsed<()> {
+        if self.is("-") {
+            return Err(self.unexpected());
+        }
+        self.size()?;
+        self.expect("]")
+    }
+
+    fn single_kind(&mut self) -> Parsed<Type> {
         let at = self.at();
         let is_quoted = self.word(0).kind == Kind::Quoted;
         let name = match LONG_TYPES.iter().find(|name| self.eat(name)) {
@@ -1040,7 +1071,8 @@ impl Parser<'_> {
         };
         // In quotes or behind a schema, a word such as `integer` names no type, and `char` another one.
         let is_word = !is_quoted && name.schema.is_none();
-        let (shown, is_there) = (name.shown(), !name.is_in("public"));
+        let brackets = if self.is("[|array") { "[]" } else { "" };
+        let (shown, is_there) = (name.shown() + brackets, !name.is_in("public"));
         let name = if name.text == "char" && !is_word { "\"char\"" } else { &name.text };
         let is_it = |kind: &Type| is_there && (is_word || short_name(*kind) == name);
         let Some(kind) = Type::named(name).filter(is_it) else {
@@ -1114,7 +1146,7 @@ impl Parser<'_> {
         stop(Error::new("22023", wrong).at(at))
     }
 
-    /// A number in the parentheses behind the name of a type
+    /// A number in the parentheses or the brackets behind the name of a type
     fn size(&mut self) -> Parsed<i32> {
         let sign = if self.eat("-") { -1 } else { 1 };
         let size = self.word(0).text.parse::<i32>().ok().filter(|_| self.word(0).kind == Kind::Number);

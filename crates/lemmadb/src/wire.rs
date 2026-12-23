@@ -777,20 +777,8 @@ fn no_portal(name: &str) -> Error {
     Error::new("34000", format!("portal \"{name}\" does not exist"))
 }
 
-/// Types that LemmaDB lacks and drivers send, for a list or a time of day for one. An error can name them.
-const LACKING: [(u32, &str); 11] = [
-    (114, "json"),
-    (1000, "boolean[]"),
-    (1005, "smallint[]"),
-    (1007, "integer[]"),
-    (1009, "text[]"),
-    (1016, "bigint[]"),
-    (1022, "double precision[]"),
-    (1083, "time"),
-    (1186, "interval"),
-    (2951, "uuid[]"),
-    (3802, "jsonb"),
-];
+/// Types that LemmaDB lacks and drivers send, for a time of day for one. An error can name them.
+const LACKING: [(u32, &str); 4] = [(114, "json"), (1083, "time"), (1186, "interval"), (3802, "jsonb")];
 
 /// A type that the client names by its number. For 0, and for PostgreSQL's `unknown`, the server chooses.
 fn param_type(oid: u32) -> Result<Option<Type>, Error> {
@@ -973,12 +961,7 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
             put_int16(out, 0);
             put_int32(out, column.kind.oid() as i32);
             out.extend(column.kind.size().to_be_bytes());
-            let size = match column.kind {
-                Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
-                Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
-                _ => -1,
-            };
-            put_int32(out, size);
+            put_int32(out, column.kind.modifier());
             put_int16(out, is_binary(formats, i).into());
         }
     });

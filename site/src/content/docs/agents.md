@@ -35,7 +35,7 @@ You read the change, and what its tests and theorems say
 
 Compare these two:
 
-> Add support for arrays.
+> Add support for JSON.
 
 > Add `factorial(number)`. It takes a `bigint` and gives the product of all whole numbers from 1 to it as a `numeric`, and 1 for 0. A number below 0, and one whose product is too long for a `numeric`, are errors with PostgreSQL's code and words. `NULL` gives `NULL`. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
 

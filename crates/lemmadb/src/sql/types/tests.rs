@@ -24,11 +24,13 @@ fn same(a: &Value, b: &Value) -> bool {
     compare(a, b) == 1
 }
 
-/// The value as it is printed and its bytes, or the error's code and message
+/// The value as it is printed and its bytes, or the error's code, its message and its detail
 fn show(kind: Type, text: &str) -> String {
     match kind.parse(text) {
         Ok(value) => format!("{} | \\x{}", kind.print(&value).unwrap(), hex(&kind.send(&value).unwrap())),
-        Err(error) => format!("{} {}", error.code, error.message),
+        Err(Error { code, message, detail, .. }) => {
+            format!("{code} {message}{}", detail.map_or(String::new(), |detail| format!(" | {detail}")))
+        }
     }
 }
 
@@ -80,18 +82,24 @@ fn as_postgres() {
         }
         lines += 1;
     }
-    assert!(lines > 400);
+    assert!(lines > 500);
 }
 
 #[test]
 fn names_and_numbers() {
-    for (kind, oid, _, names) in TYPES {
+    for (kind, oid, of_array, _, names) in TYPES {
         assert_eq!(Type::from_oid(oid), Some(kind));
         let shown = if kind == Type::Char(None) { "bpchar" } else { names[0] };
         assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], shown.to_string()));
         for name in names {
             assert_eq!(Type::named(name), Some(kind).filter(|kind| *kind != Type::Unknown));
+            assert_eq!(Type::named(&format!("{name}[]")), Type::named(name).map(Type::array));
         }
+        let array = kind.array();
+        assert_eq!((array.element(), array.array(), array.plain(), kind.element()), (Some(kind), array, array, None));
+        assert_eq!((array.to_string(), array.name()), (format!("{shown}[]"), &format!("{}[]", names[0])[..]));
+        assert_eq!((array.oid(), array.size()), (of_array, -1));
+        assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
     for name in ["bit", "json", "jsonb", "interval", "time", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
@@ -100,9 +108,16 @@ fn names_and_numbers() {
         (Type::Varchar(Some(3)), "character varying(3)"),
         (Type::Char(Some(1)), "character(1)"),
         (Type::Numeric(Some((10, -2))), "numeric(10,-2)"),
+        (Type::Numeric(Some((1000, 1000))), "numeric(1000,1000)"),
+        (Type::Varchar(Some(10_485_760)), "character varying(10485760)"),
     ] {
-        let plain = kind.plain();
+        let (plain, array) = (kind.plain(), kind.array());
         assert_eq!((kind.to_string(), kind.oid(), kind.name()), (shown.to_string(), plain.oid(), plain.name()));
+        assert_eq!(
+            (array.to_string(), array.element(), array.plain()),
+            (format!("{shown}[]"), Some(kind), plain.array())
+        );
+        assert_eq!((array.modifier(), plain.array().modifier()), (kind.modifier(), -1));
     }
 }
 
@@ -388,5 +403,156 @@ fn any_bytes() {
             }
         }
         assert_eq!((kind.send(&Value::Null), kind.print(&Value::Null)), (None, None));
+    }
+}
+
+/// Random arrays of random values of a type, each with its entries, its sizes and its lower bounds
+fn arrays(dice: &mut Dice, values: &[Value], count: usize) -> Vec<Array> {
+    let one = |dice: &mut Dice| {
+        let sizes: Vec<i32> = (0..dice.between(0, 3)).map(|_| dice.between(1, 3) as i32).collect();
+        let bounds: Vec<_> = sizes.iter().map(|size| (*size, [1, 1, 1, 0, -2, 5][dice.next() as usize % 6])).collect();
+        let entries = (0..array::room(&bounds).unwrap()).map(|_| match dice.next() % 5 {
+            0 => Value::Null,
+            // The first few come often, so that many arrays begin alike.
+            1 | 2 => copy_value(&values[dice.next() as usize % values.len().min(3)]),
+            _ => copy_value(&values[dice.next() as usize % values.len()]),
+        });
+        Array { entries: entries.collect(), bounds }
+    };
+    (0..count).map(|_| one(dice)).collect()
+}
+
+/// PostgreSQL's order of arrays, entry by entry
+fn order_of(kind: Type, one: &Array, other: &Array) -> Ordering {
+    let entries = one.entries.iter().zip(&other.entries).map(|(one, other)| match (one, other) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Null, _) => Ordering::Greater,
+        (_, Value::Null) => Ordering::Less,
+        _ => kind.compare(one, other).cmp(&1),
+    });
+    let parts = |array: &Array| {
+        let (sizes, firsts): (Vec<i32>, Vec<i32>) = array.bounds.iter().copied().unzip();
+        (array.entries.len(), sizes.len(), sizes, firsts)
+    };
+    entries.fold(Ordering::Equal, Ordering::then).then_with(|| parts(one).cmp(&parts(other)))
+}
+
+/// Two arrays of any type compare as PostgreSQL compares them, and each one comes back from its text and its bytes.
+#[test]
+fn arrays_sort_by_their_entries() {
+    let mut dice = Dice(8);
+    let texts =
+        ["", "a", "b", "ab", "a\u{1}", "\u{1}", "NULL", "null", "{", "}", ",", "\"", "\\", " ", "a b", "é", "\u{ffff}"];
+    for (kind, ..) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Unknown) {
+        let words: &[&str] = match kind {
+            Type::Bool => &["f", "t"],
+            Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
+            Type::Uuid => &["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-00000000ff00"],
+            Type::Date | Type::Timestamp | Type::Timestamptz => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
+            Type::Int2 | Type::Int4 | Type::Int8 => &["0", "1", "-1", "2", "-32768", "32767", "255", "256"],
+            NUMERIC | Type::Float4 | Type::Float8 => {
+                &["1", "1.0", "1.00", "-1", "0", "0.0", "1e20", "NaN", "-Infinity"]
+            }
+            Type::Char(_) => &["", " ", "  ", "a", "a ", "a  ", "b", "a b", "\u{1}"],
+            _ => &texts,
+        };
+        let values: Vec<Value> = words.iter().map(|word| kind.parse(word).unwrap()).collect();
+        let all = arrays(&mut dice, &values, 600);
+        let array = kind.array();
+        let kept: Vec<Value> = all.iter().map(|one| one.keep(kind)).collect();
+        for (one, value) in all.iter().zip(&kept) {
+            let (text, bytes) = (array.print(value).unwrap(), array.send(value).unwrap());
+            assert!(same(&array.parse(&text).unwrap(), value), "{array} {text}");
+            assert!(same(&array.receive(&bytes).unwrap(), value), "{array} {text}");
+            for _ in 0..60 {
+                let at = dice.next() as usize % all.len();
+                let order = array.compare(value, &kept[at]);
+                assert_eq!(
+                    order.cmp(&1),
+                    order_of(kind, one, &all[at]),
+                    "{text} and {}",
+                    array.print(&kept[at]).unwrap()
+                );
+                assert_eq!(compare(&array.bare(value), &array.bare(&kept[at])), order);
+            }
+        }
+        assert_eq!(array.has_twins(), kind.has_twins());
+    }
+}
+
+/// What a client sends as an array is one, or there is an error.
+#[test]
+fn arrays_from_a_client() {
+    let mut dice = Dice(9);
+    let show = |kind: Type, bytes: &[u8]| match kind.array().receive(bytes) {
+        Ok(value) => kind.array().print(&value).unwrap(),
+        Err(error) => format!("{} {}", error.code, error.message),
+    };
+    let message = |numbers: &[i32]| numbers.iter().flat_map(|number| number.to_be_bytes()).collect::<Vec<u8>>();
+    for (numbers, shown) in [
+        (&[1, 0, 23, 2, 1, 4, 1, 4, 2][..], "{1,2}"),
+        // Whether there is a NULL shows where one is, whatever the second number says.
+        (&[1, 0, 23, 2, 1, 4, 1, -1], "{1,NULL}"),
+        (&[1, 1, 23, 1, 0, 4, 1], "[0:0]={1}"),
+        (&[2, 0, 23, 2, 1, 1, 1, 4, 1, 4, 2], "{{1},{2}}"),
+        (&[1, 0, 23, 0, 5], "{}"),
+        (&[2, 0, 23, 2, 1, 0, 1], "{}"),
+        (&[1, 2, 23, 1, 1, 4, 1], "22P03 invalid array flags"),
+        (&[-1, 0, 23], "22P03 invalid number of dimensions: -1"),
+        (&[7, 0, 23], "54000 number of array dimensions (7) exceeds the maximum allowed (6)"),
+        (
+            &[1, 0, 20, 1, 1, 8, 0, 1],
+            "42804 binary data has array element type 20 (bigint) instead of expected 23 (integer)",
+        ),
+        (&[0, 0, 0], "42804 binary data has array element type 0 (-) instead of expected 23 (integer)"),
+        (&[1, 0, 23, -1, 1], "54000 array size exceeds the maximum allowed (2000000)"),
+        (&[2, 0, 23, 100_000, 1, 100_000, 1], "54000 array size exceeds the maximum allowed (2000000)"),
+        (&[1, 0, 23, 1, i32::MAX, 4, 1], "54000 array lower bound is too large: 2147483647"),
+        (&[1, 0, 23, 2_000_000, 1], "08P01 insufficient data left in message"),
+        (&[1, 0, 23, 2, 1, 4, 1], "08P01 insufficient data left in message"),
+        (&[1, 0, 23, 1, 1, 8, 1], "22P03 insufficient data left in message"),
+        (&[1, 0, 23, 1, 1, 8, 1, 1], "22P03 improper binary format in array element 1"),
+        (&[1, 0, 23, 1, 1, -2], "22P03 insufficient data left in message"),
+        (&[1, 0, 23, 1, 1, 4, 1, 4], "22P03 incorrect binary data format"),
+        (&[0, 0, 23, 4], "22P03 incorrect binary data format"),
+        (&[1, 0], "08P01 insufficient data left in message"),
+    ] {
+        assert_eq!(show(Type::Int4, &message(numbers)), shown, "{numbers:?}");
+        // Nothing stops the program, whatever is missing or changed.
+        let mut bytes = message(numbers);
+        for _ in 0..200 {
+            let place = dice.next() as usize % bytes.len();
+            bytes[place] ^= 1 << (dice.next() % 8);
+            show(Type::Int4, &bytes);
+            show(Type::Text, &bytes[..place]);
+        }
+    }
+}
+
+/// A text with too many entries is refused before the list of them takes more memory.
+#[test]
+fn an_array_has_at_most_two_million_entries() {
+    let array = Type::Bool.array();
+    let text = |entries: usize| format!("{{{}t}}", "t,".repeat(entries - 1));
+    assert!(array.parse(&text(2_000_000)).is_ok());
+    assert_eq!(show(array, &text(2_000_001)), "54000 array size exceeds the maximum allowed (2000000)");
+}
+
+/// A caller of the library can bring any bytes as an array.
+#[test]
+fn bytes_that_are_no_array() {
+    let mut dice = Dice(10);
+    let kinds = [Type::Int4, Type::Text, NUMERIC, Type::Bool, Type::Char(None)].map(Type::array);
+    let good: Vec<Value> = kinds.iter().map(|kind| kind.parse("[0:1][1:1]={{1},{0}}").unwrap()).collect();
+    for turn in 0..50_000 {
+        let Value::Text(mut kept) = copy_value(&good[turn % 5]) else { panic!("an array is bytes") };
+        for _ in 0..=dice.next() % 3 {
+            let place = dice.next() as usize % kept.len();
+            kept[place] = [0, 1, 2, 3, 4, 255, dice.next() as u8][dice.next() as usize % 7];
+        }
+        kept.truncate(if dice.next().is_multiple_of(4) { dice.next() as usize % kept.len() } else { kept.len() });
+        let (kind, value) = (kinds[turn % 5], Value::Text(kept));
+        assert!(kind.print(&value).is_some() && kind.send(&value).is_some());
+        assert!(kind.compare(&value, &good[turn % 5]) < 3);
     }
 }

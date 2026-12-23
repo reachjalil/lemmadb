@@ -10,6 +10,7 @@ use super::settings::plain_encoding;
 use super::subquery::Sub;
 use super::sums::{md5, sha};
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
+use super::types::array::Array;
 use super::types::{
     DateOrder, Math, NUMERIC, Type, check_text, day_of, float, from_float, hex, midnight, moment, numeric, part,
     to_float,
@@ -269,7 +270,9 @@ impl Exp {
     pub fn known(self) -> Exp {
         let Exp::Call(op, args) = &self else { return self };
         let [Exp::Const(Const(value))] = &args[..] else { return self };
-        if matches!(op, Op::Cast(from, Type::Date | Type::Timestamp | Type::Timestamptz, _) if from.is_text()) {
+        if let Op::Cast(from, to, _) = op
+            && let (true, Type::Date | Type::Timestamp | Type::Timestamptz) = (from.each().is_text(), to.each())
+        {
             return self;
         }
         let result = op.apply(slice::from_ref(value), &Limits::default(), DateOrder::default());
@@ -718,6 +721,10 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, order: DateOrder) -> R
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };
     match (value, from, to) {
+        (_, Type::Array(_), Type::Array(_)) => {
+            let (from, to) = (from.each(), to.each());
+            Ok(Array::of(value).map(|entry| cast(entry, from, to, asked, order))?.keep(to))
+        }
         // Only a name gets the letter that is shown. The others have a cast of their own.
         (Value::Flag(it), ..) if to.is_text() && to != Type::Name => text(Value::Text(it.to_string().into())),
         // The blanks at the end of a char(n) only stay in another one, and where something else is read from it.

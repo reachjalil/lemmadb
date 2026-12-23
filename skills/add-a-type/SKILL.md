@@ -16,8 +16,10 @@ comparison. Only a key and an index are refused. If no image does any of that, k
 2. **Name the type** there, in `Type` and in `TYPES`. Messages use the first of its names. PostgreSQL knows the rest:
 
 ```sql
-SELECT oid, typlen, format_type(oid, NULL) FROM pg_type WHERE typname = 'time';
+SELECT oid, typarray, typlen, format_type(oid, NULL) FROM pg_type WHERE typname = 'time';
 ```
+
+   Its array, `time[]`, is there with that line, and needs nothing else.
 
 3. **Fill in** `parse`, `print`, `receive`, `send`, `range` and `out_of_range`. The compiler asks only for `parse`
    and `receive`, since the others end with an arm for all other types.
@@ -46,7 +48,7 @@ python3 tests/compare.py types
 The time of day isn't there yet. Its image is the microseconds since midnight. Most of the work is there already:
 
 ```rust
-(Type::Time, 1083, 8, &["time without time zone", "time"]),                  // TYPES
+(Type::Time, 1083, 1183, 8, &["time without time zone", "time"]),            // TYPES
 Type::Time => Value::Int(self.parse_clock(text)?),                           // parse, with read_clock in types/time.rs
 (Type::Time, Value::Int(number)) => time::print_clock(*number).trim_start().to_string(),                  // print
 Type::Time => 0..=DAY,                                                       // range

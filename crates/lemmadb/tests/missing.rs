@@ -22,7 +22,7 @@ SELECT timestamp(3) with time zone '2026-12-22 10:00:00+00'
 SELECT * FROM generate_series(date '2026-01-01', date '2026-01-31', '1 day')
 CREATE TABLE n (a json)
 CREATE TABLE n (a jsonb)
-CREATE TABLE n (a int[])
+CREATE TABLE n (a numeric[] UNIQUE)
 CREATE TYPE mood AS ENUM ('fine')
 BEGIN ISOLATION LEVEL SERIALIZABLE
 SAVEPOINT s

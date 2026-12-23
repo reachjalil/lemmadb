@@ -448,7 +448,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
         ("SELECT ARRAY[1]", 7, "ARRAY"),
         ("SELECT a[1]", 8, "an array"),
-        ("CREATE TABLE t (a int[])", 21, "an array"),
         ("SELECT a ~ 'b'", 9, "the operator ~"),
         ("SELECT a AT TIME ZONE 'UTC'", 9, "AT TIME ZONE"),
         ("SELECT * FROM t JOIN u USING (a)", 23, "USING"),
@@ -593,7 +592,7 @@ impl Random {
     fn kind(&mut self) -> Type {
         let (short, long) = (Type::Varchar(None), Type::Varchar(Some(20)));
         let (one, any) = (Type::Char(Some(1)), Type::Char(None));
-        self.one_of(&[
+        let kind = self.one_of(&[
             Type::Bool,
             Type::Int2,
             Type::Int4,
@@ -605,7 +604,8 @@ impl Random {
             one,
             any,
             Type::Timestamptz,
-        ])
+        ]);
+        if self.flag() { kind } else { kind.array() }
     }
 
     fn expr(&mut self, depth: usize) -> Expr {

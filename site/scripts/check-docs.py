@@ -365,7 +365,7 @@ class Page:
             wrong.append(f"  {sql}\n    this gives\n{indent(given)}")
         elif result is not None:
             given = text.split("\n")[2].strip()
-            if given != result.replace("NULL", ""):
+            if given != ("" if result == "NULL" else result):
                 wrong.append(f"  {sql}\n    the page says {result}, but it gives {given or 'NULL'}")
 
 

@@ -36,6 +36,9 @@ VALUES = {
     "date": ["2024-02-29", "2000-01-01", "1999-12-31", "0001-01-01", "9999-12-31"],
     "timestamp": ["2024-02-29 12:34:56.789", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999999"],
     "timestamptz": ["2024-02-29 12:34:56.789+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.999999+00"],
+    "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
+    "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
+    "numeric[]": ["{}", "{1.5}", "{1.50,2}", "{NULL}", "{1.5,2.0}", "{NaN,-0.25}"],
 }
 WHOLE = ["smallint", "integer", "bigint"]
 EXACT = ["numeric", "numeric(8,3)"]
@@ -44,7 +47,8 @@ NUMBERS = WHOLE + EXACT + FLOATS
 PADDED = ["character(4)", "bpchar"]
 TEXTS = ["text", "varchar(4)", "name"] + PADDED
 # Their equal values can differ in what is shown, and so no index holds them.
-LOOSE = ["numeric", "bpchar"]
+LOOSE = ["numeric", "bpchar", "numeric[]"]
+ARRAYS = ["integer[]", "text[]", "numeric[]"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
 PARTS = UNITS + ["isoyear", "dow", "isodow", "doy"]
@@ -202,7 +206,9 @@ class Writer:
 
     def even(self, kind, text):
         """An expression that shows equal values alike"""
-        return {"numeric": f"round({text}, 3)", "bpchar": f"CAST({text} AS character(4))"}.get(kind, text)
+        ways = {"numeric": f"round({text}, 3)", "bpchar": f"CAST({text} AS character(4))",
+                "numeric[]": f"CAST({text} AS numeric(12, 3)[])"}
+        return ways.get(kind, text)
 
     # ---- Expressions that can't fail
 
@@ -1079,6 +1085,8 @@ def binary(kind, value):
         return bytes.fromhex(value.replace("-", ""))
     if kind == "date":
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
+    if kind in ARRAYS:
+        return value  # As a text. The tests of the types send arrays in binary.
     if kind in ("timestamp", "timestamptz"):
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
         return struct.pack("!q", since // datetime.timedelta(microseconds=1))

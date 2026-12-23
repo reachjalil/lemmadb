@@ -141,7 +141,7 @@ impl Reader<'_> {
         let most = match (kind, most - 4) {
             (_, -5) => String::new(),
             // How many digits, and how many of them are behind the point
-            (1700, most) => format!("({},{})", most >> 16, most & 0x7ff),
+            (1231 | 1700, most) => format!("({},{})", most >> 16, most & 0x7ff),
             (_, most) => format!("({most})"),
         };
         format!("{name}:{kind}{most}{}", if format == 1 { ":binary" } else { "" })
@@ -986,11 +986,54 @@ fn a_char_has_its_width_on_the_wire() {
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C SELECT 1", "1", "2", "C SELECT 0", "Z I"]].concat());
 }
 
-/// psycopg sends an array for a list.
+/// Drivers send an array for a list. Some want nothing but the binary format, and go by the numbers of the types.
+#[test]
+fn an_array_goes_both_ways() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE listed (id int, few int[], names varchar(4)[], sums numeric(6, 2)[])");
+    let numbers = |numbers: &[i32]| numbers.iter().flat_map(|number| number.to_be_bytes()).collect::<Vec<u8>>();
+    let few = numbers(&[2, 1, 23, 2, 1, 1, 0, 4, 7, -1]);
+    let names = [&numbers(&[1, 0, 1043, 1, 1, 2])[..], b"ab"].concat();
+    let insert = [
+        parse("", "INSERT INTO listed VALUES ($1, $2, $3, '{1.5}') RETURNING few, names, sums", &[]),
+        describe(b'S', ""),
+        bind("", "", &[0, 1, 1], &[Some(b"1"), Some(&few), Some(&names)], &[]),
+        execute("", 0),
+        bind("", "", &[0, 0, 0], &[Some(b"2"), Some(b"{}"), Some(b"{ab,\"c \"}")], &[1, 1, 0]),
+        execute("", 0),
+        sync(),
+    ];
+    let two_names = [&numbers(&[1, 0, 1043, 2, 1, 2])[..], b"ab", &numbers(&[2]), b"c "].concat();
+    let row = format!("D {:?}|{two_names:?}|{{1.50}}", numbers(&[0, 0, 23]));
+    let types = ["1", "t 23 1007 1015", "T few:1007 names:1015(4) sums:1231(6,2)", "2"];
+    let rows = ["D [1:2][0:0]={{7},{NULL}}|{ab}|{1.50}", "C INSERT 0 1", "2", &row, "C INSERT 0 1", "Z I"];
+    assert_eq!(client.ask(&insert), [&types[..], &rows].concat());
+    // The array that a driver sends is of the type that it says, and a cast makes the column's type of it.
+    let small = [&numbers(&[1, 0, 21, 2, 1])[..], &[0, 0, 0, 2, 0, 7, 0, 0, 0, 2, 0, 8]].concat();
+    let ask = [
+        parse("", "INSERT INTO listed (few) VALUES ($1) RETURNING few", &[1005]),
+        bind("", "", &[1], &[Some(&small)], &[]),
+        execute("", 0),
+        sync(),
+    ];
+    assert_eq!(client.ask(&ask), ["1", "2", "D {7,8}", "C INSERT 0 1", "Z I"]);
+    let mut wrong = |bytes: &[u8]| {
+        let ask = [parse("", "SELECT $1", &[1007]), bind("", "", &[1], &[Some(bytes)], &[]), sync()];
+        client.ask(&ask)[1].clone()
+    };
+    assert_eq!(
+        wrong(&small),
+        "E ERROR 42804 binary data has array element type 21 (smallint) instead of expected 23 (integer)"
+    );
+    assert_eq!(wrong(&few[..few.len() - 2]), "E ERROR 08P01 insufficient data left in message");
+    assert_eq!(wrong(&[&few[..], &[0]].concat()), "E ERROR 22P03 incorrect binary data format in bind parameter 1");
+}
+
+/// psycopg sends such a type for a time of day.
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
     let mut client = Client::connect(server());
-    for (oid, name) in [(1083, "time"), (1009, "text[]"), (600, "with OID 600")] {
+    for (oid, name) in [(1083, "time"), (3802, "jsonb"), (600, "with OID 600")] {
         let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
         assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
     }

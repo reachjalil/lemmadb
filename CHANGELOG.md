@@ -11,6 +11,8 @@ of those before it, from 0.1.0 on.
   they tell of something that isn't there yet.
 - **Queries**: any function can stand in FROM, as in `FROM current_schema()`. It can use the columns on its left, and
   `WITH ORDINALITY` numbers its rows.
+- **Arrays** of every type, such as `text[]`, `numeric(10, 2)[]` and `int ARRAY`: as columns, as parameters in the text
+  and the binary format, in casts and comparisons, and in keys and indexes.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,

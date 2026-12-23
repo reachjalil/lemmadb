@@ -16,15 +16,19 @@
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
+//! | an array of any of these | bytes | [`mod@array`] has the entries first, and then the dimensions |
 
+pub mod array;
 pub mod float;
 pub mod numeric;
 mod time;
 
 use crate::{Error, Value};
+use array::Array;
 use lemmadb_core::lemma_row::{compare, copy_value};
 use numeric::Numeric;
 use std::ops::RangeInclusive;
+use std::sync::LazyLock;
 use std::{fmt, mem, str};
 
 pub use float::{Math, from_float, to_float};
@@ -56,70 +60,130 @@ pub enum Type {
     Timestamp,
     /// The time zone is always UTC.
     Timestamptz,
+    /// An array with entries of one type. Each value has dimensions of its own.
+    Array(Element),
     /// A literal or a parameter whose type nothing has settled. PostgreSQL calls it `unknown`.
     Unknown,
+}
+
+/// The type of an array's entries: its place in the table of types, and its [`Type::modifier`]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Element {
+    place: u8,
+    modifier: i32,
 }
 
 /// A `numeric` that doesn't say how many digits it may have
 pub const NUMERIC: Type = Type::Numeric(None);
 
-/// Each type with its number and its size in PostgreSQL's catalog, and its names. Messages use the first one.
-const TYPES: [(Type, u32, i16, &[&str]); 17] = [
-    (Type::Bool, 16, 1, &["boolean", "bool"]),
-    (Type::Bytea, 17, -1, &["bytea"]),
-    (Type::Name, 19, 64, &["name"]),
-    (Type::Int8, 20, 8, &["bigint", "int8"]),
-    (Type::Int2, 21, 2, &["smallint", "int2"]),
-    (Type::Int4, 23, 4, &["integer", "int", "int4"]),
-    (Type::Text, 25, -1, &["text"]),
-    (Type::Float4, 700, 4, &["real", "float4"]),
-    (Type::Float8, 701, 8, &["double precision", "float8", "float"]),
-    (Type::Unknown, 705, -2, &["unknown"]),
-    (Type::Char(None), 1042, -1, &["character", "char", "bpchar"]),
-    (Type::Varchar(None), 1043, -1, &["character varying", "varchar", "char varying"]),
-    (Type::Date, 1082, 4, &["date"]),
-    (Type::Timestamp, 1114, 8, &["timestamp without time zone", "timestamp"]),
-    (Type::Timestamptz, 1184, 8, &["timestamp with time zone", "timestamptz"]),
-    (NUMERIC, 1700, -1, &["numeric", "decimal", "dec"]),
-    (Type::Uuid, 2950, 16, &["uuid"]),
+/// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
+/// the first one.
+const TYPES: [(Type, u32, u32, i16, &[&str]); 17] = [
+    (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
+    (Type::Bytea, 17, 1001, -1, &["bytea"]),
+    (Type::Name, 19, 1003, 64, &["name"]),
+    (Type::Int8, 20, 1016, 8, &["bigint", "int8"]),
+    (Type::Int2, 21, 1005, 2, &["smallint", "int2"]),
+    (Type::Int4, 23, 1007, 4, &["integer", "int", "int4"]),
+    (Type::Text, 25, 1009, -1, &["text"]),
+    (Type::Float4, 700, 1021, 4, &["real", "float4"]),
+    (Type::Float8, 701, 1022, 8, &["double precision", "float8", "float"]),
+    // It has no array, so this is its own number again.
+    (Type::Unknown, 705, 705, -2, &["unknown"]),
+    (Type::Char(None), 1042, 1014, -1, &["character", "char", "bpchar"]),
+    (Type::Varchar(None), 1043, 1015, -1, &["character varying", "varchar", "char varying"]),
+    (Type::Date, 1082, 1182, 4, &["date"]),
+    (Type::Timestamp, 1114, 1115, 8, &["timestamp without time zone", "timestamp"]),
+    (Type::Timestamptz, 1184, 1185, 8, &["timestamp with time zone", "timestamptz"]),
+    (NUMERIC, 1700, 1231, -1, &["numeric", "decimal", "dec"]),
+    (Type::Uuid, 2950, 2951, 16, &["uuid"]),
 ];
 
+/// What messages call an array of each type in the table
+static ARRAYS: LazyLock<Vec<String>> =
+    LazyLock::new(|| TYPES.iter().map(|(.., names)| format!("{}[]", names[0])).collect());
+
 impl Type {
-    /// The type with this name in SQL, in lower case, such as `int`, `int8` or `character varying`.
+    /// The type with this name in SQL, in lower case, such as `int`, `int8[]` or `character varying`.
     pub fn named(name: &str) -> Option<Type> {
+        if let Some(element) = name.strip_suffix("[]") {
+            return Type::named(element).map(Type::array);
+        }
         let (kind, ..) = TYPES.iter().find(|(.., names)| names.contains(&name))?;
         // Nobody may ask for this one. A literal has it until its place settles what it is.
         Some(*kind).filter(|kind| *kind != Type::Unknown)
     }
 
-    /// The type without the length of a varchar or a char, and without the digits of a numeric
-    pub fn plain(self) -> Type {
-        self.entry().0
+    /// The type of arrays with such entries. For an array it is the same type, since that has any number of dimensions.
+    pub fn array(self) -> Type {
+        let place = |kind: Type| TYPES.iter().position(|(other, ..)| *other == kind);
+        match self {
+            Type::Array(_) => self,
+            _ => {
+                let place = place(self.plain()).expect("every type is in the table") as u8;
+                Type::Array(Element { place, modifier: self.modifier() })
+            }
+        }
     }
 
-    fn entry(self) -> &'static (Type, u32, i16, &'static [&'static str]) {
-        let kind = mem::discriminant(&self);
+    /// The type of the entries of an array
+    pub fn element(self) -> Option<Type> {
+        let Type::Array(Element { place, modifier }) = self else { return None };
+        Some(match TYPES[usize::from(place)].0 {
+            kind if modifier < 4 => kind,
+            Type::Varchar(_) => Type::Varchar(Some(modifier as u32 - 4)),
+            Type::Char(_) => Type::Char(Some(modifier as u32 - 4)),
+            // The scale has the last 11 bits, and a sign among them.
+            _ => Type::Numeric(Some((((modifier - 4) >> 16) as u16, ((modifier - 4) << 21 >> 21) as i16))),
+        })
+    }
+
+    /// The type of the entries if this is an array, and otherwise the type itself
+    pub fn each(self) -> Type {
+        self.element().unwrap_or(self)
+    }
+
+    /// The type without the length of a varchar or a char, and without the digits of a numeric
+    pub fn plain(self) -> Type {
+        if let Type::Array(element) = self { Type::Array(Element { modifier: -1, ..element }) } else { self.entry().0 }
+    }
+
+    /// The length or the digits as the one number that PostgreSQL makes of them, or -1. An array has that of its entries.
+    pub fn modifier(self) -> i32 {
+        match self {
+            Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
+            Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
+            Type::Array(element) => element.modifier,
+            _ => -1,
+        }
+    }
+
+    /// The line of the table for the type, or for the type of the entries of an array
+    fn entry(self) -> &'static (Type, u32, u32, i16, &'static [&'static str]) {
+        let kind = mem::discriminant(&self.each());
         TYPES.iter().find(|(other, ..)| mem::discriminant(other) == kind).expect("every type is in the table")
     }
 
     /// The name that PostgreSQL shows in its messages, such as `character varying`.
     pub fn name(self) -> &'static str {
-        self.entry().3[0]
+        if let Type::Array(element) = self { &ARRAYS[usize::from(element.place)] } else { self.entry().4[0] }
     }
 
     /// The number of the type in PostgreSQL's catalog, which drivers go by.
     pub fn oid(self) -> u32 {
-        self.entry().1
+        let (_, own, array, ..) = self.entry();
+        if let Type::Array(_) = self { *array } else { *own }
     }
 
     /// The type with this number, without a length
     pub fn from_oid(oid: u32) -> Option<Type> {
-        TYPES.iter().find(|(_, number, ..)| *number == oid).map(|(kind, ..)| *kind)
+        let (kind, own, ..) = TYPES.iter().find(|(_, own, array, ..)| [*own, *array].contains(&oid))?;
+        Some(if *own == oid { *kind } else { kind.array() })
     }
 
     /// How many bytes a value has, or a negative number if that varies, as the protocol wants it.
     pub fn size(self) -> i16 {
-        self.entry().2
+        if let Type::Array(_) = self { -1 } else { self.entry().3 }
     }
 
     /// Whether the values are characters
@@ -154,6 +218,7 @@ impl Type {
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Date | Type::Timestamp | Type::Timestamptz => Value::Int(self.parse_time(text, order)?),
+            Type::Array(_) => array::parse(self.each(), text, order)?.keep(self.each()),
         })
     }
 
@@ -258,6 +323,7 @@ impl Type {
                 let blanks = (length as usize).saturating_sub(text.chars().count());
                 text.into_owned() + &" ".repeat(blanks)
             }
+            (Type::Array(_), _) => Array::of(value).print(self.each()),
             (_, Value::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
         })
     }
@@ -281,6 +347,7 @@ impl Type {
             Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Unknown => {
                 Value::Text(check_text(bytes)?.into())
             }
+            Type::Array(_) => Array::receive(self.each(), bytes)?.keep(self.each()),
         })
     }
 
@@ -291,6 +358,7 @@ impl Type {
             (_, Value::Flag(yes)) => vec![*yes as u8],
             (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
             (Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
+            (Type::Array(_), _) => Array::of(value).send(self.each()),
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
             (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
@@ -321,12 +389,17 @@ impl Type {
     /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do. Then all that sorts values or
     /// looks for equal ones has to go by what [`Type::bare`] gives.
     pub fn has_twins(self) -> bool {
-        self == NUMERIC || self == Type::Char(None)
+        matches!(self.each(), NUMERIC | Type::Char(None))
     }
 
-    /// The part of a value of a type with twins that counts when it is compared
+    /// The part of a value that counts when it is compared
     fn part(self, kept: &[u8]) -> &[u8] {
-        if self == NUMERIC { numeric::bare(kept) } else { without_blanks(kept) }
+        match self {
+            NUMERIC => numeric::bare(kept),
+            Type::Char(None) => without_blanks(kept),
+            Type::Array(_) if self.has_twins() => array::bare(kept),
+            _ => kept,
+        }
     }
 
     /// What a value is compared by, which is the value itself for a type without twins
@@ -396,15 +469,19 @@ impl fmt::Display for Type {
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => write!(out, "{}({most})", self.name()),
             // A `character` alone has a length of 1.
             Type::Char(None) => out.write_str("bpchar"),
+            Type::Array(_) => write!(out, "{}[]", self.each()),
             Type::Numeric(Some((precision, scale))) => write!(out, "{}({precision},{scale})", self.name()),
             _ => out.write_str(self.name()),
         }
     }
 }
 
-/// Without the spaces around, by C's idea of a space, which has one more than Rust's
+/// C's idea of a space, which has one more than Rust's
+const BLANKS: [char; 6] = [' ', '\t', '\n', '\r', '\x0b', '\x0c'];
+
+/// Without the spaces around
 fn trim(text: &str) -> &str {
-    text.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
+    text.trim_matches(BLANKS)
 }
 
 /// The beginning of a word is enough, if no other word begins so.
@@ -448,9 +525,13 @@ fn without_blanks(text: &[u8]) -> &[u8] {
 
 fn exactly<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
     bytes.try_into().map_err(|_| match bytes.len() < N {
-        true => Error::new("08P01", "insufficient data left in message"),
+        true => too_short(),
         false => Error::new("22P03", "incorrect binary data format"),
     })
+}
+
+fn too_short() -> Error {
+    Error::new("08P01", "insufficient data left in message")
 }
 
 /// PostgreSQL's two ways to write bytes: `\x` and hexadecimal digits, or the bytes as they are, with `\\` and `\ooo`.

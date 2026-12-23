@@ -840,8 +840,8 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
-            // Only one string of bytes stands for each number, and that is what its text gives.
-            Value::Text(_) if *kind == NUMERIC => {
+            // Only one string of bytes stands for each number and each array, and that is what its text gives.
+            Value::Text(_) if *kind == NUMERIC || kind.element().is_some() => {
                 kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
             }
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,

@@ -391,8 +391,14 @@ fn is_time(kind: Type) -> bool {
     matches!(kind, Date | Timestamp | Timestamptz)
 }
 
+/// Two types, or those of the entries if both are arrays. What becomes of an array becomes of each entry.
+fn each(from: Type, to: Type) -> (Type, Type) {
+    from.element().zip(to.element()).unwrap_or((from, to))
+}
+
 /// Whether PostgreSQL makes the second type of the first one without being asked
 fn widens(from: Type, to: Type) -> bool {
+    let (from, to) = each(from, to);
     let goes = |order: &[Type]| {
         let place = |kind: Type| order.iter().position(|it| *it == kind.plain());
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
@@ -406,6 +412,7 @@ fn widens(from: Type, to: Type) -> bool {
 fn common(one: Type, other: Type) -> Option<Type> {
     match (one.plain(), other.plain()) {
         (one, other) if one == other => Some(one),
+        (Type::Array(_), _) | (_, Type::Array(_)) => None,
         (Varchar(_), Char(_)) | (Char(_), Varchar(_)) => Some(Char(None)),
         (one, other) if one.is_text() && other.is_text() => Some(Text),
         (Float4, other) | (other, Float4) if other.is_number() => Some(Float8),
@@ -416,11 +423,13 @@ fn common(one: Type, other: Type) -> Option<Type> {
 
 /// Whether PostgreSQL makes one type of another to store it in a column
 fn can_store(from: Type, to: Type) -> bool {
+    let (from, to) = each(from, to);
     widens(from, to) || to.is_text() || from.is_number() && to.is_number() || is_time(from) && is_time(to)
 }
 
 /// Whether an explicit cast is possible
 fn can_cast(from: Type, to: Type) -> bool {
+    let (from, to) = each(from, to);
     can_store(from, to) || from.is_text() || matches!((from, to), (Int4, Bool) | (Bool, Int4))
 }
 
@@ -448,7 +457,7 @@ impl Typed {
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
     fn cast(self, to: Type, asked: bool) -> Typed {
-        let has_length = matches!(to, Varchar(Some(_)) | Char(Some(_)));
+        let has_length = matches!(to.each(), Varchar(Some(_)) | Char(Some(_)));
         let is_same = match self.exp {
             Exp::Column(_) => self.kind == to,
             // A length is always checked, since not every operation sees to it.
@@ -465,6 +474,7 @@ impl Typed {
 
 /// Whether a value stays as it is when it becomes one of another type
 fn keeps(from: Type, to: Type) -> bool {
+    let (from, to) = each(from, to);
     let is_wider_integer = matches!(to, Int2 | Int4 | Int8) && widens(from, to);
     // A bpchar loses its blanks at the end.
     let is_same_text = from.is_text() && from != Char(None) && matches!(to, Text | Varchar(None));
@@ -643,7 +653,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             Exp::Const(Const(Value::Text(text))) => {
                 let text = check_text(&text)?;
                 // A stored expression is bound anew in another session, which may read the same date differently.
-                if matches!(self.place, DEFAULTS | CHECKS) && is_time(kind) && text.contains('/') {
+                if matches!(self.place, DEFAULTS | CHECKS) && is_time(kind.each()) && text.contains('/') {
                     return Err(Error::unsupported("a slash date in a stored expression")
                         .hint("Use YYYY-MM-DD.")
                         .at(it.at));
@@ -979,7 +989,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             };
         }
         let kind = if matches!(kind, Unknown | Varchar(_)) { Text } else { kind };
-        let exps = args.into_iter().map(|arg| match (arg.kind, kind) {
+        let exps = args.into_iter().map(|arg| match each(arg.kind, kind) {
             // What a numeric with a scale or a char(n) is kept as is all that counts here, and so an index on it is of use.
             (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(arg.exp),
             _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(arg, kind)?.exp]).known()),
@@ -1056,6 +1066,9 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// `||` takes any type on one side if there is a text on the other.
     fn join(&mut self, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        if let (Type::Array(_), _) | (_, Type::Array(_)) = (left.kind, right.kind) {
+            return Err(Error::unsupported("|| with an array").at(at));
+        }
         let is_open = |it: &Typed| it.kind == Unknown || it.kind.is_text();
         let kind = match (left.kind, right.kind) {
             (Bytea, Bytea | Unknown) | (Unknown, Bytea) => Bytea,
@@ -1114,6 +1127,10 @@ impl<'a, 'w> Binder<'a, 'w> {
                 (one, other) if widens(other, one) => one,
                 (one, other) if widens(one, other) => other,
                 (one, _) => {
+                    if one.element().is_some() && arg.kind.element().is_some() {
+                        let types = format!("{} to {}", arg.kind.name(), one.name());
+                        return Err(Error::new("42846", format!("{what} could not convert type {types}")).at(arg.at));
+                    }
                     let first = args.iter().find(|arg| arg.kind.plain() == one).unwrap_or(arg);
                     let types = format!("{} and {}", first.kind.name(), arg.kind.name());
                     return Err(Error::new("42804", format!("{what} types {types} cannot be matched")).at(arg.at));
@@ -1473,6 +1490,7 @@ pub fn short_name(kind: Type) -> &'static str {
         Char(_) => "bpchar",
         Timestamp => "timestamp",
         Timestamptz => "timestamptz",
+        Type::Array(_) => short_name(kind.each()),
         _ => kind.name(),
     }
 }

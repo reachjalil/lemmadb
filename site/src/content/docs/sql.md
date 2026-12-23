@@ -255,6 +255,7 @@ The list of types can be left out, and then each parameter takes its type from w
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
 | `timestamp` | `timestamp without time zone` | A day and a time, to the microsecond, up to the end of the year 294276 |
 | `timestamptz` | `timestamp with time zone` | The same, as a moment. It is always shown in UTC |
+| `integer[]`, `text[]`, and so on for each type above | `integer ARRAY`, `integer[3]` | An array: any number of values of one type, also with `NULL` among them, and with up to 6 dimensions. A size in the brackets changes nothing, as in PostgreSQL |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
 | Example | Result |
@@ -275,6 +276,10 @@ The list of types can be left out, and then each parameter takes its type from w
 | `date '2026-12-22' - date '2026-01-01'` | `355` |
 | `'2026-12-22 10:00:00+02'::timestamptz` | `2026-12-22 08:00:00+00` |
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
+| `'{sql, "two words", NULL}'::text[]` | `{sql,"two words",NULL}` |
+| `'{1.005, 2}'::numeric(10, 2)[]` | `{1.01,2.00}` |
+| `'{1.4,2.6}'::numeric[]::int[]` | `{1,3}` |
+| `'{1,2}'::int[] < '{1,NULL}'` | `t` |
 
 A number with a point or an exponent is a `numeric`, and so is one that is too large for a `bigint`. Together with a `double precision` it becomes one. So does a `real`, also together with a `numeric` or an integer, and then `1.1::real = 1.1` is false: write `x = '1.1'` for a column of type `real`.
 
@@ -470,9 +475,8 @@ Each of these is refused by name:
 | `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
-| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length |
+| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, and for arrays of both |
 | `CREATE TABLE a (b jsonb)` | `text` |
-| `CREATE TABLE a (b int[])` | A second table |
 | `SELECT now() - added FROM city` | The type `interval` is missing. Subtract dates, which gives a number of days |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
@@ -535,6 +539,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, and a few for each new row whose key is taken, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB, also for what [writes all rows of a table again](#changing-tables) |
 | A text that an expression makes | 64 MiB |
+| Entries of an array | 2 million |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
 | Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION` or in an `IN` gives counts in any case, and so do the rows that a subquery keeps to run again | 1 GiB |

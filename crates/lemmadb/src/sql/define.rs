@@ -103,11 +103,12 @@ fn check_scales(table: &Table, columns: &[usize]) -> Result<(), Error> {
     let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.has_twins()) else {
         return Ok(());
     };
-    let (kind, hint) = match column.kind {
+    let (kind, hint) = match column.kind.each() {
         Type::Char(_) => ("bpchar without a length", "Say how many characters it has, such as char(20)."),
         _ => ("numeric without a scale", "Say how many digits it can have, such as numeric(20, 6)."),
     };
-    let what = format!("an index on column \"{}\", a {kind},", column.name.text);
+    let a = if column.kind.element().is_some() { "an array of" } else { "a" };
+    let what = format!("an index on column \"{}\", {a} {kind},", column.name.text);
     Err(Error::unsupported(what).hint(hint))
 }
 
