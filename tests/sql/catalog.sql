@@ -135,3 +135,6 @@ CREATE TABLE nulls (a int DEFAULT NULL, b varchar(5) DEFAULT NULL, c varchar DEF
   e numeric(5, 2) DEFAULT NULL, f bigint DEFAULT NULL::int, g timestamptz(3) DEFAULT NULL, h char DEFAULT NULL, i text[] DEFAULT NULL);
 SELECT attname, atthasdef, pg_get_expr(adbin, adrelid) FROM pg_attribute LEFT JOIN pg_attrdef
   ON adrelid = attrelid AND adnum = attnum WHERE attrelid = 'nulls'::regclass AND attnum > 0 ORDER BY attnum;
+
+-- A condition is asked once for each row. Twice would leave a quarter of them.
+SELECT count(*) > (SELECT count(*) * 0.4 FROM pg_attribute) AS about_half FROM pg_attribute WHERE random() < 0.5;

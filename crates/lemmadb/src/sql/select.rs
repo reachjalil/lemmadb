@@ -1169,7 +1169,7 @@ impl Work<'_> {
             }
             Reads::System(system) => {
                 scan("Seq");
-                self.kept_rows(self.system_rows(system)?, |row| row, &alone(), most)
+                return self.kept_rows(self.system_rows(system)?, |row| row, &alone(), most);
             }
             Reads::Call(calls, is_counted) => {
                 scan("Function");

@@ -620,3 +620,10 @@ SELECT attname, atthasdef, pg_get_expr(adbin, adrelid) FROM pg_attribute LEFT JO
  i       | f         | 
 (9 rows)
 
+-- A condition is asked once for each row. Twice would leave a quarter of them.
+SELECT count(*) > (SELECT count(*) * 0.4 FROM pg_attribute) AS about_half FROM pg_attribute WHERE random() < 0.5;
+ about_half 
+------------
+ t
+(1 row)
+
