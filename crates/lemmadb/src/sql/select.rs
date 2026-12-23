@@ -119,7 +119,8 @@ pub fn conditions<'q>(binder: &mut Binder, expr: &'q Expr, what: &str) -> Result
     let what = if all.len() > 1 { "AND" } else { what };
     let mut found = Vec::new();
     for text in all {
-        let exp = plain(&binder.condition(text, what)?);
+        let mut exp = binder.condition(text, what)?;
+        plain(&mut exp);
         let needs = |source: &Source| exp.has(&|part| matches!(part, Exp::Column(at) if *at >= source.first));
         let level = binder.sources.iter().rposition(needs).unwrap_or(0);
         found.push(Condition { exp, text, level, is_match: false });
@@ -229,14 +230,16 @@ pub fn bind<'q>(work: &mut Work, select: &'q Select, open: bool) -> Result<(Quer
         sources: Vec::new(),
         inputs,
     };
-    let (aggregates, places) = (binder.aggregates, binder.places);
+    let (mut aggregates, places) = (binder.aggregates, binder.places);
     if !keys.is_empty() || !aggregates.is_empty() || query.having.is_some() {
         add_dependent(&query.inputs, &sources, &mut keys);
         for exp in query.items.iter_mut().chain(&mut query.having) {
             *exp = over_groups(exp, &keys, &sources, &places)?;
         }
+        keys.iter_mut().chain(aggregates.iter_mut().flat_map(|it| &mut it.args)).for_each(plain);
         query.groups = Some((keys, aggregates));
     }
+    query.items.iter_mut().chain(&mut query.having).for_each(plain);
     query.sources = sources;
     Ok((query, values))
 }
@@ -311,7 +314,8 @@ fn union<'q>(work: &mut Work, selects: &'q [Select]) -> Result<(Vec<Part<'q>>, V
     }
     let columns = parts[0].0.columns.iter().zip(whole).map(|(it, all)| column(&it.name, all.kind)).collect();
     let part = |(query, columns): (Query<'q>, Vec<Typed>)| {
-        let (items, places) = columns.into_iter().map(|it| (it.exp, it.at)).unzip();
+        let (mut items, places): (Vec<Exp>, _) = columns.into_iter().map(|it| (it.exp, it.at)).unzip();
+        items.iter_mut().for_each(plain);
         Part { query, items, places }
     };
     Ok((parts.into_iter().map(part).collect(), columns))

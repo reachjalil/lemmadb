@@ -308,11 +308,17 @@ impl Typed {
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
     fn cast(self, to: Type, asked: bool) -> Typed {
-        // The length of a varchar(n) is always checked, since not every operation sees to it.
-        let has_length = matches!(to, Varchar(Some(_))) && !matches!(self.exp, Exp::Column(_) if self.kind == to);
-        // For GROUP BY and DISTINCT, `x::bigint` isn't `x`.
-        let is_other = has_length || !keeps(self.kind, to) || asked && self.kind != to;
-        let exp = if is_other { Exp::Call(Op::Cast(self.kind, to, asked), vec![self.exp]) } else { self.exp };
+        let has_length = matches!(to, Varchar(Some(_)));
+        let is_same = match self.exp {
+            Exp::Column(_) => self.kind == to,
+            // The length of a varchar(n) is always checked, since not every operation sees to it.
+            _ if has_length => false,
+            Exp::Const(_) => keeps(self.kind, to),
+            // For GROUP BY and DISTINCT, `x::bigint` isn't `x`. `plain` takes such a cast away afterwards.
+            _ => self.kind == to,
+        };
+        let op = Op::Cast(self.kind, to, asked && has_length);
+        let exp = if is_same { self.exp } else { Exp::Call(op, vec![self.exp]) };
         Typed { exp, kind: to, ..self }
     }
 }
@@ -323,12 +329,16 @@ fn keeps(from: Type, to: Type) -> bool {
     from == to || is_wider_integer || from.is_text() && matches!(to, Text | Varchar(None))
 }
 
-/// The same for a condition, without casts that change nothing, so that an index still fits
-pub fn plain(exp: &Exp) -> Exp {
-    exp.replace(&mut |part| match part {
-        Exp::Call(Op::Cast(from, to, _), args) if keeps(*from, *to) => Some(plain(&args[0])),
-        _ => None,
-    })
+/// Takes away the casts that change nothing. They only tell expressions from each other, and an index fits without.
+pub fn plain(exp: &mut Exp) {
+    while let Exp::Call(Op::Cast(from, to, _), args) = exp
+        && keeps(*from, *to)
+    {
+        *exp = args.remove(0);
+    }
+    if let Exp::Call(_, args) = exp {
+        args.iter_mut().for_each(plain);
+    }
 }
 
 /// An error for each literal with a point that has no `double precision` beside it
@@ -524,7 +534,9 @@ impl<'a, 'w> Binder<'a, 'w> {
                 .hint("You will need to rewrite or cast the expression.");
             return Err(if what == "expression" { error.at(it.at) } else { error });
         }
-        Ok(self.convert(it, kind)?.exp)
+        let mut exp = self.convert(it, kind)?.exp;
+        plain(&mut exp);
+        Ok(exp)
     }
 
     /// The number in LIMIT or OFFSET, which `what` names. It can't depend on a row.
@@ -998,8 +1010,8 @@ impl<'a, 'w> Binder<'a, 'w> {
                     return Err(no_function(name, &args, at));
                 }
                 let mut texts = Vec::new();
-                for arg in args {
-                    let arg = self.any(arg)?;
+                for (place, arg) in args.into_iter().enumerate() {
+                    let arg = if is_listed && place == 0 { self.settle(arg, Text)? } else { self.any(arg)? };
                     texts.push(Exp::Call(Op::Show(arg.kind), vec![arg.exp]));
                 }
                 return Ok(Typed::call(if is_listed { Op::Listed } else { Op::Concat }, texts, Text, at));

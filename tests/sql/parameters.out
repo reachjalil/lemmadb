@@ -113,6 +113,14 @@ SELECT $1 IS NULL \bind 1 \g
 ERROR:  42P18: could not determine data type of parameter $1
 SELECT concat('a', $1) \bind 1 \g
 ERROR:  42P18: could not determine data type of parameter $1
+SELECT concat_ws($1, 'a', 'b') \bind '; ' \g
+ concat_ws 
+-----------
+ a; b
+(1 row)
+
+SELECT concat_ws($1, 'a', $2) \bind '; ' 1 \g
+ERROR:  42P18: could not determine data type of parameter $2
 SELECT count($1) FROM city \bind 1 \g
 ERROR:  42P18: could not determine data type of parameter $1
 SELECT count(*) FROM city;

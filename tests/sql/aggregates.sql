@@ -61,6 +61,17 @@ SELECT shop FROM sale GROUP BY shop::varchar;
 SELECT shop::text, count(*) FROM sale GROUP BY shop ORDER BY 1;
 SELECT DISTINCT amount FROM sale ORDER BY amount::bigint;
 
+-- A cast that PostgreSQL makes by itself is the same as one in the text.
+CREATE TABLE stock (code varchar(3), size int, more bigint, weight double precision);
+INSERT INTO stock VALUES ('A', 1, 1, 1.5), ('a', 1, 1, 1.5), ('b', 2, NULL, 2.5);
+SELECT lower(code), count(*) FROM stock GROUP BY lower(code::text) ORDER BY lower(code);
+SELECT code || '!', code = 'a', min(code) FROM stock GROUP BY code::text || '!', code::text = 'a', code ORDER BY code;
+SELECT weight + size, coalesce(more, size), count(*) FROM stock
+    GROUP BY weight + size::float8, coalesce(more, size::bigint) ORDER BY weight + size::float8;
+SELECT DISTINCT lower(code) FROM stock ORDER BY lower(code::text);
+SELECT upper(code) FROM stock GROUP BY code::text ORDER BY upper(code);
+SELECT code FROM stock GROUP BY code::text;
+
 -- A sum of floats is an error if it leaves the range at any step, and for a mean the squares count as well.
 CREATE TABLE wide (id int, x float8);
 INSERT INTO wide VALUES (1, 1e308), (2, 1e308), (3, '-Infinity'), (4, 1e200), (5, 1e200), (6, -1e200), (7, 'NaN');

@@ -39,6 +39,8 @@ SELECT $1::int \bind 1 2 \g
 SELECT id FROM city WHERE id = $1 OR name = $1 \bind 1 \g
 SELECT $1 IS NULL \bind 1 \g
 SELECT concat('a', $1) \bind 1 \g
+SELECT concat_ws($1, 'a', 'b') \bind '; ' \g
+SELECT concat_ws($1, 'a', $2) \bind '; ' 1 \g
 SELECT count($1) FROM city \bind 1 \g
 SELECT count(*) FROM city;
 
