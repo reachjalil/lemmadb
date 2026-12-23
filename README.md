@@ -6,7 +6,7 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,086 lines of Rattle**.
-Beside them stand **24,245 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
+Beside them stand **24,469 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
 source of all eight parts of this engine against their contracts. The SQL, the files and the network around it are tested,
 and not proved. [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 

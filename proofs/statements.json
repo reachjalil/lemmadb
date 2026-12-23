@@ -736,6 +736,46 @@
       "statement": "pub vacuum_reaches : (db : Db) (m : ℕ)\n    → m ≤ length db.status\n    → ((at : ℕ) (mine : Active)\n      → get_elem? db.active at ≡ some mine\n      → mine.failed ≡ false\n      → stays mine ≡ true\n      → Before m db mine)\n    → m ≤ oldest db",
       "comment": "Only transactions with a snapshot of their own keep anything.",
       "under": []
+    },
+    {
+      "name": "flushed_kept",
+      "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
+      "line": 114,
+      "statement": "pub flushed_kept : (db : Db) → Reach db → (rest : List ℕ) → Begins db.log (recover (db.log ++ rest)).0.log",
+      "comment": "What a flush has confirmed is there after a start, whatever bytes stand behind it. They can even be a whole frame with the right checksum.",
+      "under": []
+    },
+    {
+      "name": "acknowledged",
+      "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
+      "line": 185,
+      "statement": "pub acknowledged : (now later : Moment) → Later new now → Later now later\n    → (was : Db) → Reach was → on_disk was now → Begins was.log later.db.log",
+      "comment": "An answer goes out when the disk has the whole log that it rests on. At every later moment that log is still there, after any number of crashes, and what else is in the log stands behind it.",
+      "under": []
+    },
+    {
+      "name": "acknowledged_rows",
+      "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
+      "line": 215,
+      "statement": "pub acknowledged_rows : (now later : Moment) → Later new now → Later now later\n    → (was : Db) → Reach was → on_disk was now → Has was later.db",
+      "comment": "No commit that somebody heard of is missing at any later moment, and none is there in part.",
+      "under": []
+    },
+    {
+      "name": "killed_known",
+      "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
+      "line": 228,
+      "statement": "pub killed_known : (now : Moment) → Later new now → Known now now.late",
+      "comment": "If the program was only killed, and the power stayed on, that is always so: the start finds a beginning of the log.",
+      "under": []
+    },
+    {
+      "name": "was_there",
+      "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
+      "line": 264,
+      "statement": "pub was_there : {now : Moment} (before : Later new now) → AllKnown before → (found : List ℕ) → Known now found\n    → Once (started found now).db now.db",
+      "comment": "If no start took bytes for a commit that nobody made, this one included, then it gives a state that the database was in before.",
+      "under": []
     }
   ]
 }

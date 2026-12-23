@@ -1,0 +1,268 @@
+-- If an answer waits until the disk has the whole log that it rests on, no crash takes back what it said.
+--
+-- `flushed_kept` is about one start, `acknowledged` about any number of steps and crashes, and `acknowledged_rows`
+-- says the same in rows. `was_there` says that no start makes up a state, as long as no other bytes pass for a commit.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_wal.specs use frame, frames, recover as recovered_frames, recover_from
+from Rattle.lemma_wal.specs.Lemmas.Recovering use canonical, frames-append, round_trip, with_tail
+from Rattle.lemma_core.specs.Disk use
+    Begins, Calls, Fails, Flushes, Later, Moment, Starts, Step, Writes, and_step, file, flushed, new, no_step, on_disk, started
+from Rattle.lemma_core.specs.Engine use fresh, recover, replay
+from Rattle.lemma_core.specs.Lemmas.Recovery use durable, mirror, recover_is_copy, same_log
+from Rattle.lemma_core.specs.Lemmas.RecoveryPast use Once, cut_was_there, restart_keeps
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, by_one, does, still
+from Rattle.lemma_core.specs.Lemmas.Replay use Replayed, append_or_not, append_room, kept, recover_again, replay_after, with_frame
+from Rattle.lemma_core.specs.Lemmas.Unique use Ran, created, goes_on, restarted
+from Rattle.lemma_core.specs.Ops use ops_of
+from Rattle.lemma_core.specs.Sound use Reach, called, committed, recovers, start
+from Rattle.lemma_core.specs.Table use apply_all, can_apply_all
+from Rattle.lemma_core.types use Db, ops-Op as Op
+from native.List use drop, drop_left, length, length-append, take, take-append, take-append-drop, take_left, take_of_length-le
+from std.Bool use cond
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The beginning of a list
+
+begins_itself : (l : List ℕ) → Begins l l
+begins_itself l = ([], sym (append-nil l))
+
+begins_on : {a b c : List ℕ} → Begins a b → Begins b c → Begins a c
+begins_on {a} (more, is) (rest, on) = (more ++ rest, on ∙ ap (λ l. l ++ rest) is ∙ append_assoc a more rest)
+
+begins_first : (n : ℕ) {a b : List ℕ} → length a ≤ n → Begins a b → Begins a (take n b)
+begins_first n {a} low (more, is) = (take (n - length a) more,
+    ap (take n) is ∙ take-append n a more ∙ ap (λ l. l ++ take (n - length a) more) (take_of_length-le a low))
+
+-- ---- 1. One start
+
+-- `after` has the log of `db`, and behind it the frames of the first of these payloads.
+abbrev Adds : (payloads : List (List ℕ)) (db after : Db) → Type 0
+Adds payloads db after = (front back : List (List ℕ))
+    × (payloads ≡ front ++ back) × (after.log ≡ db.log ++ frames (suc db.frames) front)
+
+-- Recovery applies one commit after another, up to one that it can't use, and changes nothing that is in the log.
+replay_adds : (payloads : List (List ℕ)) (db : Db) → Adds payloads db (replay payloads db)
+replay_adds [] db = ([], [], refl, sym (append-nil db.log))
+replay_adds (payload ∷ rest) db = go (ops_of payload) refl (replay_adds rest)
+  where
+    stops : Adds (payload ∷ rest) db db
+    stops = ([], payload ∷ rest, refl, sym (append-nil db.log))
+    go : (read : Option (List Op)) → ops_of payload ≡ read → ((db : Db) → Adds rest db (replay rest db))
+        → Adds (payload ∷ rest) db (replay (payload ∷ rest) db)
+    go none is _ = rw is stops
+    go (some ops) is on = by_bool (can_apply_all db.tables ops)
+        (λ can. elim (append_or_not payload db) [
+          | inl room ↦
+              let (front, back, split, log) = on (with_frame (apply_all ops db.tables) payload db) in
+              rw (is, can, append_room payload db room) (payload ∷ front, back, ap (λ l. payload ∷ l) split,
+                log ∙ append_assoc db.log (frame (suc db.frames) payload) (frames (suc (suc db.frames)) front))
+          | inr full ↦ rw (is, can, full) stops
+        ])
+        (λ cannot. rw (is, cannot) stops)
+
+-- `recover` also says how many bytes are good. The program cuts the file off there, and then the file is the log.
+pub cut_is_log : (bytes : List ℕ) → take (recover bytes).1 bytes ≡ (recover bytes).0.log
+cut_is_log bytes =
+    let found = recovered_frames bytes in
+    let (front, back, split, log) = replay_adds found.0 fresh in
+    let whole : bytes ≡ (recover bytes).0.log ++ (frames (1 + length front) back ++ drop found.1 bytes) =
+      sym (take-append-drop found.1 bytes) ∙ ap (λ l. l ++ drop found.1 bytes)
+        (sym (canonical bytes) ∙ ap (frames 1) split ∙ frames-append 1 front back ∙ ap (λ l. l ++ frames (1 + length front) back) (sym log))
+      ∙ append_assoc (recover bytes).0.log (frames (1 + length front) back) (drop found.1 bytes) in
+    ap (take (recover bytes).1) whole ∙ take_left (recover bytes).0.log _
+
+-- What recovery finds in the log of a database: commits that it applies, all of them, and nothing else.
+record Found (db : Db) : Type 0 where
+  log : db.log ≡ frames 1 (recovered_frames db.log).0
+  count : db.frames ≡ length (recovered_frames db.log).0
+  all : Replayed (recovered_frames db.log).0 (recover db.log).0
+
+finds : (db : Db) → Reach db → Found db
+finds db reach =
+    let it = mirror db reach in
+    let holds = kept it.payloads it.copy it.replayed in
+    let log : db.log ≡ frames 1 it.payloads = sym it.log_is ∙ holds.log in
+    let found : it.payloads ≡ (recovered_frames db.log).0 = sym (ap (λ log. (recovered_frames log).0) log
+      ∙ ap (λ (it : List (List ℕ) × ℕ). it.0) (round_trip it.payloads holds.fits)) in
+    record {
+      log = log ∙ ap (frames 1) found;
+      count = sym it.frames_is ∙ holds.count ∙ ap (λ ps. length ps) found;
+      all = subst (Replayed (recovered_frames db.log).0) (sym (ap (λ (it : Db × ℕ). it.0) (recover_is_copy db reach)))
+        (subst (λ ps. Replayed ps it.copy) found it.replayed);
+    }
+
+-- If something stands behind the log, a start gives what the log alone gives, and then applies the commits that it
+-- finds there, or what passes for commits.
+found_behind : (db : Db) → Reach db → (rest : List ℕ) → (more : List (List ℕ))
+    × ((recovered_frames (db.log ++ rest)).0 ≡ (recovered_frames db.log).0 ++ more)
+    × ((recover (db.log ++ rest)).0 ≡ replay more (recover db.log).0)
+found_behind db reach rest =
+    let its = finds db reach in
+    let ps = (recovered_frames db.log).0 in
+    let more = (recover_from (suc (length ps)) rest).0 in
+    let found : (recovered_frames (db.log ++ rest)).0 ≡ ps ++ more = ap (λ log. (recovered_frames (log ++ rest)).0) its.log
+      ∙ ap (λ (it : List (List ℕ) × ℕ). it.0) (with_tail ps rest (kept ps (recover db.log).0 its.all).fits) in
+    (more, found, ap (λ ps. replay ps fresh) found ∙ replay_after ps (recover db.log).0 its.all more)
+
+-- What a flush has confirmed is there after a start, whatever bytes stand behind it. They can even be a whole frame
+-- with the right checksum.
+pub flushed_kept : (db : Db) → Reach db → (rest : List ℕ) → Begins db.log (recover (db.log ++ rest)).0.log
+flushed_kept db reach rest =
+    let (found, _, is) = found_behind db reach rest in
+    let (front, _, _, adds) = replay_adds found (recover db.log).0 in
+    let more = frames (suc (recover db.log).0.frames) front in
+    (more, ap (λ (db : Db). db.log) is ∙ adds ∙ ap (λ log. log ++ more) (same_log db reach))
+
+-- ---- 2. Any number of steps and crashes
+
+-- The file is always the beginning of the log, so each write goes to its right place.
+record Fine (now : Moment) : Type 0 where
+  reach : Reach now.db
+  in_log : Begins (file now) now.db.log
+
+step_fine : (now next : Moment) → Step now next → Fine now → Fine next
+step_fine now _ (Calls {db} call) fine = record {
+  reach = called fine.reach call;
+  in_log = go (does now.db db fine.reach call).1;
+}
+  where
+    go : Grew now.db db → Begins (file now) db.log
+    go (still same) = subst (Begins (file now)) (sym same) fine.in_log
+    go (by_one payload _ same) = begins_on fine.in_log (frame (suc now.db.frames) payload, same)
+step_fine now _ (Writes n) fine =
+    let (missing, is) = fine.in_log in
+    let next : drop (length (file now)) now.db.log ≡ missing = ap (drop (length (file now))) is ∙ drop_left (file now) missing in
+    record {
+      reach = fine.reach;
+      in_log = (drop n missing, is ∙ ap (λ l. file now ++ l) (sym (take-append-drop n missing))
+        ∙ sym (append_assoc (file now) (take n missing) (drop n missing))
+        ∙ ap (λ l. l ++ drop n missing) (append_assoc now.sure now.late (take n missing)
+          ∙ ap (λ l. now.sure ++ (now.late ++ take n l)) (sym next)));
+    }
+step_fine now _ (Flushes n) fine =
+    let stored = cond now.works n 0 in
+    let same_file : file (flushed n now) ≡ file now =
+      append_assoc now.sure (take stored now.late) (drop stored now.late)
+      ∙ ap (λ l. now.sure ++ l) (take-append-drop stored now.late) in
+    record { reach = fine.reach; in_log = subst (λ l. Begins l now.db.log) (sym same_file) fine.in_log }
+step_fine now _ Fails fine = record { reach = fine.reach; in_log = fine.in_log }
+step_fine now _ (Starts found) _ = record {
+  reach = recovers (now.sure ++ found);
+  in_log = ([], sym (append-nil _ ∙ take-append-drop (length now.sure) (recover (now.sure ++ found)).0.log));
+}
+
+always_fine : {now : Moment} → Later new now → Fine now
+always_fine no_step = record { reach = start; in_log = begins_itself [] }
+always_fine (and_step {now} {next} before step) = step_fine now next step (always_fine before)
+
+-- No step takes away what the disk has of the log of `was`.
+step_keeps : (was : Db) → Reach was → (now next : Moment) → Step now next → on_disk was now → on_disk was next
+step_keeps _ _ now _ (Calls _) sure = sure
+step_keeps _ _ now _ (Writes _) sure = sure
+step_keeps _ _ now _ (Flushes n) sure = begins_on sure (take (cond now.works n 0) now.late, refl)
+step_keeps _ _ now _ Fails sure = sure
+step_keeps was reach now _ (Starts found) (more, is) = begins_first (length now.sure)
+    (omega only (ap (λ l. length l) is, length-append was.log more))
+    (subst (λ l. Begins was.log (recover l).0.log) (sym (ap (λ l. l ++ found) is ∙ append_assoc was.log more found))
+      (flushed_kept was reach (more ++ found)))
+
+keeps_on : (was : Db) → Reach was → {now later : Moment} → on_disk was now → Later now later → on_disk was later
+keeps_on _ _ sure no_step = sure
+keeps_on was reach sure (and_step {now} {next} so_far step) =
+    step_keeps was reach now next step (keeps_on was reach sure so_far)
+
+later_on : {first now later : Moment} → Later first now → Later now later → Later first later
+later_on before no_step = before
+later_on before (and_step so_far step) = and_step (later_on before so_far) step
+
+-- An answer goes out when the disk has the whole log that it rests on. At every later moment that log is still there,
+-- after any number of crashes, and what else is in the log stands behind it.
+pub acknowledged : (now later : Moment) → Later new now → Later now later
+    → (was : Db) → Reach was → on_disk was now → Begins was.log later.db.log
+acknowledged now later before after was reach sure =
+    begins_on (keeps_on was reach sure after) (begins_on (_, refl) (always_fine (later_on before after)).in_log)
+
+-- ---- 3. The same in rows
+
+-- `now` has every commit of `was`, and behind them only whole ones.
+pub record Has (was now : Db) : Type 0 where
+  pub commits : List (List ℕ)
+  pub log : now.log ≡ was.log ++ frames (1 + was.frames) commits
+  -- The log of `was` alone gives back its rows,
+  pub before : committed (recover was.log).0 ≡ committed was
+  -- and applying the other commits to them, one after another, gives the rows that are there now.
+  pub rows : committed now ≡ committed (replay commits (recover was.log).0)
+
+has_all : (was now : Db) → Reach was → Reach now → Begins was.log now.log → Has was now
+has_all was now reach on (rest, is) =
+    let (commits, found, state) = found_behind was reach rest in
+    let old = finds was reach in
+    record {
+      commits = commits;
+      log = (finds now on).log ∙ ap (λ log. frames 1 (recovered_frames log).0) is ∙ ap (frames 1) found
+        ∙ frames-append 1 (recovered_frames was.log).0 commits
+        ∙ ap₂ (λ log n. log ++ frames (1 + n) commits) (sym old.log) (sym old.count);
+      before = durable was reach;
+      rows = sym (durable now on) ∙ ap (λ log. committed (recover log).0) is ∙ ap committed state;
+    }
+
+-- No commit that somebody heard of is missing at any later moment, and none is there in part.
+pub acknowledged_rows : (now later : Moment) → Later new now → Later now later
+    → (was : Db) → Reach was → on_disk was now → Has was later.db
+acknowledged_rows now later before after was reach sure =
+    has_all was later.db reach (always_fine (later_on before after)).reach (acknowledged now later before after was reach sure)
+
+-- ---- 4. Nothing made up
+
+-- What a power cut leaves behind `sure` can pass for a commit that nobody made, if its checksum fits by chance. This
+-- says that it didn't: what the start took for commits is the beginning of the log.
+abbrev pub Known : Moment → (found : List ℕ) → Type 0
+Known now found = Begins (recover (now.sure ++ found)).0.log now.db.log
+
+-- If the program was only killed, and the power stayed on, that is always so: the start finds a beginning of the log.
+pub killed_known : (now : Moment) → Later new now → Known now now.late
+killed_known now before =
+    let fine = always_fine before in
+    let (missing, is) = fine.in_log in
+    let (lost, whole) = restart_keeps (length (file now)) now.db fine.reach in
+    (lost, whole ∙ ap (λ log. (recover log).0.log ++ lost) (ap (take (length (file now))) is ∙ take_left (file now) missing))
+
+-- And it was so at every start until now.
+abbrev pub AllKnown : {now : Moment} → Later new now → Type 0
+AllKnown no_step = Unit {0}
+AllKnown (and_step before (Calls _)) = AllKnown before
+AllKnown (and_step before (Writes _)) = AllKnown before
+AllKnown (and_step before (Flushes _)) = AllKnown before
+AllKnown (and_step before Fails) = AllKnown before
+AllKnown (and_step {now} before (Starts found)) = AllKnown before × Known now found
+
+-- Such a start gives the same as one from the first bytes of the log.
+from_first : (db : Db) (bytes : List ℕ) → Begins (recover bytes).0.log db.log
+    → (n : ℕ) × ((recover bytes).0 ≡ (recover (take n db.log)).0)
+from_first db bytes (lost, is) =
+    let log = (recover bytes).0.log in
+    (length log, ap (λ (it : Db × ℕ). it.0) (sym (recover_again bytes))
+      ∙ ap (λ log. (recover log).0) (sym (ap (take (length log)) is ∙ take_left log lost)))
+
+only_calls : {now : Moment} (before : Later new now) → AllKnown before → Ran now.db
+only_calls no_step _ = created
+only_calls (and_step before (Calls call)) all = goes_on (only_calls before all) call
+only_calls (and_step before (Writes _)) all = only_calls before all
+only_calls (and_step before (Flushes _)) all = only_calls before all
+only_calls (and_step before Fails) all = only_calls before all
+only_calls (and_step {now} before (Starts found)) (all, it) =
+    let (n, same) = from_first now.db (now.sure ++ found) it in
+    subst Ran (sym same) (restarted n (only_calls before all))
+
+-- If no start took bytes for a commit that nobody made, this one included, then it gives a state that the database was
+-- in before.
+pub was_there : {now : Moment} (before : Later new now) → AllKnown before → (found : List ℕ) → Known now found
+    → Once (started found now).db now.db
+was_there {now} before all found it =
+    let (n, same) = from_first now.db (now.sure ++ found) it in
+    subst (λ start. Once start now.db) (sym same) (cut_was_there n (only_calls before all))

@@ -1,4 +1,5 @@
 -- What the database means.
+pub mod Disk
 pub mod Engine
 pub mod Heap
 pub mod Ops
