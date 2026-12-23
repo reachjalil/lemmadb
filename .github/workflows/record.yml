@@ -1,7 +1,8 @@
 # Runs the checks that this project quotes, each on a machine of its own, and keeps what each of them said. That goes into
 # proofs/results by hand, so that somebody looks at it first:
 #
-#   gh workflow run record.yml
+#   gh workflow run record.yml                          all of them, or only some:
+#   gh workflow run record.yml -f checks='["corpus"]'
 #   gh run download RUN --dir target/record && cp target/record/*/*.json proofs/results/ && python3 proofs/table.py
 #
 # The checks of the Rattle compiler are in rattle.yml.
@@ -9,6 +10,9 @@ name: record
 
 on:
   workflow_dispatch:
+    inputs:
+      checks:
+        description: 'Which checks, such as ["corpus", "tests"]. All of them if this is empty'
 
 permissions:
   contents: read
@@ -25,8 +29,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [theorems, sources, generated, host, histories, faults, agree, agree-parts, postgres, postgres-operators,
-                postgres-locks, tests, crashes, sql-scripts, sql-random, corpus, protocol]
+        check: >-
+          ${{ fromJSON(inputs.checks || '["theorems", "sources", "generated", "host", "histories", "faults", "agree",
+          "agree-parts", "postgres", "postgres-operators", "postgres-locks", "tests", "crashes", "sql-scripts",
+          "sql-random", "corpus", "protocol"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
