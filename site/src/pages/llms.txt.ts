@@ -75,6 +75,7 @@ ${parts.join('\n\n')}
 
 - [What is proved](${site}/proofs): claims about LemmaDB by subject, each with what stands behind it and what it doesn't say, and what the checks last said
 - [The paper](${site}/paper): the design of the engine, each theorem in words and in mathematics, and what none of them covers
+- [Databases in Rattle](${site}/databases-in-rattle): the databases that others write in Rattle, with what is proved and what is tested about each, and where each is ahead of LemmaDB
 ${latest ? `- [Speed and size](${site}/benchmarks): LemmaDB beside PostgreSQL and SQLite, and where it loses\n` : ''}${isOpen ? `
 ## Source
 

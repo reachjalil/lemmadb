@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import temml from 'temml';
+import { projects } from '../src/data/databases.ts';
 import { start } from '../src/lib/engine.ts';
 import { start as open } from '../src/lib/play.ts';
 
@@ -145,6 +146,15 @@ function docs() {
   };
 }
 
+/** The databases in Rattle, each with what it is */
+const databases = () => ({
+  says: `Databases in Rattle. ${projects.map((it) => `${it.name}: ${it.short}`).join('. ')}.`,
+  body: `
+    <h1>Databases in Rattle</h1>
+    <div class="contents many">${projects.map((it) => `<section><h2>${it.name}</h2><p>${it.short}</p></section>`).join('')}</div>`,
+  foot: 'What is proved about each one, and what is tested.',
+});
+
 /** The title of a note, and what it is about */
 const note = (name) => () => {
   const { title, description } = about(`src/pages/notes/${name}.mdx`);
@@ -152,7 +162,7 @@ const note = (name) => () => {
 };
 const notes = readdirSync(join(site, 'src/pages/notes')).filter((it) => it.endsWith('.mdx')).map((it) => it.slice(0, -4));
 
-const cards = { home, proofs, play, paper, ...(latest && !sample && { benchmarks }), ...(existsSync(join(site, 'src/content/docs')) && { docs }), ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
+const cards = { home, proofs, play, paper, 'databases-in-rattle': databases, ...(latest && !sample && { benchmarks }), ...(existsSync(join(site, 'src/content/docs')) && { docs }), ...Object.fromEntries(notes.map((name) => [name, note(name)])) };
 
 const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
 <meta charset="utf-8">
@@ -187,6 +197,8 @@ const page = ({ status = 'Research preview', body, foot }) => `<!doctype html>
   .contents { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 45px; font-size: 26px; line-height: 1.25; }
   .contents h2 { font-size: 26px; padding-bottom: 10px; border-bottom: 1px solid var(--ink); margin-bottom: 14px; }
   .contents p { margin-top: 11px; }
+  .contents.many { gap: 26px 45px; font-size: 22px; }
+  .contents.many :is(h2, p) { padding: 0; border: 0; margin: 0; }
   .note { border-block: 1px solid var(--line); padding: 40px 0 38px; }
   .note p { font-size: 31px; line-height: 1.4; color: var(--soft); margin-top: 20px; max-width: 28em; text-wrap: balance; }
   .versus { display: grid; grid-template-columns: 250px 1fr 1fr; gap: 0 56px; font-size: 25px; line-height: 46px; }

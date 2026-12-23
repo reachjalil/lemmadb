@@ -1,0 +1,149 @@
+---
+// The databases in Rattle that we know of, and LemmaDB beside them. What it says about each one is in data/databases.ts.
+import { projects, read, repositories } from '../data/databases';
+import Page from '../layouts/Page.astro';
+import { repository } from '../lib/repository';
+import { day, typeset } from '../lib/results';
+
+const on = (name: string) => {
+  if (!repositories[name]) throw new Error(`data/databases.ts has no repository ${name}`);
+  const [owner, commit, date] = repositories[name];
+  return { owner, commit, date, home: `https://github.com/${owner}/${name}` };
+};
+/** Where a link such as stele/README.md#L6 leads: to these lines, at the commit that we read */
+const address = (to: string) => {
+  if (to.startsWith('https://')) return to;
+  const [, name, file, lines] = to.match(/^([\w-]+)\/([\w./-]+)(#L\d+(?:-L\d+)?)?$/) ?? [];
+  if (!file) throw new Error(`data/databases.ts has a link that leads nowhere: ${to}`);
+  // GitHub shows a Markdown file without the numbers of its lines, unless one asks for it.
+  return `${on(name).home}/blob/${on(name).commit}/${file}${lines && file.endsWith('.md') ? '?plain=1' : ''}${lines ?? ''}`;
+};
+const linked = (text: string) =>
+  typeset(text).replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, words, to) => `<a href="${address(to)}">${words}</a>`);
+
+const words = {
+  'Memory safe':
+    'The program is built with its proofs on. Such a build needs a proof that the program has no undefined behavior, such as reading outside an array. That says nothing about right answers.',
+  Code: `The source has a contract for a function, and a proof that the function keeps it. Rattle's documents say to rely on a library's contracts
+    [from a verified program, and not otherwise](rattle/rattle/docs/THREAT_MODEL.md#L57). So it also matters which programs are built with their proofs on.`,
+  Design: 'A theorem about definitions or about a model. Whether the code follows them is another question.',
+  Log: 'Whether a proof was accepted is something that a published log or a public run can show, so we say where we found one. GitHub shows everybody that a run succeeded, and what it said to those who sign in.',
+};
+---
+<Page title="Databases in Rattle" description="The other databases that are written in Rattle: what each one is, what is proved about it, what is tested, and where it is ahead of LemmaDB. With links to the lines that we read.">
+  <div class="wrap">
+    <div class="prose head">
+      <h1>Databases in Rattle</h1>
+      <p class="lead">
+        LemmaDB is in good company: others write databases in Rattle, too. This page says what each one is, what is proved about it, and
+        what is tested.
+      </p>
+      <p>
+        The authors of LemmaDB write this page, so please read it with that in mind. It rests on reading and not on running: we read the
+        others on {day(read)}, and we built and ran none of them. Is something here wrong, unfair or out of date? Please
+        <a href={`${repository}/issues/new/choose`}>open an issue</a>, or change
+        <a href={`${repository}/blob/main/site/src/data/databases.ts`}>the file with these texts</a> in a pull request. The authors of these
+        projects know them better than we do, and we are glad to be corrected.
+      </p>
+
+      <h2 id="overview">At a glance</h2>
+      <p>They stand by the alphabet, with ours at the end. A name leads to the entry below.</p>
+    </div>
+    <table>
+      <thead><tr><th scope="col">Project, and what it is</th><th scope="col">What its proofs are about</th></tr></thead>
+      <tbody>
+        {projects.map((it) => (
+          <tr>
+            <th scope="row"><div><a href={`#${it.name.toLowerCase()}`}>{it.name}</a> <span>{it.short}</span></div></th>
+            <td>{it.about}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+
+    <div class="prose">
+      <h2 id="reading">How to read an entry</h2>
+      <p>
+        Each entry names the commit that we read, with its day in UTC. A link leads to what backs the statement, in most cases a file at that
+        commit. Where we found nothing behind a statement about proofs but the project’s own page, we write “their README says”. The numbers
+        about tests are each project’s own, ours too, and some of them are about an earlier commit or a release.
+      </p>
+      <p set:html={linked(`[Rattle](https://github.com/anthropics/rattle) is a language like Rust, made by Anthropic, in which a program can carry
+        proofs about itself. It is [a research preview](rattle/README.md#L3), and both the language and its proof checker, AnTT, have
+        [known holes](rattle/README.md#L70-L72). All proofs on this page depend on the two, except for those made with Lean and Kani. Four words
+        say what a proof is about, and how one can see that it was accepted.`)} />
+    </div>
+    <dl>{Object.entries(words).map(([word, says]) => <><dt>{word}</dt><dd set:html={linked(says)} /></>)}</dl>
+
+    {projects.map((it) => {
+      const [{ owner, home }, ...more] = it.from.map(on);
+      return (
+        <section aria-labelledby={it.name.toLowerCase()}>
+          <h2 id={it.name.toLowerCase()}><a href={more.length ? `https://github.com/${owner}` : home}>{it.name}</a></h2>
+          <dl>
+            <dt>What it is</dt>
+            <dd set:html={linked(it.what)} />
+            <dt>What is proved</dt>
+            <dd>{Object.entries(it.proved).map(([word, says]) => <p><b>{word}.</b> <Fragment set:html={linked(says)} /></p>)}</dd>
+            <dt>What is tested</dt>
+            <dd set:html={linked(it.tested)} />
+            <dt>What stands out</dt>
+            <dd set:html={linked(it.ahead)} />
+            <dt>License</dt>
+            <dd set:html={linked(it.license)} />
+            <dt>{more.length ? 'Commits' : 'Commit'}</dt>
+            <dd>
+              {it.from.map((name) => (
+                <p>
+                  {more.length > 0 && name} <a href={`${on(name).home}/tree/${on(name).commit}`}><code>{on(name).commit.slice(0, 7)}</code></a>,
+                  {day(on(name).date)}
+                </p>
+              ))}
+            </dd>
+          </dl>
+        </section>
+      );
+    })}
+
+    <div class="prose">
+      <h2 id="thanks">Thank you</h2>
+      <p>
+        We thank the authors of all of these, and the people at Anthropic who made Rattle. We have copied no code from any of them, and
+        reading it has taught us a lot. Two ideas of theirs are in LemmaDB now:
+      </p>
+      <ul>
+        <li set:html={linked(`A public score that also [names what is missing](lemmadb/proofs/results/corpus.json), as rattleDB has it. It rests on
+          rattleDB's work, too. [Our test](lemmadb/tests/corpus.py#L7-L11) fetches the statements that its authors chose, and their script that
+          compares the answers, and lets it ask LemmaDB.`)} />
+        <li set:html={linked(`[Refusing a log that a newer version wrote](lemmadb/site/src/content/docs/crash.md#L69-L73).
+          [rattleDB](rattledb/docs/wal.md#L109-L120), [rattle-wal](rattle-wal/src/lib.rt#L116-L132) and [QEDB](qedb/docs/cli.md#L194-L197) each
+          stop at a format that they don't know.`)} />
+      </ul>
+      <p>
+        We want to take up a third: a proof that a commit is on the disk when it is answered. Stele has one for a disk that may keep any part
+        of what wasn’t synced, and JomoDB_rattle has one that reaches as far as the sync of its log. We also want to learn from rattle-wal to
+        tell damage from a torn end, from JomoDB_rattle to publish all that the compiler says, and from mpedb-rattle to measure before moving
+        code.
+      </p>
+    </div>
+  </div>
+</Page>
+
+<style>
+  .head { padding-top: clamp(2rem, 5vw, 4.2rem); }
+  .head h1 + p { margin-top: 1.5rem; }
+  table { margin-top: 1rem; line-height: 1.4; }
+  tbody th { width: 46%; font-weight: 400; }
+  tbody th a { font-weight: 600; }
+  /* Where there is room, what a project is stands beside its name. */
+  tbody th div { display: grid; place-items: start; }
+  @media (width >= 56rem) { tbody th { width: 58%; } tbody th div { grid-template-columns: 9rem 1fr; } }
+  table + .prose, section, section + .prose { margin-top: 3.4rem; }
+  /* The text of an entry is as wide as the text of the page. Its labels stand beside it. */
+  dl { max-width: calc(var(--measure) + 9rem); margin-top: 1rem; display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.9rem 0; }
+  dt { font-weight: 600; }
+  dd { margin: 0; }
+  dd p + p { margin-top: 0.5rem; }
+  section dl { margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--ink); }
+  @media (width < 40rem) { dl { grid-template-columns: 1fr; gap: 0.2rem; } dd { margin-bottom: 0.7rem; } }
+</style>
