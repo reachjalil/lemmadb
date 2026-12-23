@@ -723,6 +723,22 @@
       "tests": []
     },
     {
+      "id": "storage-order",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "Four other orders look nearly like LemmaDB's, and each of them can lose what somebody had an answer about.",
+      "means": "In the same model the answer goes out before the flush, after a flush that began before the write, after one that followed a failed flush, or when a new start has read the log of a killed program and not flushed it yet. For each of these there is a history in which the power then goes and takes back what the answer said. In LemmaDB's order the same answer goes out after one flush more, and nothing takes it back.",
+      "theorems": [
+        {"name": "in_order_keeps", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
+        {"name": "in_order_answers", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
+        {"name": "unflushed_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
+        {"name": "flushed_early_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
+        {"name": "flushed_again_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"},
+        {"name": "only_read_loses", "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt"}
+      ],
+      "tests": []
+    },
+    {
       "id": "storage-failed-write",
       "area": "storage",
       "label": "tested",

@@ -36,4 +36,5 @@ pub mod UniqueIndexes
 pub mod Unique
 pub mod RecoveryPast
 pub mod DiskKeeps
+pub mod DiskOrders
 pub mod UniqueForged

@@ -776,6 +776,54 @@
       "statement": "pub was_there : {now : Moment} (before : Later new now) → AllKnown before → (found : List ℕ) → Known now found\n    → Once (started found now).db now.db",
       "comment": "If no start took bytes for a commit that nobody made, this one included, then it gives a state that the database was in before.",
       "under": []
+    },
+    {
+      "name": "in_order_keeps",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 27,
+      "statement": "pub in_order_keeps : Keeps in_order",
+      "comment": "In this order an answer is safe: no crash takes back what it said.",
+      "under": []
+    },
+    {
+      "name": "in_order_answers",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 107,
+      "statement": "pub in_order_answers : in_order one_table (flushed (length unsure.late) unsure)",
+      "comment": "In LemmaDB's order the same answer can go out too, after one flush more. So that order isn't safe only because it never answers.",
+      "under": []
+    },
+    {
+      "name": "unflushed_loses",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 82,
+      "statement": "pub unflushed_loses : Loses unflushed",
+      "comment": "Nobody has flushed the bytes, so a power cut can take them.",
+      "under": []
+    },
+    {
+      "name": "flushed_early_loses",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 87,
+      "statement": "pub flushed_early_loses : Loses flushed_early",
+      "comment": "The flush began before the write, and says nothing about these bytes.",
+      "under": []
+    },
+    {
+      "name": "flushed_again_loses",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 92,
+      "statement": "pub flushed_again_loses : Loses flushed_again",
+      "comment": "The first flush failed, and the system has forgotten the bytes. The second one says yes, and has stored nothing.",
+      "under": []
+    },
+    {
+      "name": "only_read_loses",
+      "file": "engine/lemma_core/specs/Lemmas/DiskOrders.antt",
+      "line": 100,
+      "statement": "pub only_read_loses : Loses only_read",
+      "comment": "What the new start has read was still in the memory of the system, and the disk never got it.",
+      "under": []
     }
   ]
 }
