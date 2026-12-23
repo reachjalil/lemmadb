@@ -115,6 +115,8 @@ pub enum Total {
     Count,
     Sum,
     Average,
+    /// `variance`, or `stddev` if its root is asked for. The first flag says that the values are only a sample of all.
+    Spread(bool, bool),
     /// Also `bool_and`, since false comes before true
     Least,
     /// Also `bool_or`
@@ -237,14 +239,30 @@ pub fn is_system(column: &str) -> bool {
 /// Those for which `function` has a rule of its own
 const OTHERS: [&str; 4] = ["concat", "concat_ws", "generate_series", "pg_typeof"];
 
-const AGGREGATES: [&str; 9] = ["avg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg", "sum"];
+const AGGREGATES: [&str; 7] = ["bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
+
+/// The aggregates that only numbers have
+const SUMS: [(&str, Total); 8] = [
+    ("avg", Total::Average),
+    ("stddev", Total::Spread(true, true)),
+    ("stddev_pop", Total::Spread(false, true)),
+    ("stddev_samp", Total::Spread(true, true)),
+    ("sum", Total::Sum),
+    ("var_pop", Total::Spread(false, false)),
+    ("var_samp", Total::Spread(true, false)),
+    ("variance", Total::Spread(true, false)),
+];
+
+fn is_aggregate(name: &str) -> bool {
+    AGGREGATES.contains(&name) || SUMS.iter().any(|(own, _)| *own == name)
+}
 
 /// Whether PostgreSQL has a function of this name and LemmaDB has none. tests/functions.py makes the list.
 fn is_missing(name: &str) -> bool {
     let is_here = FUNCTIONS.iter().any(|(own, ..)| *own == name) || MATH.iter().any(|(own, ..)| *own == name);
     !is_here
         && !OTHERS.contains(&name)
-        && !AGGREGATES.contains(&name)
+        && !is_aggregate(name)
         && include_str!("functions.txt").split_whitespace().any(|other| other == name)
 }
 
@@ -950,7 +968,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let name = &call.name.text[..];
-        if AGGREGATES.contains(&name) {
+        if is_aggregate(name) {
             return self.aggregate(call, at);
         }
         let args = call.args.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>, _>>()?;
@@ -1104,13 +1122,17 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Ok((Total::Count, vec![arg.exp], arg.kind, Int8));
         }
         let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
+        if let (Some((_, what)), [kind]) = (SUMS.iter().find(|(own, _)| *own == name), &kinds[..]) {
+            let (wanted, kind) = match (what, *kind) {
+                (Total::Sum, kind @ (Int2 | Int4)) => (kind, Int8),
+                (_, kind @ (Int2 | Int4 | Int8 | Numeric(_))) => (kind, NUMERIC),
+                (_, Float8) | (Total::Spread(..), Unknown) => (Float8, Float8),
+                (_, Unknown) => return Err(unclear_function(name, &args, at)),
+                _ => return Err(no_function(name, &args, at)),
+            };
+            return Ok((*what, self.convert_all(args, wanted)?, wanted, kind));
+        }
         let (what, wanted, kind) = match (name, &kinds[..]) {
-            ("sum", [kind @ (Int2 | Int4)]) => (Total::Sum, *kind, Int8),
-            ("sum", [kind @ (Int8 | Numeric(_))]) => (Total::Sum, *kind, NUMERIC),
-            ("sum", [Float8]) => (Total::Sum, Float8, Float8),
-            ("avg", [Float8]) => (Total::Average, Float8, Float8),
-            ("avg", [kind @ (Int2 | Int4 | Int8 | Numeric(_))]) => (Total::Average, *kind, NUMERIC),
-            ("sum" | "avg", [Unknown]) => return Err(unclear_function(name, &args, at)),
             ("min" | "max", [kind]) if !matches!(kind, Bool | Uuid) => {
                 let kind = if *kind == Unknown { Text } else { *kind };
                 (if name == "min" { Total::Least } else { Total::Greatest }, kind, kind)

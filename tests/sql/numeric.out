@@ -557,6 +557,70 @@ ERROR:  42725: function avg(unknown) is not unique
 LINE 1: SELECT avg('1');
                ^
 HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+-- How far numbers are spread. One of them is no sample.
+SELECT kind, stddev(n), stddev_samp(n), stddev_pop(n), variance(n), var_samp(n), var_pop(n) FROM stock GROUP BY kind ORDER BY kind;
+ kind |         stddev         |      stddev_samp       |       stddev_pop       |        variance        |        var_samp        |        var_pop         
+------+------------------------+------------------------+------------------------+------------------------+------------------------+------------------------
+ a    | 0.70710678118654752440 | 0.70710678118654752440 | 0.50000000000000000000 | 0.50000000000000000000 | 0.50000000000000000000 | 0.25000000000000000000
+ b    |                        |                        |                      0 |                        |                        |                      0
+ c    |                        |                        |                        |                        |                        |                       
+(3 rows)
+
+SELECT stddev(big), var_pop(big), stddev(small), stddev(price), variance(price), stddev_pop(free), var_samp(DISTINCT free) FROM stock;
+       stddev        |                var_pop                 |       stddev       |         stddev         |        variance        |         stddev_pop          |                    var_samp                     
+---------------------+----------------------------------------+--------------------+------------------------+------------------------+-----------------------------+-------------------------------------------------
+ 5325116328314171703 | 18904575940052136875473472922840057632 | 1.5275252316519467 | 1.07509689485800922079 | 1.15583333333333333333 | 47140452079103168293.153686 | 3333333333333333333299966666666666666666.999667
+(1 row)
+
+SELECT stddev(n::float8), variance(n::float8), stddev_pop(n::float8), var_pop(n::float8), stddev(DISTINCT n::float8) FROM stock;
+       stddev       |      variance      |    stddev_pop     |      var_pop       |       stddev       
+--------------------+--------------------+-------------------+--------------------+--------------------
+ 1.5275252316519468 | 2.3333333333333335 | 1.247219128924647 | 1.5555555555555556 | 1.5275252316519468
+(1 row)
+
+SELECT stddev(x), variance(x), stddev_pop(x), var_pop(x) FROM (VALUES (1.50), (2.25), (7.125)) AS few (x);
+       stddev       |      variance      |     stddev_pop     |      var_pop       
+--------------------+--------------------+--------------------+--------------------
+ 3.0541979307176541 | 9.3281250000000000 | 2.4937421679075004 | 6.2187500000000000
+(1 row)
+
+SELECT stddev(x), variance(x), stddev_pop(x), var_pop(x) FROM (VALUES (0.1), (0.10), (NULL)) AS few (x);
+ stddev | variance | stddev_pop | var_pop 
+--------+----------+------------+---------
+      0 |        0 |          0 |       0
+(1 row)
+
+SELECT stddev(x), var_pop(x), stddev(x::float8), var_pop(x::float8) FROM (VALUES (1), ('Infinity'::numeric)) AS few (x);
+ stddev | var_pop | stddev | var_pop 
+--------+---------+--------+---------
+    NaN |     NaN |    NaN |     NaN
+(1 row)
+
+SELECT stddev(x), var_pop(x), stddev(x::float8), var_pop(x::float8) FROM (VALUES ('Infinity'::numeric)) AS few (x);
+ stddev | var_pop | stddev | var_pop 
+--------+---------+--------+---------
+        |     NaN |        |     NaN
+(1 row)
+
+SELECT stddev(x), var_pop(x), stddev(x::float8), var_pop(x::float8) FROM (VALUES (1.5)) AS few (x);
+ stddev | var_pop | stddev | var_pop 
+--------+---------+--------+---------
+        |       0 |        |       0
+(1 row)
+
+SELECT variance(x) FROM (VALUES (1e200::float8), (-1e200)) AS few (x);
+ERROR:  22003: value out of range: overflow
+SELECT pg_typeof(stddev(n)), pg_typeof(var_pop(n::float8)), stddev('1') FROM stock;
+ pg_typeof |    pg_typeof     | stddev 
+-----------+------------------+--------
+ numeric   | double precision |      0
+(1 row)
+
+SELECT stddev(true);
+ERROR:  42883: function stddev(boolean) does not exist
+LINE 1: SELECT stddev(true);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 -- Casts.
 SELECT 2.5::int, -2.5::int, 2.4999::bigint, 32767.4::smallint, 1.5::text || '!', 1.50::varchar(3), 1.25::float8, true::int::numeric;
  int4 | ?column? | int8 | int2  | ?column? | varchar | float8 | numeric 

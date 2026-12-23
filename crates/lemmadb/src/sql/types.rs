@@ -214,7 +214,7 @@ impl Type {
             (Type::Float8, Value::Int(kept)) => float::print(to_float(*kept)),
             (Type::Date | Type::Timestamp | Type::Timestamptz, Value::Int(number)) => self.print_time(*number),
             (_, Value::Int(number)) => number.to_string(),
-            (Type::Numeric(_), Value::Text(kept)) => self.number(kept).to_string(),
+            (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
             (_, Value::Text(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
@@ -245,7 +245,7 @@ impl Type {
         Some(match (self, value) {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => vec![*yes as u8],
-            (Type::Numeric(_), Value::Text(kept)) => self.number(kept).send(),
+            (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
             (Type::Int4 | Type::Date, Value::Int(number)) => (*number as i32).to_be_bytes().to_vec(),
@@ -254,10 +254,14 @@ impl Type {
         })
     }
 
-    /// The number that a value of a `numeric` type is
-    pub fn number(self, kept: &[u8]) -> Numeric {
+    /// The number that a value of a `numeric` type or an integer is
+    pub fn number(self, value: &Value) -> Numeric {
         let places = if let Type::Numeric(Some((_, scale))) = self { Some(i32::from(scale).max(0)) } else { None };
-        numeric::read(kept, places)
+        match value {
+            Value::Text(kept) => numeric::read(kept, places),
+            Value::Int(number) => Numeric::from(i128::from(*number)),
+            _ => Numeric::from(0),
+        }
     }
 
     /// The value of a `numeric` type for a number, which is rounded to the digits that the type has.

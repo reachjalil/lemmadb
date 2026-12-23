@@ -551,6 +551,9 @@ class Writer:
         if kind in NUMBERS:
             ways += [f"sum({name})", f"avg({name})"]
             ways.append(self.even(kind, f"{rng.choice(['sum', 'avg'])}(DISTINCT {name})"))
+            spread = f"{rng.choice(['stddev', 'stddev_pop', 'variance', 'var_pop'])}({name})"
+            # The last digit of a double depends on the order in which they come.
+            ways.append(f"round({spread}::numeric, 6)" if kind == "double precision" else spread)
         return rng.choice(ways)
 
     def select_groups(self):

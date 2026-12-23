@@ -127,6 +127,19 @@ SELECT sum(x), avg(x), max(x), min(x) FROM (SELECT 'Infinity'::numeric AS x UNIO
 SELECT sum(x), avg(x), max(x), min(x) FROM (SELECT 'NaN'::numeric AS x UNION ALL SELECT 1) AS few;
 SELECT avg('1');
 
+-- How far numbers are spread. One of them is no sample.
+SELECT kind, stddev(n), stddev_samp(n), stddev_pop(n), variance(n), var_samp(n), var_pop(n) FROM stock GROUP BY kind ORDER BY kind;
+SELECT stddev(big), var_pop(big), stddev(small), stddev(price), variance(price), stddev_pop(free), var_samp(DISTINCT free) FROM stock;
+SELECT stddev(n::float8), variance(n::float8), stddev_pop(n::float8), var_pop(n::float8), stddev(DISTINCT n::float8) FROM stock;
+SELECT stddev(x), variance(x), stddev_pop(x), var_pop(x) FROM (VALUES (1.50), (2.25), (7.125)) AS few (x);
+SELECT stddev(x), variance(x), stddev_pop(x), var_pop(x) FROM (VALUES (0.1), (0.10), (NULL)) AS few (x);
+SELECT stddev(x), var_pop(x), stddev(x::float8), var_pop(x::float8) FROM (VALUES (1), ('Infinity'::numeric)) AS few (x);
+SELECT stddev(x), var_pop(x), stddev(x::float8), var_pop(x::float8) FROM (VALUES ('Infinity'::numeric)) AS few (x);
+SELECT stddev(x), var_pop(x), stddev(x::float8), var_pop(x::float8) FROM (VALUES (1.5)) AS few (x);
+SELECT variance(x) FROM (VALUES (1e200::float8), (-1e200)) AS few (x);
+SELECT pg_typeof(stddev(n)), pg_typeof(var_pop(n::float8)), stddev('1') FROM stock;
+SELECT stddev(true);
+
 -- Casts.
 SELECT 2.5::int, -2.5::int, 2.4999::bigint, 32767.4::smallint, 1.5::text || '!', 1.50::varchar(3), 1.25::float8, true::int::numeric;
 SELECT 32767.5::smallint;

@@ -727,21 +727,25 @@ impl Number {
 pub struct Sum {
     count: u64,
     finite: Number,
+    squares: Number,
     /// The sum of those that aren't finite, or 0
     other: f64,
 }
 
 impl Sum {
     pub fn of(count: u64, sum: i128) -> Sum {
-        Sum { count, finite: Number::from(sum), other: 0.0 }
+        Sum { count, finite: Number::from(sum), ..Sum::default() }
     }
 
-    pub fn add(&mut self, next: Numeric) {
+    pub fn add(&mut self, next: Numeric, with_square: bool) {
         self.count += 1;
         match next {
             Finite(next) => {
                 self.finite.places = self.finite.places.max(next.places);
                 self.finite.add(&next, 1, 0);
+                if with_square {
+                    self.squares.add_product(&next, &next);
+                }
             }
             Other(next) => self.other += next,
         }
@@ -758,6 +762,26 @@ impl Sum {
         let sum = self.finite.settle();
         let sum = if is_mean { sum.quotient(&Number::from(i128::from(self.count))) } else { sum };
         Ok(sum.checked()?.keep())
+    }
+
+    /// The variance, or its root, or NULL if there are too few numbers. For a sample, one of them doesn't count.
+    pub fn spread(self, is_sample: bool, is_root: bool) -> Result<Value, Error> {
+        let count = i128::from(self.count);
+        let others = count - i128::from(is_sample);
+        if others <= 0 {
+            return Ok(Value::Null);
+        }
+        if self.other != 0.0 {
+            return Ok(Other(f64::NAN).keep());
+        }
+        let sum = self.finite.settle();
+        let over = self.squares.settle().times(&Number::from(count)).plus(&sum.times(&sum), -1);
+        if over.sign() <= 0 {
+            return Ok(Numeric::from(0).keep());
+        }
+        let variance = over.quotient(&Number::from(count * others));
+        let places = variance.places;
+        Ok(if is_root { variance.root(places) } else { variance }.checked()?.keep())
     }
 }
 

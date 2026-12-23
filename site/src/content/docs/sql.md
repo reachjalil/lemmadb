@@ -280,6 +280,7 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
 | `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and a `double precision` for `double precision` |
 | `avg(x)` | The mean: a `double precision` for `double precision`, and a `numeric` for the others |
+| `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
 | `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `string_agg(x, ', ')` | The texts, one behind the other, in no certain order |

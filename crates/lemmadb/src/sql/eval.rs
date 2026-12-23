@@ -4,8 +4,9 @@
 //! left for here is the work itself, the range of each type, and what NULL does.
 
 use super::ast::Binary;
-use super::types::numeric::{self, Numeric};
-use super::types::{Math, NUMERIC, Type, check_text, day_of, float, from_float, midnight, moment, part, to_float};
+use super::types::{
+    Math, NUMERIC, Type, check_text, day_of, float, from_float, midnight, moment, numeric, part, to_float,
+};
 use crate::store::Limits;
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_value};
@@ -279,13 +280,9 @@ impl Op {
             (Op::Moment, [Int(days)]) => Int(moment(*days)),
             (Op::Show(kind), [it]) => Text(kind.print(it).unwrap_or_default().into()),
             (Op::Bare(kind), [it]) => kind.bare(it),
-            (Op::Math(math, NUMERIC), [Text(a), more @ ..]) => {
-                let other = match more {
-                    [Text(b)] => NUMERIC.number(b),
-                    [Int(b)] => Numeric::from(i128::from(*b)),
-                    _ => Numeric::from(0),
-                };
-                numeric::call(math, NUMERIC.number(a), other, limits)?.keep()
+            (Op::Math(math, NUMERIC), [a, more @ ..]) => {
+                let b = NUMERIC.number(more.first().unwrap_or(&Null));
+                numeric::call(math, NUMERIC.number(a), b, limits)?.keep()
             }
             (Op::Math(math, Type::Float8), [Int(a), more @ ..]) => {
                 let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
@@ -536,14 +533,13 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool) -> Result<Value, Error
         (Value::Text(it), ..) if from.is_text() && to.is_text() => text(it.clone()),
         _ if to.is_text() => text(from.print(value).unwrap_or_default().into()),
         (Value::Text(it), ..) if from.is_text() => to.parse(check_text(it)?),
-        (Value::Text(it), Numeric(_), Numeric(_)) => to.keep(from.number(it)),
-        (Value::Text(it), Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(it).whole(to)?)),
-        (Value::Text(it), Numeric(_), _) => to.parse(&from.number(it).to_string()),
+        (_, Numeric(_) | Int2 | Int4 | Int8, Numeric(_)) => to.keep(from.number(value)),
+        (_, Numeric(_), Int2 | Int4 | Int8) => to.fits(Value::Int(from.number(value).whole(to)?)),
+        (_, Numeric(_), _) => to.parse(&from.number(value).to_string()),
         (Value::Flag(it), ..) => Ok(Value::Int((*it).into())),
         (Value::Int(it), _, Bool) => Ok(Value::Flag(*it != 0)),
         // PostgreSQL goes by the 15 digits that any float has.
         (Value::Int(it), Float8, Numeric(_)) => to.parse(&float::rounded(to_float(*it), 15)),
-        (Value::Int(it), _, Numeric(_)) => to.keep(numeric::Numeric::from(i128::from(*it))),
         (Value::Int(it), Float8, _) => to.fits(Value::Int(whole(to_float(*it)).ok_or_else(|| to.out_of_range())?)),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
         (Value::Int(it), Date, Timestamp | Timestamptz) => Ok(Value::Int(midnight(*it)?)),

@@ -11,6 +11,7 @@ change SQL behavior, the Rust interface or the files on disk, and says so here.
   FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
 - **INSERT**: another name for the table, as in `INSERT INTO city AS c`, for ON CONFLICT and RETURNING.
 - **Functions**: `div`, `exp`, `gcd`, `lcm`, `ln`, `log` and `log10`, and a number of places for `round` and `trunc`.
+  The aggregates `stddev` and `variance`, each also for all values and not only for a sample.
 
 ## 0.1.0
 

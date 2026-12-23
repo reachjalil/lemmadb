@@ -1292,13 +1292,14 @@ fn total(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> 
         }
         Total::Least => min_max(rows, first).0,
         Total::Greatest => min_max(rows, first).1,
-        Total::Sum | Total::Average => {
+        what @ (Total::Sum | Total::Average | Total::Spread(..)) => {
             let values = known().map(|row| &row[first]);
-            let is_mean = aggregate.what == Total::Average;
-            match aggregate.kind {
-                Type::Float8 => return sum_of(values.filter_map(as_float), is_mean),
-                Type::Numeric(_) => return sum_of_numerics(values, aggregate.kind, is_mean, limits),
-                kind => return sum_of_integers(rows, first, kind, is_mean),
+            match (what, aggregate.kind) {
+                (_, Type::Float8) => return sum_of(values.filter_map(as_float), what),
+                (_, Type::Numeric(_)) | (Total::Spread(..), _) => {
+                    return sum_of_numerics(values, aggregate.kind, what, limits);
+                }
+                (_, kind) => return sum_of_integers(rows, first, kind, what),
             }
         }
         Total::Join => {
@@ -1339,49 +1340,55 @@ fn as_float(value: &Value) -> Option<f64> {
     if let Value::Int(kept) = value { Some(to_float(*kept)) } else { None }
 }
 
-/// The sum or the mean of numerics
+/// The sum of numbers, their mean or how far they are spread. The answer is a numeric.
 fn sum_of_numerics<'v>(
     values: impl Iterator<Item = &'v Value>,
     kind: Type,
-    is_mean: bool,
+    what: Total,
     limits: &Limits,
 ) -> Result<Value, Error> {
     let mut sum = numeric::Sum::default();
     for value in values {
         limits.check()?;
-        if let Value::Text(kept) = value {
-            sum.add(kind.number(kept));
-        }
+        sum.add(kind.number(value), matches!(what, Total::Spread(..)));
     }
-    sum.result(is_mean)
+    match what {
+        Total::Spread(is_sample, is_root) => sum.spread(is_sample, is_root),
+        _ => sum.result(what == Total::Average),
+    }
 }
 
 /// The sum or the mean of the integers in a column, which are of this type. The sum of bigints is a numeric.
-fn sum_of_integers(rows: &[Row], column: usize, kind: Type, is_mean: bool) -> Result<Value, Error> {
+fn sum_of_integers(rows: &[Row], column: usize, kind: Type, what: Total) -> Result<Value, Error> {
     let whole = |row: &Row| if let Value::Int(number) = row[column] { i128::from(number) } else { 0 };
     match count_sum(rows, column) {
         (_, None, false) => Ok(Value::Null),
-        (_, sum, _) if !is_mean && kind != Type::Int8 => sum.map(Value::Int).ok_or_else(|| Type::Int8.out_of_range()),
+        (_, sum, _) if what == Total::Sum && kind != Type::Int8 => {
+            sum.map(Value::Int).ok_or_else(|| Type::Int8.out_of_range())
+        }
         (count, sum, _) => {
             let sum = sum.map_or_else(|| rows.iter().map(whole).sum(), i128::from);
-            numeric::Sum::of(count, sum).result(is_mean)
+            numeric::Sum::of(count, sum).result(what == Total::Average)
         }
     }
 }
 
-/// The sum or the mean of floats. It is an error if numbers that are finite lead out of the range at any step.
+/// The sum of floats, their mean or how far they are spread. It is an error if numbers that are finite lead out of the
+/// range at any step.
 ///
-/// For a mean, PostgreSQL also adds up the squares of the distances from it, which nobody sees here. They can
-/// leave the range long before the sum does, and then PostgreSQL has no mean.
-fn sum_of(numbers: impl Iterator<Item = f64>, is_mean: bool) -> Result<Value, Error> {
+/// Also for a mean, PostgreSQL adds up the squares of the distances from it. They can leave the range long before the
+/// sum does, and then it has no mean.
+fn sum_of(numbers: impl Iterator<Item = f64>, what: Total) -> Result<Value, Error> {
     let (mut count, mut sum, mut squares) = (0.0, 0.0, 0.0);
     for next in numbers {
         let before: f64 = sum;
         count += 1.0;
         sum += next;
-        if is_mean && count > 1.0 {
+        if what != Total::Sum && count > 1.0 {
             let distance: f64 = next * count - sum;
             squares += distance * distance / (count * (count - 1.0));
+        } else if !next.is_finite() {
+            squares = f64::NAN;
         }
         if sum.is_infinite() || squares.is_infinite() {
             if !before.is_infinite() && !next.is_infinite() {
@@ -1390,7 +1397,15 @@ fn sum_of(numbers: impl Iterator<Item = f64>, is_mean: bool) -> Result<Value, Er
             squares = f64::NAN;
         }
     }
-    Ok(if count == 0.0 { Value::Null } else { float(if is_mean { sum / count } else { sum }) })
+    let others = if let Total::Spread(true, _) = what { count - 1.0 } else { count };
+    let result = match what {
+        _ if others <= 0.0 => return Ok(Value::Null),
+        Total::Spread(_, true) => (squares / others).sqrt(),
+        Total::Spread(..) => squares / others,
+        Total::Average => sum / count,
+        _ => sum,
+    };
+    Ok(float(result))
 }
 
 /// A number of rows, or `None` for all of them
