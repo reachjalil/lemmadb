@@ -67,7 +67,9 @@ of those before it, from 0.1.0 on.
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
   after the next start another row could get the same numbers.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
-  [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0.
+  [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0. Once the prepared statements
+  and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one. Until now it
+  could keep 1000 with 64 MiB each.
 - **A lost log**: if the file `log` is gone from the folder of a database, LemmaDB says so and doesn't open it. Until now
   only a database with a name did that. Any other one began anew, without a word that all its rows were gone.
 - **A damaged end of a log**: if a start cuts one off, the warning names the file that keeps it.

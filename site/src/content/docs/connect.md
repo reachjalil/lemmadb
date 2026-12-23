@@ -217,4 +217,4 @@ A pool keeps connections open and lends them to one part of your program after a
 | Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
 | Replication | No |
 
-A message can have 64 MiB, and a connection can keep 1000 prepared statements.
+A message can have 64 MiB. A connection can keep 1000 prepared statements and 1000 portals. Once their texts and parameters have more than 64 MiB together, it takes no other one of 64 KiB or more until some are closed. The rows of a portal that the client hasn't fetched yet stay in memory beside that, until the portal is closed or the transaction ends.

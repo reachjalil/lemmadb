@@ -1658,6 +1658,24 @@ fn lemmadb_limits_what_a_client_keeps() {
     let answers = client.ask(&[portals.concat(), sync()]);
     assert_eq!(answers[1000], "E ERROR 53400 too many portals");
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
+
+    // The texts of the statements and the parameters of the portals have one limit together.
+    let mut client = Client::connect(server());
+    let (large, small) = ("x".repeat(33 << 20), 1 << 16);
+    let portal = |name: &str, size: usize| bind(name, "echo", &[], &[Some(&large.as_bytes()[..size])], &[]);
+    let comment = |name: &str, size: usize| parse(name, &format!("--{}", &large[..size]), &[]);
+    let refused = "E ERROR 53400 too many prepared statements and portals";
+    let echo = parse("echo", "SELECT length($1)", &[TEXT]);
+    let both = [echo, comment("long", large.len()), portal("a", large.len())];
+    let more = [portal("b", 100), portal("c", small), sync()];
+    assert_eq!(client.ask(&[both.concat(), more.concat()]), ["1", "1", "2", "2", refused, "Z I"]);
+    // The portals are gone now, and the statements are still there.
+    let again = [portal("a", large.len()), comment("short", small), sync()];
+    assert_eq!(client.ask(&again), ["2", refused, "Z I"]);
+    // A portal keeps the text of its statement, also once that is closed.
+    let closed = [bind("d", "long", &[], &[], &[]), close(b'S', "long")].concat();
+    assert_eq!(client.ask(&[closed, again.concat()]), ["2", "3", "2", refused, "Z I"]);
+    assert_eq!(client.ask(&again), ["2", "1", "Z I"]);
 }
 
 #[test]
