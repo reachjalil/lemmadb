@@ -14,7 +14,7 @@ psql and drivers        your program
        |                      |
       sql <-------------------+        text to words, to a statement, to calls of the engine
        |
-     store                             sessions take turns, and nobody gets an answer before the log is durable
+     store                             sessions take turns, and an answer waits until what it rests on is durable
        |            \
   lemmadb-core      log                the engine | a folder, memory, or a place of your own
                       |
@@ -48,7 +48,7 @@ Everything else is ordinary Rust in [`crates/lemmadb`](https://github.com/reachj
 |---|---|
 | `wire` | Speaks PostgreSQL's protocol, with one thread for each client |
 | `sql` | Reads SQL, looks up tables and types, and turns each statement into calls of the engine |
-| `store` | Lets the sessions share one engine, and holds back each answer until the log is durable |
+| `store` | Lets the sessions share one engine, and holds back each answer until what it rests on is durable |
 | `log` | Puts the log's bytes on disk |
 
 ## What one statement does

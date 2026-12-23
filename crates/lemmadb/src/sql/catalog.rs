@@ -242,8 +242,10 @@ pub fn next_value(db: &mut Db, kept: &mut Kept, table: &Table, column: usize) ->
 
 /// Writes the counters that have moved. Every statement does this at its end, so a value is in the log before
 /// anyone can commit a row with it. It is a transaction of its own, so a ROLLBACK doesn't take it back.
-pub fn write_counters(turn: &mut Turn, kept: &mut Kept) -> Result<(), Error> {
-    for (table, column) in std::mem::take(&mut kept.counted) {
+/// The result is how many it has written.
+pub fn write_counters(turn: &mut Turn, kept: &mut Kept) -> Result<usize, Error> {
+    let moved = std::mem::take(&mut kept.counted);
+    for &(table, column) in &moved {
         let key = || vec![Int(table as i64), Int(column as i64)];
         let mut new = key();
         new.extend(kept.counters.get(&(table, column)).map(|next| Int(*next)));
@@ -252,13 +254,13 @@ pub fn write_counters(turn: &mut Turn, kept: &mut Kept) -> Result<(), Error> {
             Some((id, _)) => turn.update(xid, COUNTERS, id, new),
             None => turn.db().insert(xid, COUNTERS, new),
         };
-        if !matches!((written, turn.db().commit(xid)), (Outcome::Done | Outcome::Row(_), Outcome::Done)) {
+        if !matches!((written, turn.commit_number(xid)), (Outcome::Done | Outcome::Row(_), Outcome::Done)) {
             return Err(internal("a counter can't be written"));
         }
     }
     // A long transaction can take many numbers from one counter, and none of its old versions is needed any more.
     turn.tidy();
-    Ok(())
+    Ok(moved.len())
 }
 
 // ---- CREATE and DROP

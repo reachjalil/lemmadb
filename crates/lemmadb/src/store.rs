@@ -22,6 +22,7 @@ use lemmadb_core::lemma_row::Value;
 use lemmadb_core::lemma_wal;
 use std::collections::HashMap;
 use std::io;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, PoisonError};
@@ -61,6 +62,8 @@ struct Engine {
     base: u64,
     /// The position up to which the log is durable
     durable: u64,
+    /// The last numbers of `serial` columns that were written, one behind the other, if their transactions are open
+    numbers: Range<u64>,
     /// How many transactions are open
     open: usize,
     /// How many have ended, so that a waiter can tell that one did
@@ -87,6 +90,12 @@ struct Engine {
 impl Engine {
     fn end(&self) -> u64 {
         self.base + self.db.log().len() as u64
+    }
+
+    /// The position up to which the log has to be durable before anybody gets an answer. Numbers at its end can wait for
+    /// the end of their transactions: a row that has one comes behind it, and so does every higher number.
+    fn needed(&self) -> u64 {
+        if self.numbers.end == self.end() { self.numbers.start } else { self.end() }
     }
 
     fn sound(&self) -> Result<(), Error> {
@@ -218,6 +227,7 @@ impl Store {
             log: Some(log),
             base: 0,
             durable: good,
+            numbers: 0..0,
             open: 0,
             ends: 0,
             shut: None,
@@ -385,6 +395,16 @@ impl Turn<'_> {
         outcome
     }
 
+    /// Commits the number of a `serial` column that was used, before its transaction ends. If the program stops before
+    /// that, it can be given again, as in PostgreSQL.
+    pub fn commit_number(&mut self, xid: u64) -> Outcome {
+        let engine = self.engine_mut();
+        let start = engine.needed();
+        let outcome = engine.db.commit(xid);
+        engine.numbers = start..engine.end();
+        outcome
+    }
+
     /// Ends a transaction that is open, also one that the engine has undone after an error. Others may
     /// wait for it, so it is better done at the error than at the ROLLBACK that follows.
     pub fn abort(&mut self, xid: u64, written: usize) {
@@ -401,6 +421,10 @@ impl Turn<'_> {
         engine.open -= 1;
         engine.ends += 1;
         engine.written += written;
+        if written > 0 {
+            // It can have taken numbers, and those are stored with its end.
+            engine.numbers = 0..0;
+        }
         if engine.tables.end(xid) {
             self.store.freed.notify_all();
         }
@@ -604,7 +628,7 @@ impl Turn<'_> {
     /// before any answer. An error is one too: "duplicate key" tells of a row.
     pub fn finish(mut self) -> Result<(), Error> {
         let store = self.store;
-        let end = self.engine().end();
+        let end = self.engine().needed();
         while self.engine().durable < end {
             if let Err(error) = self.engine().sound() {
                 // Nobody can say before the next start which of the commits that waited are stored.
@@ -926,6 +950,41 @@ mod tests {
             assert_eq!(soon(&writer).is_err(), breaks);
             assert_eq!(soon(&reader).ok(), (!breaks).then_some(vec![7]));
         }
+    }
+
+    /// Whoever takes numbers can have seen what others have committed before, and only waits for that.
+    #[test]
+    fn nobody_waits_for_a_number() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        let take = |store: Arc<Store>| {
+            session(move || {
+                let mut turn = store.enter()?;
+                for number in [8, 9] {
+                    let xid = turn.db().begin(false);
+                    assert!(matches!(turn.db().insert(xid, 0, vec![Value::Int(number)]), Outcome::Row(_)));
+                    assert_eq!(turn.commit_number(xid), Outcome::Done);
+                }
+                turn.finish()
+            })
+        };
+        disk.hold(true);
+        assert_eq!(soon(&take(store.clone())), Ok(()));
+        let (one, two) = (store.clone(), store.clone());
+        // Everything else is waited for, whatever it is.
+        let table = session(move || {
+            let mut turn = one.enter()?;
+            turn.db().create_table(1);
+            turn.finish()
+        });
+        assert!(waits(&table));
+        let writer = session(move || insert(&two, 1));
+        until(&store, 3);
+        let late = take(store.clone());
+        assert!(waits(&late), "it could tell of a commit that a power cut could undo");
+        disk.hold(false);
+        assert_eq!((soon(&table), soon(&writer), soon(&late)), (Ok(()), Ok(()), Ok(())));
+        assert_eq!(disk.disk().after_a_power_cut()[..3], [8, 9, 1]);
     }
 
     /// One session holds a row, one waits for it, one flushes, and one waits for that flush. One has shut the gate for

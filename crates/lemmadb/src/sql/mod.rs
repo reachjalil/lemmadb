@@ -508,6 +508,10 @@ impl Connection {
             && let Ok(mut turn) = self.store.enter()
         {
             turn.abort(transaction.xid, transaction.written);
+            if transaction.written > 0 {
+                // The numbers that it has taken aren't given again. An error here comes again with the next statement.
+                let _ = turn.finish();
+            }
         }
     }
 

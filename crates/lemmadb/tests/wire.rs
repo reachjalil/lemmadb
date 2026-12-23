@@ -888,6 +888,14 @@ fn lemmadb_stores_a_number_and_its_row_with_one_flush() {
         assert_eq!(client.ask(&insert), ["2", "C INSERT 0 1", "Z I"]);
     }
     assert_eq!(flushes.load(Ordering::SeqCst) - before, 3);
+    // In a transaction the COMMIT stores all of them at once.
+    client.query("BEGIN");
+    for _ in 0..3 {
+        assert_eq!(client.ask(&insert), ["2", "C INSERT 0 1", "Z T"]);
+    }
+    assert_eq!(flushes.load(Ordering::SeqCst) - before, 3);
+    client.query("COMMIT");
+    assert_eq!(flushes.load(Ordering::SeqCst) - before, 4);
 }
 
 #[test]

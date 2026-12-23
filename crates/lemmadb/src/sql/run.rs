@@ -25,7 +25,7 @@ pub type Row = Vec<Value>;
 pub struct Transaction {
     pub xid: u64,
     pub repeatable: bool,
-    /// How many rows it has written, so that the store knows when to clean up
+    /// How many rows it has written, and numbers of `serial` columns, so that the store knows when to clean up
     pub written: usize,
     /// How many bytes they need in the log
     size: usize,
@@ -607,7 +607,8 @@ impl<'a> Work<'a> {
 
     pub fn write_counters(&mut self) -> Result<(), Error> {
         let mut kept = self.kept();
-        write_counters(&mut self.turn, &mut kept)
+        self.transaction.written += write_counters(&mut self.turn, &mut kept)?;
+        Ok(())
     }
 
     fn answer_to(&mut self, ready: &Ready) -> Result<Answer, Error> {

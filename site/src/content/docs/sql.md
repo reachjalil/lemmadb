@@ -47,7 +47,7 @@ DROP INDEX city_name;
 | `NOT NULL` | As in PostgreSQL |
 | `CHECK` | On a column or on the table. The condition can use each column of the row |
 | `DEFAULT` | Any expression without columns |
-| `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK` |
+| `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. A number that was used isn't given again, even after a `ROLLBACK`. Only those of a transaction that is still open when LemmaDB stops can come again |
 
 `CREATE TABLE` and `DROP TABLE` are part of the transaction they are in, so a `ROLLBACK` undoes them. `DROP TABLE` and `CREATE INDEX` first wait until every transaction that has written to the table has ended. Whoever begins to write to it meanwhile waits for them in turn.
 

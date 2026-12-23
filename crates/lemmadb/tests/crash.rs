@@ -403,6 +403,38 @@ fn opened(log: impl Log + 'static) -> (Database, String) {
     (db, all)
 }
 
+/// A transaction doesn't wait for the disk before its end because it has taken a number. After that the number is never
+/// given again, and until then no row has it.
+#[test]
+fn a_crash_takes_back_only_the_numbers_of_open_transactions() {
+    let log = Watched::default();
+    let db = Database::on(log.clone()).unwrap();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    me.run("CREATE TABLE t (id serial PRIMARY KEY, n int UNIQUE)").unwrap();
+    log.take_seen();
+    let insert = "INSERT INTO t (n) VALUES (4) RETURNING id";
+    // The last column is the number that comes next if the program stops there.
+    for (is_mine, sql, next) in [
+        (true, "INSERT INTO t (n) VALUES (1)", 2),
+        (true, "BEGIN; INSERT INTO t (n) VALUES (2); INSERT INTO t (n) VALUES (3)", 2),
+        (false, insert, 5),
+        (true, "INSERT INTO t (n) VALUES (5)", 5),
+        (true, "ROLLBACK", 6),
+        (true, insert, 7),
+        (true, "INSERT INTO t (n) VALUES (4) ON CONFLICT DO NOTHING", 8),
+        (true, "BEGIN; INSERT INTO t (n) VALUES (6)", 8),
+        (true, "INSERT INTO t (n) VALUES (7); COMMIT", 10),
+    ] {
+        let done = if is_mine { &mut me } else { &mut other }.run(sql);
+        assert_eq!(done.is_err(), is_mine && sql == insert, "{sql}");
+        let now = log.states().now.clone();
+        // It has the primary key, so an error here is a number that another row has.
+        let after = |state| numbers(&Database::on(Memory(state)).unwrap(), "INSERT INTO t DEFAULT VALUES RETURNING id");
+        assert_eq!(after(now), [[next]], "after {sql}");
+        log.take_seen().into_iter().for_each(|state| drop(after(state)));
+    }
+}
+
 /// Some statements take several commits, or write the log anew.
 #[test]
 fn a_crash_leaves_a_statement_whole_or_not_at_all() {
