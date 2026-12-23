@@ -1,13 +1,15 @@
--- Any number of commits, starts, shorter logs, kills and power cuts, one after another, and what they can leave.
+-- Any number of commits, starts, shorter logs, kills and power cuts, one after another, and what they can leave. The
+-- programs that start can be different versions, each with its own number for the form of the file.
 --
 -- A log is only a list of bytes here. A shorter one can be any other list, and nothing says that it has the same rows.
 -- `Store` has the engine to these logs, and says what the program has to see to.
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Folder, Left, OnDisk, Shown, forgotten, on_disk
-from Rattle.lemma_file.specs.Form use MOST, again_from, head, kind, log_in, old_log_in
-from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
-from Rattle.lemma_file.types use Headed, Old
+from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, again_from, head, kind, log_in
+from Rattle.lemma_file.specs.Steps use
+    Anew, Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use frame
 from native.List use length, take
 from std.Bool use Bool, false, true
@@ -22,16 +24,20 @@ Begins short long = (more : List ℕ) × (long ≡ short ++ more)
 
 -- ---- A log in its file
 
--- What the head says, and the log
+-- The number of the file's form, how many bytes of the log were written in one piece, and the log
 abbrev pub Kept : Type 0
-Kept = ℕ × List ℕ
+Kept = ℕ × ℕ × List ℕ
+
+-- A log in a new file, which is written in one piece
+abbrev pub as_new : (form : ℕ) (log : List ℕ) → Kept
+as_new form log = (form, length log, log)
 
 -- The file has this log behind its head, and then a byte that isn't zero: the end mark, or the first byte of a
 -- commit. No file at all is as good as an empty log, since a start makes one then.
 abbrev pub Has : Kept → (found : Option (List ℕ)) → Type 0
-Has (_, log) none = log ≡ []
-Has (whole, log) (some file) =
-    (first : ℕ) × (more : List ℕ) × (first ≢ 0) × (file ≡ head whole ++ (log ++ first ∷ more))
+Has (_, _, log) none = log ≡ []
+Has (form, whole, log) (some file) =
+    (first : ℕ) × (more : List ℕ) × (first ≢ 0) × (file ≡ head form whole ++ (log ++ first ∷ more))
 
 -- No crash takes this log from the file.
 abbrev pub Safe : Kept → File → Type 0
@@ -44,12 +50,14 @@ Stays bytes file = (found : List ℕ) → OnDisk file found → Begins bytes fou
 -- A start writes the end of the log again, as much as one write can have (`Form.again_from`). This says that the disk
 -- has all that stands before that.
 abbrev pub Enough : Kept → File → Type 0
-Enough (whole, log) file = Stays (head whole ++ take (again_from MOST whole (length log)) log) file
+Enough (form, whole, log) file = Stays (head form whole ++ take (again_from MOST whole (length log)) log) file
 
--- What a start takes from a file: its head is good, and what the engine gets begins with this log.
+-- What a start takes from a file: its head is good, and what the engine gets begins with this log. A program with a
+-- larger number reads the same (`Lemmas.Heads.read_lower`), and one with a smaller number refuses the file
+-- (`read_newer`).
 abbrev pub Gives : Kept → (found : Option (List ℕ)) → Type 0
-Gives (_, log) none = log ≡ []
-Gives (whole, log) (some file) = (kind file ≡ Headed whole) × Begins log (log_in file)
+Gives (_, _, log) none = log ≡ []
+Gives (form, whole, log) (some file) = (kind form file ≡ Headed whole) × Begins log (log_in file)
 
 -- ---- What can happen
 
@@ -67,29 +75,30 @@ if_done Killed _ else_ = else_
 
 -- The folder after some steps and crashes, and which logs a start may find in it. That is the one that was confirmed
 -- last, or one of two while another one takes its place. `is_open` says that a program has the log open and can write
--- to it: its last step has said `Done`.
+-- to it: its last step has said `Done`. Then the file has the number of that program.
 pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 where
   -- A folder with no log in it
-  Empty : Reached (on_disk none) [ (0, []) ] false
+  Empty : Reached (on_disk none) [ (TODAY, 0, []) ] false
 
   -- A start that finds no log
-  Begin : {before after : Folder} {may : List Kept} {outcome : Outcome}
-      → Reached before may false → before.log ≡ none → Runs (starts none 0) before outcome after
-      → Reached after (if_done outcome [ (0, []) ] may) (is_done outcome)
+  Begin : {own : ℕ} {before after : Folder} {may : List Kept} {outcome : Outcome} → IsForm own
+      → Reached before may false → before.log ≡ none → Runs (starts own none 0) before outcome after
+      → Reached after (if_done outcome [ (own, 0, []) ] ((own, 0, []) ∷ may)) (is_done outcome)
 
-  -- A start that has found a file from before version 0.1 and put its log into one of the new form. From `Done` on that
-  -- is a log like any other, whatever was in the folder before.
-  Renew : {before after : Folder} {seen : List ℕ} {good : ℕ} → kind seen ≡ Old
-      → length (take good (old_log_in seen)) < 2 ^ 64 → Runs (starts (some seen) good) before (Said Done) after
-      → Reached after [ (length (take good (old_log_in seen)), take good (old_log_in seen)) ] true
+  -- A start that has found a file without a head or with a smaller number, wherever that comes from, and has put its log
+  -- into a new one. From `Done` on that is a log like any other, whatever was in the folder before.
+  Renew : {own good : ℕ} {before after : Folder} {seen log : List ℕ} → IsForm own → Anew own seen log
+      → length (take good log) < 2 ^ 64 → Runs (starts own (some seen) good) before (Said Done) after
+      → Reached after [ as_new own (take good log) ] true
 
   -- A start on a file that has a log which no crash takes, wherever the file comes from. It can be a copy of another
-  -- one, once that is on the disk, or what a start on an old file has left that was killed
-  -- (`Lemmas.Older.old_start_leaves`).
-  Adopt : {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ}
-      → before.log ≡ some file → Shown file seen → whole < 2 ^ 64 → whole ≤ length sure → Safe (whole, sure) file
-      → length sure ≤ good → Enough (whole, take good (log_in seen)) file
-      → Runs (starts (some seen) good) before (Said Done) after → Reached after [ (whole, take good (log_in seen)) ] true
+  -- one, once that is on the disk, or what a start on an older file has left that was killed
+  -- (`Lemmas.Older.renewed_leaves`).
+  Adopt : {own : ℕ} {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ} → IsForm own
+      → before.log ≡ some file → Shown file seen → whole < 2 ^ 64 → whole ≤ length sure → Safe (own, whole, sure) file
+      → length sure ≤ good → Enough (own, whole, take good (log_in seen)) file
+      → Runs (starts own (some seen) good) before (Said Done) after
+      → Reached after [ (own, whole, take good (log_in seen)) ] true
 
   -- A start that reads `seen`, from which the engine takes `good` bytes of the log. It mustn't take less than what no
   -- crash takes from the file, and it never does (`Lemmas.Commits.takes_all`). However much more it takes, nothing is
@@ -98,32 +107,42 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
   -- after a power cut (`from_the_disk`), and always if it takes no more than what one write can have added to what was
   -- confirmed (`within_one_write`). For the logs of an engine, that covers all but a start after a flush that failed
   -- (`Lemmas.StoreStarts`).
-  Start : {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
+  Start : {own : ℕ} {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
       {sure seen : List ℕ}
       → Reached before may false → before.log ≡ some file → Shown file seen
-      → AnyOf (λ it. it ≡ (whole, sure)) may → Safe (whole, sure) file → length sure ≤ good
-      → (outcome ≡ Said Done → Enough (whole, take good (log_in seen)) file)
-      → Runs (starts (some seen) good) before outcome after
-      → Reached after (if_done outcome [ (whole, take good (log_in seen)) ] may) (is_done outcome)
+      → AnyOf (λ it. it ≡ (own, whole, sure)) may → Safe (own, whole, sure) file → length sure ≤ good
+      → (outcome ≡ Said Done → Enough (own, whole, take good (log_in seen)) file)
+      → Runs (starts own (some seen) good) before outcome after
+      → Reached after (if_done outcome [ (own, whole, take good (log_in seen)) ] may) (is_done outcome)
+
+  -- The same with a file that has a smaller number than this program. What the engine takes goes into a new file, all of
+  -- it. So nothing has to be on the disk already.
+  Raise : {own form : ℕ} {before after : Folder} {may : List Kept} {outcome : Outcome} {file : File} {whole good : ℕ}
+      {sure seen : List ℕ} → IsForm own → form < own
+      → Reached before may false → before.log ≡ some file → Shown file seen
+      → AnyOf (λ it. it ≡ (form, whole, sure)) may → Safe (form, whole, sure) file → length sure ≤ good
+      → length (take good (log_in seen)) < 2 ^ 64 → Runs (starts own (some seen) good) before outcome after
+      → Reached after (if_done outcome [ as_new own (take good (log_in seen)) ] (as_new own (take good (log_in seen)) ∷ may))
+          (is_done outcome)
 
   -- Commits. There is at least one, its first byte isn't zero, and one write has no more of them than a start writes
   -- again.
-  Append : {before after : Folder} {outcome : Outcome} {whole room first : ℕ} {log bytes : List ℕ}
-      → Reached before [ (whole, log) ] true → first ≢ 0 → length (first ∷ bytes) ≤ MOST
+  Append : {before after : Folder} {outcome : Outcome} {own whole room first : ℕ} {log bytes : List ℕ}
+      → Reached before [ (own, whole, log) ] true → first ≢ 0 → length (first ∷ bytes) ≤ MOST
       → Runs (appends (length log) room (first ∷ bytes)) before outcome after
-      → Reached after (if_done outcome [ (whole, log ++ first ∷ bytes) ] [ (whole, log) ]) (is_done outcome)
+      → Reached after (if_done outcome [ (own, whole, log ++ first ∷ bytes) ] [ (own, whole, log) ]) (is_done outcome)
 
   -- A shorter log takes the place of this one.
-  Replace : {before after : Folder} {outcome : Outcome} {whole : ℕ} {log shorter : List ℕ}
-      → Reached before [ (whole, log) ] true → length shorter < 2 ^ 64
-      → Runs (replaces shorter) before outcome after
-      → Reached after (if_done outcome [ (length shorter, shorter) ] ((length shorter, shorter) ∷ (whole, log) ∷ []))
+  Replace : {before after : Folder} {outcome : Outcome} {own whole : ℕ} {log shorter : List ℕ}
+      → Reached before [ (own, whole, log) ] true → length shorter < 2 ^ 64
+      → Runs (replaces own shorter) before outcome after
+      → Reached after (if_done outcome [ as_new own shorter ] (as_new own shorter ∷ (own, whole, log) ∷ []))
           (is_done outcome)
 
   -- That failed, and the old one still has its name. So the program goes on with it.
-  GoOn : {before after : Folder} {whole : ℕ} {log shorter : List ℕ}
-      → Reached before [ (whole, log) ] true → Runs (replaces shorter) before (Said Failed) after
-      → after.log ≡ before.log → after.older ≡ before.older → Reached after [ (whole, log) ] true
+  GoOn : {before after : Folder} {own whole : ℕ} {log shorter : List ℕ}
+      → Reached before [ (own, whole, log) ] true → Runs (replaces own shorter) before (Said Failed) after
+      → after.log ≡ before.log → after.older ≡ before.older → Reached after [ (own, whole, log) ] true
 
   -- The program ends or is killed.
   Kill : {folder : Folder} {may : List Kept} {is_open : Bool} → Reached folder may is_open → Reached folder may false
@@ -139,6 +158,6 @@ pub data Reached : Folder → (may : List Kept) → (is_open : Bool) → Type 0 
   -- The engine leaves out the last commit of a log, although it is whole and may be confirmed. It does that with one
   -- half of a CREATE INDEX, which nobody has been told of. That it does it with nothing else isn't said here: it is up
   -- to `half_an_index` in crates/lemmadb/src/sql/check.rs.
-  LeaveOut : {folder : Folder} {may : List Kept} {whole lsn : ℕ} {log payload : List ℕ}
-      → Reached folder may false → AnyOf (λ it. it ≡ (whole, log ++ frame lsn payload)) may
-      → whole ≤ length log → Reached folder ((whole, log) ∷ may) false
+  LeaveOut : {folder : Folder} {may : List Kept} {form whole lsn : ℕ} {log payload : List ℕ}
+      → Reached folder may false → AnyOf (λ it. it ≡ (form, whole, log ++ frame lsn payload)) may
+      → whole ≤ length log → Reached folder ((form, whole, log) ∷ may) false

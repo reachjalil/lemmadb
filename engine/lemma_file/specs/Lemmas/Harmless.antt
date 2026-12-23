@@ -22,7 +22,7 @@ from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- The head and the log
 abbrev pub bytes_of : Kept → List ℕ
-bytes_of (whole, log) = head whole ++ log
+bytes_of (form, whole, log) = head form whole ++ log
 
 abbrev pub Points : (sure found : List ℕ) → Type 0
 Points sure found = (length sure < length found)
@@ -30,8 +30,8 @@ Points sure found = (length sure < length found)
     × (get_or found (length sure) 0 ≢ 0)
 
 pub to_points : (it : Kept) (found : List ℕ) → Has it (some found) → Points (bytes_of it) found
-to_points (whole, log) found (first, more, some_, is) =
-    let sure = head whole ++ log in
+to_points (form, whole, log) found (first, more, some_, is) =
+    let sure = head form whole ++ log in
     (omega only (ap (λ l. length l) is, length-append sure (first ∷ more)),
       λ i low. ap (λ l. get_or l i 0) is ∙ get_or-append sure (first ∷ more) 0 i low,
       λ none_. some_ (sym (ap (λ l. get_or l (length sure) 0) is
@@ -39,8 +39,8 @@ to_points (whole, log) found (first, more, some_, is) =
         ∙ ap (λ n. get_or (first ∷ more) n 0) (let same : length sure - length sure ≡ 0 = omega in same)) ∙ none_))
 
 pub of_points : (it : Kept) (found : List ℕ) → Points (bytes_of it) found → Has it (some found)
-of_points (whole, log) found (long, same, some_) =
-    let sure = head whole ++ log in
+of_points (form, whole, log) found (long, same, some_) =
+    let sure = head form whole ++ log in
     let size : length (take (length sure) found) ≡ length sure = omega (length-take (length sure) found, long) in
     let start : take (length sure) found ≡ sure = ext_get_or 0 (take (length sure) found) sure size
           (λ i low. let low : i < length sure = omega only (low, size) in

@@ -10,19 +10,21 @@ from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use
     Change, Fate, File, Folder, Lost, NoneLost, Shown, Stored, Waits, each, flushed, forgotten, given_up, is_there,
     now, on_disk, on_file, settled
-from Rattle.lemma_file.specs.Form use MARK, MOST, again_from, head, kind, log_in
+from Rattle.lemma_file.specs.Form use IsForm, MARK, MOST, again_from, head, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe
 from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Confirming use append_keeps, from_the_disk, within_one_write
 from Rattle.lemma_file.specs.Lemmas.Ends use gives, used_at_rest, used_behind
 from Rattle.lemma_file.specs.Lemmas.Harmless use Holds
+from Rattle.lemma_file.specs.Lemmas.Heads use one_head
 from Rattle.lemma_file.specs.Lemmas.Kills use Resting, Shows, killed_commit, killed_start, shown_as, shows_now
+from Rattle.lemma_file.specs.Lemmas.Older use renewed_replaces
 from Rattle.lemma_file.specs.Lemmas.Open use new_rests, shown_after_begin
 from Rattle.lemma_file.specs.Lemmas.Replacing use replace_goes
 from Rattle.lemma_file.specs.Lemmas.Starting use start_keeps
 from Rattle.lemma_file.specs.Lemmas.Staying use StaysIf, spared, start_spares
-from Rattle.lemma_file.specs.Steps use Done, Outcome, Runs, Said, appends, replaces, starts
+from Rattle.lemma_file.specs.Steps use Anew, Done, Outcome, Runs, Said, appends, replaces, starts
 from Rattle.lemma_file.specs.Store use AreCommits
 from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use Ends
@@ -58,15 +60,16 @@ begins_shorter {b = b} short (rest, is) low =
     (next, sym (ap (take (length b)) is ∙ take_left b rest) ∙ same)
 
 -- If the disk has enough for a log, it has enough for each first part of it.
-pub enough_less : (whole : ℕ) (short long : List ℕ) (file : File) → Begins short long → Enough (whole, long) file
-    → Enough (whole, short) file
-enough_less whole short long file on enough found there =
+pub enough_less : (form whole : ℕ) (short long : List ℕ) (file : File) → Begins short long
+    → Enough (form, whole, long) file → Enough (form, whole, short) file
+enough_less form whole short long file on enough found there =
     let a = again_from MOST whole (length short) in
     let b = again_from MOST whole (length long) in
     let (rest, is) : Begins (take a short) (take b long) = begins_shorter (begins_on (begins_part a short) on)
           (begins_part b long) (omega only (longer on, length-take a short, length-take b long)) in
-    begins_on {a = head whole ++ take a short}
-      (rest, ap (λ l. head whole ++ l) is ∙ sym (append_assoc (head whole) (take a short) rest)) (enough found there)
+    begins_on {a = head form whole ++ take a short}
+      (rest, ap (λ l. head form whole ++ l) is ∙ sym (append_assoc (head form whole) (take a short) rest))
+      (enough found there)
 
 -- ---- What recovery takes
 
@@ -93,142 +96,162 @@ nothing_or_mark log rest is (inr (more, marked)) =
 
 -- ---- A file for the next start
 
--- If no flush of this file has failed, the disk has all that the next start takes from it and doesn't write again.
+-- If no flush of this file has failed, the disk has all that the next start takes from it and doesn't write again. That
+-- is one by a program with the file's number.
+abbrev pub Ready_now : File → Type 0
+Ready_now file = (form whole : ℕ) × (kind form (now file) ≡ Headed whole) × Enough (form, whole, taken (now file)) file
+
 abbrev pub Ready : File → Type 0
-Ready file = NoneLost file.changes → (whole : ℕ) × (kind (now file) ≡ Headed whole) × Enough (whole, taken (now file)) file
+Ready file = NoneLost file.changes → Ready_now file
 
 abbrev pub Ready_in : Folder → Type 0
 Ready_in folder = (file : File) → folder.log ≡ some file → Ready file
 
 -- What a start gets from it: the disk has enough for that log.
-pub ready_start : {file : File} {seen : List ℕ} {whole : ℕ} → Ready file → NoneLost file.changes → Shown file seen
-    → kind seen ≡ Headed whole → Enough (whole, taken seen) file
-ready_start {file} {seen} {whole} ready none_ shown is =
-    let (other, is', enough) = ready none_ in
+pub ready_start : {file : File} {seen : List ℕ} {own whole : ℕ} → Ready file → NoneLost file.changes → Shown file seen
+    → kind own seen ≡ Headed whole → Enough (own, whole, taken seen) file
+ready_start {file} {seen} {own} {whole} ready none_ shown is =
+    let (form, other, is', enough) = ready none_ in
     let there : seen ≡ now file = shows_now file seen none_ shown in
-    let same : other ≡ whole = same_head (sym is' ∙ ap kind (sym there) ∙ is) in
-    subst (λ (it : Kept). Enough it file) (λ i. (same i, taken (sym there i))) enough
-  where
-    same_head : {a b : ℕ} → Headed a ≡ Headed b → a ≡ b
-    same_head e = cc
+    let (same_form, same) = one_head form own other whole seen (ap (kind form) there ∙ is') is in
+    subst (λ (it : Kept). Enough it file) (λ i. (same_form i, same i, taken (sym there i))) enough
 
 pub reads_it : (file : File) → Shown file (now file)
 reads_it file = all_there is_there file.base file.changes
 
-kind_there : (it : Kept) (file : File) → it.0 < 2 ^ 64 → Safe it file → kind (now file) ≡ Headed it.0
-kind_there it file small safe =
-    (gives it (some (now file)) small (safe (now file) (shown_on_disk file (now file) (reads_it file)))).0
+kind_there : (it : Kept) (file : File) → IsForm it.0 → it.1 < 2 ^ 64 → Safe it file
+    → kind it.0 (now file) ≡ Headed it.1
+kind_there it file digit small safe =
+    (gives it (some (now file)) digit small (safe (now file) (shown_on_disk file (now file) (reads_it file)))).0
 
 -- Between two steps of the program
-pub ready_at_rest : (whole : ℕ) (sure : List ℕ) (file : File) → whole < 2 ^ 64 → whole ≤ length sure → AreCommits sure
-    → Safe (whole, sure) file → (NoneLost file.changes → Resting (whole, sure) (now file)) → Ready file
-ready_at_rest whole sure file small first commits safe rests none_ =
+pub ready_at_rest : (form whole : ℕ) (sure : List ℕ) (file : File) → IsForm form → whole < 2 ^ 64
+    → whole ≤ length sure → AreCommits sure → Safe (form, whole, sure) file
+    → (NoneLost file.changes → Resting (form, whole, sure) (now file)) → Ready file
+ready_at_rest form whole sure file digit small first commits safe rests none_ =
     let (n, is) = rests none_ in
     let same : taken (now file) ≡ sure = ap (λ l. (recover l).0.log) (ap log_in is ∙ used_at_rest sure n) ∙ commits in
-    (whole, kind_there (whole, sure) file small safe,
-      subst (λ l. Enough (whole, l) file) (sym same)
-        (within_one_write whole sure sure file safe (begins_itself sure) first omega))
+    (form, whole, kind_there (form, whole, sure) file digit small safe,
+      subst (λ l. Enough (form, whole, l) file) (sym same)
+        (within_one_write form whole sure sure file safe (begins_itself sure) first omega))
 
 one_file : {a b : File} → some a ≡ some b → a ≡ b
 one_file e = cc
 
-pub rest_ready : {whole : ℕ} {sure : List ℕ} {folder : Folder} → whole < 2 ^ 64 → whole ≤ length sure → AreCommits sure
-    → Holds (whole, sure) folder → Shows (Resting (whole, sure)) folder → Ready_in folder
-rest_ready {whole} {sure} small first commits (one, is, safe) (two, is', rests) file there =
-    ready_at_rest whole sure file small first commits (subst (Safe (whole, sure)) (one_file (sym is ∙ there)) safe)
-      (subst (λ (f : File). NoneLost f.changes → Resting (whole, sure) (now f)) (one_file (sym is' ∙ there)) rests)
+pub rest_ready : {form whole : ℕ} {sure : List ℕ} {folder : Folder} → IsForm form → whole < 2 ^ 64
+    → whole ≤ length sure → AreCommits sure → Holds (form, whole, sure) folder
+    → Shows (Resting (form, whole, sure)) folder → Ready_in folder
+rest_ready {form} {whole} {sure} digit small first commits (one, is, safe) (two, is', rests) file there =
+    ready_at_rest form whole sure file digit small first commits
+      (subst (Safe (form, whole, sure)) (one_file (sym is ∙ there)) safe)
+      (subst (λ (f : File). NoneLost f.changes → Resting (form, whole, sure) (now f)) (one_file (sym is' ∙ there)) rests)
 
 pub same_ready : {before after : Folder} → after.log ≡ before.log → Ready_in before → Ready_in after
 same_ready same ready file there = ready file (sym same ∙ there)
 
 -- While commits were being written. No more of them can be there than one write has.
-pub append_ready : {whole room first : ℕ} {sure bytes : List ℕ} {before after : Folder} {outcome : Outcome}
-    → whole < 2 ^ 64 → whole ≤ length sure → AreCommits sure → first ≢ 0 → length (first ∷ bytes) ≤ MOST
-    → Holds (whole, sure) before → Shows (Resting (whole, sure)) before
+pub append_ready : {form whole room first : ℕ} {sure bytes : List ℕ} {before after : Folder} {outcome : Outcome}
+    → IsForm form → whole < 2 ^ 64 → whole ≤ length sure → AreCommits sure → first ≢ 0 → length (first ∷ bytes) ≤ MOST
+    → Holds (form, whole, sure) before → Shows (Resting (form, whole, sure)) before
     → Runs (appends (length sure) room (first ∷ bytes)) before outcome after → Ready_in after
-append_ready {whole} {room} {first} {sure} {bytes} {before} {after} {outcome} small inside commits some_ few holds rests
-    runs file there none_ =
-    let (one, is, safe) = (append_keeps {whole = whole} some_ runs holds).0 in
-    let safe : Safe (whole, sure) file = subst (Safe (whole, sure)) (one_file (sym is ∙ there)) safe in
-    (whole, kind_there (whole, sure) file small safe,
-      elim (killed_commit {whole = whole} {log = sure} {after = after} {file = file}
+append_ready {form} {whole} {room} {first} {sure} {bytes} {before} {after} {outcome} digit small inside commits some_ few
+    holds rests runs file there none_ =
+    let (one, is, safe) = (append_keeps {form = form} {whole = whole} some_ runs holds).0 in
+    let safe : Safe (form, whole, sure) file = subst (Safe (form, whole, sure)) (one_file (sym is ∙ there)) safe in
+    (form, whole, kind_there (form, whole, sure) file digit small safe,
+      elim (killed_commit {form = form} {whole = whole} {log = sure} {after = after} {file = file}
           some_ rests runs there none_ (reads_it file)) [
         | inl (m, reads) ↦
             let all = sure ++ take m (first ∷ bytes) in
-            enough_less whole (taken (now file)) all file
+            enough_less form whole (taken (now file)) all file
               (subst (λ l. Begins (recover l).0.log all) (sym reads) (taken_begins all))
-              (within_one_write whole sure all file safe (take m (first ∷ bytes), refl) inside
+              (within_one_write form whole sure all file safe (take m (first ∷ bytes), refl) inside
                 (omega only (few, length-append sure (take m (first ∷ bytes)), length-take m (first ∷ bytes))))
         | inr (more, reads) ↦
-            subst (λ l. Enough (whole, l) file) (sym (ap (λ l. (recover l).0.log) reads ∙ to_the_mark sure more commits))
-              (within_one_write whole sure sure file safe (begins_itself sure) inside omega)
+            subst (λ l. Enough (form, whole, l) file)
+              (sym (ap (λ l. (recover l).0.log) reads ∙ to_the_mark sure more commits))
+              (within_one_write form whole sure sure file safe (begins_itself sure) inside omega)
       ])
 
 -- While a shorter log took the place of this one. Each of the two is there as a whole.
-pub replace_ready : {shorter : List ℕ} {before after : Folder} {outcome : Outcome} → length shorter < 2 ^ 64
-    → AreCommits shorter → Ready_in before → Runs (replaces shorter) before outcome after → Ready_in after
-replace_ready {shorter} {before} {after} small commits ready runs = elim (replace_goes runs) [
+pub replace_ready : {own : ℕ} {shorter : List ℕ} {before after : Folder} {outcome : Outcome} → IsForm own
+    → length shorter < 2 ^ 64 → AreCommits shorter → Ready_in before → Runs (replaces own shorter) before outcome after
+    → Ready_in after
+replace_ready {own} {shorter} {before} {after} digit small commits ready runs = elim (replace_goes runs) [
   | inl ((same, _), _) ↦ same_ready {before = before} {after = after} same ready
-  | inr (file, is, has, _) ↦ rest_ready {folder = after} small omega commits (_, is, new_safe shorter file has)
-      (new_rests shorter after file is has)
+  | inr (file, is, has, _) ↦ rest_ready {folder = after} digit small omega commits
+      (_, is, new_safe own shorter file has) (new_rests own shorter after file is has)
 ]
 
+-- While a start put the log of an older file into a new one
+pub renewal_ready : {own good : ℕ} {seen log : List ℕ} {before after : Folder} {outcome : Outcome} → IsForm own
+    → Anew own seen log → length (take good log) < 2 ^ 64 → AreCommits (take good log) → Ready_in before
+    → Runs (starts own (some seen) good) before outcome after → Ready_in after
+renewal_ready {good = good} {seen} {before = before} {after} digit anew small commits ready runs =
+    elim (renewed_replaces {good = good} {seen = seen} anew runs) [
+      | inl ((same, _), _) ↦ same_ready {before = before} {after = after} same ready
+      | inr (between, (same, _), runs) ↦
+          replace_ready digit small commits (same_ready {before = before} {after = between} same ready) runs
+    ]
+
 -- While a start made the first log
-pub begin_ready : {before after : Folder} {outcome : Outcome} → before.log ≡ none → Runs (starts none 0) before outcome after
-    → Ready_in after
-begin_ready {before} {after} {outcome} nothing_ runs file there none_ = go (begin_goes runs) (shown_after_begin runs)
+pub begin_ready : {own : ℕ} {before after : Folder} {outcome : Outcome} → IsForm own → before.log ≡ none
+    → Runs (starts own none 0) before outcome after → Ready_in after
+begin_ready {own} {before} {after} {outcome} digit nothing_ runs file there none_ = go (begin_goes runs) (shown_after_begin runs)
   where
     First : List ℕ → Type 0
-    First b = (more : List ℕ) × (b ≡ head 0 ++ ([] ++ MARK ∷ more))
+    First b = (more : List ℕ) × (b ≡ head own 0 ++ ([] ++ MARK ∷ more))
     no_log : after.log ≡ before.log → ⊥
     no_log same = no_file (sym nothing_ ∙ sym same ∙ there)
       where
         no_file : {f : File} → none ≡ some f → ⊥
         no_file e = cc
-    go : Nothing_yet before after outcome ⊎ First_log before after outcome
+    go : Nothing_yet before after outcome ⊎ First_log own before after outcome
         → ((after.log ≡ before.log) × (outcome ≢ Said Done))
-          ⊎ (Shows First after × (outcome ≡ Said Done → Shows (Resting (0, [])) after))
-        → (whole : ℕ) × (kind (now file) ≡ Headed whole) × Enough (whole, taken (now file)) file
+          ⊎ (Shows First after × (outcome ≡ Said Done → Shows (Resting (own, 0, [])) after))
+        → Ready_now file
     go (inl ((same, _), _)) _ = absurd (no_log same)
     go _ (inl (same, _)) = absurd (no_log same)
     go (inr ((one, is, safe), _, _)) (inr (shows, _)) =
-        let safe : Safe (0, []) file = subst (Safe (0, [])) (one_file (sym is ∙ there)) safe in
+        let safe : Safe (own, 0, []) file = subst (Safe (own, 0, [])) (one_file (sym is ∙ there)) safe in
         let (more, now_) = shown_as {P = First} {folder = after} {file = file} (now file) shows there none_ (reads_it file) in
         let (rest, reads, which) = used_behind [] more MARK (λ (one : 1 ≡ 0). absurd (omega only one)) in
         let same : taken (now file) ≡ [] =
               ap (λ l. (recover l).0.log) (ap log_in now_ ∙ reads) ∙ nothing_or_mark [] rest refl which in
-        (0, kind_there (0, []) file omega safe,
-          subst (λ l. Enough (0, l) file) (sym same) (within_one_write 0 [] [] file safe (begins_itself []) omega omega))
+        (own, 0, kind_there (own, 0, []) file digit omega safe,
+          subst (λ l. Enough (own, 0, l) file) (sym same)
+            (within_one_write own 0 [] [] file safe (begins_itself []) omega omega))
 
 -- While a start wrote the end of the log again. `log` is what it has taken for good. That can be less than what the
 -- engine got from the file, but only by as much as one write can have.
-pub start_ready : {whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}
-    → let log = take good (log_in seen) in whole < 2 ^ 64 → whole ≤ length sure → before.log ≡ some file
-    → Safe (whole, sure) file → Shown file seen → length sure ≤ good → AreCommits log → whole ≤ length log
+pub start_ready : {own whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}
+    → let log = take good (log_in seen) in IsForm own → whole < 2 ^ 64 → whole ≤ length sure → before.log ≡ some file
+    → Safe (own, whole, sure) file → Shown file seen → length sure ≤ good → AreCommits log → whole ≤ length log
     → Begins log (taken seen) → length (taken seen) ≤ length log + MOST → Ready file
-    → Runs (starts (some seen) good) before outcome after → Ready_in after
-start_ready {whole} {good} {sure} {seen} {before} {after} {file} {outcome} small first there safe shown enough commits
-    inside on few ready runs file' there' none' =
+    → Runs (starts own (some seen) good) before outcome after → Ready_in after
+start_ready {own} {whole} {good} {sure} {seen} {before} {after} {file} {outcome} digit small first there safe shown enough
+    commits inside on few ready runs file' there' none' =
     let log = take good (log_in seen) in
     let all = taken seen in
     let from = again_from MOST whole (length all) in
-    let start = head whole ++ take from all in
-    let is : kind seen ≡ Headed whole =
-          (gives (whole, sure) (some seen) small (safe seen (shown_on_disk file seen shown))).0 in
-    let had : StaysIf start file = λ none_. ready_start {file = file} {seen = seen} {whole = whole} ready none_ shown is in
-    let spares = start_spares seen whole good (take from all) is inside
+    let start = head own whole ++ take from all in
+    let is : kind own seen ≡ Headed whole =
+          (gives (own, whole, sure) (some seen) digit small (safe seen (shown_on_disk file seen shown))).0 in
+    let had : StaysIf start file =
+          λ none_. ready_start {file = file} {seen = seen} {own = own} {whole = whole} ready none_ shown is in
+    let spares = start_spares own seen whole good (take from all) is inside
           (begins_shorter (begins_part from all) on (omega only (few, inside, length-take from all))) in
     let (one, is_one, has) = (spared start runs spares (file, there, had)).0 in
-    let stays : Enough (whole, all) file' =
+    let stays : Enough (own, whole, all) file' =
           subst (StaysIf start) (one_file (sym is_one ∙ there')) has none' in
-    let (two, is_two, safe') = (start_keeps small first there safe shown enough runs).0 in
-    let safe' : Safe (whole, sure) file' = subst (Safe (whole, sure)) (one_file (sym is_two ∙ there')) safe' in
-    (whole, kind_there (whole, sure) file' small safe',
+    let (two, is_two, safe') = (start_keeps digit small first there safe shown enough runs).0 in
+    let safe' : Safe (own, whole, sure) file' = subst (Safe (own, whole, sure)) (one_file (sym is_two ∙ there')) safe' in
+    (own, whole, kind_there (own, whole, sure) file' digit small safe',
       elim (killed_start {file = file} {file' = file'} is inside there shown runs there' none' (reads_it file')) [
-        | inl same ↦ subst (λ l. Enough (whole, taken l) file') (sym same) stays
-        | inr (rest, reads, which) ↦ subst (λ l. Enough (whole, l) file')
+        | inl same ↦ subst (λ l. Enough (own, whole, taken l) file') (sym same) stays
+        | inr (rest, reads, which) ↦ subst (λ l. Enough (own, whole, l) file')
             (sym (ap (λ l. (recover l).0.log) reads ∙ nothing_or_mark log rest commits which))
-            (enough_less whole log all file' on stays)
+            (enough_less own whole log all file' on stays)
       ])
 
 -- What waits can be lost while nobody has the file open. If there was nothing, nothing changes, and otherwise a flush
@@ -242,8 +265,7 @@ forgets_nothing ((Lost, _) ∷ _) never = absurd never
 pub forget_ready : {folder : Folder} → Ready_in folder → Ready_in (forgotten folder)
 forget_ready {folder} ready file there none_ = go folder.log refl there
   where
-    go : (log : Option File) → folder.log ≡ log → on_file (flushed given_up) log ≡ some file
-        → (whole : ℕ) × (kind (now file) ≡ Headed whole) × Enough (whole, taken (now file)) file
+    go : (log : Option File) → folder.log ≡ log → on_file (flushed given_up) log ≡ some file → Ready_now file
     go none is never = absurd (no_file never)
       where
         no_file : {f : File} → none ≡ some f → ⊥
@@ -252,20 +274,20 @@ forget_ready {folder} ready file there none_ = go folder.log refl there
         let same : flushed given_up old ≡ file = one_file after_ in
         let none' : NoneLost (each given_up old.changes) = subst (λ (f : File). NoneLost f.changes) (sym same) none_ in
         let was : flushed given_up old ≡ old = ap (λ c. record old { changes = c }) (forgets_nothing old.changes none') in
-        subst (λ (f : File). (whole : ℕ) × (kind (now f) ≡ Headed whole) × Enough (whole, taken (now f)) f) (sym was ∙ same)
-          (ready old is (subst NoneLost (forgets_nothing old.changes none') none'))
+        subst Ready_now (sym was ∙ same) (ready old is (subst NoneLost (forgets_nothing old.changes none') none'))
 
 -- After a power cut, everything that is there is on the disk.
-pub power_ready : (found : Option (List ℕ)) → ((seen : List ℕ) → found ≡ some seen → (whole : ℕ) × (kind seen ≡ Headed whole))
+pub power_ready : (found : Option (List ℕ))
+    → ((seen : List ℕ) → found ≡ some seen → (form whole : ℕ) × (kind form seen ≡ Headed whole))
     → Ready_in (on_disk found)
 power_ready none _ file there = absurd (no_file there)
   where
     no_file : {f : File} → none ≡ some f → ⊥
     no_file e = cc
 power_ready (some seen) headed file there = subst Ready (one_file there) (λ _.
-    let (whole, is) = headed seen refl in
-    (whole, is, subst (λ l. Enough (whole, l) (settled seen)) (cut_is_log (log_in seen))
-      (from_the_disk whole (recover (log_in seen)).1 seen is)))
+    let (form, whole, is) = headed seen refl in
+    (form, whole, is, subst (λ l. Enough (form, whole, l) (settled seen)) (cut_is_log (log_in seen))
+      (from_the_disk form whole (recover (log_in seen)).1 seen is)))
 
 -- ---- What a start needs
 
@@ -277,11 +299,11 @@ none_lost? ((Lost, _) ∷ _) = inr (λ never. never)
 
 -- If a start takes the log that is in the file, or a first part of it, the disk has enough for that. Only if a flush of
 -- this file has failed, somebody has to say so.
-pub enough_there : {folder : Folder} {file : File} {seen log : List ℕ} {whole : ℕ} → Ready_in folder → folder.log ≡ some file
-    → Shown file seen → kind seen ≡ Headed whole → Begins log (taken seen)
-    → ((NoneLost file.changes → ⊥) → Enough (whole, log) file) → Enough (whole, log) file
-enough_there {file = file} {seen} {log} {whole} ready there shown is on said = elim (none_lost? file.changes) [
-  | inl none_ ↦ enough_less whole log (taken seen) file on
-      (ready_start {file = file} {seen = seen} {whole = whole} (ready file there) none_ shown is)
+pub enough_there : {folder : Folder} {file : File} {seen log : List ℕ} {own whole : ℕ} → Ready_in folder
+    → folder.log ≡ some file → Shown file seen → kind own seen ≡ Headed whole → Begins log (taken seen)
+    → ((NoneLost file.changes → ⊥) → Enough (own, whole, log) file) → Enough (own, whole, log) file
+enough_there {file = file} {seen} {log} {own} {whole} ready there shown is on said = elim (none_lost? file.changes) [
+  | inl none_ ↦ enough_less own whole log (taken seen) file on
+      (ready_start {file = file} {seen = seen} {own = own} {whole = whole} (ready file there) none_ shown is)
   | inr some_ ↦ said some_
 ]

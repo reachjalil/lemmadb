@@ -4,11 +4,11 @@ from Prim.Native.Nat use ℕ
 from Rattle.lemma_file.specs.Contract use
     Ask, Dies, Does, DoesNot, Follows, Loop, Next, Tell, Tells, first, onto, rest
 from Rattle.lemma_file.specs.Disk use Call, Folder, worked
-from Rattle.lemma_file.specs.Form use HEAD, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Form use kind, log_in, old_log_in
 from Rattle.lemma_file.specs.Steps use
     Answer, Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, cuts, opens,
     starts, starts_with
-from Rattle.lemma_file.types use Headed, Old
+from Rattle.lemma_file.types use Headed, Lower, Old
 from native.List use drop, take
 from std.Bool use Bool, false, true
 from std.List use List, []
@@ -82,18 +82,24 @@ or_not (Works more) other = Works (or_not more other)
 or_not (Fails broken more) other = Fails broken (or_not more other)
 or_not (Stops broken) _ = Stops broken
 
--- A start is `opens` and then `cuts`, for a file with a head,
-pub start_in_two : {seen : List ℕ} {whole : ℕ} (good : ℕ) → kind seen ≡ Headed whole
-    → starts (some seen) good
-      ≡ onto (opens true (End Done)) (cuts HEAD whole (take good (log_in seen)) (drop good (log_in seen)))
-start_in_two {seen} good is = ap (λ k. starts_with k seen good) is
+-- A start is `opens` and then `cuts`, for a file with the program's own number,
+pub start_in_two : {own : ℕ} {seen : List ℕ} {whole : ℕ} (good : ℕ) → kind own seen ≡ Headed whole
+    → starts own (some seen) good
+      ≡ onto (opens own true (End Done)) (cuts own true whole (take good (log_in seen)) (drop good (log_in seen)))
+start_in_two {own} {seen} good is = ap (λ k. starts_with own k seen good) is
 
--- for one without,
-pub old_start_in_two : {seen : List ℕ} (good : ℕ) → kind seen ≡ Old
-    → starts (some seen) good
-      ≡ onto (opens true (End Done)) (cuts 0 0 (take good (old_log_in seen)) (drop good (old_log_in seen)))
-old_start_in_two {seen} good is = ap (λ k. starts_with k seen good) is
+-- for one with a smaller number,
+pub lower_start_in_two : {own : ℕ} {seen : List ℕ} {whole : ℕ} (good : ℕ) → kind own seen ≡ Lower whole
+    → starts own (some seen) good
+      ≡ onto (opens own true (End Done)) (cuts own false whole (take good (log_in seen)) (drop good (log_in seen)))
+lower_start_in_two {own} {seen} good is = ap (λ k. starts_with own k seen good) is
+
+-- for one without a head,
+pub old_start_in_two : {own : ℕ} {seen : List ℕ} (good : ℕ) → kind own seen ≡ Old
+    → starts own (some seen) good
+      ≡ onto (opens own true (End Done)) (cuts own false 0 (take good (old_log_in seen)) (drop good (old_log_in seen)))
+old_start_in_two {own} {seen} good is = ap (λ k. starts_with own k seen good) is
 
 -- and if there is no file.
-pub new_start_in_two : (good : ℕ) → starts none good ≡ onto (opens false (End Done)) (cuts HEAD 0 [] [])
-new_start_in_two good = refl
+pub new_start_in_two : (own good : ℕ) → starts own none good ≡ onto (opens own false (End Done)) (cuts own true 0 [] [])
+new_start_in_two own good = refl

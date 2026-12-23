@@ -32,15 +32,15 @@ commits_in (some file) = (recover (log_in file)).0
 -- the next start finds all of them, whole and in their order. Behind them it can find others that nobody has been
 -- told of. These are the commits of the log that is there now. If a shorter one has taken the place of another, look at
 -- `StoreKeeps`.
-pub confirmed_commits : {folder : Folder} {whole : ℕ} {is_open : Bool} (ps : List (List ℕ)) → Fits ps
-    → Reached folder [ (whole, frames 1 ps) ] is_open → (found : Option (List ℕ)) → Finds folder found
+pub confirmed_commits : {folder : Folder} {form whole : ℕ} {is_open : Bool} (ps : List (List ℕ)) → Fits ps
+    → Reached folder [ (form, whole, frames 1 ps) ] is_open → (found : Option (List ℕ)) → Finds folder found
     → (others : List (List ℕ)) × (commits_in found ≡ ps ++ others)
-confirmed_commits {whole} ps fits r found finds = go found (found_again r found finds)
+confirmed_commits {form = form} {whole} ps fits r found finds = go found (found_again r found finds)
   where
     no_commits : (ps : List (List ℕ)) → frames 1 ps ≡ [] → ps ≡ []
     no_commits [] _ = refl
     no_commits (p ∷ ps) empty = absurd (omega only (ap (λ l. length l) empty))
-    go : (found : Option (List ℕ)) → AnyOf (λ it. Gives it found) [ (whole, frames 1 ps) ]
+    go : (found : Option (List ℕ)) → AnyOf (λ it. Gives it found) [ (form, whole, frames 1 ps) ]
         → (others : List (List ℕ)) × (commits_in found ≡ ps ++ others)
     go (some file) (inl (_, (more, reads))) =
         ((recover_from (suc (length ps)) more).0, ap (λ l. (recover l).0) reads ∙ ap (λ r. r.0) (with_tail ps more fits))
@@ -80,9 +80,9 @@ mark_ends lsn more payload rest _ is = absurd (grind only is)
 -- Whatever has happened before: a program that has the commits `ps` in its log writes more of them and is killed,
 -- wherever that is. If no flush of this file has ever failed, the next start finds `ps` and the first `n` of the new
 -- ones, whole, and nothing else.
-pub nothing_made_up : {whole room : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} {file : File}
+pub nothing_made_up : {own whole room : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} {file : File}
     (ps : List (List ℕ)) (q : List ℕ) (qs : List (List ℕ)) → Fits ps → Fits (q ∷ qs)
-    → Reached before [ (whole, frames 1 ps) ] true
+    → Reached before [ (own, whole, frames 1 ps) ] true
     → Runs (appends (length (frames 1 ps)) room (frames (suc (length ps)) (q ∷ qs))) before outcome after
     → after.log ≡ some file → NoneLost file.changes → Shown file seen
     → (n : ℕ) × ((recover (log_in seen)).0 ≡ ps ++ take n (q ∷ qs))
@@ -97,10 +97,10 @@ nothing_made_up {after} {file} ps q qs fits_ps fits_qs r runs is none_ shown =
 
 -- A start was killed, wherever that was. If no flush of this file has ever failed, the next one finds the same bytes, or
 -- exactly the commits that this one had kept.
-pub killed_in_start : {whole good : ℕ} {seen seen' : List ℕ} {before after : Folder} {outcome : Outcome}
+pub killed_in_start : {own whole good : ℕ} {seen seen' : List ℕ} {before after : Folder} {outcome : Outcome}
     {file file' : File} (ps : List (List ℕ)) → Fits ps → take good (log_in seen) ≡ frames 1 ps
-    → kind seen ≡ Headed whole → whole ≤ length (take good (log_in seen)) → before.log ≡ some file → Shown file seen
-    → Runs (starts (some seen) good) before outcome after
+    → kind own seen ≡ Headed whole → whole ≤ length (take good (log_in seen)) → before.log ≡ some file → Shown file seen
+    → Runs (starts own (some seen) good) before outcome after
     → after.log ≡ some file' → NoneLost file'.changes → Shown file' seen'
     → (seen' ≡ seen) ⊎ (recover (log_in seen') ≡ (ps, length (frames 1 ps)))
 killed_in_start {before} {after} {file} {file'} ps fits kept kind_is first is shown runs is' none_ shown' =

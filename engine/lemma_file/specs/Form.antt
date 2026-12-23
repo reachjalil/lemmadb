@@ -1,6 +1,6 @@
 -- The form of the file `log`, byte for byte, and what a start takes from the bytes that it finds there.
 --
---   bytes 0 to 7   `LemmaDB1`. Another digit says that the rest has another form
+--   bytes 0 to 7   `LemmaDB1`. The digit is the number of the form
 --   8 to 15        how many bytes of the log were written in one piece when the file was made
 --   16 to 19       CRC-32C of the 16 bytes before
 --   from 20 on     the log, as the engine gives it
@@ -9,9 +9,14 @@
 --
 -- Every number has its highest byte first. A file from before version 0.1 has only the log, and zeros behind it at
 -- most.
+--
+-- The number of the form gets larger when the log can have something in it that earlier versions can't read. All else
+-- stays where it is. Each version of the program has one number for the files that it writes. It reads those with a
+-- smaller number too, and refuses those with a larger one. Nothing here says which number that is, and what is proved
+-- holds for any.
 
-from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, NoBytes, Old, Other, Zeros
+from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
 from Rattle.lemma_wal.specs use MAGIC, big_endian, crc32c, of_big_endian, recover
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, take
@@ -23,16 +28,24 @@ from std.List use List, [], ◌++◌, ◌∷◌
 abbrev pub HEAD : ℕ
 HEAD = 20
 
--- `LemmaDB1`
-abbrev pub FORM : List ℕ
-FORM = [ 0x4C, 0x65, 0x6D, 0x6D, 0x61, 0x44, 0x42, 0x31 ]
+-- `LemmaDB`
+abbrev pub NAME : List ℕ
+NAME = [ 0x4C, 0x65, 0x6D, 0x6D, 0x61, 0x44, 0x42 ]
+
+-- The number of a form is a digit from 1 to 9. Here it is always the byte that stands in the file.
+abbrev pub IsForm : (form : ℕ) → Type 0
+IsForm form = (0x31 ≤ form) × (form ≤ 0x39)
+
+-- The number that the program has today
+abbrev pub TODAY : ℕ
+TODAY = 0x31
 
 -- Shut, or a head would unfold to four copies of the whole division.
-unfoldable pub head_crc : (whole : ℕ) → ℕ
-head_crc whole = crc32c (FORM ++ big_endian 8 whole)
+unfoldable pub head_crc : (form whole : ℕ) → ℕ
+head_crc form whole = crc32c (NAME ++ form ∷ big_endian 8 whole)
 
-abbrev pub head : (whole : ℕ) → List ℕ
-head whole = FORM ++ (big_endian 8 whole ++ big_endian 4 (head_crc whole))
+abbrev pub head : (form whole : ℕ) → List ℕ
+head form whole = NAME ++ form ∷ (big_endian 8 whole ++ big_endian 4 (head_crc form whole))
 
 abbrev pub starts_with : (part file : List ℕ) → Bool
 starts_with [] _ = true
@@ -50,21 +63,30 @@ is_old file = starts_with MAGIC file || (ltb 1 (length file) && starts_with file
 abbrev pub said_whole : (file : List ℕ) → ℕ
 said_whole file = of_big_endian (take 8 (drop 8 file))
 
--- `LemmaDB` and a digit that isn't 1
-abbrev pub is_newer : (file : List ℕ) → Bool
-is_newer file =
-    let digit = get_or file 7 0 in
-    starts_with (take 7 FORM) file && (eqb digit 0x30 || (leb 0x32 digit && leb digit 0x39))
+abbrev pub said_form : (file : List ℕ) → ℕ
+said_form file = get_or file 7 0
 
--- What a file is. Its first 20 bytes are enough to say it, and a file can have fewer. No crash leaves one with nothing
--- in it, but a copy that failed does. Taken for a new database, it would hide the loss.
-abbrev pub kind : (file : List ℕ) → Kind
-kind file =
+-- `LemmaDB` and a number up to the program's own
+abbrev pub is_known : (own : ℕ) (file : List ℕ) → Bool
+is_known own file = starts_with NAME file && (leb 0x31 (said_form file) && leb (said_form file) own)
+
+-- `LemmaDB` and another digit, which is a larger number or a 0
+abbrev pub is_newer : (own : ℕ) (file : List ℕ) → Bool
+is_newer own file =
+    starts_with NAME file && (eqb (said_form file) 0x30 || (ltb own (said_form file) && leb (said_form file) 0x39))
+
+-- What a file is to a program with the number `own`. Its first 20 bytes are enough to say it, and a file can have
+-- fewer. No crash leaves one with nothing in it, but a copy that failed does. Taken for a new database, it would hide
+-- the loss.
+abbrev pub kind : (own : ℕ) (file : List ℕ) → Kind
+kind own file =
+    let whole = said_whole file in
     cond (is_old file) Old
-      (cond (starts_with (head (said_whole file)) file) (Headed (said_whole file))
-        (cond (is_newer file) Newer
+      (cond (is_known own file && starts_with (head (said_form file) whole) file)
+        (cond (eqb (said_form file) own) (Headed whole) (Lower whole))
+        (cond (is_newer own file) Newer
           (cond (eqb (length file) 0) NoBytes
-            (cond (starts_with FORM file || starts_with file FORM) Damaged
+            (cond (is_known own file || starts_with file NAME) Damaged
               (cond (all_zero (take HEAD file)) Zeros Other)))))
 
 -- ---- The end
@@ -104,8 +126,8 @@ old_log_in file =
 -- ---- A new file, and the room in it
 
 -- A log that is written in one piece
-abbrev pub new_file : (log : List ℕ) → List ℕ
-new_file log = head (length log) ++ (log ++ [ MARK ])
+abbrev pub new_file : (form : ℕ) (log : List ℕ) → List ℕ
+new_file form log = head form (length log) ++ (log ++ [ MARK ])
 
 abbrev pub ROOM : ℕ
 ROOM = 65536

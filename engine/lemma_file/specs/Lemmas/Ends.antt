@@ -1,7 +1,7 @@
 -- What a start takes from the bytes behind the head: where the log ends there.
 
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌<◌, ◌^◌
-from Rattle.lemma_file.specs.Form use MARK, before, kind, log_in, used, without_mark, without_zeros
+from Rattle.lemma_file.specs.Form use IsForm, MARK, before, kind, log_in, used, without_mark, without_zeros
 from Rattle.lemma_file.specs.History use Gives, Has, Kept
 from Rattle.lemma_file.specs.Lemmas.Heads use read_back
 from native.Bool use eqb
@@ -68,11 +68,11 @@ used_at_rest log n =
 
 -- ---- What a start takes
 
-pub gives : (it : Kept) (found : Option (List ℕ)) → it.0 < 2 ^ 64 → Has it found → Gives it found
-gives it none small is = is
-gives (whole, log) (some file) small (first, more, some_, is) =
+pub gives : (it : Kept) (found : Option (List ℕ)) → IsForm it.0 → it.1 < 2 ^ 64 → Has it found → Gives it found
+gives it none digit small is = is
+gives (form, whole, log) (some file) digit small (first, more, some_, is) =
     let (rest, same, _) = used_behind log more first some_ in
-    (ap kind is ∙ read_back whole (log ++ first ∷ more) small, (rest, ap log_in is ∙ same))
+    (ap (kind form) is ∙ read_back form whole (log ++ first ∷ more) digit small, (rest, ap log_in is ∙ same))
 
 -- ---- What goes
 

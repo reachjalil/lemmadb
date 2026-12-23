@@ -1,162 +1,173 @@
--- A file from before version 0.1 has no head and no mark. The first start puts its log into a file of the new form.
+-- A file from before version 0.1 has no head and no mark, and one from an older version has a smaller number. The first
+-- start of a program puts the log of either into a new file with its own number.
 
 from Prim.Native.Nat use suc, ℕ
 from Rattle.lemma_file.specs.Disk use
-    AfterKill, AfterPowerCut, Broken, Call, Create, File, Finds, Folder, Log, New, Nothing, PartOfLog, PartOfNew,
-    Remove, Rename, SyncAll, SyncFolder, Unheard, acted, worked
-from Rattle.lemma_file.specs.Form use kind, new_file, old_log_in, used, without_mark
-from Rattle.lemma_file.specs.History use Safe
+    AfterKill, AfterPowerCut, AnyOf, Broken, Call, Create, File, Finds, Folder, Left, Log, New, Nothing, OnDisk,
+    PartOfLog, PartOfNew, Remove, Rename, Shown, SyncAll, SyncFolder, Unheard, acted, worked
+from Rattle.lemma_file.specs.Form use kind, log_in, new_file, old_log_in, used, without_mark
+from Rattle.lemma_file.specs.History use Safe, as_new
 from Rattle.lemma_file.specs.Lemmas.Beginning use new_safe
 from Rattle.lemma_file.specs.Lemmas.Ends use only_zeros
 from Rattle.lemma_file.specs.Lemmas.Finishing use NotLog, not_log, not_log_broken
+from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, then_fewer
 from Rattle.lemma_file.specs.Lemmas.Replacing use
-    failed_not_done, killed_not_done, replace_goes, replaced_done, replaced_whole
+    failed_not_done, killed_not_done, refused_not_done, replace_goes, replaced_done, replaced_whole
 from Rattle.lemma_file.specs.Steps use
-    Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works, opens, replaces, saves,
-    starts, starts_with
+    Anew, Done, End, Ends, Failed, Fails, Lower_number, No_head, Outcome, Plan, Refused, Runs, Said, Stops,
+    Then, Works, cuts, opens, replaces, saves, starts, starts_with
 from Rattle.lemma_file.types use Old
 from Rattle.lemma_wal.specs use Fits, frames, recover
 from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, zeros_end
 from native.Bool use ltb
 from native.List use drop, drop_left, length, replicate, take, take_left
-from std.Bool use cond, false, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, some
-from std.Path use ap, ap₂, refl, subst, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- Until the log is touched
 
--- Whatever can be found in this folder could be found in that one.
-abbrev pub FindsLess : (after before : Folder) → Type 0
-FindsLess after before = (found : Option (List ℕ)) → Finds after found → Finds before found
+-- The file with the name `log` is the same one, and a power cut can bring back no other than before.
+abbrev pub Untouched : (before after : Folder) → Type 0
+Untouched before after = (after.log ≡ before.log) × Fewer before.older after.older
 
-aside_less : (call : Call) (folder : Folder) → NotLog call → FindsLess (worked call folder) folder
-aside_less (Log _) folder never _ _ = absurd never
-aside_less (Create _) folder _ found (AfterKill is) = AfterKill is
-aside_less (Create _) folder _ found (AfterPowerCut is) = AfterPowerCut is
-aside_less (New _) folder _ found (AfterKill is) = AfterKill is
-aside_less (New _) folder _ found (AfterPowerCut is) = AfterPowerCut is
-aside_less Remove folder _ found (AfterKill is) = AfterKill is
-aside_less Remove folder _ found (AfterPowerCut is) = AfterPowerCut is
-aside_less Rename folder never _ _ = absurd never
-aside_less SyncFolder folder _ found (AfterKill is) = AfterKill is
-aside_less SyncFolder folder _ found (AfterPowerCut (inl is)) = AfterPowerCut (inl is)
-aside_less SyncFolder folder _ found (AfterPowerCut (inr none_)) = absurd none_
+-- So whatever a start can find there it could have found before.
+pub finds_less : (before after : Folder) → Untouched before after → (found : Option (List ℕ)) → Finds after found
+    → Finds before found
+finds_less before after (same, _) found (AfterKill left) = AfterKill (subst (λ f. Left Shown f found) same left)
+finds_less before after (same, _) found (AfterPowerCut (inl left)) =
+    AfterPowerCut (inl (subst (λ f. Left OnDisk f found) same left))
+finds_less before after (_, inl names) found (AfterPowerCut (inr older)) =
+    AfterPowerCut (inr (subst (λ l. AnyOf (λ file. Left OnDisk file found) l) names older))
+finds_less before after (_, inr names) found (AfterPowerCut (inr older)) =
+    absurd (subst (λ l. AnyOf (λ file. Left OnDisk file found) l) names older)
 
-broken_less : {call : Call} {before after : Folder} → Broken call before after → NotLog call → FindsLess after before
-broken_less Nothing _ found finds = finds
-broken_less {call} {before} Unheard aside found finds = aside_less call before aside found finds
-broken_less (PartOfLog _ _) never _ _ = absurd never
-broken_less (PartOfNew _ _) _ found (AfterKill is) = AfterKill is
-broken_less (PartOfNew _ _) _ found (AfterPowerCut is) = AfterPowerCut is
+names : (call : Call) (folder : Folder) → NotLog call → Fewer folder.older (worked call folder).older
+names (Log _) folder never = absurd never
+names (Create _) folder _ = inl refl
+names (New _) folder _ = inl refl
+names Remove folder _ = inl refl
+names Rename folder never = absurd never
+names SyncFolder folder _ = inr refl
 
--- A plan that ends in `next`, or fails before that. Until then it leaves the log alone.
+broken_names : {call : Call} {before after : Folder} → Broken call before after → NotLog call
+    → Fewer before.older after.older
+broken_names Nothing _ = inl refl
+broken_names {call} {before} Unheard aside = names call before aside
+broken_names (PartOfLog _ _) never = absurd never
+broken_names (PartOfNew _ _) _ = inl refl
+
+-- A plan that ends in `next`, or in another answer than `Done` before that. Until then it leaves the log alone.
 data Until (next : Plan) : Plan → Type 0 where
   Here : Until next next
-  NotYet : Until next (End Failed)
+  Fails_first : Until next (End Failed)
+  Refuses : Until next (End Refused)
   After : {call : Call} {one other : Plan} → NotLog call → Until next one → Until next other
       → Until next (Then call one other)
-
--- The log is the same file, and a start finds no more than before.
-abbrev pub Untouched : (before after : Folder) → Type 0
-Untouched before after = (after.log ≡ before.log) × FindsLess after before
 
 -- Either it never got to `next`, or it did.
 Comes_to : (next : Plan) (before : Folder) (outcome : Outcome) (after : Folder) → Type 0
 Comes_to next before outcome after = (Untouched before after × (outcome ≢ Said Done))
     ⊎ ((between : Folder) × Untouched before between × Runs next between outcome after)
 
-later : {next : Plan} {before between after : Folder} {outcome : Outcome} → Untouched before between
+later : {next : Plan} (before between : Folder) {after : Folder} {outcome : Outcome} → Untouched before between
     → Comes_to next between outcome after → Comes_to next before outcome after
 unfolding Comes_to
-later (same, less) (inl ((is, finds), never)) = inl ((is ∙ same, λ found is. less found (finds found is)), never)
-later (same, less) (inr (there, (is, finds), runs)) =
-    inr (there, (is ∙ same, λ found is. less found (finds found is)), runs)
+later before between (same, less) (inl ((is, names), never)) = inl ((is ∙ same, then_fewer less names), never)
+later before between (same, less) (inr (there, (is, names), runs)) =
+    inr (there, (is ∙ same, then_fewer less names), runs)
 
 until : {next plan : Plan} {before after : Folder} {outcome : Outcome} → Until next plan
     → Runs plan before outcome after → Comes_to next before outcome after
 unfolding Comes_to
-until {before} Here runs = inr (before, (refl, λ found finds. finds), runs)
-until NotYet Ends = inl ((refl, λ found finds. finds), failed_not_done)
+until {before} Here runs = inr (before, (refl, inl refl), runs)
+until Fails_first Ends = inl ((refl, inl refl), failed_not_done)
+until Refuses Ends = inl ((refl, inl refl), refused_not_done)
 until {before} (After {call} aside one other) (Works runs) =
-    later (not_log call before aside, aside_less call before aside) (until one runs)
-until {before} (After {call} aside one other) (Fails broken runs) =
-    later (not_log_broken broken aside, broken_less broken aside) (until other runs)
+    later before (worked call before) (not_log call before aside, names call before aside) (until one runs)
+until {before} (After aside one other) (Fails {between} broken runs) =
+    later before between (not_log_broken broken aside, broken_names broken aside) (until other runs)
 until (After aside one other) (Stops broken) =
-    inl ((not_log_broken broken aside, broken_less broken aside), killed_not_done)
+    inl ((not_log_broken broken aside, broken_names broken aside), killed_not_done)
 
-steps : (rest log : List ℕ) → Until (replaces log) (opens true (saves rest (replaces log)))
-steps [] log = After tt (After tt Here NotYet) NotYet
-steps (_ ∷ _) log =
-    After tt (After tt (After tt (After tt (After tt (After tt Here NotYet) gone) gone) NotYet) NotYet) NotYet
+-- ---- The first start on such a file
+
+saved_first : (own : ℕ) (rest log : List ℕ) → Until (replaces own log) (opens own true (saves rest (replaces own log)))
+saved_first own [] log = After tt (After tt Here Fails_first) Fails_first
+saved_first own (_ ∷ _) log =
+    After tt (After tt (After tt (After tt (After tt (After tt Here Fails_first) gone) gone) Fails_first) Fails_first) Fails_first
   where
-    gone : Until (replaces log) (Then Remove (End Failed) (End Failed))
-    gone = After tt NotYet NotYet
+    gone : Until (replaces own log) (Then Remove (End Failed) (End Failed))
+    gone = After tt Fails_first Fails_first
 
--- ---- 5. The first start on such a file
+-- What such a start does last is to put the log into a new file. It never gets there if fewer bytes are good than the
+-- head says.
+cut_first : (own whole : ℕ) (log rest : List ℕ) → Until (replaces own log) (opens own true (cuts own false whole log rest))
+cut_first own whole log rest = go (ltb (length log) whole)
+  where
+    go : (few : Bool)
+        → Until (replaces own log) (opens own true (cond few (End Refused) (saves rest (replaces own log))))
+    go true = After tt (After tt Refuses Fails_first) Fails_first
+    go false = saved_first own rest log
 
-pub old_plan : (seen : List ℕ) (good : ℕ) → kind seen ≡ Old → starts (some seen) good
-    ≡ opens true (saves (drop good (old_log_in seen)) (replaces (take good (old_log_in seen))))
-old_plan seen good is =
+anew_first : {own : ℕ} {seen log : List ℕ} (good : ℕ) → Anew own seen log
+    → Until (replaces own (take good log)) (starts own (some seen) good)
+anew_first {own} {seen} good (No_head is) =
     let log = take good (old_log_in seen) in
-    ap (λ k. starts_with k seen good) is
-    ∙ ap (λ t. opens true (cond t (End Refused) (saves (drop good (old_log_in seen)) (replaces log))))
-      (let no_ : ltb (length log) 0 ≡ false = grind_qf in no_)
+    subst (λ k. Until (replaces own log) (starts_with own k seen good)) (sym is)
+      (cut_first own 0 log (drop good (old_log_in seen)))
+anew_first {own} {seen} good (Lower_number {whole} is) =
+    let log = take good (log_in seen) in
+    subst (λ k. Until (replaces own log) (starts_with own k seen good)) (sym is)
+      (cut_first own whole log (drop good (log_in seen)))
 
 -- Whatever happens to it, the next one finds what it could have found before, or exactly the new file.
-pub old_start_whole : {good : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} → kind seen ≡ Old
-    → Runs (starts (some seen) good) before outcome after → (found : Option (List ℕ)) → Finds after found
-    → Finds before found ⊎ (found ≡ some (new_file (take good (old_log_in seen))))
+pub renewed_whole : {own good : ℕ} {seen log : List ℕ} {before after : Folder} {outcome : Outcome} → Anew own seen log
+    → Runs (starts own (some seen) good) before outcome after → (found : Option (List ℕ)) → Finds after found
+    → Finds before found ⊎ (found ≡ some (new_file own (take good log)))
 unfolding Comes_to
-old_start_whole {good} {seen} {before} {after} {outcome} is runs found finds =
-    let log = take good (old_log_in seen) in
-    let runs = subst (λ p. Runs p before outcome after) (old_plan seen good is) runs in
-    elim (until (steps (drop good (old_log_in seen)) log) runs) [
-      | inl ((_, less), _) ↦ inl (less found finds)
-      | inr (between, (_, less), runs) ↦ elim (replaced_whole {log = log} runs found finds) [
-          | inl old ↦ inl (less found old)
-          | inr new ↦ inr new
-        ]
+renewed_whole {own} {good} {log = log} {before} {after} anew runs found finds = elim (until (anew_first good anew) runs) [
+  | inl (less, _) ↦ inl (finds_less before after less found finds)
+  | inr (between, less, runs) ↦ elim (replaced_whole {own = own} {log = take good log} runs found finds) [
+      | inl old ↦ inl (finds_less before between less found old)
+      | inr new ↦ inr new
     ]
+]
 
--- However far it got, the file with the name `log` is the old one, or it is a new one from which no crash takes the log.
--- The next start does the same again with the first of them (`History.Renew`), and goes on from the second (`Adopt`).
-pub old_start_leaves : {good : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} → kind seen ≡ Old
-    → Runs (starts (some seen) good) before outcome after → let log = take good (old_log_in seen) in
-      (after.log ≡ before.log) ⊎ ((file : File) × (after.log ≡ some file) × Safe (length log, log) file)
+-- However far it got, the file with the name `log` is the one from before, or a new one from which no crash takes the
+-- log. The next start does the same again with the first of them, and goes on from the second.
+pub renewed_leaves : {own good : ℕ} {seen log : List ℕ} {before after : Folder} {outcome : Outcome} → Anew own seen log
+    → Runs (starts own (some seen) good) before outcome after
+    → (after.log ≡ before.log) ⊎ ((file : File) × (after.log ≡ some file) × Safe (as_new own (take good log)) file)
 unfolding Comes_to
-old_start_leaves {good} {seen} {before} {after} {outcome} is runs =
-    let log = take good (old_log_in seen) in
-    elim (until (steps (drop good (old_log_in seen)) log)
-        (subst (λ p. Runs p before outcome after) (old_plan seen good is) runs)) [
-      | inl ((same, _), _) ↦ inl same
-      | inr (between, (same, _), runs) ↦ elim (replace_goes {log = log} runs) [
-          | inl ((one, _), _) ↦ inl (one ∙ same)
-          | inr (file, there, has, _) ↦ inr (acted SyncAll file, there, new_safe log file has)
-        ]
+renewed_leaves {own} {good} {log = log} anew runs = elim (until (anew_first good anew) runs) [
+  | inl ((same, _), _) ↦ inl same
+  | inr (between, (same, _), runs) ↦ elim (replace_goes {own = own} {log = take good log} runs) [
+      | inl ((one, _), _) ↦ inl (one ∙ same)
+      | inr (file, there, has, _) ↦ inr (acted SyncAll file, there, new_safe own (take good log) file has)
     ]
+]
 
--- If it says `Done`, the last thing that it did was to replace the old file.
-pub old_start_replaces : {good : ℕ} {seen : List ℕ} {before after : Folder} → kind seen ≡ Old
-    → Runs (starts (some seen) good) before (Said Done) after
-    → (between : Folder) × Runs (replaces (take good (old_log_in seen))) between (Said Done) after
+-- Either it left the log alone and hasn't said `Done`, or the last thing that it did was to replace the file.
+pub renewed_replaces : {own good : ℕ} {seen log : List ℕ} {before after : Folder} {outcome : Outcome}
+    → Anew own seen log → Runs (starts own (some seen) good) before outcome after
+    → (Untouched before after × (outcome ≢ Said Done))
+      ⊎ ((between : Folder) × Untouched before between × Runs (replaces own (take good log)) between outcome after)
 unfolding Comes_to
-old_start_replaces {good} {seen} {before} {after} is runs =
-    elim (until (steps (drop good (old_log_in seen)) (take good (old_log_in seen)))
-        (subst (λ p. Runs p before (Said Done) after) (old_plan seen good is) runs)) [
-      | inl (_, never) ↦ absurd (never refl)
-      | inr (between, _, runs) ↦ (between, runs)
-    ]
+renewed_replaces {good = good} anew runs = until (anew_first good anew) runs
 
--- So then the next start finds only the new one, whatever happens.
-pub old_start_done : {good : ℕ} {seen : List ℕ} {before after : Folder} → kind seen ≡ Old
-    → Runs (starts (some seen) good) before (Said Done) after → (found : Option (List ℕ)) → Finds after found
-    → found ≡ some (new_file (take good (old_log_in seen)))
-old_start_done {good} {seen} is runs found finds =
-    replaced_done {log = take good (old_log_in seen)} (old_start_replaces {good = good} {seen = seen} is runs).1 found finds
+-- So from `Done` on the next start finds only the new one, whatever happens.
+pub renewed_done : {own good : ℕ} {seen log : List ℕ} {before after : Folder} → Anew own seen log
+    → Runs (starts own (some seen) good) before (Said Done) after → (found : Option (List ℕ)) → Finds after found
+    → found ≡ some (new_file own (take good log))
+renewed_done {own} {good} {log = log} anew runs found finds = elim (renewed_replaces {good = good} anew runs) [
+  | inl (_, never) ↦ absurd (never refl)
+  | inr (_, _, runs) ↦ replaced_done {own = own} {log = take good log} runs found finds
+]
 
--- ---- What it reads there
+-- ---- What it reads in a file without a head
 
 -- Commits, and zeros behind them as room. All of the commits are read, also the zeros at the end of the last one.
 pub old_commits : (ps : List (List ℕ)) (n : ℕ) → Fits ps → old_log_in (frames 1 ps ++ replicate n 0) ≡ frames 1 ps
@@ -169,5 +180,5 @@ old_commits ps n fits =
       (ap (λ g. drop g (log ++ zeros)) good ∙ drop_left log zeros)
     ∙ ap (λ l. log ++ without_mark l) (only_zeros n) ∙ append-nil log
 
-pub old_kind : (p : List ℕ) (ps : List (List ℕ)) (rest : List ℕ) → kind (frames 1 (p ∷ ps) ++ rest) ≡ Old
-old_kind p ps rest = refl
+pub old_kind : (own : ℕ) (p : List ℕ) (ps : List (List ℕ)) (rest : List ℕ) → kind own (frames 1 (p ∷ ps) ++ rest) ≡ Old
+old_kind own p ps rest = refl

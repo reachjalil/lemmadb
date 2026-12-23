@@ -111,11 +111,11 @@ saves_spares sure (_ ∷ _) next spares = (tt, (tt, (tt, (tt, spares, tt), (tt, 
 
 -- A start that takes `log` for good spares the head and any first part of that log: it writes the same bytes there, and
 -- all else behind them.
-pub start_spares : (seen : List ℕ) (whole good : ℕ) (first : List ℕ) → kind seen ≡ Headed whole
+pub start_spares : (own : ℕ) (seen : List ℕ) (whole good : ℕ) (first : List ℕ) → kind own seen ≡ Headed whole
     → whole ≤ length (take good (log_in seen)) → Begins first (take good (log_in seen))
-    → AllowedPlan (Spares (head whole ++ first)) (starts (some seen) good)
-start_spares seen whole good first is inside (more, longer) =
-    subst (AllowedPlan (Spares sure)) (sym (start_is seen whole good is inside))
+    → AllowedPlan (Spares (head own whole ++ first)) (starts own (some seen) good)
+start_spares own seen whole good first is inside (more, longer) =
+    subst (AllowedPlan (Spares sure)) (sym (start_is own seen whole good is inside))
       (tt, (tt, saves_spares sure rest (written_again MOST whole log rest) (go rest), tt), tt)
   where
     log : List ℕ
@@ -123,21 +123,21 @@ start_spares seen whole good first is inside (more, longer) =
     rest : List ℕ
     rest = drop good (log_in seen)
     sure : List ℕ
-    sure = head whole ++ first
+    sure = head own whole ++ first
     from : ℕ
     from = again_from MOST whole (length log)
     short : length first ≤ length log
     short = omega only (ap (λ l. length l) longer, length-append first more)
     behind_head : (i : ℕ) → HEAD ≤ i → get_or sure i 0 ≡ get_or first (i - HEAD) 0
-    behind_head i far = get_or-append_right (head whole) first 0 i far
+    behind_head i far = get_or-append_right (head own whole) first 0 i far
     again : Spares sure (Write (HEAD + from) (drop from log))
     again i low here =
-        let here : from + i < length first = omega only (here, size_of whole first) in
+        let here : from + i < length first = omega only (here, size_of own whole first) in
         get_or-drop from log i 0 ∙ ap (λ l. get_or l (from + i) 0) longer ∙ get_or-append first more 0 (from + i) here
         ∙ sym (behind_head (HEAD + from + i) omega
           ∙ ap (λ n. get_or first n 0) (let same : HEAD + from + i - HEAD ≡ from + i = omega in same))
     mark : Spares sure (Write (HEAD + length log) [ MARK ])
-    mark i low here = absurd (omega only (here, size_of whole first, short))
+    mark i low here = absurd (omega only (here, size_of own whole first, short))
     go : (rest : List ℕ) → AllowedPlan (Spares sure) (written_again MOST whole log rest)
     go [] = (again, (mark, (tt, tt, tt), tt), tt)
-    go (_ ∷ _) = (again, (mark, (tt, (omega only (short, size_of whole first), (tt, tt, tt), tt), tt), tt), tt)
+    go (_ ∷ _) = (again, (mark, (tt, (omega only (short, size_of own whole first), (tt, tt, tt), tt), tt), tt), tt)

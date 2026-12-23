@@ -9,18 +9,21 @@
 -- the program makes it, and any missing ones above it, and flushes the name of each before it puts anything into it
 -- (`make` in log.rs). It flushes the folder's own name at every start, since an earlier one can have been killed before
 -- it did.
+--
+-- `own` is the number that the program has for the form of its files (`Form`).
 
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.lemma_file.specs.Disk use
     Broken, Call, Copy, Create, Do, Draft, Folder, Log, Name, New, Remove, Rename, SetLen, SyncAll, SyncData,
     SyncFolder, Write, worked
 from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, old_log_in, zeros_for
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Newer, NoBytes, Old, Other, Zeros
-from native.Bool use eqb, ltb
+from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
+from native.Bool use ltb
 from native.List use drop, length, replicate, take
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 -- ---- A plan
 
@@ -66,9 +69,9 @@ abbrev pub created : Name → (parts : List (List ℕ)) (next failed : Plan) →
 created name parts next failed = Then (Create name) (written 0 parts next (Then Remove failed failed)) failed
 
 -- A new log takes the place of the old one, if there is one. The folder isn't flushed yet.
-abbrev pub put : (log : List ℕ) (next failed : Plan) → Plan
-put log next failed =
-    created Draft (head (length log) ∷ log ∷ [ MARK ] ∷ []) (Then Rename next (Then Remove failed failed)) failed
+abbrev pub put : (own : ℕ) (log : List ℕ) (next failed : Plan) → Plan
+put own log next failed =
+    created Draft (head own (length log) ∷ log ∷ [ MARK ] ∷ []) (Then Rename next (Then Remove failed failed)) failed
 
 -- ---- The steps
 
@@ -83,15 +86,15 @@ appends len room bytes =
     Then (Log (Do (Write start (bytes ++ MARK ∷ zeros)))) (Then (Log SyncData) (End Done) undone) undone
 
 -- A shorter log takes the place of this one. If this fails before the new one has the name, the old one goes on.
-abbrev pub replaces : (log : List ℕ) → Plan
-replaces log = put log (Then SyncFolder (End Done) (End Failed)) (End Failed)
+abbrev pub replaces : (own : ℕ) (log : List ℕ) → Plan
+replaces own log = put own log (Then SyncFolder (End Done) (End Failed)) (End Failed)
 
 -- A start takes away what an earlier program has left of a new log. If there is no log, it makes one. Then the names
 -- are flushed.
-abbrev pub opens : (is_there : Bool) (next : Plan) → Plan
-opens is_there next =
+abbrev pub opens : (own : ℕ) (is_there : Bool) (next : Plan) → Plan
+opens own is_there next =
     let flush = Then SyncFolder next (End Failed) in
-    Then Remove (cond is_there flush (put [] flush (End Failed))) (End Failed)
+    Then Remove (cond is_there flush (put own [] flush (End Failed))) (End Failed)
 
 -- What it cuts off is kept in a file of its own, if there is anything.
 abbrev pub saves : (rest : List ℕ) (next : Plan) → Plan
@@ -114,24 +117,36 @@ written_again most whole log rest =
     ends (_ ∷ _) = Then (Log SyncData)
       (Then (Log (Do (SetLen (HEAD + length log + 1)))) flush (End Failed)) (End Failed)
 
--- The engine has said that `log` is good, and `rest` stands behind that. `size` is that of the head, which is 0 in a
--- file from before version 0.1, and `whole` is what the head says.
-abbrev pub cuts : (size whole : ℕ) (log rest : List ℕ) → Plan
-cuts size whole log rest =
+-- The engine has said that `log` is good, and `rest` stands behind that. `whole` is what the head says. The program goes
+-- on with a file that has its own number. Of any other it puts the log into a new file first. So it adds nothing to a
+-- file with a smaller number, and an older version never meets a commit that it can't read behind a number that it
+-- knows.
+abbrev pub cuts : (own : ℕ) (is_own : Bool) (whole : ℕ) (log rest : List ℕ) → Plan
+cuts own is_own whole log rest =
     cond (ltb (length log) whole) (End Refused)
-      (saves rest (cond (eqb size 0) (replaces log) (written_again MOST whole log rest)))
+      (saves rest (cond is_own (written_again MOST whole log rest) (replaces own log)))
 
 -- What a start does with a file of each kind. The engine takes the first `good` bytes of the log in there for good.
-abbrev pub starts_with : Kind → (file : List ℕ) (good : ℕ) → Plan
-starts_with Old file good = opens true (cuts 0 0 (take good (old_log_in file)) (drop good (old_log_in file)))
-starts_with (Headed whole) file good = opens true (cuts HEAD whole (take good (log_in file)) (drop good (log_in file)))
-starts_with Newer _ _ = End Refused
-starts_with NoBytes _ _ = End Refused
-starts_with Damaged _ _ = End Refused
-starts_with Zeros _ _ = End Refused
-starts_with Other _ _ = End Refused
+abbrev pub starts_with : (own : ℕ) → Kind → (file : List ℕ) (good : ℕ) → Plan
+starts_with own Old file good =
+    opens own true (cuts own false 0 (take good (old_log_in file)) (drop good (old_log_in file)))
+starts_with own (Headed whole) file good =
+    opens own true (cuts own true whole (take good (log_in file)) (drop good (log_in file)))
+starts_with own (Lower whole) file good =
+    opens own true (cuts own false whole (take good (log_in file)) (drop good (log_in file)))
+starts_with _ Newer _ _ = End Refused
+starts_with _ NoBytes _ _ = End Refused
+starts_with _ Damaged _ _ = End Refused
+starts_with _ Zeros _ _ = End Refused
+starts_with _ Other _ _ = End Refused
 
 -- A start. `seen` is what it reads in the file `log`, if there is one.
-abbrev pub starts : (seen : Option (List ℕ)) (good : ℕ) → Plan
-starts none _ = opens false (cuts HEAD 0 [] [])
-starts (some file) good = starts_with (kind file) file good
+abbrev pub starts : (own : ℕ) (seen : Option (List ℕ)) (good : ℕ) → Plan
+starts own none _ = opens own false (cuts own true 0 [] [])
+starts own (some file) good = starts_with own (kind own file) file good
+
+-- If a program with the number `own` starts on such a file, it puts the log into a new one. `log` is what it hands to
+-- the engine.
+pub data Anew (own : ℕ) (file : List ℕ) : (log : List ℕ) → Type 0 where
+  No_head : kind own file ≡ Old → Anew own file (old_log_in file)
+  Lower_number : {whole : ℕ} → kind own file ≡ Lower whole → Anew own file (log_in file)

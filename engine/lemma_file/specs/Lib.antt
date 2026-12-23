@@ -18,9 +18,14 @@
 -- - `Starting.start_keeps` and `start_confirms`: a start loses nothing of what was confirmed, however far it gets. Once
 --   it says `Done`, no crash takes anything of what it has read, if the disk has what stands before the last 64 MiB
 -- - `Replacing.replaced_whole` and `replaced_done`: a shorter log takes the place of the old one as a whole
--- - `Older.old_start_whole` and `old_start_leaves`: a file from before version 0.1 gets the new form as a whole, also
---   if the first start is killed
+-- - `Older.renewed_whole` and `renewed_leaves`: a start puts the log of an older file into a new one as a whole, also if
+--   it is killed. That is a file without a head, or one with a smaller number than the program has
+-- - `StoreKeeps.older_refuse`: once a newer version has opened the database, an older one refuses the file, whatever a
+--   crash leaves of it
 -- - `Heads.read_back` and those behind it: what a head says when it is read back, or damaged
+--
+-- The head has the number of the file's form. Each program brings along its own number, and all of this holds for any,
+-- from 1 to 9, also if programs with different numbers work on the folder one after another.
 --
 -- `StoreLetsGo` says why all of that holds though the program doesn't keep its log in memory.
 --

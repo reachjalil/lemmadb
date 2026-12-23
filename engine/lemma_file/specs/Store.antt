@@ -7,6 +7,10 @@
 -- What a disk does with them is in `Disk` beside it, and so is what is taken for granted about one. The Rust that does
 -- all this is tested, and nothing here proves that it does the same.
 --
+-- The programs that work on the folder one after another can be different versions, each with its own number for the
+-- form of the file. They have the same engine here. So this takes for granted that a newer version reads a log just as
+-- the older one did that wrote it. That is tested (crates/lemmadb/tests/older.rs).
+--
 -- A server can have several databases, each in a folder of its own. This is one of them. Its name, and what a server
 -- does to give it another one or to drop it, aren't here (crates/lemmadb/src/databases.rs).
 
@@ -17,10 +21,11 @@ from Rattle.lemma_core.specs.Ops use ops_of
 from Rattle.lemma_core.specs.Sound use Call, Reach, committed, renews
 from Rattle.lemma_core.types use AddIndex, Db
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, NoneLost, OnDisk, Shown, forgotten, on_disk
-from Rattle.lemma_file.specs.Form use MOST, kind, log_in, old_log_in
-from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe
-from Rattle.lemma_file.specs.Steps use Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
-from Rattle.lemma_file.types use Headed, Old
+from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, kind, log_in
+from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe, as_new
+from Rattle.lemma_file.specs.Steps use
+    Anew, Done, Failed, Killed, Outcome, Refused, Runs, Said, appends, replaces, starts
+from Rattle.lemma_file.types use Headed, Lower
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from native.List use length
 from std.Bool use Bool, false
@@ -38,7 +43,8 @@ pub record Program : Type 0 where
   pub db : Db
   -- The first bytes of that log. A flush has confirmed them.
   pub sure : List ℕ
-  -- What the head of the file says
+  -- What the head of the file says. The number of its form is always the one of this program.
+  pub form : ℕ
   pub whole : ℕ
   -- The position of the log's first byte, which is `start` in store.rs. A shorter log moves it, so that positions only
   -- grow.
@@ -73,14 +79,21 @@ abbrev pub AreCommits : (log : List ℕ) → Type 0
 AreCommits log = (recover log).0.log ≡ log
 
 -- The program that has opened this log, once a start has said `Done`
-abbrev pub opened : (whole : ℕ) (db : Db) → Program
-opened whole db = record { db = db; sure = db.log; whole = whole; base = 0 }
+abbrev pub opened : (own whole : ℕ) (db : Db) → Program
+opened own whole db = record { db = db; sure = db.log; form = own; whole = whole; base = 0 }
 
 -- A commit that only makes an index. This is what `half_an_index` in crates/lemmadb/src/sql/check.rs looks for at the
 -- end of the log, where the commit with the index's name is missing. It also wants the catalog to have this table.
 abbrev pub OnlyAnIndex : (payload : List ℕ) → Type 0
 OnlyAnIndex payload = (table : ℕ) × (unique : Bool) × (columns : List ℕ)
     × (ops_of payload ≡ some [ AddIndex table unique columns ]) × (length payload ≤ MAX_PAYLOAD)
+
+-- What a start goes on with that finds this log. It keeps the first `good` bytes: all commits that recovery takes, or
+-- all but the last one, if that is half of a CREATE INDEX.
+pub data Goes_on_with (log : List ℕ) : (good : ℕ) (db : Db) → Type 0 where
+  All_of_it : {good : ℕ} {db : Db} → recover log ≡ (db, good) → Goes_on_with log good db
+  Without_half : {n : ℕ} {payload : List ℕ} {all db : Db} → recover log ≡ (all, n) → Reach db
+      → all.log ≡ db.log ++ frame (suc db.frames) payload → OnlyAnIndex payload → Goes_on_with log (length db.log) db
 
 -- From time to time the program makes another engine with a shorter log, and goes on with that one. `Same old new`
 -- stands for what it has seen before it does that. The Rust reads both, and compares every row of every table that the
@@ -106,19 +119,21 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
       → Runs (appends (length program.sure) room (first ∷ bytes)) before outcome after
       → Step Same (Open program before)
           (once_done outcome (Open (record program { sure = next }) after)
-            (Shut [ (program.whole, program.sure) ] after))
+            (Shut [ (program.form, program.whole, program.sure) ] after))
 
   -- A shorter log takes the place of this one. It also has the commits that no flush has confirmed yet.
   Shortens : {program : Program} {shorter : Db} {before after : Folder} {outcome : Outcome}
       → Reach shorter → Same program.db shorter → length shorter.log < 2 ^ 64
-      → Runs (replaces shorter.log) before outcome after
+      → Runs (replaces program.form shorter.log) before outcome after
       → Step Same (Open program before)
-          (once_done outcome (Open (record (opened (length shorter.log) shorter) { base = end_of program }) after)
-            (Shut ((length shorter.log, shorter.log) ∷ (program.whole, program.sure) ∷ []) after))
+          (once_done outcome
+            (Open (record (opened program.form (length shorter.log) shorter) { base = end_of program }) after)
+            (Shut (as_new program.form shorter.log ∷ (program.form, program.whole, program.sure) ∷ []) after))
 
   -- That has failed, and the file with the old one still has its name. So the program goes on with it.
-  GoesOn : {program : Program} {shorter : List ℕ} {before after : Folder} → Runs (replaces shorter) before (Said Failed) after
-      → after.log ≡ before.log → after.older ≡ before.older → Step Same (Open program before) (Open program after)
+  GoesOn : {program : Program} {shorter : List ℕ} {before after : Folder}
+      → Runs (replaces program.form shorter) before (Said Failed) after → after.log ≡ before.log
+      → after.older ≡ before.older → Step Same (Open program before) (Open program after)
 
   -- The other log would have the same bytes as the file, so nothing is written.
   Exchanges : {program : Program} {shorter : Db} {folder : Folder} → Reach shorter → Same program.db shorter
@@ -127,7 +142,7 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
 
   -- The program ends, or is killed, or something in it goes wrong and it does nothing more.
   Ends : {program : Program} {folder : Folder}
-      → Step Same (Open program folder) (Shut [ (program.whole, program.sure) ] folder)
+      → Step Same (Open program folder) (Shut [ (program.form, program.whole, program.sure) ] folder)
 
   -- Nobody has the file open, and the system can't store what waits, and tells nobody.
   Forgets : {may : List Kept} {folder : Folder} → Step Same (Shut may folder) (Shut may (forgotten folder))
@@ -138,35 +153,46 @@ pub data Step (Same : (old new : Db) → Type 0) : Moment → Moment → Type 0 
       → Step Same (Shut may folder) (Shut may (on_disk found))
 
   -- A start that finds no log makes one. If another file in the folder says that a log was there, that log is lost, and
-  -- the program refuses. Such a sign may get to the disk only after the name `log` has, or a crash could leave it alone.
-  -- That isn't here. It is tested.
-  Creates : {may : List Kept} {before after : Folder} {outcome : Outcome} → before.log ≡ none
-      → Runs (starts none 0) before outcome after
-      → Step Same (Shut may before) (once_done outcome (Open (opened 0 (recover []).0) after) (Shut may after))
+  -- the program refuses. Such a sign mustn't get to the disk before the name `log` does, or a crash could leave it
+  -- alone. That isn't here. It is tested.
+  Creates : {own : ℕ} {may : List Kept} {before after : Folder} {outcome : Outcome} → IsForm own → before.log ≡ none
+      → Runs (starts own none 0) before outcome after
+      → Step Same (Shut may before)
+          (once_done outcome (Open (opened own 0 (recover []).0) after) (Shut ((own, 0, []) ∷ may) after))
 
-  -- A start that finds one. The engine recovers from what it has read there.
+  -- A start that finds one with the number of this program. The engine recovers from what it has read there.
   --
   -- One thing no program can see. If a flush of this file has failed and the power hasn't gone since, the system may
   -- show bytes that the disk doesn't have. So a start writes the last 64 MiB again (`Form.again_from`). If it says
   -- `Done`, the disk must have what stands before them. That is taken for granted here, but only after such a flush: in
   -- every other case the disk has it, and `Lemmas.StoreStarts` proves that.
-  Starts : {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ} {whole good : ℕ}
-      {db : Db}
-      → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole → recover (log_in seen) ≡ (db, good)
-      → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (whole, db.log) file)
-      → Runs (starts (some seen) good) before outcome after
-      → Step Same (Shut may before) (once_done outcome (Open (opened whole db) after) (Shut may after))
+  Starts : {own : ℕ} {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ}
+      {whole good : ℕ} {db : Db}
+      → before.log ≡ some file → Shown file seen → kind own seen ≡ Headed whole → recover (log_in seen) ≡ (db, good)
+      → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (own, whole, db.log) file)
+      → Runs (starts own (some seen) good) before outcome after
+      → Step Same (Shut may before) (once_done outcome (Open (opened own whole db) after) (Shut may after))
 
   -- One that leaves out the last commit, since that is half of a CREATE INDEX. It would refuse if the number in the
   -- head counted this commit, but a shorter log never ends with such a half.
-  StartsWithout : {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ}
-      {whole good : ℕ} {payload : List ℕ} {all db : Db}
-      → before.log ≡ some file → Shown file seen → kind seen ≡ Headed whole → recover (log_in seen) ≡ (all, good)
+  StartsWithout : {own : ℕ} {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File}
+      {seen : List ℕ} {whole good : ℕ} {payload : List ℕ} {all db : Db}
+      → before.log ≡ some file → Shown file seen → kind own seen ≡ Headed whole → recover (log_in seen) ≡ (all, good)
       → Reach db → all.log ≡ db.log ++ frame (suc db.frames) payload → OnlyAnIndex payload → whole ≤ length db.log
-      → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (whole, db.log) file)
-      → Runs (starts (some seen) (length db.log)) before outcome after
+      → (outcome ≡ Said Done → (NoneLost file.changes → ⊥) → Enough (own, whole, db.log) file)
+      → Runs (starts own (some seen) (length db.log)) before outcome after
       → Step Same (Shut may before)
-          (once_done outcome (Open (opened whole db) after) (Shut ((whole, db.log) ∷ may) after))
+          (once_done outcome (Open (opened own whole db) after) (Shut ((own, whole, db.log) ∷ may) after))
+
+  -- One that finds a file with a smaller number, which an older version has made. The log goes into a new file with the
+  -- number of this program before anything is added to it. So the disk needn't have any of it here, and the older
+  -- version refuses the file from then on (`Lemmas.StoreKeeps.older_refuse`).
+  Raises : {own : ℕ} {may : List Kept} {before after : Folder} {outcome : Outcome} {file : File} {seen : List ℕ}
+      {whole good : ℕ} {db : Db} → IsForm own
+      → before.log ≡ some file → Shown file seen → kind own seen ≡ Lower whole → Goes_on_with (log_in seen) good db
+      → length db.log < 2 ^ 64 → Runs (starts own (some seen) good) before outcome after
+      → Step Same (Shut may before)
+          (once_done outcome (Open (opened own (length db.log) db) after) (Shut (as_new own db.log ∷ may) after))
 
 -- Any number of steps, one after another
 pub data Later (Same : (old new : Db) → Type 0) (first : Moment) : Moment → Type 0 where
@@ -176,19 +202,19 @@ pub data Later (Same : (old new : Db) → Type 0) (first : Moment) : Moment → 
 -- How a database can begin
 pub data First : Moment → Type 0 where
   -- In a folder without a log
-  Nothing : First (Shut [ (0, []) ] (on_disk none))
-  -- With a file from before version 0.1, once a start has put its log into one of the new form
-  Older : {before after : Folder} {seen : List ℕ} {good : ℕ} {db : Db} → kind seen ≡ Old
-      → recover (old_log_in seen) ≡ (db, good) → length db.log < 2 ^ 64
-      → Runs (starts (some seen) good) before (Said Done) after
-      → First (Open (opened (length db.log) db) after)
+  Nothing : First (Shut [ (TODAY, 0, []) ] (on_disk none))
+  -- With a file from before version 0.1, or one with a smaller number, wherever it comes from, once a start has put its
+  -- log into a new one
+  Older : {own good : ℕ} {before after : Folder} {seen log : List ℕ} {db : Db} → IsForm own → Anew own seen log
+      → Goes_on_with log good db → length db.log < 2 ^ 64 → Runs (starts own (some seen) good) before (Said Done) after
+      → First (Open (opened own (length db.log) db) after)
   -- With a file from elsewhere, for example a copy, once a start has said `Done`. No crash may take these commits from
-  -- it. What an earlier start on an old file has left is one too (`Lemmas.Older.old_start_leaves`).
-  Another : {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ} {db : Db}
+  -- it. What an earlier start on an older file has left is one too (`Lemmas.Older.renewed_leaves`).
+  Another : {own : ℕ} {before after : Folder} {file : File} {whole good : ℕ} {sure seen : List ℕ} {db : Db} → IsForm own
       → before.log ≡ some file → Shown file seen → whole < 2 ^ 64 → whole ≤ length sure → AreCommits sure
-      → Safe (whole, sure) file → recover (log_in seen) ≡ (db, good) → Enough (whole, db.log) file
-      → Runs (starts (some seen) good) before (Said Done) after
-      → First (Open (opened whole db) after)
+      → Safe (own, whole, sure) file → recover (log_in seen) ≡ (db, good) → Enough (own, whole, db.log) file
+      → Runs (starts own (some seen) good) before (Said Done) after
+      → First (Open (opened own whole db) after)
 
 -- ---- What nobody may lose
 

@@ -8,7 +8,7 @@ from Rattle.lemma_core.specs.Lemmas.Recovery use same_log
 from Rattle.lemma_core.specs.Sound use CreateTable, Reach, called, committed, recovers
 from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use File, Folder, is_there, on_disk, settled
-from Rattle.lemma_file.specs.Form use MARK, MOST, ROOM, head
+from Rattle.lemma_file.specs.Form use MARK, MOST, ROOM, TODAY, head
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there
 from Rattle.lemma_file.specs.Lemmas.Needed use all_work, first_start, goes_well
 from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
@@ -24,15 +24,15 @@ from std.Path use refl, ◌≡◌
 -- ---- When all goes well
 
 abbrev pub nothing : Moment
-nothing = Shut [ (0, []) ] (on_disk none)
+nothing = Shut [ (TODAY, 0, []) ] (on_disk none)
 
 -- The program, once it has made a database there
 abbrev pub new_program : Program
-new_program = opened 0 (recover []).0
+new_program = opened TODAY 0 (recover []).0
 
 mod _ {Same : (old new : Db) → Type 0} where
   pub begun : Later Same nothing (Open new_program first_start)
-  begun = and_step no_step (Creates refl (all_work (starts none 0) (on_disk none)))
+  begun = and_step no_step (Creates omega refl (all_work (starts TODAY none 0) (on_disk none)))
 
   -- One flush can confirm all commits that wait, as long as they fit into one write.
   pub can_flush : {program : Program} {folder : Folder} {first : ℕ} {bytes : List ℕ} (room : ℕ) → Reach program.db
@@ -70,15 +70,15 @@ flushes columns folder few =
 
 -- The next start, after the program has ended without a crash. It reads the new file, which has no commits.
 abbrev new_seen : List ℕ
-new_seen = head 0 ++ [ MARK ]
+new_seen = head TODAY 0 ++ [ MARK ]
 
 abbrev pub reopened : Folder
-reopened = goes_well (starts (some new_seen) 0) first_start
+reopened = goes_well (starts TODAY (some new_seen) 0) first_start
 
-pub starts_again : {Same : (old new : Db) → Type 0} → Step Same (Shut [ (0, []) ] first_start) (Open new_program reopened)
+pub starts_again : {Same : (old new : Db) → Type 0} → Step Same (Shut [ (TODAY, 0, []) ] first_start) (Open new_program reopened)
 unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc
 starts_again = Starts {file = the_file} {seen = new_seen} {whole = 0} refl (all_there is_there the_file.base the_file.changes)
-      refl refl (λ _ lost. absurd (lost tt)) (all_work (starts (some new_seen) 0) first_start)
+      refl refl (λ _ lost. absurd (lost tt)) (all_work (starts TODAY (some new_seen) 0) first_start)
   where
     the_file : File
     the_file = elim first_start.log [ none ↦ settled [] | some it ↦ it ]
@@ -118,8 +118,8 @@ pub careless_loses : (now later : Program) × (at folder : Folder) × Later Care
     × (committed now.db ≡ [ (1, []) ]) × (committed later.db ≡ [])
 careless_loses =
     let at = flushed 1 first_start in
-    (confirmed 1, record new_program { base = end_of (confirmed 1) }, at, goes_well (replaces []) at,
+    (confirmed 1, record new_program { base = end_of (confirmed 1) }, at, goes_well (replaces TODAY []) at,
       and_step (and_step begun (Calls (CreateTable 1 omega) refl)) (flushes 1 first_start omega),
       and_step no_step (Shortens {program = confirmed 1} {shorter = new_program.db} (recovers []) tt omega
-        (all_work (replaces []) at)),
+        (all_work (replaces TODAY []) at)),
       refl, table_there 1 omega, refl)

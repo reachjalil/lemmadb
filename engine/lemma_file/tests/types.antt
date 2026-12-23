@@ -2,12 +2,14 @@
 -- needs an enum with these variants, in any order.
 from Prim.Native.Nat use ℕ
 
--- What the first bytes of a file say
+-- What the first bytes of a file say to a program. Each program has a number of its own for the form of its files.
 pub data Kind : Type 0 where
   -- A log from before version 0.1, which has no head
   Old : Kind
-  -- A log with a head. It says how many bytes of the log were written in one piece.
+  -- A log with a head that has the program's number. It says how many bytes of the log were written in one piece.
   Headed : ℕ → Kind
+  -- The same with a smaller number, so an older version has written it
+  Lower : ℕ → Kind
   -- The rest is refused. A newer version may have written this one,
   Newer : Kind
   -- this one has nothing in it,

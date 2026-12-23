@@ -128,65 +128,65 @@ created_goes (Stops broken) = Dead (aside_broken broken tt) refl
 -- ---- 5. The new log takes the place of the old one
 
 -- The file `log` is the new one now, whole and flushed. A power cut can still bring back what was there before.
-abbrev pub Replaced : (log : List ℕ) (before after : Folder) → Type 0
-Replaced log before after = (file : File) × (after.log ≡ some (acted SyncAll file)) × WillHave file (new_file log)
+abbrev pub Replaced : (own : ℕ) (log : List ℕ) (before after : Folder) → Type 0
+Replaced own log before after = (file : File) × (after.log ≡ some (acted SyncAll file)) × WillHave file (new_file own log)
     × (after.older ≡ before.log ∷ before.older)
 
-abbrev pub OldOrNew : (log : List ℕ) (before after : Folder) → Type 0
-OldOrNew log before after = Same before after ⊎ Replaced log before after
+abbrev pub OldOrNew : (own : ℕ) (log : List ℕ) (before after : Folder) → Type 0
+OldOrNew own log before after = Same before after ⊎ Replaced own log before after
 
-pub data Putting (log : List ℕ) (next failed : Plan) (before : Folder) (outcome : Outcome) (after : Folder) : Type 0 where
-  Taken : (between : Folder) → Replaced log before between → Runs next between outcome after
-      → Putting log next failed before outcome after
+pub data Putting (own : ℕ) (log : List ℕ) (next failed : Plan) (before : Folder) (outcome : Outcome) (after : Folder) : Type 0 where
+  Taken : (between : Folder) → Replaced own log before between → Runs next between outcome after
+      → Putting own log next failed before outcome after
   -- Something failed, and it can be the one or the other.
-  Unsure : (between : Folder) → OldOrNew log before between → Runs failed between outcome after
-      → Putting log next failed before outcome after
-  Cut_off : OldOrNew log before after → outcome ≡ Killed → Putting log next failed before outcome after
+  Unsure : (between : Folder) → OldOrNew own log before between → Runs failed between outcome after
+      → Putting own log next failed before outcome after
+  Cut_off : OldOrNew own log before after → outcome ≡ Killed → Putting own log next failed before outcome after
 
-then_replaced : (log : List ℕ) (before between after : Folder) → Same before between → Replaced log between after
-    → Replaced log before after
-then_replaced log before between after (one, two) (file, is, has, older) =
+then_replaced : (own : ℕ) (log : List ℕ) (before between after : Folder) → Same before between → Replaced own log between after
+    → Replaced own log before after
+then_replaced own log before between after (one, two) (file, is, has, older) =
     (file, is, has, older ∙ ap₂ (λ a b. a ∷ b) one two)
 
-new_then : (log : List ℕ) (before between after : Folder) → OldOrNew log before between → Same between after
-    → OldOrNew log before after
-new_then log before between after (inl same) same' = inl (then_same same same')
-new_then log before between after (inr (file, is, has, older)) (one, two) = inr (file, one ∙ is, has, two ∙ older)
+new_then : (own : ℕ) (log : List ℕ) (before between after : Folder) → OldOrNew own log before between → Same between after
+    → OldOrNew own log before after
+new_then own log before between after (inl same) same' = inl (then_same same same')
+new_then own log before between after (inr (file, is, has, older)) (one, two) = inr (file, one ∙ is, has, two ∙ older)
 
-renamed : {log : List ℕ} {folder : Folder} {file : File} → folder.new ≡ some (acted SyncAll file)
-    → WillHave file (new_file log) → Replaced log folder (worked Rename folder)
+renamed : {own : ℕ} {log : List ℕ} {folder : Folder} {file : File} → folder.new ≡ some (acted SyncAll file)
+    → WillHave file (new_file own log) → Replaced own log folder (worked Rename folder)
 renamed {folder} {file} new has =
     let now = ap (λ (n : Option File). worked Rename (record { log = folder.log; older = folder.older; new = n })) new in
     (file, ap (λ f. f.log) now, has, ap (λ f. f.older) now)
 
-cleaned : {log : List ℕ} {next failed : Plan} {before after : Folder} {outcome : Outcome} (between : Folder)
-    → OldOrNew log before between → Runs (Then Remove failed failed) between outcome after
-    → Putting log next failed before outcome after
-cleaned {log} {next} {failed} {before} {after} between is runs = elim (taken_away runs) [
-  | inl (later, same, runs) ↦ Unsure later (new_then log before between later is same) runs
-  | inr (same, killed) ↦ Cut_off (new_then log before between after is same) killed
+cleaned : {own : ℕ} {log : List ℕ} {next failed : Plan} {before after : Folder} {outcome : Outcome} (between : Folder)
+    → OldOrNew own log before between → Runs (Then Remove failed failed) between outcome after
+    → Putting own log next failed before outcome after
+cleaned {own} {log} {next} {failed} {before} {after} between is runs = elim (taken_away runs) [
+  | inl (later, same, runs) ↦ Unsure later (new_then own log before between later is same) runs
+  | inr (same, killed) ↦ Cut_off (new_then own log before between after is same) killed
 ]
 
-taken : (log : List ℕ) (before there : Folder) (file : File) → Same before there → there.new ≡ some (acted SyncAll file)
-    → WillHave file (new_file log) → Replaced log before (worked Rename there)
-taken log before there file same new has = then_replaced log before there (worked Rename there) same (renamed new has)
+taken : (own : ℕ) (log : List ℕ) (before there : Folder) (file : File) → Same before there → there.new ≡ some (acted SyncAll file)
+    → WillHave file (new_file own log) → Replaced own log before (worked Rename there)
+taken own log before there file same new has = then_replaced own log before there (worked Rename there) same (renamed new has)
 
-rename_goes : {log : List ℕ} {next failed : Plan} {before there after : Folder} {outcome : Outcome} (file : File)
-    → Same before there → there.new ≡ some (acted SyncAll file) → WillHave file (new_file log)
+rename_goes : {own : ℕ} {log : List ℕ} {next failed : Plan} {before there after : Folder} {outcome : Outcome} (file : File)
+    → Same before there → there.new ≡ some (acted SyncAll file) → WillHave file (new_file own log)
     → Runs (Then Rename next (Then Remove failed failed)) there outcome after
-    → Putting log next failed before outcome after
-rename_goes {log} {before} {there} file same new has (Works runs) =
-    Taken (worked Rename there) (taken log before there file same new has) runs
+    → Putting own log next failed before outcome after
+rename_goes {own} {log} {before} {there} file same new has (Works runs) =
+    Taken (worked Rename there) (taken own log before there file same new has) runs
 rename_goes {there} file same new has (Fails Nothing runs) = cleaned there (inl same) runs
-rename_goes {log} {before} {there} file same new has (Fails Unheard runs) =
-    cleaned (worked Rename there) (inr (taken log before there file same new has)) runs
+rename_goes {own} {log} {before} {there} file same new has (Fails Unheard runs) =
+    cleaned (worked Rename there) (inr (taken own log before there file same new has)) runs
 rename_goes file same new has (Stops Nothing) = Cut_off (inl same) refl
-rename_goes {log} {before} {there} file same new has (Stops Unheard) =
-    Cut_off (inr (taken log before there file same new has)) refl
+rename_goes {own} {log} {before} {there} file same new has (Stops Unheard) =
+    Cut_off (inr (taken own log before there file same new has)) refl
 
-pub put_goes : {log : List ℕ} {next failed : Plan} {before after : Folder} {outcome : Outcome}
-    → Runs (put log next failed) before outcome after → Putting log next failed before outcome after
-put_goes {log} runs = elim (created_goes {parts = head (length log) ∷ log ∷ [ MARK ] ∷ []} runs) [
+pub put_goes : {own : ℕ} {log : List ℕ} {next failed : Plan} {before after : Folder} {outcome : Outcome}
+    → Runs (put own log next failed) before outcome after → Putting own log next failed before outcome after
+put_goes {own} {log} runs = elim (created_goes {parts = head own (length log) ∷ log ∷ [ MARK ] ∷ []} runs) [
   | Well there file same new has runs ↦ rename_goes file same new has runs
   | Badly there same runs ↦ Unsure there (inl same) runs
   | Dead same killed ↦ Cut_off (inl same) killed
@@ -202,43 +202,48 @@ pub failed_not_done : Said Failed ≢ Said Done
 unfolding is_said
 failed_not_done is = false≢true (ap is_said is)
 
+pub refused_not_done : Said Refused ≢ Said Done
+unfolding is_said
+refused_not_done is = false≢true (ap is_said is)
+
 pub killed_not_done : Killed ≢ Said Done
 unfolding is_said
 killed_not_done is = false≢true (ap is_said is)
 
 -- The new file has the name, and only a power cut before the folder is flushed can bring back what was there before.
-abbrev pub New_one : (log : List ℕ) (before after : Folder) (outcome : Outcome) → Type 0
-New_one log before after outcome =
-    (file : File) × (after.log ≡ some (acted SyncAll file)) × WillHave file (new_file log)
+abbrev pub New_one : (own : ℕ) (log : List ℕ) (before after : Folder) (outcome : Outcome) → Type 0
+New_one own log before after outcome =
+    (file : File) × (after.log ≡ some (acted SyncAll file)) × WillHave file (new_file own log)
     × (((after.older ≡ before.log ∷ before.older) × (outcome ≢ Said Done)) ⊎ (after.older ≡ []))
 
 -- What a program leaves that wanted to put this log in the place of another one, wherever it stopped
-pub replace_goes : {log : List ℕ} {before after : Folder} {outcome : Outcome} → Runs (replaces log) before outcome after
-    → (Same before after × (outcome ≢ Said Done)) ⊎ New_one log before after outcome
+pub replace_goes : {own : ℕ} {log : List ℕ} {before after : Folder} {outcome : Outcome} → Runs (replaces own log) before outcome after
+    → (Same before after × (outcome ≢ Said Done)) ⊎ New_one own log before after outcome
 replace_goes runs = goes (put_goes runs)
   where
-    stays : {log : List ℕ} {before after : Folder} {outcome : Outcome} → OldOrNew log before after → outcome ≢ Said Done
-        → (Same before after × (outcome ≢ Said Done)) ⊎ New_one log before after outcome
+    stays : {own : ℕ} {log : List ℕ} {before after : Folder} {outcome : Outcome} → OldOrNew own log before after → outcome ≢ Said Done
+        → (Same before after × (outcome ≢ Said Done)) ⊎ New_one own log before after outcome
     stays (inl same) not_done = inl (same, not_done)
     stays (inr (file, is, has, older)) not_done = inr (file, is, has, inl (older, not_done))
-    flushes : {log : List ℕ} {before between after : Folder} {outcome : Outcome} → Replaced log before between
-        → Runs (Then SyncFolder (End Done) (End Failed)) between outcome after → New_one log before after outcome
+    flushes : {own : ℕ} {log : List ℕ} {before between after : Folder} {outcome : Outcome} → Replaced own log before between
+        → Runs (Then SyncFolder (End Done) (End Failed)) between outcome after → New_one own log before after outcome
     flushes (file, is, has, older) (Works Ends) = (file, is, has, inr refl)
     flushes (file, is, has, older) (Fails Nothing Ends) = (file, is, has, inl (older, failed_not_done))
     flushes (file, is, has, older) (Fails Unheard Ends) = (file, is, has, inr refl)
     flushes (file, is, has, older) (Stops Nothing) = (file, is, has, inl (older, killed_not_done))
     flushes (file, is, has, older) (Stops Unheard) = (file, is, has, inr refl)
-    goes : {log : List ℕ} {before after : Folder} {outcome : Outcome}
-        → Putting log (Then SyncFolder (End Done) (End Failed)) (End Failed) before outcome after
-        → (Same before after × (outcome ≢ Said Done)) ⊎ New_one log before after outcome
-    goes {log} {before} {after} {outcome} (Taken between is runs) =
-        inr (flushes {log = log} {before = before} {between = between} {after = after} is runs)
-    goes {log} {before} (Unsure between is Ends) = stays {log = log} {before = before} {after = between} is failed_not_done
-    goes {log} {before} {after} (Cut_off is killed) =
-        stays {log = log} {before = before} {after = after} is (λ done_. killed_not_done (sym killed ∙ done_))
+    goes : {own : ℕ} {log : List ℕ} {before after : Folder} {outcome : Outcome}
+        → Putting own log (Then SyncFolder (End Done) (End Failed)) (End Failed) before outcome after
+        → (Same before after × (outcome ≢ Said Done)) ⊎ New_one own log before after outcome
+    goes {own} {log} {before} {after} {outcome} (Taken between is runs) =
+        inr (flushes {own = own} {log = log} {before = before} {between = between} {after = after} is runs)
+    goes {own} {log} {before} (Unsure between is Ends) =
+        stays {own = own} {log = log} {before = before} {after = between} is failed_not_done
+    goes {own} {log} {before} {after} (Cut_off is killed) =
+        stays {own = own} {log = log} {before = before} {after = after} is (λ done_. killed_not_done (sym killed ∙ done_))
 
-new_found : {log : List ℕ} (file : File) → WillHave file (new_file log) → (found : Option (List ℕ))
-    → Left OnDisk (some (acted SyncAll file)) found → found ≡ some (new_file log)
+new_found : {own : ℕ} {log : List ℕ} (file : File) → WillHave file (new_file own log) → (found : Option (List ℕ))
+    → Left OnDisk (some (acted SyncAll file)) found → found ≡ some (new_file own log)
 new_found file has none is = absurd is
 new_found file has (some found) is = ap some (has found is)
 
@@ -256,9 +261,9 @@ finds_same before after found (one, two) (AfterPowerCut (inr older)) =
     AfterPowerCut (inr (subst (λ l. AnyOf (λ file. Left OnDisk file found) l) two older))
 
 -- What stands under the name `log` now is the new file.
-finds_new : {log : List ℕ} (after : Folder) (file : File) (found : Option (List ℕ)) → after.log ≡ some (acted SyncAll file)
-    → WillHave file (new_file log) → Finds after found
-    → (found ≡ some (new_file log)) ⊎ AnyOf (λ file. Left OnDisk file found) after.older
+finds_new : {own : ℕ} {log : List ℕ} (after : Folder) (file : File) (found : Option (List ℕ)) → after.log ≡ some (acted SyncAll file)
+    → WillHave file (new_file own log) → Finds after found
+    → (found ≡ some (new_file own log)) ⊎ AnyOf (λ file. Left OnDisk file found) after.older
 finds_new after file found is has (AfterKill left) =
     inl (new_found file has found (shown_found (some (acted SyncAll file)) found (subst (λ f. Left Shown f found) is left)))
 finds_new after file found is has (AfterPowerCut (inl left)) =
@@ -266,16 +271,17 @@ finds_new after file found is has (AfterPowerCut (inl left)) =
 finds_new after file found is has (AfterPowerCut (inr older)) = inr older
 
 -- Whatever a start finds then is what it could have found before, or exactly the new file.
-pub replaced_whole : {log : List ℕ} {before after : Folder} {outcome : Outcome} → Runs (replaces log) before outcome after
-    → (found : Option (List ℕ)) → Finds after found → Finds before found ⊎ (found ≡ some (new_file log))
-replaced_whole {log} {before} {after} {outcome} runs found finds = go (replace_goes runs)
+pub replaced_whole : {own : ℕ} {log : List ℕ} {before after : Folder} {outcome : Outcome}
+    → Runs (replaces own log) before outcome after
+    → (found : Option (List ℕ)) → Finds after found → Finds before found ⊎ (found ≡ some (new_file own log))
+replaced_whole {own} {log} {before} {after} {outcome} runs found finds = go (replace_goes runs)
   where
     old : ((after.older ≡ before.log ∷ before.older) × (outcome ≢ Said Done)) ⊎ (after.older ≡ [])
         → AnyOf (λ file. Left OnDisk file found) after.older → Finds before found
     old (inl (was, _)) older = AfterPowerCut (subst (λ l. AnyOf (λ file. Left OnDisk file found) l) was older)
     old (inr none_) older = absurd (subst (λ l. AnyOf (λ file. Left OnDisk file found) l) none_ older)
-    go : (Same before after × (outcome ≢ Said Done)) ⊎ New_one log before after outcome
-        → Finds before found ⊎ (found ≡ some (new_file log))
+    go : (Same before after × (outcome ≢ Said Done)) ⊎ New_one own log before after outcome
+        → Finds before found ⊎ (found ≡ some (new_file own log))
     go (inl (same, _)) = inl (finds_same before after found same finds)
     go (inr (file, is, has, older)) = elim (finds_new after file found is has finds) [
       | inl new ↦ inr new
@@ -283,11 +289,11 @@ replaced_whole {log} {before} {after} {outcome} runs found finds = go (replace_g
     ]
 
 -- And after `Done` it is the new one, whatever happens.
-pub replaced_done : {log : List ℕ} {before after : Folder} → Runs (replaces log) before (Said Done) after
-    → (found : Option (List ℕ)) → Finds after found → found ≡ some (new_file log)
-replaced_done {log} {before} {after} runs found finds = go (replace_goes runs)
+pub replaced_done : {own : ℕ} {log : List ℕ} {before after : Folder} → Runs (replaces own log) before (Said Done) after
+    → (found : Option (List ℕ)) → Finds after found → found ≡ some (new_file own log)
+replaced_done {own} {log} {before} {after} runs found finds = go (replace_goes runs)
   where
-    go : (Same before after × (Said Done ≢ Said Done)) ⊎ New_one log before after (Said Done) → found ≡ some (new_file log)
+    go : (Same before after × (Said Done ≢ Said Done)) ⊎ New_one own log before after (Said Done) → found ≡ some (new_file own log)
     go (inl (_, never)) = absurd (never refl)
     go (inr (_, _, _, inl (_, never))) = absurd (never refl)
     go (inr (file, is, has, inr none_)) = elim (finds_new after file found is has finds) [

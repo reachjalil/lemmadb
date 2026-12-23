@@ -2,7 +2,7 @@
 -- has every step in it, and the checker has worked it out call for call. So the theorems of `StoreKeeps` are about
 -- something, and what the steps take for granted can be true.
 
-from Prim.Native.Nat use ℕ, ◌+◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌
 from Rattle.lemma_core.specs.Engine use begin, commit, create_index, create_table, delete, insert, recover
 from Rattle.lemma_core.specs.Lemmas.Recovery use durable, same_log
 from Rattle.lemma_core.specs.Sound use
@@ -11,7 +11,7 @@ from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use
     DataLost, Do, File, Folder, Log, NoneLost, Nothing, PartOfLog, Write, forgotten, is_there, made, on_disk, settled,
     worked
-from Rattle.lemma_file.specs.Form use HEAD, MARK, ROOM, log_in, new_file, old_log_in
+from Rattle.lemma_file.specs.Form use HEAD, MARK, ROOM, TODAY, log_in, new_file, old_log_in
 from Rattle.lemma_file.specs.History use Safe
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, only_stored, stored
 from Rattle.lemma_file.specs.Lemmas.Confirming use from_the_disk, within_one_write
@@ -19,10 +19,12 @@ from Rattle.lemma_file.specs.Lemmas.Needed use all_work, first_start, goes_well
 from Rattle.lemma_file.specs.Lemmas.StoreKeeps use always_fine
 from Rattle.lemma_file.specs.Lemmas.StoreNeeded use begun, can_flush, new_program, nothing
 from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
-from Rattle.lemma_file.specs.Steps use Ends as At_end, Fails, Stops, Works, appends, replaces, starts
+from Rattle.lemma_file.specs.Steps use
+    End, Ends as At_end, Fails, Lower_number, No_head, Refused, Stops, Works, appends, replaces, starts
 from Rattle.lemma_file.specs.Store use
-    Another, Calls, Ends, Exchanges, Extends, First, Flushes, Forgets, GoesOn, Later, Nothing as In_no_folder, Older,
-    Open, PowerCuts, Program, Shortens, Shut, Starts, StartsWithout, Step, and_step, end_of, opened
+    All_of_it, Another, Calls, Ends, Exchanges, Extends, First, Flushes, Forgets, GoesOn, Later,
+    Nothing as In_no_folder, Older, Open, PowerCuts, Program, Raises, Shortens, Shut, Starts, StartsWithout, Step,
+    and_step, end_of, opened
 from Rattle.lemma_row.types use Flag, Value
 from native.List use drop, length, replicate
 from std.Bool use false, true
@@ -168,10 +170,10 @@ same_two = (refl, refl)
 
 -- 4. This log takes the place of the other one. Then somebody makes an index, and the disk gets it without its name.
 abbrev shorter : Program
-shorter = record (opened (length two.db.log) two.db) { base = end_of (all_sure three) }
+shorter = record (opened TODAY (length two.db.log) two.db) { base = end_of (all_sure three) }
 
 abbrev shorter_at : Folder
-shorter_at = goes_well (replaces two.db.log) three_at
+shorter_at = goes_well (replaces TODAY two.db.log) three_at
 
 abbrev four : Program
 four = with_db shorter (create_index 0 [ 0 ] false shorter.db).0
@@ -182,7 +184,7 @@ four_at = written four shorter_at
 to_four : Later Same_rows nothing (Open (all_sure four) four_at)
 to_four =
     let shortened = and_step to_three (Shortens {program = all_sure three} {shorter = two.db} two_reach same_two.1 omega
-          (all_work (replaces two.db.log) three_at)) in
+          (all_work (replaces TODAY two.db.log) three_at)) in
     let indexed = and_step shortened (Calls (CreateIndex 0 [ 0 ] false omega omega (omega, tt)) refl) in
     and_step indexed (can_flush {program = four} {folder = shorter_at} {bytes = drop 1 (late four)} ROOM
       (called two_reach (CreateIndex 0 [ 0 ] false omega omega (omega, tt))) refl omega)
@@ -191,7 +193,7 @@ to_four =
 abbrev left_over : List ℕ
 left_over = let file = log_of (forgotten four_at) in stored file.base file.changes
 
-to_the_cut : Later Same_rows nothing (Shut [ (four.whole, four.db.log) ] (on_disk (some left_over)))
+to_the_cut : Later Same_rows nothing (Shut [ (TODAY, four.whole, four.db.log) ] (on_disk (some left_over)))
 to_the_cut =
     let file = log_of (forgotten four_at) in
     and_step (and_step (and_step to_four Ends) Forgets)
@@ -199,32 +201,53 @@ to_the_cut =
 
 -- 6. The next start leaves the index out.
 abbrev five_at : Folder
-five_at = goes_well (starts (some left_over) (length two.db.log)) (on_disk (some left_over))
+five_at = goes_well (starts TODAY (some left_over) (length two.db.log)) (on_disk (some left_over))
 
-to_five : Later Same_rows nothing (Open (opened (length two.db.log) two.db) five_at)
+to_five : Later Same_rows nothing (Open (opened TODAY (length two.db.log) two.db) five_at)
 unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
 to_five = and_step to_the_cut
     (StartsWithout {file = settled left_over} {seen = left_over} {payload = drop 20 (late four)}
       {all = (recover (log_in left_over)).0} {db = two.db} refl refl refl refl two_reach refl
       (0, false, [ 0 ], refl, omega) omega (λ _ lost. absurd (lost tt))
-      (all_work (starts (some left_over) (length two.db.log)) (on_disk (some left_over))))
+      (all_work (starts TODAY (some left_over) (length two.db.log)) (on_disk (some left_over))))
 
--- 7. That program ends too, and the last start finds what it has left. The first row is there, and nothing else.
-abbrev left_there : List ℕ
-left_there = let file = log_of five_at in made file.base file.changes
+-- 7. That program ends too, and the next start finds what it has left.
+abbrev bytes_in : Folder → List ℕ
+bytes_in folder = let file = log_of folder in made file.base file.changes
 
+abbrev found_in : Folder → Db × ℕ
+found_in folder = recover (log_in (bytes_in folder))
+
+abbrev six_at : Folder
+six_at = goes_well (starts TODAY (some (bytes_in five_at)) (found_in five_at).1) five_at
+
+to_six : Later Same_rows nothing (Open (opened TODAY (length two.db.log) (found_in five_at).0) six_at)
+unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
+to_six =
+    let file = log_of five_at in
+    and_step (and_step to_five Ends)
+      (Starts {file = file} {seen = bytes_in five_at} refl (all_there is_there file.base file.changes) refl refl
+        (λ _ lost. absurd (lost tt)) (all_work (starts TODAY (some (bytes_in five_at)) (found_in five_at).1) five_at))
+
+-- 8. The last program is a newer version, with the next number. The file has this number then, and the first row is
+-- there, and nothing else.
 pub every_step : (now : Program) × (folder : Folder) × Later Same_rows nothing (Open now folder)
-    × (committed now.db ≡ [ (1, [ (1, row) ]) ])
+    × (now.form ≡ suc TODAY) × (committed now.db ≡ [ (1, [ (1, row) ]) ])
 unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
 every_step =
-    let file = log_of five_at in
-    let (db, good) = recover (log_in left_there) in
-    let plan = starts (some left_there) good in
-    (opened (length two.db.log) db, goes_well plan five_at,
-      and_step (and_step to_five Ends)
-        (Starts {file = file} {seen = left_there} refl (all_there is_there file.base file.changes) refl refl
-          (λ _ lost. absurd (lost tt)) (all_work plan five_at)),
-      refl)
+    let file = log_of six_at in
+    let (db, good) = found_in six_at in
+    let plan = starts (suc TODAY) (some (bytes_in six_at)) good in
+    (opened (suc TODAY) (length db.log) db, goes_well plan six_at,
+      and_step (and_step to_six Ends)
+        (Raises {own = suc TODAY} {file = file} {seen = bytes_in six_at} {db = db} omega refl
+          (all_there is_there file.base file.changes) refl (All_of_it refl) omega (all_work plan six_at)),
+      refl, refl)
+
+-- The older version refuses that file.
+pub older_one_refuses : (good : ℕ) → starts TODAY (some (bytes_in (every_step.1))) good ≡ End Refused
+unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc every_step
+older_one_refuses good = refl
 
 -- ---- After a flush that failed
 
@@ -232,7 +255,7 @@ every_step =
 abbrev unsure_at : Folder
 unsure_at = forgotten (worked (Log (Do (Write (HEAD + length one.db.log) (late two ++ [ MARK ])))) one_at)
 
-to_unsure : Later Same_rows nothing (Shut [ (0, one.db.log) ] unsure_at)
+to_unsure : Later Same_rows nothing (Shut [ (TODAY, 0, one.db.log) ] unsure_at)
 unfolding native.List.replicate
 to_unsure = and_step (and_adds (all_sure one) one_at omega to_one)
     (Flushes {program = two} {room = ROOM} {bytes = drop 1 (late two)} {next = two.db.log} refl (begins_itself two.db.log)
@@ -251,13 +274,14 @@ unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lem
 starts_unsure =
     let file = log_of unsure_at in
     let (db, good) = recover (log_in still_there) in
-    let plan = starts (some still_there) good in
+    let plan = starts TODAY (some still_there) good in
     let (_, _, (_, among, _, _)) = always_fine In_no_folder to_unsure in
-    let safe : Safe (0, one.db.log) file = elim among [ inl it ↦ it | inr never ↦ absurd never ] in
+    let safe : Safe (TODAY, 0, one.db.log) file = elim among [ inl it ↦ it | inr never ↦ absurd never ] in
     (λ none_. none_,
-      (opened 0 db, goes_well plan unsure_at,
+      (opened TODAY 0 db, goes_well plan unsure_at,
         and_step to_unsure (Starts {file = file} {seen = still_there} refl (all_there is_there file.base file.changes) refl
-          refl (λ _ _. within_one_write 0 one.db.log db.log file safe (late two, refl) omega omega) (all_work plan unsure_at)),
+          refl (λ _ _. within_one_write TODAY 0 one.db.log db.log file safe (late two, refl) omega omega)
+          (all_work plan unsure_at)),
         refl))
 
 -- ---- The other two beginnings
@@ -271,14 +295,25 @@ pub begins_older : (now : Program) × (folder : Folder) × First (Open now folde
 unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
 begins_older =
     let (db, good) = recover (old_log_in old_file) in
-    let plan = starts (some old_file) good in
+    let plan = starts TODAY (some old_file) good in
     let folder = on_disk (some old_file) in
-    (opened (length db.log) db, goes_well plan folder,
-      Older {seen = old_file} {good = good} {db = db} refl refl omega (all_work plan folder), refl)
+    (opened TODAY (length db.log) db, goes_well plan folder,
+      Older {own = TODAY} {seen = old_file} omega (No_head refl) (All_of_it refl) omega (all_work plan folder), refl)
 
--- Somebody has copied a file of the new form, and the copy is on the disk.
+-- Somebody has copied a file with a head, and the copy is on the disk.
 abbrev copied : List ℕ
-copied = new_file two.db.log
+copied = new_file TODAY two.db.log
+
+-- A newer version starts with this copy.
+pub begins_lower : (now : Program) × (folder : Folder) × First (Open now folder) × (now.form ≡ suc TODAY)
+    × (committed now.db ≡ [ (1, [ (1, row) ]) ])
+unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lemma_wal.specs.frame_crc
+begins_lower =
+    let (db, good) = recover (log_in copied) in
+    let plan = starts (suc TODAY) (some copied) good in
+    let folder = on_disk (some copied) in
+    (opened (suc TODAY) (length db.log) db, goes_well plan folder,
+      Older {own = suc TODAY} {seen = copied} omega (Lower_number refl) (All_of_it refl) omega (all_work plan folder), refl, refl)
 
 pub begins_another : (now : Program) × (folder : Folder) × First (Open now folder)
     × (committed now.db ≡ [ (1, [ (1, row) ]) ])
@@ -286,10 +321,10 @@ unfolding native.List.replicate Rattle.lemma_file.specs.Form.head_crc Rattle.lem
 begins_another =
     let (db, good) = recover (log_in copied) in
     let whole = length two.db.log in
-    let plan = starts (some copied) good in
+    let plan = starts TODAY (some copied) good in
     let folder = on_disk (some copied) in
-    (opened whole db, goes_well plan folder,
-      Another {file = settled copied} {sure = two.db.log} {seen = copied} {db = db} refl refl omega omega
+    (opened TODAY whole db, goes_well plan folder,
+      Another {file = settled copied} {sure = two.db.log} {seen = copied} {db = db} omega refl refl omega omega
         (same_log two.db two_reach) (λ found is. (MARK, [], (λ (one_ : 1 ≡ 0). absurd (omega only one_)), is)) refl
-        (from_the_disk whole good copied refl) (all_work plan folder),
+        (from_the_disk TODAY whole good copied refl) (all_work plan folder),
       refl)
