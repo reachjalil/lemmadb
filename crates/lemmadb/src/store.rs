@@ -54,7 +54,7 @@ use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
@@ -74,6 +74,8 @@ pub struct Recovered {
 
 pub struct Store {
     engine: RwLock<Engine>,
+    /// The position after the last commit that changed a definition
+    defined: AtomicU64,
     /// How many wait for the engine alone. A session that reads all the time would have it again before one of them is
     /// awake, so whoever only reads first lets one of them in.
     waiting: AtomicUsize,
@@ -115,8 +117,6 @@ struct Engine {
     base: u64,
     /// The last numbers of `serial` columns that were written, one behind the other, if nothing came after them
     numbers: Range<u64>,
-    /// The position after the last commit that changed a definition
-    defined: u64,
     /// How many transactions are open
     open: usize,
     /// How many have ended, so that a waiter can tell that one did
@@ -325,7 +325,6 @@ impl Store {
             start: 0,
             base: 0,
             numbers: 0..0,
-            defined: 0,
             open: 0,
             ends: 0,
             shut: None,
@@ -343,12 +342,18 @@ impl Store {
         let (engine, progress, kept) = (RwLock::new(engine), Mutex::new(progress), Mutex::new(kept));
         let (ended, freed, flushed, failed) = Default::default();
         let (waiting, aside, came_in) = Default::default();
-        let store = Store { engine, waiting, aside, came_in, progress, ended, freed, flushed, failed, kept };
+        let defined = AtomicU64::new(0);
+        let store = Store { engine, defined, waiting, aside, came_in, progress, ended, freed, flushed, failed, kept };
         Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
     }
 
     fn progress(&self) -> MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When a definition was changed last, as a position in the log
+    pub fn defined(&self) -> u64 {
+        self.defined.load(Ordering::Relaxed)
     }
 
     /// The engine for one session alone
@@ -720,21 +725,20 @@ impl Turn<'_> {
 
     /// Says that a definition was changed by the last commit.
     pub fn define(&mut self) {
-        let end = self.end();
-        self.engine_mut().defined = end;
+        self.store.defined.store(self.end(), Ordering::Relaxed);
     }
 
     /// When a definition was changed last, as a position, if this transaction sees all of them as that has left them. It
     /// may not have changed one itself.
     pub fn definitions(&self, (xid, sees): (u64, u64)) -> Option<u64> {
         let sees = if xid == self.reader { self.durable } else { sees };
-        Some(self.engine().defined).filter(|defined| *defined <= sees)
+        Some(self.store.defined()).filter(|defined| *defined <= sees)
     }
 
     /// Whoever reads a definition may see one that isn't durable yet. A snapshot has none that was changed after it.
     pub fn read_definition(&mut self, (xid, sees): (u64, u64)) {
-        if xid != self.reader && self.engine().defined > self.durable {
-            self.rest_on(self.engine().defined.min(sees));
+        if xid != self.reader && self.store.defined() > self.durable {
+            self.rest_on(self.store.defined().min(sees));
         }
     }
 
@@ -1116,9 +1120,9 @@ impl Turn<'_> {
         engine.base = engine.start + new.len() as u64;
         engine.readers = [reader(&mut db), reader(&mut db)];
         engine.db = db;
-        // The tables have other numbers now.
-        engine.defined = engine.end();
         engine.count_anew();
+        // The tables have other numbers now.
+        self.define();
         Ok(())
     }
 }

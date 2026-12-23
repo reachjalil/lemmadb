@@ -9,7 +9,7 @@
 //! should be on a loopback address, which only this machine can reach.
 
 use crate::sql::types::check_text;
-use crate::sql::{Connection, Login, PreparedText, Settings, Status, check_room, no_statement};
+use crate::sql::{Connection, Login, OTHER_COLUMNS, PreparedText, Settings, Status, check_room, no_statement};
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -667,6 +667,7 @@ impl<'a> Session<'a> {
         let (name, source) = (body.string()?, body.string()?);
         let statement = self.statement(source)?;
         self.sql.check_state(statement.statement())?;
+        self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
         let params = body.params(source, statement.params(), self.sql.settings())?;
         let formats = body.formats()?;
         body.end()?;
@@ -700,13 +701,14 @@ impl<'a> Session<'a> {
         if statement.columns().is_some() {
             self.sql.check_state(None)?;
         }
-        let out = &mut self.client.out;
         if kind == b'S' {
-            message(out, b't', |out| {
+            message(&mut self.client.out, b't', |out| {
                 put_int16(out, statement.params().len());
                 statement.params().iter().for_each(|kind| put_int32(out, kind.oid() as i32));
             });
+            self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
         }
+        let out = &mut self.client.out;
         match statement.columns() {
             Some(columns) => put_columns(out, columns, formats),
             None => message(out, b'n', |_| {}),
@@ -999,6 +1001,8 @@ fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error) {
         (b't', names.map(|names| names.table.as_str())),
         (b'c', names.and_then(|names| names.column.as_deref())),
         (b'n', names.and_then(|names| names.constraint.as_deref())),
+        // The routine in PostgreSQL. By its name a driver knows that it has to prepare the statement again.
+        (b'R', (error.message == OTHER_COLUMNS).then_some("RevalidateCachedQuery")),
     ];
     message(out, kind, |out| {
         for (letter, text) in fields {

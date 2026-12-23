@@ -97,7 +97,9 @@ fn show(kind: u8, body: &[u8]) -> String {
             let fields = body.fields();
             let field = |letter| fields.iter().find(|field| field.starts_with(letter)).map_or("", |field| &field[1..]);
             let place = if field('P').is_empty() { String::new() } else { format!("@{}", field('P')) };
-            let words = [field('S'), field('C'), field('M'), &place];
+            // The only routine that drivers know by its name
+            let routine = Some(field('R')).filter(|name| *name == "RevalidateCachedQuery").unwrap_or_default();
+            let words = [field('S'), field('C'), field('M'), &place, routine];
             words.iter().filter(|word| !word.is_empty()).map(|word| word.to_string()).collect()
         }
         b'v' => {
@@ -1429,7 +1431,10 @@ fn lemmadb_refuses_an_execute_that_gives_other_columns_by_now() {
     client.ask(&[parse("run", "EXECUTE it", &[]), sync()]);
     client.query("DEALLOCATE it; PREPARE it AS SELECT 'one'");
     let run_it = [bind("", "run", &[], &[], &[]), execute("", 0), sync()];
-    assert_eq!(client.ask(&run_it), ["2", "E ERROR 0A000 cached plan must not change result type", "Z I"]);
+    assert_eq!(
+        client.ask(&run_it),
+        ["2", "E ERROR 0A000 cached plan must not change result type RevalidateCachedQuery", "Z I"]
+    );
 }
 
 #[test]
@@ -1617,14 +1622,21 @@ fn a_changed_table_never_gives_the_wrong_columns() {
     let ready = [parse("all", "SELECT * FROM changing", &[]), parse("add", "INSERT INTO changing VALUES ($1)", &[])];
     client.ask(&[ready.concat(), sync()]);
     assert_eq!(client.ask(&[select()]), ["2", "D 1|one", "C SELECT 1", "Z I"]);
-    client.query("DROP TABLE changing");
+    // Another table, or an index, makes no difference to them.
+    client.query("CREATE TABLE changing_too (id int); CREATE INDEX ON changing (id)");
+    assert_eq!(client.ask(&[select()]), ["2", "D 1|one", "C SELECT 1", "Z I"]);
+    let ask = || [describe(b'S', "all"), sync()].concat();
+    client.query("DROP TABLE changing, changing_too");
     let gone = "E ERROR 42P01 relation \"changing\" does not exist @15";
-    assert_eq!(client.ask(&[bind("", "all", &[], &[], &[]), sync()]).last().unwrap(), "Z I");
-    assert!(client.ask(&[select()]).contains(&gone.to_string()));
+    assert_eq!(client.ask(&[select()]), [gone, "Z I"]);
+    assert_eq!(client.ask(&[ask()]), ["t", gone, "Z I"]);
     // The table is back with other columns, which the client doesn't expect.
     client.query("CREATE TABLE changing (name text, more int, id int); INSERT INTO changing VALUES ('two', 2, 2)");
-    let answers = client.ask(&[select()]);
-    assert_eq!(answers[answers.len() - 2..], ["E ERROR 0A000 cached plan must not change result type", "Z I"]);
+    let other = "E ERROR 0A000 cached plan must not change result type RevalidateCachedQuery";
+    for _ in 0..2 {
+        assert_eq!(client.ask(&[select()]), [other, "Z I"]);
+        assert_eq!(client.ask(&[ask()]), ["t", other, "Z I"]);
+    }
     // The parameter is still an integer. It either becomes a text or is refused, and is never kept as it is.
     let answers = client.ask(&[insert()]);
     let is_refused = answers[answers.len() - 2].starts_with("E ERROR");
