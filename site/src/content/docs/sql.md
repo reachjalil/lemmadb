@@ -225,6 +225,14 @@ SELECT code, n, letter
 SELECT * FROM generate_series(10, 30, 10) WITH ORDINALITY AS g (value, place);
 ```
 
+`unnest` gives a row for each entry of an array. Several arrays stand side by side, and `NULL` fills up the shorter ones:
+
+```sql run
+SELECT * FROM unnest(ARRAY['PE', 'UA', 'AT'], ARRAY['Peru', 'Ukraine']) AS new (code, name);
+```
+
+So `INSERT INTO country SELECT * FROM unnest($1::text[], $2::text[])` adds any number of rows with two parameters.
+
 `WITH` gives names to queries for the statement behind it, which can be a `SELECT`, `INSERT`, `UPDATE` or `DELETE`. After `RECURSIVE`, such a query can read its own rows too, in the last part of a `UNION`. That part runs again for the rows that it has just made, until there are no new ones:
 
 ```sql run
@@ -481,7 +489,13 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |
 
-`generate_series(first, last)` and `generate_series(first, last, step)` give rows of whole numbers, and only stand in `FROM`.
+These give many rows, and only stand in `FROM`:
+
+| Function | What it gives |
+|---|---|
+| `generate_series(first, last)`, `generate_series(first, last, step)` | Whole numbers |
+| `unnest(array)`, `unnest(array, other)` and so on | The entries of the arrays, with a column for each array |
+| `generate_subscripts(array, 1)` | The numbers that the entries of an array have. The second argument is the dimension, and with `true` behind it they come backwards |
 
 ## Settings
 
@@ -549,6 +563,7 @@ Each of these is refused by name:
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
+| `SELECT unnest(ARRAY[1, 2])` | `SELECT * FROM unnest(ARRAY[1, 2])`, and `FROM city, unnest(tags)` for the array in each row. The same goes for `generate_series` |
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |

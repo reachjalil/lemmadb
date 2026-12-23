@@ -170,6 +170,10 @@ LINE 1: SELECT ARRAY(SELECT id, name FROM city);
                ^
 SELECT ARRAY(SELECT * FROM (VALUES (ARRAY[1, 2]), (ARRAY[3])) AS v);
 ERROR:  2202E: cannot accumulate arrays of different dimensionality
+SELECT ARRAY(SELECT * FROM (VALUES (ARRAY[1]), ('{}'), (NULL)) AS v);
+ERROR:  2202E: cannot accumulate arrays of different dimensionality
+SELECT ARRAY(SELECT * FROM (VALUES (ARRAY[1]), (NULL), ('{1,2}')) AS v);
+ERROR:  22004: cannot accumulate null arrays
 SELECT ARRAY(SELECT NULL::int[]);
 ERROR:  22004: cannot accumulate null arrays
 SELECT ARRAY(SELECT '{}'::int[]);

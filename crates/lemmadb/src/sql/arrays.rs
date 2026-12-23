@@ -49,6 +49,10 @@ pub enum Act {
     Replace,
     /// `array_to_string`
     Text,
+    /// The numbers of the entries, for `generate_subscripts`
+    Subscripts,
+    /// The array itself, for `unnest`
+    Same,
 }
 
 impl Act {
@@ -66,7 +70,7 @@ impl Act {
         let array = match (self, args) {
             (Act::Make, entries) => Array::list(entries.iter().map(copy_value))?,
             (Act::Stack, rows) => {
-                let rows: Vec<Array> = rows.iter().map(Array::of).collect();
+                let rows = arrays(rows).collect::<Result<Vec<_>, _>>()?;
                 let bounds = rows.iter().map(|row| &row.bounds).max().cloned().unwrap_or_default();
                 let fits = rows.iter().all(|row| row.bounds == bounds);
                 let array = stack(rows, &bounds)?;
@@ -82,6 +86,7 @@ impl Act {
                 join(side(one, is_first), side(other, is_last))?
             }
             (Act::Split, [Value::Text(text), more @ ..]) => split(check_text(text)?, more)?,
+            (Act::Same, [array]) => return Ok(copy_value(array)),
             (_, [array, args @ ..]) => return self.on(Array::of(array), kind, args, style),
             _ => Array::default(),
         };
@@ -103,14 +108,20 @@ impl Act {
             (Act::Depth | Act::Dims, _) if array.bounds.is_empty() => Value::Null,
             (Act::Depth, _) => Value::Int(array.bounds.len() as i64),
             (Act::Dims, _) => Value::Text(array.dims().into()),
-            (Act::Length | Act::Lower | Act::Upper, [Value::Int(at)]) => {
+            (Act::Length | Act::Lower | Act::Upper | Act::Subscripts, [Value::Int(at), is_back @ ..]) => {
                 let bound = usize::try_from(at - 1).ok().and_then(|at| array.bounds.get(at));
-                let number = |(size, first): &(i32, i32)| match self {
-                    Act::Length => *size,
-                    Act::Lower => *first,
-                    _ => first + size - 1,
+                let Some((size, first)) = bound.map(|it| (i64::from(it.0), i64::from(it.1))) else {
+                    return Ok(Value::Null);
                 };
-                bound.map_or(Value::Null, |bound| Value::Int(number(bound).into()))
+                let last = first + size - 1;
+                let is_back = is_back.iter().any(is_true);
+                let number = |place| Value::Int(if is_back { last - place } else { first + place });
+                match self {
+                    Act::Length => Value::Int(size),
+                    Act::Lower => Value::Int(first),
+                    Act::Upper => Value::Int(last),
+                    _ => Array::list((0..size).map(number))?.keep(Type::Int4),
+                }
             }
             (Act::Position | Act::Positions | Act::Remove, _) if array.bounds.len() > 1 => {
                 let what = if self == Act::Remove { "removing elements from" } else { "searching for elements in" };
@@ -193,6 +204,16 @@ fn fill(entry: &Value, lists: &[Value]) -> Result<Array, Error> {
     Array::new(bounds, (0..count).map(|_| copy_value(entry)).collect())
 }
 
+/// These arrays one after the other, as long as a single one has room for all of their entries
+fn arrays(values: &[Value]) -> impl Iterator<Item = Result<Array, Error>> {
+    let mut count = 0;
+    values.iter().map(move |value| {
+        let array = Array::of(value);
+        count += array.entries.len() as i32;
+        room(&[(count, 1)]).map(|_| array)
+    })
+}
+
 /// An array whose rows are arrays that all have these bounds
 fn stack(rows: Vec<Array>, bounds: &[(i32, i32)]) -> Result<Array, Error> {
     let bounds = if bounds.is_empty() { Vec::new() } else { [&[(rows.len() as i32, 1)], bounds].concat() };
@@ -206,8 +227,8 @@ pub fn gather(values: Vec<Value>, kind: Type) -> Result<Value, Error> {
     }
     let wrong = |code, what| Err(Error::new(code, format!("cannot accumulate {what}")));
     let mut rows: Vec<Array> = Vec::new();
-    for value in &values {
-        let row = Array::of(value);
+    for (value, row) in values.iter().zip(arrays(&values)) {
+        let row = row?;
         match rows.first() {
             _ if is_null(value) => return wrong("22004", "null arrays"),
             None if row.bounds.is_empty() => return wrong("2202E", "empty arrays"),

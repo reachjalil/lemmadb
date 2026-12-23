@@ -1042,17 +1042,23 @@ class Writer:
 
     def function(self, alias):
         """A function in FROM, which can use what stands on its left"""
-        kind = self.rng.choice(["integer", "bigint", "numeric", "text", "date", "boolean"])
-        text = f"coalesce({self.safe(kind, 1)}, {self.literal(kind)})"
-        if self.some(0.5):
-            text, kind = f"generate_series({self.rng.randint(0, 2)}, {self.atom('integer')} % 5)", "integer"
-        columns = [(alias, kind)]
+        rng = self.rng
+        kinds = [rng.choice(["integer", "bigint", "numeric", "text", "date", "boolean"])]
+        text = f"coalesce({self.safe(kinds[0], 1)}, {self.literal(kinds[0])})"
+        if self.some(0.4):
+            text, kinds = f"generate_series({rng.randint(0, 2)}, {self.atom('integer')} % 5)", ["integer"]
+        elif self.some(0.6):
+            arrays = rng.choices(ARRAYS, k=rng.choice([1, 1, 2]))
+            text, kinds = f"unnest({', '.join(self.safe(array, 1) for array in arrays)})", [kind[:-2] for kind in arrays]
+        elif self.some(0.3):
+            text, kinds = f"generate_subscripts({self.safe(rng.choice(ARRAYS), 1)}, {rng.randint(1, 2)})", ["integer"]
+        columns = [(alias, kinds[0])]
+        if len(kinds) > 1 or self.some(0.3):
+            columns = list(zip("vw", kinds))
+            alias += f" ({', '.join(name for name, _ in columns)})"
         if self.some(0.3):
             text += " WITH ORDINALITY"
             columns.append(("ordinality", "bigint"))
-        if self.some(0.3):
-            columns[0] = ("v", kind)
-            alias += " (v)"
         return f"{text} {alias}", columns
 
     def source(self, table, alias):

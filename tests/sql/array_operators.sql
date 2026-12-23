@@ -45,6 +45,8 @@ SELECT id, ARRAY(SELECT other.name FROM city AS other WHERE other.id < city.id O
 SELECT id FROM city WHERE id = ANY (ARRAY(SELECT id + 1 FROM city)) ORDER BY id;
 SELECT ARRAY(SELECT id, name FROM city);
 SELECT ARRAY(SELECT * FROM (VALUES (ARRAY[1, 2]), (ARRAY[3])) AS v);
+SELECT ARRAY(SELECT * FROM (VALUES (ARRAY[1]), ('{}'), (NULL)) AS v);
+SELECT ARRAY(SELECT * FROM (VALUES (ARRAY[1]), (NULL), ('{1,2}')) AS v);
 SELECT ARRAY(SELECT NULL::int[]);
 SELECT ARRAY(SELECT '{}'::int[]);
 SELECT ARRAY(SELECT '{{{{{{1}}}}}}'::int[]);

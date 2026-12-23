@@ -10,6 +10,7 @@ use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on
 use super::from::{Tables, add, name_of, use_all};
 use super::run::{Row, Work};
 use super::subquery::{Args, Stack};
+use super::types::array::Array;
 use super::types::{NUMERIC, Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
@@ -19,9 +20,9 @@ use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
-use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::{iter, mem};
 
 /// All rows are kept in memory, so a query that makes more than this many at once is refused.
 const MOST_ROWS: usize = 10_000_000;
@@ -182,8 +183,8 @@ pub enum Reads {
     /// The rows of the query of a WITH with this number. With the flag, these are only the ones of its last round, for
     /// the recursive query itself.
     With(usize, bool),
-    /// The call of a function, and whether its rows get numbers
-    Call(Exp, bool),
+    /// The calls of functions that stand side by side, and whether their rows get numbers
+    Call(Vec<Exp>, bool),
     /// A subquery
     Query(Box<Query>),
     /// The queries that UNION, INTERSECT or EXCEPT puts together, and whether it has ALL
@@ -198,7 +199,7 @@ impl Reads {
             Reads::Table(_) => false,
             // A recursive query has other rows in each round, as if they were random.
             Reads::With(_, is_last) => *is_last && test(&Exp::Call(Op::Random, Vec::new())),
-            Reads::Call(call, _) => call.has(&test),
+            Reads::Call(calls, _) => calls.iter().any(|call| call.has(&test)),
             Reads::Query(query) => query.has(test),
             Reads::Set(_, _, parts) => parts.iter().any(|part| part.query.has(test)),
             Reads::Values(rows) => rows.iter().flatten().any(|exp| exp.has(&test)),
@@ -1104,9 +1105,9 @@ impl Work<'_> {
                 let rows = self.fetch(table, label, conditions, *first, most)?;
                 Ok(rows.into_iter().map(|(_, row)| row).collect())
             }
-            Reads::Call(call, is_counted) => {
+            Reads::Call(calls, is_counted) => {
                 scan("Function");
-                self.called(call, *is_counted, uses, &alone(), most)
+                self.called(calls, *is_counted, uses, &alone(), most)
             }
             Reads::Query(inner) => {
                 let rows = self.given(uses, || self.query(inner))?;
@@ -1448,6 +1449,22 @@ fn series(args: &[Exp], work: &Work) -> Result<(i128, i128, i128), Error> {
     if count > MOST_ROWS as i128 { Err(too_many()) } else { Ok((start, step, count)) }
 }
 
+/// What a function in FROM gives, with one value for each row. Most of them have only one.
+fn each_value(call: &Exp, work: &Work) -> Result<Box<dyn Iterator<Item = Value>>, Error> {
+    Ok(match call {
+        Exp::Call(Op::Series, args) => {
+            let (start, step, count) = series(args, work)?;
+            Box::new((0..count).map(move |at| Value::Int((start + at * step) as i64)))
+        }
+        Exp::Call(Op::Rows, args) => {
+            let entries = Array::of(&args[0].eval(&[], work)?).entries;
+            work.makes(entries.len() * size_of::<Value>())?;
+            Box::new(entries.into_iter())
+        }
+        _ => Box::new(iter::once(call.eval(&[], work)?)),
+    })
+}
+
 /// The lines of a step that is a part of another one, as EXPLAIN shows it
 pub fn under(lines: Vec<String>) -> impl Iterator<Item = String> {
     lines
@@ -1651,30 +1668,33 @@ impl Work<'_> {
         Ok(kept)
     }
 
-    /// The rows of a function in FROM that meet all conditions
+    /// The rows of functions in FROM that meet all conditions, side by side. Where one has fewer rows than another, NULLs
+    /// take their place.
     fn called(
         &self,
-        call: &Exp,
+        calls: &[Exp],
         is_counted: bool,
         uses: Row,
         conditions: &[Exp],
         most: usize,
     ) -> Result<Vec<Row>, Error> {
-        let (mut only, (start, step, count)) = self.given(uses, || match call {
-            Exp::Call(Op::Series, args) => Ok::<_, Error>((None, series(args, self)?)),
-            _ => Ok((Some(call.eval(&[], self)?), (0, 0, 1))),
-        })?;
+        let each = || calls.iter().map(|call| each_value(call, self)).collect::<Result<Vec<_>, _>>();
+        let mut columns = self.given(uses, each)?;
         let mut rows = Vec::new();
-        for at in 0..count {
-            let mut row = Row::with_capacity(1 + usize::from(is_counted));
-            row.push(only.take().unwrap_or(Value::Int((start + at * step) as i64)));
-            row.extend(is_counted.then_some(Value::Int(at as i64 + 1)));
+        for place in 1.. {
+            let (mut row, mut is_end) = (Row::with_capacity(columns.len() + usize::from(is_counted)), true);
+            for column in &mut columns {
+                let value = column.next();
+                is_end &= value.is_none();
+                row.push(value.unwrap_or(Value::Null));
+            }
+            if is_end || rows.len() >= most {
+                break;
+            }
+            row.extend(is_counted.then_some(Value::Int(place)));
             if are_true(conditions, &row, self)? {
                 self.makes(bytes_of(&row))?;
                 rows.push(row);
-                if rows.len() >= most {
-                    break;
-                }
             }
         }
         Ok(rows)

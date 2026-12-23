@@ -164,11 +164,14 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
             }
         },
         From::Call(call, is_counted) => {
-            let mut it = Binder::new(&[], work, "functions in FROM").call(call, call.name.at)?;
-            plain(&mut it.exp);
-            let mut columns = vec![column(&alias.unwrap_or(&call.name).text, it.kind)];
+            let mut calls = Binder::new(&[], work, "functions in FROM").calls(call)?;
+            // If there is only one column, an alias names it too.
+            let name = &alias.filter(|_| calls.len() == 1).unwrap_or(&call.name).text;
+            let mut columns: Vec<Column> = calls.iter().map(|it| column(name, it.kind)).collect();
             columns.extend(is_counted.then(|| column("ordinality", Type::Int8)));
-            (&call.name.text, Reads::Call(it.exp, *is_counted), columns)
+            calls.iter_mut().for_each(|it| plain(&mut it.exp));
+            let calls = calls.into_iter().map(|it| it.exp).collect();
+            (&call.name.text, Reads::Call(calls, *is_counted), columns)
         }
         From::Query(select) | From::Lateral(select) => {
             let query = bind(work, select, false)?.0;

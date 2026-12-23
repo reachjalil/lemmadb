@@ -88,6 +88,9 @@ SELECT row_number() OVER () FROM t
 SELECT count(*) FROM t GROUP BY ()
 SELECT t.ctid FROM t
 SELECT * FROM generate_series(1, 2) AS (a int)
+SELECT generate_series(1, 2)
+SELECT unnest('{1}'::int[]) + 1 FROM t
+SELECT 1 FROM t WHERE generate_subscripts('{1}'::int[], 1) = 1
 INSERT INTO t (a.b) VALUES (1)
 SELECT 1 OPERATOR(pg_catalog.+) 2
 SELECT a.t.a.b FROM t

@@ -392,8 +392,11 @@ const ON_ARRAYS: &[(&str, &[Slot], Slot, Act)] = &[
     ("array_to_string", &[Whole, Of(Text), Of(Text)], Of(Text), Act::Text),
     ("array_upper", &[Whole, Of(Int4)], Of(Int4), Act::Upper),
     ("cardinality", &[Whole], Of(Int4), Act::Count),
+    ("generate_subscripts", &[Whole, Of(Int4)], Of(Int4), Act::Subscripts),
+    ("generate_subscripts", &[Whole, Of(Int4), Of(Bool)], Of(Int4), Act::Subscripts),
     ("string_to_array", &[Of(Text), Of(Text)], List(Text), Act::Split),
     ("string_to_array", &[Of(Text), Of(Text), Of(Text)], List(Text), Act::Split),
+    ("unnest", &[Whole], Entry, Act::Same),
 ];
 
 const INTEGERS: &[Type] = &[Int2, Int4, Int8];
@@ -1428,10 +1431,21 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// A call where only one value has a place, and not many rows
     fn single(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let it = self.call(call, at)?;
-        if let Exp::Call(Op::Series, _) = it.exp {
+        if let Exp::Call(Op::Series | Op::Rows, _) = it.exp {
             return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
         }
         Ok(it)
+    }
+
+    /// A call in FROM. `unnest(a, b)` is one for each array, with a schema in PostgreSQL's messages.
+    pub fn calls(&mut self, call: &Call) -> Result<Vec<Typed>, Error> {
+        let (Call { name, args, .. }, at) = (call, call.name.at);
+        let is_plain = !call.distinct && call.order.is_empty() && call.filter.is_none();
+        if !is_plain || args.len() < 2 || name.shown() != "unnest" {
+            return Ok(vec![self.call(call, at)?]);
+        }
+        let one = |arg: &Expr| Call::new(Name::special("unnest", at), vec![arg.clone()]);
+        args.iter().map(|arg| self.call(&one(arg), at)).collect()
     }
 
     /// A call, which can give many rows. Only in FROM they have a place.
@@ -1563,14 +1577,22 @@ impl<'a, 'w> Binder<'a, 'w> {
         };
         let entries: Vec<Typed> = args.iter().zip(*wanted).filter_map(entry).collect();
         if let [Typed { kind: Unknown, .. }] = entries[..] {
-            return Err(Error::new("42804", "could not determine polymorphic type because input has type unknown"));
+            // PostgreSQL has another one for a tsvector.
+            return Err(if name == "unnest" {
+                unclear_function(shown, &args, at)
+            } else {
+                Error::new("42804", "could not determine polymorphic type because input has type unknown")
+            });
         }
         let entry = self.same_type(entries, name).map_err(|_| no_function(shown, &args, at))?.1.plain();
         if entry.element().is_some() {
             return Err(no_array(entry));
         }
         let args = args.into_iter().zip(*wanted).map(|(arg, slot)| Ok(self.convert(arg, kind_of(slot, entry))?.exp));
-        Ok(Typed::act(*act, entry, args.collect::<Result<_, Error>>()?, kind_of(result, entry), at))
+        let made = Typed::act(*act, entry, args.collect::<Result<_, Error>>()?, kind_of(result, entry), at);
+        // These give an array, whose entries are the rows.
+        let has_rows = matches!(act, Act::Same | Act::Subscripts);
+        Ok(if has_rows { Typed::call(Op::Rows, vec![made.exp], made.kind, at) } else { made })
     }
 
     /// The value of a function without arguments, which is the same for the whole statement
