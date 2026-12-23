@@ -88,6 +88,8 @@ from Rattle.lemma_core.specs.Lemmas.Loops.Calls use
     reader_is, reader_ok, scan_none, index_none, scan_is, index_past, index_other, index_null, index_is
 from Rattle.lemma_core.specs.Lemmas.Getting use
     first_id, other_id, no_id, row_is, got_none, got_unseen, got_row, get_none, get_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Leaves use
+    leafing_end, leafing_next, leafing_start, leafing_stop, row_in_end, row_in_none, row_in_other, row_in_own, row_in_start
 from Rattle.lemma_core.specs.Lemmas.Loops.Logging use
     append_full, append_long, append_done, append_keeps, append_not, log_none, log_is, logged_none, logged_is,
     log_keeps, commit_none, abort_none, abort_is, commit_failed, commit_lost, commit_done, vacuum_is, drop_nothing,
@@ -230,4 +232,5 @@ pub ruleset default_tactic = (with_elements, append_assoc, append-nil, drop_of_l
     lock_refused, lock_missing, lock_late, lock_waits, lock_hears, lock_done, lock_blocked, lock_told, lock_next,
     known_still, placing_end, placing_new, placing_old, placing_start, treeing_end, treeing_next, treeing_start,
     unindex_known, known_all, known_none, fits_more, fits_none, fits_nothing, fits_undone,
-    here_past)
+    here_past, leafing_end, leafing_next, leafing_start, leafing_stop, row_in_end, row_in_none, row_in_other,
+    row_in_own, row_in_start)

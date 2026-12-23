@@ -4,6 +4,7 @@
 use lemma_exec::{Pred, eval, sort_by};
 use lemma_row::Value;
 use lemma_core::ops::{Op, encode_ops};
+use lemma_core::quiet::{self, Got, Leaf};
 use lemma_core::rowlock::RowMode::{self, KeyShare, NoKeyUpdate, Share, Update};
 use lemma_core::{Db, Draft, Growth, Outcome, plan};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -2330,6 +2331,126 @@ fn recovery_takes_rows_in_any_order() {
     let first = log.len();
     assert!(lemma_wal::append_frame(&mut log, 2, &encode_ops(&[Op::DropIndex(1)]).unwrap()));
     assert_eq!(Db::recover(&log).1, first);
+}
+
+/// A database after a start: one table, and these rows with their ids
+fn started(rows: &[(u64, Row)]) -> Db {
+    let puts: Vec<Op> = rows.iter().map(|(id, row)| Op::Put(0, *id, copy(row))).collect();
+    let mut log = Vec::new();
+    for (number, ops) in [(1, &[Op::AddTable(2)][..]), (2, &puts)] {
+        assert!(lemma_wal::append_frame(&mut log, number, &encode_ops(ops).unwrap()));
+    }
+    let (db, good) = Db::recover(&log);
+    assert_eq!(good, log.len());
+    db
+}
+
+/// Cuts rows into leaves of a few each, and gives the list of leaves and the bytes of each.
+fn leaves_of(rows: &[(u64, Row)], rng: &mut Rng) -> (Vec<Leaf>, Vec<Vec<u8>>) {
+    let (mut leaves, mut files, mut left, mut from) = (Vec::new(), Vec::new(), rows, 1);
+    while !left.is_empty() {
+        let count = 1 + rng.below(left.len().min(5) as u64) as usize;
+        // A leaf can begin before its first row, down to behind the last row of the one before.
+        let first = from + rng.below(left[0].0 - from + 1);
+        let puts: Vec<Op> = left[..count].iter().map(|(id, row)| Op::Put(0, *id, copy(row))).collect();
+        let bytes = encode_ops(&puts).unwrap();
+        leaves.push(Leaf { first, file: 1, place: 20 + 100 * leaves.len() as u64, size: bytes.len() as u64 });
+        files.push(bytes);
+        from = left[count - 1].0 + 1;
+        left = &left[count..];
+    }
+    (leaves, files)
+}
+
+/// Asks for a row, and brings the leaf if the engine wants one. Also gives whether it did.
+fn ask_twice(db: &Db, leaves: &[Leaf], files: &[Vec<u8>], xid: u64, table: usize, id: u64) -> (Option<Row>, bool) {
+    let place = match quiet::get(db, leaves, xid, table, id, None) {
+        Got::Answer(row) => return (row, false),
+        Got::Need(place) => place,
+    };
+    // Any other leaf doesn't help.
+    for (other, bytes) in files.iter().enumerate().filter(|(other, _)| *other != place) {
+        assert!(matches!(quiet::get(db, leaves, xid, table, id, Some((other, bytes))), Got::Need(again) if again == place));
+    }
+    match quiet::get(db, leaves, xid, table, id, Some((place, &files[place]))) {
+        Got::Answer(row) => (row, true),
+        Got::Need(_) => panic!("it has the leaf {place} and wants a leaf"),
+    }
+}
+
+/// Two databases do the same. One has all rows in memory, and the other one has most of them only in leaves, where an
+/// older state of some changed rows is too.
+#[test]
+fn a_row_in_a_file_reads_as_if_it_was_in_memory() {
+    let (mut brought, mut changed) = (0, 0);
+    for seed in 0..400 {
+        let mut rng = Rng(seed * 2 + 1);
+        let (mut all, mut hot, mut in_files) = (Vec::new(), Vec::new(), Vec::new());
+        for id in 1..=30 {
+            let row = rng.row(2);
+            match rng.below(4) {
+                0 => continue,
+                1 => hot.push((id, copy(&row))),
+                2 => {
+                    hot.push((id, copy(&row)));
+                    in_files.push((id, rng.row(2)));
+                }
+                _ => in_files.push((id, copy(&row))),
+            }
+            all.push((id, row));
+        }
+        let (leaves, files) = leaves_of(&in_files, &mut rng);
+        let (mut whole, mut db) = (started(&all), started(&hot));
+        let mut xids = Vec::new();
+        for _ in 0..40 {
+            if xids.len() < 3 {
+                let repeatable = rng.below(2) == 0;
+                xids.push(db.begin(repeatable));
+                assert_eq!(whole.begin(repeatable), xids[xids.len() - 1]);
+            }
+            let at = rng.below(xids.len() as u64) as usize;
+            let xid = xids[at];
+            let (ids, row) = (hot.iter().map(|it| it.0).collect::<Vec<_>>(), rng.row(2));
+            let id = if ids.is_empty() { 31 } else { ids[rng.below(ids.len() as u64) as usize] };
+            let (one, other) = match rng.below(6) {
+                0 => (db.delete(xid, 0, id), whole.delete(xid, 0, id)),
+                1 | 2 => (db.update(xid, 0, id, copy(&row)), whole.update(xid, 0, id, row)),
+                3 => (db.commit(xids.swap_remove(at)), whole.commit(xid)),
+                4 => (db.abort(xids.swap_remove(at)), whole.abort(xid)),
+                _ => (Outcome::Row(db.vacuum_rows(0, &ids) as u64), Outcome::Row(whole.vacuum_rows(0, &ids) as u64)),
+            };
+            assert_eq!(one, other, "seed {seed}");
+            changed += u64::from(one == Outcome::Done);
+            for id in 0..=32 {
+                let (row, needed) = ask_twice(&db, &leaves, &files, xid, 0, id);
+                let expected = whole.get(xid, 0, id);
+                assert_eq!(row.as_deref().map(shown), expected.as_deref().map(shown), "seed {seed}, row {id}");
+                assert!(!needed || !ids.contains(&id), "seed {seed}: the row {id} is in memory, and it wants a leaf");
+                brought += u64::from(needed);
+            }
+        }
+    }
+    assert!(brought > 100_000 && changed > 4000, "{brought} leaves brought, {changed} changes");
+}
+
+fn shown(row: &[Value]) -> Vec<String> {
+    row.iter().map(text).collect()
+}
+
+/// Rows in files count as made by transaction 1. Before it has committed, nobody else sees them.
+#[test]
+fn a_row_in_a_file_is_older_than_every_transaction() {
+    let (leaves, files) = leaves_of(&[(1, int(5))], &mut Rng(1));
+    let mut db = Db::new();
+    db.create_table(1).unwrap();
+    let (first, second) = (db.begin(false), db.begin(false));
+    let seen = |db: &Db, xid| ask_twice(db, &leaves, &files, xid, 0, 1).0.is_some();
+    assert_eq!((seen(&db, first), seen(&db, second)), (true, false));
+    assert_eq!(db.commit(first), Outcome::Done);
+    assert!(seen(&db, second));
+    // No such table, and no such transaction
+    assert!(matches!(quiet::get(&db, &leaves, second, 1, 1, None), Got::Answer(None)));
+    assert!(matches!(quiet::get(&db, &leaves, first, 0, 1, None), Got::Answer(None)));
 }
 
 /// Reads and writes for each second. Run with `--ignored`.

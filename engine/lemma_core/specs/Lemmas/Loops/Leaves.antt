@@ -1,0 +1,80 @@
+-- `quiet.rt`: the leaf that can have a row, and the row in it
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use row_with
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use turn
+from Rattle.lemma_core.specs.Ops use ops_of
+from Rattle.lemma_core.specs.Quiet use after_one, leaf_of, leaf_rows, rows_put
+from Rattle.lemma_core.types use Put, ops-Op as Op, quiet-Leaf as Leaf
+from native.Bool use eqb, ltb
+from native.List use drop, drop_of_length-le, get_elem?, length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `leaf_of`
+
+abbrev pub later_or : (at : Option ℕ) (i : ℕ) → Option ℕ → Option ℕ
+later_or at _ none = at
+later_or _ i (some j) = some (i + j)
+
+abbrev pub Leafing : (id : ℕ) → List Leaf → (at : Option ℕ) (i : ℕ) → Type 0
+Leafing id leaves at i = later_or at i (leaf_of id (drop i leaves)) ≡ leaf_of id leaves
+
+mod _ (id : ℕ) (leaves : List Leaf) where
+  pub leafing_start : Leafing id leaves none 0
+  leafing_start = go (leaf_of id leaves)
+    where
+      go : (at : Option ℕ) → later_or none 0 at ≡ at
+      go none = refl
+      go (some _) = ap some omega
+
+  mod _ {at : Option ℕ} (i : ℕ) (so_far : Leafing id leaves at i) where
+    pub leafing_end : length leaves ≤ i → at ≡ leaf_of id leaves
+    leafing_end past = ap (λ l. later_or at i (leaf_of id l)) (sym (drop_of_length-le leaves past)) ∙ so_far
+
+    mod _ {leaf : Leaf} (there : get_elem? leaves i ≡ some leaf) where
+      pub leafing_stop : id < leaf.first → at ≡ leaf_of id leaves
+      leafing_stop less =
+          let before : ltb id leaf.first ≡ true = grind only less in
+          sym (ap (λ l. later_or at i (leaf_of id l)) (turn leaves i there) ∙ rw before refl) ∙ so_far
+
+      pub leafing_next : leaf.first ≤ id → Leafing id leaves (some i) (i + 1)
+      leafing_next more =
+          let from : ltb id leaf.first ≡ false = grind only more in
+          go (leaf_of id (drop (i + 1) leaves))
+          ∙ sym (ap (λ l. later_or at i (leaf_of id l)) (turn leaves i there) ∙ rw from refl) ∙ so_far
+        where
+          go : (after : Option ℕ) → later_or (some i) (i + 1) after ≡ some (i + after_one after)
+          go none = ap some omega
+          go (some _) = ap some omega
+
+-- ---- `row_in`
+
+mod _ (id : ℕ) (bytes : List ℕ) where
+  abbrev pub Seeking_row : List Op → Type 0
+  Seeking_row ops = row_with id (rows_put ops) ≡ row_with id (leaf_rows bytes)
+
+  pub row_in_none : none ≡ ops_of bytes → none ≡ row_with id (leaf_rows bytes)
+  row_in_none is = rw (sym is) refl
+
+  pub row_in_start : {ops : List Op} → some ops ≡ ops_of bytes → Seeking_row ops
+  row_in_start is = rw (sym is) refl
+
+  pub row_in_end : Seeking_row [] → none ≡ row_with id (leaf_rows bytes)
+  row_in_end is = is
+
+  pub row_in_own : {table other : ℕ} {row : List Value} {rest : List Op} → Seeking_row (Put table other row ∷ rest)
+      → other ≡ id → some row ≡ row_with id (leaf_rows bytes)
+  row_in_own {other} is same =
+      let e : eqb other id ≡ true = grind only same in
+      sym (rw e refl) ∙ is
+
+  pub row_in_other : {table other : ℕ} {row : List Value} {rest : List Op} → Seeking_row (Put table other row ∷ rest)
+      → other ≢ id → Seeking_row rest
+  row_in_other {other} is differs =
+      let e : eqb other id ≡ false = grind only differs in
+      sym (rw e refl) ∙ is

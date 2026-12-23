@@ -1,0 +1,296 @@
+-- A row that only a file has is found in the leaf where the list of leaves says it is, and `get` with that leaf gives
+-- what it gives on the whole database. `quiet_get` is the claim.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, get, reader, row_with, seen_row, seen_rows, snapshot_for, snapshot_of, table_at, with_id,
+    with_tables
+from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, find, ids, later, position
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use reader_ok
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use length_changed, the_changed
+from Rattle.lemma_core.specs.Quiet use
+    AllFrom, BelowNext, Files, Fits, Inside, after_one, beside, beside_row, first_ids, is_among, leaf_of, leaf_rows,
+    quiet_rows, row_ids, whole
+from Rattle.lemma_core.specs.Table use alone, changed, insert_at
+from Rattle.lemma_core.types use Active, Db, Table, heap-Record as Record, quiet-Leaf as Leaf
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Which leaf can have the row
+
+or_after : Option (List Value) → Option (List Value) → Option (List Value)
+or_after none after = after
+or_after (some row) _ = some row
+
+nothing_after : (found after : Option (List Value)) → none ≡ after → or_after found after ≡ found
+unfolding or_after
+nothing_after none _ is = sym is
+nothing_after (some _) _ _ = refl
+
+with_both : (id : ℕ) (front back : Rows) → row_with id (front ++ back) ≡ or_after (row_with id front) (row_with id back)
+unfolding or_after
+with_both _ [] _ = refl
+with_both id (it ∷ front) back = by_bool (eqb it.0 id)
+    (λ is. rw is refl)
+    λ isnt. rw isnt (with_both id front back)
+
+below_first : (id first : ℕ) (rows : Rows) → id < first → AllFrom first (row_ids rows) → row_with id rows ≡ none
+below_first _ _ [] _ _ = refl
+below_first id first (it ∷ rows) less from =
+    let isnt : eqb it.0 id ≡ false = grind only (less, from.0) in
+    rw isnt (below_first id first rows less from.1)
+
+past_all : (id next : ℕ) (rows : Rows) → next ≤ id → AllBelow next (row_ids rows) → row_with id rows ≡ none
+past_all _ _ [] _ _ = refl
+past_all id next (it ∷ rows) less below =
+    let isnt : eqb it.0 id ≡ false = grind only (less, below.0) in
+    rw isnt (past_all id next rows less below.1)
+
+above_more : (a b : ℕ) (l : List ℕ) → a < b → AllAbove b l → AllAbove a l
+above_more _ _ [] _ _ = tt
+above_more a b (_ ∷ l) less above = (omega only (less, above.0), above_more a b l less above.1)
+
+before_all : (files : Files) (id : ℕ) (leaves : List Leaf) → AllAbove id (first_ids leaves) → Inside files leaves
+    → row_with id (quiet_rows files leaves) ≡ none
+unfolding or_after
+before_all _ _ [] _ _ = refl
+before_all files id (leaf ∷ rest) above inside =
+    with_both id (leaf_rows (files leaf)) (quiet_rows files rest)
+    ∙ rw (below_first id leaf.first (leaf_rows (files leaf)) above.0 inside.0) (before_all files id rest above.1 inside.2)
+
+-- The row with this id in the leaf at a place
+abbrev pub in_leaf : Files → List Leaf → (id : ℕ) → Option ℕ → Option (List Value)
+in_leaf _ _ _ none = none
+in_leaf _ [] _ (some _) = none
+in_leaf files (leaf ∷ _) id (some zero) = row_with id (leaf_rows (files leaf))
+in_leaf files (_ ∷ rest) id (some (suc i)) = in_leaf files rest id (some i)
+
+at_place : (files : Files) (leaves : List Leaf) (id i : ℕ) {leaf : Leaf} → get_elem? leaves i ≡ some leaf
+    → in_leaf files leaves id (some i) ≡ row_with id (leaf_rows (files leaf))
+at_place _ [] _ _ found = absurd cc
+at_place files (_ ∷ _) id zero found = ap (λ it. row_with id (leaf_rows (files it))) (cc only found)
+at_place files (_ ∷ rest) id (suc i) found = at_place files rest id i found
+
+past_leaf : (id : ℕ) (rest : List Leaf) (rows : Rows) (i : ℕ) → leaf_of id rest ≡ some i → BelowNext rest (row_ids rows)
+    → row_with id rows ≡ none
+past_leaf _ [] _ _ found _ = absurd cc
+past_leaf id (next ∷ rest) rows i found below = by_bool (ltb id next.first)
+    (λ before. absurd (cc only (rw before at found)))
+    λ from. past_all id next.first rows (grind only from) below
+
+pub leaf_right : (files : Files) (id : ℕ) (leaves : List Leaf) → Fits files leaves
+    → in_leaf files leaves id (leaf_of id leaves) ≡ row_with id (quiet_rows files leaves)
+unfolding or_after
+leaf_right _ _ [] _ = refl
+leaf_right files id (leaf ∷ rest) fits = by_bool (ltb id leaf.first)
+    (λ before.
+      let less : id < leaf.first = grind only before in
+      let above : AllAbove id (first_ids (leaf ∷ rest)) = (less, above_more id leaf.first (first_ids rest) less fits.0.0) in
+      rw before (sym (before_all files id (leaf ∷ rest) above fits.1)))
+    λ from. rw from (sym (with_both id (leaf_rows (files leaf)) (quiet_rows files rest)
+      ∙ go (leaf_of id rest) refl (leaf_right files id rest (fits.0.1, fits.1.2))))
+  where
+    go : (at : Option ℕ) → leaf_of id rest ≡ at
+        → in_leaf files rest id at ≡ row_with id (quiet_rows files rest)
+        → or_after (row_with id (leaf_rows (files leaf))) (row_with id (quiet_rows files rest))
+          ≡ in_leaf files (leaf ∷ rest) id (some (after_one at))
+    go none _ again = nothing_after (row_with id (leaf_rows (files leaf))) (row_with id (quiet_rows files rest)) again
+    go (some i) is again = rw (past_leaf id rest (leaf_rows (files leaf)) i is fits.1.1) (sym again)
+
+-- ---- A quiet row beside those in memory
+
+same_id : (id : ℕ) → eqb id id ≡ true
+same_id id = grind
+
+among_not : (id : ℕ) (l : List ℕ) → find id l ≡ none → is_among id l ≡ false
+among_not _ [] _ = refl
+among_not id (other ∷ l) is = by_bool (eqb other id)
+    (λ here. absurd (cc only (rw here at is)))
+    λ isnt. rw isnt (among_not id l (none_after (find id l) (rw isnt at is)))
+  where
+    none_after : (at : Option ℕ) → later at ≡ none → at ≡ none
+    none_after none _ = refl
+    none_after (some _) is = absurd cc
+
+among_is : (id : ℕ) (l : List ℕ) (at : ℕ) → find id l ≡ some at → is_among id l ≡ true
+among_is _ [] _ is = absurd cc
+among_is id (other ∷ l) at is = by_bool (eqb other id)
+    (λ here. rw here refl)
+    λ isnt. rw isnt (some_after (find id l) (among_is id l) (rw isnt at is))
+  where
+    some_after : (place : Option ℕ) → ((i : ℕ) → place ≡ some i → is_among id l ≡ true) → later place ≡ some at
+        → is_among id l ≡ true
+    some_after none _ is = absurd cc
+    some_after (some i) again _ = again i refl
+
+mod _ (status : List ℕ) (snap : Snapshot) where
+  abbrev pub seen_with : ℕ → List Record → Option (List Value)
+  seen_with id records = row_with id (seen_rows status snap records)
+
+  -- What the snapshot sees of a quiet row
+  abbrev pub quiet_seen : Option (List Value) → Option (List Value)
+  quiet_seen row = cond (visible status snap 1 0) row none
+
+  alone_seen : (id : ℕ) (row : List Value) → seen_row status snap (alone id row) ≡ quiet_seen (some row)
+  alone_seen _ _ = by_bool (visible status snap 1 0) (λ is. rw is refl) λ isnt. rw isnt refl
+
+  one_more : (id other : ℕ) (row : Option (List Value)) (rest : Rows)
+      → row_with other (with_id id row rest) ≡ cond (eqb id other) (or_after row (row_with other rest)) (row_with other rest)
+  unfolding or_after
+  one_more id other none rest = by_bool (eqb id other) (λ is. rw is refl) λ isnt. rw isnt refl
+  one_more id other (some _) rest = by_bool (eqb id other) (λ is. rw is refl) λ isnt. rw isnt refl
+
+  unseen : (id : ℕ) (records : List Record) → is_among id (ids records) ≡ false → seen_with id records ≡ none
+  unseen _ [] _ = refl
+  unseen id (it ∷ records) is = by_bool (eqb it.id id)
+      (λ here. absurd (cc only (rw here at is)))
+      λ isnt.
+        one_more it.id id (seen_row status snap it) (seen_rows status snap records)
+        ∙ rw isnt (unseen id records (rw isnt at is))
+
+  -- A new row at any place changes what is seen under its own id, and nothing else.
+  inserted_other : (at id other : ℕ) (row : List Value) (records : List Record) → eqb id other ≡ false
+      → seen_with other (insert_at at (alone id row) records) ≡ seen_with other records
+  inserted_other zero id other row records isnt =
+      one_more id other (seen_row status snap (alone id row)) (seen_rows status snap records) ∙ rw isnt refl
+  inserted_other (suc _) id other row [] isnt =
+      one_more id other (seen_row status snap (alone id row)) [] ∙ rw isnt refl
+  inserted_other (suc at) id other row (it ∷ records) isnt =
+      one_more it.id other (seen_row status snap it) (seen_rows status snap (insert_at at (alone id row) records))
+      ∙ rw (inserted_other at id other row records isnt)
+        (sym (one_more it.id other (seen_row status snap it) (seen_rows status snap records)))
+
+  inserted_own : (at id : ℕ) (row : List Value) (records : List Record) → is_among id (ids records) ≡ false
+      → seen_with id (insert_at at (alone id row) records) ≡ quiet_seen (some row)
+  unfolding or_after
+  inserted_own zero id row records gone =
+      one_more id id (seen_row status snap (alone id row)) (seen_rows status snap records)
+      ∙ rw (same_id id, alone_seen id row, unseen id records gone) (nothing_after (quiet_seen (some row)) none refl)
+  inserted_own (suc _) id row [] _ =
+      one_more id id (seen_row status snap (alone id row)) [] ∙ rw (same_id id, alone_seen id row) (nothing_after (quiet_seen (some row)) none refl)
+  inserted_own (suc at) id row (it ∷ records) gone = by_bool (eqb it.id id)
+      (λ here. absurd (cc only (rw here at gone)))
+      λ isnt.
+        one_more it.id id (seen_row status snap it) (seen_rows status snap (insert_at at (alone id row) records))
+        ∙ rw isnt (inserted_own at id row records (rw isnt at gone))
+
+  nothing_seen : quiet_seen none ≡ none
+  nothing_seen = by_bool (visible status snap 1 0) (λ is. rw is refl) λ isnt. rw isnt refl
+
+  among_inserted : (at id other : ℕ) (row : List Value) (records : List Record)
+      → is_among other (ids (insert_at at (alone id row) records)) ≡ eqb id other || is_among other (ids records)
+  among_inserted zero _ _ _ _ = refl
+  among_inserted (suc _) _ _ _ [] = refl
+  among_inserted (suc at) id other row (it ∷ records) =
+      ap (λ b. eqb it.id other || b) (among_inserted at id other row records)
+      ∙ swap (eqb it.id other) (eqb id other) (is_among other (ids records))
+    where
+      swap : (a b c : Bool) → a || (b || c) ≡ b || (a || c)
+      swap true true _ = refl
+      swap true false _ = refl
+      swap false _ _ = refl
+
+  -- What is seen of an id, once all quiet rows stand beside those in memory
+  abbrev pub either : (id : ℕ) → Rows → Table → Option (List Value)
+  either id rows table = cond (is_among id (ids table.records)) (seen_with id table.records) (quiet_seen (row_with id rows))
+
+  one_beside : (id : ℕ) (it : ℕ × List Value) (rest : Rows) (table : Table)
+      → either id rest (beside_row it table) ≡ either id (it ∷ rest) table
+  one_beside id it rest table = by_bool (is_among it.0 (ids table.records)) hidden stands
+    where
+      hidden : is_among it.0 (ids table.records) ≡ true → either id rest (beside_row it table) ≡ either id (it ∷ rest) table
+      hidden there = rw there (by_bool (is_among id (ids table.records))
+        (λ is. rw is refl)
+        λ isnt.
+          let differs : eqb it.0 id ≡ false = by_bool (eqb it.0 id)
+                (λ same.
+                  let e : it.0 ≡ id = grind only same in
+                  absurd (cc only (subst (λ n. is_among n (ids table.records) ≡ true) e there, isnt)))
+                λ no_. no_ in
+          rw (isnt, differs) refl)
+      stands : is_among it.0 (ids table.records) ≡ false → either id rest (beside_row it table) ≡ either id (it ∷ rest) table
+      stands gone =
+          let at = position it.0 (ids table.records) in
+          rw (gone, among_inserted at it.0 id it.1 table.records) (by_bool (eqb it.0 id)
+            (λ same.
+              let e : it.0 ≡ id = grind only same in
+              let absent : is_among id (ids table.records) ≡ false = subst (λ n. is_among n (ids table.records) ≡ false) e gone in
+              rw (same, absent) (subst (λ n. seen_with n (insert_at at (alone it.0 it.1) table.records) ≡ quiet_seen (some it.1)) e
+                (inserted_own at it.0 it.1 table.records gone)))
+            λ differs. rw (differs, inserted_other at it.0 id it.1 table.records differs) refl)
+
+  pub beside_seen : (id : ℕ) (rows : Rows) (table : Table) → seen_with id (beside rows table).records ≡ either id rows table
+  beside_seen id [] table = by_bool (is_among id (ids table.records))
+      (λ is. rw is refl)
+      λ isnt. rw isnt (unseen id table.records isnt ∙ sym nothing_seen)
+  beside_seen id (it ∷ rest) table = beside_seen id rest (beside_row it table) ∙ one_beside id it rest table
+
+-- ---- `get` on the whole database
+
+snapshot_same : (it : Option Active) (tables : List Table) (db : Db)
+    → snapshot_for it (with_tables tables db) ≡ snapshot_for it db
+snapshot_same none _ _ = refl
+snapshot_same (some _) _ _ = refl
+
+mod _ (files : Files) (leaves : List Leaf) (xid table id : ℕ) (db : Db) where
+  reader_whole : reader xid table (whole files leaves table db) ≡ reader xid table db
+  reader_whole = rw (length_changed table (beside (quiet_rows files leaves)) db.tables) refl
+
+  pub get_nobody : none ≡ reader xid table db → none ≡ get xid table id (whole files leaves table db)
+  get_nobody is = rw (reader_whole, sym is) refl
+
+  mod _ {at : ℕ} (reads : some at ≡ reader xid table db) (fits : Fits files leaves) where
+    pub quiet_get : get xid table id (whole files leaves table db)
+        ≡ cond (is_among id (ids (table_at table db).records)) (get xid table id db)
+          (quiet_seen db.status (snapshot_of at db) (in_leaf files leaves id (leaf_of id leaves)))
+    quiet_get =
+        let rows = quiet_rows files leaves in
+        let here = table_at table db in
+        let snap = snapshot_of at db in
+        let inside : table < length db.tables = (reader_ok xid table db at reads).1 in
+        let same : table_at table (whole files leaves table db) ≡ beside rows here =
+              the_changed table table (beside rows) db.tables inside ∙ rw (same_id table) refl in
+        let all : get xid table id (whole files leaves table db)
+                ≡ seen_with db.status snap id (table_at table (whole files leaves table db)).records =
+              rw (reader_whole, sym reads,
+                  snapshot_same (get_elem? db.active at) (changed table (beside rows) db.tables) db) refl in
+        let now : get xid table id db ≡ seen_with db.status snap id here.records = rw (sym reads) refl in
+        all ∙ ap (λ (t : Table). seen_with db.status snap id t.records) same ∙ beside_seen db.status snap id rows here
+        ∙ rw (now, leaf_right files id leaves fits) refl
+
+    mod _ {row : Option (List Value)} where
+      pub got_hot : {place : ℕ} → find id (ids (table_at table db).records) ≡ some place → row ≡ get xid table id db
+          → row ≡ get xid table id (whole files leaves table db)
+      got_hot {place} found is =
+          is ∙ sym (quiet_get ∙ rw (among_is id (ids (table_at table db).records) place found) refl)
+
+      quiet_is : find id (ids (table_at table db).records) ≡ none
+          → row ≡ quiet_seen db.status (snapshot_of at db) (in_leaf files leaves id (leaf_of id leaves))
+          → row ≡ get xid table id (whole files leaves table db)
+      quiet_is gone is = is ∙ sym (quiet_get ∙ rw (among_not id (ids (table_at table db).records) gone) refl)
+
+    pub got_nowhere : find id (ids (table_at table db).records) ≡ none → none ≡ leaf_of id leaves
+        → none ≡ get xid table id (whole files leaves table db)
+    got_nowhere gone is =
+        quiet_is gone (sym (rw (sym is) (nothing_seen db.status (snapshot_of at db))))
+
+    mod _ {place : ℕ} {leaf : Leaf} {bytes : List ℕ} (gone : find id (ids (table_at table db).records) ≡ none)
+        (is_at : some place ≡ leaf_of id leaves) (there : get_elem? leaves place ≡ some leaf) (brought : bytes ≡ files leaf) where
+      pub got_quiet : true ≡ visible db.status (snapshot_of at db) 1 0
+          → {row : Option (List Value)} → row ≡ row_with id (leaf_rows bytes)
+          → row ≡ get xid table id (whole files leaves table db)
+      got_quiet sees is =
+          quiet_is gone (is ∙ sym (rw (sym sees, sym is_at)
+            (at_place files leaves id place there ∙ ap (λ b. row_with id (leaf_rows b)) (sym brought))))
+
+      pub got_unseen_leaf : false ≡ visible db.status (snapshot_of at db) 1 0
+          → none ≡ get xid table id (whole files leaves table db)
+      got_unseen_leaf unseen_ = quiet_is gone (rw (sym unseen_) refl)

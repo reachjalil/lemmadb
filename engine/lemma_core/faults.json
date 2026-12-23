@@ -1465,5 +1465,33 @@
     "old": "    let rows = lent_met(db, at, table, pred);",
     "new": "    let half = &db.tables[table].records[0..db.tables[table].records.len() / 2];\n    let rows = lent_in(db, at, pred, half);",
     "breaks": "matching_lent"
+  },
+  {
+    "name": "a deleted row comes back from its file",
+    "file": "src/quiet.rt",
+    "old": "if find(&db.tables[table].records, id).is_some() {",
+    "new": "if db.get(xid, table, id).is_some() {",
+    "breaks": "get"
+  },
+  {
+    "name": "the leaf before the right one will do",
+    "file": "src/quiet.rt",
+    "old": "        if from == place {",
+    "new": "        if from <= place {",
+    "breaks": "get"
+  },
+  {
+    "name": "a leaf begins behind its first id",
+    "file": "src/quiet.rt",
+    "old": "        if id < leaves[i].first {",
+    "new": "        if id <= leaves[i].first {",
+    "breaks": "leaf_of"
+  },
+  {
+    "name": "everyone sees a row in a file",
+    "file": "src/quiet.rt",
+    "old": "            if visible(&db.status, &db.snapshot_of(at), EARLIER, 0) {",
+    "new": "            if at < db.active.len() {",
+    "breaks": "get"
   }
 ]

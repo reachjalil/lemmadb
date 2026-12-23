@@ -9,6 +9,8 @@
 #![never_panics]
 
 use lemma_core::rowlock::RowMode;
+use lemma_core::ops::{Op, encode_ops};
+use lemma_core::quiet::{self, Leaf};
 use lemma_core::{Db, Draft, Growth, plan};
 use lemma_exec::{Pred, count_sum, count_sum_lent, join_eq, min_max, min_max_lent, top_lent};
 use lemma_row::{Value, check_row, compare, compare_rows, push_row};
@@ -113,6 +115,18 @@ fn ask(db: &Db, xid: u64, table: usize, call: &[u8]) {
     plan::part_lent(db, xid, table, &pred, from, limit);
     if let Some(rows) = plan::matching_lent(db, xid, table, &pred) {
         use_lent(&rows, byte(call, 7) as usize % 2, limit);
+    }
+    ask_quiet(db, xid, table, call);
+}
+
+/// The same row, if a leaf in a file has it. The first question says which leaf, and the second one brings it.
+#[total]
+fn ask_quiet(db: &Db, xid: u64, table: usize, call: &[u8]) {
+    let id = byte(call, 3) as u64;
+    let leaves = vec![Leaf { first: byte(call, 4) as u64, file: 1, place: 20, size: 100 }];
+    quiet::get(db, &leaves, xid, table, id, None);
+    if let Some(bytes) = encode_ops(&vec![Op::Put(table, id, row(call))]) {
+        quiet::get(db, &leaves, xid, table, id, Some((0, &bytes)));
     }
 }
 
