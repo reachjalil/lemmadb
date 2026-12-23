@@ -1164,6 +1164,7 @@ fn a_setting_belongs_to_its_session() {
     assert_eq!(rows(&mut me, "SHOW application_name"), "mine");
     run(&mut me, "SET default_transaction_isolation = 'repeatable read'");
     assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "repeatable read");
+    assert!(rows(&mut me, "SHOW ALL").contains("\ntransaction_isolation|repeatable read|\n"));
     run(&mut me, "RESET ALL");
     assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "read committed");
     // A setting that LemmaDB couldn't follow is refused, since tables only have one schema and one time zone.

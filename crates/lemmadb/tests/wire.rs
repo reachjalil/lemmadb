@@ -240,6 +240,8 @@ fn a_client_is_welcomed() {
         "S session_authorization postgres",
         "S in_hot_standby off",
         "S default_transaction_read_only off",
+        "S application_name",
+        "S search_path \"$user\", public",
     ] {
         assert!(answers.iter().any(|answer| answer == setting), "{setting} is not in {answers:?}");
     }
@@ -263,11 +265,89 @@ fn a_client_can_bring_its_settings() {
     );
 }
 
+/// Connection strings have these as `options=-c%20statement_timeout=5s`.
+#[test]
+fn a_client_can_bring_options_of_the_command_line() {
+    let address = server();
+    let connect = |options: &str, more: &[&str]| {
+        let mut client = Client::dial(address);
+        client.send(&startup(3 << 16, &[&["user", "postgres", "options", options], more].concat()));
+        (client.answers(), client)
+    };
+    let options = "  -c statement_timeout=5s -cdatestyle=iso,\\ dmy --lock-timeout=7s\t-c application_name=a\\\\b=c ";
+    let (answers, mut client) = connect(options, &[]);
+    assert!(answers.contains(&"S DateStyle ISO, DMY".to_string()), "{answers:?}");
+    for (name, value) in [("statement_timeout", "5s"), ("lock_timeout", "7s"), ("application_name", "a\\b=c")] {
+        assert_eq!(client.query(&format!("SHOW {name}"))[1], format!("D {value}"));
+    }
+    client.query("SET statement_timeout = 1; RESET ALL");
+    assert_eq!(client.query("SHOW statement_timeout")[1], "D 5s");
+    // A setting with a place of its own goes before those.
+    let (_, mut client) = connect("-c application_name=a", &["application_name", "b"]);
+    assert_eq!(client.query("SHOW application_name")[1], "D b");
+    for (options, expected) in [
+        ("-c nothing=1", "42704 unrecognized configuration parameter \"nothing\""),
+        ("-c lock_timeout=x", "22023 invalid value for parameter \"lock_timeout\": \"x\""),
+        ("-c lock_timeout", "42601 -c lock_timeout requires a value"),
+        ("--lock-timeout", "42601 --lock-timeout requires a value"),
+        ("-c server_version=1", "55P02 parameter \"server_version\" cannot be changed"),
+        ("-c transaction_isolation=x", "22023 invalid value for parameter \"transaction_isolation\": \"x\""),
+    ] {
+        // PostgreSQL has said by then that it asks for no password.
+        assert_eq!(connect(options, &[]).0.last().unwrap(), &format!("E FATAL {expected}"));
+    }
+}
+
+/// Drivers go by some settings, such as how a date is written.
+#[test]
+fn a_client_hears_of_each_setting_that_changes() {
+    let mut client = Client::connect(server());
+    // PostgreSQL gives several of them in no order that it promises.
+    let mut query = |sql: &str| {
+        let mut answers = client.query(sql);
+        let is_news = |answer: &String| answer.starts_with("S ");
+        let end = answers.len() - 1;
+        let start = answers[..end].iter().position(is_news).unwrap_or(end);
+        assert!(answers[start..end].iter().all(is_news), "they come last: {answers:?}");
+        answers[start..end].sort();
+        answers[start..].join(", ")
+    };
+    assert_eq!(query("SELECT 1"), "Z I");
+    assert_eq!(query("SET application_name = 'one'"), "S application_name one, Z I");
+    assert_eq!(query("SET application_name = 'one'"), "Z I");
+    assert_eq!(query("SET application_name = 'two'; SET application_name = 'one'"), "Z I");
+    assert_eq!(
+        query("SET datestyle = 'iso, dmy'; SET search_path = public"),
+        "S DateStyle ISO, DMY, S search_path public, Z I"
+    );
+    // Not everything is worth a word.
+    assert_eq!(query("SET lock_timeout = 5"), "Z I");
+    assert_eq!(query("RESET datestyle"), "S DateStyle ISO, MDY, Z I");
+    assert_eq!(query("RESET ALL"), "S application_name, S search_path \"$user\", public, Z I");
+    // A rollback takes a change back, and so does an error.
+    assert_eq!(query("BEGIN; SET application_name = 'three'"), "S application_name three, Z T");
+    assert_eq!(query("ROLLBACK"), "S application_name, Z I");
+    assert_eq!(query("BEGIN; SET application_name = 'three'"), "S application_name three, Z T");
+    assert_eq!(query("SELECT 1 / 0"), "S application_name, Z E");
+    assert_eq!(query("ROLLBACK"), "Z I");
+    assert_eq!(query("SET application_name = 'four'; SELECT 1 / 0"), "Z I");
+    // The name of a program goes to terminals, so it has no other characters than these.
+    assert_eq!(query("SET application_name = 'é\n~'"), "S application_name \\xc3\\xa9\\x0a~, Z I");
+}
+
+#[test]
+fn a_client_hears_of_a_change_with_the_sync() {
+    let mut client = Client::connect(server());
+    let set = [run("SET application_name = 'one'", &[]), run("SELECT 1", &[]), sync()];
+    assert_eq!(client.ask(&set), ["1", "2", "C SET", "1", "2", "D 1", "C SELECT 1", "S application_name one", "Z I"]);
+}
+
 #[test]
 fn a_user_and_a_database_have_the_names_that_the_client_gives() {
     let mut client = Client::connect(server());
     let names = "SELECT current_user, session_user, current_database(), current_catalog";
     assert_eq!(client.query(names)[1], "D postgres|postgres|postgres|postgres");
+    assert_eq!(client.query("SHOW session_authorization")[1], "D postgres");
 }
 
 #[test]

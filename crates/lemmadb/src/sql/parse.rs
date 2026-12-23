@@ -488,12 +488,15 @@ impl Parser<'_> {
         if !show {
             self.expect("reset")?;
         }
-        self.without("session authorization")?;
         if !show && self.eat("all") {
             return Ok(Statement::Reset(None));
         }
-        let level = ("transaction isolation level", "transaction_isolation");
-        let name = self.setting_name(&[("all", "all"), ("time zone", "timezone"), level])?;
+        let name = self.setting_name(&[
+            ("all", "all"),
+            ("time zone", "timezone"),
+            ("transaction isolation level", "transaction_isolation"),
+            ("session authorization", "session_authorization"),
+        ])?;
         Ok(if show { Statement::Show(name) } else { Statement::Reset(Some(name)) })
     }
 

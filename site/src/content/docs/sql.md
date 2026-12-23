@@ -223,12 +223,12 @@ These take many rows and give one value. `DISTINCT` works inside of each:
 
 ## Settings
 
-`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists every setting but `transaction_isolation`. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one time zone, one encoding and so on, so most settings take only the value that they already have, and the rest is an error:
+`SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`. LemmaDB has only one time zone, one encoding and so on, so most settings take only the value that they already have, and the rest is an error:
 
 | Setting | What it takes |
 |---|---|
 | `transaction_isolation`, `default_transaction_isolation` | `read committed`, `repeatable read` and `read uncommitted` |
-| `application_name` | Anything. Nothing depends on it |
+| `application_name` | Anything. Nothing depends on it. Letters outside of ASCII are written out as `\xc3`, as in PostgreSQL |
 | `search_path` | `public`, also with `pg_catalog` or `"$user"` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
 | `TimeZone` | `UTC`, also under another name such as `GMT`. A driver that asks for another one as it connects is told that it is `UTC` |

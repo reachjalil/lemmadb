@@ -4,7 +4,7 @@
 //! follows, and anything else is an error instead of a surprise later.
 
 use super::ast::{Isolation, Statement};
-use super::bind::SERVER_VERSION;
+use super::bind::{Login, OWN_NAME, SERVER_VERSION};
 use super::types::Type;
 use crate::{Answer, Column, Error, Value};
 use std::collections::BTreeMap;
@@ -12,11 +12,11 @@ use std::time::Duration;
 
 /// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `encoding`
 /// is an encoding, and `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
-const SETTINGS: [(&str, &str, &str); 24] = [
+const SETTINGS: [(&str, &str, &str); 26] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
     ("client_encoding", "UTF8", "encoding"),
-    ("client_min_messages", "notice", "debug5|debug4|debug3|debug2|debug1|log|warning|error"),
+    ("client_min_messages", "notice", "debug5|debug4|debug3|debug=debug2|debug2|debug1|log|info|warning|error"),
     ("DateStyle", "ISO, MDY", "iso=ISO, MDY|ISO, DMY|ISO, YMD"),
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
     ("default_transaction_read_only", "off", "false=off"),
@@ -36,19 +36,42 @@ const SETTINGS: [(&str, &str, &str); 24] = [
     ("server_encoding", "UTF8", "!"),
     ("server_version", SERVER_VERSION, "!"),
     ("server_version_num", "180000", "!"),
+    (USER, OWN_NAME, "!"),
     ("standard_conforming_strings", "on", "true=on"),
     ("statement_timeout", "0", "ms"),
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
     ("TimeZone", "UTC", "GMT|Etc/UTC"),
+    *ISOLATION,
     ("transaction_read_only", "off", "false=off"),
 ];
 
-/// This one belongs to the transaction, and not to the session as those above do.
+/// What the protocol tells a client at the start, and again whenever it changes. PostgreSQL has one more, which is
+/// about passwords.
+const REPORTED: [&str; 14] = [
+    "application_name",
+    "client_encoding",
+    "DateStyle",
+    "default_transaction_read_only",
+    "in_hot_standby",
+    "integer_datetimes",
+    "IntervalStyle",
+    "is_superuser",
+    "search_path",
+    "server_encoding",
+    "server_version",
+    USER,
+    "standard_conforming_strings",
+    "TimeZone",
+];
+
+const USER: &str = "session_authorization";
+
+/// This one belongs to the transaction, and not to the session as the others do.
 const ISOLATION: Entry = &("transaction_isolation", "read committed", "repeatable read|read uncommitted");
 const DEFAULT_ISOLATION: &str = "default_transaction_isolation";
 
 /// The settings of a session that aren't what they are for everybody at first
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Settings {
     now: BTreeMap<&'static str, String>,
     /// Those that the client asked for as it connected, which RESET goes back to
@@ -66,6 +89,8 @@ fn entry(name: &str) -> Result<Entry, Error> {
 fn changed(entry: Entry, value: Option<&str>) -> Result<Option<String>, Error> {
     let (name, _, others) = entry;
     match value {
+        // A client can't be somebody else, but it can always go back to who it is.
+        None if *name == USER => Ok(None),
         _ if *others == "!" => Err(Error::new("55P02", format!("parameter \"{name}\" cannot be changed"))),
         Some(value) => accepted(entry, value).map(Some),
         // A transaction doesn't go back to how another one began.
@@ -81,7 +106,7 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
     let same = |one: &&str| one.split('=').next().is_some_and(|one| one.eq_ignore_ascii_case(value.trim()));
     let shown = |one: &str| one.rsplit('=').next().unwrap_or(one).to_string();
     if *others == "*" {
-        return Ok(value.to_string());
+        return Ok(value.bytes().map(plain).collect());
     }
     if *others == "ms" {
         return time(name, value);
@@ -105,6 +130,12 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         all.dedup();
         format!("LemmaDB only takes: {}.", all.join("; "))
     }))
+}
+
+/// A byte of the program's name as PostgreSQL keeps it, since the name goes to terminals and to clients with any
+/// encoding.
+fn plain(byte: u8) -> String {
+    if matches!(byte, b' '..=b'~') { char::from(byte).to_string() } else { format!("\\x{byte:02x}") }
 }
 
 /// Drivers write it as `UTF8`, `utf-8`, `UNICODE` or `'utf-8'`. As in PostgreSQL, only letters and digits count.
@@ -172,7 +203,6 @@ pub fn columns(statement: &Statement) -> Option<Result<Vec<Column>, Error>> {
     let Statement::Show(name) = statement else { return None };
     let names = match &name.text[..] {
         "all" => vec!["name", "setting", "description"],
-        name if name == ISOLATION.0 => vec![name],
         name => match entry(name) {
             Ok((name, ..)) => vec![*name],
             Err(error) => return Some(Err(error)),
@@ -182,6 +212,12 @@ pub fn columns(statement: &Statement) -> Option<Result<Vec<Column>, Error>> {
 }
 
 impl Settings {
+    /// Those of a client that says who it is
+    pub fn of(login: &Login) -> Settings {
+        let start = BTreeMap::from([(USER, login.user.clone())]);
+        Settings { now: start.clone(), start }
+    }
+
     fn get(&self, (name, first, _): Entry) -> &str {
         self.now.get(name).map_or(first, |value| value)
     }
@@ -199,6 +235,13 @@ impl Settings {
             None => self.now.remove(entry.0),
         };
         Ok(())
+    }
+
+    /// What to tell a client that knows only these settings, or nothing yet
+    pub fn news(&self, known: Option<&Settings>) -> Vec<(&'static str, &str)> {
+        let reported = SETTINGS.iter().filter(|it| REPORTED.contains(&it.0));
+        let news = reported.filter(|it| known.is_none_or(|known| known.get(it) != self.get(it)));
+        news.map(|it| (it.0, self.get(it))).collect()
     }
 
     /// Makes the settings of now those of the start.
@@ -222,11 +265,14 @@ impl Settings {
     /// SHOW, in a transaction of this level
     pub fn show(&self, name: &str, isolation: Isolation) -> Result<Answer, Error> {
         let text = |text: &str| Value::Text(text.into());
+        let value = |it: Entry| text(&if it == ISOLATION { isolation.to_string() } else { self.get(it).to_string() });
         let columns = columns(&Statement::Show(super::ast::Name { text: name.to_string(), at: 0 })).transpose()?;
-        let rows = match name {
-            "all" => SETTINGS.iter().map(|it| vec![text(it.0), text(self.get(it)), text("")]).collect(),
-            _ if name == ISOLATION.0 => vec![vec![text(&isolation.to_string())]],
-            _ => vec![vec![text(self.get(entry(name)?))]],
+        let rows = if name == "all" {
+            // As in PostgreSQL, without what is about the user
+            let all = SETTINGS.iter().filter(|it| ![USER, "is_superuser"].contains(&it.0));
+            all.map(|it| vec![text(it.0), value(it), text("")]).collect()
+        } else {
+            vec![vec![value(entry(name)?)]]
         };
         Ok(Answer { tag: "SHOW".to_string(), columns, rows, notices: Vec::new() })
     }

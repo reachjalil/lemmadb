@@ -9,7 +9,7 @@
 //! should be on a loopback address, which only this machine can reach.
 
 use crate::sql::types::check_text;
-use crate::sql::{Connection, Login, Prepared, Status};
+use crate::sql::{Connection, Login, Prepared, Settings, Status};
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -44,21 +44,6 @@ const NEWEST: u32 = (3 << 16) | 2;
 const CANCEL: u32 = 80_877_102;
 const TLS: u32 = 80_877_103;
 const GSSAPI: u32 = 80_877_104;
-
-/// The settings that drivers want to know before their first query. The user's name is added to them.
-const REPORTED: [&str; 11] = [
-    "server_version",
-    "server_encoding",
-    "client_encoding",
-    "DateStyle",
-    "IntervalStyle",
-    "TimeZone",
-    "integer_datetimes",
-    "standard_conforming_strings",
-    "is_superuser",
-    "in_hot_standby",
-    "default_transaction_read_only",
-];
 
 /// What stops the statement of each client, by the number and the secret that the client was told
 #[derive(Clone, Default)]
@@ -283,10 +268,10 @@ impl Client {
         if place.is_full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
-        let mut sql = hello.connect(db)?;
+        let sql = hello.connect(db)?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
-        self.welcome(&hello, &mut sql, listed.key)?;
+        self.welcome(&hello, sql.settings(), listed.key);
         Ok(Some((sql, listed)))
     }
 
@@ -321,12 +306,7 @@ impl Client {
         }
     }
 
-    fn welcome(&mut self, hello: &Hello, sql: &mut Connection, key: (i32, i32)) -> Result<(), Error> {
-        let mut settings = vec![("session_authorization", hello.user.clone())];
-        for name in REPORTED {
-            let answers = sql.run(&format!("SHOW {name}"))?;
-            settings.push((name, answers[0].text(0, 0).unwrap_or_default()));
-        }
+    fn welcome(&mut self, hello: &Hello, settings: &Settings, key: (i32, i32)) {
         let out = &mut self.out;
         if hello.version > NEWEST || !hello.unknown.is_empty() {
             // NegotiateProtocolVersion
@@ -338,18 +318,12 @@ impl Client {
         }
         // AuthenticationOk
         message(out, b'R', |out| put_int32(out, 0));
-        for (name, value) in &settings {
-            message(out, b'S', |out| {
-                put_string(out, name);
-                put_string(out, value);
-            });
-        }
+        put_settings(out, settings, None);
         // What the client sends to cancel a statement
         message(out, b'K', |out| {
             put_int32(out, key.0);
             put_int32(out, key.1);
         });
-        Ok(())
     }
 
     /// Adds one row, and sends what is ready once that is enough.
@@ -413,17 +387,57 @@ impl Hello {
 
     /// A session with the settings that the client asks for. Any user and any database name will do.
     fn connect(&self, db: &Database) -> Result<Connection, Error> {
-        let database = self.settings.iter().rfind(|(name, _)| name == "database").map(|(_, value)| value.as_str());
-        let mut sql = db.connect_as(Login::new(&self.user, database));
+        let last = |wanted| self.settings.iter().rfind(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
+        let mut sql = db.connect_as(Login::new(&self.user, last("database")));
+        // As in PostgreSQL these come first, so a setting with a place of its own goes before them.
+        for (name, value) in switches(last("options").unwrap_or_default())? {
+            sql.configure(&name, &value)?;
+        }
         for (name, value) in &self.settings {
             match name.as_str() {
-                "database" => {}
-                "options" | "replication" => return Err(Error::unsupported(format!("the startup option \"{name}\""))),
+                "database" | "options" => {}
+                "replication" => return Err(Error::unsupported("the startup option \"replication\"")),
                 _ => sql.configure(name, value)?,
             }
         }
         Ok(sql)
     }
+}
+
+/// The settings in the startup option `options`, which has words of PostgreSQL's command line: `-c name=value` or
+/// `--name=value`. Connection strings have them, as in `options=-c%20statement_timeout=5s`.
+fn switches(options: &str) -> Result<Vec<(String, String)>, Error> {
+    let mut words = split_words(options).into_iter();
+    let mut settings = Vec::new();
+    while let Some(word) = words.next() {
+        let (switch, setting) = match (word.strip_prefix("--"), word.strip_prefix("-c")) {
+            (Some(setting), _) => ("--", setting.to_string()),
+            (_, Some("")) => ("-c ", words.next().unwrap_or_default()),
+            (_, Some(setting)) => ("-c ", setting.to_string()),
+            _ => return Err(Error::unsupported(format!("the startup option {word}"))),
+        };
+        let Some((name, value)) = setting.split_once('=') else {
+            return Err(Error::new("42601", format!("{switch}{setting} requires a value")));
+        };
+        settings.push((name.replace('-', "_"), value.to_string()));
+    }
+    Ok(settings)
+}
+
+/// Words with spaces between them. Behind a backslash, a space is a part of its word.
+fn split_words(text: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut letters = text.chars();
+    while let Some(letter) = letters.next() {
+        if letter.is_ascii_whitespace() {
+            words.push(String::new());
+            continue;
+        }
+        let letter = if letter == '\\' { letters.next() } else { Some(letter) };
+        words.last_mut().expect("it has one from the start").extend(letter);
+    }
+    words.retain(|word| !word.is_empty());
+    words
 }
 
 struct Statement {
@@ -456,6 +470,8 @@ struct Portal {
 struct Session<'a> {
     client: &'a mut Client,
     sql: Connection,
+    /// The settings as the client knows them. Drivers go by some, such as how a date is written.
+    known: Settings,
     statements: HashMap<String, Rc<Statement>>,
     portals: HashMap<String, Portal>,
     /// After an error, whatever comes before the next Sync was sent in the hope that all goes well.
@@ -467,8 +483,9 @@ struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn new(client: &'a mut Client, sql: Connection) -> Session<'a> {
+        let known = sql.settings().clone();
         let (statements, portals) = (HashMap::new(), HashMap::new());
-        Session { client, sql, statements, portals, skipping: false, expected: (0, String::new()) }
+        Session { client, sql, known, statements, portals, skipping: false, expected: (0, String::new()) }
     }
 
     fn run(mut self) -> Result<(), Stop> {
@@ -556,6 +573,10 @@ impl<'a> Session<'a> {
         // A portal is gone when its transaction is.
         if status == b'I' {
             self.portals.clear();
+        }
+        if self.known != *self.sql.settings() {
+            put_settings(&mut self.client.out, self.sql.settings(), Some(&self.known));
+            self.known = self.sql.settings().clone();
         }
         message(&mut self.client.out, b'Z', |out| out.push(status));
         self.client.flush()
@@ -891,6 +912,16 @@ fn put_string(out: &mut Vec<u8>, text: &str) {
 
 fn put_tag(out: &mut Vec<u8>, tag: &str) {
     message(out, b'C', |out| put_string(out, tag));
+}
+
+/// Tells the client each setting that isn't as it knows it.
+fn put_settings(out: &mut Vec<u8>, settings: &Settings, known: Option<&Settings>) {
+    for (name, value) in settings.news(known) {
+        message(out, b'S', |out| {
+            put_string(out, name);
+            put_string(out, value);
+        });
+    }
 }
 
 /// Says what the columns of the rows after it are.

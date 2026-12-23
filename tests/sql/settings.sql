@@ -44,6 +44,23 @@ RESET transaction_isolation;
 RESET TRANSACTION ISOLATION LEVEL;
 SET transaction_isolation TO DEFAULT;
 
+-- A client can go back to who it is.
+SHOW session_authorization;
+SHOW SESSION AUTHORIZATION;
+RESET session_authorization;
+RESET SESSION AUTHORIZATION;
+SHOW session_authorization;
+
+-- Which messages a client wants
+SET client_min_messages = info;
+SHOW client_min_messages;
+SET client_min_messages TO DEBUG;
+SHOW client_min_messages;
+SET client_min_messages = error;
+COMMIT;
+RESET client_min_messages;
+COMMIT;
+
 -- What a transaction set is taken back with it.
 BEGIN;
 SET application_name = 'inside';
@@ -73,3 +90,8 @@ SHOW statement_timeout;
 SET statement_timeout = 0;
 RESET lock_timeout;
 RESET idle_in_transaction_session_timeout;
+
+-- A program's name can go to a terminal, so other letters are written out.
+SET application_name = 'Zürich ~';
+SHOW application_name;
+RESET application_name;

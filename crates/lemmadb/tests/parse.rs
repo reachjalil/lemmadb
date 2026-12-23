@@ -39,6 +39,8 @@ fn one_statement_has_many_spellings() {
         ("SET SESSION a.b = 1, x, 'Y', -2.5", "SET \"a.b\" = '1, x, Y, -2.5'"),
         ("SET TIME ZONE LOCAL", "SET timezone = DEFAULT"),
         ("SHOW TRANSACTION ISOLATION LEVEL", "SHOW transaction_isolation"),
+        ("SHOW SESSION AUTHORIZATION", "SHOW session_authorization"),
+        ("RESET SESSION AUTHORIZATION", "RESET session_authorization"),
         (
             "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
             "SET default_transaction_isolation = 'repeatable read'",

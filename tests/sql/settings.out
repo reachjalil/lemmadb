@@ -106,6 +106,47 @@ RESET TRANSACTION ISOLATION LEVEL;
 ERROR:  0A000: parameter "transaction_isolation" cannot be reset
 SET transaction_isolation TO DEFAULT;
 ERROR:  0A000: parameter "transaction_isolation" cannot be reset
+-- A client can go back to who it is.
+SHOW session_authorization;
+ session_authorization 
+-----------------------
+ postgres
+(1 row)
+
+SHOW SESSION AUTHORIZATION;
+ session_authorization 
+-----------------------
+ postgres
+(1 row)
+
+RESET session_authorization;
+RESET SESSION AUTHORIZATION;
+SHOW session_authorization;
+ session_authorization 
+-----------------------
+ postgres
+(1 row)
+
+-- Which messages a client wants
+SET client_min_messages = info;
+SHOW client_min_messages;
+ client_min_messages 
+---------------------
+ info
+(1 row)
+
+SET client_min_messages TO DEBUG;
+SHOW client_min_messages;
+ client_min_messages 
+---------------------
+ debug2
+(1 row)
+
+SET client_min_messages = error;
+COMMIT;
+RESET client_min_messages;
+COMMIT;
+WARNING:  25P01: there is no transaction in progress
 -- What a transaction set is taken back with it.
 BEGIN;
 SET application_name = 'inside';
@@ -190,3 +231,12 @@ SHOW statement_timeout;
 SET statement_timeout = 0;
 RESET lock_timeout;
 RESET idle_in_transaction_session_timeout;
+-- A program's name can go to a terminal, so other letters are written out.
+SET application_name = 'Zürich ~';
+SHOW application_name;
+ application_name 
+------------------
+ Z\xc3\xbcrich ~
+(1 row)
+
+RESET application_name;
