@@ -1,0 +1,159 @@
+//! What operators and functions do with arrays. `bind` has seen to it that the entries of all of them are of one type.
+
+use super::ast::Binary;
+use super::eval::{Set, is_null, is_true};
+use super::types::Type;
+use super::types::array::Array;
+use crate::{Error, Value};
+use lemmadb_core::lemma_row::copy_value;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// An array of these entries
+    Make,
+    /// An array of these rows, which are arrays
+    Stack,
+    /// `a[1]`
+    Entry,
+    /// `a[1:2]`. The bounds stand in pairs behind the array, and a flag is one that was left out.
+    Part,
+    /// `||`. The flags say which side is an entry and no array.
+    Join(bool, bool),
+    /// `@>`
+    Contains,
+    /// `&&`
+    Overlaps,
+}
+
+impl Act {
+    /// What it gives for arrays with entries of this type
+    pub fn call(self, kind: Type, args: &[Value]) -> Result<Value, Error> {
+        let is_open = matches!(self, Act::Make | Act::Stack | Act::Join(..));
+        if !is_open && args.iter().any(is_null) || self == Act::Join(false, false) && args.iter().all(is_null) {
+            return Ok(Value::Null);
+        }
+        let array = match (self, args) {
+            (Act::Make, entries) => Array::list(entries.iter().map(copy_value).collect())?,
+            (Act::Stack, rows) => {
+                let rows: Vec<Array> = rows.iter().map(Array::of).collect();
+                let bounds = rows.iter().map(|row| &row.bounds).max().cloned().unwrap_or_default();
+                let fits = rows.iter().all(|row| row.bounds == bounds);
+                let array = stack(rows, &bounds)?;
+                let wrong = "multidimensional arrays must have array expressions with matching dimensions";
+                if fits { array } else { return Err(Error::new("2202E", wrong)) }
+            }
+            (Act::Entry, [array, at @ ..]) => {
+                let array = Array::of(array);
+                return Ok(place(&array.bounds, at).map_or(Value::Null, |place| copy_value(&array.entries[place])));
+            }
+            (Act::Part, [array, bounds @ ..]) => part(Array::of(array), bounds)?,
+            (Act::Join(is_first, is_last), [one, other]) => {
+                let side = |it: &Value, is_entry| match is_entry {
+                    true => Array { bounds: Vec::new(), entries: vec![copy_value(it)] },
+                    false => Array::of(it),
+                };
+                join(side(one, is_first), side(other, is_last))?
+            }
+            (_, [one, other]) => {
+                let (all, other) = (Set::new(Array::of(one).entries), Array::of(other).entries);
+                let mut found = other.iter().map(|entry| is_true(&all.has(Binary::Equal, entry)));
+                return Ok(Value::Flag(if self == Act::Contains { found.all(|it| it) } else { found.any(|it| it) }));
+            }
+            _ => Array::default(),
+        };
+        Ok(array.keep(kind))
+    }
+}
+
+/// An array whose rows are arrays that all have these bounds
+fn stack(rows: Vec<Array>, bounds: &[(i32, i32)]) -> Result<Array, Error> {
+    let bounds = if bounds.is_empty() { Vec::new() } else { [&[(rows.len() as i32, 1)], bounds].concat() };
+    Array::new(bounds, rows.into_iter().flat_map(|row| row.entries).collect())
+}
+
+/// What `ARRAY(SELECT ..)` makes of the values of its column, which has this type. Arrays become the rows of one.
+pub fn gather(values: Vec<Value>, kind: Type) -> Result<Value, Error> {
+    if kind.element().is_none() {
+        return Ok(Array::list(values)?.keep(kind));
+    }
+    let wrong = |code, what| Err(Error::new(code, format!("cannot accumulate {what}")));
+    let mut rows: Vec<Array> = Vec::new();
+    for value in &values {
+        let row = Array::of(value);
+        match rows.first() {
+            _ if is_null(value) => return wrong("22004", "null arrays"),
+            None if row.bounds.is_empty() => return wrong("2202E", "empty arrays"),
+            Some(first) if first.bounds != row.bounds => return wrong("2202E", "arrays of different dimensionality"),
+            _ => rows.push(row),
+        }
+    }
+    let bounds = rows.first().map_or(Vec::new(), |row| row.bounds.clone());
+    Ok(stack(rows, &bounds)?.keep(kind.each()))
+}
+
+/// Where the entry with these subscripts is. There is none outside of the bounds, and each dimension needs one.
+fn place(bounds: &[(i32, i32)], at: &[Value]) -> Option<usize> {
+    let mut place = 0;
+    for ((size, first), at) in bounds.iter().zip(at) {
+        let Value::Int(at) = at else { return None };
+        let at = usize::try_from(at - i64::from(*first)).ok()?;
+        place = place * *size as usize + Some(at).filter(|at| *at < *size as usize)?;
+    }
+    (bounds.len() == at.len()).then_some(place)
+}
+
+/// The entries between these bounds. Dimensions without bounds stay as they are.
+fn part(array: Array, bounds: &[Value]) -> Result<Array, Error> {
+    let mut ranges = Vec::new();
+    for (place, (size, first)) in array.bounds.iter().enumerate() {
+        let (size, first) = (i64::from(*size), i64::from(*first));
+        let bound =
+            |at: usize| if let Some(Value::Int(it)) = bounds.get(2 * place + at) { Some(it - first) } else { None };
+        ranges.push((size, bound(0).unwrap_or(0).max(0)..bound(1).unwrap_or(size).min(size - 1) + 1));
+    }
+    if bounds.len() > 2 * ranges.len() {
+        return Ok(Array::default());
+    }
+    let is_in = |place: usize| {
+        let mut rest = place as i64;
+        ranges.iter().rev().all(|(size, range)| {
+            let at = rest % size;
+            rest /= size;
+            range.contains(&at)
+        })
+    };
+    let entries = array.entries.into_iter().enumerate().filter(|(place, _)| is_in(*place)).map(|(_, entry)| entry);
+    let entries = entries.collect();
+    Array::new(ranges.iter().map(|(_, range)| ((range.end - range.start).max(0) as i32, 1)).collect(), entries)
+}
+
+/// One array behind the other. If one has a dimension less, it is a row of the other, and an entry has no dimensions.
+fn join(one: Array, other: Array) -> Result<Array, Error> {
+    let is_first = one.bounds.len() >= other.bounds.len();
+    let (large, small) = if is_first { (&one, &other) } else { (&other, &one) };
+    let (Some(((count, first), row)), false) = (large.bounds.split_first(), small.entries.is_empty()) else {
+        let is_list = large.bounds.is_empty();
+        let entries = one.entries.into_iter().chain(other.entries).collect();
+        return if is_list {
+            Array::list(entries)
+        } else {
+            Array::new(if is_first { one.bounds } else { other.bounds }, entries)
+        };
+    };
+    let (more, small_row) = match small.bounds.split_first() {
+        Some(((more, _), row)) if small.bounds.len() == large.bounds.len() => (*more, row),
+        None if !row.is_empty() => return Err(Error::new("22000", "argument must be empty or one-dimensional array")),
+        _ => (1, &small.bounds[..]),
+    };
+    if row != small_row {
+        let what = match large.bounds.len() - small.bounds.len() {
+            0 => "with differing element dimensions".to_string(),
+            1 => "with differing dimensions".to_string(),
+            _ => format!("of {} and {} dimensions", one.bounds.len(), other.bounds.len()),
+        };
+        let detail = format!("Arrays {what} are not compatible for concatenation.");
+        return Err(Error::new("2202E", "cannot concatenate incompatible arrays").detail(detail));
+    }
+    let bounds = [&[(count + more, *first)], row].concat();
+    Array::new(bounds, one.entries.into_iter().chain(other.entries).collect())
+}

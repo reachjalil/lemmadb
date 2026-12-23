@@ -432,8 +432,16 @@ impl Expr {
                 operand.as_deref_mut().into_iter().chain(arms).chain(otherwise.as_deref_mut()).collect()
             }
             Node::Call(call) => call.args.iter_mut().collect(),
+            Node::Array(all) => all.iter_mut().collect(),
+            Node::At(array, all) => {
+                let bounds = all.iter_mut().flat_map(|it| match it {
+                    Subscript::Entry(at) => [Some(at), None],
+                    Subscript::Part(first, last) => [first.as_mut(), last.as_mut()],
+                });
+                iter::once(&mut **array).chain(bounds.flatten()).collect()
+            }
             Node::Null | Node::Bool(_) | Node::Int(_) | Node::Decimal(_) | Node::Text(_) => Vec::new(),
-            Node::Param(_) | Node::Column(..) | Node::Query(_) | Node::Exists(_) => Vec::new(),
+            Node::Param(_) | Node::Column(..) | Node::Query(_) | Node::Exists(_) | Node::ArrayQuery(_) => Vec::new(),
         };
         parts.into_iter().for_each(|part| part.each(show));
     }
@@ -480,6 +488,20 @@ pub enum Node {
     InQuery(Box<Expr>, Box<Select>, bool),
     /// `x < ANY (...)`, or ALL if the flag is set. Behind it is a query or an array.
     Any(Binary, Box<Expr>, Box<Expr>, bool),
+    /// `ARRAY[1, 2]`
+    Array(Vec<Expr>),
+    /// `ARRAY(SELECT ...)`
+    ArrayQuery(Box<Select>),
+    /// `a[1]`, `a[1:2]` and `a[1][2]`
+    At(Box<Expr>, Vec<Subscript>),
+}
+
+/// What stands in brackets behind an array
+#[derive(Clone, Debug, PartialEq)]
+pub enum Subscript {
+    Entry(Expr),
+    /// `[1:2]`, where each bound can be left out
+    Part(Option<Expr>, Option<Expr>),
 }
 
 /// `WHEN test THEN value`
@@ -519,6 +541,12 @@ pub enum Binary {
     GreaterEqual,
     /// `||`
     Concat,
+    /// `@>`
+    Contains,
+    /// `<@`
+    Within,
+    /// `&&`
+    Overlaps,
     /// `+`, `&` and all others that calculate
     Math(Math),
 }

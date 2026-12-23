@@ -11,7 +11,7 @@ use super::{BLANKS, DateOrder, Type, exactly, too_short};
 use crate::{Error, Value};
 
 /// PostgreSQL has no more dimensions either.
-const DEEPEST: usize = 6;
+pub const DEEPEST: usize = 6;
 
 /// The most entries of an array. PostgreSQL has room for more, but each of them takes 24 bytes while something is done
 /// with the array.
@@ -38,7 +38,7 @@ fn too_large() -> Error {
 }
 
 /// How many entries dimensions with these sizes and lower bounds have, if an array can have so many.
-pub fn room(bounds: &[(i32, i32)]) -> Result<usize, Error> {
+fn room(bounds: &[(i32, i32)]) -> Result<usize, Error> {
     let mut count = usize::from(!bounds.is_empty());
     for (size, _) in bounds {
         let all = usize::try_from(*size).ok().and_then(|size| count.checked_mul(size));
@@ -118,6 +118,19 @@ pub fn bare(kept: &[u8]) -> &[u8] {
 }
 
 impl Array {
+    /// An array with these bounds, if one can be so large. It is empty if one of its dimensions is.
+    pub fn new(bounds: Vec<(i32, i32)>, entries: Vec<Value>) -> Result<Array, Error> {
+        if bounds.len() > DEEPEST {
+            return Err(Error::new("54000", too_deep(bounds.len())));
+        }
+        Ok(if room(&bounds)? == 0 { Array::default() } else { Array { bounds, entries } })
+    }
+
+    /// An array of one dimension
+    pub fn list(entries: Vec<Value>) -> Result<Array, Error> {
+        Array::new(vec![(entries.len().try_into().map_err(|_| too_large())?, 1)], entries)
+    }
+
     /// The parts of a value. A caller of the library can bring bytes that are no array, and these are an empty one.
     pub fn of(value: &Value) -> Array {
         if let Value::Text(kept) = value { read(kept).unwrap_or_default() } else { Array::default() }
@@ -206,7 +219,7 @@ impl Array {
         let wrong = |code, message: String| Err(Error::new(code, message));
         let count = match number(&mut rest)? {
             count @ ..0 => return wrong("22P03", format!("invalid number of dimensions: {count}")),
-            count if count > DEEPEST as i32 => return wrong("54000", too_deep(count)),
+            count if count > DEEPEST as i32 => return wrong("54000", too_deep(count as usize)),
             count => count,
         };
         if !(0..=1).contains(&number(&mut rest)?) {
@@ -240,11 +253,11 @@ impl Array {
             })?);
         }
         exactly::<0>(rest)?;
-        Ok(if entries.is_empty() { Array::default() } else { Array { bounds, entries } })
+        Array::new(bounds, entries)
     }
 }
 
-fn too_deep(count: i32) -> String {
+pub fn too_deep(count: usize) -> String {
     format!("number of array dimensions ({count}) exceeds the maximum allowed ({DEEPEST})")
 }
 

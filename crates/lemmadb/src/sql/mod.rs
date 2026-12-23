@@ -20,6 +20,7 @@
 //! | `compact` | A shorter log, with only what is still there |
 //! | `settings` | SET and SHOW |
 
+mod arrays;
 pub mod ast;
 mod bind;
 mod catalog;

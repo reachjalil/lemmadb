@@ -1,0 +1,533 @@
+-- ARRAY[..] has entries of the type that they have in common, as the values of a CASE do.
+CREATE TABLE city (id int PRIMARY KEY, name text, code varchar(3), land char(4), near int[], tags text[], codes varchar(3)[], prices numeric(6, 2)[], big bigint[], grid int[]);
+INSERT INTO city VALUES (1, 'Rome', 'a', 'IT', '{1,2}', '{b,c}', '{a,b}', '{1,2.5}', '{1,2}', '{{1,2},{3,4}}'), (2, 'Oslo', NULL, 'NO', '[0:2]={5,6,7}', NULL, '{}', '{NULL}', '{5}', '{}'), (3, NULL, 'c', NULL, NULL, '{c,NULL}', NULL, NULL, NULL, NULL);
+SELECT ARRAY[1, 2, 3], ARRAY[1, NULL], ARRAY[NULL], ARRAY['a', NULL, 'b c'], ARRAY[1, 2.5], ARRAY[1, 2.5, 1e3::float8], ARRAY[1::smallint, 2::bigint], ARRAY[1, '2'], ARRAY[true], ARRAY[now()] IS NULL;
+  array  |  array   | array  |     array      |  array  |    array     | array | array | array | ?column? 
+---------+----------+--------+----------------+---------+--------------+-------+-------+-------+----------
+ {1,2,3} | {1,NULL} | {NULL} | {a,NULL,"b c"} | {1,2.5} | {1,2.5,1000} | {1,2} | {1,2} | {t}   | f
+(1 row)
+
+SELECT pg_typeof(ARRAY[1, NULL]), pg_typeof(ARRAY[NULL]), pg_typeof(ARRAY['a']), pg_typeof(ARRAY[1, 2.5]), pg_typeof(ARRAY[1::smallint, 2]), pg_typeof(ARRAY['a'::varchar, 'b'::text]), pg_typeof(ARRAY['a'::text, 'b'::varchar]), pg_typeof(ARRAY[land, code]), pg_typeof(ARRAY[id, 5000000000]), pg_typeof(ARRAY[ARRAY[1]]) FROM city WHERE id = 1;
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof |      pg_typeof      | pg_typeof |  pg_typeof  | pg_typeof | pg_typeof 
+-----------+-----------+-----------+-----------+-----------+---------------------+-----------+-------------+-----------+-----------
+ integer[] | text[]    | text[]    | numeric[] | integer[] | character varying[] | text[]    | character[] | bigint[]  | integer[]
+(1 row)
+
+SELECT ARRAY[id, id + 1, NULL], ARRAY[name, 'k'], ARRAY[code, code], ARRAY[land, 'x'], ARRAY[near, ARRAY[id, id]], ARRAY[ARRAY[id], ARRAY[id + 1]] FROM city WHERE id = 1;
+   array    |  array   | array |   array    |     array     |   array   
+------------+----------+-------+------------+---------------+-----------
+ {1,2,NULL} | {Rome,k} | {a,a} | {"IT  ",x} | {{1,2},{1,1}} | {{1},{2}}
+(1 row)
+
+SELECT ARRAY[1, 'x'];
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: SELECT ARRAY[1, 'x'];
+                        ^
+SELECT ARRAY[1, true];
+ERROR:  42804: ARRAY types integer and boolean cannot be matched
+LINE 1: SELECT ARRAY[1, true];
+                        ^
+SELECT ARRAY[1, 'a'::text];
+ERROR:  42804: ARRAY types integer and text cannot be matched
+LINE 1: SELECT ARRAY[1, 'a'::text];
+                        ^
+SELECT ARRAY[id, name] FROM city;
+ERROR:  42804: ARRAY types integer and text cannot be matched
+LINE 1: SELECT ARRAY[id, name] FROM city;
+                         ^
+SELECT ARRAY[1, 2, 1 / 0];
+ERROR:  22012: division by zero
+SELECT ARRAY[];
+ERROR:  42P18: cannot determine type of empty array
+LINE 1: SELECT ARRAY[];
+               ^
+HINT:  Explicitly cast to the desired type, for example ARRAY[]::integer[].
+SELECT ARRAY[1, 2;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT ARRAY[1, 2;
+                         ^
+SELECT ARRAY[1, 2,];
+ERROR:  42601: syntax error at or near "]"
+LINE 1: SELECT ARRAY[1, 2,];
+                          ^
+SELECT ARRAY 1;
+ERROR:  42601: syntax error at or near "1"
+LINE 1: SELECT ARRAY 1;
+                     ^
+SELECT ARRAY;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SELECT ARRAY;
+                    ^
+SELECT ARRAY[1, 2] AS array, array[1] FROM city LIMIT 1;
+ array | array 
+-------+-------
+ {1,2} | {1}
+(1 row)
+
+-- Arrays in it are the rows of one with one more dimension, and all of them have the same bounds.
+SELECT ARRAY[[1, 2], [3, 4]], ARRAY[ARRAY[1, 2], ARRAY[3, 4]], ARRAY[[[1]]], ARRAY[['a', 'b'], ['c', NULL]], ARRAY[ARRAY[1, 2], '{3,4}'], ARRAY['{1,2}', ARRAY[3, 4]], ARRAY[ARRAY[1, 2], ARRAY[1.5, 2]], ARRAY[[1, '2'], ['3', 4]];
+     array     |     array     |  array  |      array       |     array     |     array     |      array      |     array     
+---------------+---------------+---------+------------------+---------------+---------------+-----------------+---------------
+ {{1,2},{3,4}} | {{1,2},{3,4}} | {{{1}}} | {{a,b},{c,NULL}} | {{1,2},{3,4}} | {{1,2},{3,4}} | {{1,2},{1.5,2}} | {{1,2},{3,4}}
+(1 row)
+
+SELECT ARRAY['[2:3]={1,2}'::int[], '[2:3]={3,4}'], ARRAY['[2:3]={1,2}'::int[]], ARRAY[NULL::int[], NULL, '{}'], ARRAY[ARRAY[]::int[], ARRAY[]::int[]];
+          array           |       array        | array | array 
+--------------------------+--------------------+-------+-------
+ [1:2][2:3]={{1,2},{3,4}} | [1:1][2:3]={{1,2}} | {}    | {}
+(1 row)
+
+SELECT ARRAY[NULL::int[], '{}'] = '{}', ARRAY(SELECT 1 WHERE false) = '{}', (ARRAY[1, 2])[3:4] = '{}', ARRAY[]::int[] = '{}';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | t        | t        | t
+(1 row)
+
+SELECT ARRAY[ARRAY[1], ARRAY[2, 3]];
+ERROR:  2202E: multidimensional arrays must have array expressions with matching dimensions
+SELECT ARRAY[ARRAY[1, 2], NULL];
+ERROR:  2202E: multidimensional arrays must have array expressions with matching dimensions
+SELECT ARRAY[ARRAY[]::int[], ARRAY[1]];
+ERROR:  2202E: multidimensional arrays must have array expressions with matching dimensions
+SELECT ARRAY['[0:1]={1,2}'::int[], '{3,4}'];
+ERROR:  2202E: multidimensional arrays must have array expressions with matching dimensions
+SELECT ARRAY[NULL::int[], '{{{{{{1}}}}}}'];
+ERROR:  54000: number of array dimensions (7) exceeds the maximum allowed (6)
+SELECT ARRAY[[1, 2], 3];
+ERROR:  42601: syntax error at or near "3"
+LINE 1: SELECT ARRAY[[1, 2], 3];
+                             ^
+SELECT ARRAY[1, [2]];
+ERROR:  42601: syntax error at or near "["
+LINE 1: SELECT ARRAY[1, [2]];
+                        ^
+SELECT ARRAY[ARRAY[1, 2], 3];
+ERROR:  42804: ARRAY types integer[] and integer cannot be matched
+LINE 1: SELECT ARRAY[ARRAY[1, 2], 3];
+                                  ^
+SELECT ARRAY[ARRAY[1], ARRAY['a']];
+ERROR:  42846: ARRAY could not convert type text[] to integer[]
+LINE 1: SELECT ARRAY[ARRAY[1], ARRAY['a']];
+                               ^
+SELECT ARRAY[[], []];
+ERROR:  42P18: cannot determine type of empty array
+LINE 1: SELECT ARRAY[[], []];
+                     ^
+HINT:  Explicitly cast to the desired type, for example ARRAY[]::integer[].
+-- A cast of ARRAY[..] is a cast of each entry.
+SELECT ARRAY[]::int[], CAST(ARRAY[] AS text[]), ARRAY[[], []]::int[], ARRAY[1, 2]::text[], ARRAY[1, 2.7]::int[], ARRAY['1', NULL]::int[], ARRAY[[1, 2], [3, 4]]::text[], ARRAY['abc', 'de']::varchar(2)[], ARRAY['abc', 'de']::char(3)[], ARRAY['2020-01-01', 'epoch']::date[], ARRAY[1, 0]::bool[], ARRAY[ARRAY[1, 2], '{3,4}']::bigint[], ARRAY[1.555]::numeric(4, 1)[];
+ array | array | array | array | array |  array   |     array     |  array  |    array    |          array          | array |     array     | array 
+-------+-------+-------+-------+-------+----------+---------------+---------+-------------+-------------------------+-------+---------------+-------
+ {}    | {}    | {}    | {1,2} | {1,3} | {1,NULL} | {{1,2},{3,4}} | {ab,de} | {abc,"de "} | {2020-01-01,1970-01-01} | {t,f} | {{1,2},{3,4}} | {1.6}
+(1 row)
+
+SELECT ARRAY['1', 'x']::int[];
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: SELECT ARRAY['1', 'x']::int[];
+                          ^
+SELECT ARRAY['{1,2}', '{3,4}']::int[];
+ERROR:  22P02: invalid input syntax for type integer: "{1,2}"
+LINE 1: SELECT ARRAY['{1,2}', '{3,4}']::int[];
+                     ^
+SELECT ARRAY[1, 2]::date[];
+ERROR:  42846: cannot cast type integer to date
+LINE 1: SELECT ARRAY[1, 2]::date[];
+                     ^
+SELECT ARRAY[[1]]::int;
+ERROR:  42846: cannot cast type integer[] to integer
+LINE 1: SELECT ARRAY[[1]]::int;
+                         ^
+SELECT ARRAY[]::int;
+ERROR:  42P18: cannot determine type of empty array
+LINE 1: SELECT ARRAY[]::int;
+               ^
+HINT:  Explicitly cast to the desired type, for example ARRAY[]::integer[].
+-- ARRAY(SELECT ..) has the values of the only column, in the order of the rows.
+SELECT ARRAY(SELECT id FROM city ORDER BY id DESC), ARRAY(SELECT id FROM city WHERE false), ARRAY(SELECT name FROM city ORDER BY name), ARRAY(VALUES (1), (2), (NULL)), ARRAY(SELECT 'a'), ARRAY((SELECT 1)), ARRAY(SELECT near FROM city WHERE id = 1), ARRAY(SELECT ARRAY[1, 2] UNION ALL SELECT ARRAY[3, 4]), pg_typeof(ARRAY(SELECT code FROM city));
+  array  | array |      array       |   array    | array | array |  array  |     array     |      pg_typeof      
+---------+-------+------------------+------------+-------+-------+---------+---------------+---------------------
+ {3,2,1} | {}    | {Oslo,Rome,NULL} | {1,2,NULL} | {a}   | {1}   | {{1,2}} | {{1,2},{3,4}} | character varying[]
+(1 row)
+
+SELECT id, ARRAY(SELECT other.name FROM city AS other WHERE other.id < city.id ORDER BY 1) FROM city ORDER BY id;
+ id |    array    
+----+-------------
+  1 | {}
+  2 | {Rome}
+  3 | {Oslo,Rome}
+(3 rows)
+
+SELECT id FROM city WHERE id = ANY (ARRAY(SELECT id + 1 FROM city)) ORDER BY id;
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT ARRAY(SELECT id, name FROM city);
+ERROR:  42601: subquery must return only one column
+LINE 1: SELECT ARRAY(SELECT id, name FROM city);
+               ^
+SELECT ARRAY(SELECT * FROM (VALUES (ARRAY[1, 2]), (ARRAY[3])) AS v);
+ERROR:  2202E: cannot accumulate arrays of different dimensionality
+SELECT ARRAY(SELECT NULL::int[]);
+ERROR:  22004: cannot accumulate null arrays
+SELECT ARRAY(SELECT '{}'::int[]);
+ERROR:  2202E: cannot accumulate empty arrays
+SELECT ARRAY(SELECT '{{{{{{1}}}}}}'::int[]);
+ERROR:  54000: number of array dimensions (7) exceeds the maximum allowed (6)
+SELECT ARRAY();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT ARRAY();
+                     ^
+-- One entry, and NULL where there is none
+SELECT id, near[1], near[0], near[id], tags[1], grid[2][1], grid[1], codes[2], prices[2], city.near[2], (near)[1], near [2] FROM city ORDER BY id;
+ id | near | near | near | tags | grid | grid | codes | prices | near | near | near 
+----+------+------+------+------+------+------+-------+--------+------+------+------
+  1 |    1 |      |    1 | b    |    3 |      | b     |   2.50 |    2 |    1 |    2
+  2 |    6 |    5 |    7 |      |      |      |       |        |    7 |    6 |    7
+  3 |      |      |      | c    |      |      |       |        |      |      |     
+(3 rows)
+
+SELECT (ARRAY[1, 2, 3])[1], (ARRAY[1, 2, 3])[4], (ARRAY[1, 2, 3])[-1], (ARRAY[1, 2, 3])[NULL], ('{{1,2},{3,4}}'::int[])[2][2], ('{{1,2},{3,4}}'::int[])[2][3], ('{{1,2},{3,4}}'::int[])[1][2][1], ('[-5:-3]={1,2,3}'::int[])[-4], (NULL::int[])[1], (ARRAY(SELECT 7))[1], ((SELECT near FROM city WHERE id = 1))[2], (SELECT near FROM city WHERE id = 1)[2], (CASE WHEN true THEN ARRAY[1] END)[1], (ARRAY[1, 2])[2] + 1, -(ARRAY[1, 2])[2], (ARRAY[1])[2] IS NULL, ('{a}'::char(3)[])[1] || '.';
+ array | array | array | array | int4 | int4 | int4 | int4 | int4 | array | near | near | case | ?column? | ?column? | ?column? | ?column? 
+-------+-------+-------+-------+------+------+------+------+------+-------+------+------+------+----------+----------+----------+----------
+     1 |       |       |       |    4 |      |      |    2 |      |     7 |    2 |    2 |    1 |        3 |       -2 | t        | a.
+(1 row)
+
+SELECT near['1'], near[1.5], near[2::bigint], near[id + 1] FROM city WHERE id = 1;
+ near | near | near | near 
+------+------+------+------
+    1 |    2 |    2 |    2
+(1 row)
+
+SELECT pg_typeof(near[1]), pg_typeof(near[1:2]), pg_typeof(codes[1]), pg_typeof(prices[1]) FROM city LIMIT 1;
+ pg_typeof | pg_typeof |     pg_typeof     | pg_typeof 
+-----------+-----------+-------------------+-----------
+ integer   | integer[] | character varying | numeric
+(1 row)
+
+SELECT near[1] AS a, near[1], (tags)[1], near[1:1], city.tags[1], (ARRAY[1])[1], ('{1}'::int[])[1], (tags || tags)[1], ARRAY(SELECT 1) FROM city WHERE id = 1;
+ a | near | tags | near | tags | array | int4 | ?column? | array 
+---+------+------+------+------+-------+------+----------+-------
+ 1 |    1 | b    | {1}  | b    |     1 |    1 | b        | {1}
+(1 row)
+
+SELECT near[1] FROM city GROUP BY near[1] ORDER BY near[1];
+ near 
+------
+    1
+    6
+     
+(3 rows)
+
+SELECT near[2] FROM city GROUP BY near[1];
+ERROR:  42803: column "city.near" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT near[2] FROM city GROUP BY near[1];
+               ^
+SELECT id FROM city WHERE near[1] = 6 OR tags[2] IS NULL ORDER BY near[1], id;
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT near['x'] FROM city;
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: SELECT near['x'] FROM city;
+                    ^
+SELECT near[name] FROM city;
+ERROR:  42804: array subscript must have type integer
+LINE 1: SELECT near[name] FROM city;
+                    ^
+SELECT near[true] FROM city;
+ERROR:  42804: array subscript must have type integer
+LINE 1: SELECT near[true] FROM city;
+                    ^
+SELECT near[3000000000] FROM city;
+ERROR:  22003: integer out of range
+SELECT id[1] FROM city;
+ERROR:  42804: cannot subscript type integer because it does not support subscripting
+LINE 1: SELECT id[1] FROM city;
+               ^
+SELECT ('{1,2}')[1];
+ERROR:  42804: cannot subscript type unknown because it does not support subscripting
+LINE 1: SELECT ('{1,2}')[1];
+                ^
+SELECT ARRAY[1, 2][1];
+ERROR:  42601: syntax error at or near "["
+LINE 1: SELECT ARRAY[1, 2][1];
+                          ^
+SELECT '{1}'[1];
+ERROR:  42601: syntax error at or near "["
+LINE 1: SELECT '{1}'[1];
+                    ^
+SELECT coalesce(near, '{}')[1] FROM city;
+ERROR:  42601: syntax error at or near "["
+LINE 1: SELECT coalesce(near, '{}')[1] FROM city;
+                                   ^
+SELECT near[] FROM city;
+ERROR:  42601: syntax error at or near "]"
+LINE 1: SELECT near[] FROM city;
+                    ^
+SELECT near[1, 2] FROM city;
+ERROR:  42601: syntax error at or near ","
+LINE 1: SELECT near[1, 2] FROM city;
+                     ^
+SELECT ('{1}'::int[])[1][1][1][1][1][1][1];
+ERROR:  54000: number of array dimensions (7) exceeds the maximum allowed (6)
+-- A part begins at 1 again. A bound can be left out, and a number without a colon beside a part is its upper bound.
+SELECT near[1:2], near[2:], near[:1], near[:], near[1:id], near[id:id][1:1], grid[2:2], grid[1:2][2:2], grid[1:2][2], grid[2][1:1], grid[:][2:] FROM city ORDER BY id;
+ near  | near | near  |  near   | near  | near |  grid   |   grid    |     grid      |   grid    |   grid    
+-------+------+-------+---------+-------+------+---------+-----------+---------------+-----------+-----------
+ {1,2} | {2}  | {1}   | {1,2}   | {1}   | {}   | {{3,4}} | {{2},{4}} | {{1,2},{3,4}} | {{1},{3}} | {{2},{4}}
+ {6,7} | {7}  | {5,6} | {5,6,7} | {6,7} | {}   | {}      | {}        | {}            | {}        | {}
+       |      |       |         |       |      |         |           |               |           | 
+(3 rows)
+
+SELECT (ARRAY[1, 2, 3])[2:9], (ARRAY[1, 2, 3])[-9:1], (ARRAY[1, 2, 3])[4:5], (ARRAY[1, 2, 3])[3:2], (ARRAY[1, 2, 3])[NULL:2], (ARRAY[1, 2, 3])[1:NULL], ('[0:2]={5,6,7}'::int[])[0:1], ('{}'::int[])[1:2], (ARRAY[1, 2, 3])[1][1:2], (ARRAY[1, 2, 3])[-2147483648:2147483647], ('{{{1,2},{3,4}},{{5,6},{7,8}}}'::int[])[2:2][1:2][2:2], ('{{{1,2},{3,4}},{{5,6},{7,8}}}'::int[])[1:1][2:2], (NULL::int[])[1:2];
+ array | array | array | array | array | array | int4  | int4 | array |  array  |    int4     |   int4    | int4 
+-------+-------+-------+-------+-------+-------+-------+------+-------+---------+-------------+-----------+------
+ {2,3} | {1}   | {}    | {}    |       |       | {5,6} | {}   | {}    | {1,2,3} | {{{6},{8}}} | {{{3,4}}} | 
+(1 row)
+
+SELECT (near[1:2])[1], near[1:2][1:1:1] FROM city;
+ERROR:  42601: syntax error at or near ":"
+LINE 1: SELECT (near[1:2])[1], near[1:2][1:1:1] FROM city;
+                                            ^
+SELECT ('{1}'::int[])[1:1][1:1][1:1][1:1][1:1][1:1][1:1];
+ERROR:  54000: number of array dimensions (7) exceeds the maximum allowed (6)
+-- || puts two arrays together, or an array and one entry. A literal without a type is an array.
+SELECT ARRAY[1, 2] || ARRAY[3], ARRAY[1, 2] || 3, 3 || ARRAY[1, 2], ARRAY[1, 2] || NULL, NULL || ARRAY[1, 2], ARRAY[1, 2] || NULL::int, ARRAY[1, 2] || NULL::int[], NULL::int[] || NULL::int[], NULL::int || NULL::int[], ARRAY[1, 2] || '{3,4}', '{}'::int[] || 3, ARRAY[1] || 2 || 3, ARRAY['a'] || 'b'::text || '{c}';
+ ?column? | ?column? | ?column? | ?column? | ?column? |  ?column?  | ?column? | ?column? | ?column? | ?column?  | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+------------+----------+----------+----------+-----------+----------+----------+----------
+ {1,2,3}  | {1,2,3}  | {3,1,2}  | {1,2}    | {1,2}    | {1,2,NULL} | {1,2}    |          | {NULL}   | {1,2,3,4} | {3}      | {1,2,3}  | {a,b,c}
+(1 row)
+
+SELECT ARRAY[[1, 2], [3, 4]] || ARRAY[5, 6], ARRAY[5, 6] || ARRAY[[1, 2], [3, 4]], ARRAY[[1, 2]] || ARRAY[[3, 4]], '{}'::int[] || ARRAY[[1, 2]], ARRAY[1] || '{}'::int[], '{}'::int[] || '{}'::int[];
+      ?column?       |      ?column?       |   ?column?    | ?column? | ?column? | ?column? 
+---------------------+---------------------+---------------+----------+----------+----------
+ {{1,2},{3,4},{5,6}} | {{5,6},{1,2},{3,4}} | {{1,2},{3,4}} | {{1,2}}  | {1}      | {}
+(1 row)
+
+SELECT '[0:1]={1,2}'::int[] || 3, 3 || '[0:1]={1,2}'::int[], '[0:1]={1,2}'::int[] || ARRAY[3], ARRAY[3] || '[0:1]={1,2}'::int[], '{}'::int[] || '[5:5]={1}'::int[], '[5:5][6:6]={{1}}'::int[] || '[6:6]={2}'::int[], '[6:6]={2}'::int[] || '[5:5][6:6]={{1}}'::int[], '[5:5][6:6]={{1}}'::int[] || '[7:7][6:6]={{2}}'::int[];
+   ?column?    |   ?column?    |   ?column?    | ?column? | ?column?  |       ?column?       |       ?column?       |       ?column?       
+---------------+---------------+---------------+----------+-----------+----------------------+----------------------+----------------------
+ [0:2]={1,2,3} | [0:2]={3,1,2} | [0:2]={1,2,3} | {3,1,2}  | [5:5]={1} | [5:6][6:6]={{1},{2}} | [5:6][6:6]={{2},{1}} | [5:6][6:6]={{1},{2}}
+(1 row)
+
+SELECT near || big, big || near, near || 5000000000, near || 1::smallint, near || 1.5, prices || 1, prices || prices, tags || name, name || tags, codes || tags, tags || code, land || codes FROM city WHERE id = 1;
+ ?column?  | ?column?  |     ?column?     | ?column? | ?column?  |   ?column?    |       ?column?        |  ?column?  |  ?column?  | ?column?  | ?column? |   ?column?   
+-----------+-----------+------------------+----------+-----------+---------------+-----------------------+------------+------------+-----------+----------+--------------
+ {1,2,1,2} | {1,2,1,2} | {1,2,5000000000} | {1,2,1}  | {1,2,1.5} | {1.00,2.50,1} | {1.00,2.50,1.00,2.50} | {b,c,Rome} | {Rome,b,c} | {a,b,b,c} | {b,c,a}  | {"IT  ",a,b}
+(1 row)
+
+SELECT pg_typeof(near || big), pg_typeof(near || 1.5), pg_typeof(codes || tags), pg_typeof(tags || codes), pg_typeof(prices || prices), pg_typeof(ARRAY[now()::date] || now()) FROM city LIMIT 1;
+ pg_typeof | pg_typeof |      pg_typeof      | pg_typeof | pg_typeof |         pg_typeof          
+-----------+-----------+---------------------+-----------+-----------+----------------------------
+ bigint[]  | numeric[] | character varying[] | text[]    | numeric[] | timestamp with time zone[]
+(1 row)
+
+SELECT id, near || id, tags || name, big || near FROM city ORDER BY id;
+ id |    ?column?     |   ?column?    | ?column?  
+----+-----------------+---------------+-----------
+  1 | {1,2,1}         | {b,c,Rome}    | {1,2,1,2}
+  2 | [0:3]={5,6,7,2} | {Oslo}        | {5,5,6,7}
+  3 | {3}             | {c,NULL,NULL} | 
+(3 rows)
+
+SELECT tags || 'x' FROM city;
+ERROR:  22P02: malformed array literal: "x"
+LINE 1: SELECT tags || 'x' FROM city;
+                       ^
+DETAIL:  Array value must start with "{" or dimension information.
+SELECT near || tags FROM city;
+ERROR:  42883: operator does not exist: integer[] || text[]
+LINE 1: SELECT near || tags FROM city;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT near || name FROM city;
+ERROR:  42883: operator does not exist: integer[] || text
+LINE 1: SELECT near || name FROM city;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT near || true FROM city;
+ERROR:  42883: operator does not exist: integer[] || boolean
+LINE 1: SELECT near || true FROM city;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 'n: '::text || near FROM city;
+ERROR:  42883: operator does not exist: text || integer[]
+LINE 1: SELECT 'n: '::text || near FROM city;
+                           ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT ARRAY[[1, 2], [3, 4]] || ARRAY[5];
+ERROR:  2202E: cannot concatenate incompatible arrays
+DETAIL:  Arrays with differing dimensions are not compatible for concatenation.
+SELECT ARRAY[[1, 2], [3, 4]] || ARRAY[[1, 2, 3]];
+ERROR:  2202E: cannot concatenate incompatible arrays
+DETAIL:  Arrays with differing element dimensions are not compatible for concatenation.
+SELECT ARRAY[[[1, 2]]] || ARRAY[1];
+ERROR:  2202E: cannot concatenate incompatible arrays
+DETAIL:  Arrays of 3 and 1 dimensions are not compatible for concatenation.
+SELECT ARRAY[[1, 2], [3, 4]] || 5;
+ERROR:  22000: argument must be empty or one-dimensional array
+SELECT '[2147483646:2147483646]={1}'::int[] || 3;
+ERROR:  54000: array lower bound is too large: 2147483646
+-- @>, <@ and && look for equal entries, and a NULL equals nothing.
+SELECT ARRAY[1, 2, 3] @> ARRAY[3, 1, 1], ARRAY[1, 2] @> ARRAY[3], ARRAY[1, 2] @> '{}', '{}' <@ '{}'::int[], ARRAY[1, NULL] @> ARRAY[NULL]::int[], ARRAY[1, NULL] @> ARRAY[1], ARRAY[1] <@ ARRAY[1, 2], ARRAY[1, 2] <@ ARRAY[1], ARRAY[1, 2] && ARRAY[2, 3], ARRAY[1, 2] && ARRAY[3], '{}'::int[] && '{}', ARRAY[1, NULL] && ARRAY[NULL, 2], NULL @> ARRAY[1], ARRAY[1] && NULL, ARRAY[[1, 2], [3, 4]] @> ARRAY[4, 1], ARRAY[1.0, 2] @> ARRAY[1.00], ARRAY['a'::char(3)] @> ARRAY['a'::char(1)];
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------+----------
+ t        | f        | t        | t        | f        | t        | t        | f        | t        | f        | f        | f        |          |          | t        | t        | t
+(1 row)
+
+SELECT id FROM city WHERE tags @> '{c}' ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+SELECT id, near && ARRAY[2, 5], '{6}' <@ near, prices @> ARRAY[2.50], codes && '{b}' FROM city ORDER BY id;
+ id | ?column? | ?column? | ?column? | ?column? 
+----+----------+----------+----------+----------
+  1 | t        | f        | t        | t
+  2 | t        | t        | f        | f
+  3 |          |          |          | 
+(3 rows)
+
+SELECT NOT ARRAY[1] @> ARRAY[2], ARRAY[1] || ARRAY[2] @> ARRAY[2], ARRAY[1, 2] @> ARRAY[1] = true;
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ t        | t        | t
+(1 row)
+
+SELECT near @> big FROM city;
+ERROR:  42883: operator does not exist: integer[] @> bigint[]
+LINE 1: SELECT near @> big FROM city;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT near @> 1 FROM city;
+ERROR:  42883: operator does not exist: integer[] @> integer
+LINE 1: SELECT near @> 1 FROM city;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT 1 <@ near FROM city;
+ERROR:  42883: operator does not exist: integer <@ integer[]
+LINE 1: SELECT 1 <@ near FROM city;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT tags @> codes FROM city;
+ERROR:  42883: operator does not exist: text[] @> character varying[]
+LINE 1: SELECT tags @> codes FROM city;
+                    ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT tags @> 'c' FROM city;
+ERROR:  22P02: malformed array literal: "c"
+LINE 1: SELECT tags @> 'c' FROM city;
+                       ^
+DETAIL:  Array value must start with "{" or dimension information.
+SELECT 1 && 2;
+ERROR:  42883: operator does not exist: integer && integer
+LINE 1: SELECT 1 && 2;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{1}' @> '{1}';
+ERROR:  42725: operator is not unique: unknown @> unknown
+LINE 1: SELECT '{1}' @> '{1}';
+                     ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+-- A parameter gets its type from the entries beside it, or from the array.
+PREPARE made AS SELECT ARRAY[$1, 1], ARRAY[$2], near[$3], near[$4:$5], near || $6, $7 || near, near @> $8, $9 && tags FROM city WHERE id = 1;
+EXECUTE made ('1', 'x', '2', '1', NULL, '{7}', NULL, '{2}', '{x,b}');
+ array | array | near | near | ?column? | ?column? | ?column? | ?column? 
+-------+-------+------+------+----------+----------+----------+----------
+ {1,1} | {x}   |    2 |      | {1,2,7}  | {1,2}    | t        | t
+(1 row)
+
+EXECUTE made (1, 2, 3, 4, 5, 6, 7, 8, 9);
+ERROR:  42804: parameter $6 of type integer cannot be coerced to the expected type integer[]
+LINE 1: EXECUTE made (1, 2, 3, 4, 5, 6, 7, 8, 9);
+                                     ^
+HINT:  You will need to rewrite or cast the expression.
+PREPARE either AS SELECT id FROM city WHERE id = ANY (ARRAY[$1, $2]) OR name IN ($3) OR code = ANY (ARRAY[$4::varchar, $5::varchar]) ORDER BY id;
+ERROR:  42883: operator does not exist: integer = text
+LINE 1: PREPARE either AS SELECT id FROM city WHERE id = ANY (ARRAY[...
+                                                       ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+EXECUTE either ('1', '2', '3', '4', 'c');
+ERROR:  26000: prepared statement "either" does not exist
+PREPARE either AS SELECT id FROM city WHERE id = ANY (ARRAY[$1::int, $2]) OR code = ANY (ARRAY[$3::varchar, $4::varchar]) ORDER BY id;
+EXECUTE either ('1', '9', '4', 'c');
+ id 
+----
+  1
+  3
+(2 rows)
+
+-- In defaults, checks and other statements
+CREATE TABLE task (id serial PRIMARY KEY, steps text[] NOT NULL DEFAULT ARRAY['open', 'done'], sizes int[] DEFAULT ARRAY[]::int[] CHECK (sizes[1] IS NULL OR sizes[1] > 0), CHECK (NOT steps @> ARRAY['gone']), CHECK (steps[1:1] <> ARRAY['x']));
+INSERT INTO task DEFAULT VALUES;
+INSERT INTO task (steps, sizes) VALUES (ARRAY['a'], ARRAY[1, 2]), (ARRAY['a', 'b'], ARRAY(SELECT id FROM city ORDER BY id)) RETURNING *;
+ id | steps |  sizes  
+----+-------+---------
+  2 | {a}   | {1,2}
+  3 | {a,b} | {1,2,3}
+(2 rows)
+
+INSERT INTO task (sizes) VALUES (ARRAY[0]);
+ERROR:  23514: new row for relation "task" violates check constraint "task_sizes_check"
+DETAIL:  Failing row contains (4, {open,done}, {0}).
+SCHEMA NAME:  public
+TABLE NAME:  task
+CONSTRAINT NAME:  task_sizes_check
+INSERT INTO task (steps) VALUES (ARRAY['x', 'gone']);
+ERROR:  23514: new row for relation "task" violates check constraint "task_steps_check"
+DETAIL:  Failing row contains (5, {x,gone}, {}).
+SCHEMA NAME:  public
+TABLE NAME:  task
+CONSTRAINT NAME:  task_steps_check
+UPDATE task SET steps = steps || 'end'::text, sizes = 9 || sizes RETURNING *;
+ id |      steps      |   sizes   
+----+-----------------+-----------
+  1 | {open,done,end} | {9}
+  2 | {a,end}         | {9,1,2}
+  3 | {a,b,end}       | {9,1,2,3}
+(3 rows)
+
+UPDATE task SET steps = ARRAY['a', 1] WHERE id = 1;
+ERROR:  22P02: invalid input syntax for type integer: "a"
+LINE 1: UPDATE task SET steps = ARRAY['a', 1] WHERE id = 1;
+                                      ^
+SELECT steps[1], count(*) FROM task GROUP BY steps[1] HAVING count(*) > 1;
+ steps | count 
+-------+-------
+ a     |     2
+(1 row)
+
+-- An entry and a part of an array have the length of its column. What || gives has none.
+CREATE TABLE made AS SELECT codes || codes AS more, codes[1:1] AS part, codes[1] AS one, ARRAY[code, code] AS two, ARRAY(SELECT code FROM city WHERE id = 1) AS found FROM city WHERE id = 1;
+INSERT INTO made (more) VALUES ('{abcdef}');
+INSERT INTO made (part) VALUES ('{abcdef}');
+ERROR:  22001: value too long for type character varying(3)
+INSERT INTO made (one) VALUES ('abcdef');
+ERROR:  22001: value too long for type character varying(3)
+INSERT INTO made (two) VALUES ('{abcdef}');
+ERROR:  22001: value too long for type character varying(3)
+INSERT INTO made (found) VALUES ('{abcdef}');
+ERROR:  22001: value too long for type character varying(3)
+SELECT * FROM made;
+   more    | part | one |  two  | found 
+-----------+------+-----+-------+-------
+ {a,b,a,b} | {a}  | a   | {a,a} | {a}
+ {abcdef}  |      |     |       | 
+(2 rows)
+
+SELECT coalesce(true, (tags || tags)[1]) FROM city;
+ERROR:  42804: COALESCE types boolean and text cannot be matched
+LINE 1: SELECT coalesce(true, (tags || tags)[1]) FROM city;
+                               ^
+SELECT coalesce(true, near[1:1]) FROM city;
+ERROR:  42804: COALESCE types boolean and integer[] cannot be matched
+LINE 1: SELECT coalesce(true, near[1:1]) FROM city;
+                              ^

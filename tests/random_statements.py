@@ -308,6 +308,10 @@ class Writer:
                           lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})"],
             "timestamptz": [lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {rng.choice([some(), self.atom('date')])})"],
         }
+        if kind in ARRAYS:
+            more[kind] = self.array_ways(kind, depth - 1)
+        elif f"{kind}[]" in ARRAYS:
+            more[kind].append(lambda: f"({self.safe(f'{kind}[]', depth - 1)})[{rng.randint(0, 3)}]")
         if kind in WHOLE:
             ways += [lambda: f"({some()} {rng.choice('&|#')} {some()})", lambda: f"(~{some()})",
                      lambda: f"({some()} {rng.choice(['<<', '>>'])} {self.safe(rng.choice(WHOLE[:2]), depth - 1)})"]
@@ -317,6 +321,19 @@ class Writer:
         """One value for format, which has three of them and gets two of these"""
         rng = self.rng
         return f"%{rng.choice(['', '1$', '2$'])}{rng.choice(['', '-'])}{rng.choice(['', '', '4'])}{rng.choice('sL')}"
+
+    def array_ways(self, kind, depth):
+        """Arrays that are made of others or of their entries. Only those with one dimension fit any other."""
+        rng = self.rng
+        # A numeric of any length may not fit into what `even` makes of it.
+        single = "numeric(8,3)" if kind == "numeric[]" else kind[:-2]
+        one = lambda: self.safe(single, depth)
+        bound = lambda: rng.choice(["", -1, 0, 1, 2, 3])
+        ways = [lambda: f"({self.safe(kind, depth)})[{bound()}:{bound()}]", lambda: f"ARRAY[{one()}, {one()}]::{kind}",
+                lambda: f"({one()} || ARRAY[{one()}] || {one()})", lambda: f"(ARRAY[{one()}] || ARRAY[{one()}, {one()}])"]
+        if self.can_ask:
+            ways.append(lambda: f"ARRAY(SELECT x FROM {self.subquery([single])} AS x (x) ORDER BY x)::{kind}")
+        return ways
 
     def time(self, depth):
         return self.safe(self.rng.choice(["date", "timestamp", "timestamptz"]), depth)
@@ -351,7 +368,8 @@ class Writer:
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
         if kind in ARRAYS:
-            ways += 2 * [lambda: f"{self.atom(kind[:-2])} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} ({left})"]
+            ways += 2 * [lambda: f"{self.atom(kind[:-2])} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} ({left})",
+                         lambda: f"{left} {rng.choice(['@>', '<@', '&&'])} {right}"]
         else:
             other = rng.choice(family)
             ways += [lambda: f"{left} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} "
@@ -403,6 +421,11 @@ class Writer:
             other = self.column(EXACT) if self.some(0.4) else rng.choice([self.literal("numeric", 0), self.decimal()])
             return rng.choice([f"{exact} {rng.choice('+-*/%')} {other}", f"div({exact}, {other})", f"sqrt({exact})",
                                f"({exact} * {other} * 999)::numeric(8,3)", f"ln({exact})", f"power({exact}, 1.5)"])
+        array = self.column(["integer[]"])
+        if array and self.some(0.4):
+            both = [array, self.literal("integer[]", 0)]
+            rng.shuffle(both)
+            return rng.choice([f"({' || '.join(both)})", f"(ARRAY[{', '.join(both)}])[1]", f"({name} || {array})"]) + "[1]"
         if self.some(0.1):
             return f"{name}::smallint"
         return rng.choice(ways)

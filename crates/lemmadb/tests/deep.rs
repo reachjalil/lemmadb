@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 /// What stands before, inside and behind a nest of expressions
-const NESTS: [(&str, &str, &str); 15] = [
+const NESTS: [(&str, &str, &str); 16] = [
     ("NOT ", "b", ""),
     ("- ", "a", ""),
     ("~ ", "a", ""),
@@ -18,6 +18,7 @@ const NESTS: [(&str, &str, &str); 15] = [
     ("b IN (", "b", ")"),
     ("abs(", "a", ")"),
     ("coalesce(NULL, ", "a", ")"),
+    ("c[", "a", "]"),
     ("nullif(", "a", ", 5)"),
     ("(", "b", " BETWEEN false AND true)"),
     ("CASE ", "b", " WHEN true THEN true WHEN false THEN false END"),
@@ -28,7 +29,8 @@ const NESTS: [(&str, &str, &str); 15] = [
 fn run(depth: usize) -> Vec<(String, String)> {
     let db = Database::memory();
     let mut session = db.connect();
-    session.run("CREATE TABLE t (a int, b boolean); INSERT INTO t VALUES (1, true), (NULL, NULL)").unwrap();
+    let table = "CREATE TABLE t (a int, b boolean, c int[]); INSERT INTO t VALUES (1, true, '{1}'), (NULL, NULL, NULL)";
+    session.run(table).unwrap();
     let mut errors = Vec::new();
     for (at, (before, inner, behind)) in NESTS.iter().enumerate() {
         let deep = before.repeat(depth) + inner + &behind.repeat(depth);
@@ -36,7 +38,8 @@ fn run(depth: usize) -> Vec<(String, String)> {
             format!("SELECT {deep}, a FROM t WHERE ({deep}) IS NOT NULL ORDER BY {deep}"),
             format!("EXPLAIN SELECT {deep} FROM t"),
             format!(
-                "CREATE TABLE t{at} (a int, b boolean, CHECK (({deep}) IS NULL OR true)); INSERT INTO t{at} DEFAULT VALUES"
+                "CREATE TABLE t{at} (a int, b boolean, c int[], CHECK (({deep}) IS NULL OR true)); \
+                 INSERT INTO t{at} DEFAULT VALUES"
             ),
         ] {
             if let Err(error) = session.run(&sql) {

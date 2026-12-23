@@ -149,7 +149,7 @@ SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 
 Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made, and this one can't be dropped.
 
-A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, and in `FROM`:
+A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, behind `ARRAY`, and in `FROM`:
 
 ```sql run
 SELECT name FROM city WHERE people = (SELECT max(people) FROM city);
@@ -160,6 +160,8 @@ SELECT code, (SELECT count(*) FROM city WHERE country = c.code) AS cities
   WHERE EXISTS (SELECT 1 FROM city WHERE country = c.code);
 SELECT name FROM city c
   WHERE people >= ALL (SELECT people FROM city WHERE country = c.country);
+SELECT code, ARRAY(SELECT name FROM city WHERE country = c.code ORDER BY name)
+  FROM country c;
 SELECT round(avg(c.cities), 1)
   FROM (SELECT country, count(*) AS cities FROM city GROUP BY country) AS c;
 ```
@@ -304,6 +306,11 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `'b' IN ('a', 'b')` | `t` |
 | `'b' = ANY ('{a,b}')` | `t` |
 | `3 <> ALL ('{1,2}')` | `t` |
+| `ARRAY[1, 2] \|\| 3` | `{1,2,3}` |
+| `(ARRAY['a', 'b', 'c'])[2]` | `b` |
+| `(ARRAY['a', 'b', 'c'])[2:3]` | `{b,c}` |
+| `ARRAY[1, 2, 3] @> ARRAY[3, 1]` | `t` |
+| `ARRAY[1, 2] && ARRAY[2, 3]` | `t` |
 | `'Banana' LIKE 'B_n%'` | `t` |
 | `'Banana' ILIKE '%AN%'` | `t` |
 | `'100%' LIKE '100!%' ESCAPE '!'` | `t` |
@@ -315,6 +322,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 `NOT` works in front of `BETWEEN`, `IN`, `LIKE` and `ILIKE`, and `IS NOT` in front of `NULL`, `TRUE`, `FALSE` and `DISTINCT FROM`. The bounds, the lists and the patterns can be any expression. `LIKE` and `ILIKE` can also be written as `~~` and `~~*`, and as `!~~` and `!~~*` with `NOT`, which is what `pg_dump` does.
 
 `ANY` and `ALL` stand behind any comparison, and the array can be a parameter. A driver sends a list as one, so `WHERE id = ANY ($1)` asks for many rows at once, and each is looked up in an index just as with `IN`.
+
+`ARRAY[…]` makes an array of some values, and `ARRAY(SELECT …)` one of all that a query gives. `tags[1]` is the first entry of the column `tags`, or `NULL` if there is none, and `tags[2:3]` is a part of it. `||` puts another array or one entry at either end. `@>` asks whether an array has all entries of another, `<@` asks the same the other way round, and `&&` whether both have an entry in common. An index doesn't help with these three.
 
 `&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
 
@@ -464,6 +473,7 @@ Each of these is refused by name:
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
+| `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
 | `WITH big AS (SELECT 1) SELECT * FROM big` | `SELECT * FROM (SELECT 1) AS big` |

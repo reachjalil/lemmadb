@@ -38,7 +38,7 @@ const POWER: u8 = 10;
 pub(super) const SIGN: u8 = 11;
 pub(super) const CAST: u8 = 12;
 
-static OPERATORS: [(&str, Binary, u8); 21] = [
+static OPERATORS: [(&str, Binary, u8); 24] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -49,6 +49,9 @@ static OPERATORS: [(&str, Binary, u8); 21] = [
     (">", Binary::Greater, COMPARE),
     (">=", Binary::GreaterEqual, COMPARE),
     ("||", Binary::Concat, OTHER),
+    ("@>", Binary::Contains, OTHER),
+    ("<@", Binary::Within, OTHER),
+    ("&&", Binary::Overlaps, OTHER),
     ("&", Binary::Math(Math::And), OTHER),
     ("|", Binary::Math(Math::Or), OTHER),
     ("#", Binary::Math(Math::Xor), OTHER),
@@ -107,7 +110,7 @@ const CLAUSES: &str = "collate|concurrently|deferrable|filter (|for key share|\
     with (|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|array|current_role|current_time|grouping (|json_array (|\
+const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
     json_value (|localtime|localtimestamp|merge_action (|normalize (|operator (|row (|some (|\
     system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
@@ -282,7 +285,6 @@ impl<'a> Parser<'a> {
         let message = match (word.kind, &self.bad) {
             (Kind::End, Some(error)) => return error.clone().into(),
             (Kind::End, None) => "syntax error at end of input".to_string(),
-            (Kind::Sign, _) if word.text == "[" => return Error::unsupported("an array").at(word.at).into(),
             (Kind::Sign, _) if is_operator && OPERATORS.iter().all(|entry| entry.0 != word.text) => {
                 return Error::unsupported(format!("the operator {}", word.text)).at(word.at).into();
             }
@@ -1411,6 +1413,9 @@ impl Parser<'_> {
 
     fn insert_column(&mut self) -> Parsed<Name> {
         let name = self.name()?;
+        if self.is("[") {
+            return self.refuse("an entry of an array as a column");
+        }
         if self.is(".") { self.refuse("a field of a column") } else { Ok(name) }
     }
 
@@ -1473,6 +1478,9 @@ impl Parser<'_> {
             return self.refuse("a list of columns in SET");
         }
         let column = self.name()?;
+        if self.is("[") {
+            return self.refuse("an entry of an array as a column");
+        }
         let mut field = None;
         while self.eat(".") {
             let name = self.take_name(Class::Reserved)?;
@@ -1715,16 +1723,22 @@ impl Parser<'_> {
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.
     fn operand(&mut self) -> Parsed<Expr> {
-        match self.phrase("not|~|-|+|(|case|cast (") {
-            Some("not") => self.not(),
-            Some("~") => self.invert(),
-            Some("-") => self.minus(),
-            Some("+") => self.plus(),
-            Some("(") => self.parentheses(false),
-            Some("case") => self.case(),
-            Some(_) => self.cast(),
-            None => self.value_or_name(),
-        }
+        let value = match self.phrase("not|~|-|+|(|case|cast (|array") {
+            Some("not") => return self.not(),
+            Some("~") => return self.invert(),
+            Some("-") => return self.minus(),
+            Some("+") => return self.plus(),
+            Some("(") => self.parentheses(false)?,
+            Some("case") => return self.case(),
+            Some("array") => return self.array(),
+            Some(_) => return self.cast(),
+            None => match self.value_or_name()? {
+                value @ Expr { node: Node::Column(..) | Node::Param(_), .. } => value,
+                value => return Ok(value),
+            },
+        };
+        // Nothing else can have some.
+        self.subscripts(value)
     }
 
     fn not(&mut self) -> Parsed<Expr> {
@@ -1812,20 +1826,73 @@ impl Parser<'_> {
     /// An expression or a query. There can't be several, though a row would be a value if it weren't behind ANY.
     fn parentheses(&mut self, is_any: bool) -> Parsed<Expr> {
         let at = self.at();
+        let mut inner;
         if self.is_query() {
             let select = self.query(false)?;
-            return self.node(at, Node::Query(select));
+            inner = self.node(at, Node::Query(select))?;
+        } else {
+            self.expect("(")?;
+            inner = self.expr()?;
+            if self.is(BEHIND) {
+                inner = self.longer(inner)?;
+            }
+            if self.is(",") && !is_any {
+                return self.refuse("a row as a value");
+            }
+            self.expect(")")?;
         }
-        self.expect("(")?;
-        let mut inner = self.expr()?;
-        if self.is(BEHIND) {
-            inner = self.longer(inner)?;
+        Ok(inner)
+    }
+
+    /// An array with the subscripts that stand behind it
+    fn subscripts(&mut self, array: Expr) -> Parsed<Expr> {
+        let mut all = Vec::new();
+        while self.eat("[") {
+            let first = if self.is(":") { None } else { Some(self.expr()?) };
+            all.push(match first {
+                Some(at) if !self.is(":") => Subscript::Entry(at),
+                _ => {
+                    self.expect(":")?;
+                    Subscript::Part(first, if self.is("]") { None } else { Some(self.expr()?) })
+                }
+            });
+            self.expect("]")?;
         }
-        if self.is(",") && !is_any {
-            return self.refuse("a row as a value");
+        if self.is(".") {
+            return self.refuse("a field of a value");
         }
-        self.expect(")")?;
-        if self.is(".") { self.refuse("a field of a value") } else { Ok(inner) }
+        if all.is_empty() { Ok(array) } else { self.node(array.at, Node::At(Box::new(array), all)) }
+    }
+
+    /// `ARRAY[1, 2]`, or `ARRAY(SELECT ...)`
+    fn array(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("array")?;
+        if self.is("(") {
+            let select = self.query(false)?;
+            return self.node(at, Node::ArrayQuery(select));
+        }
+        let array = self.entries()?;
+        Ok(Expr { at, ..array })
+    }
+
+    /// Entries in brackets. If the first one has brackets of its own, all of them need some.
+    fn entries(&mut self) -> Parsed<Expr> {
+        let at = self.at();
+        self.expect("[")?;
+        self.depth += 1;
+        self.check_depth()?;
+        let outer = mem::take(&mut self.height);
+        let all = match self.phrase("]|[") {
+            Some("]") => Vec::new(),
+            Some(_) => self.list(Self::entries)?,
+            None => self.list(Self::expr)?,
+        };
+        self.expect("]")?;
+        self.depth -= 1;
+        let array = self.node(at, Node::Array(all))?;
+        self.height = self.height.max(outer);
+        Ok(array)
     }
 
     fn cast(&mut self) -> Parsed<Expr> {

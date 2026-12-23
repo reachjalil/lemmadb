@@ -428,7 +428,26 @@ impl Display for Expr {
             Node::Call(call) => call.fmt(out),
             Node::Query(select) => write!(out, "({select})"),
             Node::Exists(select) => write!(out, "EXISTS ({select})"),
+            Node::Array(all) => write!(out, "ARRAY[{}]", list(all)),
+            Node::ArrayQuery(select) => write!(out, "ARRAY({select})"),
+            Node::At(array, all) => {
+                match array.node {
+                    Node::Column(..) | Node::Param(_) | Node::Query(_) => array.fmt(out)?,
+                    _ => write!(out, "({array})")?,
+                }
+                all.iter().try_for_each(|it| it.fmt(out))
+            }
             _ => self.test(out),
+        }
+    }
+}
+
+impl Display for Subscript {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        let bound = |bound: &Option<Expr>| bound.as_ref().map_or(String::new(), Expr::to_string);
+        match self {
+            Subscript::Entry(at) => write!(out, "[{at}]"),
+            Subscript::Part(first, last) => write!(out, "[{}:{}]", bound(first), bound(last)),
         }
     }
 }

@@ -411,7 +411,8 @@ fn arrays(dice: &mut Dice, values: &[Value], count: usize) -> Vec<Array> {
     let one = |dice: &mut Dice| {
         let sizes: Vec<i32> = (0..dice.between(0, 3)).map(|_| dice.between(1, 3) as i32).collect();
         let bounds: Vec<_> = sizes.iter().map(|size| (*size, [1, 1, 1, 0, -2, 5][dice.next() as usize % 6])).collect();
-        let entries = (0..array::room(&bounds).unwrap()).map(|_| match dice.next() % 5 {
+        let count = if sizes.is_empty() { 0 } else { sizes.iter().product() };
+        let entries = (0..count).map(|_| match dice.next() % 5 {
             0 => Value::Null,
             // The first few come often, so that many arrays begin alike.
             1 | 2 => copy_value(&values[dice.next() as usize % values.len().min(3)]),

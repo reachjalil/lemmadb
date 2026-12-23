@@ -67,6 +67,9 @@ fn one_statement_has_many_spellings() {
         ("DELETE FROM t x", "DELETE FROM t AS x"),
         ("SELECT 1 one, 2 \"Two\"", "SELECT 1 AS one, 2 AS \"Two\""),
         ("SELECT t.\"*\"", "SELECT (t.\"*\")"),
+        ("SELECT ARRAY[[1, 2], [3, 4]], array[[]]", "SELECT ARRAY[ARRAY[1, 2], ARRAY[3, 4]], ARRAY[ARRAY[]]"),
+        ("SELECT a [1] [ : ], (a)[1:]", "SELECT a[1][:], a[1:]"),
+        ("SELECT ARRAY((SELECT 1)), ((SELECT 1))[1]", "SELECT ARRAY(SELECT 1), (SELECT 1)[1]"),
         ("SELECT a \"(\" FROM t \"(\"", "SELECT a AS \"(\" FROM t AS \"(\""),
         ("SELECT * FROM t, u INNER JOIN v ON true", "SELECT * FROM t, u JOIN v ON true"),
         ("SELECT * FROM t LEFT OUTER JOIN u ON true", "SELECT * FROM t LEFT JOIN u ON true"),
@@ -448,8 +451,9 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
-        ("SELECT ARRAY[1]", 7, "ARRAY"),
-        ("SELECT a[1]", 8, "an array"),
+        ("UPDATE t SET a[1] = 1", 14, "an entry of an array as a column"),
+        ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
+        ("SELECT (a[1]).b", 13, "a field of a value"),
         ("SELECT a ~ 'b'", 9, "the operator ~"),
         ("SELECT a AT TIME ZONE 'UTC'", 9, "AT TIME ZONE"),
         ("SELECT * FROM t JOIN u USING (a)", 23, "USING"),
@@ -478,7 +482,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 21] = [
+    let nests: [(usize, Nest); 26] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -494,6 +498,11 @@ fn nothing_is_too_deep_for_the_stack() {
         (199, |n| "CASE WHEN a THEN ".repeat(n) + "a" + &" END".repeat(n)),
         (199, |n| "CAST(".repeat(n) + "a" + &" AS int)".repeat(n)),
         (199, |n| "f(".repeat(n) + "a" + &")".repeat(n)),
+        (199, |n| "ARRAY[".repeat(n) + "a" + &"]".repeat(n)),
+        (199, |n| "ARRAY".to_string() + &"[".repeat(n) + "a" + &"]".repeat(n)),
+        (199, |n| "a[".repeat(n) + "a" + &"]".repeat(n)),
+        (199, |n| "(".repeat(n) + "a" + &"[1:2])".repeat(n)),
+        (19, |n| "ARRAY(SELECT ".repeat(n) + "a" + &")".repeat(n)),
         (19, |n| "(SELECT ".repeat(n) + "a" + &")".repeat(n)),
         (19, |n| "a IN (SELECT ".repeat(n) + "a" + &")".repeat(n)),
         (22, |n| "(SELECT * FROM ".repeat(n) + "t" + &") AS x".repeat(n - 1) + ")"),
@@ -632,11 +641,12 @@ impl Random {
         let (not, flag) = (self.flag(), self.flag());
         let logic = [Binary::And, Binary::Or, Binary::Equal, Binary::NotEqual, Binary::Less, Binary::LessEqual];
         let maths = [Math::Plus, Math::Minus, Math::Divide, Math::Power, Math::And, Math::Or, Math::Left];
-        match self.below(16) {
+        let others = [Binary::Concat, Binary::Contains, Binary::Within, Binary::Overlaps];
+        match self.below(19) {
             0 => self.leaf(),
             1 | 2 => Node::Binary(self.one_of(&logic[..2]), one, two),
             3 | 4 => Node::Binary(self.one_of(&logic), one, two),
-            5 if flag => Node::Binary(Binary::Concat, one, two),
+            5 if flag => Node::Binary(self.one_of(&others), one, two),
             5 | 6 => Node::Binary(Binary::Math(self.one_of(&maths)), one, two),
             7 => Node::Not(one),
             // A minus in front of a number is part of the number.
@@ -655,6 +665,17 @@ impl Random {
                 Node::Case(flag.then_some(one), arms, not.then_some(two))
             }
             14 => Node::Cast(one, self.kind()),
+            16 => Node::Array(self.some(0, |random| random.expr(depth))),
+            17 | 18 => Node::At(
+                one,
+                self.some(1, |random| {
+                    let mut bound = || random.maybe(|random| random.expr(depth));
+                    match (bound(), bound()) {
+                        (Some(at), None) => Subscript::Entry(at),
+                        (first, last) => Subscript::Part(first, last),
+                    }
+                }),
+            ),
             15 if flag && not => {
                 let (filter, how) = (self.maybe(|random| random.expr(depth)), self.one_of(&logic[2..]));
                 let query = Box::new(Select { filter, ..Select::around(From::Table(self.table_name()), 0) });
@@ -663,6 +684,7 @@ impl Random {
                 self.one_of(&[
                     Node::Query(query.clone()),
                     Node::Exists(query.clone()),
+                    Node::ArrayQuery(query.clone()),
                     Node::InQuery(one.clone(), query, is_so),
                     Node::Any(how, one.clone(), all, is_so),
                     Node::Any(how, one, two, is_so),

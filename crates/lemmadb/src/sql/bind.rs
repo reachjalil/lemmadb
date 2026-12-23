@@ -4,13 +4,14 @@
 //! the one that their place wants. What PostgreSQL refuses is refused here, with its code and its text.
 
 use super::Settings;
-use super::ast::{Arm, Binary, Call, Expr, Isolation, Name, Node, Select};
+use super::arrays::Act;
+use super::ast::{Arm, Binary, Call, Expr, Isolation, Name, Node, Select, Subscript};
 use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::lex::{LONGEST, clip};
 use super::run::Work;
 use super::select::{self, Query};
 use super::subquery::{Asks, Scope, from_outside};
-use super::types::array::Array;
+use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{DateOrder, Math, NUMERIC, Type, check_text, day_of, from_float};
 use crate::databases::Seat;
 use crate::{Column, Error, Value};
@@ -450,6 +451,11 @@ impl Typed {
         Typed::new(Exp::Call(op, args), kind, at)
     }
 
+    /// What this does with arrays that have entries of a type. If they are known by now, it is done at once.
+    fn act(act: Act, element: Type, args: Vec<Exp>, kind: Type, at: usize) -> Typed {
+        Typed::new(Exp::Call(Op::Array(act, element), args).known(), kind, at)
+    }
+
     /// The same as this column of a query's rows. What has no type yet stays as it is, and gets one from the
     /// column that it goes into.
     pub fn of_query(self, column: usize) -> Typed {
@@ -745,6 +751,9 @@ impl<'a, 'w> Binder<'a, 'w> {
                 self.binary(*how, left, right, at)
             }
             Node::Query(select) => self.one_value(select, at),
+            Node::Array(items) => self.array(items, None, at),
+            Node::ArrayQuery(select) => self.all_values(select, at),
+            Node::At(array, all) => self.part(array, all, at),
             Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
             Node::Cast(inner, kind) => self.cast(inner, *kind, at),
             Node::Call(call) => self.single(call, at),
@@ -853,13 +862,17 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok((query?.0, scope.args))
     }
 
+    /// `ARRAY(SELECT ..)`
+    fn all_values(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
+        let (query, args) = self.subquery(select, at)?;
+        let kind = only_column(&query, at)?.kind;
+        Ok(Typed::new(self.work.subquery(query, args, Asks::Array(kind), select), kind.array(), at))
+    }
+
     fn one_value(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
         let (query, args) = self.subquery(select, at)?;
-        let [Column { kind, name }] = &query.columns[..] else {
-            return Err(Error::new("42601", "subquery must return only one column").at(at));
-        };
-        self.names.push((at, name.clone()));
-        let kind = *kind;
+        let Column { kind, name } = only_column(&query, at)?;
+        self.names.push((at, name));
         Ok(Typed::new(self.work.subquery(query, args, Asks::Value, select), kind, at))
     }
 
@@ -1062,6 +1075,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let sign = how.written().0;
         match how {
             Binary::Concat => self.join(left, right, at),
+            Binary::Contains | Binary::Within | Binary::Overlaps => self.contains(how, left, right, at),
             Binary::Math(math) if is_sign(sign) => self.bits(math, sign, left, right, at),
             Binary::Math(math) => self.math(math, sign, left, right, at),
             _ => Ok(Typed::call(Op::Compare(how), self.alike(vec![left, right], sign, at)?.0, Bool, at)),
@@ -1088,7 +1102,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// `||` takes any type on one side if there is a text on the other.
     fn join(&mut self, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
         if let (Type::Array(_), _) | (_, Type::Array(_)) = (left.kind, right.kind) {
-            return Err(Error::unsupported("|| with an array").at(at));
+            return self.join_arrays(left, right, at);
         }
         let is_open = |it: &Typed| it.kind == Unknown || it.kind.is_text();
         let kind = match (left.kind, right.kind) {
@@ -1097,6 +1111,35 @@ impl<'a, 'w> Binder<'a, 'w> {
             _ => return Err(no_operator(Some(&left), "||", &right, at)),
         };
         Ok(Typed::call(Op::Join, self.convert_all([left, right], kind)?, kind, at))
+    }
+
+    /// `||` with an array on one side, or on both. What has no type is an array too.
+    fn join_arrays(&mut self, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let is_entry = |it: &Typed| it.kind != Unknown && it.kind.element().is_none();
+        let act = Act::Join(is_entry(&left), is_entry(&right));
+        let error = no_operator(Some(&left), "||", &right, at);
+        let entry = |it: &Typed| Typed::new(Exp::Column(0), it.kind.each(), at);
+        let kind = self.same_type(vec![entry(&left), entry(&right)], "||").map_err(|_| error)?.1.plain();
+        let args =
+            [left, right].map(|it| if is_entry(&it) { self.convert(it, kind) } else { self.convert(it, kind.array()) });
+        let args = args.into_iter().map(|it| Ok(it?.exp)).collect::<Result<_, Error>>()?;
+        Ok(Typed::act(act, kind, args, kind.array(), at))
+    }
+
+    /// `@>`, `<@` or `&&`, between two arrays of one type
+    fn contains(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let sign = how.written().0;
+        let kind = match (left.kind.plain(), right.kind.plain()) {
+            (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign, "unknown", at)),
+            (kind, other) | (other, kind) if kind.element().is_some() && [kind, Unknown].contains(&other) => kind,
+            _ => return Err(no_operator(Some(&left), sign, &right, at)),
+        };
+        let mut both = vec![self.comparable(left, kind)?, self.comparable(right, kind)?];
+        if how == Binary::Within {
+            both.swap(0, 1);
+        }
+        let act = if how == Binary::Overlaps { Act::Overlaps } else { Act::Contains };
+        Ok(Typed::act(act, kind.each(), both, Bool, at))
     }
 
     fn math(&mut self, math: Math, sign: &str, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
@@ -1198,7 +1241,14 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn cast(&mut self, inner: &Expr, kind: Type, at: usize) -> Result<Typed, Error> {
+        if let (Node::Array(items), Some(element)) = (&inner.node, kind.element()) {
+            return self.array(items, Some(element), at);
+        }
         let inner = self.expr(inner)?;
+        self.cast_to(inner, kind, at)
+    }
+
+    fn cast_to(&mut self, inner: Typed, kind: Type, at: usize) -> Result<Typed, Error> {
         let inner = self.settle(inner, kind)?;
         if !can_cast(inner.kind, kind) {
             if matches!((inner.kind, kind), (Bytea, Int2 | Int4 | Int8) | (Int2 | Int4 | Int8, Bytea)) {
@@ -1208,6 +1258,70 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(Error::new("42846", message).at(at));
         }
         Ok(Typed { at, ..inner.cast(kind, true) })
+    }
+
+    /// `ARRAY[1, 2]`. A cast of it is a cast of each entry to this type, and an empty one needs that.
+    fn array(&mut self, items: &[Expr], wanted: Option<Type>, at: usize) -> Result<Typed, Error> {
+        let mut args = Vec::new();
+        for item in items {
+            args.push(match &item.node {
+                Node::Array(items) => self.array(items, wanted, item.at)?,
+                _ => self.expr(item)?,
+            });
+        }
+        let is_stack = args.iter().any(|arg| arg.kind.element().is_some());
+        let (args, kind) = match wanted {
+            Some(kind) => {
+                let kind = if is_stack { kind.array() } else { kind };
+                let places: Vec<usize> = args.iter().map(|arg| arg.at).collect();
+                let cast = |(arg, at)| Ok(self.cast_to(arg, kind, at)?.exp);
+                (args.into_iter().zip(places).map(cast).collect::<Result<_, Error>>()?, kind)
+            }
+            None if args.is_empty() => {
+                let hint = "Explicitly cast to the desired type, for example ARRAY[]::integer[].";
+                return Err(Error::new("42P18", "cannot determine type of empty array").hint(hint).at(at));
+            }
+            None => self.same_type(args, "ARRAY")?,
+        };
+        Ok(Typed::act(if is_stack { Act::Stack } else { Act::Make }, kind.each(), args, kind.array(), at))
+    }
+
+    /// `a[1]`, or `a[1:2]`. Beside a part with a colon, a number without one is the upper bound of another.
+    fn part(&mut self, array: &Expr, all: &[Subscript], at: usize) -> Result<Typed, Error> {
+        let array = self.expr(array)?;
+        let Some(element) = array.kind.element() else {
+            let what = format!("cannot subscript type {} because it does not support subscripting", array.kind.name());
+            return Err(Error::new("42804", what).at(array.at));
+        };
+        let is_part = all.iter().any(|it| matches!(it, Subscript::Part(..)));
+        let (mut args, kind) = (vec![array.exp], array.kind);
+        for it in all {
+            match it {
+                Subscript::Entry(at) => {
+                    args.extend(is_part.then_some(Exp::value(Value::Int(1))));
+                    args.push(self.subscript(at)?);
+                }
+                Subscript::Part(first, last) => {
+                    for bound in [first, last] {
+                        let open = Exp::value(Value::Flag(true));
+                        args.push(bound.as_ref().map_or(Ok(open), |bound| self.subscript(bound))?);
+                    }
+                }
+            }
+        }
+        if all.len() > DEEPEST {
+            return Err(Error::new("54000", too_deep(all.len())));
+        }
+        let (act, kind) = if is_part { (Act::Part, kind) } else { (Act::Entry, element) };
+        Ok(Typed::act(act, element, args, kind, at))
+    }
+
+    fn subscript(&mut self, expr: &Expr) -> Result<Exp, Error> {
+        let it = self.expr(expr)?;
+        if it.kind != Unknown && !can_store(it.kind, Int4) {
+            return Err(Error::new("42804", "array subscript must have type integer").at(it.at));
+        }
+        Ok(self.convert(it, Int4)?.exp)
     }
 
     // ---- Functions
@@ -1437,6 +1551,14 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 }
 
+/// The column of a subquery that stands for a value or for an array
+fn only_column(query: &Query, at: usize) -> Result<Column, Error> {
+    match &query.columns[..] {
+        [column] => Ok(column.clone()),
+        _ => Err(Error::new("42601", "subquery must return only one column").at(at)),
+    }
+}
+
 /// The type as which values are compared with each other
 fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error> {
     let mut kind = Unknown;
@@ -1496,6 +1618,7 @@ fn start(expr: &Expr) -> usize {
         | Node::Any(_, left, ..)
         | Node::Between(left, ..)
         | Node::Like(left, ..)
+        | Node::At(left, _)
         | Node::Cast(left, _) => expr.at.min(start(left)),
         _ => expr.at,
     }
@@ -1508,6 +1631,8 @@ fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str,
         Node::Column(_, name) => return Some((&name.text, true)),
         Node::Call(call) => return Some((&call.name.text, true)),
         Node::Exists(_) => return Some(("exists", true)),
+        Node::Array(_) | Node::ArrayQuery(_) => return Some(("array", true)),
+        Node::At(array, _) => return name_of(array, names),
         // A subquery is called like its column.
         Node::Query(_) => return names.iter().find(|(at, _)| *at == expr.at).map(|(_, name)| (&name[..], true)),
         Node::Cast(inner, kind) => (inner, short_name(*kind)),

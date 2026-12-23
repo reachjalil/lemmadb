@@ -4,11 +4,13 @@
 //! runs once, while the names of its statement are settled, so that an index can find what it gives. Any other one, and
 //! one that is about settings, runs when a row asks for it, and remembers what it gave for the same values.
 
+use super::arrays::gather;
 use super::ast::Select;
 use super::bind::Source;
-use super::eval::{Exp, Set, internal, is_random, is_setting, size};
+use super::eval::{Exp, Set, check_size, internal, is_random, is_setting, size};
 use super::run::{Row, Work, failure};
 use super::select::Query;
+use super::types::Type;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::{copy_value, encode_row};
@@ -53,6 +55,8 @@ pub enum Asks {
     Exists,
     /// All values of its column, made ready for a comparison by this expression
     Set(Exp),
+    /// The same as an array, if the column has this type
+    Array(Type),
 }
 
 pub struct Sub {
@@ -172,7 +176,7 @@ impl Work<'_> {
         let most = match sub.asks {
             Asks::Value => 2,
             Asks::Exists => 1,
-            Asks::Set(_) => usize::MAX,
+            Asks::Set(_) | Asks::Array(_) => usize::MAX,
         };
         let (steps, before) = (self.steps(), self.queries.made.get());
         let rows = if self.context.values.is_some() { self.first_rows(&sub.query, most) } else { Ok(Vec::new()) };
@@ -187,6 +191,11 @@ impl Work<'_> {
                 }
                 Asks::Value => Exp::value(rows.pop().and_then(|mut row| row.pop()).unwrap_or(Value::Null)),
                 Asks::Exists => Exp::value(Value::Flag(!rows.is_empty())),
+                Asks::Array(kind) => {
+                    let array = gather(rows.into_iter().flatten().collect(), *kind)?;
+                    check_size(size(&array))?;
+                    Exp::value(array)
+                }
                 Asks::Set(own) => {
                     let values = rows.iter().map(|row| own.eval(row, self)).collect::<Result<Row, _>>()?;
                     Exp::Set(Arc::new(Set::new(values)))

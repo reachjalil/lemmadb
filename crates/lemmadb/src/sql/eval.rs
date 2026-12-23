@@ -3,6 +3,7 @@
 //! `bind` makes them, and sees to it that each operation gets values of the types that it takes. So what is
 //! left for here is the work itself, the range of each type, and what NULL does.
 
+use super::arrays::Act;
 use super::ast::Binary;
 use super::print::quoted_name;
 use super::run::Work;
@@ -65,7 +66,7 @@ impl Set {
 
     /// Whether the comparison is true of the value and one of them. A NULL could be any value, so with one on either
     /// side only a value that is there gives an answer, or that there are none at all.
-    fn has(&self, how: Binary, value: &Value) -> Value {
+    pub fn has(&self, how: Binary, value: &Value) -> Value {
         let is_true = |other: &Const| !is_null(value) && holds(how, compare(value, &other.0));
         let is_found = match how {
             Binary::Equal => self.values.binary_search_by(|it| order(&it.0, value)).is_ok(),
@@ -120,6 +121,8 @@ pub enum Op {
     Format,
     /// `concat_ws`
     Listed,
+    /// On arrays with entries of this type
+    Array(Act, Type),
     Concat,
     Not,
     Compare(Binary),
@@ -268,16 +271,17 @@ impl Exp {
         }
     }
 
-    /// An operation on one value, or its result if that value is known by now. An error waits until a row asks for it.
+    /// An operation, or its result if all of its values are known by now. An error waits until a row asks for it.
     pub fn known(self) -> Exp {
         let Exp::Call(op, args) = &self else { return self };
-        let [Exp::Const(Const(value))] = &args[..] else { return self };
+        let value = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
+        let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
         if let Op::Cast(from, to, _) = op
             && let (true, Type::Date | Type::Timestamp | Type::Timestamptz) = (from.each().is_text(), to.each())
         {
             return self;
         }
-        let result = op.apply(slice::from_ref(value), &Limits::default(), DateOrder::default());
+        let result = op.apply(&values, &Limits::default(), DateOrder::default());
         result.and_then(|value| check_size(size(&value)).map(|()| Exp::value(value))).unwrap_or(self)
     }
 
@@ -395,6 +399,7 @@ impl Op {
             }
             (Op::Format, [Text(format), values @ ..]) => Text(formatted(check_text(format)?, values)?.into()),
             (Op::Entry(how), [it, array]) if !is_null(array) => Set::new(Array::of(array).entries).has(how, it),
+            (Op::Array(act, kind), _) => act.call(kind, args)?,
             _ if args.iter().any(is_null) => Null,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),

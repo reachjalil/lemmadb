@@ -1078,6 +1078,12 @@ fn conditions_are_met_through_an_index() {
             "9",
         ),
         (
+            "SELECT id FROM event WHERE id = ANY (ARRAY[7, 4] || ARRAY(SELECT 9)) AND tenant <> (ARRAY[4, 7])[2]",
+            "Index Scan using event_pkey on event\n  Index Cond: (id = ANY (ARRAY[7, 4] || ARRAY(SELECT 9)))\n  \
+             Filter: (tenant <> (ARRAY[4, 7])[2])\n  InitPlan 1\n    ->  Result",
+            "4\n9",
+        ),
+        (
             "SELECT id FROM event WHERE tenant = 3 AND at < 30 OR id = 1433 OR id = 9",
             "Index Scan using by_at, event_pkey on event\n  \
              Index Cond: (tenant = 3 AND at < 30 OR id = 1433 OR id = 9)",
