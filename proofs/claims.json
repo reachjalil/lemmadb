@@ -586,7 +586,7 @@
       "area": "recovery",
       "label": "proved-code",
       "says": "A whole program with the engine in it takes any bytes for a list of calls, starts again from the log whenever the list says so, and finds the same rows and answers there, for every input.",
-      "means": "The compiler gave its verdict on this program with all that it links, and not only on each crate by itself: it never panics, makes no system call of its own but to read its standard input, and if it ends, its exit status is 0. Memory or stack can still run out. Its calls have small numbers, and tables of two columns. That it would give 1 if a restart lost or changed something is said by its short source, and not by the contract of `main`. It works in memory and opens no file, and the database that people run is the same engine source compiled by rustc.",
+      "means": "The compiler gave its verdict on this program with all that it links, and not only on each crate by itself: it never panics, makes no system call of its own but to read its standard input, and if it ends, its exit status is 0. It need not end, since a read can wait for ever, and memory or stack can run out. Its calls have small numbers, and tables of two columns. That it would give 1 if a restart lost or changed something is said by its short source, and not by the contract of `main`. It works in memory and opens no file, and the database that people run is the same engine source compiled by rustc.",
       "theorems": [
         {"name": "durable", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
         {"name": "same_log", "file": "engine/lemma_core/specs/Lemmas/Recovery.antt"},
