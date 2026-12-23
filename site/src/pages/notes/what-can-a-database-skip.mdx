@@ -5,6 +5,7 @@ description: We’re building a database in Rattle. The proofs turned out to be 
 date: 2026-12-22
 order: 0
 ---
+import planted from '../../../../proofs/results/rattle-faults.json';
 
 Last week Anthropic released [Rattle](https://github.com/anthropics/rattle), a language that looks like Rust with one big
 difference. Next to a function you write down what it promises, and the compiler checks a proof that the promise holds.
@@ -39,10 +40,9 @@ for all eight parts of it: rows, keys, snapshots, locks, indexes, the log, query
 For that day you only have our word.
 
 For LemmaDB you don’t need it. Its own repository has since been through the same compiler, and
-[GitHub’s machines did it in public](https://github.com/reachjalil/lemmadb/actions/runs/51199132759): all eight parts
-accepted, and nothing left open. Then they gave the compiler the engine with 214 small mistakes in it, one at a time, and it
-refused each of them. [This page](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) says how to
-repeat it.
+[GitHub’s machines did it in public](https://lemmadb.com/proofs#checks): all eight parts accepted, and nothing left open.
+Then they gave the compiler the engine with {planted.counts.planted} small mistakes in it, one at a time, and it refused each of them.
+[This page](https://github.com/reachjalil/lemmadb/blob/main/docs/run.md#check-the-code) says how to repeat it.
 
 That’s about the source of the engine, and about nothing around it. The SQL, the files and the network are tested and not
 proved, and so is the program that you run, which Rust’s own compiler builds from the same source. The engine is also only

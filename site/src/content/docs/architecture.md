@@ -25,7 +25,7 @@ psql and drivers        your program
 
 The engine is the part that the theorems are about. [What is proved](/proofs) lists them. Calls go in, and outcomes and log bytes come out. It never touches a disk, a network, a clock or a thread. So a test can repeat any run exactly, a browser can run it, and a theorem about it needs no words about the world outside.
 
-It is written in [Rattle](https://github.com/anthropics/rattle), a language from Anthropic that looks like Rust, and in which a program carries a proof of what it does. Each function has a contract, which says what it gives for which input. The engine has eight parts:
+It is written in [Rattle](https://github.com/anthropics/rattle), a language from Anthropic that looks like Rust, and in which a program carries a proof of what it does. Its functions have contracts, which say what they give for which input. The engine has eight parts:
 
 | Part | What it does | Lines of Rattle |
 |---|---|---:|

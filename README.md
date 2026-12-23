@@ -7,8 +7,8 @@ Rattle is Anthropic's new Rust-like language in which a program carries a proof 
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
 Transactions, snapshots, locks, indexes, the log and crash recovery take **3,086 lines of Rattle**.
 Beside them stand **24,175 lines of definitions and proofs**. On 22 December 2026 the Rattle compiler accepted the
-source of all eight parts of this engine, each function against its contract. The SQL, the files and the network around
-it are tested, and not proved. [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
+source of all eight parts of this engine against their contracts. The SQL, the files and the network around it are tested,
+and not proved. [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb && cd lemmadb
@@ -101,7 +101,7 @@ written since the last start, what comes back was committed at some moment, and 
 cut can also leave later bytes of a commit without those before them, and then a checksum has to show it. None of
 the three says anything about the disk.
 
-The code is Rust with a contract on each function. This one, from
+The code reads like Rust, and its functions have contracts. This one, from
 [`lemma_mvcc`](engine/lemma_mvcc/src/lib.rt), decides whether a transaction sees a row:
 
 ```rattle
@@ -138,10 +138,10 @@ compiler's own questions. Only the Rattle compiler can check those, and it has.
 
 | | What it means | What it covers |
 |---|---|---|
-| ■ **Proved code** | The Rattle compiler accepted a function against its contract. So for every input that the contract allows, it does what the contract says, it ends and it doesn't panic, unless memory or stack runs out. | Every function of the engine: rows, keys, snapshots, locks, indexes, the log, operators, transactions, queries, recovery and cleanup |
+| ■ **Proved code** | The Rattle compiler accepted a function against its contract. So for every input that the contract allows, it does what the contract says, it ends and it doesn't panic, unless memory or stack runs out. | The source of the whole engine: rows, keys, snapshots, locks, indexes, the log, operators, transactions, queries, recovery and cleanup |
 | □ **Proved design** | The proof checker accepted a theorem about the definitions that the contracts name. | Recovery, snapshots, index scans, query plans, key order, deadlocks, cleanup |
 | **Tested** | Random tests, planted bugs, crashes, and answers compared with PostgreSQL. | The program that you run: the engine as Rust's compiler builds it, and the SQL, the files and the protocol around it |
-| **Trusted** | Taken as given. | Rattle and its checker, Rust's compiler, the Rust around the engine, the operating system, the processor, the disk |
+| **Trusted** | Taken as given. | Rattle and its checker, Rust's compiler and library, the Rust around the engine, the operating system, the processor, the disk |
 
 The first two belong together. The code does what its contracts say, and the theorems say what that is good for.
 Four things to know before you rely on it:
@@ -162,10 +162,10 @@ so write skew is possible. There is no SERIALIZABLE.
 
 ## Why a database, and why so small
 
-- **An agent can read all of it.** The engine fits in one conversation, so a coding agent can see every place
+- **An agent can read all of its code.** The engine's lines fit in one conversation, so a coding agent can see every place
   that a change touches. So can you.
 - **The agent doesn't get to judge its own work.** A proof checker and a compiler do, and PostgreSQL's own answers.
-- **It goes anywhere.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
+- **It runs in a web page.** Calls go in and log bytes come out. The engine opens no file, starts no thread and
   reads no clock. Compiled for the browser it is [the figure on lemmadb.com](https://lemmadb.com).
 
 LemmaDB isn't the only database in Rattle. We read the others on 22 December 2026 and ran none of them, so this is what their

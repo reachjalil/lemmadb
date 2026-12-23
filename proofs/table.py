@@ -30,7 +30,7 @@ LABELS = {
     "proved-design": "Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. "
                      "It says something about the design, and not that the code follows it.",
     "tested": "Compared with PostgreSQL, random tests, planted bugs or crash tests.",
-    "trusted": "Taken as given: Rattle and its checker, rustc, the Rust around the engine, the operating system, "
+    "trusted": "Taken as given: Rattle and its checker, rustc and Rust's library, the Rust around the engine, the operating system, "
                "the processor and the disk.",
     "missing": "Not supported yet.",
 }

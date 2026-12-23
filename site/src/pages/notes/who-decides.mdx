@@ -7,6 +7,7 @@ order: 1
 ---
 import { all, count } from '../../lib/facts';
 import theorems from '../../../../proofs/results/theorems.json';
+import compiler from '../../../../proofs/results/rattle-faults.json';
 import faults from '../../../../proofs/results/faults.json';
 import postgres from '../../../../proofs/results/postgres.json';
 
@@ -23,9 +24,10 @@ that it’s right.
 3. **Write the code**, in Rattle, with a contract that names the definition.
 4. **Try to break it.** The same questions go to PostgreSQL, and {count(postgres.counts.answers)} answers were the
    same. We put {faults.counts.planted} bugs into copies of the engine, one at a time, and a test noticed each one.
-5. **Ask the Rattle compiler** to prove that the code meets its contract. The engine passed this step on 22 December 2026.
-   After each change to it the compiler has to say yes again, and until then we call the code tested and not proved. The SQL,
-   the files and the network around the engine don’t pass here. They have tests and no proofs.
+5. **Ask the Rattle compiler** to prove that the code meets its contracts. The engine passed this step on 22 December 2026,
+   and with any of the {compiler.counts.planted} bugs that we planted for this it didn’t. GitHub’s machines ask again after each
+   change to the engine, and until the compiler says yes, we call the code tested and not proved. The SQL, the files and the
+   network around the engine don’t pass here. They have tests and no proofs.
 
 ## Four times that we were wrong
 

@@ -59,7 +59,7 @@ export const code = {
   short: proved.length === 0
     ? 'The code is tested, and the Rattle compiler hasn’t accepted it yet.'
     : proved.length === parts.length
-      ? 'The Rattle compiler has accepted the code of every part of the engine, each function against its contract.'
+      ? 'The Rattle compiler has accepted the code of every part of the engine against its contracts.'
       : `The Rattle compiler has accepted the code of ${words[proved.length]} of the engine’s ${words[parts.length]} parts. The rest is tested.`,
   covers: proved.length === 0 ? 'Nothing yet' : proved.length === parts.length ? `All ${words[parts.length]} parts of the engine` : proved.map((it) => it.name).join(', '),
 };

@@ -56,7 +56,7 @@ Four words have an exact meaning here, and each has a mark.
 <li><span class="box"></span><b>Proved design.</b> The checker accepted a theorem about definitions. That holds for each theorem in this paper. The definitions are the ones that the contracts in the code name.</li>
 <li><span class="box full"></span><b>Proved code.</b> The Rattle compiler accepted a function against its contract, with nothing left open. {nothing ? 'So far that is nothing.' : code.short}</li>
 <li><span class="box test"></span><b>Tested.</b> Compared with PostgreSQL, random tests, planted bugs, crash tests. This is what we know about the program that people run.</li>
-<li><span class="box trust"></span><b>Trusted.</b> Taken as given: Rattle and its checker, the Rust compiler, the Rust around the engine, the operating system, the processor and the disk.</li>
+<li><span class="box trust"></span><b>Trusted.</b> Taken as given: Rattle and its checker, the Rust compiler and its library, the Rust around the engine, the operating system, the processor and the disk.</li>
 </ul>
 
 So the theorems are about a design, and they'd hold for any code that follows it. {nothing ? 'Whether ours does is tested, and not proved.' : code.all ? <>That the engine’s source follows it is what the Rattle compiler has accepted. <See section="limits" /> says what this leaves out.</> : code.short}
@@ -96,7 +96,8 @@ does anyone who has read those rows.
 Step 3 can end in other ways. If a transaction that is still open has changed the row, or has taken or given up the new key in
 a unique index, the answer is `Blocked`, and the program waits for its end and asks again. If waiting would close a circle, it's
 `Deadlock`. If somebody has changed or deleted the row since the transaction's snapshot was taken, it's `Conflict`, and if a
-unique index has the key already, it's `Duplicate`. After any of these three the transaction has been rolled back.
+unique index has the key already, it's `Duplicate`. After any of these three the transaction has been rolled back. Only one with a
+savepoint is still there, and can go back to that, but no SQL sets one yet.
 
 Around the engine is ordinary Rust. It turns SQL into calls, puts joins and groups together, keeps sessions and files, and
 speaks PostgreSQL's protocol, so `psql` can connect. For simple joins, sums and orders it uses the operators of the engine.
@@ -627,7 +628,7 @@ on x86-64 Linux only. <a href={link('.github/workflows/engine.yml')}>A machine o
 engine, and we run it on a Mac, with a small patch that changes how it names its cache. Both have accepted every theorem here. For an
 important theorem the authors advise a second run with a slower checker, one that is verified. Ours haven't had that yet.
 
-**The surroundings are trusted.** That's the Rust compiler, the program around the engine, the operating system, the processor and the
+**The surroundings are trusted.** That's the Rust compiler and its library, the program around the engine, the operating system, the processor and the
 drive.
 
 ### The box in our name
