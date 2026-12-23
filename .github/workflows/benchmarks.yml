@@ -1,7 +1,4 @@
-# Measures LemmaDB beside PostgreSQL and SQLite. benchmarks/README.md says what the numbers mean.
-#
-#   gh workflow run benchmarks.yml
-#   gh run download --name results --dir benchmarks/results      when the run is over
+# A throwaway: prints the paper and the cards with the text of today.
 name: benchmarks
 
 on:
@@ -18,22 +15,37 @@ env:
   RUSTUP_TOOLCHAIN: 1.98.0
 
 jobs:
-  measure:
+  print:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: PostgreSQL 18 from apt.postgresql.org, without its own server
+          fetch-depth: 0
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: find "$RUNNER_TOOL_CACHE/node" -path "*/24.*/x64/bin" | sort -V | tail -n 1 | grep . >> "$GITHUB_PATH"
+      - run: npm ci
+        working-directory: site
+      - run: npm run build
+        working-directory: site
+      - name: Print
+        working-directory: site
         run: |
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-          sudo systemctl stop postgresql
-      - run: python3 benchmarks/run.py --bin /usr/lib/postgresql/18/bin --machine github-linux-x86-64
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          printf '#!/bin/sh\nexec google-chrome --no-sandbox "$@"\n' > ../chrome && chmod +x ../chrome
+          export CHROME=$PWD/../chrome
+          google-chrome --version
+          node scripts/pdf.mjs
+          node scripts/cards.mjs --check || true
+          node scripts/cards.mjs proofs
+          git status --short
+          node scripts/pdf.mjs --check
+          node scripts/cards.mjs --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: results
-          path: benchmarks/results
-          if-no-files-found: error
+          name: print
+          path: |
+            site/public/lemmadb-paper.pdf
+            site/public/cards/proofs.png
+            site/scripts/print/printed.sha256
+            site/src/data/cards.json
