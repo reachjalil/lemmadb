@@ -15,6 +15,11 @@ A database is a folder. Name one that doesn't exist, and LemmaDB makes it and op
 $ lemmadb bank
 This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.
 LemmaDB {{version}}. Type \? for help.
+```
+
+Its prompt has the name of the folder. Make a table there, with an account for each of the two:
+
+```console run terminal=1
 bank=> CREATE TABLE account
 bank->   (name text PRIMARY KEY, balance int CHECK (balance >= 0));
 CREATE TABLE
@@ -84,12 +89,17 @@ LemmaDB {{version}} listens on 127.0.0.1:5432. It is safe to stop it at any mome
 
 If it says `Address already in use`, a PostgreSQL may be running on your machine, since that takes the same port. Then start LemmaDB with `lemmadb serve bank --listen 127.0.0.1:5433`, and from here on add `-p 5433` to each `psql`.
 
-It speaks PostgreSQL's protocol, so `psql` can talk to it. In a second terminal, begin a transaction that keeps to one moment:
+It speaks PostgreSQL's protocol, so `psql` can talk to it. Start that in a second terminal:
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 bank
 psql (…, server 18.0 (LemmaDB {{version}}))
 Type "help" for help.
+```
+
+Begin a transaction there that keeps to one moment:
+
+```console run terminal=2
 bank=> BEGIN ISOLATION LEVEL REPEATABLE READ;
 BEGIN
 bank=*> SELECT sum(balance) FROM account;
@@ -99,12 +109,17 @@ bank=*> SELECT sum(balance) FROM account;
 (1 row)
 ```
 
-In a third one, somebody puts 50 into Bo's account. It commits at once, since there is no `BEGIN`:
+Open a third terminal, for somebody else:
 
 ```console run terminal=3
 $ psql -h 127.0.0.1 bank
 psql (…, server 18.0 (LemmaDB {{version}}))
 Type "help" for help.
+```
+
+They put 50 into Bo's account. It commits at once, since there is no `BEGIN`:
+
+```console run terminal=3
 bank=> UPDATE account SET balance = balance + 50 WHERE name = 'Bo';
 UPDATE 1
 ```
@@ -139,10 +154,15 @@ bank=*> UPDATE account SET balance = 0 WHERE name = 'Ada';
 UPDATE 1
 ```
 
-Then end all of LemmaDB from the second terminal, in the hardest way there is. The program gets no chance to clean up:
+Leave `psql` in the second terminal:
 
 ```console run terminal=2
 bank=> \q
+```
+
+Then end all of LemmaDB from there, in the hardest way there is. The program gets no chance to clean up:
+
+```console run terminal=2
 $ pkill -9 lemmadb
 ```
 
@@ -155,12 +175,17 @@ Recovered 862 bytes of commits.
 LemmaDB {{version}} listens on 127.0.0.1:5432. It is safe to stop it at any moment.
 ```
 
-And look at what is there:
+Start `psql` again in the second:
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 bank
 psql (…, server 18.0 (LemmaDB {{version}}))
 Type "help" for help.
+```
+
+And look at what is there:
+
+```console run terminal=2
 bank=> SELECT * FROM account;
  name | balance
 ------+---------

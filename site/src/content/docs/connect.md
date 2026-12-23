@@ -34,6 +34,11 @@ With `--anyone` it takes every address. That is for a container whose port only 
 $ psql -h 127.0.0.1 shop
 psql (…, server 18.0 (LemmaDB {{version}}))
 Type "help" for help.
+```
+
+Now it takes SQL:
+
+```console run terminal=2
 shop=> CREATE TABLE item (id serial PRIMARY KEY, name text, cents bigint);
 CREATE TABLE
 shop=> INSERT INTO item (name, cents) VALUES ('lamp', 1950), ('chair', 8900);
@@ -111,8 +116,8 @@ These are all the drivers that we have tried:
 | `tokio-postgres` for Rust | 0.7.19 | Nothing |
 | `psycopg2` for Python | 2.9.13 | Nothing |
 | `asyncpg` for Python | 0.32.0 | Nothing |
-| SQLAlchemy for Python | 2.1.10 | `create_engine(url, use_native_hstore=False)`, and `create_all(engine, checkfirst=False)` |
-| Django for Python | 6.1.4 | Nothing for simple models |
+| SQLAlchemy for Python | 2.1.10 | `create_engine(url, use_native_hstore=False, use_insertmanyvalues=False)`, and `create_all(engine, checkfirst=False)` |
+| Django for Python | 6.1.4 | Nothing for simple models. Refused are an index on a text field, as `unique=True` and `SlugField` make one, and `bulk_create` with several rows |
 | lib/pq for Go | 1.10.9 | `sslmode=disable` in the address |
 | `sqlx` for Rust | 0.8.6 | Nothing for its functions. Macros such as `query!` read `pg_catalog` while they compile, so they fail |
 | JDBC for Java | 42.7.13 | Nothing |
@@ -141,7 +146,7 @@ A pool keeps connections open and lends them to one part of your program after a
 | Errors | With code, message, detail, hint and place. If a key, a `CHECK` or a `NOT NULL` refuses a row, the names of the table and of the constraint or the column have fields of their own, as in PostgreSQL |
 | Encoding | UTF-8. A client can also ask for `SQL_ASCII`, as `psql` does in a terminal with the locale `C`. Then nothing is converted, as in PostgreSQL: a text still goes both ways in UTF-8, and one that isn't UTF-8 is refused |
 | Settings | The server says at the start how it is set, and again whenever one of these settings changes, as PostgreSQL does: `application_name`, `client_encoding`, `DateStyle`, `search_path` and others that drivers go by. `SET` and `RESET` [are on another page](/docs/sql#settings) |
-| Settings in the address | Yes, as in `postgresql://you@127.0.0.1:5432/shop?options=-c%20statement_timeout=5s`. Other options of PostgreSQL's command line are refused |
+| Settings in the address | Yes, as in `postgresql://you@127.0.0.1:5432/shop?options=-c%20statement_timeout%3D5s`. Other options of PostgreSQL's command line are refused |
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statement at work has ended. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
 | `COPY`, `LISTEN` and `NOTIFY` | Not yet |

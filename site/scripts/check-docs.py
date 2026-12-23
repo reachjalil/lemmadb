@@ -11,7 +11,8 @@ what came out replaces what a block shows, for a person to read before it is com
 Each page has a new folder. In it, from top to bottom, this is checked:
 
   ```console run          What stands behind a prompt is typed into a terminal, and the rest has to
-                          come out. `terminal=2` is another terminal beside the first
+                          come out. `terminal=2` is another terminal beside the first. All is for
+                          one program, since a reader copies it at once
   ```sql run              Statements that work
   ```rust run             A program for the library beside PROGRAM. The next ```text block is what
                           it prints
@@ -21,6 +22,7 @@ Each page has a new folder. In it, from top to bottom, this is checked:
   | Refused |             Each of these statements is refused by its name
   | Hex |                 The bytes that the last `hexdump -C` above the table has shown
   `folder/file`           It is in the repository, and so is what a link to the repository leads to
+  postgresql://…          With this address, `psql` reaches the server that the page has started
 
 In what should come out, `…` stands for anything, and alone on a line for any lines.
 """
@@ -52,6 +54,7 @@ NOISE = re.compile(r"^bash: child setpgid .*\n", re.M)
 FENCE = re.compile(r"^```(\w+)([^\n]*)\n(.*?)^```$", re.M | re.S)
 # A path in `code`, or a link to a file or a folder of the repository
 PLACE = re.compile(r"`((?!target/)(?:[\w.-]+/)+[\w.-]*|[A-Z]+\.md)`|https://github\.com/reachjalil/lemmadb/(?:blob|tree)/main/([^)#\s]+)")
+ADDRESS = re.compile(r"postgresql://[^\s`\")]+")
 # Seconds that an example may take. A busy machine can need more than ten.
 PATIENCE = 60
 
@@ -231,6 +234,8 @@ class Page:
             parts.append(f"```{kind}{block[2]}\n{body}```")
         self.tables(self.text[end:], wrong)
         parts.append(self.text[end:])
+        for address in dict.fromkeys(ADDRESS.findall(self.text)):
+            self.address(address, wrong)
         for place in PLACE.finditer(FENCE.sub("", self.text)):
             path = place[1] or place[2]
             self.checked += 1
@@ -258,7 +263,18 @@ class Page:
                 wrong.append(f"  {path}\n    doesn't have\n{indent(part)}")
             text = text[max(at, 0):]
 
+    def address(self, address, wrong):
+        self.checked += 1
+        asked = ["psql", self.here(address), "-c", "SELECT 1"]
+        run = subprocess.run(asked, env=self.env, capture_output=True, text=True, timeout=PATIENCE)
+        if run.returncode:
+            wrong.append(f"  {address}\n    is refused by psql\n{indent(run.stderr)}")
+
     def console(self, body, words, wrong):
+        # The button to copy a block gives all that is typed in it. A shell that gets lines for `lemmadb` along with
+        # the one that starts it runs them itself.
+        if len({it[0] == "$ " for it in map(PROMPT.match, body.splitlines()) if it}) > 1:
+            wrong.append(f"  {body.splitlines()[0]}\n    is in a block that also has lines for another program")
         name = next((word for word in words if word.startswith("terminal=")), "terminal=1")
         if why := missing(body):
             raise Skipped(why)
