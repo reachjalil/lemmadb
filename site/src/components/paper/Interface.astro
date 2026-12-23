@@ -1,5 +1,6 @@
 ---
 // The calls of the engine. Each name has to be in the source, so the table can't list a call that isn't there.
+import { readdirSync } from 'node:fs';
 import Figure from './Figure.astro';
 import { read } from './paper';
 
@@ -8,10 +9,10 @@ const calls: [names: string[], says: string][] = [
   [['begin'], 'Starts a transaction, READ COMMITTED or REPEATABLE READ, and gives its number.'],
   [['insert', 'update', 'delete'], 'Write one row. The answer says that it’s done, or why it can’t be done now.'],
   [['scan', 'get', 'index_scan', 'matching', 'query'], 'Read a table, a row, the rows with a key, those that meet a condition, or the answer to a query.'],
-  [['lock'], 'Locks a row that the transaction sees until its end, in one of PostgreSQL’s four modes. The program doesn’t use it so far.'],
+  [['lock'], 'Locks a row that the transaction sees until its end, in one of PostgreSQL’s four modes. The program asks for one of them, for a row that a statement has looked at and leaves as it is.'],
   [['commit', 'abort'], 'End a transaction.'],
-  [['mark', 'undo_to'], 'Set a savepoint, and take back what the transaction did after it. The program doesn’t use them either.'],
-  [['hold'], 'Keeps one snapshot for several reads of a READ COMMITTED transaction. The program doesn’t use it either.'],
+  [['mark', 'undo_to'], 'Set a savepoint, and take back what the transaction did after it. SQL can’t ask for either yet.'],
+  [['hold'], 'Keeps one snapshot for several reads of a READ COMMITTED transaction. The program doesn’t use it so far.'],
   [['create_table', 'create_index'], 'Make a table or an index, and commit by themselves.'],
   [['vacuum'], 'Removes versions of rows that nobody can see any more.'],
   [['log'], 'Gives the bytes to store before anybody hears that a transaction has committed.'],
@@ -19,6 +20,13 @@ const calls: [names: string[], says: string][] = [
 ];
 const listed = calls.flatMap(([names]) => names);
 for (const name of listed) if (!source.includes(`pub fn ${name}(`)) throw new Error(`The engine has no call “${name}”, which the paper lists`);
+// What a line says about the program has to agree with the program's sources.
+const files = readdirSync('../crates/lemmadb/src', { recursive: true, encoding: 'utf8' }).filter((path) => path.endsWith('.rs'));
+const program = files.map((path) => read(`crates/lemmadb/src/${path}`)).join('\n');
+for (const [names, says] of calls) {
+  const isUsed = names.some((name) => new RegExp(`(\\bdb(\\(\\))?\\.|\\bplan::|\\bDb::)${name}\\(`).test(program));
+  if (isUsed === says.includes('The program doesn’t use')) throw new Error(`The program ${isUsed ? 'uses' : 'doesn’t use'} “${names.join(', ')}”, and the paper says otherwise`);
+}
 // These aren't in the table, and its caption says so.
 const others = ['new', 'stored', 'query_counted', 'stops_early', 'uses_index'];
 for (const [, name] of source.matchAll(/pub fn (\w+)\(/g)) if (![...listed, ...others].includes(name)) console.warn(`The paper has a table of calls, and “${name}” isn't in it`);
