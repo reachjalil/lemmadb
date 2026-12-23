@@ -7,7 +7,7 @@ import Invite from '../components/Invite.astro';
 import cards from '../data/cards.json';
 import { latest } from '../lib/benchmarks';
 import { code } from '../lib/facts';
-import { contributing, repository } from '../lib/repository';
+import { repository } from '../lib/repository';
 
 interface Props {
   title: string;
@@ -21,8 +21,8 @@ const canonical = new URL(path, Astro.site).href;
 // A page is listed here once it exists.
 const nav = [
   ['Try it', '/play'],
-  ['Proofs', '/proofs'],
-  ['Paper', '/paper'],
+  ['What is proved', '/proofs'],
+  ['The paper', '/paper'],
   ...(latest ? [['Benchmarks', '/benchmarks']] : []),
   ['Docs', '/docs'],
   ['Notes', '/notes'],
@@ -82,7 +82,7 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
     <meta property="og:image:alt" content={cards[card]} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#161614" media="(prefers-color-scheme: dark)" />
     {things.length > 0 && <script is:inline type="application/ld+json" set:html={graph} />}
     <slot name="head" />
   </head>
@@ -90,18 +90,15 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
     <a class="skip" href="#main">Skip to the text</a>
     <header class="top" data-open="false">
       <div class="wrap">
-        <a class="brand" href="/">
-          <span>LemmaDB</span>
-          <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span>
-        </a>
+        <a class="brand" href="/">LemmaDB <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span></a>
         <nav class="top-nav" id="site-nav" aria-label="Main">
           {nav.map(([label, to]) => (
             <a href={to} aria-current={isCurrent(to) ? 'page' : undefined}>{label}</a>
           ))}
         </nav>
-        <div class="top-tools">
+        <div class="top-meta">
           <GitHub />
-          <button class="theme-btn" type="button" aria-label="Switch color theme" title="Switch light or dark paper">
+          <button class="theme-btn" type="button" aria-label="Switch paper tone" title="Switch light or dark paper">
             <svg class="moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
               <path d="M13.2 10.1A5.6 5.6 0 0 1 5.9 2.8a5.8 5.8 0 1 0 7.3 7.3Z" stroke-linejoin="round" />
             </svg>
@@ -110,55 +107,23 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
               <path d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1" stroke-linecap="round" />
             </svg>
           </button>
-          <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+          <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-nav">Contents</button>
         </div>
       </div>
     </header>
     <main id="main"><slot /></main>
     <footer class="foot">
       <div class="wrap">
-        <div>
-          <a class="foot-brand" href="/">
-            <span>LemmaDB</span>
-            <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span>
-          </a>
-          <p class="foot-note">
-            Open source under the Apache License 2.0, and a research preview. Not affiliated with the PostgreSQL project or with Anthropic.
-          </p>
-          <p class="foot-status">
-            <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span>
-            <span>{code.all ? 'All 8 engine crates accepted by Rattle' : 'Design theorems proved · code tested'}</span>
-          </p>
-        </div>
-        <div class="foot-col">
-          <h2>Explore</h2>
-          <ul>
-            <li><a href="/play">Try it in your browser</a></li>
-            <li><a href="/#learn">Learn with an assistant</a></li>
-            {latest && <li><a href="/benchmarks">Benchmarks</a></li>}
-            <li><a href="/databases-in-rattle">Databases in Rattle</a></li>
-          </ul>
-        </div>
-        <div class="foot-col">
-          <h2>Evidence</h2>
-          <ul>
-            <li><a href="/proofs">What is proved</a></li>
-            <li><a href="/paper">The paper</a></li>
-            <li><a href="/lemmadb-paper.pdf">Paper PDF</a></li>
-            <li><a href="/#theorem">The recovery theorem</a></li>
-          </ul>
-        </div>
-        <div class="foot-col">
-          <h2>Project</h2>
-          <ul>
-            <li><a href="/docs">Documentation</a></li>
-            <li><a href="/notes">Notes</a></li>
-            <li><a href={repository}>GitHub</a></li>
-            <li><a href={contributing}>Contribute</a></li>
-            <li><a href="/llms.txt">llms.txt</a></li>
-            <li><a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a></li>
-          </ul>
-        </div>
+        <p>
+          LemmaDB is open source under the Apache License 2.0, and a research preview. It isn’t affiliated with the
+          PostgreSQL project or with Anthropic.
+        </p>
+        <ul>
+          <li><a href={repository}>GitHub</a></li>
+          <li><a href="/databases-in-rattle">Databases in Rattle</a></li>
+          <li><a href="mailto:hello@lemmadb.com">hello@lemmadb.com</a></li>
+          <li><a href="/llms.txt">llms.txt</a></li>
+        </ul>
       </div>
     </footer>
     <Invite />
@@ -187,7 +152,7 @@ const graph = JSON.stringify({ '@context': 'https://schema.org', '@graph': thing
         const setOpen = (open: boolean) => {
           header.dataset.open = String(open);
           menuBtn.setAttribute('aria-expanded', String(open));
-          menuBtn.textContent = open ? 'Close' : 'Menu';
+          menuBtn.textContent = open ? 'Close' : 'Contents';
         };
         menuBtn.addEventListener('click', () => setOpen(header.dataset.open !== 'true'));
         header.querySelector('.top-nav')?.addEventListener('click', (event) => {

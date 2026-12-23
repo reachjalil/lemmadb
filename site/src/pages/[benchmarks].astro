@@ -142,7 +142,6 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
 <Page title={title} description="How fast LemmaDB commits, reads and starts beside PostgreSQL 18 and SQLite, how much memory it takes, where it loses, and how to measure it again.">
   <div class="wrap">
     <div class="prose head">
-      <p class="kicker">Measurements · PostgreSQL 18 &amp; SQLite comparison</p>
       <h1>{title}</h1>
       <p class="lead">
         LemmaDB does a small part of what PostgreSQL and SQLite do. Here they all do the same few things, and each has its
@@ -165,14 +164,14 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
     </div>
 
     <nav class="jump" aria-label="On this page">
-      <span class="jump-label">On this page</span>
+      <span class="jump-label">Contents:</span>
       <a href="#faster">Summary</a>
       <a href="#commits">Commits</a>
       <a href="#reads">Reads</a>
       <a href="#start">Startup</a>
       <a href="#memory">Memory</a>
       <a href="#size">Size</a>
-      <a href="#how">Methodology</a>
+      <a href="#how">How it was measured</a>
     </nav>
 
     <div class="prose">
@@ -183,7 +182,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         {unsure.length > 0 && `Its lead isn’t certain for ${unsure.map((one) => `${which(one)} beside ${one.other.database}`).join(', ')}, since the rounds of the two databases overlap.`}
       </p>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Versus figure={1} pairs={pairs.map((one) => ({ ...one, name: work[one.mine.work][0], clients: clients(one.mine.clients) }))} />
     </div>
     <div class="prose">
@@ -261,7 +260,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         slow ones show.
       </p>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Spread figure={2} title="How long one insert took, with its commit." rows={[...disk, ...alone('insert')]}>
         One client, on a logarithmic scale. Within a row, the higher it is at a time, the more commits took that long. Under it are a
         dot for the median and a line as far as p99, with a tick at p95.
@@ -274,7 +273,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         through one connection and save the pauses, but each commit would still wait for a flush of its own.
       </p>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Amounts figure={3} title="Commits in a second." rows={['insert', 'transfer'].filter((kind) => kinds.has(kind)).map(speeds)}>
         Longer is better.
       </Amounts>
@@ -287,10 +286,10 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         in a message and answers with another. Inside one program there are none, and what is left is the database’s own work.
       </p>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Spread figure={4} title="How long one read by key took." rows={alone('read')}>One client, on a logarithmic scale as in Figure 2.</Spread>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Amounts figure={5} title="Reads in a second." rows={['read', 'first-ten'].filter((kind) => kinds.has(kind)).map(speeds)}>
         Longer is better.
       </Amounts>
@@ -306,7 +305,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
           : 'No row had been changed yet, which is the best case for a log that is read from its beginning.'}
       </p>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Amounts figure={6} title="Time to the first answer." rows={once}>
         Shorter is better. The median of {it.once[0].open_seconds.length} times. PostgreSQL was killed with its own immediate stop,
         which leaves its files as a kill does. Starting it with nothing includes initdb, which makes those files.
@@ -316,7 +315,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
     <div class="prose">
       <h2 id="memory">Memory</h2>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Amounts figure={7} title="Memory that the program takes." rows={memory}>
         Shorter is better. For PostgreSQL it is the server with all of its processes, and what they share counts once.
       </Amounts>
@@ -331,7 +330,7 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         in the figure.
       </p>
     </div>
-    <div class="figure plate">
+    <div class="figure">
       <Amounts figure={8} title="Size." rows={program}>
         Inside one program, it is a small program with the database in it. PostgreSQL also needs libraries and files that aren’t
         counted, and its source isn’t shown, since it doesn’t come with it.

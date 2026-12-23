@@ -5,48 +5,41 @@ import { repository } from '../lib/repository';
 const most = Math.max(...parts.map((it) => it.proof));
 const ratio = (proof: number, rattle: number) => `${(proof / Math.max(rattle, 1)).toFixed(1)}×`;
 ---
-<figure class="parts-fig plate">
-  <div class="scroll">
-    <table class="parts">
-      <thead>
+<figure>
+  <table class="parts">
+    <thead>
+      <tr>
+        <th scope="col">Part</th>
+        <th scope="col" class="number">Rattle</th>
+        <th scope="col" class="wide">Definitions and proofs</th>
+        <th scope="col" class="number hide-sm">Ratio</th>
+        <th scope="col" class="number">Planted bugs</th>
+      </tr>
+    </thead>
+    <tbody>
+      {parts.map((it) => (
         <tr>
-          <th scope="col">Crate</th>
-          <th scope="col" class="number">Rattle</th>
-          <th scope="col" class="wide">Definitions and proofs</th>
-          <th scope="col" class="number hide-sm">Ratio</th>
-          <th scope="col" class="number">Planted bugs</th>
+          <th scope="row">
+            <a href={`${repository}/tree/main/engine/lemma_${it.name}`}><code>{it.name}</code></a>
+            <span class="soft">{it.what}</span>
+          </th>
+          <td class="number">{count(it.rattle)}</td>
+          <td class="wide"><span class="line"><i style={`width:${((it.proof / most) * 76).toFixed(2)}%`}></i>{count(it.proof)}</span></td>
+          <td class="number soft hide-sm">{ratio(it.proof, it.rattle)}</td>
+          <td class="number">{it.bugs}</td>
         </tr>
-      </thead>
-      <tbody>
-        {parts.map((it) => (
-          <tr>
-            <th scope="row">
-              <a href={`${repository}/tree/main/engine/lemma_${it.name}`}><code>{it.name}</code></a>
-              <span class="soft">{it.what}</span>
-            </th>
-            <td class="number">{count(it.rattle)}</td>
-            <td class="wide">
-              <span class="bar-cell">
-                <span class="track"><i style={`width:${((it.proof / most) * 100).toFixed(2)}%`}></i></span>
-                <span class="val">{count(it.proof)}</span>
-              </span>
-            </td>
-            <td class="number soft hide-sm">{ratio(it.proof, it.rattle)}</td>
-            <td class="number">{it.bugs}</td>
-          </tr>
-        ))}
-      </tbody>
-      <tfoot>
-        <tr>
-          <th scope="row">All 8 engine crates</th>
-          <td class="number">{count(all.rattle)}</td>
-          <td class="wide">{count(all.proof)}</td>
-          <td class="number hide-sm">{ratio(all.proof, all.rattle)}</td>
-          <td class="number">{all.bugs}</td>
-        </tr>
-      </tfoot>
-    </table>
-  </div>
+      ))}
+    </tbody>
+    <tfoot>
+      <tr>
+        <th scope="row">All</th>
+        <td class="number">{count(all.rattle)}</td>
+        <td class="wide">{count(all.proof)}</td>
+        <td class="number hide-sm">{ratio(all.proof, all.rattle)}</td>
+        <td class="number">{all.bugs}</td>
+      </tr>
+    </tfoot>
+  </table>
   <figcaption>
     <b>Figure 2. The engine, part by part.</b> Lines with code in them, counted when this page was built: no comments, empty lines
     or imports. The Rust around the engine has another {count(around)}, and no proof covers those. A planted bug is a mistake put
@@ -55,25 +48,21 @@ const ratio = (proof: number, rattle: number) => `${(proof / Math.max(rattle, 1)
 </figure>
 
 <style>
-  .parts :is(th, td) { padding-block: 0.48rem; }
-  .parts tbody tr { transition: background-color 110ms var(--ease); }
-  .parts tbody tr:hover { background: var(--paper); }
+  .parts thead tr:first-child > * { border-top: 1px solid var(--ink); }
+  .parts :is(th, td) { padding-block: 0.42rem; }
   .parts tbody th { font-weight: 400; }
   .parts tbody th a { text-decoration: none; }
   .parts tbody th a:hover code { color: var(--proof); text-decoration: underline; }
-  .parts thead th { vertical-align: bottom; line-height: 1.25; font-size: 0.84rem; color: var(--soft); }
+  .parts thead th { vertical-align: bottom; line-height: 1.25; font-size: 0.86rem; font-weight: 500; color: var(--soft); }
   .parts code { font-weight: 600; margin-right: 0.5rem; }
   .wide { width: 42%; padding-left: 1rem; }
-  .bar-cell { display: grid; grid-template-columns: 1fr 3.6rem; align-items: center; gap: 0.6rem; }
-  .track { display: block; height: 0.58rem; background: var(--paper); border: 1px solid var(--line); border-radius: 1px; overflow: hidden; }
-  .track i { display: block; height: 100%; min-width: 2px; background: var(--proof); }
-  .val { text-align: right; font-variant-numeric: tabular-nums; }
-  tfoot :is(th, td) { border-top: 1px solid var(--ink); border-bottom: 0; font-weight: 600; padding-top: 0.6rem; }
-  @media (width < 46rem) {
+  .line { white-space: nowrap; }
+  .line i { display: inline-block; margin-right: 0.5rem; height: 0.72rem; min-width: 2px; background: var(--proof); }
+  tfoot :is(th, td) { border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); font-weight: 600; }
+  @media (width < 44rem) {
     .parts { font-size: 0.86rem; }
     .parts tbody .soft, .hide-sm { display: none; }
-    .parts :is(th, td) { padding-right: 0.55rem; }
+    .parts :is(th, td) { padding-right: 0.6rem; }
     .wide { padding-left: 0.4rem; }
-    .bar-cell { grid-template-columns: 1fr 3rem; gap: 0.4rem; }
   }
 </style>

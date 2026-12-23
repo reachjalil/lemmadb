@@ -34,39 +34,61 @@ const told = steps.map((step) => {
   <script is:inline>document.documentElement.classList.add('js');</script>
   <div class="wrap play" data-wasm={wasm}>
     <div class="stack head">
-      <p class="kicker">Interactive workbench · {size} WebAssembly · Runs locally in this tab</p>
       <h1>Try it here</h1>
-      <p class="lead soft">
-        This is the whole database in {size} of WebAssembly: SQL, transactions, the engine and its log. Nothing you type leaves your browser.
+      <p class="lead">
+        This is the whole database in {size} of WebAssembly: SQL, transactions, the engine and its log. It runs in
+        this page, and nothing that you type leaves your browser.
       </p>
     </div>
 
     <div class="bench live">
-      <section class="walk plate" aria-label="A walk in six steps">
-        <div class="walk-top">
+      <section class="walk" aria-label="A walk in six steps">
+        <div class="walk-top small">
           <ol class="stepper" aria-label="Walkthrough progress">
             {steps.map((s, i) => (
-              <li data-step-dot={i} title={`${i + 1}. ${s.title}`}>
-                <span>{i + 1}</span>
-              </li>
+              <li data-step-dot={i} title={`${i + 1}. ${s.title}`}><span>{i + 1}</span></li>
             ))}
           </ol>
-          <span class="kicker" data-target-session>Session A</span>
+          <span class="soft" data-target-session>Session A</span>
         </div>
         <p class="shows" aria-live="polite"></p>
         <h2></h2>
         <p class="asks"></p>
         <pre class="preview" hidden><code></code></pre>
         <p class="actions">
-          <button class="button" type="button" data-does="step" disabled>Run step</button>
-          <button class="button-ghost" type="button" data-does="again">Start over</button>
+          <button class="button" type="button" data-does="step" disabled>Run step 1 of {steps.length}</button>
+          <button class="plain" type="button" data-does="again">Start over</button>
         </p>
       </section>
 
-      <figure class="log plate">
-        <div class="log-head">
-          <span class="kicker">Write-ahead log</span>
-          <span class="small soft" data-commit-count>0 commits</span>
+      {['A', 'B'].map((name) => (
+        <section class="session" aria-label={`Session ${name}`} data-state="idle">
+          <header class="session-head">
+            <h3>Session {name}</h3>
+            <span class="tx-state small" data-tx-state>idle</span>
+          </header>
+          <div class="out" role="log" tabindex="0" aria-label={`What session ${name} said`}></div>
+          <form>
+            <label>
+              <span class="prompt">bank=&gt;</span>
+              <textarea
+                rows="1"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                enterkeyhint="go"
+                aria-label={`SQL for session ${name}`}
+              ></textarea>
+            </label>
+            <button class="plain" type="submit" disabled>Run</button>
+          </form>
+        </section>
+      ))}
+
+      <figure class="log">
+        <div class="log-head small soft">
+          <span>The log</span>
+          <span data-commit-count>0 commits</span>
         </div>
         <div class="commits-wrap">
           <div class="commits" aria-hidden="true"></div>
@@ -81,42 +103,16 @@ const told = steps.map((step) => {
           <span class="found" aria-live="polite"></span>
         </p>
         <figcaption>
-          <b>The log.</b> Each block is a commit, proportional to its bytes. Click any block or drag the slider to cut the log—even
-          mid-commit—then kill and inspect both sessions.
+          <b>The log.</b> Each block is a commit, as wide as its bytes. Click any block or drag the slider to stop it
+          anywhere, also in the middle of a commit, and look at the tables again.
         </figcaption>
       </figure>
-
-      {['A', 'B'].map((name) => (
-        <section class="session" aria-label={`Session ${name}`} data-state="idle">
-          <header class="session-head">
-            <h3>Session {name}</h3>
-            <span class="tx-state" data-tx-state>idle</span>
-          </header>
-          <div class="out" role="log" tabindex="0" aria-label={`What session ${name} said`}></div>
-          <form>
-            <label>
-              <span class="prompt">bank=&gt;</span>
-              <textarea
-                rows="1"
-                spellcheck="false"
-                autocapitalize="off"
-                autocomplete="off"
-                enterkeyhint="go"
-                placeholder="Type SQL, press Enter…"
-                aria-label={`SQL for session ${name}`}
-              ></textarea>
-            </label>
-            <button class="run-btn" type="submit" disabled>Run</button>
-          </form>
-        </section>
-      ))}
     </div>
-    <p class="keys-hint live small soft">Keyboard: <code>Enter</code> runs SQL · <code>Shift+Enter</code> adds a line · <code>↑</code> / <code>↓</code> recalls history.</p>
+    <p class="keys-hint live small soft"><code>Enter</code> runs SQL · <code>Shift+Enter</code> adds a line · <code>↑</code> / <code>↓</code> recalls history.</p>
 
     <ol class="told">
-      {told.map((step, i) => (
+      {told.map((step) => (
         <li>
-          <p class="kicker">Step {i + 1} of {told.length}</p>
           <h2>{step.title}</h2>
           <p>{step.asks}</p>
           <div class="out" set:html={step.html} />
@@ -138,198 +134,70 @@ const told = steps.map((step) => {
 
 <style is:global>
   .js .play .told, html:not(.js) .play .live { display: none; }
-  .play { padding-top: clamp(1.8rem, 4vw, 3rem); }
+  .play { padding-top: clamp(1.5rem, 3.5vw, 2.5rem); }
   .play .head { max-width: 46rem; }
   .play .head > * + * { margin-top: 0.65rem; }
   .play [hidden] { display: none; }
-  .play .bench { display: grid; gap: 1.25rem 1.5rem; margin-top: 1.8rem; }
+  .play .bench { display: grid; gap: 1.5rem 2.2rem; margin-top: 1.8rem; }
+  .play .plain {
+    font: inherit;
+    background: none;
+    border: 0;
+    padding: 0.45rem 0;
+    color: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--proof);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
+  }
+  .play .plain:hover:not(:disabled) { color: var(--proof); }
+  .play .button { font: inherit; }
   .play button:disabled { opacity: 0.45; cursor: default; }
 
-  @media (width >= 58rem) {
+  @media (width >= 56rem) {
     .play .bench { grid-template-columns: 1fr 1fr; }
     .play .log { grid-area: 1 / 2; }
+    .play .walk { min-height: 15rem; }
   }
 
-  /* Walkthrough card */
-  .play .walk { display: flex; flex-direction: column; gap: 0.65rem; }
-  .play .walk-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding-bottom: 0.65rem;
-    border-bottom: 1px solid var(--line);
-  }
-  .play .stepper {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    list-style: none;
-    padding: 0;
-  }
-  .play .stepper li {
-    width: 1.55rem;
-    height: 1.55rem;
-    display: grid;
-    place-items: center;
-    font: 0.72rem/1 var(--mono);
-    border: 1px solid var(--line-strong);
-    border-radius: 2px;
-    color: var(--soft);
-    background: var(--paper);
-    transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
-  }
-  .play .stepper li[data-status='done'] {
-    background: var(--proof-wash);
-    border-color: var(--proof);
-    color: var(--proof);
-    font-weight: 600;
-  }
+  /* Walkthrough */
+  .play .walk { padding-block: 1rem 0; border-top: 1px solid var(--ink); display: flex; flex-direction: column; gap: 0.55rem; }
+  .play .walk-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+  .play .stepper { display: flex; align-items: baseline; gap: 0.55rem; list-style: none; padding: 0; font-variant-numeric: tabular-nums; }
+  .play .stepper li { color: var(--soft); }
+  .play .stepper li[data-status='done'] { color: var(--proof); }
   .play .stepper li[data-status='current'] {
-    background: var(--ink);
-    border-color: var(--ink);
-    color: var(--paper);
-    font-weight: 600;
-  }
-  .play .walk h2 { font-size: 1.28rem; }
-  .play .shows:not(:empty) {
-    padding: 0.55rem 0.75rem;
-    border-left: 2px solid var(--proof);
-    background: var(--proof-wash);
     color: var(--ink);
-    font-size: 0.9rem;
-    line-height: 1.48;
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--proof);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.2em;
   }
-  .play .preview {
-    font-size: 0.74rem;
-    line-height: 1.5;
-    padding: 0.55rem 0.75rem;
-    background: var(--paper);
-    max-height: 7.5rem;
-    overflow: auto;
+  .play .walk h2 { font-size: 1.24rem; }
+  .play .shows:not(:empty) {
+    border-left: 2px solid var(--proof);
+    padding-left: 0.8rem;
+    font-size: 0.94rem;
+    margin-block: 0.15rem 0.25rem;
   }
-  .play .walk .actions { margin-top: auto; padding-top: 0.35rem; }
-
-  /* Log card */
-  .play .log { display: flex; flex-direction: column; gap: 0.75rem; }
-  .play .log-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.6rem;
-    padding-bottom: 0.65rem;
-    border-bottom: 1px solid var(--line);
-  }
-  .play .commits-wrap {
-    position: relative;
-    background: var(--paper);
-    border: 1px solid var(--line);
-    border-radius: 2px;
-    padding: 0.3rem;
-  }
-  .play .commits { display: flex; gap: 2px; height: 2.15rem; }
-  .play .commits button,
-  .play .commits i {
-    border: 0;
-    padding: 0;
-    min-width: 3px;
-    border-radius: 1px;
-  }
-  .play .commits .seg-block {
-    display: flex;
-    height: 100%;
-    cursor: pointer;
-    position: relative;
-    overflow: hidden;
-    background: none;
-  }
-  .play .commits .seg-block i { height: 100%; display: block; }
-  .play .commits .seg-block .seg-label {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    font: 600 0.66rem/1 var(--mono);
-    color: var(--paper);
-    pointer-events: none;
-    overflow: hidden;
-  }
-  .play .commits .whole { background: var(--proof); opacity: 0.88; }
-  .play .commits .torn { background: var(--lost); }
-  .play .commits .never { background: var(--line); }
-  .play .commits .empty-log {
-    flex: 1;
-    display: grid;
-    place-items: center;
-    font: 0.72rem/1 var(--mono);
-    color: var(--soft);
-  }
-  .play .log-needle {
-    position: absolute;
-    top: -3px;
-    bottom: -3px;
-    width: 2px;
-    margin-left: -1px;
-    background: var(--lost);
-    pointer-events: none;
-  }
-  .play .log label { display: grid; gap: 0.3rem; font-size: 0.94rem; }
-  .play .log output { font-family: var(--mono); font-size: 0.9em; font-variant-numeric: tabular-nums; font-weight: 600; }
-  .play .log input { width: 100%; accent-color: var(--proof); margin: 0; height: 1.5rem; cursor: pointer; }
-  .play .log .actions { align-items: center; }
-  .play .kill-btn[data-cutting='true'] { background: var(--lost); border-color: var(--lost); color: var(--paper); }
-  .play .found { flex: 1 1 16rem; font-size: 0.9rem; color: var(--soft); }
-  .play .log figcaption { margin-top: auto; padding-top: 0.65rem; border-top: 1px solid var(--line); }
+  .play .preview { font-size: 0.74rem; line-height: 1.5; padding: 0.6rem 0.8rem; max-height: 7.2rem; overflow: auto; }
+  .play .walk .actions { margin-top: auto; padding-top: 0.3rem; }
 
   /* Sessions */
-  .play .session {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--line);
-    border-top: 2px solid var(--ink);
-    border-radius: 2px;
-    background: var(--paper-2);
-    overflow: hidden;
-    box-shadow: var(--shadow);
-  }
+  .play .session { min-width: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); padding-top: 0.6rem; }
   .play .session[data-state='open'] { border-top-color: var(--proof); }
   .play .session[data-state='failed'] { border-top-color: var(--lost); }
-  .play .session-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.6rem;
-    padding: 0.55rem 0.95rem;
-    border-bottom: 1px solid var(--line);
-    background: var(--paper-2);
-  }
-  .play .session-head h3 { font-size: 0.96rem; font-weight: 600; }
-  .play .tx-state {
-    font: 0.7rem/1 var(--mono);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    padding: 0.24rem 0.48rem;
-    border-radius: 2px;
-    border: 1px solid var(--line);
-    color: var(--soft);
-    background: var(--paper);
-  }
-  .play .session[data-state='open'] .tx-state {
-    border-color: var(--proof);
-    background: var(--proof-wash);
-    color: var(--proof);
-  }
-  .play .session[data-state='failed'] .tx-state {
-    border-color: var(--lost);
-    background: var(--lost-wash);
-    color: var(--lost);
-  }
-
-  .play .out { background: var(--paper); padding: 0.9rem 1rem; font: 0.76rem/1.55 var(--mono); overflow: auto; }
-  .play .session .out { height: clamp(15rem, 100vh - 36rem, 25rem); overscroll-behavior: contain; }
-  .play .out pre { background: none; border: 0; padding: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .play .session-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; padding-bottom: 0.4rem; }
+  .play .session h3 { font-size: 1rem; }
+  .play .tx-state { color: var(--soft); font-style: italic; }
+  .play .session[data-state='open'] .tx-state { color: var(--proof); font-style: normal; font-weight: 500; }
+  .play .session[data-state='failed'] .tx-state { color: var(--lost); font-style: normal; font-weight: 500; }
+  .play .out { background: var(--wash); padding: 0.85rem 1rem; font: 0.76rem/1.55 var(--mono); overflow: auto; }
+  /* On most screens all of it is in view at once. */
+  .play .session .out { height: clamp(14rem, 100vh - 37rem, 25rem); overscroll-behavior: contain; }
+  .play .out pre { background: none; padding: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
   .play .out .asked { margin-top: 0.75rem; }
   .play .out .asked:first-child { margin-top: 0; }
   .play .prompt { color: var(--soft); user-select: none; }
@@ -339,36 +207,57 @@ const told = steps.map((step) => {
   .play .out :is(th, td) { padding: 0.08rem 1.6rem 0.08rem 0; }
   .play .out tbody tr:last-child td { border-bottom: 0; }
   .play .killed { color: var(--lost); margin-top: 0.75rem; padding-top: 0.6rem; border-top: 1px dashed var(--lost); }
-  .play form {
-    display: flex;
-    gap: 0.6rem;
-    align-items: center;
-    border-top: 1px solid var(--line);
-    padding: 0.2rem 0.55rem 0.2rem 0.95rem;
-    background: var(--wash);
-  }
-  .play form label { flex: 1; min-width: 0; display: flex; gap: 0.5rem; font: 0.78rem/1.6 var(--mono); padding-block: 0.5rem; }
-  .play textarea { flex: 1; min-width: 0; font: inherit; color: inherit; background: none; border: 0; padding: 0; resize: none; field-sizing: content; max-height: 10rem; }
-  .play textarea::placeholder { color: var(--soft); opacity: 0.7; }
+  .play form { display: flex; gap: 0.8rem; align-items: start; border-bottom: 1px solid var(--ink); padding: 0.15rem 0 0.15rem 1rem; background: var(--wash); }
+  .play form label { flex: 1; min-width: 0; display: flex; gap: 0.5rem; font: 0.78rem/1.6 var(--mono); padding-block: 0.55rem; }
+  .play textarea { flex: 1; min-width: 0; font: inherit; color: inherit; background: none; border: 0; padding: 0; resize: none; field-sizing: content; max-height: 12rem; }
   .play textarea:focus { outline: 0; }
-  .play form:focus-within { box-shadow: inset 0 0 0 1.5px var(--proof); }
-  .play .run-btn {
-    font: 0.74rem/1 var(--mono);
-    background: var(--paper);
-    color: var(--ink);
-    border: 1px solid var(--line-strong);
-    border-radius: 2px;
-    padding: 0.42rem 0.72rem;
-    cursor: pointer;
-    transition: border-color 120ms var(--ease), color 120ms var(--ease), background-color 120ms var(--ease);
-  }
-  .play .run-btn:hover:not(:disabled) { border-color: var(--proof); color: var(--proof); background: var(--proof-wash); }
+  .play form:focus-within { outline: 2px solid var(--proof); outline-offset: 1px; }
+  .play form .plain { padding: 0.4rem 1rem 0.4rem 0; font-size: 0.92rem; }
   @media (width < 40rem) { .play textarea { font-size: 16px; } }
-  .play .keys-hint { margin-top: 0.75rem; }
+  .play .keys-hint { margin-top: 0.8rem; }
+
+  /* Log */
+  .play .log { padding-top: 1rem; border-top: 1px solid var(--ink); }
+  .play .log-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.55rem; }
+  .play .commits-wrap { position: relative; }
+  .play .commits { display: flex; gap: 2px; height: 1.9rem; }
+  .play .commits .seg-block {
+    display: flex;
+    height: 100%;
+    min-width: 2px;
+    border: 0;
+    padding: 0;
+    background: none;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+  }
+  .play .commits .seg-block i { height: 100%; display: block; min-width: 2px; }
+  .play .commits .seg-block .seg-label {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    font: 600 0.64rem/1 var(--mono);
+    color: var(--paper);
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .play .commits .whole { background: var(--proof); opacity: 0.85; }
+  .play .commits .torn { background: var(--lost); }
+  .play .commits .never { background: var(--line); }
+  .play .commits .empty-log { flex: 1; display: grid; place-items: center; font-size: 0.84rem; color: var(--soft); border: 1px dashed var(--line); }
+  .play .log-needle { position: absolute; top: -3px; bottom: -3px; width: 1.5px; margin-left: -0.75px; background: var(--lost); pointer-events: none; }
+  .play .log label { display: grid; gap: 0.35rem; margin-top: 0.8rem; font-size: 0.95rem; }
+  .play .log output { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .play .log input { width: 100%; accent-color: var(--proof); margin: 0; height: 1.5rem; cursor: pointer; }
+  .play .log .actions { margin-top: 0.7rem; align-items: center; }
+  .play .kill-btn[data-cutting='true'] { background: var(--lost); color: var(--paper); }
+  .play .found { flex: 1 1 18rem; font-size: 0.95rem; }
 
   .play .told { list-style: none; padding: 0; margin-top: 2rem; max-width: var(--measure); }
-  .play .told li { margin-top: 2.4rem; padding-top: 1.4rem; border-top: 1px solid var(--line); }
-  .play .told li > * + * { margin-top: 0.65rem; }
+  .play .told li { margin-top: 2.2rem; }
+  .play .told li > * + * { margin-top: 0.6rem; }
   .play .told h2 { font-size: 1.25rem; }
 </style>
 

@@ -5,10 +5,9 @@ import { contributing, repository } from '../lib/repository';
 ---
 <aside class="invite noprint" aria-label="Help LemmaDB" hidden>
   <button type="button" aria-label="Close">×</button>
-  <p class="kicker">Open source · Apache 2.0</p>
-  <p class="title">Try to break it, or star the repo</p>
-  <p class="small soft">A star helps others find LemmaDB. Even better: make it lose a committed row and tell us how.</p>
-  <p class="actions"><a class="button" href={repository}>Star on GitHub</a> <a href={contributing}>Contribute</a></p>
+  <p class="title">LemmaDB is open source</p>
+  <p>A star helps others find it. Or make it lose a committed row, and tell us how.</p>
+  <p class="actions"><a class="button" href={repository}>Star it on GitHub</a> <a href={contributing}>Contribute</a></p>
 </aside>
 
 <script>
@@ -34,33 +33,8 @@ import { contributing, repository } from '../lib/repository';
 </script>
 
 <style>
-  .invite {
-    position: fixed;
-    right: 1.25rem;
-    bottom: 1.25rem;
-    z-index: 30;
-    width: min(22rem, calc(100vw - 2.5rem));
-    background: var(--paper);
-    border: 1px solid var(--line-strong);
-    border-top: 2px solid var(--ink);
-    border-radius: 2px;
-    padding: 1rem 1.2rem 1.15rem;
-    box-shadow: var(--shadow-float);
-  }
-  .invite > p + p { margin-top: 0.45rem; }
-  .invite .actions { margin-top: 0.85rem; }
-  .title { font-weight: 600; font-size: 1rem; padding-right: 2rem; color: var(--ink); }
-  .invite > button {
-    position: absolute;
-    right: 0.45rem;
-    top: 0.45rem;
-    width: 1.9rem;
-    height: 1.9rem;
-    border: 0;
-    background: none;
-    color: var(--soft);
-    font: 1.25rem/1 var(--text);
-    cursor: pointer;
-  }
-  .invite > button:hover { color: var(--ink); }
+  .invite { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 3; width: min(21rem, calc(100vw - 2.5rem)); background: var(--paper); border: 1px solid var(--ink); padding: 1rem 1.1rem 1.1rem; }
+  .invite > p + p { margin-top: 0.6rem; }
+  .title { font-weight: 600; padding-right: 2rem; }
+  .invite > button { position: absolute; right: 0.4rem; top: 0.4rem; width: 2rem; height: 2rem; border: 0; background: none; color: inherit; font: 1.3rem/1 var(--text); cursor: pointer; }
 </style>

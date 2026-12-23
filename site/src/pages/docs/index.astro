@@ -5,44 +5,19 @@ import { grouped } from '../../lib/docs';
 const description = 'How to install LemmaDB, use it, check its proofs and change it.';
 ---
 <Docs title="Documentation" description={description}>
-  <div class="doc-directory">
-    {grouped.map(({ part, pages }) => (
-      <section class="doc-group">
-        <h2>{part}</h2>
-        <div class="doc-grid">
-          {pages.map((doc) => (
-            <a class="doc-card" href={`/docs/${doc.id}`}>
-              <h3>{doc.data.title} <span aria-hidden="true">→</span></h3>
-              <p>{doc.data.description}</p>
-            </a>
-          ))}
-        </div>
-      </section>
-    ))}
-  </div>
+  {grouped.map(({ part, pages }) => (
+    <h2>{part}</h2>
+    <dl>
+      {pages.map((doc) => (
+        <dt><a href={`/docs/${doc.id}`}>{doc.data.title}</a></dt>
+        <dd>{doc.data.description}</dd>
+      ))}
+    </dl>
+  ))}
 </Docs>
 
 <style>
-  .doc-directory { margin-top: 2rem; display: grid; gap: 2.4rem; }
-  .doc-group h2 { margin-top: 0; margin-bottom: 0.9rem; font-size: 1.22rem; }
-  .doc-grid { display: grid; gap: 0.9rem; }
-  @media (width >= 44rem) { .doc-grid { grid-template-columns: 1fr 1fr; } }
-  .doc-card {
-    display: grid;
-    gap: 0.35rem;
-    align-content: start;
-    text-decoration: none;
-    background: var(--paper-2);
-    border: 1px solid var(--line);
-    border-top: 2px solid var(--line-strong);
-    border-radius: 2px;
-    padding: 0.95rem 1.05rem;
-    transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
-  }
-  .doc-card:hover { border-color: var(--proof); border-top-color: var(--proof); background: var(--paper); color: inherit; }
-  .doc-card h3 { font-size: 1.02rem; font-weight: 600; color: var(--ink); display: flex; justify-content: space-between; gap: 0.5rem; }
-  .doc-card h3 span { color: var(--soft); transition: transform 140ms var(--ease), color 140ms var(--ease); }
-  .doc-card:hover h3 { color: var(--proof); }
-  .doc-card:hover h3 span { color: var(--proof); transform: translateX(2px); }
-  .doc-card p { font-size: 0.88rem; line-height: 1.48; color: var(--soft); }
+  dt { font-weight: 600; }
+  dd { margin: 0; color: var(--soft); }
+  dd + dt { margin-top: 0.85rem; }
 </style>

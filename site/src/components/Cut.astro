@@ -23,20 +23,17 @@ const bo = now.rows.find((r) => r.name === 'Bo')?.balance;
 const sum = now.rows.length ? now.rows.reduce((a, r) => a + r.balance, 0) : undefined;
 ---
 <figure
-  class="cut plate"
+  class="cut"
   data-wasm={wasm}
   data-ends={history.commits.map((it) => it.end).join(' ')}
   data-total={total}
 >
-  <div class="cut-head">
-    <div class="cut-title">
-      <span class="kicker">Figure 1 · Live WebAssembly engine</span>
-      <span class="cut-meta">{history.commits.length} commits · {total} bytes on disk</span>
-    </div>
+  <div class="cut-legend">
+    <span class="small soft">{history.commits.length} commits, {total} bytes</span>
     <ul class="legend" aria-label="Byte states">
-      <li><i class="swatch kept"></i>Kept</li>
-      <li><i class="swatch torn"></i>Torn (dropped)</li>
-      <li><i class="swatch never"></i>Unwritten</li>
+      <li><i class="swatch kept"></i>kept</li>
+      <li><i class="swatch torn"></i>torn (dropped)</li>
+      <li><i class="swatch never"></i>unwritten</li>
     </ul>
   </div>
 
@@ -55,7 +52,7 @@ const sum = now.rows.length ? now.rows.reduce((a, r) => a + r.balance, 0) : unde
             data-mid={mid}
             title={`Commit ${c.index + 1}: ${c.says} (bytes ${c.start}–${c.end})`}
           >
-            <span class="seg-n">C{c.index + 1}</span>
+            <span class="seg-n">{c.index + 1}.</span>
             <span class="seg-says">{c.says}</span>
           </button>
         );
@@ -64,57 +61,58 @@ const sum = now.rows.length ? now.rows.reduce((a, r) => a + r.balance, 0) : unde
     <div class="needle" style={`left:${((at / total) * 100).toFixed(3)}%`} aria-hidden="true"></div>
   </div>
 
-  <div class="bytes-frame">
-    <div class="bytes" aria-hidden="true">
-      {history.bytes.map((byte, i) => (
-        <i
-          data-c={commitOf(i)}
-          data-cut={i === at - 1 ? 'true' : undefined}
-          class={i < now.good ? 'kept' : i < at ? 'torn' : 'never'}
-        >{hex(byte)}</i>
-      ))}
-    </div>
+  <div class="bytes" aria-hidden="true">
+    {history.bytes.map((byte, i) => (
+      <i
+        data-c={commitOf(i)}
+        data-cut={i === at - 1 ? 'true' : undefined}
+        class={i < now.good ? 'kept' : i < at ? 'torn' : 'never'}
+      >{hex(byte)}</i>
+    ))}
   </div>
 
   <div class="controls">
     <label class="slide">
       <span class="slide-row">
-        <span>Kill the program after byte <output>{at}</output> of {total}</span>
+        <span>The program is killed after byte <output>{at}</output> of {total}</span>
         <span class="nudge" role="group" aria-label="Step one byte">
-          <button type="button" data-step="-1" aria-label="Previous byte">−1 B</button>
-          <button type="button" data-step="1" aria-label="Next byte">+1 B</button>
+          <button type="button" data-step="-1" aria-label="Previous byte">−1 byte</button>
+          <span class="soft" aria-hidden="true">·</span>
+          <button type="button" data-step="1" aria-label="Next byte">+1 byte</button>
         </span>
       </span>
       <input type="range" min="0" max={total} value={at} aria-describedby="cut-says" />
     </label>
-    <div class="presets" role="group" aria-label="Jump to crash point">
-      <span class="kicker">Jump to</span>
-      <button type="button" data-jump="0">Empty log</button>
-      <button type="button" data-jump={cleanBoundary}>Clean boundary</button>
-      <button type="button" data-jump={midCommit3}>Mid-transfer crash</button>
-      <button type="button" data-jump={total}>Full log</button>
-    </div>
+    <p class="presets small" role="group" aria-label="Jump to crash point">
+      <i class="soft">Jump to:</i>
+      <button type="button" data-jump="0">empty log</button>
+      <span class="soft" aria-hidden="true">·</span>
+      <button type="button" data-jump={cleanBoundary}>clean boundary</button>
+      <span class="soft" aria-hidden="true">·</span>
+      <button type="button" data-jump={midCommit3}>mid-transfer</button>
+      <span class="soft" aria-hidden="true">·</span>
+      <button type="button" data-jump={total}>full log</button>
+    </p>
   </div>
 
   <div class="after">
     <div class="ledger">
       <table>
-        <caption>Recovered accounts</caption>
+        <caption>What recovery gives back</caption>
         <tbody>
           <tr><th scope="row">Ada</th><td class="number" data-who="Ada">{ada ?? '–'}</td></tr>
           <tr><th scope="row">Bo</th><td class="number" data-who="Bo">{bo ?? '–'}</td></tr>
           <tr><th scope="row">Together</th><td class="number" data-who="all">{sum ?? '–'}</td></tr>
         </tbody>
       </table>
-      <p class="invariant" data-state={sum !== undefined ? 'ok' : 'empty'}>
+      <p class="invariant small" data-state={sum !== undefined ? 'ok' : 'empty'}>
         <span class="box full" aria-hidden="true"></span>
         <span data-invariant>{sum !== undefined ? `Total conserved (${sum})` : 'No accounts committed yet'}</span>
       </p>
     </div>
     <div class="verdict">
-      <p class="verdict-kicker" data-summary>
-        {history.commits.filter((c) => c.end <= now.good).length} of {history.commits.length} commits intact
-        {at - now.good > 0 ? ` · ${at - now.good} torn bytes discarded` : ' · 0 torn bytes'}
+      <p class="small" data-summary>
+        {history.commits.filter((c) => c.end <= now.good).length} of {history.commits.length} commits whole{at - now.good > 0 ? `, ${at - now.good} torn bytes dropped` : ''}.
       </p>
       <p id="cut-says" aria-live="polite">{describe(history.commits, at, now.good)}</p>
     </div>
@@ -122,220 +120,164 @@ const sum = now.rows.length ? now.rows.reduce((a, r) => a + r.balance, 0) : unde
 
   <figcaption>
     <b>Figure 1. A log you can stop at any byte.</b> These are the {total} bytes that the engine wrote for four commits.
-    Drag the slider, click any commit or hex byte, or use the arrow keys. The engine recovers here, in your browser, from
-    whatever bytes survived.
+    Drag the slider, click any commit or byte, or press an arrow key. The engine recovers here, in your browser, from
+    what is left.
   </figcaption>
 </figure>
 
 <style>
-  .cut { --cell: 1.44rem; }
-  .cut-head {
+  .cut {
+    --cell: 1.32rem;
+    border-top: 1px solid var(--ink);
+    padding-top: 0.9rem;
+  }
+  .cut-legend {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: 0.4rem 1.2rem;
-    padding-bottom: 0.85rem;
-    border-bottom: 1px solid var(--line);
-    margin-bottom: 0.9rem;
+    gap: 0.3rem 1.2rem;
+    margin-bottom: 0.65rem;
   }
-  .cut-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.9rem; }
-  .cut-meta { font-size: 0.86rem; color: var(--soft); font-variant-numeric: tabular-nums; }
   .legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem 1rem;
+    gap: 0.3rem 1rem;
     list-style: none;
     padding: 0;
-    font-size: 0.8rem;
+    font-size: 0.84rem;
     color: var(--soft);
   }
-  .legend li { display: inline-flex; align-items: center; gap: 0.38rem; }
-  .swatch {
-    display: inline-block;
-    width: 0.72rem;
-    height: 0.72rem;
-    border-radius: 1px;
-    border: 1px solid var(--line-strong);
-  }
+  .legend li { display: inline-flex; align-items: center; gap: 0.35rem; }
+  .swatch { display: inline-block; width: 0.68rem; height: 0.68rem; border: 1px solid var(--line); }
   .swatch.kept { background: var(--proof-wash); border-color: var(--proof); }
   .swatch.torn { background: var(--lost-wash); border-color: var(--lost); }
   .swatch.never { background: var(--paper); border-style: dashed; }
 
-  /* Commit tape */
-  .tape-wrap { position: relative; margin-bottom: 0.65rem; }
-  .tape { display: flex; gap: 3px; }
+  /* Proportional commit tape */
+  .tape-wrap { position: relative; margin-bottom: 0.5rem; }
+  .tape { display: flex; gap: 2px; }
   .seg {
     min-width: 0;
     display: flex;
     align-items: baseline;
-    gap: 0.35rem;
-    padding: 0.34rem 0.48rem;
-    border: 1px solid var(--line);
-    border-radius: 2px;
-    background: var(--paper);
+    gap: 0.28rem;
+    padding: 0.24rem 0.42rem;
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    background: none;
     color: var(--soft);
-    font: 0.72rem/1.25 var(--mono);
+    font: 0.8rem/1.3 var(--text);
     text-align: left;
     cursor: pointer;
     overflow: hidden;
-    transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
   }
-  .seg:hover { border-color: var(--ink); color: var(--ink); }
-  .seg.kept { background: var(--proof-wash); border-color: var(--proof-line); color: var(--proof); }
-  .seg.torn { background: var(--lost-wash); border-color: var(--lost-line); color: var(--lost); }
-  .seg.never { background: var(--paper); border-style: dashed; color: var(--soft); opacity: 0.75; }
-  .seg-n { font-weight: 600; flex-shrink: 0; }
-  .seg-says {
-    font-family: var(--text);
-    font-size: 0.78rem;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  .seg:hover { color: var(--ink); border-color: var(--ink); }
+  .seg.kept { background: var(--proof-wash); border-color: color-mix(in oklab, var(--proof) 45%, transparent); color: var(--proof); }
+  .seg.torn { background: var(--lost-wash); border-color: color-mix(in oklab, var(--lost) 45%, transparent); color: var(--lost); }
+  .seg.never { border-style: dashed; opacity: 0.72; }
+  .seg-n { font-variant-numeric: tabular-nums; font-weight: 600; flex-shrink: 0; }
+  .seg-says { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .needle {
     position: absolute;
     top: -3px;
     bottom: -3px;
-    width: 2px;
-    margin-left: -1px;
+    width: 1.5px;
+    margin-left: -0.75px;
     background: var(--lost);
     pointer-events: none;
-    transition: left 60ms linear;
   }
   .needle::before {
     content: '';
     position: absolute;
     top: -3px;
-    left: -3px;
-    width: 8px;
-    height: 8px;
+    left: -2.75px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: var(--lost);
   }
 
-  /* Hex dump */
-  .bytes-frame {
-    background: var(--paper);
-    border: 1px solid var(--line);
-    border-radius: 2px;
-    padding: 0.45rem;
-  }
+  /* Byte grid */
   .bytes {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(var(--cell), 1fr));
-    gap: 1px;
-    font: 0.65rem/1.95 var(--mono);
+    font: 0.62rem/1.95 var(--mono);
   }
-  .bytes i {
-    position: relative;
-    font-style: normal;
-    text-align: center;
-    cursor: pointer;
-    border-radius: 1px;
-    transition: background-color 80ms linear;
-  }
+  .bytes i { position: relative; font-style: normal; text-align: center; cursor: pointer; }
   .bytes i:hover { outline: 1px solid var(--ink); z-index: 1; }
   .bytes i[data-cut='true']::after {
     content: '';
     position: absolute;
-    top: -1px;
-    bottom: -1px;
-    right: -1px;
+    top: 0;
+    bottom: 0;
+    right: 0;
     width: 2px;
     background: var(--lost);
     z-index: 2;
   }
   .kept { background: var(--proof-wash); color: var(--proof); }
   .kept[data-c='1'], .kept[data-c='3'] { background: color-mix(in oklab, var(--proof-wash), var(--proof) 14%); }
-  .torn { background: var(--lost-wash); color: var(--lost); font-weight: 600; }
-  .never { color: var(--soft); opacity: 0.4; }
+  .torn { background: var(--lost-wash); color: var(--lost); }
+  .never { color: var(--soft); opacity: 0.42; }
 
   /* Controls */
-  .controls { margin-top: 1rem; display: grid; gap: 0.65rem; }
-  .slide { display: grid; gap: 0.35rem; font-size: 0.94rem; }
-  .slide-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 1rem; }
-  output { font-family: var(--mono); font-size: 0.9em; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
+  .controls { margin-top: 0.9rem; display: grid; gap: 0.35rem; }
+  .slide { display: grid; gap: 0.3rem; font-size: 0.95rem; }
+  .slide-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.3rem 1rem; }
+  output { font-variant-numeric: tabular-nums; font-weight: 600; }
   input[type='range'] { width: 100%; accent-color: var(--proof); margin: 0; height: 1.5rem; cursor: pointer; }
-  .nudge, .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+  .nudge, .presets { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; }
   .nudge button, .presets button {
-    font: 0.74rem/1 var(--mono);
-    color: var(--ink);
-    background: var(--paper);
-    border: 1px solid var(--line-strong);
-    border-radius: 2px;
-    padding: 0.34rem 0.56rem;
+    font: inherit;
+    font-size: 0.86rem;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
     cursor: pointer;
-    transition: border-color 120ms var(--ease), color 120ms var(--ease), background-color 120ms var(--ease);
+    text-decoration: underline;
+    text-decoration-color: var(--line);
+    text-underline-offset: 0.18em;
   }
-  .nudge button:hover:not(:disabled), .presets button:hover,
-  .presets button[aria-pressed='true'] {
-    border-color: var(--proof);
-    color: var(--proof);
-    background: var(--proof-wash);
-  }
-  .nudge button:disabled { opacity: 0.4; cursor: default; }
-  .presets .kicker { margin-right: 0.25rem; }
+  .nudge button:hover:not(:disabled), .presets button:hover { color: var(--proof); text-decoration-color: var(--proof); }
+  .presets button[aria-pressed='true'] { color: var(--proof); font-weight: 600; text-decoration-color: var(--proof); }
+  .nudge button:disabled { opacity: 0.4; cursor: default; text-decoration: none; }
 
-  /* Recovery readout */
+  /* Recovery ledger */
   .after {
     display: grid;
-    grid-template-columns: minmax(12rem, 14.5rem) 1fr;
-    gap: 1.25rem 2rem;
+    grid-template-columns: 11.5rem 1fr;
+    gap: 1.6rem;
     align-items: start;
-    margin-top: 1.05rem;
-    padding-top: 1rem;
+    margin-top: 0.9rem;
+    padding-top: 0.8rem;
+    padding-bottom: 0.95rem;
     border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
     min-height: 8.6rem;
   }
-  .ledger {
-    background: var(--paper);
-    border: 1px solid var(--line);
-    border-radius: 2px;
-    padding: 0.65rem 0.85rem;
-  }
-  caption {
-    text-align: left;
-    font: 0.7rem/1.3 var(--mono);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--soft);
-    padding-bottom: 0.35rem;
-  }
+  caption { text-align: left; font-size: 0.86rem; color: var(--soft); padding-bottom: 0.2rem; }
   .after th { font-weight: 400; }
-  .after :is(th, td) { padding-block: 0.24rem; font-size: 0.92rem; }
+  .after :is(th, td) { padding-block: 0.22rem; }
   .after tr:last-child :is(th, td) { border-bottom: 0; font-weight: 600; }
   .invariant {
-    margin-top: 0.5rem;
-    padding-top: 0.45rem;
-    border-top: 1px solid var(--line);
+    margin-top: 0.45rem;
     display: flex;
-    align-items: center;
-    gap: 0.42rem;
-    font: 0.72rem/1.35 var(--mono);
+    align-items: baseline;
+    gap: 0.4rem;
     color: var(--proof);
   }
   .invariant[data-state='empty'] { color: var(--soft); }
   .invariant[data-state='empty'] .box { border-color: var(--soft); background: transparent; }
+  .verdict { display: grid; gap: 0.35rem; }
+  .verdict [data-summary] { font-weight: 600; }
+  .after #cut-says { font-size: 0.95rem; }
 
-  .verdict { display: grid; gap: 0.45rem; padding-top: 0.1rem; }
-  .verdict-kicker {
-    font: 0.76rem/1.35 var(--mono);
-    color: var(--ink);
-    font-weight: 600;
-  }
-  .after #cut-says { font-size: 0.96rem; line-height: 1.55; color: var(--soft); }
-
-  figcaption {
-    margin-top: 1rem;
-    padding-top: 0.8rem;
-    border-top: 1px solid var(--line);
-  }
-
-  @media (width < 42rem) {
-    .cut { --cell: 1.24rem; }
+  @media (width < 40rem) {
     .seg-says { display: none; }
-    .after { grid-template-columns: 1fr; min-height: 13rem; }
+    .after { grid-template-columns: 1fr; gap: 0.8rem; min-height: 13.5rem; }
   }
 </style>
 

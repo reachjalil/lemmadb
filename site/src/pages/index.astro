@@ -4,9 +4,9 @@ import Parts from '../components/Parts.astro';
 import Prompts from '../components/Prompts.astro';
 import Page from '../layouts/Page.astro';
 import checked from '../../../proofs/results/theorems.json';
+import { fill } from '../lib/docs';
 import { contributing, repository } from '../lib/repository';
 import { all, around, code, count, loaded, model, quoted, rattle } from '../lib/facts';
-import { fill } from '../lib/docs';
 
 const revision = process.env.LEMMADB_REVISION;
 const lines = count(all.rattle);
@@ -23,9 +23,17 @@ const theorems = [
   ['The bytes of an index key sort as the rows do.', 'For any mix of ascending and descending columns.', '/proofs#keys'],
   ['A wait is reported as a deadlock exactly when it closes a circle.', 'Among the waits that the engine has written down, no more and no less.', '/proofs#waiting'],
 ];
-const types = [
-  'boolean', 'smallint', 'integer', 'bigint', 'numeric', 'real', 'double precision',
-  'text', 'varchar', 'char', 'bytea', 'uuid', 'date', 'timestamp', 'timestamptz',
+const sections = [
+  ['plain', 'In plain words'],
+  ['theorem', '“Committed” as a theorem'],
+  ['numbers', 'Small code, large proof'],
+  ['postgres', 'PostgreSQL compatibility'],
+  ['run', 'Run it on your machine'],
+  ['checked', 'What the checker has accepted'],
+  ['words', 'What that doesn’t say'],
+  ['case', 'Why a database, and why so small'],
+  ['learn', 'Learn it with your assistant'],
+  ['open', 'Open source'],
 ];
 const dockerCmd = `docker run -d --name lemmadb \\
   -p 127.0.0.1:5432:5432 -v lemmadb:/data \\
@@ -43,366 +51,285 @@ lemmadb serve ./my-data --listen 127.0.0.1:5432 --anyone`;
   title="LemmaDB: a PostgreSQL-compatible database with a machine-checked core"
   description="A small PostgreSQL-compatible database for psql and everyday SQL. Its core is written in Rattle, Anthropic’s new language for programs that carry proofs, and a machine has checked them. Research preview."
 >
-  <div class="wrap">
-    <section class="hero">
-      <div class="hero-main">
-        <p class="folio">
-          <span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span>
-          <span>Research preview</span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span>Apache 2.0</span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span>Rattle &amp; Rust</span>
-        </p>
-        <h1>A PostgreSQL-compatible database with a machine-checked core</h1>
+  <article class="wrap monograph">
+    <header class="title-block">
+      <p class="byline soft">
+        Research preview · Apache License 2.0 · Rattle and Rust
+        {revision && <> · <a href={`${repository}/blob/${revision}/README.md#the-engine-in-numbers`}>commit {revision.slice(0, 8)}</a></>}
+      </p>
+      <h1>A PostgreSQL-compatible database with a machine-checked core</h1>
+
+      <div class="abstract">
         <p class="lead">
           <a href="https://github.com/anthropics/rattle">Rattle</a> is Anthropic’s new Rust-like language in which a
           program carries a proof of what it does. LemmaDB puts it to work on the core of a small
           <a href="#postgres">PostgreSQL-compatible</a> database: transactions, snapshots, locks, indexes, the log and
           crash recovery.
         </p>
-
-        <dl class="ledger-strip">
-          <div>
-            <dd>{lines}</dd>
-            <dt>lines of Rattle</dt>
-          </div>
-          <div>
-            <dd>{count(all.proof)}</dd>
-            <dt>lines of definitions &amp; proofs</dt>
-          </div>
-          <div>
-            <dd>{checked.seconds}<span class="unit">s</span></dd>
-            <dt>to check every proof</dt>
-          </div>
+        <dl class="counts">
+          <div><dt>lines of Rattle</dt><dd>{lines}</dd></div>
+          <div><dt>lines of definitions and proofs</dt><dd>{count(all.proof)}</dd></div>
+          <div><dt>seconds to check the proofs</dt><dd>{checked.seconds}</dd></div>
         </dl>
-
-        {revision && (
-          <p class="soft small">Line counts for <a href={`${repository}/blob/${revision}/README.md#the-engine-in-numbers`}>commit {revision.slice(0, 8)}</a></p>
-        )}
-
-        <p class="actions hero-actions">
-          <a class="button" href="/play">Try it in your browser <span aria-hidden="true">→</span></a>
-          <a class="button-ghost" href="/proofs">What is proved</a>
-          <a class="quiet-link" href="/paper">Read the paper</a>
-        </p>
-
         <p class="status">
           <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around the engine are tested. '}It is open source.
         </p>
+        <p class="actions">
+          <a class="button" href="/play">Try it in your browser</a>
+          <a href="/paper">Read the paper</a>
+          <a href="/proofs">What is proved</a>
+        </p>
       </div>
+    </header>
 
-      <aside class="entry" aria-label="What a lemma is">
-        <p class="kicker">Definition</p>
+    <aside class="margin-col" aria-label="Definition and contents">
+      <div class="entry" aria-label="What a lemma is">
         <p class="word"><dfn>lemma</dfn> <span class="soft">/ˈlɛmə/ <i>noun</i></span></p>
         <p>A statement proved on its own, so that a larger proof can stand on it.</p>
         <p class="use">“Recovery returns the committed rows” is a lemma. That the whole engine is right would be the theorem.</p>
         <p class="soft from">From Greek <i lang="grc">λῆμμα</i>, a thing taken as given.</p>
-      </aside>
-    </section>
-
-    <div class="centerpiece"><Cut /></div>
-
-    <section class="section band" id="plain">
-      <header class="rail">
-        <span class="kicker">01 · Overview</span>
-        <h2>In plain words</h2>
-        <p class="soft small">What the engine guards, what a proof adds, and how to touch it yourself.</p>
-      </header>
-      <div class="triad">
-        <div class="triad-item">
-          <span class="numeral">I.</span>
-          <h3>What a database engine does</h3>
-          <p>
-            It’s the part that remembers. You move 30 from Ada to Bo, and the power fails halfway. Afterwards either both
-            accounts changed or neither did. Figure 1 lets you cause that failure yourself.
-          </p>
-        </div>
-        <div class="triad-item">
-          <span class="numeral">II.</span>
-          <h3>What a proof adds</h3>
-          <p>
-            A test tries the failures that someone thought of. A proof covers every one that the rules allow, as a proof
-            about triangles covers every triangle. Here a program checks each step of it.
-          </p>
-        </div>
-        <div class="triad-item">
-          <span class="numeral">III.</span>
-          <h3>What you can do with it</h3>
-          <p>
-            Run SQL in <a href="/play">two sessions on a page</a>, and kill the database in the middle of a commit. Learn how
-            databases work from one small enough to read. Learn Rattle from a real program. Change it with a coding agent,
-            and let the checker judge the result.
-          </p>
-        </div>
       </div>
-    </section>
 
-    <section class="section band" id="theorem">
-      <header class="rail">
-        <span class="kicker">02 · Formal core</span>
-        <h2>“Committed” as a theorem</h2>
-        <p class="soft small">Mathematical specification above; executable Rattle with its contract below.</p>
-      </header>
-      <div class="spread">
-        <article class="specimen">
-          <div class="spec-head">
-            <span class="kicker"><span class="box" aria-hidden="true"></span> Specification</span>
-            <a class="spec-path" href={`${repository}/blob/main/engine/lemma_core/specs/Lemmas/Recovery.antt`}>Recovery.antt</a>
-          </div>
-          <p class="small soft">
-            A database promises that a crash doesn’t lose what you committed. Here that promise is a line of mathematics:
-          </p>
-          <pre class="wraps"><code>{durable}</code></pre>
-          <p class="small">
-            Take any database that calls to the engine can reach, and recover from its log alone. The committed rows are
-            the same ones.
-          </p>
-        </article>
+      <nav class="contents" aria-label="On this page">
+        <h2>Contents</h2>
+        <ol>
+          {sections.map(([id, label]) => <li><a href={`#${id}`}>{label}</a></li>)}
+        </ol>
+      </nav>
+    </aside>
 
-        <article class="specimen">
-          <div class="spec-head">
-            <span class="kicker"><span class={code.all ? 'box full' : 'box'} aria-hidden="true"></span> Contracted code</span>
-            <a class="spec-path" href={`${repository}/blob/main/engine/lemma_mvcc/src/lib.rt`}>lemma_mvcc/src/lib.rt</a>
-          </div>
-          <p class="small soft">
-            The code reads like Rust, and its functions carry contracts. This one decides whether a transaction sees a row:
-          </p>
-          <pre tabindex="0"><code>{visible}</code></pre>
-          <p class="small">
-            The theorems are about <code>specs.visible</code>. The <code>ensures</code> line says that the code computes
-            the same thing. {code.all ? 'The Rattle compiler has accepted a proof of every such line in the engine.' : 'Having the compiler prove every such line is the work ahead.'}
-          </p>
-        </article>
-      </div>
-    </section>
+    <div class="paper-body">
+      <div class="first"><Cut /></div>
 
-    <section class="section band" id="numbers">
-      <header class="rail">
-        <span class="kicker">03 · Anatomy</span>
-        <h2>Small code, large proof</h2>
-        <p class="soft small">
-          About {Math.round((all.proof - model) / all.rattle)} lines of proof for every line of Rattle, checked from an empty cache on {day}.
-        </p>
-      </header>
-      <div class="stack">
-        <div class="prose">
-          <p>
-            For each line of Rattle there are about {Math.round((all.proof - model) / all.rattle)} lines that say what it should do
-            and why that is right. Another {count(model)} are about
-            <a href="/paper#theorem-heard">a small model of the disk</a>, and no proof ties our code to it.
-            The checker accepted all {checked.counts.files} files on {day}, from an empty cache. Nothing in them is assumed, apart
-            from the checker’s own arithmetic on numbers and strings.
-          </p>
-        </div>
-        <Parts />
-      </div>
-    </section>
-
-    <section class="section band" id="postgres">
-      <header class="rail">
-        <span class="kicker">04 · Compatibility</span>
-        <h2>PostgreSQL-compatible, as far as it goes</h2>
-        <p class="soft small">Speaks PostgreSQL’s wire protocol and refuses unsupported SQL by name.</p>
-      </header>
-      <div class="stack">
-        <div class="prose">
-          <p>
-            LemmaDB speaks PostgreSQL’s protocol, so you connect with <code>psql</code>. Error codes and messages follow
-            PostgreSQL 18, and what isn’t supported is refused with an error that names it. It is not a drop-in replacement for
-            PostgreSQL.
-          </p>
-        </div>
-        <dl class="spec-sheet">
-          <div class="row-ok">
-            <dt><span class="box test" aria-hidden="true"></span> Works</dt>
-            <dd>Tables, indexes, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, subqueries, UNION, INTERSECT, EXCEPT, VALUES, GROUP BY, HAVING, RETURNING, ON CONFLICT, PREPARE</dd>
+      <section id="plain">
+        <h2><a href="#plain">1</a>In plain words</h2>
+        <dl class="plain-list">
+          <div>
+            <dt>What a database engine does</dt>
+            <dd>
+              It’s the part that remembers. You move 30 from Ada to Bo, and the power fails halfway. Afterwards either both
+              accounts changed or neither did. Figure 1 lets you cause that failure yourself.
+            </dd>
           </div>
-          <div class="row-ok">
-            <dt><span class="box test" aria-hidden="true"></span> Types</dt>
-            <dd class="chips">{types.map((t) => <code>{t}</code>)}</dd>
+          <div>
+            <dt>What a proof adds</dt>
+            <dd>
+              A test tries the failures that someone thought of. A proof covers every one that the rules allow, as a proof
+              about triangles covers every triangle. Here a program checks each step of it.
+            </dd>
           </div>
-          <div class="row-ok">
-            <dt><span class="box" aria-hidden="true"></span> Isolation</dt>
-            <dd><code>READ COMMITTED</code> and <code>REPEATABLE READ</code></dd>
-          </div>
-          <div class="row-limit">
-            <dt><span class="box trust" aria-hidden="true"></span> Limits by design</dt>
-            <dd>All rows are in memory, a start reads the whole log, and one statement runs at a time</dd>
-          </div>
-          <div class="row-none">
-            <dt><span class="box none" aria-hidden="true"></span> Not yet</dt>
-            <dd>Foreign keys, WITH, window functions, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS</dd>
+          <div>
+            <dt>What you can do with it</dt>
+            <dd>
+              Run SQL in <a href="/play">two sessions on a page</a>, and kill the database in the middle of a commit. Learn how
+              databases work from one small enough to read. Learn Rattle from a real program. Change it with a coding agent,
+              and let the checker judge the result.
+            </dd>
           </div>
         </dl>
-        <p><a href="/docs/sql">Every statement, type and function, and where the answers differ →</a></p>
-      </div>
-    </section>
+      </section>
 
-    <section class="section band" id="run">
-      <header class="rail">
-        <span class="kicker">05 · Run locally</span>
-        <h2>Run it on your machine</h2>
-        <p class="soft small">Starts in seconds with Docker, a single binary, or Cargo.</p>
-      </header>
-      <div class="run-panel plate" data-run-tabs>
-        <div class="run-bar">
-          <div class="tabs" role="tablist" aria-label="Install method">
-            <button type="button" role="tab" id="tab-docker" aria-controls="panel-docker" aria-selected="true" tabindex="0" data-tab="docker">Docker</button>
-            <button type="button" role="tab" id="tab-binary" aria-controls="panel-binary" aria-selected="false" tabindex="-1" data-tab="binary">Single binary</button>
-            <button type="button" role="tab" id="tab-source" aria-controls="panel-source" aria-selected="false" tabindex="-1" data-tab="source">From source</button>
+      <section id="theorem">
+        <h2><a href="#theorem">2</a>“Committed” as a theorem</h2>
+        <p>
+          A database promises that a crash doesn’t lose what you committed. Here that promise is a line of mathematics:
+        </p>
+        <div class="thm-block">
+          <div class="thm-head">
+            <span><b>Theorem</b> (<code>durable</code>)</span>
+            <span class="small soft">
+              <a href={`${repository}/blob/main/engine/lemma_core/specs/Lemmas/Recovery.antt`}>Recovery.antt</a>
+              <span class="box" aria-hidden="true"></span>
+            </span>
           </div>
-          <button type="button" class="copy-cmd" data-copy-cmd hidden>Copy</button>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="panel-docker" aria-labelledby="tab-docker" data-panel="docker">
-          <pre tabindex="0"><code>{dockerCmd}</code></pre>
+          <pre class="wraps"><code>{durable}</code></pre>
           <p class="small soft">
-            Starts LemmaDB in a container on Linux or macOS for this machine only. If PostgreSQL already holds port 5432,
-            run <code>docker rm -f lemmadb</code> and swap <code>5432</code> behind <code>127.0.0.1</code> for <code>5433</code>.
+            Take any database that calls to the engine can reach, and recover from its log alone. The committed rows are the same ones.
           </p>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="panel-binary" aria-labelledby="tab-binary" data-panel="binary" hidden>
-          <pre tabindex="0"><code>{binaryCmd}</code></pre>
-          <p class="small soft">
-            Downloads the standalone {fill('v{{version}}')} binary (~2 MB) for macOS or Linux and starts a local server, then connect with
-            <code>psql postgresql://postgres@127.0.0.1:5432/lemmadb</code>. <a href="/docs/install">Full install guide</a>.
-          </p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="panel-source" aria-labelledby="tab-source" data-panel="source" hidden>
-          <pre tabindex="0"><code>{sourceCmd}</code></pre>
-          <p class="small soft">
-            Needs Rust 1.89+ and a C compiler, with zero external crate dependencies—only Rust’s standard library.
-            <a href="/docs/install#or-build-it-from-its-source">Build details</a>.
-          </p>
-        </div>
-
-        <p class="run-next small">
-          <b>Next:</b> <a href="/docs/tutorial">Ten minutes with LemmaDB</a> — move money in a transaction, watch two
-          sessions read different snapshots, and kill the server mid-commit.
+        <p>
+          The code reads like Rust, and its functions carry contracts. This one decides whether a transaction sees a row:
         </p>
-        <p class="sr-only" role="status" data-copy-status></p>
-      </div>
-    </section>
-
-    <section class="section band" id="checked">
-      <header class="rail">
-        <span class="kicker">06 · Theorems</span>
-        <h2>What the checker has accepted</h2>
-        <p class="soft small">
-          Checked without a gap by AnTT, the proof checker of <a href="https://github.com/anthropics/rattle">Rattle</a>.
+        <div class="code-fig">
+          <p class="small soft">
+            <a href={`${repository}/blob/main/engine/lemma_mvcc/src/lib.rt`}><code>engine/lemma_mvcc/src/lib.rt</code></a>
+          </p>
+          <pre tabindex="0"><code>{visible}</code></pre>
+        </div>
+        <p>
+          The theorems are about <code>specs.visible</code>. The <code>ensures</code> line says that the code computes
+          the same thing. {code.all ? 'The Rattle compiler has accepted a proof of every such line in the engine.' : 'Having the compiler prove every such line is the work ahead.'}
         </p>
-      </header>
-      <div class="stack">
+      </section>
+
+      <section id="numbers">
+        <h2><a href="#numbers">3</a>Small code, large proof</h2>
+        <p>
+          For each line of Rattle there are about {Math.round((all.proof - model) / all.rattle)} lines that say what it should do
+          and why that is right. Another {count(model)} are about
+          <a href="/paper#theorem-heard">a small model of the disk</a>, and no proof ties our code to it.
+          The checker accepted all {checked.counts.files} files on {day}, from an empty cache. Nothing in them is assumed, apart
+          from the checker’s own arithmetic on numbers and strings.
+        </p>
+        <div class="fig-gap"><Parts /></div>
+      </section>
+
+      <section id="postgres">
+        <h2><a href="#postgres">4</a>PostgreSQL-compatible, as far as it goes</h2>
+        <p>
+          LemmaDB speaks PostgreSQL’s protocol, so you connect with <code>psql</code>. Error codes and messages follow
+          PostgreSQL 18, and what isn’t supported is refused with an error that names it. It is not a drop-in replacement for
+          PostgreSQL.
+        </p>
+        <dl class="words">
+          <div><dt>Works</dt><dd>Tables, indexes, SELECT, INSERT, UPDATE, DELETE, transactions, primary keys, CHECK, identity columns, inner, cross and left joins, subqueries, UNION, INTERSECT, EXCEPT, VALUES, GROUP BY, HAVING, RETURNING, ON CONFLICT, PREPARE</dd></div>
+          <div><dt>Types</dt><dd><code>boolean</code>, <code>smallint</code>, <code>integer</code>, <code>bigint</code>, <code>numeric</code>, <code>real</code>, <code>double precision</code>, <code>text</code>, <code>varchar</code>, <code>char</code>, <code>bytea</code>, <code>uuid</code>, <code>date</code>, <code>timestamp</code>, <code>timestamptz</code></dd></div>
+          <div><dt>Isolation</dt><dd>READ COMMITTED and REPEATABLE READ</dd></div>
+          <div><dt>Limits by design</dt><dd>All rows are in memory, a start reads the whole log, and one statement runs at a time</dd></div>
+          <div><dt>Not yet</dt><dd>Foreign keys, WITH, window functions, json, savepoints, SERIALIZABLE, pg_catalog, passwords and TLS</dd></div>
+        </dl>
+        <p><a href="/docs/sql">Every statement, type and function, and where the answers differ</a></p>
+      </section>
+
+      <section id="run">
+        <h2><a href="#run">5</a>Run it on your machine</h2>
+        <div class="run-box" data-run-tabs>
+          <div class="run-bar">
+            <div class="tabs" role="tablist" aria-label="Install method">
+              <button type="button" role="tab" id="tab-docker" aria-controls="panel-docker" aria-selected="true" tabindex="0" data-tab="docker">Docker</button>
+              <span class="soft" aria-hidden="true">·</span>
+              <button type="button" role="tab" id="tab-binary" aria-controls="panel-binary" aria-selected="false" tabindex="-1" data-tab="binary">Single binary</button>
+              <span class="soft" aria-hidden="true">·</span>
+              <button type="button" role="tab" id="tab-source" aria-controls="panel-source" aria-selected="false" tabindex="-1" data-tab="source">From source</button>
+            </div>
+            <button type="button" class="copy-cmd" data-copy-cmd hidden>Copy</button>
+          </div>
+
+          <div class="tab-panel" role="tabpanel" id="panel-docker" aria-labelledby="tab-docker" data-panel="docker">
+            <pre tabindex="0"><code>{dockerCmd}</code></pre>
+            <p class="small soft">
+              Starts LemmaDB in a container on Linux or on a Mac, for this machine only. If PostgreSQL already holds port 5432,
+              run <code>docker rm -f lemmadb</code> and swap <code>5432</code> behind <code>127.0.0.1</code> for <code>5433</code>.
+            </p>
+          </div>
+
+          <div class="tab-panel" role="tabpanel" id="panel-binary" aria-labelledby="tab-binary" data-panel="binary" hidden>
+            <pre tabindex="0"><code>{binaryCmd}</code></pre>
+            <p class="small soft">
+              Downloads the standalone {fill('v{{version}}')} binary (about 2 MB) for Linux or macOS and starts a local server,
+              then connect with <code>psql postgresql://postgres@127.0.0.1:5432/lemmadb</code>. <a href="/docs/install">Install guide</a>.
+            </p>
+          </div>
+
+          <div class="tab-panel" role="tabpanel" id="panel-source" aria-labelledby="tab-source" data-panel="source" hidden>
+            <pre tabindex="0"><code>{sourceCmd}</code></pre>
+            <p class="small soft">
+              Needs Rust 1.89 or later and a C compiler, with no external crate dependencies. <a href="/docs/install#or-build-it-from-its-source">Build details</a>.
+            </p>
+          </div>
+
+          <p class="sr-only" role="status" data-copy-status></p>
+        </div>
+        <p>
+          <a href="/docs/tutorial">Ten minutes with LemmaDB</a> goes on from there: move money in a transaction, let two
+          sessions see different moments, and kill the program to see what is left.
+        </p>
+      </section>
+
+      <section id="checked">
+        <h2><a href="#checked">6</a>What the checker has accepted</h2>
+        <p>
+          Each line is a theorem about the engine’s design, checked without a gap by AnTT, the proof checker of
+          <a href="https://github.com/anthropics/rattle">Rattle</a>.
+        </p>
         <ol class="theorems">
           {theorems.map(([says, more, href], i) => (
             <li>
-              <a class="thm-row" href={href}>
-                <span class="thm-id"><span class="box" aria-hidden="true"></span> T{i + 1}</span>
-                <span class="thm-body"><b>{says}</b> {more}</span>
-              </a>
+              <span class="box" role="img" aria-label="Proved design"></span>
+              <div>
+                <a class="thm-link" href={href}><b>Theorem {i + 1}.</b> {says}</a> {more}
+              </div>
             </li>
           ))}
         </ol>
-        <p><a href="/proofs">All claims, each with its exact theorem or test and what it doesn’t say →</a></p>
-      </div>
-    </section>
+        <p><a href="/proofs">All claims, each with its theorem or test and what it doesn’t say</a></p>
+      </section>
 
-    <section class="section band" id="words">
-      <header class="rail">
-        <span class="kicker">07 · Boundaries</span>
-        <h2>What that doesn’t say</h2>
-        <p class="soft small">Every mark on this site states exactly what a claim rests on, and where proofs stop.</p>
-      </header>
-      <div class="stack">
-        <div class="prose">
-          <p>
-            A proof covers only the piece it names. The theorems are about the design. {code.short}{' '}
-            {code.all ? 'So the box in our name is full. Three things are outside of it:' : 'So the box in our name is open. We will fill it when the compiler has accepted every part, and not before.'}
-          </p>
-          {code.all && (
-            <ul>
-              <li>The SQL, the files and the network around the engine: {count(around)} lines of plain Rust, with tests and no proofs.</li>
-              <li>The program that you run. Rust’s compiler builds it from the same source, after a script has taken out the contracts.</li>
-              <li>Mistakes of the judges. Rattle and its checker are a research preview with known holes, by their authors’ own words.</li>
-            </ul>
-          )}
-        </div>
-
-        <dl class="boundary-grid">
-          <div class="b-card b-code">
+      <section id="words">
+        <h2><a href="#words">7</a>What that doesn’t say</h2>
+        <p>
+          A proof covers only the piece it names. The theorems are about the design. {code.short}{' '}
+          {code.all ? 'So the box in our name is full. Three things are outside of it:' : 'So the box in our name is open. We will fill it when the compiler has accepted every part, and not before.'}
+        </p>
+        {code.all && (
+          <ul>
+            <li>The SQL, the files and the network around the engine: {count(around)} lines of plain Rust, with tests and no proofs.</li>
+            <li>The program that you run. Rust’s compiler builds it from the same source, after a script has taken out the contracts.</li>
+            <li>Mistakes of the judges. Rattle and its checker are a research preview with known holes, by their authors’ own words.</li>
+          </ul>
+        )}
+        <p>Each claim carries a mark beside it, saying what it rests on:</p>
+        <dl class="words three">
+          <div>
             <dt><span class="box full" aria-hidden="true"></span> Proved code</dt>
-            <dd>The Rattle compiler accepted the function against its contract: it does what the contract says for every input, ends, and never panics unless memory or stack runs out.</dd>
-            <dd class="here"><i>Here:</i> {code.covers}</dd>
+            <dd>The Rattle compiler accepted the function against its contract: it does what the contract says for every input, it ends, and it doesn’t panic, unless memory or stack runs out.</dd>
+            <dd><i>Here:</i> {code.covers}</dd>
           </div>
-          <div class="b-card b-design">
+          <div>
             <dt><span class="box" aria-hidden="true"></span> Proved design</dt>
             <dd>The checker accepted a theorem about the definitions that the contracts name.</dd>
-            <dd class="here"><i>Here:</i> The theorems above, and others</dd>
+            <dd><i>Here:</i> The theorems above, and others</dd>
           </div>
-          <div class="b-card b-test">
+          <div>
             <dt><span class="box test" aria-hidden="true"></span> Tested</dt>
-            <dd>Compared with PostgreSQL, random histories, planted bugs, and crash tests.</dd>
-            <dd class="here"><i>Here:</i> The program you run: the engine built by rustc, plus SQL, files and wire protocol</dd>
+            <dd>Compared with PostgreSQL, random tests, planted bugs, crash tests.</dd>
+            <dd><i>Here:</i> The program that you run: the engine as Rust’s compiler builds it, and the SQL, the files and the protocol around it</dd>
           </div>
-          <div class="b-card b-trust">
+          <div>
             <dt><span class="box trust" aria-hidden="true"></span> Trusted</dt>
-            <dd>Taken as given—outside any proof or test boundary.</dd>
-            <dd class="here"><i>Here:</i> Rattle and its checker, rustc and Rust’s library, the Rust around the engine, OS, CPU and disk</dd>
+            <dd>Taken as given.</dd>
+            <dd><i>Here:</i> Rattle and its checker, Rust’s compiler and library, the Rust around the engine, the operating system, the processor and the disk</dd>
           </div>
         </dl>
-      </div>
-    </section>
+      </section>
 
-    <section class="section band" id="case">
-      <header class="rail">
-        <span class="kicker">08 · Why this shape</span>
-        <h2>Why a database, and why so small</h2>
-        <p class="soft small">Small enough for one human or one agent to hold whole.</p>
-      </header>
-      <div class="triad">
-        <div class="triad-item">
-          <span class="numeral">01</span>
-          <h3>An agent can read all of its code</h3>
-          <p>
-            {lines} lines fit in one conversation. A coding agent that changes how a snapshot works can see every place
-            that depends on it, and so can you.
-          </p>
-        </div>
-        <div class="triad-item">
-          <span class="numeral">02</span>
-          <h3>It doesn’t judge its own work</h3>
-          <p>
-            A proof checker judges the design, the Rattle compiler judges the code, and PostgreSQL’s own answers judge what
-            runs. The first two are young and have known holes, so a second kernel reads their proofs again.
-          </p>
-        </div>
-        <div class="triad-item">
-          <span class="numeral">03</span>
-          <h3>It runs in a web page</h3>
-          <p>
-            Calls go in and log bytes come out. The engine opens no file and starts no thread. The one in Figure 1 took
-            your browser about {loaded('src/engine.wasm')} kB to load.
-          </p>
-        </div>
-      </div>
-    </section>
+      <section id="case">
+        <h2><a href="#case">8</a>Why a database, and why so small</h2>
+        <dl class="plain-list">
+          <div>
+            <dt>An agent can read all of its code</dt>
+            <dd>
+              {lines} lines fit in one conversation. A coding agent that changes how a snapshot works can see every place
+              that depends on it, and so can you.
+            </dd>
+          </div>
+          <div>
+            <dt>It doesn’t judge its own work</dt>
+            <dd>
+              A proof checker judges the design, the Rattle compiler judges the code, and PostgreSQL’s own answers judge what
+              runs. The first two are young, and their authors say that they have known holes. So a second kernel reads their
+              proofs again.
+            </dd>
+          </div>
+          <div>
+            <dt>It runs in a web page</dt>
+            <dd>
+              Calls go in and log bytes come out. The engine opens no file and starts no thread. The one in Figure 1 took
+              your browser about {loaded('src/engine.wasm')} kB to load.
+            </dd>
+          </div>
+        </dl>
+      </section>
 
-    <section class="section band" id="learn">
-      <header class="rail">
-        <span class="kicker">09 · Guided reading</span>
-        <h2>Learn it with your assistant</h2>
-        <p class="soft small">You don’t need to be technical. Copy one of these into Claude, or whichever assistant you use.</p>
-      </header>
-      <div><Prompts /></div>
-    </section>
+      <section id="learn">
+        <h2><a href="#learn">9</a>Learn it with your assistant</h2>
+        <p>You don’t need to be technical. Copy one of these into Claude, or whichever assistant you use.</p>
+        <Prompts />
+      </section>
 
-    <section class="section closing plate" id="open">
-      <div class="closing-copy">
-        <p class="kicker">Open source · Apache License 2.0</p>
-        <h2>Open source, and open to you</h2>
+      <section id="open">
+        <h2><a href="#open">10</a>Open source, and open to you</h2>
         <p>
           LemmaDB is the open-source database engine from the makers of PostDurable. Claude, an AI model, writes most of it, and
           people decide what gets built and what may be claimed.
@@ -412,17 +339,29 @@ lemmadb serve ./my-data --listen 127.0.0.1:5432 --anyone`;
           You can help without knowing how to write a proof: make it lose a committed row, plant a bug that our tests
           miss, or add a piece of PostgreSQL’s SQL that you need.
         </p>
-      </div>
-      <div class="closing-actions">
-        <a class="button" href={repository}>Star it on GitHub</a>
-        <a class="button-ghost" href="/play">Try it in your browser</a>
-        <a href={contributing}>How to contribute →</a>
-      </div>
-    </section>
-  </div>
+        <p class="actions"><a class="button" href={repository}>Star it on GitHub</a> <a href={contributing}>How to contribute</a></p>
+      </section>
+    </div>
+  </article>
 </Page>
 
 <script>
+  // Highlight current section in the margin Contents list, just like /paper.
+  const links = new Map([...document.querySelectorAll<HTMLAnchorElement>('.monograph .contents a')].map((it) => [it.hash.slice(1), it]));
+  if (links.size > 0) {
+    const seen = new Set<string>();
+    const watch = new IntersectionObserver((entries) => {
+      for (const it of entries) it.isIntersecting ? seen.add(it.target.id) : seen.delete(it.target.id);
+      const [now] = [...links.keys()].filter((id) => seen.has(id));
+      if (now) for (const [id, link] of links) id === now ? link.setAttribute('aria-current', 'true') : link.removeAttribute('aria-current');
+    }, { rootMargin: '-12% 0px -70% 0px' });
+    for (const id of links.keys()) {
+      const target = document.getElementById(id);
+      if (target) watch.observe(target);
+    }
+  }
+
+  // Accessible local-run command tabs + Copy button.
   const runBox = document.querySelector<HTMLElement>('[data-run-tabs]');
   if (runBox) {
     const tabs = [...runBox.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
@@ -440,7 +379,7 @@ lemmadb serve ./my-data --listen 127.0.0.1:5432 --anyone`;
         if (isOn && focus) t.focus();
       });
       panels.forEach((p) => { p.hidden = p.dataset.panel !== id; });
-      if (copyBtn) { copyBtn.textContent = 'Copy'; delete copyBtn.dataset.copied; }
+      if (copyBtn) copyBtn.textContent = 'Copy';
     };
 
     tabs.forEach((tab, idx) => {
@@ -467,16 +406,14 @@ lemmadb serve ./my-data --listen 127.0.0.1:5432 --anyone`;
         try {
           await navigator.clipboard.writeText(codeText);
           copyBtn.textContent = 'Copied';
-          copyBtn.dataset.copied = 'true';
           if (status) status.textContent = 'Command copied to clipboard.';
         } catch {
           if (codeEl) getSelection()?.selectAllChildren(codeEl);
           copyBtn.textContent = 'Selected';
-          if (status) status.textContent = 'Command selected. Press copy to use it.';
+          if (status) status.textContent = 'Command selected. Copy with your keyboard.';
         }
         setTimeout(() => {
           copyBtn.textContent = 'Copy';
-          delete copyBtn.dataset.copied;
           if (status) status.textContent = '';
         }, 2000);
       });
@@ -485,291 +422,152 @@ lemmadb serve ./my-data --listen 127.0.0.1:5432 --anyone`;
 </script>
 
 <style>
-  /* Hero */
-  .hero {
-    display: grid;
-    gap: 2.2rem 4rem;
-    padding-top: clamp(2.2rem, 5vw, 4.2rem);
-  }
-  @media (width >= 58rem) {
-    .hero { grid-template-columns: minmax(0, 1fr) 18.5rem; align-items: start; }
-  }
-  .hero-main { display: grid; gap: 1.25rem; }
-  .folio {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.45rem;
-    font: 0.74rem/1.3 var(--mono);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--soft);
-  }
-  .folio .sep { opacity: 0.5; }
-  .hero-main h1 { max-width: 24ch; }
-  .hero-main .lead { max-width: 39rem; color: var(--soft); }
-  .hero-main .lead a { color: var(--ink); }
-
-  .ledger-strip {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    max-width: 34rem;
-    border-block: 1px solid var(--line);
-    margin-top: 0.2rem;
-  }
-  .ledger-strip > div {
-    padding: 0.85rem 1.1rem 0.85rem 0;
-    border-right: 1px solid var(--line);
-  }
-  .ledger-strip > div + div { padding-left: 1.1rem; }
-  .ledger-strip > div:last-child { border-right: 0; padding-right: 0; }
-  .ledger-strip dd {
-    margin: 0;
-    font-size: clamp(1.38rem, 1.2rem + 0.6vw, 1.78rem);
-    line-height: 1.15;
-    font-weight: 400;
-    font-variant-numeric: tabular-nums lining-nums;
-    letter-spacing: -0.02em;
-  }
-  .ledger-strip .unit { font-size: 0.78em; color: var(--soft); margin-left: 0.08em; }
-  .ledger-strip dt { margin-top: 0.22rem; font-size: 0.8rem; line-height: 1.3; color: var(--soft); }
-  @media (width < 34rem) {
-    .ledger-strip { grid-template-columns: 1fr; }
-    .ledger-strip > div { border-right: 0; border-bottom: 1px solid var(--line); padding: 0.65rem 0; }
-    .ledger-strip > div + div { padding-left: 0; }
-    .ledger-strip > div:last-child { border-bottom: 0; }
+  /* Monograph layout: one reading column, and on wide screens the definition and Contents in the margin, matching /paper. */
+  .monograph { padding-top: clamp(2rem, 4.5vw, 3.6rem); }
+  .monograph > * { max-width: 41rem; min-width: 0; }
+  @media (width >= 62rem) {
+    .monograph {
+      display: grid;
+      grid-template-columns: minmax(0, 41rem) minmax(0, 1fr);
+      column-gap: 4.2rem;
+    }
+    .monograph > :is(.title-block, .paper-body) { grid-column: 1; }
+    .monograph > .margin-col {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      max-width: none;
+    }
   }
 
-  .hero-actions { margin-top: 0.25rem; }
-  .quiet-link { font-size: 0.94rem; }
-  .status {
-    max-width: 39rem;
-    border-left: 2px solid var(--lost);
-    padding: 0.2rem 0 0.2rem 0.95rem;
-    font-size: 0.9rem;
-    color: var(--soft);
-  }
-  .status b { color: var(--ink); }
-
-  /* Lexicon plate */
-  .entry {
-    background: var(--paper-2);
-    border: 1px solid var(--line);
-    border-top: 2px solid var(--ink);
-    border-radius: 2px;
-    padding: 1.05rem 1.2rem 1.2rem;
-    font-size: 0.94rem;
-    line-height: 1.52;
-  }
-  .entry > * + * { margin-top: 0.6rem; }
-  .word dfn { font-size: 1.42rem; font-style: normal; font-weight: 500; margin-right: 0.35rem; color: var(--ink); }
-  .use {
-    font-style: italic;
-    padding-top: 0.55rem;
+  .byline { font-size: 0.9rem; margin-bottom: 0.7rem; }
+  .title-block h1 { max-width: 34rem; }
+  .abstract {
+    margin-top: 1.5rem;
     border-top: 1px solid var(--line);
+    padding-top: 1.15rem;
+    display: grid;
+    gap: 1.1rem;
   }
+  .counts {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    justify-content: start;
+    gap: 0.4rem 2.2rem;
+    border-block: 1px solid var(--line);
+    padding-block: 0.75rem;
+  }
+  .counts div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+  .counts dt { font-size: 0.84rem; line-height: 1.3; color: var(--soft); max-width: 9rem; }
+  .counts dd { margin: 0; font-size: 1.42rem; line-height: 1.2; font-weight: 400; font-variant-numeric: lining-nums tabular-nums; }
+  .status { border-left: 2px solid var(--lost); padding-left: 0.85rem; font-size: 0.94rem; }
+
+  /* Right margin: lexicon note + sticky Contents */
+  .margin-col { margin-top: 2rem; }
+  @media (width >= 62rem) {
+    .margin-col { margin-top: 0; display: flex; flex-direction: column; }
+    .contents { position: sticky; top: 1.8rem; margin-top: 2.6rem; max-height: calc(100vh - 3rem); overflow-y: auto; }
+  }
+  .entry { border-top: 1px solid var(--ink); padding-top: 0.8rem; font-size: 0.92rem; line-height: 1.5; }
+  .entry > * + * { margin-top: 0.55rem; }
+  .word dfn { font-size: 1.3rem; font-style: normal; font-weight: 500; margin-right: 0.35rem; }
+  .use { font-style: italic; }
   .from { font-size: 0.84rem; }
 
-  /* Centerpiece Figure 1 */
-  .centerpiece { margin-top: clamp(2.4rem, 5vw, 3.6rem); }
+  .contents { margin-top: 1.8rem; font-size: 0.9rem; line-height: 1.4; display: none; }
+  @media (width >= 62rem) { .contents { display: block; } }
+  .contents h2 { font-size: 0.92rem; font-weight: 600; }
+  .contents ol { list-style: none; padding: 0; margin-top: 0.5rem; counter-reset: sec; }
+  .contents li { counter-increment: sec; }
+  .contents li a { display: grid; grid-template-columns: 1.5rem 1fr; padding-block: 0.22rem; text-decoration: none; color: var(--soft); }
+  .contents li a::before { content: counter(sec); color: var(--soft); font-variant-numeric: tabular-nums; }
+  .contents a:hover { color: var(--ink); text-decoration: underline; text-decoration-color: var(--proof); }
+  .contents a[aria-current] { color: var(--ink); font-weight: 600; }
 
-  /* Monograph rail bands */
-  .band { display: grid; gap: 1.8rem 3.5rem; }
-  @media (width >= 62rem) {
-    .band { grid-template-columns: 15rem minmax(0, 1fr); align-items: start; }
-  }
-  .rail { display: grid; gap: 0.45rem; }
-  .rail h2 { margin-bottom: 0; }
-  @media (width >= 62rem) {
-    .rail { position: sticky; top: 4.5rem; }
-  }
+  /* Paper body & numbered sections matching paper.css */
+  .first { margin-top: 2.4rem; }
+  .paper-body section { margin-top: 3.6rem; }
+  .paper-body section > * + * { margin-top: 1rem; }
+  .paper-body h2 { font-size: 1.38rem; }
+  .paper-body h2:has(> a:first-child) { padding-left: 1.9rem; text-indent: -1.9rem; }
+  .paper-body h2 > a:first-child { display: inline-block; min-width: 1.9rem; text-indent: 0; color: var(--soft); text-decoration: none; font-variant-numeric: lining-nums; }
+  .paper-body h2 > a:first-child:hover { color: var(--proof); }
+  .paper-body section > h2 + * { margin-top: 0.8rem; }
+  .paper-body ul { padding-left: 1.35rem; }
+  .paper-body li + li { margin-top: 0.35rem; }
 
-  /* Triads */
-  .triad { display: grid; gap: 1.6rem 2rem; }
-  @media (width >= 48rem) {
-    .triad { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .triad-item { padding-left: 1.25rem; border-left: 1px solid var(--line); }
-    .triad-item:first-child { padding-left: 0; border-left: 0; }
-  }
-  .triad-item { display: grid; gap: 0.45rem; align-content: start; }
-  .numeral { font: 0.76rem/1 var(--mono); color: var(--proof); font-weight: 600; }
+  /* Plain-words & why-so-small definitions */
+  .plain-list { border-top: 1px solid var(--line); }
+  .plain-list > div { padding-block: 0.8rem; border-bottom: 1px solid var(--line); }
+  .plain-list dt { font-weight: 600; margin-bottom: 0.22rem; }
+  .plain-list dd { margin: 0; }
 
-  /* Theorem specimen stack */
-  .spread { display: grid; gap: 1.15rem; max-width: 44rem; }
-  .specimen {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.7rem;
-    background: var(--paper-2);
-    border: 1px solid var(--line);
-    border-top: 2px solid var(--proof);
-    border-radius: 2px;
-    padding: 1rem 1.15rem 1.1rem;
-  }
-  .spec-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.4rem 0.8rem;
-    padding-bottom: 0.65rem;
-    border-bottom: 1px solid var(--line);
-  }
-  .spec-head .kicker { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--ink); }
-  .spec-path { font: 0.74rem/1.3 var(--mono); color: var(--soft); text-decoration: none; }
-  .spec-path:hover { color: var(--proof); text-decoration: underline; }
-  .specimen pre { background: var(--paper); }
-  .wraps { white-space: pre-wrap; }
-
-  /* PostgreSQL spec sheet */
-  .spec-sheet {
-    margin-top: 0.5rem;
-    border-top: 1px solid var(--ink);
-  }
-  .spec-sheet > div {
+  /* Theorem callout matching paper.css */
+  .thm-block {
+    border-left: 2px solid var(--proof);
+    padding-left: 1.15rem;
+    margin-block: 1.4rem;
     display: grid;
-    gap: 0.3rem 1.5rem;
-    padding-block: 0.8rem;
-    border-bottom: 1px solid var(--line);
+    gap: 0.65rem;
   }
+  .thm-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.5rem 1rem; }
+  .thm-head .box { margin-left: 0.55rem; }
+  .wraps { white-space: pre-wrap; }
+  .code-fig { display: grid; gap: 0.35rem; }
+  .code-fig p a { text-decoration-color: var(--line); }
+  .fig-gap { margin-top: 1.5rem; }
+
+  /* Ruled definition tables */
+  .words { margin-top: 1.2rem; border-top: 1px solid var(--ink); }
+  .words div { display: grid; gap: 0.2rem 1.4rem; padding-block: 0.62rem; border-bottom: 1px solid var(--line); }
+  .words div:last-child { border-bottom-color: var(--ink); }
+  .words dt { font-weight: 600; }
+  .words dd { margin: 0; }
+  .words :not(pre) > code { white-space: normal; }
   @media (width >= 44rem) {
-    .spec-sheet > div { grid-template-columns: 10.5rem minmax(0, 1fr); align-items: baseline; }
-  }
-  .spec-sheet dt { display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 600; font-size: 0.94rem; }
-  .spec-sheet dd { margin: 0; font-size: 0.95rem; }
-  .chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-  .chips code {
-    background: var(--wash);
-    border: 1px solid var(--line);
-    border-radius: 2px;
-    padding: 0.1rem 0.42rem;
-    font-size: 0.76rem;
-    line-height: 1.45;
+    .words div { grid-template-columns: 8.5rem 1fr; }
+    .words.three div { grid-template-columns: 8.5rem 1fr 0.85fr; }
   }
 
-  /* Run locally panel */
-  .run-panel { display: grid; gap: 0.95rem; }
+  /* Run locally tabs */
+  .run-box { display: grid; gap: 0.55rem; }
   .run-bar {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
-    gap: 0.6rem;
+    gap: 0.4rem 1rem;
     border-bottom: 1px solid var(--line);
-    padding-bottom: 0.7rem;
+    padding-bottom: 0.35rem;
   }
-  .tabs { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-  .tabs button {
-    font: 0.78rem/1.2 var(--mono);
+  .tabs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.55rem; }
+  .tabs button, .copy-cmd {
+    font: inherit;
+    font-size: 0.92rem;
     background: none;
-    border: 1px solid transparent;
-    border-radius: 2px;
-    padding: 0.38rem 0.72rem;
+    border: 0;
+    padding: 0;
     color: var(--soft);
     cursor: pointer;
-    transition: color 120ms var(--ease), border-color 120ms var(--ease), background-color 120ms var(--ease);
   }
-  .tabs button:hover { color: var(--ink); border-color: var(--line); }
+  .tabs button:hover, .copy-cmd:hover { color: var(--proof); }
   .tabs button[aria-selected='true'] {
     color: var(--ink);
-    background: var(--paper);
-    border-color: var(--line-strong);
     font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--proof);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.22em;
   }
-  .copy-cmd {
-    font: 0.74rem/1 var(--mono);
-    background: var(--paper);
-    color: var(--ink);
-    border: 1px solid var(--line-strong);
-    border-radius: 2px;
-    padding: 0.38rem 0.7rem;
-    cursor: pointer;
-    transition: border-color 120ms var(--ease), color 120ms var(--ease), background-color 120ms var(--ease);
-  }
-  .copy-cmd:hover { border-color: var(--proof); color: var(--proof); background: var(--proof-wash); }
-  .copy-cmd[data-copied='true'] { background: var(--proof); border-color: var(--proof); color: var(--paper); }
-  .tab-panel { display: grid; gap: 0.7rem; }
+  .copy-cmd { font-size: 0.86rem; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 0.18em; }
+  .copy-cmd:hover { text-decoration-color: var(--proof); }
+  .tab-panel { display: grid; gap: 0.6rem; }
   .tab-panel[hidden] { display: none; }
-  .tab-panel pre { background: var(--paper); }
-  .run-next { padding-top: 0.75rem; border-top: 1px solid var(--line); }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-  /* Register of theorems */
-  .theorems {
-    list-style: none;
-    padding: 0;
-    display: grid;
-    gap: 0 2rem;
-    border-top: 1px solid var(--ink);
-  }
-  @media (width >= 48rem) { .theorems { grid-template-columns: 1fr 1fr; } }
-  .theorems li { border-bottom: 1px solid var(--line); }
-  .thm-row {
-    display: grid;
-    grid-template-columns: 3.1rem minmax(0, 1fr);
-    gap: 0.65rem;
-    align-items: baseline;
-    padding: 0.85rem 0.45rem;
-    margin-inline: -0.45rem;
-    text-decoration: none;
-    border-radius: 2px;
-    transition: background-color 120ms var(--ease);
-  }
-  .thm-row:hover { background: var(--paper-2); color: inherit; }
-  .thm-id {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    font: 0.74rem/1.3 var(--mono);
-    color: var(--proof);
-    font-weight: 600;
-  }
-  .thm-body { font-size: 0.95rem; line-height: 1.5; color: var(--soft); }
-  .thm-body b { color: var(--ink); font-weight: 600; }
-  .thm-row:hover .thm-body b { color: var(--proof); }
-
-  /* Verification boundary matrix */
-  .boundary-grid {
-    display: grid;
-    gap: 1rem;
-    margin-top: 0.6rem;
-  }
-  @media (width >= 46rem) { .boundary-grid { grid-template-columns: 1fr 1fr; } }
-  .b-card {
-    background: var(--paper-2);
-    border: 1px solid var(--line);
-    border-left: 3px solid var(--line-strong);
-    border-radius: 2px;
-    padding: 0.95rem 1.1rem;
-    display: grid;
-    gap: 0.45rem;
-    align-content: start;
-  }
-  .b-code { border-left-color: var(--proof); }
-  .b-design { border-left-color: var(--proof-line); }
-  .b-test { border-left-color: var(--test); }
-  .b-trust { border-left-color: var(--soft); }
-  .b-card dt { display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 600; }
-  .b-card dd { margin: 0; font-size: 0.92rem; line-height: 1.5; color: var(--soft); }
-  .b-card dd.here {
-    margin-top: 0.2rem;
-    padding-top: 0.45rem;
-    border-top: 1px solid var(--line);
-    color: var(--ink);
-    font-size: 0.88rem;
-  }
-
-  /* Closing block */
-  .closing {
-    margin-top: 5.5rem;
-    display: grid;
-    gap: 1.5rem 3rem;
-    align-items: center;
-  }
-  @media (width >= 54rem) { .closing { grid-template-columns: minmax(0, 1fr) auto; } }
-  .closing-copy { display: grid; gap: 0.75rem; max-width: 39rem; }
-  .closing-copy h2 { margin: 0; }
-  .closing-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; }
-  @media (width < 54rem) { .closing-actions { flex-direction: row; flex-wrap: wrap; align-items: center; } }
+  /* Theorems list */
+  .theorems { list-style: none; padding: 0; margin-top: 1.2rem; border-top: 1px solid var(--ink); }
+  .theorems li { display: grid; grid-template-columns: 1.4rem 1fr; align-items: baseline; padding-block: 0.72rem; border-bottom: 1px solid var(--line); }
+  .theorems li:last-child { border-bottom-color: var(--ink); }
+  .thm-link { text-decoration: none; color: inherit; }
+  .thm-link:hover { color: var(--proof); text-decoration: underline; }
 </style>
