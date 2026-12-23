@@ -48,7 +48,7 @@ impl Transaction {
 }
 
 /// How many bytes the log needs for a row that is gone: what was done, the table and the row's number
-const GONE: usize = 17;
+pub const GONE: usize = 17;
 
 /// How many bytes the log needs for a row that is written, as the engine encodes it
 pub fn size_in_log(row: &[Value]) -> usize {
@@ -363,7 +363,7 @@ impl<'a> Work<'a> {
 
     /// Counts a row that is written, and its bytes in the log. The engine refuses a transaction that is too large only
     /// at its end, and until then all of it is in memory.
-    fn wrote(&mut self, size: usize) -> Result<(), Error> {
+    pub fn wrote(&mut self, size: usize) -> Result<(), Error> {
         self.since = None;
         self.transaction.written += 1;
         self.transaction.size += size;
@@ -996,12 +996,16 @@ mod tests {
     fn a_transaction_knows_the_size_of_its_commit() {
         let db = Database::memory();
         let mut me = db.connect();
-        me.run("CREATE TABLE t (id int PRIMARY KEY, s text, f bool)").unwrap();
-        let before = db.log_bytes().unwrap().len();
-        me.run("BEGIN; INSERT INTO t SELECT n, 'row ' || n, n > 9 FROM generate_series(1, 60) n").unwrap();
+        // A shorter log would have other commits.
+        db.store.kept.lock().unwrap().look = usize::MAX;
+        me.run("CREATE TABLE old (id int PRIMARY KEY)").unwrap();
+        me.run("BEGIN; CREATE TABLE t (id int PRIMARY KEY, s text, f bool)").unwrap();
+        me.run("INSERT INTO t SELECT n, 'row ' || n, n > 9 FROM generate_series(1, 60) n").unwrap();
         me.run("UPDATE t SET s = NULL WHERE id < 20; UPDATE t SET s = s || s; DELETE FROM t WHERE id > 40").unwrap();
         me.run("INSERT INTO t VALUES (1), (100) ON CONFLICT (id) DO UPDATE SET f = NULL, s = 'again'").unwrap();
-        let size = me.transaction.as_ref().unwrap().size;
+        // This writes all rows once more, into a table that has the index.
+        me.run("CREATE INDEX ON t (s); DROP TABLE old").unwrap();
+        let (size, before) = (me.transaction.as_ref().unwrap().size, db.log_bytes().unwrap().len());
         me.run("COMMIT").unwrap();
         // The log puts 20 bytes in front of a commit.
         assert_eq!(db.log_bytes().unwrap().len(), before + 20 + size);

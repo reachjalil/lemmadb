@@ -345,7 +345,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 |---|---|
 | All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a log of 95 MB took 1 GB at a start and 1.5 GB at a `VACUUM` |
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
-| What one transaction writes | 64 MiB |
+| What one transaction writes | 64 MiB. `CREATE INDEX` on a table that the same transaction has made writes its rows once more |
 | A text that an expression makes | 64 MiB |
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
