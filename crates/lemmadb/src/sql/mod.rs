@@ -341,7 +341,8 @@ impl Connection {
     /// only ROLLBACK is taken. Without a transaction this does nothing.
     pub fn fail(&mut self) {
         let is_open = matches!(self.state, State::Open | State::Failed);
-        self.rollback();
+        // The error before this one is told. If the disk is what failed here, the next statement hears of it.
+        let _ = self.rollback();
         if is_open {
             self.state = State::Failed;
         }
@@ -567,7 +568,7 @@ impl Connection {
         if is_commit {
             self.commit()?;
         } else {
-            self.rollback();
+            self.rollback()?;
         }
         Ok(tagged(if is_commit { "COMMIT" } else { "ROLLBACK" }, notice))
     }
@@ -605,21 +606,22 @@ impl Connection {
         }
     }
 
-    fn rollback(&mut self) {
+    /// Ends the transaction without its changes. An error says that the disk doesn't have the numbers that it has taken.
+    fn rollback(&mut self) -> Result<(), Error> {
         if self.state != State::Idle {
             self.settings = self.before.clone();
         }
         self.state = State::Idle;
-        if let Some(transaction) = self.transaction.take()
-            && let Ok(mut turn) = self.store.enter()
-        {
-            turn.abort(transaction.xid, transaction.written);
-            // The numbers that it has taken aren't given again. An error here comes again with the next statement.
-            turn.rest_on(transaction.numbers);
-            let is_due = compact::is_due(&self.store, &turn);
-            let _ = turn.answer();
-            self.shorten(is_due);
-        }
+        let Some(transaction) = self.transaction.take() else { return Ok(()) };
+        let store = self.store.clone();
+        let mut turn = store.enter()?;
+        turn.abort(transaction.xid, transaction.written);
+        // These numbers aren't given again.
+        turn.rest_on(transaction.numbers);
+        let is_due = compact::is_due(&store, &turn);
+        turn.answer()?;
+        self.shorten(is_due);
+        Ok(())
     }
 
     /// The engine for a statement, and the transaction that it runs in. Whoever only reads shares the engine. If no
@@ -733,7 +735,7 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.rollback();
+        let _ = self.rollback();
     }
 }
 

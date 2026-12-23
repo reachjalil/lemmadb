@@ -777,7 +777,10 @@ impl<'a> Work<'a> {
             Fill::Value(exp) => exp.eval(row, self),
             Fill::Next => {
                 let mut kept = self.kept();
-                let next = next_value(self.turn.db(), &mut kept, table, column)?;
+                let next = next_value(self.turn.db(), &mut kept, table, column).inspect_err(|_| {
+                    // That none is left tells of the last one, and whoever has taken that may not have stored it yet.
+                    self.turn.rest_on(self.turn.end());
+                })?;
                 let mut counter = (table.number, column);
                 while let Some((_, old)) = self.transaction.moved.iter().find(|(new, _)| *new == counter) {
                     kept.count(*old, next + 1);

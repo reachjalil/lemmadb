@@ -22,6 +22,8 @@ struct State {
     begun: usize,
     /// How long each flush takes
     slow: Duration,
+    /// From now on every flush fails.
+    broken: bool,
 }
 
 #[derive(Clone, Default)]
@@ -62,6 +64,9 @@ impl Log for Disk {
         self.0.1.notify_all();
         thread::sleep(slow);
         let mut state = self.0.1.wait_while(self.state(), |state| state.held).unwrap();
+        if state.broken {
+            return Err(io::Error::other("the disk is broken"));
+        }
         state.durable.extend_from_slice(bytes);
         Ok(())
     }
@@ -325,6 +330,33 @@ fn a_number_waits_for_the_end_after_a_wait_for_a_key_too() {
     }
 }
 
+#[test]
+fn a_rollback_says_so_if_its_numbers_cannot_be_stored() {
+    let disk = Disk::default();
+    let mut me = Database::on(disk.clone()).unwrap().connect();
+    me.run(START).unwrap();
+    assert_eq!(said(&mut me, "BEGIN; INSERT INTO numbered (v) VALUES (1) RETURNING id"), "1");
+    disk.state().broken = true;
+    assert_eq!(said(&mut me, "ROLLBACK"), "58030");
+}
+
+/// That none is left tells of the last number, and whoever has taken that one may still be in the transaction.
+#[test]
+fn that_no_number_is_left_waits_for_the_last_one() {
+    let disk = Disk::default();
+    let db = Database::on(disk.clone()).unwrap();
+    db.connect().run("CREATE TABLE few (id smallserial, v int)").unwrap();
+    db.connect().run("INSERT INTO few (v) SELECT n FROM generate_series(1, 32766) AS n").unwrap();
+    disk.hold(true);
+    let [mut me, mut other] = [(); 2].map(|()| Session::new(&db));
+    let insert = "INSERT INTO few (v) VALUES (0) RETURNING id";
+    assert_eq!((other.now("BEGIN"), other.now(insert)), ("BEGIN".into(), "32767".into()));
+    let mut asked = me.ask(insert);
+    assert!(asked.waits());
+    disk.hold(false);
+    assert_eq!(me.hear(asked), "2200H");
+}
+
 /// A subquery runs as soon as its names are settled, which is before the statement around it does anything.
 #[test]
 fn an_answer_rests_on_what_a_subquery_has_seen_too() {
@@ -456,6 +488,12 @@ fn an_answer_rests_on_a_commit_that_takes_another_one_back() {
         held.go_on();
         me.hear(asked);
     }
+}
+
+/// If there were no such index, it wouldn't have to wait for others.
+#[test]
+fn a_drop_index_that_gives_up_waits_for_the_index() {
+    later(("CREATE INDEX i ON t (v)", "SET lock_timeout = '1ms'", "DROP INDEX i"), "55P03");
 }
 
 /// A plan rests on the indexes and on how many rows there are, and the engine has both before the disk does.

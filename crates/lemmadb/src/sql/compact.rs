@@ -209,7 +209,11 @@ pub fn drop_index(store: &Store, drop: &Drop, limits: &Limits) -> Result<Vec<Err
     let mut turn = store.enter()?;
     let mut found = look(turn.db());
     if found.as_ref().is_ok_and(|(rows, _)| !rows.is_empty()) {
-        turn.alone(limits, &mut None)?;
+        if let Err(error) = turn.alone(limits, &mut None) {
+            // That it has waited tells of the index.
+            turn.finish()?;
+            return Err(error);
+        }
         // Another session can have dropped it meanwhile.
         found = look(turn.db());
     }

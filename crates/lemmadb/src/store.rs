@@ -28,7 +28,7 @@
 //!   has those.
 //! - A number of a `serial` column waits for the end of its transaction, whether that is a COMMIT, a ROLLBACK or an error.
 //!   A row that has it comes behind it in the log, and so does every higher number. So the whole log is all but the
-//!   numbers at its end.
+//!   numbers at its end. Only the error that a column has none left waits for those too.
 //! - COMMIT waits for its own bytes, and so for all before them. Without any it waits for nothing.
 //!
 //! The engine is behind a lock that readers share. If others wait to have it alone, a read that begins later first lets
