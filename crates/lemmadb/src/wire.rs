@@ -558,7 +558,8 @@ impl<'a> Session<'a> {
             _ => !b"PQF".contains(&kind),
         };
         if !is_same {
-            self.sql.fail();
+            // The client has heard one error already. If the disk has failed too, the server ends this session soon.
+            let _ = self.sql.fail();
         }
     }
 
@@ -567,10 +568,7 @@ impl<'a> Session<'a> {
         self.check_seat()?;
         let error = match stop {
             Stop::Sql(error) => error,
-            Stop::Error(error) => {
-                self.sql.fail();
-                error
-            }
+            Stop::Error(error) => self.sql.failed(error),
             _ => return Err(stop),
         };
         if self.sql.status() != Status::Open {

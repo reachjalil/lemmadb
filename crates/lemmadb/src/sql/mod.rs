@@ -234,7 +234,7 @@ impl Connection {
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
             let call = Call { literals: None, params: &[], values: &[], columns: None, is_alone, is_last };
-            let mut answer = self.step(statement, call).inspect_err(|_| self.fail())?;
+            let mut answer = self.step(statement, call).map_err(|error| self.failed(error))?;
             answer.notices.splice(..0, mem::take(&mut self.notices));
             each(answer);
         }
@@ -248,10 +248,9 @@ impl Connection {
         self.notices.clear();
         let statements = parse::parse_with_notices(sql, &mut self.notices);
         self.settings.filter(&mut self.notices);
-        statements.inspect_err(|error| {
-            if self.state != State::Open || !parse::is_catalog_query(sql, error) {
-                self.fail();
-            }
+        statements.map_err(|error| {
+            let goes_on = self.state == State::Open && parse::is_catalog_query(sql, &error);
+            if goes_on { error } else { self.failed(error) }
         })
     }
 
@@ -264,7 +263,7 @@ impl Connection {
     /// Reads one statement and settles its types. A parameter without a type gets one from where it stands.
     pub fn prepare(&mut self, sql: &str, params: &[Option<Type>]) -> Result<Prepared, Error> {
         let none = || Error::new("42601", "there is no statement in the text");
-        self.prepare_any(sql, params)?.ok_or_else(none).inspect_err(|_| self.fail())
+        self.prepare_any(sql, params)?.ok_or_else(none).map_err(|error| self.failed(error))
     }
 
     /// Like `prepare`, but gives `None` for a text without a statement. That is no error, which would end an
@@ -276,7 +275,7 @@ impl Connection {
         let last = statements.pop().map(|(_, statement)| statement);
         let prepared =
             if statements.is_empty() { last.map(|it| self.describe(it, params)) } else { Some(Err(several)) };
-        prepared.transpose().inspect_err(|_| self.fail())
+        prepared.transpose().map_err(|error| self.failed(error))
     }
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
@@ -329,7 +328,7 @@ impl Connection {
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();
         let now = self.describe(prepared.statement.clone(), &params);
         let now = now.and_then(|now| if now.columns == prepared.columns { Ok(now) } else { Err(other_columns()) });
-        prepared.seen.store(now.inspect_err(|_| self.fail())?.seen.into_inner(), Ordering::Relaxed);
+        prepared.seen.store(now.map_err(|error| self.failed(error))?.seen.into_inner(), Ordering::Relaxed);
         Ok(())
     }
 
@@ -362,7 +361,7 @@ impl Connection {
                 Call { literals: Some(prepared.literals), params: types, values: params, columns, is_alone, is_last };
             self.step(&prepared.statement, call)
         });
-        result.inspect_err(|_| self.fail())
+        result.map_err(|error| self.failed(error))
     }
 
     /// Commits what `execute` started without a BEGIN, and returns once that is durable.
@@ -372,14 +371,20 @@ impl Connection {
 
     /// Ends the transaction as an error in a statement does, for an error that this session can't know of,
     /// such as a wrong message of the protocol. What `execute` started is rolled back, and after a BEGIN
-    /// only ROLLBACK is taken. Without a transaction this does nothing.
-    pub fn fail(&mut self) {
+    /// only ROLLBACK is taken. Without a transaction this does nothing. An error says that the disk has failed. The next
+    /// start can give the numbers of `serial` columns again then that the transaction has got, so this error matters more.
+    pub fn fail(&mut self) -> Result<(), Error> {
         let is_open = matches!(self.state, State::Open | State::Failed);
-        // The error before this one is told. If the disk is what failed here, the next statement hears of it.
-        let _ = self.rollback();
+        let done = self.rollback();
         if is_open {
             self.state = State::Failed;
         }
+        done
+    }
+
+    /// Ends the transaction after this error, and gives the one to tell.
+    pub(crate) fn failed(&mut self, error: Error) -> Error {
+        self.fail().err().unwrap_or(error)
     }
 
     /// Every table by its name, each with its indexes, as the statements that make them.

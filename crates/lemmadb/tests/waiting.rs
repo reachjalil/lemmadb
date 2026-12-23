@@ -340,6 +340,37 @@ fn a_rollback_says_so_if_its_numbers_cannot_be_stored() {
     assert_eq!(said(&mut me, "ROLLBACK"), "58030");
 }
 
+/// Any error ends the transaction, also one that has nothing to do with a table. Without this the client would only hear
+/// that a setting has a wrong name, and after the next start another row could get the same number.
+#[test]
+fn an_error_says_so_if_the_numbers_before_it_cannot_be_stored() {
+    let runs = |me: &mut Connection, sql: &str| me.run(sql).err().unwrap().code;
+    let prepares = |me: &mut Connection, sql: &str| me.prepare(sql, &[]).err().unwrap().code;
+    let executes = |me: &mut Connection, sql: &str| {
+        let prepared = me.prepare(sql, &[]).unwrap();
+        me.execute(&prepared, &[]).err().unwrap().code
+    };
+    type Way<'a> = &'a dyn Fn(&mut Connection, &str) -> &'static str;
+    for (way, sql, code) in [
+        (&runs as Way, "SHOW nothing", "42704"),
+        (&runs, "SHOW", "42601"),
+        (&runs, "SELECT nothing", "42703"),
+        (&prepares, "SHOW", "42601"),
+        (&prepares, "SELECT nothing", "42703"),
+        (&prepares, "", "42601"),
+        (&executes, "SELECT $1::int", "08P01"),
+    ] {
+        for (broken, code) in [(false, code), (true, "58030")] {
+            let disk = Disk::default();
+            let mut me = Database::on(disk.clone()).unwrap().connect();
+            me.run(START).unwrap();
+            me.run("BEGIN; INSERT INTO numbered (v) VALUES (1) RETURNING id").unwrap();
+            disk.state().broken = broken;
+            assert_eq!(way(&mut me, sql), code, "{sql}, and the disk is broken: {broken}");
+        }
+    }
+}
+
 /// That none is left tells of the last number, and whoever has taken that one may still be in the transaction.
 #[test]
 fn that_no_number_is_left_waits_for_the_last_one() {

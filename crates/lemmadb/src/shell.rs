@@ -130,10 +130,7 @@ impl Shell {
         let start = Instant::now();
         let mut answers = Vec::new();
         let done = match wrong {
-            Some(error) => {
-                self.sql.fail();
-                Err(error.clone())
-            }
+            Some(error) => self.sql.fail().and(Err(error.clone())),
             None => self.sql.run_each(text, &mut |answer| answers.push(answer)),
         };
         let time = start.elapsed();

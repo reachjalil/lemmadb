@@ -42,7 +42,7 @@ of those before it, from 0.1.0 on.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
   for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
-  A program that names them has to be changed.
+  A program that names them has to be changed. `Connection::fail` gives a `Result`, which says if the disk has failed.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table.
 - **Several databases** in one server. Until now every name reached the same tables, so a test run on `shop_test` would
@@ -60,6 +60,9 @@ of those before it, from 0.1.0 on.
   such as asyncpg and pgjdbc, know that they have to prepare the statement again.
 - **Time limits**: an `UPDATE` or `INSERT` that asks a subquery for each of many rows ends once its `statement_timeout`
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
+- **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error
+  that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
+  after the next start another row could get the same numbers.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0.
 - **A lost log**: if the file `log` is gone from the folder of a database, LemmaDB says so and doesn't open it. Until now

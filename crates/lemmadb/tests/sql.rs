@@ -2385,7 +2385,7 @@ fn prepared_statements_are_one_transaction_until_the_next_sync() {
     assert_eq!(rows(&mut other, BALANCES), "90\n110");
     me.execute(&pay, &[Value::Int(-10), Value::Int(1)]).unwrap();
     // The protocol calls this for an error of its own.
-    me.fail();
+    me.fail().unwrap();
     me.sync().unwrap();
     assert_eq!(rows(&mut other, BALANCES), "90\n110");
     me.execute(&pay, &[Value::Int(-10), Value::Int(1)]).unwrap();
