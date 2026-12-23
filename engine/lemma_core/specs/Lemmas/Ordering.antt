@@ -18,7 +18,7 @@ from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use new_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
 from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use reach_sound
 from Rattle.lemma_core.specs.Plan use
-    AreConstants, Few, Tried, fewest, finished, in_order, index_for, ordered, page, query, query_run, rising,
+    AreConstants, Few, Tried, early, fewest, finished, in_order, index_for, ordered, page, query, query_run, rising,
     rows_all, rows_by, rows_met, run_at, tried, tries, tries_from, tries_in, without_ids, worth_trying
 from Rattle.lemma_core.specs.Sound use AllSorted, AllSound, Reach, Sound
 from Rattle.lemma_core.specs.Table use Covered, RecordsIn, new_table
@@ -28,7 +28,7 @@ from native.List use get_elem?, get_or, length, take
 from std.Bool use Bool, true
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- One of the tables, and one of its indexes
 
@@ -101,6 +101,13 @@ mod _ (at table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) 
           let its = index_for_is pred column (table_at table db).indexes index is in
           tries_right index its.0 its.1 its.2 (worth_trying (length (table_at table db).records)) (limit + 8) 0
 
+  pub early_is : (found : List (List Value)) → (tries at table pred column desc limit db).0 ≡ some found → found ≡ Answer
+  early_is found is =
+      subst (λ (it : Option (List (List Value))). elim it [
+          | some rows ↦ rows ≡ Answer
+          | none ↦ Few_enough (tries at table pred column desc limit db).1
+        ]) is all_right
+
   sorts_all : (rows : Rows) → rows ≡ rows_all at table pred db
       → take limit (sort (ahead column desc) (without_ids rows)) ≡ Answer
   sorts_all rows is =
@@ -139,6 +146,16 @@ mod _ (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ)
       go : (it : Option ℕ) → (ran it).0 ≡ answered (shown it)
       go none = refl
       go (some at) = run_is at table pred column desc limit db good sound (ok at)
+
+  -- So does a read that may give up, if it gives something.
+  pub early_sound : AreConstants pred → Sound (table_at table db) → ((at : ℕ) → AreRows (seen at)) → (found : List (List Value))
+      → early xid table pred column desc limit db ≡ some found → query xid table pred column desc limit db ≡ some found
+  early_sound good sound ok found = go (reader xid table db)
+    where
+      go : (it : Option ℕ) → elim it [ | none ↦ none | some at ↦ (tries at table pred column desc limit db).0 ] ≡ some found
+          → answered (shown it) ≡ some found
+      go none never = absurd (cc only never)
+      go (some at) is = ap some (sym (early_is at table pred column desc limit db good sound (ok at) found is))
 
   -- What the code runs gives what a scan, a filter, a stable sort and `take` give, in every database that
   -- calls can reach.

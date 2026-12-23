@@ -196,7 +196,7 @@ commit_told xid db story was = go (active_at xid db.active) refl
               rw (is, on, some_) (ends at mine here (append_ops (ops_bytes (ops_at at db.active)) freed)
                 (subst (λ ops. Logged mine.ops freed (append_ops (ops_bytes ops) freed)) (sym ops_are) (append_ops_is mine.ops freed)))
 
-abort_log : (xid : ℕ) (db : Db) → (abort xid db).0.log ≡ db.log
+pub abort_log : (xid : ℕ) (db : Db) → (abort xid db).0.log ≡ db.log
 abort_log xid db = go (active_at xid db.active) refl
   where
     go : (found : Option ℕ) → active_at xid db.active ≡ found → (abort xid db).0.log ≡ db.log

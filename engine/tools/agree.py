@@ -8,6 +8,8 @@ after it become a statement in AnTT, `insert 3 0 [..] BEFORE ≡ (AFTER, Row 1)`
 AnTT computes the left side from specs/. So a contract that is wrong, or code that
 breaks it, is found here before the Rattle compiler has seen either.
 
+A row's keys go into trees once it has many versions. Here two are many, so that a short history does that too.
+
 With --parts the calls go to the seven smaller crates instead: comparison, row and key bytes,
 WHERE, ORDER BY, LIMIT, joins, aggregates, damaged logs, locks, snapshots and the index.
 
@@ -119,6 +121,14 @@ def argument(it):
     return f"({text})" if " " in text and text[0] not in "[(" else text
 
 
+def few(text):
+    """The source of lemma_core with a row of two versions for one that has many."""
+    text, found = re.subn(r"\bconst MANY: usize = \d+;", "const MANY: usize = 2;", text)
+    if found != 1:
+        raise SystemExit("lemma_core no longer has MANY")
+    return text
+
+
 def rust(work, parts):
     """A copy of the crates in which every type can be printed, and a program that prints."""
     for crate in CRATES + ["lemma_core"]:
@@ -126,7 +136,7 @@ def rust(work, parts):
         for source in (work / "debug" / crate / "src").rglob("*.rt"):
             text = source.read_text()
             text = re.sub(r"#\[derive\(((?:(?!Debug)[^)])*)\)\]", r"#[derive(\1, Debug)]", text)
-            source.write_text(text)
+            source.write_text(few(text) if source.match("lemma_core/src/lib.rt") else text)
     strip = [sys.executable, "-I", str(ENGINE / "tools/strip.py"), str(work / "rust")]
     subprocess.run(strip + [str(work / "debug" / crate) for crate in CRATES + ["lemma_core"]], check=True)
     core = work / "rust/lemma_core/lib.rs"
@@ -150,25 +160,44 @@ def rust(work, parts):
 
 HEAD = """-- Written by engine/tools/agree.py from calls that the code made. AnTT computes every left side.
 from Prim.Native.Nat use ℕ
-from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or
+from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
 from Rattle.lemma_core.specs.Drafts use finish_index, grow_index, start_index
 from Rattle.lemma_core.specs.Plan use early, index_used, matching_rows, part, query, reads, stops_early
 from Rattle.lemma_core.specs.Engine use
-    abort, begin, commit, create_index, create_table, cut_log, delete, drop_empty, drop_last_index, get, hold,
-    index_scan, insert, lock, mark, oldest, recover, scan, stored, undo_to, update, vacuum, vacuum_rows
+    Rows, abort, begin, commit, create_index, create_table, cut_log, delete, drop_empty, drop_last_index, entries_in,
+    get, hold, index_scan, insert, lock, mark, oldest, recover, rows_stored, scan, stored, table_at, undo_to, update,
+    vacuum, vacuum_rows
+from Rattle.lemma_core.specs.Table use has_unique, moves_key
 from Rattle.lemma_core.types use
     AddIndex, AddTable, BadInput, Blocked, Complete, Conflict, Db, Deadlock, Done, Duplicate, Ended, Every, Full, Gone,
     KeyShare, Live, Missing, More, NoKeyUpdate, NoTransaction, Put, Refused, RolledBack, Row, Share, Twice, Update
 from RattleGenerated.Prelude use Err, Ok
 from RattleIntegers.Integer use negsuc, pos
-from std.Bool use false, true
+from native.List use length
+from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
 abbrev frame_count : Db → ℕ
 frame_count db = db.frames
+
+abbrev table_count : Db → ℕ
+table_count db = length db.tables
+
+abbrev table_has_unique : ℕ → Db → Bool
+table_has_unique table db = has_unique (table_at table db).indexes
+
+abbrev table_moves_key : ℕ → (old new : List Value) → Db → Bool
+table_moves_key table old new db = moves_key old new (table_at table db).indexes
+
+-- Rows that are lent have to be the ones that would be copied.
+abbrev matching_lent : ℕ → ℕ → Pred → Db → Option Rows
+matching_lent = matching_rows
+
+abbrev part_lent : ℕ → ℕ → Pred → ℕ → ℕ → Db → Option (Rows × Option ℕ)
+part_lent = part
 
 """
 
@@ -227,7 +256,7 @@ from RattleIntegers.Integer use negsuc, pos, ℤ
 from Prim.Native.Nat use ℕ
 from native.List use take
 from std.Bool use Bool, false, not, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
@@ -237,6 +266,19 @@ count_sum column rows = (count_of column rows, sum_of column rows, not (fits_i64
 
 abbrev min_max : ℕ → List (List Value) → Value × Value
 min_max column rows = (smallest column rows, largest column rows)
+
+-- The same for rows that are lent
+abbrev count_sum_lent : ℕ → List (List Value) → ℕ × Option ℤ × Bool
+count_sum_lent = count_sum
+
+abbrev min_max_lent : ℕ → List (List Value) → Value × Value
+min_max_lent = min_max
+
+abbrev top_lent : ℕ → Bool → List (List Value) → ℕ → List (List Value)
+top_lent column desc rows k = take k (sort (ahead column desc) rows)
+
+abbrev push_row : List ℕ → List Value → Bool × List ℕ
+push_row out row = elim (encode_row row) [ | none ↦ (false, out) | some bytes ↦ (true, out ++ bytes) ]
 
 abbrev try_lock : Held → List Held → Option ℕ × List Held
 try_lock it table = (blocker it.owner it.object it.mode table, tried it.owner it.object it.mode table)

@@ -11,6 +11,7 @@ from Rattle.lemma_core.specs.Engine use Rows, keep, kept_by, reader, row_at, sca
 from Rattle.lemma_core.specs.Heap use find, ids, position, seen_version
 from Rattle.lemma_core.specs.Table use is_null, key_bytes, key_of, same_bytes, versions_at
 from Rattle.lemma_core.types use Db, Keyed, heap-Record as Record
+from RattleOwnership.References use RefValue
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -208,6 +209,22 @@ part xid table pred from most db = elim (reader xid table db) [
   | none ↦ none
   | some at ↦ some (part_at at table pred from most db)
 ]
+
+-- ---- What the functions give that lend the rows, once every reference is read
+
+abbrev pub Lent : Type 0
+Lent = List (ℕ × RefValue (List Value))
+
+abbrev pub lent : Lent → Rows
+lent rows = map (λ (it : ℕ × RefValue (List Value)). (it.0, it.1.now)) rows
+
+abbrev pub lent_rows : Option Lent → Option Rows
+lent_rows none = none
+lent_rows (some rows) = some (lent rows)
+
+abbrev pub lent_part : Option (Lent × Option ℕ) → Option (Rows × Option ℕ)
+lent_part none = none
+lent_part (some it) = some (lent it.0, it.1)
 
 -- ---- Rows in the order of an index
 

@@ -7,9 +7,11 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
 from Rattle.lemma_wal.crate.needs use
+    block-returns-goal,
     next_frame-returns-goal, next_frame-returns-then-not-eq-goal, recover-frames-preserved-goal,
     recover-returns-in-None-goal, update-loop-byte-preserved-goal
 from Rattle.lemma_wal.specs use HEADER, header, length_field, next, payload_at
+from Rattle.lemma_wal.specs.Lemmas.Blocks use block_next, block_read, entry_by
 from Rattle.lemma_wal.specs.Lemmas.Checksum use byte_by_bits, one_shift_less
 from Rattle.lemma_wal.specs.Lemmas.Code use
     even_shift, field_is, flipped, good_header, in_two_parts, no_header, no_shift, odd_shift, one_turn, other_header,
@@ -22,13 +24,27 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_lists, at_set_same, at_set_other, append-nil, append_assoc,
     one_shift_less, odd_shift, even_shift, no_shift, byte_by_bits, flipped, in_two_parts, append_refuses,
-    no_header, too_large, too_short, payload_is, progress_start)
+    no_header, block_next, too_large, too_short, payload_is, progress_start)
+
+pub block-returns {𝓁} : block-returns-goal {𝓁}
+block-returns known =
+    block_read known.args.crc known.from_le_bytes.result known.args.bytes known.word.result
+      known.element-value.value known.element-value-2.value known.element-value-3.value known.element-value-4.value known.element-value-5.value known.element-value-6.value known.element-value-7.value known.element-value-8.value
+      known.word.is known.ranges.crc known.from_le_bytes.range known.from_le_bytes.ensures.value.1
+      (entry_by 64 _ _ _ refl known.element-value.is)
+      (entry_by 56 _ _ _ refl known.element-value-2.is)
+      (entry_by 48 _ _ _ refl known.element-value-3.is)
+      (entry_by 40 _ _ _ refl known.element-value-4.is)
+      (entry_by 32 _ _ _ refl known.element-value-5.is)
+      (entry_by 24 _ _ _ refl known.element-value-6.is)
+      (entry_by 16 _ _ _ refl known.element-value-7.is)
+      (entry_by 8 _ _ _ refl known.element-value-8.is)
 
 pub update-loop-byte-preserved {𝓁} : update-loop-byte-preserved-goal {𝓁}
 update-loop-byte-preserved known =
     let entry = table_entry _ _ known.element-value.value refl known.element-value.is in
-    grind only (one_turn known.loop-byte.crc known.in-Some.field-0.now known.element-value.value known.borrow-next.new
-        known.ranges-byte.byte entry, known.next.ensures.value, known.in-Some.is, known.crc.is,
+    grind only (one_turn known.loop-byte.crc known.in-Some-next.field-0.now known.element-value.value known.borrow-next.new
+        known.ranges-byte.byte entry, known.next.ensures.value, known.in-Some-next.is, known.crc.is,
       known.loop-byte.invariant)
 
 pub next_frame-returns-then-not-eq {𝓁} : next_frame-returns-then-not-eq-goal {𝓁}

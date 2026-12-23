@@ -37,8 +37,8 @@
   {
     "name": "too_wide_by_one",
     "file": "src/lib.rt",
-    "old": "if row.len() >= TOO_WIDE ||",
-    "new": "if row.len() > TOO_WIDE ||",
+    "old": "    ensures { result \u2261 specs.encode_row row.now }\n{\n    if row.len() >= TOO_WIDE ||",
+    "new": "    ensures { result \u2261 specs.encode_row row.now }\n{\n    if row.len() > TOO_WIDE ||",
     "breaks": "The column count fits in two bytes."
   },
   {
@@ -103,5 +103,26 @@
     "old": "if count > bytes.len() {",
     "new": "if count > bytes.len() + 1 {",
     "breaks": "A text ends inside the input."
+  },
+  {
+    "name": "pushed_row_is_too_wide_by_one",
+    "file": "src/lib.rt",
+    "old": "    }\n{\n    if row.len() >= TOO_WIDE ||",
+    "new": "    }\n{\n    if row.len() > TOO_WIDE ||",
+    "breaks": "The column count fits in two bytes."
+  },
+  {
+    "name": "pushed_row_has_no_version",
+    "file": "src/lib.rt",
+    "old": "    }\n    out.push(VERSION);\n",
+    "new": "    }\n",
+    "breaks": "A pushed row has the bytes of an encoded one."
+  },
+  {
+    "name": "pushed_row_leaves_something",
+    "file": "src/lib.rt",
+    "old": "    if row.len() >= TOO_WIDE || !values_fit(row) {\n        return false;",
+    "new": "    if row.len() >= TOO_WIDE || !values_fit(row) {\n        out.push(VERSION);\n        return false;",
+    "breaks": "A row that does not fit leaves nothing."
   }
 ]

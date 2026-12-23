@@ -10,8 +10,8 @@
 
 use lemma_core::rowlock::RowMode;
 use lemma_core::{Db, Draft, Growth, plan};
-use lemma_exec::{Pred, count_sum, join_eq, min_max};
-use lemma_row::{Value, check_row, compare, compare_rows};
+use lemma_exec::{Pred, count_sum, count_sum_lent, join_eq, min_max, min_max_lent, top_lent};
+use lemma_row::{Value, check_row, compare, compare_rows, push_row};
 use lemma_wal::crc32c;
 use std::io;
 
@@ -93,17 +93,40 @@ fn questions(call: &[u8]) -> Questions {
 
 // ---- Doing it
 
-/// How many versions are stored, which index a query would use, and where a part of a table ends. A restart may change
-/// that, so nothing compares it. The questions are here for the verdict to cover the code that answers them.
+/// How much is stored, which index a query would use, where a part of a table ends, and rows that are lent. A restart may
+/// change most of that, so nothing compares it. The questions are here for the verdict to cover the code that answers them.
 #[total]
 fn ask(db: &Db, xid: u64, table: usize, call: &[u8]) {
     let pred = condition(call);
+    let from = byte(call, 3) as u64;
     let limit = byte(call, 6) as usize;
     db.stored();
+    db.tables();
+    db.rows_stored(table);
+    db.entries_in(table, limit % 4);
+    db.has_unique(table);
+    db.moves_key(table, &row(call), &vec![value(byte(call, 6)), value(byte(call, 7))]);
     plan::uses_index(db, table, &pred);
     plan::stops_early(db, xid, table, &pred, 0, false, limit);
     plan::early(db, xid, table, &pred, 0, false, limit);
-    plan::part(db, xid, table, &pred, byte(call, 3) as u64, limit);
+    plan::part(db, xid, table, &pred, from, limit);
+    plan::part_lent(db, xid, table, &pred, from, limit);
+    if let Some(rows) = plan::matching_lent(db, xid, table, &pred) {
+        use_lent(&rows, byte(call, 7) as usize % 2, limit);
+    }
+}
+
+/// What a query does with rows that it has only borrowed: it counts and adds them up, looks for the first ones, and writes
+/// them down.
+#[total]
+fn use_lent(rows: &[(u64, &Vec<Value>)], column: usize, limit: usize) {
+    count_sum_lent(rows, column);
+    min_max_lent(rows, column);
+    top_lent(rows, column, false, limit);
+    let mut bytes = Vec::new();
+    for pair in rows {
+        push_row(&mut bytes, pair.1);
+    }
 }
 
 /// Does one call and gives the newest transaction. What the engine answers isn't looked at.
@@ -153,6 +176,7 @@ fn build(db: &mut Db, draft: Option<Draft>, newest: u64, call: &[u8]) -> Option<
             Err(_) => None,
         };
     };
+    db.rows_stored(draft.table());
     match db.grow_index(&mut draft, byte(call, 6) as usize % 4) {
         Growth::More => Some(draft),
         _ => {

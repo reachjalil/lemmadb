@@ -18,6 +18,7 @@ pub mod Plans
 pub mod Starting
 pub mod Tables
 pub mod Undoing
+pub mod Uniques
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool

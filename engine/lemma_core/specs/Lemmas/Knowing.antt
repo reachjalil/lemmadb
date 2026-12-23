@@ -1,0 +1,147 @@
+-- A tree of the keys of a row's versions says for any number of the first versions whether one of them has a key.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_index.specs use before, put, same
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_core.specs.Lemmas.Finding use ids_with_is, key_ids, same_bytes_iff, same_id
+from Rattle.lemma_core.specs.Table use
+    Known, Tree, any_with_key, first_keys, firsts, ids_with, is_none, key_of, same_bytes, starts_below
+from Rattle.lemma_core.types use Keyed, heap-Version as Version
+from native.Bool use ltb
+from native.List use get_elem?, length, length-append, take
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The place of the first version with the key, if there is one
+abbrev place_in : (columns key : List ℕ) (from_ : ℕ) → List Version → List ℕ
+place_in _ _ _ [] = []
+place_in columns key from_ (v ∷ rest) =
+    cond (same_bytes (key_of columns v.row) key) [ from_ ] (place_in columns key (suc from_) rest)
+
+place_below : (columns key : List ℕ) (from_ count : ℕ) (vs : List Version)
+    → starts_below (from_ + count) (place_in columns key from_ vs) ≡ any_with_key columns key (take count vs)
+place_below _ _ _ zero [] = refl
+place_below _ _ _ (suc _) [] = refl
+place_below columns key from_ zero (v ∷ rest) = by_bool (same_bytes (key_of columns v.row) key)
+    (λ is. rw is (let no_ : ltb from_ (from_ + 0) ≡ false = grind in no_))
+    (λ isnt. rw isnt (later (suc from_) (from_ + 0) omega rest))
+  where
+    -- Whatever comes later isn't below.
+    later : (from_ least : ℕ) → least ≤ from_ → (vs : List Version) → starts_below least (place_in columns key from_ vs) ≡ false
+    later _ _ _ [] = refl
+    later from_ least past (v ∷ rest) = by_bool (same_bytes (key_of columns v.row) key)
+        (λ is. rw is (let no_ : ltb from_ least ≡ false = grind only past in no_))
+        (λ isnt. rw isnt (later (suc from_) least omega rest))
+place_below columns key from_ (suc count) (v ∷ rest) = by_bool (same_bytes (key_of columns v.row) key)
+    (λ is. rw is (let yes_ : ltb from_ (from_ + suc count) ≡ true = grind in yes_))
+    (λ isnt. rw isnt (ap (λ n. starts_below n (place_in columns key (suc from_) rest)) (let e : from_ + suc count ≡ suc from_ + count = omega in e)
+        ∙ place_below columns key (suc from_) count rest))
+
+place_end : (columns key : List ℕ) (from_ : ℕ) (done : List Version) (v : Version)
+    → place_in columns key from_ (done ++ [ v ])
+      ≡ cond (is_none (place_in columns key from_ done)) (cond (same_bytes (key_of columns v.row) key) [ from_ + length done ] [])
+          (place_in columns key from_ done)
+place_end columns key from_ [] v = by_bool (same_bytes (key_of columns v.row) key)
+    (λ is. rw is (ap (λ n. [ n ]) omega)) (λ isnt. rw isnt refl)
+place_end columns key from_ (x ∷ done) v = by_bool (same_bytes (key_of columns x.row) key)
+    (λ is. rw is refl)
+    (λ isnt. rw isnt (place_end columns key (suc from_) done v
+      ∙ ap (λ n. cond (is_none (place_in columns key (suc from_) done)) (cond (same_bytes (key_of columns v.row) key) [ n ] [])
+          (place_in columns key (suc from_) done)) (let e : suc from_ + length done ≡ from_ + suc (length done) = omega in e)))
+
+-- ---- A key goes into the tree
+
+put_other : (k key : List ℕ) (place : ℕ) (tree : Tree) → same_bytes k key ≡ false → key_ids key (put (k, place) tree) ≡ key_ids key tree
+put_other k key place [] other = rw other refl
+put_other k key place (y ∷ rest) other = by_bool (before y (k, place))
+    (λ is. rw is (by_bool (same_bytes y.0 key)
+      (λ it. rw it (ap (λ l. y.1 ∷ l) (put_other k key place rest other)))
+      (λ it. rw it (put_other k key place rest other))))
+    (λ isnt. by_bool (same (k, place) y) (λ is. rw (isnt, is) refl) (λ no_. rw (isnt, no_, other) refl))
+
+put_first : (key : List ℕ) (place : ℕ) (tree : Tree) → key_ids key tree ≡ [] → key_ids key (put (key, place) tree) ≡ [ place ]
+put_first key place [] _ = let self : same_bytes key key ≡ true = (same_bytes_iff key key).1 refl in rw self refl
+put_first key place (y ∷ rest) none_ = by_bool (same_bytes y.0 key)
+    (λ here. absurd (cc only (rw here at none_)))
+    (λ away.
+      let more : key_ids key rest ≡ [] = rw away at none_ in
+      let self : same_bytes key key ≡ true = (same_bytes_iff key key).1 refl in
+      let new : same (key, place) y ≡ false = same_id key place y ∙ rw away refl in
+      by_bool (before y (key, place))
+        (λ is. rw (is, away) (put_first key place rest more))
+        (λ isnt. rw (isnt, new, self, away) (ap (λ l. place ∷ l) more)))
+
+-- ---- All versions, one after the other
+
+abbrev Says : (columns : List ℕ) → List Version → Tree → Type 0
+Says columns done tree = (key : List ℕ) → key_ids key tree ≡ place_in columns key 0 done
+
+one_more : (columns : List ℕ) (done : List Version) (v : Version) (tree : Tree) → Says columns done tree
+    → Says columns (done ++ [ v ])
+        (let key = key_of columns v.row in cond (is_none (ids_with tree key)) (put (key, length done) tree) tree)
+one_more columns done v tree says key =
+    let own = key_of columns v.row in
+    let ids : ids_with tree own ≡ place_in columns own 0 done = ids_with_is tree own ∙ says own in
+    let end = place_end columns key 0 done v in
+    by_bool (is_none (ids_with tree own))
+      (λ new. rw new (by_bool (same_bytes own key)
+        (λ same_.
+          let is : own ≡ key = (same_bytes_iff own key).0 same_ in
+          let none_ : place_in columns key 0 done ≡ [] = subst (λ k. place_in columns k 0 done ≡ []) is (empty (subst (λ l. is_none l ≡ true) ids new)) in
+          let nothing : key_ids own tree ≡ [] = says own ∙ subst (λ k. place_in columns k 0 done ≡ []) (sym is) none_ in
+          ap (λ k. key_ids k (put (own, length done) tree)) (sym is) ∙ put_first own (length done) tree nothing
+            ∙ sym (end ∙ rw (none_, same_) (ap (λ n. [ n ]) (let e : 0 + length done ≡ length done = omega in e))))
+        (λ other. put_other own key (length done) tree other ∙ says key ∙ sym (end ∙ rw other (either (place_in columns key 0 done))))))
+      (λ old. rw old (says key ∙ sym (end ∙ by_bool (same_bytes own key)
+        (λ same_.
+          let is : own ≡ key = (same_bytes_iff own key).0 same_ in
+          let some_ : is_none (place_in columns key 0 done) ≡ false =
+                subst (λ k. is_none (place_in columns k 0 done) ≡ false) is (subst (λ l. is_none l ≡ false) ids old) in
+          rw some_ refl)
+        (λ other. rw other (either (place_in columns key 0 done))))))
+  where
+    empty : {l : List ℕ} → is_none l ≡ true → l ≡ []
+    empty {l = []} _ = refl
+    empty {l = _ ∷ _} is = absurd cc
+
+    either : (l : List ℕ) → cond (is_none l) [] l ≡ l
+    either [] = refl
+    either (_ ∷ _) = refl
+
+all_said : (columns : List ℕ) (done rest : List Version) (tree : Tree) → Says columns done tree
+    → Says columns (done ++ rest) (firsts columns (length done) rest tree)
+all_said columns done [] tree says = subst (λ l. Says columns l tree) (sym (append-nil done)) says
+all_said columns done (v ∷ rest) tree says =
+    let key = key_of columns v.row in
+    let next = cond (is_none (ids_with tree key)) (put (key, length done) tree) tree in
+    let more = all_said columns (done ++ [ v ]) rest next (one_more columns done v tree says) in
+    subst (λ l. Says columns l (firsts columns (suc (length done)) rest next)) (append_assoc done [ v ] rest)
+      (subst (λ n. Says columns ((done ++ [ v ]) ++ rest) (firsts columns n rest next))
+        (length-append done [ v ] ∙ (let e : length done + 1 ≡ suc (length done) = omega in e)) more)
+
+pub first_says : (columns : List ℕ) (versions : List Version) (key : List ℕ) (count : ℕ)
+    → starts_below count (ids_with (firsts columns 0 versions []) key) ≡ any_with_key columns key (take count versions)
+first_says columns versions key count =
+    ap (starts_below count) (ids_with_is (firsts columns 0 versions []) key ∙ all_said columns [] versions [] (λ _. refl) key)
+      ∙ ap (λ n. starts_below n (place_in columns key 0 versions)) (let e : count ≡ 0 + count = omega in e)
+      ∙ place_below columns key 0 count versions
+
+-- ---- What the code asks of the trees
+
+pub map_at : {A B : Type 0} (f : A → B) (l : List A) (i : ℕ) {x : A} → get_elem? l i ≡ some x → get_elem? (map f l) i ≡ some (f x)
+map_at f [] i is = absurd cc
+map_at f (y ∷ l) zero is = let e : y ≡ _ = cc only is in ap (λ y. some (f y)) e
+map_at f (y ∷ l) (suc i) is = map_at f l i is
+
+pub known_all : (versions : List Version) (indexes : List Keyed) → Known (first_keys versions indexes) versions indexes
+known_all versions indexes i count it tree at there _ key =
+    let is : tree ≡ firsts it.columns 0 versions [] =
+          cc only (sym there ∙ map_at (λ (it : Keyed). firsts it.columns 0 versions []) indexes i at) in
+    ap (λ tree. starts_below count (ids_with tree key)) is ∙ first_says it.columns versions key count
+
+-- Without trees there is nothing to say.
+pub known_none : (versions : List Version) (indexes : List Keyed) → Known [] versions indexes
+known_none _ _ zero _ _ _ _ no_ = absurd cc
+known_none _ _ (suc _) _ _ _ _ no_ = absurd cc

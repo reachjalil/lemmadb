@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_wal.crate.given use
-    crc32c_by_bits-given, eight_steps-given, recover-given, table-given, update-given
+    crc32c_by_bits-given, eight_steps-given, recover-given, shifted-given, table-given, table_of-given, update-given
 from Rattle.lemma_wal.specs use ONES, crc_from, shifts
 from Rattle.lemma_wal.specs.Lemmas.Recovering use Progress
 from native.List use get_elem?, length
@@ -26,7 +26,22 @@ table = record {
 -- What is left of the bytes gives, from here, what all of them give from the start.
 abbrev pub update {𝓁} : update-given {𝓁, _}
 update = record {
-  loop-byte = λ now. crc_from now.crc now.byte-iterator ≡ crc_from now.start now.bytes.now;
+  whole = λ now. crc_from now.crc now.rest.now ≡ crc_from now.start now.args.bytes.now;
+  whole-measure = λ now. length now.rest;
+  loop-byte = λ now. crc_from now.crc now.byte-iterator ≡ crc_from now.start now.args.bytes.now;
+}
+
+-- These two have no contract. The compiler computes the tables, and `block`'s proof looks at the numbers.
+abbrev pub shifted {𝓁} : shifted-given {𝓁, _}
+shifted = record {
+  blocks = λ now. now.left ≤ now.args.blocks;
+  blocks-measure = λ now. now.left;
+}
+
+abbrev pub table_of {𝓁} : table_of-given {𝓁, _}
+table_of = record {
+  fill = λ now. (now.i ≤ 256) × (length now.entries ≡ 256);
+  fill-measure = λ now. 256 - now.i;
 }
 
 abbrev pub crc32c_by_bits {𝓁} : crc32c_by_bits-given {𝓁, _}

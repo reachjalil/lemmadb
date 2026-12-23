@@ -48,12 +48,65 @@ const fn table() -> [u32; 256]
 /// The compiler computes this once, so its proof sees only the 256 numbers.
 static TABLE: [u32; 256] = table();
 
+/// Eight steps for each of `blocks` bytes.
+const fn shifted(blocks: u32, start: u32) -> u32
+{
+    let mut crc = start;
+    let mut left = blocks;
+    'blocks: while left > 0 {
+        crc = eight_steps(crc);
+        left -= 1;
+    }
+    crc
+}
+
+/// What a byte leaves when `blocks - 1` more bytes come after it.
+const fn table_of(blocks: u32) -> [u32; 256]
+{
+    let mut entries = [0; 256];
+    let mut i: usize = 0;
+    'fill: while i < 256 {
+        entries[i] = shifted(blocks, i as u32);
+        i += 1;
+    }
+    entries
+}
+
+static TABLE_2: [u32; 256] = table_of(2);
+static TABLE_3: [u32; 256] = table_of(3);
+static TABLE_4: [u32; 256] = table_of(4);
+static TABLE_5: [u32; 256] = table_of(5);
+static TABLE_6: [u32; 256] = table_of(6);
+static TABLE_7: [u32; 256] = table_of(7);
+static TABLE_8: [u32; 256] = table_of(8);
+
+/// Eight bytes at once: each has a table that knows how many bytes come after it.
+#[inline(always)]
+fn block(crc: u32, bytes: [u8; 8]) -> u32
+    ensures { result ≡ specs.crc_from crc bytes }
+{
+    let word = u64::from_le_bytes(bytes) ^ crc as u64;
+    TABLE_8[(word % 256) as usize]
+        ^ TABLE_7[(word / 256 % 256) as usize]
+        ^ TABLE_6[(word / 65536 % 256) as usize]
+        ^ TABLE_5[(word / 16777216 % 256) as usize]
+        ^ TABLE_4[(word / 4294967296 % 256) as usize]
+        ^ TABLE_3[(word / 1099511627776 % 256) as usize]
+        ^ TABLE_2[(word / 281474976710656 % 256) as usize]
+        ^ TABLE[(word / 72057594037927936) as usize]
+}
+
 /// Goes on with a checksum, by the table.
 fn update(start: u32, bytes: &[u8]) -> u32
     ensures { result ≡ specs.crc_from start bytes.now }
 {
     let mut crc = start;
-    for &byte in bytes {
+    let mut rest = bytes;
+    'whole: while let Some((bytes, after)) = rest.split_first_chunk::<8>() {
+        crc = block(crc, *bytes);
+        rest = after;
+    }
+    for &byte in rest {
         crc = TABLE[((crc ^ byte as u32) % 256) as usize] ^ (crc / 256);
     }
     crc

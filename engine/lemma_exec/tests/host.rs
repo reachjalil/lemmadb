@@ -1,5 +1,5 @@
 //! Compares the operators with plain references that share no code with them.
-use lemma_exec::{Pred, count_sum, eval, filter, join_eq, min_max, sort_by, top_k};
+use lemma_exec::{Pred, count_sum, count_sum_lent, eval, filter, join_eq, min_max, min_max_lent, sort_by, top_k, top_lent};
 use lemma_row::Value;
 use std::cmp::Ordering;
 
@@ -32,6 +32,9 @@ fn plain(v: &Value) -> V {
 }
 fn give(rows: &[Row]) -> Vec<Vec<Value>> {
     rows.iter().map(|row| row.iter().map(value).collect()).collect()
+}
+fn lend(rows: &[Vec<Value>]) -> Vec<(u64, &Vec<Value>)> {
+    rows.iter().enumerate().map(|(i, row)| (i as u64, row)).collect()
 }
 fn take(rows: Vec<Vec<Value>>) -> Vec<Row> {
     rows.iter().map(|row| row.iter().map(plain).collect()).collect()
@@ -293,6 +296,7 @@ fn sort_and_top_k_on_every_small_table() {
             assert_eq!(take(sort_by(give(&table), 0, desc)), want);
             for k in 0..=table.len() + 1 {
                 assert_eq!(take(top_k(give(&table), 0, desc, k)), want[..k.min(want.len())], "{k} of {table:?}");
+                assert_eq!(take(top_lent(&lend(&give(&table)), 0, desc, k)), want[..k.min(want.len())], "{k} lent of {table:?}");
             }
             // No row has this column, so every key is NULL and nothing may move.
             assert_eq!(take(sort_by(give(&table), 9, desc)), table);
@@ -318,6 +322,7 @@ fn sort_and_top_k_on_larger_tables() {
             assert_eq!(take(sort_by(give(&table), 1, desc)), want);
             for k in [0, 1, 2, 10, size / 2, 63, 64, 65, 150, size - 1, size, size + 1, usize::MAX] {
                 assert_eq!(take(top_k(give(&table), 1, desc, k)), want[..k.min(size)], "{k} of {size}");
+                assert_eq!(take(top_lent(&lend(&give(&table)), 1, desc, k)), want[..k.min(size)], "{k} lent of {size}");
             }
         }
     }
@@ -360,10 +365,13 @@ fn check_aggregates(rows: &[Row], column: usize) {
     let sum = i64::try_from(total);
     let want = (values.len() as u64, sum.ok().filter(|_| !ints.is_empty()), sum.is_err());
     assert_eq!(count_sum(&give(rows), column), want, "{rows:?}");
+    assert_eq!(count_sum_lent(&lend(&give(rows)), column), want, "{rows:?}, lent");
     let least = values.iter().min_by(|a, b| order(a, b)).cloned().unwrap_or(Null);
     let most = values.iter().max_by(|a, b| order(a, b)).cloned().unwrap_or(Null);
     let (low, high) = min_max(&give(rows), column);
-    assert_eq!((plain(&low), plain(&high)), (least, most), "{rows:?}");
+    assert_eq!((plain(&low), plain(&high)), (least.clone(), most.clone()), "{rows:?}");
+    let (low, high) = min_max_lent(&lend(&give(rows)), column);
+    assert_eq!((plain(&low), plain(&high)), (least, most), "{rows:?}, lent");
 }
 
 #[test]

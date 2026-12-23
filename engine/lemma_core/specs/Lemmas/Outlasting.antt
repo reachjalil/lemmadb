@@ -1,0 +1,97 @@
+-- A transaction that has only read has seen nothing that a crash loses. Its answers have named the last change that it
+-- saw of each table. So either the disk has its whole snapshot, or recovery gives each of these tables as it saw it.
+
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_wal.specs use frame
+from Rattle.lemma_core.specs.Engine use recover
+from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Recovery use durable, torn_view
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use Grew, anew, by_one, does, still
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever, From, ever_reach, needed, still_there
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, any_calls, as_then, later, table_of
+from Rattle.lemma_core.specs.Sound use Reach, called, renews
+from Rattle.lemma_core.types use Db
+from native.Bool use leb, leb-eq-true_iff
+from native.List use get_or, length, take, take-append, take_of_length-le
+from std.Bool use Bool, cond
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+shorter : (n : ℕ) (log more : List ℕ) → n ≤ length log → take n (log ++ more) ≡ take n log
+shorter n log more low = take-append n log more ∙ ap (λ m. take n log ++ take m more) {x = n - length log} {y = 0} (omega only low)
+    ∙ append-nil (take n log)
+
+-- ---- 1. What a moment before `db` needs, once the calls after `db` are known
+
+-- A compaction has written everything anew, or the log has only grown.
+abbrev Since : (db now : Db) → Ever db now → Type 0
+Since db now calls =
+    ((was : Db) (before : Ever was db) → needed (later before calls) ≡ needed calls)
+    ⊎ ((more : List ℕ) × (now.log ≡ db.log ++ more) × (needed calls ≡ length db.log)
+      × ((was : Db) (before : Ever was db) → needed (later before calls) ≡ needed before))
+
+since : (db now : Db) → Reach db → (calls : Ever db now) → Since db now calls
+since db _ _ nothing = inr ([], sym (append-nil db.log), refl, λ _ _. refl)
+since db _ reach (and_call {now} {after} before call _) =
+    go (renews call) refl (does now after (ever_reach reach before) call).1 (since db now reach before)
+  where
+    go : (again : Bool) → renews call ≡ again → Grew now after again → Since db now before → Since db after (and_call before call tt)
+    go _ is anew _ = inl λ _ _. rw is refl
+    go _ is (still _) (inl same) = inl λ was first. rw is (same was first)
+    go _ is (by_one _ _ _) (inl same) = inl λ was first. rw is (same was first)
+    go _ is (still same) (inr (more, grown, own, first)) = inr (more, same ∙ grown, rw is own, λ was before. rw is (first was before))
+    go _ is (by_one payload _ same) (inr (more, grown, own, first)) =
+        let one = frame (suc now.frames) payload in
+        inr (more ++ one, same ∙ ap (λ log. log ++ one) grown ∙ append_assoc db.log more one, rw is own, λ was before. rw is (first was before))
+
+-- ---- 2. The disk has a part of the log, up to the last change of a table or further
+
+mod _ (t n : ℕ) (was : Db) (reach : Reach was) where
+  abbrev Shows : Db → Type 0
+  Shows db = table_of (recover (take n db.log)).0 t ≡ table_of was t
+
+  whole : (db : Db) → Reach db → table_of db t ≡ table_of was t → length db.log ≤ n → Shows db
+  whole db real same past = ap (λ log. table_of (recover log).0 t) (take_of_length-le db.log past)
+      ∙ ap (λ tables. get_or tables t (0, [])) (durable db real) ∙ same
+
+  partly : (db : Db) → (quiet : Calls (Leaves t) was db) → needed (any_calls quiet) ≤ n → Shows db
+  partly _ nothing low = whole was reach refl low
+  partly _ (and_call {now} {after} before call leaves) low = by_bool (leb (length after.log) n)
+      (λ is. whole after (called real call) (as_then t was after reach (and_call before call leaves)) ((leb-eq-true_iff (length after.log) n).0 is))
+      λ isnt. go (partly now before) (renews call) (does now after real call).1 low (grind only isnt)
+    where
+      real : Reach now
+      real = ever_reach reach (any_calls before)
+      go : (needed (any_calls before) ≤ n → Shows now) → (again : Bool) → Grew now after again
+          → cond again (length after.log) (needed (any_calls before)) ≤ n → n < length after.log → Shows after
+      go _ _ anew low short = absurd (omega only (low, short))
+      go old _ (still same) low _ = ap (λ log. table_of (recover (take n log)).0 t) same ∙ old low
+      go old _ (by_one payload room same) low short = by_bool (leb (length now.log) n)
+          (λ is.
+            let views = torn_view now real payload room n ((leb-eq-true_iff (length now.log) n).0 is)
+                  (omega only (short, ap (λ l. length l) same)) in
+            ap (λ log. table_of (recover (take n log)).0 t) same ∙ ap (λ tables. get_or tables t (0, [])) views.0
+              ∙ as_then t was now reach before)
+          λ isnt. ap (λ log. table_of (recover log).0 t)
+              (ap (take n) same ∙ shorter n now.log (frame (suc now.frames) payload) (grind only isnt)) ∙ old low
+
+-- ---- 3. A reader
+
+-- The transaction's snapshot is from `db`. Each table that it asked was last changed at some `was` before that.
+pub reader_fits : (n : ℕ) (db now : Db) → Reach db → (calls : Ever db now)
+    → From db n now
+      ⊎ ((t : ℕ) (was : Db) → Reach was → (quiet : Calls (Leaves t) was db) → needed (later (any_calls quiet) calls) ≤ n
+        → table_of (recover (take n now.log)).0 t ≡ table_of db t)
+reader_fits n db now reach calls = by_bool (leb (needed calls) n)
+    (λ is. inl (still_there n db now reach calls ((leb-eq-true_iff (needed calls) n).0 is)))
+    λ isnt. inr λ t was first quiet low. go (grind only isnt) t was first quiet low (since db now reach calls)
+  where
+    go : n < needed calls → (t : ℕ) (was : Db) → Reach was → (quiet : Calls (Leaves t) was db)
+        → needed (later (any_calls quiet) calls) ≤ n → Since db now calls → table_of (recover (take n now.log)).0 t ≡ table_of db t
+    go short t was first quiet low (inl same) = absurd (omega only (short, low, same was (any_calls quiet)))
+    go short t was first quiet low (inr (more, grown, own, kept)) =
+        ap (λ log. table_of (recover log).0 t) (ap (take n) grown ∙ shorter n db.log more (omega only (short, own)))
+        ∙ partly t n was first db quiet (omega only (low, kept was (any_calls quiet)))
+        ∙ sym (as_then t was db first quiet)

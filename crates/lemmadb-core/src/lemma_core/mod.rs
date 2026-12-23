@@ -14,12 +14,12 @@ use crate::lemma_index::{Index, compare_bytes};
 use crate::lemma_key::encode_key;
 use crate::lemma_lock::{Held, deadlock, release_all, try_lock};
 use crate::lemma_mvcc::{ABORTED, COMMITTED, RUNNING, Snapshot, horizon, removable};
-use crate::lemma_row::{Value, check_row, copy_row, copy_value};
+use crate::lemma_row::{Value, check_row, compare_rows, copy_row, copy_value};
 use crate::lemma_wal::append_frame;
 use core::cmp::Ordering;
 use core::mem;
 use heap::{Record, Verdict, Version, find, holds_key, may_end, position, seen_version, state};
-use ops::{Op, decode_ops, encode_ops};
+use ops::{Op, decode_ops, encode_ops, put_word};
 use rowlock::{Locked, RowMode, free_rows, free_since, strength, try_row};
 use std::collections::BTreeMap;
 
@@ -27,6 +27,8 @@ use std::collections::BTreeMap;
 const WRITING: u8 = 3;
 /// SHARE, which building an index takes. It lets reads go on and stops writes.
 const BUILDING: u8 = 5;
+/// If at least as many versions of a row stay, their keys go into trees before others are cleaned away.
+const MANY: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Outcome {
@@ -48,6 +50,14 @@ pub enum Outcome {
     /// COMMIT of a failed transaction.
     RolledBack,
     BadInput,
+}
+
+/// The keys of a row with many versions, as `first_keys` gives them, while its changes are taken back
+
+struct Keys {
+    table: usize,
+    id: u64,
+    first: Vec<Index>,
 }
 
 struct Keyed {
@@ -266,14 +276,45 @@ fn index_row(indexes: &mut Vec<Keyed>, id: u64, row: &[Value]) {
     }
 }
 
-/// Drops the entry of a key that no remaining version of the row has.
-fn unindex_row(indexes: &mut Vec<Keyed>, id: u64, gone: &[Value], left: &[Version]) {
+/// Drops the entry of a key that no remaining version of the row has. `first` may have their keys, as `first_keys` gives
+/// them. Otherwise this makes them all again, for each version that goes.
+fn unindex_row(indexes: &mut Vec<Keyed>, id: u64, gone: &[Value], left: &[Version], first: &[Index]) {
     for i in 0..indexes.len() {
         let key = key_bytes(&project(gone, &indexes[i].columns));
-        if !any_with_key(left, &indexes[i].columns, &key) {
+        let stays = if i < first.len() {
+            starts_below(&ids_with(&first[i], &key), left.len())
+        } else {
+            any_with_key(left, &indexes[i].columns, &key)
+        };
+        if !stays {
             let _was_there = indexes[i].tree.remove(&key, id);
         }
     }
+}
+
+/// Whether one of the first `count` versions has a key, if these are its places in a tree of `first_keys`.
+fn starts_below(places: &[u64], count: usize) -> bool {
+    places.len() > 0 && places[0] < count as u64
+}
+
+/// For each index a tree with the keys of these versions, each with the place of the first version that has it
+fn first_keys(indexes: &[Keyed], versions: &[Version]) -> Vec<Index> {
+    let mut all = Vec::with_capacity(indexes.len());
+    for i in 0..indexes.len() {
+        all.push(firsts(&indexes[i].columns, versions));
+    }
+    all
+}
+
+fn firsts(columns: &[usize], versions: &[Version]) -> Index {
+    let mut tree = Index::new();
+    for i in 0..versions.len() {
+        let key = key_bytes(&project(&versions[i].row, columns));
+        if ids_with(&tree, &key).len() == 0 {
+            let _is_new = tree.insert(key, i as u64);
+        }
+    }
+    tree
 }
 
 fn any_with_key(versions: &[Version], columns: &[usize], key: &[u8]) -> bool {
@@ -327,8 +368,9 @@ fn vacuum_record(status: &[u8], horizon: u64, chain: &mut Record, indexes: &mut 
             chain.versions.push(version);
         }
     }
+    let first = if chain.versions.len() < MANY { Vec::new() } else { first_keys(indexes, &chain.versions) };
     'gone: for i in 0..gone.len() {
-        unindex_row(indexes, chain.id, &gone[i].row, &chain.versions);
+        unindex_row(indexes, chain.id, &gone[i].row, &chain.versions, &first);
     }
     count
 }
@@ -369,17 +411,56 @@ fn reopen(versions: &mut Vec<Version>, xid: u64) {
     }
 }
 
-/// Takes back one change of a row: the version that it added goes, and the one that it ended is open again.
-fn take_back(table: &mut Table, xid: u64, id: u64, added: bool) {
+/// Takes back one change of a row: the version that it added goes, and the one that it ended is open again. `first` may
+/// have the keys of its versions.
+fn take_back(table: &mut Table, xid: u64, id: u64, added: bool, first: &[Index]) {
     let Some(at) = find(&table.records, id) else {
         return;
     };
     let count = table.records[at].versions.len();
     if added && count > 0 && table.records[at].versions[count - 1].xmin == xid {
         let version = table.records[at].versions.remove(count - 1);
-        unindex_row(&mut table.indexes, id, &version.row, &table.records[at].versions);
+        unindex_row(&mut table.indexes, id, &version.row, &table.records[at].versions, first);
     }
     reopen(&mut table.records[at].versions, xid);
+}
+
+/// Where `known` has the keys of the row that a change was made to, or its length. A row with many versions gets them
+/// when a second change of it is taken back, since for one change it's cheaper without them.
+///
+/// So a change that is taken back alone still looks at each version of its row once. A transaction that keeps
+/// thousands of changes of one row, and then goes back over one more again and again, pays that each time.
+fn known_at(known: &mut Vec<Keys>, places: &mut Index, tables: &[Table], op: &Op) -> usize {
+    let (table, id) = match op {
+        Op::Put(table, id, _row) => (*table, *id),
+        Op::Gone(table, id) => (*table, *id),
+        _ => return known.len(),
+    };
+    if table >= tables.len() {
+        return known.len();
+    }
+    let Some(at) = find(&tables[table].records, id) else {
+        return known.len();
+    };
+    if tables[table].records[at].versions.len() < MANY {
+        return known.len();
+    }
+    let mut row = Vec::new();
+    put_word(&mut row, table as u64);
+    put_word(&mut row, id);
+    let found = ids_with(places, &row);
+    if found.len() > 0 {
+        let i = found[0] as usize;
+        if i < known.len() && known[i].table == table && known[i].id == id {
+            if known[i].first.len() == 0 {
+                known[i].first = first_keys(&tables[table].indexes, &tables[table].records[at].versions);
+            }
+            return i;
+        }
+    }
+    let _is_new = places.insert(row, known.len() as u64);
+    known.push(Keys { table, id, first: Vec::new() });
+    known.len()
 }
 
 fn add_counts(a: usize, b: usize) -> usize {
@@ -452,6 +533,13 @@ fn forget_both(waits: &mut Vec<(u64, u64)>, xid: u64) {
         } else {
             i += 1;
         }
+    }
+}
+
+impl Draft {
+    /// The table that gets the index.
+    pub fn table(&self) -> usize {
+        self.table
     }
 }
 
@@ -622,10 +710,17 @@ impl Db {
         }
         free_since(&mut self.row_locks, xid, &mut self.active[at].locked, mark);
         let first = mark - self.active[at].locked.len() as u64;
+        let mut known = Vec::new();
+        let mut places = Index::new();
         'newest: while self.active[at].ops.len() as u64 > first {
             let last = self.active[at].ops.len() - 1;
             let op = self.active[at].ops.remove(last);
-            self.undo_op(xid, &op);
+            let i = known_at(&mut known, &mut places, &self.tables, &op);
+            if i < known.len() {
+                self.undo_op(xid, &op, &known[i].first);
+            } else {
+                self.undo_op(xid, &op, &[]);
+            }
         }
         self.active[at].stopped = false;
         self.active[at].held = false;
@@ -633,16 +728,16 @@ impl Db {
         Outcome::Done
     }
 
-    fn undo_op(&mut self, xid: u64, op: &Op) {
+    fn undo_op(&mut self, xid: u64, op: &Op, first: &[Index]) {
         match op {
             Op::Put(table, id, _row) => {
                 if *table < self.tables.len() {
-                    take_back(&mut self.tables[*table], xid, *id, true);
+                    take_back(&mut self.tables[*table], xid, *id, true, first);
                 }
             }
             Op::Gone(table, id) => {
                 if *table < self.tables.len() {
-                    take_back(&mut self.tables[*table], xid, *id, false);
+                    take_back(&mut self.tables[*table], xid, *id, false, first);
                 }
             }
             _ => {}
@@ -1007,6 +1102,58 @@ impl Db {
             }
         }
         count
+    }
+
+    pub fn tables(&self) -> usize {
+        self.tables.len()
+    }
+
+    /// Whether these two rows differ in a unique key.
+    pub fn moves_key(&self, table: usize, old: &[Value], new: &[Value]) -> bool {
+        if table >= self.tables.len() {
+            return false;
+        }
+        let indexes = &self.tables[table].indexes;
+        for i in 0..indexes.len() {
+            let columns = &indexes[i].columns;
+            if indexes[i].unique && compare_rows(&project(old, columns), &project(new, columns)) != 1 {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn has_unique(&self, table: usize) -> bool {
+        if table >= self.tables.len() {
+            return false;
+        }
+        let indexes = &self.tables[table].indexes;
+        for i in 0..indexes.len() {
+            if indexes[i].unique {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// How many rows a table holds, whoever sees them. A deleted row counts until a vacuum takes it out.
+    ///
+    /// `None` if there is no such table. It costs the same for a table of any size.
+    pub fn rows_stored(&self, table: usize) -> Option<usize> {
+        if table >= self.tables.len() {
+            return None;
+        }
+        Some(self.tables[table].records.len())
+    }
+
+    /// How many entries an index has: for each row, one for every key that its stored versions have.
+    ///
+    /// `None` if there is no such table or index.
+    pub fn entries_in(&self, table: usize, index: usize) -> Option<usize> {
+        if table >= self.tables.len() || index >= self.tables[table].indexes.len() {
+            return None;
+        }
+        Some(self.tables[table].indexes[index].tree.len())
     }
 
     // ---- Tables and indexes, which commit by themselves

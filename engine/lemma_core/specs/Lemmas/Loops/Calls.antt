@@ -8,21 +8,21 @@ from Rattle.lemma_lock.specs.Lemmas.Table use blocked_keeps
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Place, Rows, Spot, WRITING, active_at, fail, fail_with, failed, fresh_snapshot, hold, hold_with, index_scan,
+    Place, Rows, Spot, WRITING, active_at, entries_in, fail, fail_with, failed, fresh_snapshot, hold, hold_with, index_scan,
     is_failed, is_held, lock_table, may_target, no_version, reader, refused, rows_found, scan, seen_rows, snapshot_of,
     stays, stop, stopped, table_at, target, target_at, target_seen, undo, wait, waiting, with_active, with_locks,
     with_row_locks, with_waits, without_waiter, writer, writer_at
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Finding use find_gives
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use place_fits, seen_fits
-from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, at_past
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, at_past
 from Rattle.lemma_core.specs.Lemmas.Running use active_there
 from Rattle.lemma_core.specs.Lemmas.Scanning use rows_through_is
 from Rattle.lemma_core.specs.RowLock use RowLocks, free_rows
 from Rattle.lemma_core.specs.Sound use Sound
-from Rattle.lemma_core.specs.Table use has_null, ids_with, key_bytes, no_record
+from Rattle.lemma_core.specs.Table use has_null, ids_with, key_bytes, new_table, no_record
 from Rattle.lemma_core.types use
-    Active, BadInput, Blocked, Conflict, Db, Deadlock, Done, Free, Keyed, Missing, NoTransaction, Outcome, TooLate,
+    Active, BadInput, Blocked, Conflict, Db, Deadlock, Done, Free, Keyed, Missing, NoTransaction, Outcome, Table, TooLate,
     Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
@@ -45,6 +45,19 @@ active_fits xid (mine ∷ rest) at is = split (active_at xid rest) (eqb mine.xid
     split _ true _ is = let first : 0 ≡ at = cc in omega
     split none false _ is = absurd cc
     split (some j) false again is = let next : suc j ≡ at = cc in omega (again j refl, next)
+
+-- ---- `entries_in`
+
+pub entries_nowhere : (table index : ℕ) (db : Db) → length db.tables ≤ table → none ≡ entries_in table index db
+entries_nowhere table _ db past = let far : leb (length db.tables) table ≡ true = grind only past in rw far refl
+
+pub entries_past : (table index : ℕ) (db : Db) {it : Table} → get_elem? db.tables table ≡ some it → length it.indexes ≤ index
+    → none ≡ entries_in table index db
+entries_past table index db {it} there past =
+    let near : leb (length db.tables) table ≡ false = grind only (at_fits db.tables table there) in
+    let same : table_at table db ≡ it = at_or db.tables table (new_table 0) there in
+    let gone : get_elem? it.indexes index ≡ none = at_past it.indexes index past in
+    rw (near, same, gone) refl
 
 -- ---- `snapshot_of`
 

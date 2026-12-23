@@ -418,3 +418,28 @@ fn timings() {
             count as f64 / 1e6 / writing, count as f64 / 1e6 / reading, log.len() as f64 / 1e6 / reading);
     }
 }
+
+// ---- Eight bytes at once
+
+#[test]
+fn every_length_and_start_of_blocks() {
+    let bytes: Vec<u8> = (0..200u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    for start in 0..9 {
+        for end in start..=bytes.len() {
+            assert_eq!(crc32c(&bytes[start..end]), reference_crc(&bytes[start..end]), "{start}..{end}");
+        }
+    }
+}
+
+/// A division by one too many is wrong only if the bits above are more than those below. Random blocks don't show it.
+#[test]
+fn blocks_with_zeros_below_a_byte() {
+    for place in 0..8 {
+        for byte in 1..=255u8 {
+            // The checksum starts with 32 ones, so four 255s leave zeros.
+            let mut bytes = [255, 255, 255, 255, 0, 0, 0, 0];
+            bytes[place] ^= byte;
+            assert_eq!(crc32c(&bytes), reference_crc(&bytes), "{byte} at {place}");
+        }
+    }
+}

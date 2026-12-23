@@ -11,17 +11,18 @@ from Rattle.lemma_core.specs.Heap use find, ids, seen_version
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, finish, push, turn
 from Rattle.lemma_core.specs.Lemmas.Valuing use matching_answers, query_answers
 from Rattle.lemma_core.specs.Plan use
-    AreConstants, Bounds, Few, Tried, both_after, bounds, ceiling, early, few_from, fewest, fixed, floor, ids_between,
-    first_id, index_for, index_used, is_some, matching_rows, matching_run, narrows, nulls, page, part, query,
+    AreConstants, Bounds, Few, Lent, Tried, both_after, bounds, ceiling, early, few_from, fewest, fixed, floor,
+    ids_between, first_id, index_for, index_used, is_some, lent, lent_part, lent_rows, matching_rows, matching_run, narrows, nulls, page, part, query,
     query_run, reads, records_from, records_in, rising, rows_all, rows_by, rows_met, rows_part, sorted_rows,
     stops_early, tried, tries, tries_from, tries_in, without_ids, worth, worth_trying
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use Valued, no_record, versions_at
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, heap-Version as Version
+from RattleOwnership.References use RefValue
 from native.Bool use eqb, leb, ltb
 from native.List use drop, drop_of_length-le, get_elem?, get_or, length, length-drop, take, take_of_length-le
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.List use List, [], append-nil, append_assoc, map-append, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -154,6 +155,12 @@ mod _ (status : List ℕ) (snap : Snapshot) (test : List Value → Bool) (record
       → rows ≡ kept_by status snap records test found
   pick_end rows i past =
       finish (kept_by status snap records test) found i rows (kept_by status snap records test found) past refl
+
+-- ---- Rows that are lent, once every reference is read
+
+pub lent_next : (rows : Lent) (id : ℕ) (row : RefValue (List Value)) → lent (rows ++ [ (id, row) ])
+    ≡ lent rows ++ [ (id, row.now) ]
+lent_next rows id row = map-append (λ (it : ℕ × RefValue (List Value)). (it.0, it.1.now)) rows [ (id, row) ]
 
 -- ---- `records_in`
 
@@ -336,6 +343,13 @@ mod _ (xid table : ℕ) (pred : Pred) (db : Db) where
       let runs : some rows ≡ matching_run xid table pred db = rw (sym reads, sym is) refl in
       runs ∙ matching_answers xid table pred db good sound ok
 
+  -- The same rows, lent
+  pub match_lent : {at : ℕ} {rows : Lent} → AreConstants pred → Sound (table_at table db)
+      → Valued (table_at table db).records → some at ≡ reader xid table db
+      → lent rows ≡ (rows_met at table pred db).0 → lent_rows (some rows) ≡ matching_rows xid table pred db
+  match_lent {at = at} good sound ok reads is =
+      match_some good sound ok reads (λ j. (is j, (rows_met at table pred db).1))
+
   -- ---- `part`
   pub part_none : {from most : ℕ} → none ≡ reader xid table db → none ≡ part xid table pred from most db
   part_none is = rw (sym is) refl
@@ -356,6 +370,12 @@ mod _ (xid table : ℕ) (pred : Pred) (db : Db) where
               match_some good sound ok reading is ∙ rw (sym reading) refl in
         let same : rows ≡ rows_all at table pred db = cc only whole in
         rw (sym reading, sym few) (ap (λ (l : Rows). some (l, none)) same)
+
+    -- The same rows, lent
+    pub lent_few : {rows : Lent} → AreConstants pred → Sound here → Valued here.records
+        → true ≡ by_index → lent rows ≡ (rows_met at table pred db).0
+        → lent_part (some (rows, none)) ≡ part xid table pred 0 most db
+    lent_few good sound ok few is = part_few good sound ok few (λ j. (is j, (rows_met at table pred db).1))
 
     pub part_later : {from : ℕ} → 0 < from
         → some (rows_part at pred most db (records_from from here.records)) ≡ part xid table pred from most db

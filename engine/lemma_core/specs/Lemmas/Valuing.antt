@@ -11,10 +11,10 @@ from Rattle.lemma_core.specs.Engine use
     seen_rows, snapshot_of, table_at, taken_at, taken_back, vacuum_at, vacuum_each, vacuum_row, with_id, with_new_row,
     with_new_version
 from Rattle.lemma_core.specs.Heap use find, ids, position, seen_version
-from Rattle.lemma_core.specs.Lemmas.Ordering use query_sound
+from Rattle.lemma_core.specs.Lemmas.Ordering use early_sound, query_sound
 from Rattle.lemma_core.specs.Lemmas.Scanning.Matching use AreRows
 from Rattle.lemma_core.specs.Lemmas.Planning use matching_is
-from Rattle.lemma_core.specs.Plan use AreConstants, matching_rows, matching_run, query, query_run
+from Rattle.lemma_core.specs.Plan use AreConstants, early, matching_rows, matching_run, query, query_run
 from Rattle.lemma_core.specs.Sound use Sound
 from Rattle.lemma_core.specs.Table use
     Rule, Valued, VersionsValued, alone, drop_at, drop_row, insert_at, left, put_row, remove_at, removed_by,
@@ -186,3 +186,7 @@ mod _ (xid table : ℕ) (pred : Pred) (db : Db) (good : AreConstants pred) (soun
   pub query_answers : (column : ℕ) (desc : Bool) (limit : ℕ)
       → (query_run xid table pred column desc limit db).0 ≡ query xid table pred column desc limit db
   query_answers column desc limit = query_sound xid table pred column desc limit db good sound seen_ok
+
+  pub early_answers : (column : ℕ) (desc : Bool) (limit : ℕ) (found : List (List Value))
+      → early xid table pred column desc limit db ≡ some found → query xid table pred column desc limit db ≡ some found
+  early_answers column desc limit = early_sound xid table pred column desc limit db good sound seen_ok

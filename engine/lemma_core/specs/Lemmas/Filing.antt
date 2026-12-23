@@ -81,7 +81,7 @@ mod _ (file : List ℕ) where
   if_free_along at xid _ (Wait holder) _ db _ = wait_along at xid holder db
   if_free_along at _ late TooLate _ db _ = ap (λ db. (db, late)) (fail_along at db)
 
-  hold_along : (xid : ℕ) (up : Bool) (db : Db) → hold xid up (on_file file db) ≡ on (hold xid up db)
+  pub hold_along : (xid : ℕ) (up : Bool) (db : Db) → hold xid up (on_file file db) ≡ on (hold xid up db)
   hold_along xid up db = go (active_at xid db.active) refl
     where
       with_it : (at : ℕ) (mine : Option Active) → hold_with at mine up (on_file file db) ≡ on (hold_with at mine up db)

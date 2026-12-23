@@ -72,8 +72,8 @@
   {
     "name": "cleanup drops an index entry that another version needs",
     "file": "src/lib.rt",
-    "old": "if !any_with_key(left, &indexes[i].columns, &key) {",
-    "new": "if any_with_key(left, &indexes[i].columns, &key) || left.len() > 0 {",
+    "old": "        if !stays {",
+    "new": "        if !stays || left.len() > 0 {",
     "breaks": "unindex_row"
   },
   {
@@ -422,15 +422,15 @@
   {
     "name": "the rows from an index are not filtered",
     "file": "src/plan.rt",
-    "old": "if eval(pred, &versions[seen].row) == 1 {",
-    "new": "if eval(pred, &versions[seen].row) < 3 {",
+    "old": "    ensures { result ≡ specs.rows_by at table pred.now ids.now db.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let records = &db.tables[table].records;\n    let mut rows = Vec::new();\n    for i in 0..ids.len() {\n        if let Some(place) = find(records, ids[i]) {\n            let versions = &records[place].versions;\n            if let Some(seen) = seen_version(&db.status, &snapshot, versions) {\n                if eval(pred, &versions[seen].row) == 1 {",
+    "new": "    ensures { result ≡ specs.rows_by at table pred.now ids.now db.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let records = &db.tables[table].records;\n    let mut rows = Vec::new();\n    for i in 0..ids.len() {\n        if let Some(place) = find(records, ids[i]) {\n            let versions = &records[place].versions;\n            if let Some(seen) = seen_version(&db.status, &snapshot, versions) {\n                if eval(pred, &versions[seen].row) < 3 {",
     "breaks": "rows_by"
   },
   {
     "name": "matching gives every candidate",
     "file": "src/plan.rt",
-    "old": "if eval(pred, &records[i].versions[seen].row) == 1 {",
-    "new": "if eval(pred, &records[i].versions[seen].row) < 3 {",
+    "old": "    ensures { result ≡ specs.rows_in db.now.status (specs.snapshot_of at db.now) pred.now records.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let mut rows = Vec::new();\n    for i in 0..records.len() {\n        if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {\n            if eval(pred, &records[i].versions[seen].row) == 1 {",
+    "new": "    ensures { result ≡ specs.rows_in db.now.status (specs.snapshot_of at db.now) pred.now records.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let mut rows = Vec::new();\n    for i in 0..records.len() {\n        if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {\n            if eval(pred, &records[i].versions[seen].row) < 3 {",
     "breaks": "rows_in"
   },
   {
@@ -681,8 +681,8 @@
   {
     "name": "undo drops an index entry that another version needs",
     "file": "src/lib.rt",
-    "old": "&version.row, &table.records[at].versions);",
-    "new": "&version.row, &Vec::new());",
+    "old": "&version.row, &table.records[at].versions, first);",
+    "new": "&version.row, &Vec::new(), &[]);",
     "breaks": "take_back"
   },
   {
@@ -982,9 +982,83 @@
   {
     "name": "cleanup asks the versions that go whether a key is needed",
     "file": "src/lib.rt",
-    "old": "unindex_row(indexes, chain.id, &gone[i].row, &chain.versions);",
-    "new": "unindex_row(indexes, chain.id, &gone[i].row, &gone);",
+    "old": "unindex_row(indexes, chain.id, &gone[i].row, &chain.versions, &first);",
+    "new": "unindex_row(indexes, chain.id, &gone[i].row, &gone, &[]);",
     "breaks": "vacuum_record"
+  },
+  {
+    "name": "the keys are those of the versions that go",
+    "file": "src/lib.rt",
+    "old": "first_keys(indexes, &chain.versions) };",
+    "new": "first_keys(indexes, &gone) };",
+    "breaks": "vacuum_record"
+  },
+  {
+    "name": "a key counts for a version that comes before it",
+    "file": "src/lib.rt",
+    "old": "places.len() > 0 && places[0] < count as u64",
+    "new": "places.len() > 0 && places[0] <= count as u64",
+    "breaks": "starts_below"
+  },
+  {
+    "name": "each key is at the place of the last version that has it",
+    "file": "src/lib.rt",
+    "old": "tree.insert(key, i as u64);",
+    "new": "tree.insert(key, (versions.len() - 1) as u64);",
+    "breaks": "firsts"
+  },
+  {
+    "name": "each index gets the keys of the first one",
+    "file": "src/lib.rt",
+    "old": "all.push(firsts(&indexes[i].columns, versions));",
+    "new": "all.push(firsts(&indexes[0].columns, versions));",
+    "breaks": "first_keys"
+  },
+  {
+    "name": "the keys of another row do for this one",
+    "file": "src/lib.rt",
+    "old": "if i < known.len() && known[i].table == table && known[i].id == id {",
+    "new": "if i < known.len() && known[i].table == table {",
+    "breaks": "known_at",
+    "only": "proof"
+  },
+  {
+    "name": "the keys of a row in another table do for this one",
+    "file": "src/lib.rt",
+    "old": "if i < known.len() && known[i].table == table && known[i].id == id {",
+    "new": "if i < known.len() && known[i].id == id {",
+    "breaks": "known_at",
+    "only": "proof"
+  },
+  {
+    "name": "the keys are taken by the indexes of the first table",
+    "file": "src/lib.rt",
+    "old": "first_keys(&tables[table].indexes, &tables[table].records[at].versions)",
+    "new": "first_keys(&tables[0].indexes, &tables[table].records[at].versions)",
+    "breaks": "known_at"
+  },
+  {
+    "name": "undo looks at the keys of the first row it knows",
+    "file": "src/lib.rt",
+    "old": "self.undo_op(xid, &op, &known[i].first);",
+    "new": "self.undo_op(xid, &op, &known[0].first);",
+    "breaks": "undo_to"
+  },
+  {
+    "name": "cleanup compares all versions of a row in pairs",
+    "file": "src/lib.rt",
+    "old": "const MANY: usize = 32;",
+    "new": "const MANY: usize = usize::MAX;",
+    "breaks": "vacuum_record",
+    "only": "tests"
+  },
+  {
+    "name": "undo compares all versions of a row in pairs",
+    "file": "src/lib.rt",
+    "old": "self.undo_op(xid, &op, &known[i].first);",
+    "new": "self.undo_op(xid, &op, &[]);",
+    "breaks": "undo_to",
+    "only": "tests"
   },
   {
     "name": "the first row to clean is left out",
@@ -1087,29 +1161,29 @@
   {
     "name": "a part begins after its first row",
     "file": "src/plan.rt",
-    "old": "let start = position(&here.records, from);",
-    "new": "let start = position(&here.records, from + 1);",
+    "old": "        return Some((rows_met(db, at, table, pred).0, None));\n    }\n    let start = position(&here.records, from);",
+    "new": "        return Some((rows_met(db, at, table, pred).0, None));\n    }\n    let start = position(&here.records, from + 1);",
     "breaks": "part"
   },
   {
     "name": "the next part leaves out a row",
     "file": "src/plan.rt",
-    "old": "Some(left[count].id) } else",
-    "new": "Some(left[count].id + 1) } else",
+    "old": "        return Some((rows_met(db, at, table, pred).0, None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() { Some(left[count].id) } else",
+    "new": "        return Some((rows_met(db, at, table, pred).0, None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() { Some(left[count].id + 1) } else",
     "breaks": "part"
   },
   {
     "name": "the first part passes for the last",
     "file": "src/plan.rt",
-    "old": "let next = if count < left.len() {",
-    "new": "let next = if count < left.len() && from > 0 {",
+    "old": "        return Some((rows_met(db, at, table, pred).0, None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() {",
+    "new": "        return Some((rows_met(db, at, table, pred).0, None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() && from > 0 {",
     "breaks": "part"
   },
   {
     "name": "a later part begins again",
     "file": "src/plan.rt",
-    "old": "if from == 0 && fewest(",
-    "new": "if fewest(",
+    "old": "    ensures { result ≡ specs.part xid table pred.now from most db.now }\n{\n    let at = db.reader(xid, table)?;\n    check_pred(pred);\n    let here = &db.tables[table];\n    if from == 0 && fewest(",
+    "new": "    ensures { result ≡ specs.part xid table pred.now from most db.now }\n{\n    let at = db.reader(xid, table)?;\n    check_pred(pred);\n    let here = &db.tables[table];\n    if fewest(",
     "breaks": "part"
   },
   {
@@ -1139,6 +1213,34 @@
     "old": "        self.frames\n",
     "new": "        self.frames.saturating_sub(1)\n",
     "breaks": "frames"
+  },
+  {
+    "name": "rows are counted in the first table",
+    "file": "src/lib.rt",
+    "old": "        Some(self.tables[table].records.len())\n",
+    "new": "        Some(self.tables[0].records.len())\n",
+    "breaks": "rows_stored"
+  },
+  {
+    "name": "the last table has no rows to count",
+    "file": "src/lib.rt",
+    "old": "        if table >= self.tables.len() {\n            return None;\n        }\n        Some(self.tables[table].records",
+    "new": "        if table + 1 >= self.tables.len() {\n            return None;\n        }\n        Some(self.tables[table].records",
+    "breaks": "rows_stored"
+  },
+  {
+    "name": "entries are counted in the first index",
+    "file": "src/lib.rt",
+    "old": "        Some(self.tables[table].indexes[index].tree.len())\n",
+    "new": "        Some(self.tables[table].indexes[0].tree.len())\n",
+    "breaks": "entries_in"
+  },
+  {
+    "name": "an index has as many entries as the table has rows",
+    "file": "src/lib.rt",
+    "old": "        Some(self.tables[table].indexes[index].tree.len())\n",
+    "new": "        Some(self.tables[table].records.len())\n",
+    "breaks": "entries_in"
   },
   {
     "name": "a draft may begin after a mark",
@@ -1244,5 +1346,124 @@
     "old": "Op::AddIndex(table, draft.unique, logged)",
     "new": "Op::AddIndex(table, false, logged)",
     "breaks": "finish_index"
+  },
+  {
+    "name": "one table is not counted",
+    "file": "src/lib.rt",
+    "old": "        self.tables.len()\n    }\n",
+    "new": "        self.tables.len().saturating_sub(1)\n    }\n",
+    "breaks": "tables"
+  },
+  {
+    "name": "every index counts for a moved key",
+    "file": "src/lib.rt",
+    "old": "if indexes[i].unique && compare_rows(&project(old, columns), &project(new, columns)) != 1 {",
+    "new": "if compare_rows(&project(old, columns), &project(new, columns)) != 1 {",
+    "breaks": "moves_key"
+  },
+  {
+    "name": "a moved key is one that stays the same",
+    "file": "src/lib.rt",
+    "old": "&project(new, columns)) != 1 {",
+    "new": "&project(new, columns)) == 1 {",
+    "breaks": "moves_key"
+  },
+  {
+    "name": "only the first unique key can move",
+    "file": "src/lib.rt",
+    "old": "        let indexes = &self.tables[table].indexes;\n        for i in 0..indexes.len() {\n            let columns",
+    "new": "        let indexes = &self.tables[table].indexes;\n        for i in 0..indexes.len().min(1) {\n            let columns",
+    "breaks": "moves_key"
+  },
+  {
+    "name": "any index makes a table unique",
+    "file": "src/lib.rt",
+    "old": "            if indexes[i].unique {\n                return true;",
+    "new": "            if indexes[i].unique || i == 0 {\n                return true;",
+    "breaks": "has_unique"
+  },
+  {
+    "name": "a unique index in a later place isn't seen",
+    "file": "src/lib.rt",
+    "old": "        for i in 0..indexes.len() {\n            if indexes[i].unique {",
+    "new": "        for i in 0..indexes.len().min(1) {\n            if indexes[i].unique {",
+    "breaks": "has_unique"
+  },
+  {
+    "name": "every draft is for the first table",
+    "file": "src/lib.rt",
+    "old": "        self.table\n",
+    "new": "        0\n",
+    "breaks": "table"
+  },
+  {
+    "name": "the rows lent from an index are not filtered",
+    "file": "src/plan.rt",
+    "old": "    ensures { specs.lent result ≡ specs.rows_by at table pred.now ids.now db.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let records = &db.tables[table].records;\n    let mut rows = Vec::new();\n    for i in 0..ids.len() {\n        if let Some(place) = find(records, ids[i]) {\n            let versions = &records[place].versions;\n            if let Some(seen) = seen_version(&db.status, &snapshot, versions) {\n                if eval(pred, &versions[seen].row) == 1 {",
+    "new": "    ensures { specs.lent result ≡ specs.rows_by at table pred.now ids.now db.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let records = &db.tables[table].records;\n    let mut rows = Vec::new();\n    for i in 0..ids.len() {\n        if let Some(place) = find(records, ids[i]) {\n            let versions = &records[place].versions;\n            if let Some(seen) = seen_version(&db.status, &snapshot, versions) {\n                if eval(pred, &versions[seen].row) < 3 {",
+    "breaks": "lent_by"
+  },
+  {
+    "name": "lent rows need not meet the condition",
+    "file": "src/plan.rt",
+    "old": "    ensures { specs.lent result ≡ specs.rows_in db.now.status (specs.snapshot_of at db.now) pred.now records.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let mut rows = Vec::new();\n    for i in 0..records.len() {\n        if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {\n            if eval(pred, &records[i].versions[seen].row) == 1 {",
+    "new": "    ensures { specs.lent result ≡ specs.rows_in db.now.status (specs.snapshot_of at db.now) pred.now records.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let mut rows = Vec::new();\n    for i in 0..records.len() {\n        if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {\n            if eval(pred, &records[i].versions[seen].row) < 3 {",
+    "breaks": "lent_in"
+  },
+  {
+    "name": "the ids from an index lend a row for each version",
+    "file": "src/plan.rt",
+    "old": "            let ids = rising(ids);\n            lent_by(",
+    "new": "            lent_by(",
+    "breaks": "lent_met"
+  },
+  {
+    "name": "a lent part begins after its first row",
+    "file": "src/plan.rt",
+    "old": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, from);",
+    "new": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, from + 1);",
+    "breaks": "part_lent"
+  },
+  {
+    "name": "a lent part always begins at the first row",
+    "file": "src/plan.rt",
+    "old": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, from);",
+    "new": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, 0);",
+    "breaks": "part_lent"
+  },
+  {
+    "name": "a lent part ends one record early",
+    "file": "src/plan.rt",
+    "old": "lent_in(db, at, pred, &left[0..count])",
+    "new": "lent_in(db, at, pred, &left[0..if count > 1 { count - 1 } else { count }])",
+    "breaks": "part_lent"
+  },
+  {
+    "name": "the part after a lent one leaves out a row",
+    "file": "src/plan.rt",
+    "old": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() { Some(left[count].id) } else",
+    "new": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() { Some(left[count].id + 1) } else",
+    "breaks": "part_lent"
+  },
+  {
+    "name": "the first lent part passes for the last",
+    "file": "src/plan.rt",
+    "old": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() {",
+    "new": "        return Some((lent_met(db, at, table, pred), None));\n    }\n    let start = position(&here.records, from);\n    let left = &here.records[start..here.records.len()];\n    let count = records_in(left, most);\n    let next = if count < left.len() && from > 0 {",
+    "breaks": "part_lent"
+  },
+  {
+    "name": "a later lent part begins again",
+    "file": "src/plan.rt",
+    "old": "    ensures { specs.lent_part result ≡ specs.part xid table pred.now from most db.now }\n{\n    let at = db.reader(xid, table)?;\n    check_pred(pred);\n    let here = &db.tables[table];\n    if from == 0 && fewest(",
+    "new": "    ensures { specs.lent_part result ≡ specs.part xid table pred.now from most db.now }\n{\n    let at = db.reader(xid, table)?;\n    check_pred(pred);\n    let here = &db.tables[table];\n    if fewest(",
+    "breaks": "part_lent"
+  },
+  {
+    "name": "the lent rows of half a table pass for all",
+    "file": "src/plan.rt",
+    "old": "    let rows = lent_met(db, at, table, pred);",
+    "new": "    let half = &db.tables[table].records[0..db.tables[table].records.len() / 2];\n    let rows = lent_in(db, at, pred, half);",
+    "breaks": "matching_lent"
   }
 ]

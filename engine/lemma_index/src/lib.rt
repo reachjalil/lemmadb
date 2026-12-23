@@ -45,20 +45,40 @@ fn compare_ids(a: u64, b: u64) -> u8
 pub fn compare_bytes(a: &[u8], b: &[u8]) -> u8
     ensures { result ≡ specs.cmp_bytes a.now b.now }
 {
-    let mut i = 0;
-    'scan: while i < a.len() && i < b.len() {
-        if a[i] < b[i] {
+    let mut left = a;
+    let mut right = b;
+    'words: while left.len() >= 8 && right.len() >= 8 {
+        let Some((x, xs)) = left.split_first_chunk::<8>() else {
+            return 1
+        };
+        let Some((y, ys)) = right.split_first_chunk::<8>() else {
+            return 1
+        };
+        let p = u64::from_be_bytes(*x);
+        let q = u64::from_be_bytes(*y);
+        if p < q {
             return 0;
         }
-        if b[i] < a[i] {
+        if q < p {
+            return 2;
+        }
+        left = xs;
+        right = ys;
+    }
+    let mut i = 0;
+    'scan: while i < left.len() && i < right.len() {
+        if left[i] < right[i] {
+            return 0;
+        }
+        if right[i] < left[i] {
             return 2;
         }
         i += 1;
     }
-    if i < b.len() {
+    if i < right.len() {
         return 0;
     }
-    if i < a.len() { 2 } else { 1 }
+    if i < left.len() { 2 } else { 1 }
 }
 
 /// By key, and then by id.

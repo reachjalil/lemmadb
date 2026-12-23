@@ -221,7 +221,7 @@ same_bytes_is a b =
               (grind only (isnt, (same_bytes_iff a b).1 (sym (bytes_same b a (grind only is))))))
           λ isnt'. isnt ∙ sym isnt'
 
-same_id : (key : List ℕ) (id : ℕ) (x : Pair) → same (key, id) x ≡ (same_bytes x.0 key && eqb id x.1)
+pub same_id : (key : List ℕ) (id : ℕ) (x : Pair) → same (key, id) x ≡ (same_bytes x.0 key && eqb id x.1)
 same_id key id x = rw (same_bytes_is x.0 key, cmp_is (key, id) x) (both (cmp_bytes key x.0))
   where
     both : (n : ℕ) → eqb (first n (cmp_nat id x.1)) 1 ≡ (eqb n 1 && eqb id x.1)

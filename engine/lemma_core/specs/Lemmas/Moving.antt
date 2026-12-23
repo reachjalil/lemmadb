@@ -266,9 +266,9 @@ mod _ (t : ℕ) (columns : List ℕ) where
             let (tables, rows) = commit_ends xid at mine db reach is here same in
             subst (All (Of x (Same_keys after))) (sym (commit_active xid at db is))
               (others_keep db reach at mine here after tables (called reach (Commit xid fits))
-                (elim rows [ | inl noted ↦ inl noted | inr back ↦ inr back.1 ]) all)
+                (elim rows [ | inl noted ↦ inl (noted.0.0, noted.1) | inr back ↦ inr back.1 ]) all)
 
-    one_keeps : (db after : Db) → Reach db → (call : Call db after) → Keeps_key db after call → Has x (Same_keys db) db → Has x (Same_keys after) after
+    pub one_keeps : (db after : Db) → Reach db → (call : Call db after) → Keeps_key db after call → Has x (Same_keys db) db → Has x (Same_keys after) after
     one_keeps db _ reach call keeps all = go call keeps
       where
         noted : {after : Db} (call : Call db after) → Keeps_key db after call
@@ -327,7 +327,7 @@ mod _ (t : ℕ) (columns : List ℕ) where
             let was_is : shown (state db.status) db.tables t id ≡ some row = sym (committed_row t id db now_reach) ∙ there in
             elim rows [
               | inr back ↦ (row, now_is ∙ back.1 t id ∙ was_is, refl)
-              | inl (lives, noted) ↦
+              | inl ((lives, _), noted) ↦
                   let (now, is, key) = whole db mine.ops
                     (all_at (Of x (Same_keys db)) db.active at mine here (still_same was db reach none_ quiet) same lives) id row there in
                   (now, now_is ∙ noted t id ∙ ap (with_ops mine.ops t id) was_is ∙ is, key)

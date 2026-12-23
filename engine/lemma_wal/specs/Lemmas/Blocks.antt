@@ -1,0 +1,133 @@
+-- Eight bytes at once: each byte's part comes from a table of its own, and the parts are added.
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.lemma_wal.specs use bits_of, crc_from, divide, low_bits, shift, shifts
+from Rattle.lemma_wal.specs.Lemmas.Checksum use bits_at_once, crc-append, eight_steps, shifts_linear
+from native.Bits use bit_xor-lt-two-pow, bit_xor_assoc, bit_xor_comm
+from native.List use drop, get_elem?, take, take-append-drop
+from native.Nat use div-div-eq-div-mul, pow-succ'
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Steps in a row
+
+pub shifts_add : (a b c : ℕ) → shifts (a + b) c ≡ shifts b (shifts a c)
+shifts_add zero b c = ap (λ n. shifts n c) {x = 0 + b} {y = b} omega
+shifts_add (suc a) b c = ap (λ n. shifts n c) {x = suc a + b} {y = suc (a + b)} omega ∙ shifts_add a b (shift c)
+
+shifts_zero : (count : ℕ) → shifts count 0 ≡ 0
+shifts_zero zero = refl
+shifts_zero (suc count) = shifts_zero count
+
+-- The low byte of a word goes through all the steps, and the bytes above it through eight fewer.
+pub peel : (more w : ℕ) → shifts (8 + more) w ≡ bit_xor (shifts (8 + more) (w % 256)) (shifts more (w / 256))
+peel more w =
+    shifts_add 8 more w
+    ∙ ap (shifts more) (eight_steps w)
+    ∙ shifts_linear more (shifts 8 (w % 256)) (w / 256)
+    ∙ ap (λ s. bit_xor s (shifts more (w / 256))) (sym (shifts_add 8 more (w % 256)))
+
+-- ---- The bits of a word are those of its bytes
+
+-- The compiler's own `little_endian`, which AnTT alone doesn't see here
+abbrev pub word_bytes : (count n : ℕ) → List ℕ
+word_bytes zero _ = []
+word_bytes (suc count) n = n % 256 ∷ word_bytes count (n / 256)
+
+low_bits_mod : (n : ℕ) → low_bits 8 (n % 256) ≡ low_bits 8 n
+low_bits_mod n = ap₂ (λ a l. a ∷ l) omega (ap₂ (λ a l. a ∷ l) omega (ap₂ (λ a l. a ∷ l) omega (ap₂ (λ a l. a ∷ l) omega
+    (ap₂ (λ a l. a ∷ l) omega (ap₂ (λ a l. a ∷ l) omega (ap₂ (λ a l. a ∷ l) omega (ap₂ (λ a l. a ∷ l) omega refl)))))))
+
+low_bits_part : (a b n : ℕ) → low_bits (a + b) n ≡ low_bits a n ++ low_bits b (n / 2 ^ a)
+low_bits_part zero b n = ap₂ low_bits {x = 0 + b} {y = b} omega omega
+low_bits_part (suc a) b n =
+    ap (λ c. low_bits c n) {x = suc a + b} {y = suc (a + b)} omega
+    ∙ ap (λ l. n % 2 ∷ l) (low_bits_part a b (n / 2)
+      ∙ ap (λ m. low_bits a (n / 2) ++ low_bits b m)
+        (div-div-eq-div-mul n 2 (2 ^ a) ∙ ap (λ p. n / p) (sym (pow-succ' 2 a))))
+
+pub word_bits : (count n : ℕ) → bits_of (word_bytes count n) ≡ low_bits (8 * count) n
+word_bits zero n = refl
+word_bits (suc count) n =
+    ap₂ (λ a b. a ++ b) (low_bits_mod n) (word_bits count (n / 256))
+    ∙ sym (ap (λ c. low_bits c n) {x = 8 * suc count} {y = 8 + 8 * count} omega ∙ low_bits_part 8 (8 * count) n)
+
+-- ---- A block of eight
+
+-- What the code computes for the word that it makes of the block and the checksum so far
+abbrev pub looked_up : ℕ → ℕ
+looked_up w =
+    bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (shifts 64 (w % 256)) (shifts 56 (w / 256 % 256)))
+      (shifts 48 (w / 65536 % 256))) (shifts 40 (w / 16777216 % 256))) (shifts 32 (w / 4294967296 % 256)))
+      (shifts 24 (w / 1099511627776 % 256))) (shifts 16 (w / 281474976710656 % 256))) (shifts 8 (w / 72057594037927936))
+
+join : (a b c d : ℕ) → c ≡ bit_xor b d → bit_xor a c ≡ bit_xor (bit_xor a b) d
+join a b c d is = ap (bit_xor a) is ∙ sym (bit_xor_assoc a b d)
+
+at_byte : (w p q : ℕ) → w / p / 256 ≡ w / q → (more : ℕ)
+    → shifts (8 + more) (w / p) ≡ bit_xor (shifts (8 + more) (w / p % 256)) (shifts more (w / q))
+at_byte w p q is more = peel more (w / p) ∙ ap (λ v. bit_xor (shifts (8 + more) (w / p % 256)) (shifts more v)) is
+
+pub block_is : (w : ℕ) → w < 2 ^ 64 → shifts 64 w ≡ looked_up w
+block_is w small =
+    peel 56 w
+    ∙ join _ _ _ _ (at_byte w 256 65536 omega 48)
+    ∙ join _ _ _ _ (at_byte w 65536 16777216 omega 40)
+    ∙ join _ _ _ _ (at_byte w 16777216 4294967296 omega 32)
+    ∙ join _ _ _ _ (at_byte w 4294967296 1099511627776 omega 24)
+    ∙ join _ _ _ _ (at_byte w 1099511627776 281474976710656 omega 16)
+    ∙ join _ _ _ _ (at_byte w 281474976710656 72057594037927936 omega 8)
+
+-- The checksum after a block, whose bytes are those of the word `n`
+pub block_crc : (crc n : ℕ) → crc < 2 ^ 32 → n < 2 ^ 64
+    → looked_up (bit_xor n crc) ≡ crc_from crc (word_bytes 8 n)
+block_crc crc n small_crc small =
+    sym (block_is (bit_xor n crc) (bit_xor-lt-two-pow 64 n crc small omega))
+    ∙ ap (shifts 64) (bit_xor_comm n crc)
+    ∙ sym (bits_at_once 64 crc n small)
+    ∙ ap (divide crc) (sym (word_bits 8 n))
+
+pub block_done : (crc n : ℕ) (bytes : List ℕ) → crc < 2 ^ 32 → n < 2 ^ 64 → word_bytes 8 n ≡ bytes
+    → looked_up (bit_xor n crc) ≡ crc_from crc bytes
+block_done crc n bytes small_crc small are = block_crc crc n small_crc small ∙ ap (crc_from crc) are
+
+pub block_next : (start crc : ℕ) (all rest front : List ℕ) → front ≡ take 8 rest
+    → crc_from crc rest ≡ crc_from start all → crc_from (crc_from crc front) (drop 8 rest) ≡ crc_from start all
+block_next start crc all rest front is so_far =
+    ap (λ l. crc_from (crc_from crc l) (drop 8 rest)) is
+    ∙ sym (crc-append crc (take 8 rest) (drop 8 rest))
+    ∙ ap (crc_from crc) (take-append-drop 8 rest)
+    ∙ so_far
+
+-- ---- The tables, as the compiler gives them
+
+abbrev pub made_by : (steps count start : ℕ) → List ℕ
+made_by _ zero _ = []
+made_by steps (suc count) start = shifts steps start ∷ made_by steps count (suc start)
+
+made_by_at : (steps count start i v : ℕ) → get_elem? (made_by steps count start) i ≡ some v → v ≡ shifts steps (start + i)
+made_by_at steps zero start i v is = absurd (grind only is)
+made_by_at steps (suc count) start zero v is = sym (grind only is) ∙ ap (shifts steps) {x = start} {y = start + 0} omega
+made_by_at steps (suc count) start (suc i) v is =
+    made_by_at steps count (suc start) i v (grind only is)
+    ∙ ap (shifts steps) {x = suc start + i} {y = start + suc i} omega
+
+pub entry_by : (steps : ℕ) (values : List ℕ) (i v : ℕ) → values ≡ made_by steps 256 0 → get_elem? values i ≡ some v
+    → v ≡ shifts steps i
+entry_by steps values i v is found =
+    made_by_at steps 256 0 i v (ap (λ l. get_elem? l i) (sym is) ∙ found) ∙ ap (shifts steps) {x = 0 + i} {y = i} omega
+
+-- What `block` has read from the eight tables
+pub block_read : (crc n : ℕ) (bytes : List ℕ) (w v8 v7 v6 v5 v4 v3 v2 v1 : ℕ) → w ≡ bit_xor n crc
+    → crc < 2 ^ 32 → n < 2 ^ 64 → word_bytes 8 n ≡ bytes
+    → v8 ≡ shifts 64 (w % 256)
+    → v7 ≡ shifts 56 (w / 256 % 256)
+    → v6 ≡ shifts 48 (w / 65536 % 256)
+    → v5 ≡ shifts 40 (w / 16777216 % 256)
+    → v4 ≡ shifts 32 (w / 4294967296 % 256)
+    → v3 ≡ shifts 24 (w / 1099511627776 % 256)
+    → v2 ≡ shifts 16 (w / 281474976710656 % 256)
+    → v1 ≡ shifts 8 (w / 72057594037927936)
+    → bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (bit_xor v8 v7) v6) v5) v4) v3) v2) v1 ≡ crc_from crc bytes
+block_read crc n bytes w v8 v7 v6 v5 v4 v3 v2 v1 word small_crc small are e8 e7 e6 e5 e4 e3 e2 e1 =
+    rw (e8, e7, e6, e5, e4, e3, e2, e1, word) (block_done crc n bytes small_crc small are)

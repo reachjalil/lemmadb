@@ -27,7 +27,7 @@ from Rattle.lemma_core.specs.Table use
     all_allow, has_null, ids_allow, ids_with, is_own, key_allows, key_of, or_else, project,
     record_holds, same_bytes, unique_allows, versions_at
 from Rattle.lemma_core.types use
-    Active, Db, Duplicate, Free, Keyed, Outcome, Row, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+    Active, Conflict, Db, Done, Duplicate, Free, Keyed, Missing, Outcome, RolledBack, Row, Table, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
 from RattleGenerated.Prelude use Err, Ok
 from native.Bool use eqb, leb
 from native.List use get_elem?, length
@@ -171,6 +171,10 @@ taken_shows t xid id row db reach mine is lives late =
 abbrev pub Says : Table → Outcome → Verdict → Type 0
 Says _ Duplicate verdict = verdict ≡ TooLate
 Says here (Row id) verdict = (verdict ≡ Free) × (id ≡ here.next_id)
+Says _ Done _ = ⊥
+Says _ Missing _ = ⊥
+Says _ Conflict _ = ⊥
+Says _ RolledBack _ = ⊥
 Says _ _ _ = Unit {0}
 
 waits_says : (at xid holder : ℕ) (db : Db) (here : Table) (verdict : Verdict) → Says here (wait at xid holder db).1 verdict
@@ -210,13 +214,19 @@ says xid t row db outcome is =
     subst (λ outcome. Says (table_at t db) outcome (unique_allows db.status xid (table_at t db) none row)) is (insert_says xid t row db)
 
 -- The key was already taken when the table last changed, or the transaction has taken it itself.
-pub duplicate_then : (t : ℕ) (was db : Db) → Reach was → (quiet : Calls (Leaves t) was db)
-    → (xid : ℕ) (row : List Value) (mine : Active) → who xid db.active ≡ some mine → mine.failed ≡ false
-    → (insert xid t row db).1 ≡ Duplicate → Key_taken t none row mine was db
-duplicate_then t was db reach quiet xid row mine is lives refused =
-    let now = taken_shows t xid none row db (ever_reach reach (any_calls quiet)) mine is lives (says xid t row db Duplicate refused) in
+pub taken_then : (t : ℕ) (was db : Db) → Reach was → (quiet : Calls (Leaves t) was db)
+    → (xid : ℕ) (id : Option ℕ) (row : List Value) (mine : Active) → who xid db.active ≡ some mine → mine.failed ≡ false
+    → unique_allows db.status xid (table_at t db) id row ≡ TooLate → Key_taken t id row mine was db
+taken_then t was db reach quiet xid id row mine is lives refused =
+    let now = taken_shows t xid id row db (ever_reach reach (any_calls quiet)) mine is lives refused in
     record {
       place = now.place; index = now.index; there = now.there; unique = now.unique; other = now.other; differs = now.differs;
       by = now.by; same = now.same;
       shown = ap (λ (it : ℕ × _). with_ops mine.ops t now.other (look now.other it.1)) (sym (as_then t was db reach quiet)) ∙ now.shown;
     }
+
+pub duplicate_then : (t : ℕ) (was db : Db) → Reach was → (quiet : Calls (Leaves t) was db)
+    → (xid : ℕ) (row : List Value) (mine : Active) → who xid db.active ≡ some mine → mine.failed ≡ false
+    → (insert xid t row db).1 ≡ Duplicate → Key_taken t none row mine was db
+duplicate_then t was db reach quiet xid row mine is lives refused =
+    taken_then t was db reach quiet xid none row mine is lives (says xid t row db Duplicate refused)

@@ -6,10 +6,11 @@ from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
 from Rattle.lemma_row.specs use compare, rank
 from Rattle.lemma_row.types use Flag, Int, Null, Text, Value
 from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, negsuc, pos, ℤ, ◌+ℤ◌
+from RattleOwnership.References use RefValue
 from native.Bool use eqb, ltb
 from native.List use get_or, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -178,3 +179,8 @@ greater a b = cond (is_null a || (not (is_null b) && eqb (compare b a) 2)) b a
 abbrev pub largest : ℕ → List (List Value) → Value
 largest _ [] = Null
 largest column (row ∷ rows) = greater (cell column row) (largest column rows)
+
+-- ---- Rows that somebody lends, each with its id
+
+abbrev pub rows_lent : List (ℕ × RefValue (List Value)) → List (List Value)
+rows_lent rows = map (λ (it : ℕ × RefValue (List Value)). it.1.now) rows

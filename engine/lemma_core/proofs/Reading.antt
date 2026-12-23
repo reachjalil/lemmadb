@@ -9,7 +9,7 @@ from Rattle.lemma_core.specs use
     find, has_null, ids, ids_with, key_bytes, key_of, reader, rows_found, same_bytes, seen_version, snapshot_of,
     table_at
 from Rattle.lemma_core.specs.Lemmas.Loops use same_is
-from Rattle.lemma_core.specs.Lemmas.Loops.Calls use index_is
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use entries_nowhere, entries_past, index_is
 from Rattle.lemma_core.specs.Lemmas.Loops.Checks use look_end, look_next, look_none, look_other, look_unseen
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use sound_of
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or, counted
@@ -108,3 +108,16 @@ impl-Db-index_scan-returns known =
     index_is args.xid args.table db reads args.index key
       (ap (λ (it : Table). get_elem? it.indexes args.index) here ∙ inside) long known.ids.rows
       (subst Sound (sym here) (sound_of (kept known.ranges-from.from-invariant))) full rows
+
+pub impl-Db-entries_in-returns-then-index-len {𝓁} : needs.impl-Db-entries_in-returns-then-index-len-goal {𝓁}
+impl-Db-entries_in-returns-then-index-len known =
+    let args = known.args in
+    elim known.after-if-table-len-2.branch [
+      | inl past ↦
+          entries_nowhere args.table args.index args.self.now (omega only (past.if-table-len.is, known.len.ensures.value))
+      | inr way ↦
+          let there : get_elem? args.self.now.tables args.table ≡ some way.element-value.value =
+                grind only (way.element-value.is, way.deref.ensures.value) in
+          entries_past args.table args.index args.self.now there
+            (omega only (way.if-index-len.is, way.len-else-table-len.ensures.value))
+    ]

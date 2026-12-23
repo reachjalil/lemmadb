@@ -1,0 +1,52 @@
+-- `moves_key` and `has_unique`
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_row.specs use compare_rows
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use table_at
+from Rattle.lemma_core.specs.Lemmas.Loops.Lists use or_past, pass, ran, stop
+from Rattle.lemma_core.specs.Table use has_unique, moves_key, new_table, project
+from Rattle.lemma_core.types use Db, Keyed, Table
+from native.Bool use eqb
+from native.List use drop, get_elem?, length
+from std.Bool use false, not, true, ◌&&◌
+from std.List use List
+from std.Option use some
+from std.Path use ap, refl, sym, ◌≡◌
+
+mod _ (old new : List Value) (t : ℕ) (db : Db) where
+  pub moves_nowhere : length db.tables ≤ t → false ≡ moves_key old new (table_at t db).indexes
+  moves_nowhere past = ap (λ (it : Table). moves_key old new it.indexes) (sym (or_past db.tables t (new_table 0) past))
+
+mod _ (old new : List Value) (indexes : List Keyed) (i : ℕ) where
+  abbrev pub Moves_left : Type 0
+  Moves_left = moves_key old new (drop i indexes) ≡ moves_key old new indexes
+
+  pub moves_end : length indexes ≤ i → Moves_left → false ≡ moves_key old new indexes
+  moves_end past = ran (moves_key old new) indexes i (moves_key old new indexes) past refl
+
+  mod _ {it : Keyed} (found : get_elem? indexes i ≡ some it) where
+    pub moves_stop : it.unique ≡ true → eqb (compare_rows (project old it.columns) (project new it.columns)) 1 ≡ false → Moves_left
+        → true ≡ moves_key old new indexes
+    moves_stop unique apart = stop (moves_key old new) indexes i (moves_key old new indexes) found (rw (unique, apart) refl)
+
+    pub moves_next : (it.unique && not (eqb (compare_rows (project old it.columns) (project new it.columns)) 1)) ≡ false → Moves_left
+        → moves_key old new (drop (i + 1) indexes) ≡ moves_key old new indexes
+    moves_next stays = pass (moves_key old new) indexes i (moves_key old new indexes) found (rw stays refl)
+
+pub left_nowhere : (t : ℕ) (db : Db) → length db.tables ≤ t → false ≡ has_unique (table_at t db).indexes
+left_nowhere t db past = ap (λ (it : Table). has_unique it.indexes) (sym (or_past db.tables t (new_table 0) past))
+
+mod _ (indexes : List Keyed) (i : ℕ) where
+  abbrev pub Any_left : Type 0
+  Any_left = has_unique (drop i indexes) ≡ has_unique indexes
+
+  pub left_end : length indexes ≤ i → Any_left → false ≡ has_unique indexes
+  left_end past = ran has_unique indexes i (has_unique indexes) past refl
+
+  mod _ {it : Keyed} (found : get_elem? indexes i ≡ some it) where
+    pub left_stop : it.unique ≡ true → Any_left → true ≡ has_unique indexes
+    left_stop unique = stop has_unique indexes i (has_unique indexes) found (rw unique refl)
+
+    pub left_next : it.unique ≡ false → Any_left → has_unique (drop (i + 1) indexes) ≡ has_unique indexes
+    left_next isnt = pass has_unique indexes i (has_unique indexes) found (rw isnt refl)

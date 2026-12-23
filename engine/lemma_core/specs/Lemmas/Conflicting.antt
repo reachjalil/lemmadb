@@ -6,9 +6,10 @@ from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_mvcc.specs use visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_core.specs.Engine use
-    active_at, commit, is_failed, no_version, snapshot_of
+    active_at, commit, commit_logged, is_failed, let_go, logged, no_version, snapshot_of
 from Rattle.lemma_core.specs.Heap use may_end, newest, seen_version, state
 from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
+from Rattle.lemma_core.specs.Lemmas.Isolation.Calling use OnlyLog, logged_only
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use at_place, who_is
 from Rattle.lemma_core.specs.Lemmas.RecoveryCalls use active_is
 from Rattle.lemma_core.specs.Lemmas.RecoveryCells use Test, count, made_or_ended_by
@@ -28,10 +29,10 @@ from Rattle.lemma_core.specs.Lemmas.UniqueTracing use may_undone
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use Among, among_at
 from Rattle.lemma_core.specs.Sound use Call, Reach
 from Rattle.lemma_core.specs.Table use no_record
-from Rattle.lemma_core.types use Db, Table, TooLate, heap-Version as Version
+from Rattle.lemma_core.types use Active, Db, Done, Table, TooLate, heap-Version as Version
 from native.Bool use eqb
 from native.List use get_elem?, get_or, set
-from std.Bool use false, true, ◌||◌
+from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
@@ -135,6 +136,14 @@ mod _ (y : ℕ) where
         truth = reach_truth db reach
         s : ℕ → ℕ
         s = state db.status
+        aborted : (mine : Active) → IsActive db.status mine → mine.xid ≡ y → state (set db.status y 2) y ≡ 2
+        aborted mine it same = let self : eqb y y ≡ true = grind in rw self at (state_set db.status y 2 y (omega only (it.low, same)))
+        went : state (set db.status y 2) y ≡ 2 → (at : ℕ) (step : Db × Bool) → OnlyLog (let_go at y db) step.0 → state (commit_logged at y step).0.status y ≡ 1
+            → (commit_logged at y step).1 ≡ Done
+        went _ at (_, true) _ _ = refl
+        went two at (after, false) (_, _, is) done =
+            let one : state (set db.status y 2) y ≡ 1 = subst (λ (after : Db). state (set after.status y 2) y ≡ 1) is done in
+            absurd (omega only (one, two))
         place : (at : Option ℕ) → active_at y db.active ≡ at → Allowed db.tables Not_it
         place none is = absurd (open_ (rw is at done))
         place (some at) is =
@@ -142,16 +151,17 @@ mod _ (y : ℕ) where
             let it = all_at (IsActive db.status) db.active at mine here truth.running.each in
             by_bool (is_failed at db)
               (λ off.
-                let self : eqb y y ≡ true = grind in
-                let two : state (set db.status y 2) y ≡ 2 = rw self at (state_set db.status y 2 y (omega only (it.low, same))) in
+                let two = aborted mine it same in
                 let one : state (set db.status y 2) y ≡ 1 = rw (is, off) at done in
                 absurd (omega only (one, two)))
               (λ on.
                 let lives : mine.failed ≡ false = (let running = rw here at on in grind only running) in
+                let goes : (commit y db).1 ≡ Done =
+                  rw (is, on) (went (aborted mine it same) at (logged at (let_go at y db)) (logged_only at (let_go at y db)) (rw (is, on) at done)) in
                 λ at_t id v among x at_it is_t is_y.
                   let vs = cell db.tables t id in
                   let old : (old : Shown) → with_ops mine.ops t id old ≡ old =
-                    λ old. unnamed t id mine.ops old (leaves mine (who_is y db.active ∙ ap (at_place db.active) is ∙ here) lives) in
+                    λ old. unnamed t id mine.ops old (leaves mine (who_is y db.active ∙ ap (at_place db.active) is ∙ here) goes) in
                   let nothing_there : count (made_or_ended_by mine.xid) vs ≡ 0 =
                     elim (traced_now s mine.xid mine.ops t id (the db.tables t).next_id vs
                         (all_at (Working db.tables s) db.active at mine here truth.holds.working lives t id)).effect [

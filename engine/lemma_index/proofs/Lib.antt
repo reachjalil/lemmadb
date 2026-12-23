@@ -3,11 +3,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.lemma_index.crate.needs use
     cut_at-returns-clause-contents-goal, cut_at-returns-clause-paged-goal, put_at-returns-clause-contents-goal,
     put_at-returns-clause-paged-goal
+from Rattle.lemma_index.specs use cmp_bytes
 from Rattle.lemma_index.specs.Lemmas.Changed use cut_done, put_done
 from Rattle.lemma_index.specs.Lemmas.Code use
     bytes_done, bytes_less, bytes_long, bytes_more, bytes_next, bytes_short, contents_long, copy_ends, copy_full,
@@ -18,10 +20,27 @@ from Rattle.lemma_index.specs.Lemmas.Code use
     remove_done, remove_none, remove_shorter, split_is, step_done, step_first, step_page, sum_push, walk_full,
     walk_next, walk_over, walk_past
 from Rattle.lemma_index.specs.Lemmas.Paging use home_bound
-from native.List use length-map
+from Rattle.lemma_index.specs.Lemmas.Words use words_less, words_more, words_next
+from Rattle.core.specs.Numbers.Bits use big_endian
+from native.List use drop, length-map, take
+from std.List use List
 from std.Logic use inl, inr
+from std.Path use ◌≡◌
 
-pub ruleset default_tactic = (auto, length-map, home_bound,
+-- The lemmas with the compiler's own `big_endian`
+pub part_less : (l r : List ℕ) (p q : ℕ) → p < 2 ^ 64 → q < 2 ^ 64 → big_endian 8 p ≡ take 8 l → big_endian 8 q ≡ take 8 r
+    → p < q → cmp_bytes l r ≡ 0
+part_less = words_less
+
+pub part_more : (l r : List ℕ) (p q : ℕ) → p < 2 ^ 64 → q < 2 ^ 64 → big_endian 8 p ≡ take 8 l → big_endian 8 q ≡ take 8 r
+    → q < p → cmp_bytes l r ≡ 2
+part_more = words_more
+
+pub part_next : (l r : List ℕ) (p q : ℕ) → p < 2 ^ 64 → q < 2 ^ 64 → big_endian 8 p ≡ take 8 l → big_endian 8 q ≡ take 8 r
+    → ¬ (p < q) → ¬ (q < p) → cmp_bytes (drop 8 l) (drop 8 r) ≡ cmp_bytes l r
+part_next = words_next
+
+pub ruleset default_tactic = (part_less, part_more, part_next, auto, length-map, home_bound,
     bytes_less, bytes_more, bytes_short, bytes_long, bytes_done, bytes_next, entry_by_key, entry_by_id,
     in_page_low, in_page_high, rank_bound, in_pages_low, in_pages_high, pages_bound, has_at_is, has_at_none,
     page_is, page_some, page_sorted, split_is, put_small, put_large, cut_small, cut_empty, cut_fits,

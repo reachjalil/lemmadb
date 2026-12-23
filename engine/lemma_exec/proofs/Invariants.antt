@@ -5,11 +5,12 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
 from Rattle.lemma_exec.crate.given use
-    count_sum-given, filter-given, first_at-given, glue-given, join_eq-given, merge_rows-given, min_max-given,
-    position-given, probe-given, scan-given, sort_run-given, top_narrow-given, top_wide-given, with_value-given
+    copies_of-given, count_sum-given, count_sum_lent-given, filter-given, first_at-given, glue-given, join_eq-given,
+    merge_rows-given, min_max-given, min_max_lent-given, position-given, probe-given, scan-given, sort_run-given,
+    top_lent-given, top_narrow-given, top_wide-given, with_value-given
 from Rattle.lemma_exec.specs use
-    Sorted, ahead, any_int, count_of, edge, greater, has_value, joined, largest, lesser, merge, pairs, select,
-    smallest, sort, spot, total_of, where_true
+    Sorted, ahead, any_int, count_of, edge, greater, has_value, joined, largest, lesser, merge, pairs, rows_lent,
+    select, smallest, sort, spot, total_of, where_true
 from Rattle.lemma_exec.specs.Lemmas.Loops use Narrow, Probing, Wide
 from Rattle.lemma_exec.types use And, Compare, IsNull, Not, Or, Pred
 from Rattle.lemma_row.types use Value
@@ -136,6 +137,37 @@ count_sum = record {
       × (now.total +ℤ total_of now.args.column now.row-iterator ≡ total_of now.args.column now.args.rows.now)
       × (magnitude now.total ≤ now.count * 2 ^ 63)
       × (now.count + length now.row-iterator ≤ length now.args.rows.now);
+}
+
+abbrev pub copies_of {𝓁} : copies_of-given {𝓁, _}
+copies_of = record { loop-pair = λ now. now.out ++ rows_lent now.pair-iterator ≡ rows_lent now.args.rows.now; }
+
+abbrev pub top_lent {𝓁} : top_lent-given {𝓁, _}
+top_lent = record {
+  loop-pair = λ now.
+      Narrow now.args.column now.args.desc now.args.k (rows_lent now.args.rows.now) now.best
+        (rows_lent now.pair-iterator);
+}
+
+abbrev pub count_sum_lent {𝓁} : count_sum_lent-given {𝓁, _}
+count_sum_lent = record {
+  loop-pair = λ now.
+      let rows = rows_lent now.args.rows.now in
+      let rest = rows_lent now.pair-iterator in
+      (now.count + count_of now.args.column rest ≡ count_of now.args.column rows)
+      × ((now.any || any_int now.args.column rest) ≡ any_int now.args.column rows)
+      × (now.total +ℤ total_of now.args.column rest ≡ total_of now.args.column rows)
+      × (magnitude now.total ≤ now.count * 2 ^ 63)
+      × (now.count + length now.pair-iterator ≤ length now.args.rows.now);
+}
+
+abbrev pub min_max_lent {𝓁} : min_max_lent-given {𝓁, _}
+min_max_lent = record {
+  loop-pair = λ now.
+      let rows = rows_lent now.args.rows.now in
+      let rest = rows_lent now.pair-iterator in
+      (lesser now.low.now (smallest now.args.column rest) ≡ smallest now.args.column rows)
+      × (greater now.high.now (largest now.args.column rest) ≡ largest now.args.column rows);
 }
 
 abbrev pub min_max {𝓁} : min_max-given {𝓁, _}

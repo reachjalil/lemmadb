@@ -14,12 +14,12 @@ from Rattle.lemma_core.specs.RowLock use
     RowLocks, free_rows, free_since, kept_locks, row_blocker, row_is_new, row_tried, strength
 pub from Rattle.lemma_core.specs.RowLock use changed_at
 from Rattle.lemma_core.specs.Table use
-    all_under, apply_all, can_apply_all, changed, fill, fill_unique, has_null, ids_with, index_row, key_bytes, key_of,
+    Known, Tree, all_under, apply_all, can_apply_all, changed, fill, fill_unique, has_null, ids_with, index_row, key_bytes, key_of,
     new_table, no_record, remove_at, same_bytes, same_keys, shortened, unindex_row, unique_allows, left, removed_by,
     taken_out, unindex_each, unless_empty, vacuum_tables, versions_at, with_index, with_rows, with_versions
 from Rattle.lemma_core.types use
     Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, DropIndex, Duplicate, Free, Gone,
-    Keyed, KeyShare, Missing, NoKeyUpdate, NoTransaction, Outcome, Put, RolledBack, Row, Share, Table, TooLate, Update,
+    Keyed, Keys, KeyShare, Missing, NoKeyUpdate, NoTransaction, Outcome, Put, RolledBack, Row, Share, Table, TooLate, Update,
     Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op,
     rowlock-Locked as Locked, rowlock-RowMode as RowMode
 from native.Bool use eqb, leb, ltb
@@ -660,6 +660,25 @@ abbrev pub undo_ops : (xid : ℕ) → List Op → List Table → List Table
 undo_ops _ [] tables = tables
 undo_ops xid (op ∷ later) tables = undo_op xid op (undo_ops xid later tables)
 
+-- What `undo_to` keeps of some rows with many versions: the keys of the versions. They say the truth of the versions
+-- that such a row has now.
+abbrev pub Fits_row : (first : List Tree) (id : ℕ) → Table → Type 0
+Fits_row first id table = Known first (versions_at table.records (find id (ids table.records))) table.indexes
+
+abbrev pub Fits_op : (first : List Tree) → Op → List Table → Type 0
+Fits_op first (Put table id _) tables = Fits_row first id (get_or tables table (new_table 0))
+Fits_op first (Gone table id) tables = Fits_row first id (get_or tables table (new_table 0))
+Fits_op _ (AddTable _) _ = Unit {0}
+Fits_op _ (AddIndex _ _ _) _ = Unit {0}
+Fits_op _ (DropIndex _) _ = Unit {0}
+
+-- Entry `i`, if there is one, is about the row that the change was made to.
+abbrev pub Here : (i : ℕ) → Op → List Keys → List Table → Type 0
+Here i op known tables = (one : Keys) → get_elem? known i ≡ some one → Fits_op one.first op tables
+
+abbrev pub All_fit : List Keys → List Table → Type 0
+All_fit known tables = (i : ℕ) (one : Keys) → get_elem? known i ≡ some one → Fits_row one.first one.id (get_or tables one.table (new_table 0))
+
 abbrev pub apart_from : ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
 apart_from _ [] = []
 apart_from xid (wait ∷ rest) =
@@ -767,6 +786,17 @@ stored_tables (table ∷ rest) = stored_in table.records + stored_tables rest
 
 abbrev pub stored : Db → ℕ
 stored db = stored_tables db.tables
+
+abbrev pub rows_stored : (table : ℕ) → Db → Option ℕ
+rows_stored table db = cond (leb (length db.tables) table) none (some (length (table_at table db).records))
+
+abbrev pub entry_count : Option Keyed → Option ℕ
+entry_count none = none
+entry_count (some keyed) = some (length keyed.tree)
+
+abbrev pub entries_in : (table index : ℕ) → Db → Option ℕ
+entries_in table index db =
+    cond (leb (length db.tables) table) none (entry_count (keyed_at (table_at table db).indexes index))
 
 -- ---- Tables and indexes
 
