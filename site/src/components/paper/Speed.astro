@@ -33,7 +33,7 @@ const busy = latest && latest.load.before[0] > latest.machine.cores / 4;
     disk. <See exhibit="speed" /> has how many of them were done in a second. In {slower.length} of {pairs.length} comparisons LemmaDB did
     less than the other database, in {faster.length} it did more, and in {same} they were within {Math.round((near - 1) * 100)} percent.
     {crowd && 'It did more only where several clients write at once beside SQLite, which is made for one writer at a time.'}
-    {unsure.length > 0 && `${unsure.length} of these ${faster.length} ${unsure.length === 1 ? 'isn’t' : 'aren’t'} certain, since the rounds of the two databases overlap.`}
+    {unsure.length > 0 && `${faster.length === 1 ? 'And that isn’t' : `${unsure.length} of these ${faster.length} ${unsure.length === 1 ? 'isn’t' : 'aren’t'}`} certain, since the rounds of the two databases overlap.`}
     The other two can do far more than LemmaDB, and they don’t need to have all data in memory.
     <a href="/benchmarks">Another page</a> has the times, the memory and the size, and the reasons as far as we know them.
   </p>

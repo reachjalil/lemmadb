@@ -6,6 +6,14 @@ date: 2026-12-22
 order: 0
 ---
 import planted from '../../../../proofs/results/rattle-faults.json';
+import { latest, median } from '../../lib/benchmarks';
+import { web } from '../../lib/results';
+
+export const [lemma, postgres, sqlite] = [['LemmaDB', 'server'], ['PostgreSQL', 'server'], ['SQLite', 'library']]
+  .map(([database, through]) => latest.once.find((it) => it.database === database && it.through === through));
+export const mb = (n) => (n / 1e6).toFixed(1);
+export const seconds = (times) => median(times).toFixed(2);
+export const ms = (times) => Math.round(median(times) * 1000);
 
 Last week Anthropic released [Rattle](https://github.com/anthropics/rattle), a language that looks like Rust with one big
 difference. Next to a function you write down what it promises, and the compiler checks a proof that the promise holds.
@@ -58,27 +66,28 @@ Most databases are asleep most of the time. Think of every customer, test and si
 hold on to memory, just in case somebody comes back.
 
 So we measured what an empty LemmaDB server needs, next to PostgreSQL on
-[the same Linux machine](https://github.com/reachjalil/lemmadb/blob/main/benchmarks/results/2026-12-22-github-linux-x86-64.json):
+<a href={web(latest.path)}>the same Linux machine</a>:
 
 | | LemmaDB | PostgreSQL |
 |---|---:|---:|
-| Memory with an empty database | 1.7 MB | 29.9 MB |
-| From nothing to a first saved row | 3 ms | 550 ms |
-| Killed with 100,000 rows, until it answers again | 0.17 s | 0.52 s |
+| Memory with an empty database | {mb(lemma.memory_new_bytes)} MB | {mb(postgres.memory_new_bytes)} MB |
+| From nothing to a first saved row | {ms(lemma.new_seconds)} ms | {ms(postgres.new_seconds)} ms |
+| Killed with 100,000 new rows, until it answers again | {seconds(lemma.open_seconds)} s | {seconds(postgres.open_seconds)} s |
+| Killed after it has worked for a while | {seconds(lemma.open_after_work_seconds)} s | {seconds(postgres.open_after_work_seconds)} s |
 
-PostgreSQL’s 550 ms include the making of its files, which happens once. LemmaDB reads its whole log when it starts, so with
-more rows it takes longer. SQLite has no server, so it isn’t in the table, and it does better: inside a program it has the
-100,000 rows again after 0.03 seconds.
+PostgreSQL’s {ms(postgres.new_seconds)} ms include the making of its files, which happens once. LemmaDB reads its whole log when
+it starts, so it takes longer with more rows, and with more changes to them. SQLite has no server, so it isn’t in the table, and
+it does better: inside a program it has the 100,000 rows again after {seconds(sqlite.open_seconds)} seconds.
 
-A thousand empty LemmaDB servers would fit in about 1.7 GB. And when a database wakes up this fast, it doesn’t have to
+A thousand empty LemmaDB servers would fit in about {mb(lemma.memory_new_bytes)} GB. And when a database wakes up this fast, it doesn’t have to
 stay awake. Switch it off when nobody’s using it, start it when somebody knocks, and an idle database costs no memory
 at all.
 
 Recovery is what makes that comfortable. Switching off is easy if you trust what comes back, and that is the promise we
 have a theorem for: restarting from the whole log gives back every committed row and no other.
 
-A full database is another matter. LemmaDB keeps all its rows in memory today, so 100,000 rows take 64 MB. PostgreSQL needs
-47, and SQLite 5. Moving the quiet rows to disk is how that can come down, and it’s
+A full database is another matter. LemmaDB keeps all its rows in memory today, so 100,000 rows take {Math.round(lemma.memory_filled_bytes / 1e6)} MB. PostgreSQL needs
+{Math.round(postgres.memory_filled_bytes / 1e6)}, and SQLite {Math.round(sqlite.memory_filled_bytes / 1e6)}. Moving the quiet rows to disk is how that can come down, and it’s
 [planned for later](https://github.com/reachjalil/lemmadb/blob/main/ROADMAP.md).
 
 ## Let the agents loose
@@ -90,8 +99,8 @@ An agent can try a hundred versions of a function overnight. The trouble has alw
 wrong. Now give it a promise that can’t change, a compiler that insists on a proof, and a benchmark. It can go after speed as
 hard as it likes, and a version that breaks the promise is refused. The compiler can be wrong as well, so we keep our tests.
 
-We already work this way. With one client, LemmaDB reads a single row at about 95% of PostgreSQL’s speed. PostgreSQL is
-well ahead on writes and with many clients at once, and that’s the gap we’re chasing now.
+We already work this way. With one client, LemmaDB reads a single row about as fast as PostgreSQL. PostgreSQL is ahead
+when it stores a new one, and well ahead with many clients at once, and that’s the gap we’re chasing now.
 [The benchmarks](https://lemmadb.com/benchmarks) have the whole run, with everything that we lose.
 
 ## Come and break it
