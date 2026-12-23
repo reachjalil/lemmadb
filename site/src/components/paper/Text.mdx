@@ -99,7 +99,7 @@ a unique index, the answer is `Blocked`, and the program waits for its end and a
 `Deadlock`. If somebody has changed or deleted the row since the transaction's snapshot was taken, it's `Conflict`, and if a
 unique index has the key already, it's `Duplicate`. After any of these three the transaction has been rolled back. Only one with a
 savepoint is still there, and can go back to that. The program sets one before each row that a statement writes, to
-find out afterwards which key was taken. SQL can't set one yet.
+find out afterwards which key was taken, and another one when the client says `SAVEPOINT`.
 
 Around the engine is ordinary Rust. It turns SQL into calls, puts joins and groups together, keeps sessions and files, and
 speaks PostgreSQL's protocol, so `psql` can connect. For simple conditions, sums and orders it uses the operators of the engine.

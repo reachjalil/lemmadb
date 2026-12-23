@@ -10,9 +10,10 @@ const calls: [names: string[], says: string][] = [
   [['insert', 'update', 'delete'], 'Write one row. The answer says that it’s done, or why it can’t be done now.'],
   [['scan', 'get', 'index_scan', 'matching', 'query'], 'Read a table, a row, the rows with a key, those that meet a condition, or the answer to a query.'],
   [['part', 'early'], 'Read a table in parts, and answer a query from the beginning of an index if that is enough. The program doesn’t use them so far.'],
+  [['matching_lent', 'part_lent'], 'Give the rows of matching and part without copying them. The program doesn’t use them so far.'],
   [['lock'], 'Locks a row that the transaction sees until its end, in one of PostgreSQL’s four modes. The program asks for one of them, for a row that a statement has looked at and leaves as it is.'],
   [['commit', 'abort'], 'End a transaction.'],
-  [['mark', 'undo_to'], 'Set a savepoint, and take back what the transaction did after it. SQL can’t ask for either yet.'],
+  [['mark', 'undo_to'], 'Set a savepoint, and take back what the transaction did after it.'],
   [['hold'], 'Keeps one snapshot for several reads of a READ COMMITTED transaction. All plain reads share one that shows what’s on the disk.'],
   [['create_table', 'create_index'], 'Make a table or an index, and commit by themselves.'],
   [['start_index', 'grow_index', 'finish_index'], 'Build an index in parts. In between others can read the table, and write to other tables. The program doesn’t use them so far.'],
@@ -25,7 +26,7 @@ const calls: [names: string[], says: string][] = [
   [['recover'], 'Builds a database from such bytes, and says how many of them were good.'],
 ];
 const listed = calls.flatMap(([names]) => names);
-for (const name of listed) if (!source.includes(`pub fn ${name}(`)) throw new Error(`The engine has no call “${name}”, which the paper lists`);
+for (const name of listed) if (!new RegExp(`pub fn ${name}[(<]`).test(source)) throw new Error(`The engine has no call “${name}”, which the paper lists`);
 // What a line says about the program has to agree with the program's sources.
 const files = readdirSync('../crates/lemmadb/src', { recursive: true, encoding: 'utf8' }).filter((path) => path.endsWith('.rs'));
 const program = files.map((path) => read(`crates/lemmadb/src/${path}`)).join('\n');
@@ -34,8 +35,8 @@ for (const [names, says] of calls) {
   if (isUsed === says.includes('The program doesn’t use')) throw new Error(`The program ${isUsed ? 'uses' : 'doesn’t use'} “${names.join(', ')}”, and the paper says otherwise`);
 }
 // These aren't in the table, and its caption says so.
-const others = ['new', 'stored', 'frames', 'oldest', 'query_counted', 'stops_early', 'uses_index'];
-for (const [, name] of source.matchAll(/pub fn (\w+)\(/g)) if (![...listed, ...others].includes(name)) console.warn(`The paper has a table of calls, and “${name}” isn't in it`);
+const others = ['new', 'stored', 'frames', 'tables', 'rows_stored', 'entries_in', 'oldest', 'table', 'has_unique', 'moves_key', 'query_counted', 'stops_early', 'uses_index'];
+for (const [, name] of source.matchAll(/pub fn (\w+)[(<]/g)) if (![...listed, ...others].includes(name)) console.warn(`The paper has a table of calls, and “${name}” isn't in it`);
 ---
 <Figure id="calls" title="The calls." class="calls">
   <table>
@@ -46,5 +47,5 @@ for (const [, name] of source.matchAll(/pub fn (\w+)\(/g)) if (![...listed, ...o
       ))}
     </tbody>
   </table>
-  <Fragment slot="says">There’s no other way to change a database. Seven calls are left out. One makes an empty database, two count the versions that are stored and the records of the log, one says whose old versions VACUUM may take, and three tell how a query is done.</Fragment>
+  <Fragment slot="says">There’s no other way to change a database. Thirteen calls are left out. One makes an empty database, five count what is in it and in the log, one says whose old versions VACUUM may take, three answer questions about an index, and three tell how a query is done.</Fragment>
 </Figure>
