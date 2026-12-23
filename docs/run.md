@@ -73,7 +73,8 @@ docker compose run --rm psql
 ```
 
 That is a shell, a server and `psql` beside it. `docker compose down` stops the server, `docker compose build` builds LemmaDB
-again after a change, and `docker compose down --volumes` throws the database away.
+again after a change, and `docker compose down --volumes` throws the database away. For another port than 5432, start the
+server with `LEMMADB_PORT=5433 docker compose up -d`.
 
 ## From source
 
