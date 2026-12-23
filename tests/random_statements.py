@@ -111,11 +111,13 @@ class Writer:
         outer = self.scope
         table, name = self.rng.choice(found)
         self.scope = table.columns
-        limit = f" ORDER BY {name}{self.rng.choice(['', ' DESC'])} LIMIT 1" if one else ""
-        text = f"SELECT {name} FROM {table.name}{self.filter(table)}{limit}"
+        distinct, by = self.rng.choice([("", ""), ("", ""), ("DISTINCT ", ""), ("", f" GROUP BY {name}")])
+        order = f" ORDER BY {name}{self.rng.choice(['', ' DESC'])}" if one or self.some(0.3) else ""
+        limit = " LIMIT 1" if one else f" OFFSET {self.rng.randint(0, 2)}" if order else ""
+        text = f"SELECT {distinct}{name} FROM {table.name}{self.filter(table)}{by}{order}{limit}"
         self.scope = outer
         if not one and self.some(0.2):
-            text += f"{self.rng.choice(UNION)}SELECT {self.literal(kinds[0])}"
+            text = f"({text}){self.rng.choice(UNION)}SELECT {self.literal(kinds[0])}"
         return f"({text})"
 
     # ---- Expressions that can't fail
