@@ -1247,7 +1247,10 @@ mod tests {
     fn whoever_has_to_be_alone_waits_for_a_slow_flush() {
         let disk = Shared::default();
         let store = open(&disk);
-        store.enter().unwrap().engine_mut().patience = Duration::from_millis(1);
+        let mut turn = store.enter().unwrap();
+        // It doesn't matter here that the gate was shut in vain a moment ago.
+        (turn.engine_mut().patience, turn.engine_mut().rest) = (Duration::from_millis(1), Some(Instant::now() + HOUR));
+        drop(turn);
         disk.hold(true);
         let (one, two, three, four) = (store.clone(), store.clone(), store.clone(), store.clone());
         let writer = session(move || insert(&one, 1));
