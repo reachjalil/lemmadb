@@ -127,6 +127,204 @@ SHOW session_authorization;
  postgres
 (1 row)
 
+SET SESSION AUTHORIZATION postgres;
+SET SESSION AUTHORIZATION DEFAULT;
+SET SESSION AUTHORIZATION other;
+ERROR:  22023: role "other" does not exist
+SELECT set_config('session_authorization', 'postgres', false);
+ set_config 
+------------
+ postgres
+(1 row)
+
+-- It can also take its own role, or none.
+SHOW ROLE;
+ role 
+------
+ none
+(1 row)
+
+SET ROLE 'postgres';
+SHOW role;
+   role   
+----------
+ postgres
+(1 row)
+
+SELECT current_user, session_user, current_setting('role');
+ current_user | session_user | current_setting 
+--------------+--------------+-----------------
+ postgres     | postgres     | postgres
+(1 row)
+
+RESET ALL;
+SHOW role;
+   role   
+----------
+ postgres
+(1 row)
+
+RESET ROLE;
+SHOW role;
+ role 
+------
+ none
+(1 row)
+
+SET SESSION ROLE postgres;
+SET SESSION AUTHORIZATION DEFAULT;
+SHOW role;
+ role 
+------
+ none
+(1 row)
+
+SET role TO postgres;
+DISCARD ALL;
+SHOW role;
+ role 
+------
+ none
+(1 row)
+
+BEGIN;
+SET ROLE postgres;
+ROLLBACK;
+SHOW role;
+ role 
+------
+ none
+(1 row)
+
+SET ROLE NONE;
+SET ROLE other;
+ERROR:  22023: role "other" does not exist
+SET ROLE 'NONE';
+ERROR:  22023: role "NONE" does not exist
+SET ROLE DEFAULT;
+ERROR:  42601: syntax error at or near "DEFAULT"
+LINE 1: SET ROLE DEFAULT;
+                 ^
+SET ROLE 5;
+ERROR:  42601: syntax error at or near "5"
+LINE 1: SET ROLE 5;
+                 ^
+SET ROLE a, b;
+ERROR:  42601: syntax error at or near ","
+LINE 1: SET ROLE a, b;
+                  ^
+SELECT set_config('role', 'other', false);
+ERROR:  22023: role "other" does not exist
+-- The files of pg_dump begin with settings that change nothing here.
+SET transaction_timeout = 0;
+SHOW transaction_timeout;
+ transaction_timeout 
+---------------------
+ 0
+(1 row)
+
+RESET transaction_timeout;
+SET transaction_timeout = never;
+ERROR:  22023: invalid value for parameter "transaction_timeout": "never"
+SHOW check_function_bodies;
+ check_function_bodies 
+-----------------------
+ on
+(1 row)
+
+SET check_function_bodies = false;
+SHOW check_function_bodies;
+ check_function_bodies 
+-----------------------
+ off
+(1 row)
+
+SET check_function_bodies = 'YES';
+SHOW check_function_bodies;
+ check_function_bodies 
+-----------------------
+ on
+(1 row)
+
+SET check_function_bodies = maybe;
+ERROR:  22023: parameter "check_function_bodies" requires a Boolean value
+SET xmloption = document;
+SHOW xmloption;
+ xmloption 
+-----------
+ document
+(1 row)
+
+SET xmloption = 'text';
+ERROR:  22023: invalid value for parameter "xmloption": "text"
+HINT:  Available values: content, document.
+SET row_security = off;
+SHOW row_security;
+ row_security 
+--------------
+ off
+(1 row)
+
+SHOW default_tablespace;
+ default_tablespace 
+--------------------
+ 
+(1 row)
+
+SET default_tablespace = pg_default;
+SHOW default_tablespace;
+ default_tablespace 
+--------------------
+ pg_default
+(1 row)
+
+SET default_tablespace = '';
+SET default_tablespace = fast;
+ERROR:  22023: invalid value for parameter "default_tablespace": "fast"
+DETAIL:  Tablespace "fast" does not exist.
+SET default_table_access_method = heap;
+SHOW default_table_access_method;
+ default_table_access_method 
+-----------------------------
+ heap
+(1 row)
+
+SET default_table_access_method = 'fast';
+ERROR:  22023: invalid value for parameter "default_table_access_method": "fast"
+DETAIL:  Table access method "fast" does not exist.
+SET synchronize_seqscans TO 0;
+SHOW synchronize_seqscans;
+ synchronize_seqscans 
+----------------------
+ off
+(1 row)
+
+RESET synchronize_seqscans;
+SHOW synchronize_seqscans;
+ synchronize_seqscans 
+----------------------
+ on
+(1 row)
+
+-- Drivers send these.
+SET plan_cache_mode = 'force_generic_plan';
+SHOW plan_cache_mode;
+  plan_cache_mode   
+--------------------
+ force_generic_plan
+(1 row)
+
+SET plan_cache_mode = other;
+ERROR:  22023: invalid value for parameter "plan_cache_mode": "other"
+HINT:  Available values: auto, force_generic_plan, force_custom_plan.
+SELECT set_config('jit', 'off', false), current_setting('jit'), current_setting('jit_or_not', true);
+ set_config | current_setting | current_setting 
+------------+-----------------+-----------------
+ off        | off             | 
+(1 row)
+
+SET jit = 2;
+ERROR:  22023: parameter "jit" requires a Boolean value
 -- Which messages a client wants
 SET client_min_messages = info;
 SHOW client_min_messages;

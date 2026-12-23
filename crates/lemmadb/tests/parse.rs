@@ -56,6 +56,9 @@ fn one_statement_has_many_spellings() {
         ("SHOW TRANSACTION ISOLATION LEVEL", "SHOW transaction_isolation"),
         ("SHOW SESSION AUTHORIZATION", "SHOW session_authorization"),
         ("RESET SESSION AUTHORIZATION", "RESET session_authorization"),
+        ("SET SESSION AUTHORIZATION DEFAULT", "SET session_authorization TO DEFAULT"),
+        ("SET SESSION SESSION AUTHORIZATION 'A'", "SET session_authorization = 'A'"),
+        ("SET SESSION ROLE A", "SET ROLE = 'a'"),
         (
             "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
             "SET default_transaction_isolation = 'repeatable read'",
@@ -285,7 +288,6 @@ DEALLOCATE \"all\"
 DISCARD ALL
 CLOSE ALL
 UNLISTEN *
-SET SESSION AUTHORIZATION DEFAULT
 DROP TABLE IF EXISTS a, \"B\"
 DROP INDEX i
 CREATE SCHEMA public

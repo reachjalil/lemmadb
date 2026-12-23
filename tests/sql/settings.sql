@@ -51,6 +51,74 @@ RESET session_authorization;
 RESET SESSION AUTHORIZATION;
 SHOW session_authorization;
 
+SET SESSION AUTHORIZATION postgres;
+SET SESSION AUTHORIZATION DEFAULT;
+SET SESSION AUTHORIZATION other;
+SELECT set_config('session_authorization', 'postgres', false);
+
+-- It can also take its own role, or none.
+SHOW ROLE;
+SET ROLE 'postgres';
+SHOW role;
+SELECT current_user, session_user, current_setting('role');
+RESET ALL;
+SHOW role;
+RESET ROLE;
+SHOW role;
+SET SESSION ROLE postgres;
+SET SESSION AUTHORIZATION DEFAULT;
+SHOW role;
+SET role TO postgres;
+DISCARD ALL;
+SHOW role;
+BEGIN;
+SET ROLE postgres;
+ROLLBACK;
+SHOW role;
+SET ROLE NONE;
+SET ROLE other;
+SET ROLE 'NONE';
+SET ROLE DEFAULT;
+SET ROLE 5;
+SET ROLE a, b;
+SELECT set_config('role', 'other', false);
+
+-- The files of pg_dump begin with settings that change nothing here.
+SET transaction_timeout = 0;
+SHOW transaction_timeout;
+RESET transaction_timeout;
+SET transaction_timeout = never;
+SHOW check_function_bodies;
+SET check_function_bodies = false;
+SHOW check_function_bodies;
+SET check_function_bodies = 'YES';
+SHOW check_function_bodies;
+SET check_function_bodies = maybe;
+SET xmloption = document;
+SHOW xmloption;
+SET xmloption = 'text';
+SET row_security = off;
+SHOW row_security;
+SHOW default_tablespace;
+SET default_tablespace = pg_default;
+SHOW default_tablespace;
+SET default_tablespace = '';
+SET default_tablespace = fast;
+SET default_table_access_method = heap;
+SHOW default_table_access_method;
+SET default_table_access_method = 'fast';
+SET synchronize_seqscans TO 0;
+SHOW synchronize_seqscans;
+RESET synchronize_seqscans;
+SHOW synchronize_seqscans;
+
+-- Drivers send these.
+SET plan_cache_mode = 'force_generic_plan';
+SHOW plan_cache_mode;
+SET plan_cache_mode = other;
+SELECT set_config('jit', 'off', false), current_setting('jit'), current_setting('jit_or_not', true);
+SET jit = 2;
+
 -- Which messages a client wants
 SET client_min_messages = info;
 SHOW client_min_messages;

@@ -406,6 +406,8 @@ fn lemmadb_takes_any_user_and_any_database() {
         client.send(&startup(3 << 16, settings));
         client.answers();
         assert_eq!(client.query("SELECT current_user, current_database()")[1], expected);
+        assert_eq!(client.query("SET ROLE me; SET SESSION AUTHORIZATION 'me'"), ["C SET", "C SET", "Z I"]);
+        assert_eq!(client.query("SET ROLE postgres")[0], "E ERROR 22023 role \"postgres\" does not exist");
     }
 }
 

@@ -146,6 +146,36 @@ fn a_table_comes_and_goes() {
     assert_eq!(run(&mut me, "CREATE TABLE t (other int); INSERT INTO t VALUES (1)"), "INSERT 0 1");
 }
 
+/// Many programs make their tables and indexes each time they start, in one text or in a transaction.
+#[test]
+fn a_program_can_make_its_tables_at_each_start() {
+    let start = "CREATE TABLE IF NOT EXISTS t (a int, b text); CREATE INDEX IF NOT EXISTS i ON t (a); \
+        CREATE UNIQUE INDEX IF NOT EXISTS u ON t (b); DROP INDEX IF EXISTS old";
+    let mut db = reopened(&fresh());
+    for turn in 1..4 {
+        let mut me = db.connect();
+        let around = format!("INSERT INTO t VALUES ({turn}, 'before {turn}')");
+        let texts = [
+            start.to_string(),
+            format!("BEGIN; {start}; COMMIT"),
+            format!("BEGIN; {around}; {start}; INSERT INTO t VALUES ({turn}, 'behind {turn}'); COMMIT"),
+        ];
+        for text in texts {
+            let notices: Vec<Error> = me.run(&text).unwrap().into_iter().flat_map(|answer| answer.notices).collect();
+            let told: Vec<&str> = notices.iter().map(|notice| &notice.message[..]).collect();
+            let made = ["\"t\"", "\"i\"", "\"u\""].map(|name| format!("relation {name} already exists, skipping"));
+            if turn > 1 {
+                assert_eq!(told[..3], made);
+            }
+            assert_eq!(told.last(), Some(&"index \"old\" does not exist, skipping"));
+        }
+        assert_eq!(rows(&mut me, "SELECT count(*), count(DISTINCT b) FROM t"), format!("{0}|{0}", 2 * turn));
+        assert_eq!(rows(&mut me, &format!("SELECT b FROM t WHERE a = {turn} ORDER BY b")).lines().count(), 2);
+        drop(me);
+        db = reopened(&db);
+    }
+}
+
 #[test]
 fn a_key_gets_a_number_if_an_index_has_its_name() {
     let db = fresh();

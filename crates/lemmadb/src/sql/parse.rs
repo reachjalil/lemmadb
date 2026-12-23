@@ -83,14 +83,13 @@ const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|co
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
-const NOTHING: [(&str, &str); 7] = [
+const NOTHING: [(&str, &str); 6] = [
     ("close all", "CLOSE CURSOR ALL"),
     ("unlisten *", "UNLISTEN"),
     ("discard plans", "DISCARD PLANS"),
     ("discard sequences", "DISCARD SEQUENCES"),
     ("discard temp", "DISCARD TEMP"),
     ("discard temporary", "DISCARD TEMP"),
-    ("set session authorization default", "SET"),
 ];
 
 /// What ALTER TABLE could do
@@ -503,8 +502,13 @@ impl Parser<'_> {
         if !default && self.is("local") {
             return self.refuse("SET LOCAL");
         }
-        self.eat("session");
-        self.without("authorization|constraints|role|schema")?;
+        if !self.is("session authorization") {
+            self.eat("session");
+        }
+        self.without("constraints|schema")?;
+        if let Some(set) = self.set_user()? {
+            return Ok(set);
+        }
         if default || self.is("transaction") {
             self.expect("transaction")?;
             let Some(isolation) = self.modes()? else {
@@ -529,6 +533,21 @@ impl Parser<'_> {
             false => self.list(Self::setting)?,
         };
         Ok(Statement::Set(name, Some(values)))
+    }
+
+    /// `SET ROLE postgres` and `SET SESSION AUTHORIZATION postgres`, which have no sign in front of the name
+    fn set_user(&mut self) -> Parsed<Option<Statement>> {
+        let at = self.at();
+        let is_role = !self.is("role =|role to") && self.eat("role");
+        if !is_role && !self.eat("session authorization") {
+            return Ok(None);
+        }
+        let name = Name::new(if is_role { "role" } else { "session_authorization" }, at);
+        if !is_role && self.eat("default") {
+            return Ok(Some(Statement::Set(name, None)));
+        }
+        let role = if self.word(0).kind == Kind::Text { self.setting()? } else { self.name()?.text };
+        Ok(Some(Statement::Set(name, Some(vec![role]))))
     }
 
     /// How far a time zone is ahead of UTC, as in `INTERVAL '+05:30' HOUR TO MINUTE`

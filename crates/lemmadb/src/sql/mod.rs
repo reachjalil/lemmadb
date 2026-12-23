@@ -482,7 +482,7 @@ impl Connection {
             Statement::Reset(name) => {
                 match name {
                     Some(name) => self.set(&name.text, None)?,
-                    None => Arc::make_mut(&mut self.settings).reset(),
+                    None => Arc::make_mut(&mut self.settings).reset(false),
                 }
                 tagged("RESET", None)
             }
@@ -508,7 +508,7 @@ impl Connection {
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
             }
             Statement::DiscardAll => {
-                Arc::make_mut(&mut self.settings).reset();
+                Arc::make_mut(&mut self.settings).reset(true);
                 self.deallocate(None)?;
                 // An error in the next statement of a pipeline doesn't take this back.
                 self.commit()?;

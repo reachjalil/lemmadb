@@ -72,6 +72,11 @@ SETTINGS = {
     "DateStyle": ["ISO, DMY", "ymd", "ISO"],
     "TimeZone": ["utc", "'Etc/GMT'", "'america/new_york'", "'Europe/Dublin'", "'Asia/Kolkata'", "'-3.5'", "'+00:00'"],
     "search_path": ["public", '"$user", public', "PUBLIC, pg_catalog", "DEFAULT"],
+    "row_security": ["off", "'yes'", "0", "DEFAULT"],
+    "xmloption": ["document", "'Content'", "text"],
+    "plan_cache_mode": ["auto", "force_generic_plan", "'force_custom_plan'"],
+    "default_tablespace": ["''", "pg_default", "other"],
+    "role": ["postgres", "'none'", "other"],
 }
 # What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
 WIDER = {"smallint": ["integer", "bigint"], "integer": ["bigint"], "varchar(4)": ["text"]}

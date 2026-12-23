@@ -44,7 +44,9 @@ of those before it, from 0.1.0 on.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
   A program that names them has to be changed. `Connection::fail` gives a `Result`, which says if the disk has failed.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
-  as in the files that pg_dump writes, and then only a name such as `public.city` finds a table.
+  as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
+  which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and
+  `SET SESSION AUTHORIZATION` with the name of the one who has connected.
 - **Several databases** in one server. Until now every name reached the same tables, so a test run on `shop_test` would
   have emptied `shop`. Now the first client that uses a table gives the database its name, and each other name is
   another one. `CREATE DATABASE`, `DROP DATABASE` and `ALTER DATABASE … RENAME TO` work as in PostgreSQL, and `postgres`
