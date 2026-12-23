@@ -54,7 +54,8 @@ A second checker, `rules`, looks at each read at both levels:
 - It shows only numbers that somebody appended, each of them once.
 - If the transaction appended to that list before, the read ends with what it appended.
 
-At the end, one client reads every list, so an append that got lost after its `COMMIT` was answered shows up there.
+At the end, one client reads every list, so an append that got lost after its `COMMIT` was answered shows up there. A run
+that ends without these reads counts as undecided.
 
 `refusals` lists the errors that clients got. An upsert may be refused only with `40001` or `40P01`, as in PostgreSQL. A plain
 `INSERT` may also get `23505`, since another client can add the same list first.
@@ -75,6 +76,9 @@ GitHub's machines made [these runs](https://github.com/reachjalil/lemmadb/action
 | Planted: a repeatable read looks again for each statement | Noticed in 2 of 2 | [`mistake-snapshot.json`](results/mistake-snapshot.json) |
 | Planted: a rollback counts as a commit | Noticed in 4 of 4 | [`mistake-rollback.json`](results/mistake-rollback.json) |
 | Planted: the last updater wins | Noticed in 1 of 4, a plain `INSERT` at `REPEATABLE READ` | [`mistake-lost-update.json`](results/mistake-lost-update.json) |
+
+In all runs that this page names, the reads of every list at the end are missing. That was a mistake in the test, which is
+corrected now. Those runs would not have noticed an append that got lost after the last read of its list. New runs follow.
 
 GitHub marks the set as failed because of the two runs on PostgreSQL without an answer. The counts of transactions don't
 compare the speed of the two databases.

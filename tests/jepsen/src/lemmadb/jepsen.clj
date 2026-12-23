@@ -146,6 +146,22 @@
         {:valid? (if (pos? (:ok counts 0)) true :unknown)
          :counts counts}))))
 
+(defn last-reads
+  "Whether some client read every list after the last append of all. Without that, nobody notices an append that got
+  lost near the end."
+  []
+  (reify checker/Checker
+    (check [_ _ history _]
+      (let [ops         (h/client-ops history)
+            lists       (fn [f op] (keep (fn [[g k]] (when (= f g) k)) (:value op)))
+            appended    (into #{} (comp (filter h/ok?) (mapcat #(lists :append %))) ops)
+            last-append (transduce (comp (filter #(seq (lists :append %))) (map :index)) max -1 ops)
+            read        (into #{} (comp (filter h/ok?) (filter #(< last-append (:index %))) (mapcat #(lists :r %))) ops)
+            unread      (sort (remove read appended))]
+        {:valid?       (if (seq unread) :unknown true)
+         :unread-count (count unread)
+         :unread       (vec (take 20 unread))}))))
+
 (defn refusals
   "The errors that clients got, which may only have the SQLSTATEs in `allowed`. An error without one comes from the
   workload, which gave up before COMMIT."
@@ -170,7 +186,7 @@
   [checker file]
   (reify checker/Checker
     (check [_ test history opts]
-      (let [{:keys [valid? elle rules enough refusals] :as results} (checker/check checker test history opts)
+      (let [{:keys [valid? elle rules enough last-reads refusals] :as results} (checker/check checker test history opts)
             plain #(if (keyword? %) (name %) %)]
         (when file
           (.writeValue (ObjectMapper.) (io/file file)
@@ -182,6 +198,7 @@
                           :rules     (:valid? rules)
                           :reads     (:read-count rules)
                           :broken    (:broken rules)
+                          :unread    (:unread-count last-reads)
                           :answers   (:counts enough)
                           :errors    (reduce (fn [sum [n state _]] (update sum (or state "none") (fnil + 0) n))
                                              {} (:all refusals))})))
@@ -200,16 +217,20 @@
            {:name      (str label " " (name isolation))
             :ssh       {:dummy? true}
             :client    (:client workload)
-            :generator (gen/phases
-                         (gen/time-limit
-                           time-limit
-                           (gen/clients ((:wrap-generator workload) (gen/stagger (/ rate) (:generator workload)))))
-                         ; At the end one client reads every list, so a lost append shows up as a stale read.
-                         (gen/clients (gen/on-threads #{0} (gen/each-thread (:final-generator workload)))))
-            :checker   (summary (checker/compose {:elle     (elle model)
-                                                  :rules    (list-rules)
-                                                  :enough   (enough)
-                                                  :refusals (refusals allowed)})
+            ; The wrapper has to be around both parts, because it tells the second one which lists there are.
+            :generator ((:wrap-generator workload)
+                         (gen/clients
+                           (gen/phases
+                             (->> (:generator workload)
+                                  (gen/stagger (/ rate))
+                                  (gen/time-limit time-limit))
+                             ; At the end one client reads every list, so a lost append shows up as a stale read.
+                             (gen/on-threads #{0} (gen/each-thread (:final-generator workload))))))
+            :checker   (summary (checker/compose {:elle       (elle model)
+                                                  :rules      (list-rules)
+                                                  :enough     (enough)
+                                                  :last-reads (last-reads)
+                                                  :refusals   (refusals allowed)})
                                 summary-file)})))
 
 (def cli-opts
