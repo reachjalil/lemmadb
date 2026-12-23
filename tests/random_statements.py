@@ -122,10 +122,11 @@ class Writer:
             text = f"({text}){self.rng.choice(SETS)}SELECT {self.literal(kinds[0])}"
         return f"({text})"
 
-    def values(self, kinds):
-        """A VALUES with a column for each of these types"""
+    def values(self, kinds, exact=False):
+        """A VALUES with a column for each of these types, or for one that has room for it"""
         outer, self.scope = self.scope, []
-        rows = [", ".join(self.beside(kind) for kind in kinds) for _ in range(self.rng.randint(1, 4))]
+        one = lambda kind: self.safe(kind, 1) if exact else self.beside(kind)
+        rows = [", ".join(map(one, kinds)) for _ in range(self.rng.randint(1, 4))]
         self.scope = outer
         return f"VALUES ({'), ('.join(rows)})"
 
@@ -523,13 +524,14 @@ class Writer:
         tables = [rng.choice(self.tables) for _ in range(rng.choice([2, 2, 3]))]
         text, everything = "", []
         for name, table in zip("xyz", tables):
-            here = [(f"{name}.{column}", kind) for column, kind in table.columns]
+            source, columns = self.source(table, name)
+            here = [(f"{name}.{column}", kind) for column, kind in columns]
             way = rng.choice([" JOIN", " LEFT JOIN", " LEFT JOIN", " CROSS JOIN", ","]) if text else ""
             # JOIN goes before a comma, so ON sees nothing of what stands on the other side of one.
             before = [] if way in ("", ",") else self.scope
             self.scope = before + here
             everything += here
-            text += f"{way} {self.source(table)} {name}"
+            text += f"{way} {source}"
             if way in (" JOIN", " LEFT JOIN"):
                 text += f" ON {self.pair(before, here)}"
         self.scope = everything
@@ -539,16 +541,23 @@ class Writer:
         where = f" WHERE {self.condition(1)}" if self.some(0.5) else ""
         return Step(f"SELECT {', '.join(items)} FROM{text}{where}{order}{limit}", keys=keys)
 
-    def source(self, table):
-        """A table, or a subquery that gives some of its rows."""
-        if self.some(0.8):
-            return table.name
-        outer, self.scope = self.scope, table.columns
-        text = f"SELECT * FROM {table.name}{self.filter(table)}"
-        if self.some(0.4):
-            text += f"{self.rng.choice(SETS)}SELECT * FROM {table.name}{self.filter(table)}"
-        self.scope = outer
-        return f"({text})"
+    def source(self, table, alias):
+        """A table, a subquery that gives some of its rows, or other rows of its kind. Its columns may get new names."""
+        names, text, renamed = [name for name, _ in table.columns], table.name, 0
+        kinds = [kind for _, kind in table.columns]
+        if self.some(0.1):
+            text, renamed = f"({self.values(kinds, exact=True)})", len(names)
+        elif self.some(0.2):
+            outer, self.scope = self.scope, table.columns
+            text = f"SELECT * FROM {table.name}{self.filter(table)}"
+            if self.some(0.4):
+                text += f"{self.rng.choice(SETS)}SELECT * FROM {table.name}{self.filter(table)}"
+            self.scope, text = outer, f"({text})"
+        if self.some(0.15):
+            renamed = max(renamed, self.rng.randint(1, len(names)))
+        names[:renamed] = [f"{name}{name}" for name in names[:renamed]]
+        words = f" ({', '.join(names[:renamed])})" if renamed else ""
+        return f"{text} {alias}{words}", list(zip(names, kinds))
 
     def select_sets(self):
         """What UNION and the like make of some queries. Their columns can have types that have to become one."""

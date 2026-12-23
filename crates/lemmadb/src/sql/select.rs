@@ -3,7 +3,7 @@
 //! The engine reads tables, sorts and adds up, and its choice of an index can't change an answer. Joins, groups and
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
-use super::ast::{Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
+use super::ast::{self, Binary, Expr, From, Item, Join, JoinKind, Name, Node, Select, SetKind};
 use super::bind::{Aggregate, Binder, SERIES, Source, Total, Typed, float, plain};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_true, size};
@@ -171,7 +171,7 @@ fn tables<'q>(work: &mut Work, from: &'q [Join]) -> Result<Tables<'q>, Error> {
             comma = at;
         }
         let (source, input) = source(work, join, &sources)?;
-        if sources.iter().any(|other: &Source| other.name == source.name) {
+        if !source.name.is_empty() && sources.iter().any(|other: &Source| other.name == source.name) {
             return Err(Error::new("42712", format!("table name \"{}\" specified more than once", source.name)));
         }
         sources.push(source);
@@ -253,11 +253,12 @@ fn column(name: &str, kind: Type) -> Column {
 /// Looks up what an entry of FROM reads, and gives it its place behind the ones before it.
 fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Source, Input<'q>), Error> {
     let first = before.last().map_or(0, |last| last.first + last.columns.len());
-    let (name, from, columns) = match &join.source.from {
+    let ast::Source { from, alias, columns: names } = &join.source;
+    let (own, from, mut columns) = match from {
         From::Table(name) => {
             let table = work.table(name)?;
             let columns = columns_of(&table);
-            (&name.text, Reads::Table(table), columns)
+            (&name.text[..], Reads::Table(table), columns)
         }
         From::Call(name, _) if name.text != "generate_series" => {
             return Err(Error::unsupported("a function other than generate_series in FROM").at(name.at));
@@ -269,26 +270,36 @@ fn source<'q>(work: &mut Work, join: &'q Join, before: &[Source]) -> Result<(Sou
                 return Err(Error::unsupported("a function in FROM that reads another table").at(name.at));
             }
             let (args, (_, _, kind, _)) = binder.choose(SERIES, &name.text, args, name.at)?;
-            let label = join.source.alias.as_ref().unwrap_or(name);
-            (&name.text, Reads::Series(args), vec![column(&label.text, kind)])
+            let label = alias.as_ref().unwrap_or(name);
+            (&name.text[..], Reads::Series(args), vec![column(&label.text, kind)])
         }
-        From::Query(name, select) => {
+        From::Query(select) => {
             let query = bind(work, select, false)?.0;
             let columns = query.columns.clone();
-            (&name.text, Reads::Query(Box::new(query)), columns)
+            ("unnamed_subquery", Reads::Query(Box::new(query)), columns)
         }
         From::Set(kind, is_all, selects) => {
             let (parts, columns) = set(work, *kind, selects)?;
             // The name of the first one in PostgreSQL's messages
-            (&"*SELECT* 1".to_string(), Reads::Set(*kind, *is_all, parts), columns)
+            ("*SELECT* 1", Reads::Set(*kind, *is_all, parts), columns)
         }
         From::Values(rows) => {
             let (rows, columns) = values(work, rows)?;
-            (&"*VALUES*".to_string(), Reads::Values(rows), columns)
+            ("*VALUES*", Reads::Values(rows), columns)
         }
     };
-    let alias = join.source.alias.as_ref().map(|alias| &alias.text);
-    let source = Source { name: alias.unwrap_or(name).clone(), hidden: alias.map(|_| name.clone()), columns, first };
+    let (name, hidden) = match (alias, &from) {
+        (Some(alias), Reads::Query(_)) => (&alias.text[..], None),
+        (Some(alias), _) => (&alias.text[..], Some(own.to_string())),
+        (None, Reads::Query(_)) => ("", Some(own.to_string())),
+        (None, _) => (own, None),
+    };
+    if names.len() > columns.len() {
+        let counts = format!("{} columns available but {} columns specified", columns.len(), names.len());
+        return Err(Error::new("42P10", format!("table \"{name}\" has {counts}")));
+    }
+    columns.iter_mut().zip(names).for_each(|(column, name)| column.name.clone_from(&name.text));
+    let source = Source { name: name.to_string(), hidden, columns, first };
     Ok((source, Input { from, is_left: join.kind == JoinKind::Left }))
 }
 
@@ -536,7 +547,7 @@ fn over_groups(exp: &Exp, keys: &[Exp], sources: &[Source], places: &[(usize, us
         _ => None,
     });
     let Some(at) = alone else { return Ok(over) };
-    let source = sources.iter().rfind(|source| source.first <= at).map_or("", |source| &source.name);
+    let source = sources.iter().rfind(|source| source.first <= at).map_or("", |source| source.shown());
     let name = sources.iter().flat_map(|source| &source.columns).nth(at).map_or("", |column| &column.name);
     let text = "must appear in the GROUP BY clause or be used in an aggregate function";
     let error = Error::new("42803", format!("column \"{source}.{name}\" {text}"));
@@ -929,7 +940,7 @@ impl Work<'_> {
             Reads::Query(inner) => {
                 let rows = self.query(inner)?;
                 self.step(|| {
-                    let mut lines = vec![format!("Subquery Scan on {}", source.name)];
+                    let mut lines = vec![format!("Subquery Scan on {}", source.shown())];
                     lines.extend(line("Filter", conditions));
                     lines
                 });

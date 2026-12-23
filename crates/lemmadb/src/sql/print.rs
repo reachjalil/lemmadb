@@ -232,15 +232,17 @@ impl Display for Item {
 impl Display for Source {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match &self.from {
-            From::Table(name) => write!(out, "{name}{}", clause("AS", &self.alias)),
-            From::Call(name, args) => write!(out, "{name}({}){}", list(args), clause("AS", &self.alias)),
-            From::Query(name, select) => write!(out, "({select}) AS {name}"),
+            From::Table(name) => name.fmt(out)?,
+            From::Call(name, args) => write!(out, "{name}({})", list(args))?,
+            From::Query(select) => write!(out, "({select})")?,
             From::Set(kind, is_all, parts) => {
                 let parts: Vec<String> = parts.iter().map(|part| format!("({part})")).collect();
-                out.write_str(&parts.join(&format!(" {kind}{} ", when(*is_all, " ALL"))))
+                out.write_str(&parts.join(&format!(" {kind}{} ", when(*is_all, " ALL"))))?;
             }
-            From::Values(rows) => out.write_str(&values(rows, Expr::to_string)),
+            From::Values(rows) => out.write_str(&values(rows, Expr::to_string))?,
         }
+        out.write_str(&clause("AS", &self.alias))?;
+        if self.columns.is_empty() { Ok(()) } else { write!(out, " ({})", list(&self.columns)) }
     }
 }
 

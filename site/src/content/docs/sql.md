@@ -98,7 +98,7 @@ EXPLAIN (COSTS OFF) SELECT * FROM city WHERE id = 1;
 
 Tables are joined with `JOIN … ON`, `LEFT JOIN … ON`, `CROSS JOIN` or a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave.
 
-A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, and with an alias in `FROM`:
+A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, and in `FROM`:
 
 ```sql run
 SELECT name FROM city WHERE people = (SELECT max(people) FROM city);
@@ -123,12 +123,12 @@ SELECT count(*) FROM (
 
 Each of them gives equal rows only once. With `ALL` behind it, `UNION` gives all rows, and a row in one query of the other two stands for a single one in the other. `INTERSECT` binds more tightly than the others. An `ORDER BY` or a `LIMIT` at the end is for all rows together. Put a query in parentheses to give it its own.
 
-`VALUES` is a query too, with rows that you write yourself. Its columns are called `column1`, `column2` and so on:
+`VALUES` is a query too, with rows that you write yourself. Its columns are called `column1`, `column2` and so on. In `FROM`, a list behind the alias gives the columns of anything other names:
 
 ```sql run
 VALUES (1, 'one'), (2, 'two') ORDER BY column1 DESC;
-SELECT c.name, x.column2 AS visits
-  FROM city c JOIN (VALUES ('Rome', 3), ('Oslo', 1)) AS x ON x.column1 = c.name;
+SELECT c.name, x.visits
+  FROM city c JOIN (VALUES ('Rome', 3), ('Oslo', 1)) AS x (town, visits) ON x.town = c.name;
 ```
 
 ## Transactions

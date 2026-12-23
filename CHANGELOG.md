@@ -6,7 +6,7 @@ change SQL behavior, the Rust interface or the files on disk, and says so here.
 ## Unreleased
 
 - **Queries**: `INTERSECT` and `EXCEPT` beside `UNION`, each also with `ALL`. `VALUES` as a query of its own and in
-  FROM.
+  FROM. Names for the columns behind an alias, as in `(SELECT ..) AS t(a, b)`, and a query in FROM without an alias.
 
 ## 0.1.0
 

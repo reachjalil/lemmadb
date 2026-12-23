@@ -205,7 +205,7 @@ impl Select {
     /// `SELECT *` around what is a query but no SELECT, for the ORDER BY and the limits behind that
     pub fn around(body: From, at: usize) -> Select {
         let items = vec![Item::All(Name { text: "*".to_string(), at })];
-        let source = Source { from: body, alias: None };
+        let source = Source { from: body, alias: None, columns: Vec::new() };
         Select { items, from: vec![Join { kind: JoinKind::Comma, source, on: None }], ..Select::default() }
     }
 
@@ -257,6 +257,8 @@ pub enum JoinKind {
 pub struct Source {
     pub from: From,
     pub alias: Option<Name>,
+    /// Other names for its first columns, behind the alias
+    pub columns: Vec<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -264,8 +266,8 @@ pub enum From {
     Table(Name),
     /// `generate_series(1, 10)`
     Call(Name, Vec<Expr>),
-    /// `(SELECT ...) AS name`. The name is here and no alias.
-    Query(Name, Box<Select>),
+    /// `(SELECT ...)`
+    Query(Box<Select>),
     /// `SELECT ... UNION SELECT ...`, or with ALL if the flag is set
     Set(SetKind, bool, Vec<Select>),
     /// `VALUES (1, 'a'), (2, 'b')`

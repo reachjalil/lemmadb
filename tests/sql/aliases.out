@@ -1,0 +1,189 @@
+-- Behind an alias, a list can give the columns other names.
+CREATE TABLE city (id int PRIMARY KEY, name text);
+INSERT INTO city VALUES (1, 'Rome'), (2, 'Oslo'), (3, 'Lima');
+SELECT * FROM (SELECT 1, 'x') AS s (a, b);
+ a | b 
+---+---
+ 1 | x
+(1 row)
+
+SELECT a, "?column?" FROM (SELECT 1, 'x') s (a);
+ a | ?column? 
+---+----------
+ 1 | x
+(1 row)
+
+SELECT * FROM (VALUES (1, 'one'), (2, 'two')) AS v (number, word) WHERE number = 2;
+ number | word 
+--------+------
+      2 | two
+(1 row)
+
+SELECT c.key, c.name FROM city AS c (key) WHERE key > 1 ORDER BY key;
+ key | name 
+-----+------
+   2 | Oslo
+   3 | Lima
+(2 rows)
+
+SELECT c.* FROM city c (key, "Town") ORDER BY "Town" DESC LIMIT 1;
+ key | Town 
+-----+------
+   1 | Rome
+(1 row)
+
+SELECT n, g.n * 2 AS twice FROM generate_series(1, 2) AS g (n);
+ n | twice 
+---+-------
+ 1 |     2
+ 2 |     4
+(2 rows)
+
+SELECT one.x, two.z FROM city AS one (x, y) JOIN city AS two (x, z) ON one.x = two.x + 1 ORDER BY 1;
+ x |  z   
+---+------
+ 2 | Rome
+ 3 | Oslo
+(2 rows)
+
+SELECT x, count(*) FROM city c (x, y) GROUP BY x HAVING count(*) > 0 ORDER BY x DESC;
+ x | count 
+---+-------
+ 3 |     1
+ 2 |     1
+ 1 |     1
+(3 rows)
+
+SELECT * FROM (SELECT 1 AS a) AS t (year);
+ year 
+------
+    1
+(1 row)
+
+SELECT * FROM (SELECT 1 UNION SELECT 2) AS s (n) ORDER BY n;
+ n 
+---
+ 1
+ 2
+(2 rows)
+
+-- The old names are gone.
+SELECT id FROM city AS c (key);
+ERROR:  42703: column "id" does not exist
+LINE 1: SELECT id FROM city AS c (key);
+               ^
+SELECT city.id FROM city AS c (key);
+ERROR:  42P01: invalid reference to FROM-clause entry for table "city"
+LINE 1: SELECT city.id FROM city AS c (key);
+               ^
+HINT:  Perhaps you meant to reference the table alias "c".
+SELECT x FROM city AS one (x, y) JOIN city AS two (x, z) ON one.x = two.x;
+ERROR:  42702: column reference "x" is ambiguous
+LINE 1: SELECT x FROM city AS one (x, y) JOIN city AS two (x, z) ON ...
+               ^
+SELECT a FROM (SELECT 1, 2) s (a, a);
+ERROR:  42702: column reference "a" is ambiguous
+LINE 1: SELECT a FROM (SELECT 1, 2) s (a, a);
+               ^
+SELECT * FROM (SELECT 1, 'x') s (a, b, c);
+ERROR:  42P10: table "s" has 2 columns available but 3 columns specified
+SELECT * FROM city c (a, b, c);
+ERROR:  42P10: table "c" has 2 columns available but 3 columns specified
+SELECT * FROM generate_series(1, 2) g (n, m);
+ERROR:  42P10: table "g" has 1 columns available but 2 columns specified
+SELECT * FROM (SELECT 1, 'x') AS (a, b);
+ERROR:  42601: syntax error at or near "("
+LINE 1: SELECT * FROM (SELECT 1, 'x') AS (a, b);
+                                         ^
+SELECT * FROM (SELECT 1, 'x') (a, b);
+ERROR:  42601: syntax error at or near "("
+LINE 1: SELECT * FROM (SELECT 1, 'x') (a, b);
+                                      ^
+SELECT * FROM city c ();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT * FROM city c ();
+                              ^
+SELECT * FROM city c (a int);
+ERROR:  42601: syntax error at or near "int"
+LINE 1: SELECT * FROM city c (a int);
+                                ^
+UPDATE city AS c (a, b) SET id = 1;
+ERROR:  42601: syntax error at or near "("
+LINE 1: UPDATE city AS c (a, b) SET id = 1;
+                         ^
+-- A query in FROM needs no alias. Then only its columns have names.
+SELECT * FROM (SELECT 1 AS a);
+ a 
+---
+ 1
+(1 row)
+
+SELECT a, b FROM (SELECT 1 AS a), (SELECT 2 AS b);
+ a | b 
+---+---
+ 1 | 2
+(1 row)
+
+SELECT name, word FROM city JOIN (VALUES (1, 'one'), (3, 'three')) ON column1 = id JOIN (SELECT 'one' AS word) ON word = column2;
+ name | word 
+------+------
+ Rome | one
+(1 row)
+
+SELECT a FROM (SELECT 1 AS a), (SELECT 2 AS a);
+ERROR:  42702: column reference "a" is ambiguous
+LINE 1: SELECT a FROM (SELECT 1 AS a), (SELECT 2 AS a);
+               ^
+SELECT unnamed_subquery.a FROM (SELECT 1 AS a);
+ERROR:  42P01: invalid reference to FROM-clause entry for table "unnamed_subquery"
+LINE 1: SELECT unnamed_subquery.a FROM (SELECT 1 AS a);
+               ^
+DETAIL:  There is an entry for table "unnamed_subquery", but it cannot be referenced from this part of the query.
+SELECT a, count(*) FROM (SELECT 1 AS a, 2 AS b) GROUP BY b;
+ERROR:  42803: column "unnamed_subquery.a" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT a, count(*) FROM (SELECT 1 AS a, 2 AS b) GROUP BY b;
+               ^
+SELECT * FROM (SELECT 1 AS a) WHERE c = 1;
+ERROR:  42703: column "c" does not exist
+LINE 1: SELECT * FROM (SELECT 1 AS a) WHERE c = 1;
+                                            ^
+-- Another pair of parentheses changes nothing, and clauses can stand between two of them.
+SELECT * FROM ((SELECT 1 AS a));
+ a 
+---
+ 1
+(1 row)
+
+SELECT * FROM (((SELECT 1 AS a))) AS x (b);
+ b 
+---
+ 1
+(1 row)
+
+SELECT * FROM ((SELECT id FROM city) ORDER BY id DESC LIMIT 2) ORDER BY id;
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT * FROM ((SELECT id FROM city) EXCEPT (VALUES (1), (2)));
+ id 
+----
+  3
+(1 row)
+
+((SELECT id FROM city ORDER BY id LIMIT 2) UNION ALL (VALUES (9))) ORDER BY id DESC;
+ id 
+----
+  9
+  2
+  1
+(3 rows)
+
+SELECT ((SELECT id FROM city ORDER BY id) LIMIT 1) + 1, 3 IN ((SELECT id FROM city) OFFSET 3);
+ ?column? | ?column? 
+----------+----------
+        2 | f
+(1 row)
+

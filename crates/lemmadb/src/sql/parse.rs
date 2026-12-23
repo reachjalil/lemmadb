@@ -984,14 +984,12 @@ impl Parser<'_> {
     }
 
     fn source(&mut self) -> Parsed<Source> {
-        if self.opens_query() {
-            return self.query_source();
-        }
-        if self.is("(") {
-            return self.refuse("a join in parentheses");
-        }
         self.without("json_table (|lateral|rows from|xmltable (")?;
-        let from = if self.opens_call()? {
+        let from = if self.opens_query() {
+            From::Query(self.query(true)?)
+        } else if self.is("(") {
+            return self.refuse("a join in parentheses");
+        } else if self.opens_call()? {
             let name = self.take_name(Class::Function)?;
             From::Call(name, if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? })
         } else {
@@ -1001,24 +999,17 @@ impl Parser<'_> {
             From::Table(table)
         };
         self.without("tablesample")?;
-        if self.is("as (") {
-            return self.refuse("a list of columns behind AS");
+        if matches!(from, From::Call(..)) && self.is("as (") {
+            return self.refuse("a list of columns with types");
         }
         let alias = self.alias()?;
-        if alias.is_some() && self.is("(") {
-            return self.refuse("a list of columns behind an alias");
-        }
-        Ok(Source { from, alias })
-    }
-
-    fn query_source(&mut self) -> Parsed<Source> {
-        let at = self.at();
-        let select = self.query(true)?;
-        match self.alias()? {
-            Some(_) if self.is("(") => self.refuse("a list of columns behind an alias"),
-            Some(name) => Ok(Source { from: From::Query(name, select), alias: None }),
-            None => stop(Error::unsupported("a subquery in FROM without an alias").at(at)),
-        }
+        let (is_call, is_list) = (matches!(from, From::Call(..)), alias.is_some() && self.is("("));
+        let one = |parser: &mut Self| {
+            let name = parser.name()?;
+            if is_call && !parser.is(",|)") { parser.refuse("a list of columns with types") } else { Ok(name) }
+        };
+        let columns = if is_list { self.tuple(one)? } else { Vec::new() };
+        Ok(Source { from, alias, columns })
     }
 
     fn group(&mut self) -> Parsed<Expr> {

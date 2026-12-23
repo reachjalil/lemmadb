@@ -74,13 +74,20 @@ impl Context {
 /// A table or a function in FROM, as expressions see it.
 #[derive(Clone)]
 pub struct Source {
-    /// The alias, or the table's own name
+    /// The alias, or the table's own name. Empty for a query without an alias, which no name can mean.
     pub name: String,
-    /// The table's own name, where an alias hides it
+    /// The table's own name, where an alias hides it, or what messages call a query without an alias
     pub hidden: Option<String>,
     pub columns: Vec<Column>,
     /// Where its columns begin in a row of all sources
     pub first: usize,
+}
+
+impl Source {
+    /// Its name in a message
+    pub fn shown(&self) -> &str {
+        self.hidden.as_ref().filter(|_| self.name.is_empty()).unwrap_or(&self.name)
+    }
 }
 
 /// An expression with its type.
@@ -778,9 +785,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         let Some(place) = self.sources.iter().position(is_it) else {
             return Error::new("42P01", format!("missing FROM-clause entry for table \"{}\"", table.text));
         };
-        let (error, name) = ("invalid reference to FROM-clause entry for table", &self.sources[place].name);
+        let (error, name) = ("invalid reference to FROM-clause entry for table", self.sources[place].shown());
         let error = Error::new("42P01", format!("{error} \"{}\"", table.text));
-        if place < self.hidden {
+        if place < self.hidden || self.sources[place].name.is_empty() {
             error.detail(format!("There is an entry for table \"{name}\", {elsewhere}"))
         } else {
             error.hint(format!("Perhaps you meant to reference the table alias \"{name}\"."))

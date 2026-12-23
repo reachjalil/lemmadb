@@ -71,6 +71,7 @@ fn one_statement_has_many_spellings() {
         ("SELECT ((SELECT 1)), EXISTS ((SELECT 1))", "SELECT (SELECT 1), EXISTS (SELECT 1)"),
         ("SELECT a IN ((SELECT 1))", "SELECT a IN (SELECT 1)"),
         ("(SELECT 1) ORDER BY 1 LIMIT 1", "SELECT 1 ORDER BY 1 LIMIT 1"),
+        ("SELECT * FROM t x (a, b), ((SELECT 1))", "SELECT * FROM t AS x (a, b), (SELECT 1)"),
         ("SELECT 1 UNION SELECT 2 LIMIT 1", "((SELECT 1) UNION DISTINCT (SELECT 2)) LIMIT 1"),
         // Only the last one without ALL has to look for rows that are equal.
         ("SELECT 1 UNION ALL SELECT 2 UNION SELECT 3", "SELECT 1 UNION SELECT 2 UNION SELECT 3"),
@@ -269,7 +270,7 @@ SELECT a - b - c, a - (b - c), (a + b) * c, -a, -(-a), a - -5, (-5)::smallint, -
 SELECT (a = b) = c, a = (b = c), (a < b) IS NOT NULL, a IS DISTINCT FROM b, a IS NOT DISTINCT FROM (b = c), a IS NOT FALSE
 SELECT a IN (1, 2), a NOT IN (b + 1), a BETWEEN 1 AND 2, a NOT BETWEEN (b AND c) AND d, a LIKE 'x%', a NOT ILIKE b || '%'
 SELECT (SELECT 1), -(SELECT a FROM t), EXISTS (SELECT), NOT EXISTS (SELECT 1), a IN (SELECT 1), a + 1 NOT IN (SELECT 1), (a IN (SELECT 1)) IN (SELECT true)
-SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) AS y ON x.a = 1, (SELECT 2) AS z
+SELECT * FROM (SELECT 1 AS a) AS x JOIN (SELECT) ON x.a = 1, (SELECT 2) AS z (b, \"C\"), f(1) AS u (v), t AS w (d)
 (SELECT 1 ORDER BY a LIMIT 1) UNION ((SELECT 2) UNION ALL (SELECT 3)) UNION (SELECT 4) ORDER BY 1 LIMIT 2 OFFSET 1
 VALUES (1, 'a'), (2, a + 1) ORDER BY column1 LIMIT 1
 SELECT a IN (VALUES (1)), (VALUES (1)) FROM (VALUES (1), (2)) AS x
@@ -402,8 +403,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT * FROM ((SELECT 1) AS x JOIN t ON true)", 26, "a join in parentheses"),
         ("SELECT * FROM (((t JOIN u ON true)))", 14, "a join in parentheses"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
-        ("SELECT * FROM (SELECT 1)", 14, "a subquery in FROM without an alias"),
-        ("SELECT * FROM (SELECT 1) x (a)", 27, "a list of columns behind an alias"),
+        ("SELECT * FROM f(1) x (a int)", 24, "a list of columns with types"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a = ANY (SELECT 1)", 11, "ANY"),
         ("SELECT overlay(a PLACING b FROM 1)", 7, "OVERLAY"),
@@ -626,13 +626,14 @@ impl Random {
         }
         let mut from = self.some(0, |random| {
             let kind = random.one_of(&[JoinKind::Comma, JoinKind::Cross, JoinKind::Inner, JoinKind::Left]);
-            let call = random.flag();
-            let from = if call {
-                From::Call(random.name(), random.some(0, |r| r.expr(1)))
-            } else {
-                From::Table(random.name())
+            let from = match random.below(5) {
+                0 | 1 => From::Call(random.name(), random.some(0, |r| r.expr(1))),
+                2 => From::Query(Box::new(random.select())),
+                _ => From::Table(random.name()),
             };
-            let source = Source { from, alias: random.maybe(Random::name) };
+            let alias = random.maybe(Random::name);
+            let columns = if alias.is_some() { random.some(0, Random::name) } else { Vec::new() };
+            let source = Source { from, alias, columns };
             Join { kind, source, on: matches!(kind, JoinKind::Inner | JoinKind::Left).then(|| random.expr(2)) }
         });
         if let Some(first) = from.first_mut() {
