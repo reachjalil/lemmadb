@@ -23,8 +23,9 @@ SELECT oid, typarray, typlen, format_type(oid, NULL) FROM pg_type WHERE typname 
    `sql/system.txt`, and the number of its `btree` operator class to `pg_opclass`. `python3 tests/system.py` fills in the
    rest, and queries of PostgreSQL's catalog find the type.
 
-3. **Fill in** `parse_in`, `print_in`, `receive`, `send`, `range` and `out_of_range`. The compiler asks only for
-   `parse_in` and `receive`, since the others end with an arm for all other types.
+3. **Fill in** `parse_in`, `print_in`, `receive`, `send`, `range` and `out_of_range`. The compiler asks for none of
+   them, since each ends with an arm for all other types. In `parse_in` and `receive` that one is for arrays, so
+   `malformed array literal` says that yours is missing there.
 4. **Let the parser take it**: remove it from `TYPES` in `sql/parse.rs`, which are refused by name. If it is one of those
    in `crates/lemmadb/tests/missing.rs`, that test fails now, so take the type out there and out of its claim in
    `proofs/claims.json`.
@@ -42,6 +43,7 @@ SELECT oid, typarray, typlen, format_type(oid, NULL) FROM pg_type WHERE typname 
    - `sql/types/postgres.txt` has a line for each text: the type, the text, and what PostgreSQL prints and sends, or its
      error.
    - `sql/types/tests.rs`: `check` takes values with their image, and tries text, bytes and order on random pairs.
+     `arrays_sort_by_their_entries` needs a few texts of the type.
    - `tests/sql/types.sql` for casts, operators, columns and indexes. Then ask PostgreSQL, and compare:
 
 ```sh
