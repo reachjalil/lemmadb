@@ -416,10 +416,14 @@ pg_proc 1255
 | 2219 regclassout 0 s 1 2275 2205 regclassout
 | 2220 regtypein 0 s 1 2206 2275 regtypein
 | 2221 regtypeout 0 s 1 2275 2206 regtypeout
+| 2290 record_in 0 s 3 2249 2275,26,23 record_in
+| 2291 record_out 0 s 1 2275 2249 record_out
 | 2298 void_in 0 i 1 2278 2275 void_in
 | 2299 void_out 0 i 1 2275 2278 void_out
 | 2400 array_recv 0 s 3 2277 2281,26,23 array_recv
 | 2401 array_send 0 s 1 17 2277 array_send
+| 2402 record_recv 0 s 3 2249 2281,26,23 record_recv
+| 2403 record_send 0 s 1 17 2249 record_send
 | 2404 int2recv 0 i 1 21 2281 int2recv
 | 2405 int2send 0 i 1 17 21 int2send
 | 2406 int4recv 0 i 1 23 2281 int4recv
@@ -676,7 +680,9 @@ pg_type 1247
 | 2206 regtype 4 true b N false 0 0 2211 2220 2221 2454 2455 0 0 0 i p 0
 | 2210 _regclass -1 false b A false 6179 2205 0 750 751 2400 2401 0 0 3816 i x 0
 | 2211 _regtype -1 false b A false 6179 2206 0 750 751 2400 2401 0 0 3816 i x 0
+| 2249 record -1 false p P false 0 0 2287 2290 2291 2402 2403 0 0 0 d x 0
 | 2278 void 4 true p P false 0 0 0 2298 2299 3120 3121 0 0 0 i p 0
+| 2287 _record -1 false p P false 6179 2249 0 750 751 2400 2401 0 0 3816 d x 0
 | 2950 uuid 16 false b U false 0 0 2951 2952 2953 2961 2962 0 0 0 c p 0
 | 2951 _uuid -1 false b A false 6179 2950 0 750 751 2400 2401 0 0 3816 i x 0
 | 3802 jsonb -1 false b U false 6098 0 3807 3806 3804 3805 3803 0 0 0 i x 0

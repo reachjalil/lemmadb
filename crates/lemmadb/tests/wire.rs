@@ -1276,10 +1276,29 @@ fn a_timestamp_says_how_many_digits_of_a_second_it_has() {
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
     let mut client = Client::connect(server());
-    for (oid, name) in [(1266, "timetz"), (600, "with OID 600")] {
+    for (oid, name) in [(1266, "timetz"), (2249, "record"), (2287, "with OID 2287"), (600, "with OID 600")] {
         let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
         assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
     }
+}
+
+/// The value of a whole row is only a text here, and a driver that wants it in binary hears so.
+#[test]
+fn a_row_goes_out_as_a_text_and_is_refused_in_binary() {
+    let mut client = Client::connect(server());
+    let mut ask = |format: u16| {
+        let sql = "SELECT information_schema._pg_expandarray('{7}'::smallint[]) AS both";
+        client.ask(&[
+            parse("", sql, &[]),
+            bind("", "", &[], &[], &[format]),
+            describe(b'P', ""),
+            execute("", 0),
+            sync(),
+        ])
+    };
+    assert_eq!(ask(0), ["1", "2", "T both:2249", "D (7,1)", "C SELECT 1", "Z I"]);
+    let refused = "E ERROR 0A000 a row in the binary format is not supported by LemmaDB yet";
+    assert_eq!(ask(1), ["1", refused, "Z I"]);
 }
 
 /// A name that is too long is cut if it comes as a text, and refused in binary.

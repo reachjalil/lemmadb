@@ -756,6 +756,8 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `pg_is_in_recovery`, `pg_is_other_temp_schema`, `row_security_active` | `pg_is_in_recovery()` | `f` |
 | `pg_backend_pid` | `pg_backend_pid() > 0` | `t` |
 
+JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both.
+
 ## Settings
 
 `SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`, and by a `ROLLBACK TO` a savepoint from before. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:

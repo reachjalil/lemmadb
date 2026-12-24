@@ -92,7 +92,7 @@ fn as_postgres() {
 
 /// All types that a value from a client can have
 fn types() -> impl Iterator<Item = (Type, u32, u32, i16, &'static [&'static str])> {
-    TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Void)
+    TYPES.into_iter().filter(|(kind, ..)| !matches!(kind, Type::Void | Type::Record))
 }
 
 #[test]

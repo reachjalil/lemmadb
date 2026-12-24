@@ -1173,6 +1173,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Cast(inner, kind) => self.cast(inner, *kind, at),
             Node::Collate(inner, _) => self.collate(inner, at),
             Node::Call(call) => self.single(call, at),
+            Node::Field(inner, name) => self.field(inner, name),
             _ => self.test(expr),
         }
     }
@@ -1192,6 +1193,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             Node::IsNull(inner, not) => {
                 let inner = self.expr(inner)?;
+                check_row(inner.kind).map_err(|error| error.at(inner.at))?;
                 unless(*not, Exp::Call(Op::IsNull, vec![self.any(inner)?.exp]))
             }
             Node::IsBool(inner, wanted, not) => {
@@ -1852,8 +1854,10 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// A call in FROM. `unnest(a, b)` is one for each array, with a schema in PostgreSQL's messages.
     pub fn calls(&mut self, call: &Call) -> Result<Vec<Typed>, Error> {
         let (Call { name, args, .. }, at) = (call, call.name.at);
-        let is_plain = !call.distinct && call.order.is_empty() && call.filter.is_none() && call.names.is_empty();
-        if !is_plain || args.len() < 2 || name.shown() != "unnest" {
+        if call.name.is_in("information_schema") {
+            return Ok(self.expanded(call, at)?.into());
+        }
+        if !call.is_plain() || args.len() < 2 || name.shown() != "unnest" {
             let it = self.call(call, at)?;
             return Ok(self.json_columns(it));
         }
@@ -2281,6 +2285,7 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
             })?,
         };
     }
+    check_row(kind).map_err(|error| error.at(at))?;
     if matches!(kind, Type::Json | Void) {
         // PostgreSQL makes an array of what stands in a longer list.
         let other = if args.len() > 2 { &Typed::new(Exp::Column(0), kind, at) } else { &args[1] };
@@ -2295,9 +2300,15 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
     })
 }
 
+/// Refuses a row where its fields would count. It is only there as a text.
+fn check_row(kind: Type) -> Result<(), Error> {
+    if kind.each() == Type::Record { Err(Error::unsupported("a row as a value")) } else { Ok(()) }
+}
+
 /// PostgreSQL can't compare values of type `json` or `void`, and so neither sort them nor find equal ones. `what` is an
 /// operator that it looks for.
 pub fn check_compared(kind: Type, what: &str) -> Result<(), Error> {
+    check_row(kind)?;
     if !matches!(kind.each(), Type::Json | Void) {
         return Ok(());
     }
@@ -2398,6 +2409,7 @@ pub fn start(expr: &Expr) -> usize {
         | Node::Any(_, left, ..)
         | Node::Between(left, ..)
         | Node::At(left, _)
+        | Node::Field(left, _)
         | Node::Collate(left, _)
         | Node::Cast(left, _) => expr.at.min(start(left)),
         _ => expr.at,
@@ -2413,6 +2425,7 @@ fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str,
         Node::Exists(_) => return Some(("exists", true)),
         Node::Array(_) | Node::ArrayQuery(_) => return Some(("array", true)),
         Node::At(array, _) => return name_of(array, names),
+        Node::Field(_, name) => return Some((&name.text, true)),
         // A subquery is called like its column.
         Node::Query(_) => return names.iter().find(|(at, _)| *at == expr.at).map(|(_, name)| (&name[..], true)),
         Node::Cast(inner, kind) => (inner, short_name(*kind)),

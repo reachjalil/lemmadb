@@ -153,6 +153,12 @@ SELECT generate_series(1, generate_series(1, 2))
 SELECT generate_series(1, (random() * 3)::int) FROM t
 SELECT jsonb_each('{}')
 INSERT INTO t VALUES (generate_series(1, 2))
+SELECT information_schema._pg_expandarray('{a}'::text[])
+SELECT information_schema._pg_expandarray('{1}'::smallint[]) IS NULL
+SELECT DISTINCT information_schema._pg_expandarray('{1}'::smallint[])
+SELECT to_json(information_schema._pg_expandarray('{1}'::smallint[]))
+SELECT (information_schema._pg_expandarray('{1}'::smallint[])).*
+SELECT (a).b FROM t
 SELECT width_bucket(5, '{1,3}'::int[])
 SELECT width_bucket(5, '{1,3}')
 INSERT INTO t (a.b) VALUES (1)

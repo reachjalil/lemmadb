@@ -573,6 +573,7 @@ impl Display for Expr {
                 }
                 all.iter().try_for_each(|it| it.fmt(out))
             }
+            Node::Field(inner, name) => write!(out, "({inner}).{name}"),
             _ => self.test(out),
         }
     }

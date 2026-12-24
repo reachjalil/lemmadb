@@ -687,10 +687,13 @@ impl<'a> Session<'a> {
         let params = body.params(name, source, statement.params(), self.sql.style(), &mut self.context)?;
         let formats = body.formats()?;
         body.end()?;
-        let columns = statement.columns().map_or(0, <[Column]>::len);
-        if formats.len() > 1 && formats.len() != columns {
-            let text = format!("bind message has {} result formats but query has {columns} columns", formats.len());
-            return Err(violation(text).into());
+        let columns = statement.columns().unwrap_or_default();
+        if formats.len() > 1 && formats.len() != columns.len() {
+            let counts = format!("{} result formats but query has {} columns", formats.len(), columns.len());
+            return Err(violation(format!("bind message has {counts}")).into());
+        }
+        if (0..).zip(columns).any(|(i, column)| column.kind.each() == Type::Record && is_binary(&formats, i)) {
+            return Err(Error::unsupported("a row in the binary format").into());
         }
         if name.is_empty() {
             self.portals.remove("");
@@ -802,19 +805,19 @@ fn no_portal(sql: &Connection, name: &str) -> Error {
 }
 
 /// Types that LemmaDB lacks and drivers send, for a time of day with a zone for one. An error can name them.
-const LACKING: [(u32, &str); 2] = [(1266, "timetz"), (2278, "void")];
+const LACKING: [(u32, &str); 3] = [(1266, "timetz"), (2249, "record"), (2278, "void")];
 
 /// A type that the client names by its number. For 0, and for PostgreSQL's `unknown`, the server chooses.
 fn param_type(oid: u32) -> Result<Option<Type>, Error> {
     match Type::from_oid(oid) {
         Some(Type::Unknown) => Ok(None),
         None if oid == 0 => Ok(None),
-        None | Some(Type::Void) => {
+        Some(kind) if !matches!(kind.each(), Type::Void | Type::Record) => Ok(Some(kind)),
+        _ => {
             let name = LACKING.iter().find(|(number, _)| *number == oid);
             let name = name.map_or_else(|| format!("with OID {oid}"), |(_, name)| name.to_string());
             Err(Error::unsupported(format!("a parameter of the type {name}")))
         }
-        kind => Ok(kind),
     }
 }
 

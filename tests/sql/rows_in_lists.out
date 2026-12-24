@@ -383,3 +383,86 @@ EXECUTE one (generate_series(1, 2));
 ERROR:  0A000: set-returning functions are not allowed in EXECUTE parameters
 LINE 1: EXECUTE one (generate_series(1, 2));
                      ^
+-- The entries of an array with their places, as the JDBC driver asks for the columns of a key
+SELECT information_schema._pg_expandarray('{7,NULL,9}'::smallint[]) AS both;
+ both  
+-------
+ (7,1)
+ (,2)
+ (9,3)
+(3 rows)
+
+SELECT (information_schema._pg_expandarray('{a,"b,)"}'::text[])).x, (information_schema._pg_expandarray('{a,b}'::text[])).n AS place;
+  x  | place 
+-----+-------
+ a   |     1
+ b,) |     2
+(2 rows)
+
+SELECT * FROM information_schema._pg_expandarray('{{1,2},{3,4}}'::int[]);
+ x | n 
+---+---
+ 1 | 1
+ 2 | 2
+ 3 | 3
+ 4 | 4
+(4 rows)
+
+SELECT place, x, o FROM information_schema._pg_expandarray('{a,b}'::text[]) WITH ORDINALITY AS e (x, place, o) WHERE place > 1;
+ place | x | o 
+-------+---+---
+     2 | b | 2
+(1 row)
+
+SELECT * FROM information_schema._pg_expandarray(NULL::int[]);
+ x | n 
+---+---
+(0 rows)
+
+SELECT (r.both).x + 1 AS next, (r.both).n, r.both::text, pg_typeof(r.both), pg_typeof((r.both).x)
+  FROM (SELECT information_schema._pg_expandarray('{7,NULL,9}'::smallint[]) AS both) r;
+ next | n | both  | pg_typeof | pg_typeof 
+------+---+-------+-----------+-----------
+    8 | 1 | (7,1) | record    | smallint
+      | 2 | (,2)  | record    | smallint
+   10 | 3 | (9,3) | record    | smallint
+(3 rows)
+
+SELECT r.name, r.place, r.of FROM (SELECT attname AS name, conname AS of, (information_schema._pg_expandarray(conkey)).n AS place,
+    information_schema._pg_expandarray(conkey) AS both, attnum FROM pg_constraint JOIN pg_attribute ON attrelid = conrelid
+    WHERE contype = 'p' AND conrelid = 'post'::regclass) r WHERE r.attnum = (r.both).x;
+ name | place |    of     
+------+-------+-----------
+ id   |     1 | post_pkey
+(1 row)
+
+SELECT e.x, e.n, pg_get_indexdef(i.indexrelid, e.n, false) FROM pg_index i
+  JOIN information_schema._pg_expandarray(i.indkey) e ON 1 = 1 WHERE i.indrelid = 'post'::regclass;
+ x | n | pg_get_indexdef 
+---+---+-----------------
+ 1 | 1 | id
+(1 row)
+
+SELECT (information_schema._pg_expandarray('{1}'::int[])).y;
+ERROR:  42703: could not identify column "y" in record data type
+LINE 1: SELECT (information_schema._pg_expandarray('{1}'::int[])).y;
+                ^
+SELECT (r.both).y FROM (SELECT information_schema._pg_expandarray('{1}'::smallint[]) AS both) r;
+ERROR:  42703: could not identify column "y" in record data type
+LINE 1: SELECT (r.both).y FROM (SELECT information_schema._pg_expand...
+                ^
+SELECT information_schema._pg_expandarray(5);
+ERROR:  42883: function information_schema._pg_expandarray(integer) does not exist
+LINE 1: SELECT information_schema._pg_expandarray(5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM information_schema._pg_expandarray(5);
+ERROR:  42883: function information_schema._pg_expandarray(integer) does not exist
+LINE 1: SELECT * FROM information_schema._pg_expandarray(5);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT _pg_expandarray('{1}'::int[]);
+ERROR:  42883: function _pg_expandarray(integer[]) does not exist
+LINE 1: SELECT _pg_expandarray('{1}'::int[]);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.

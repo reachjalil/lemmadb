@@ -471,7 +471,9 @@ impl<'a> Parser<'a> {
         if !self.eat(".") {
             return Ok(name);
         }
-        if schemas.split('|').all(|schema| schema != name.text) {
+        // The only function there that programs call
+        let is_expanding = name.text == "information_schema" && self.is("_pg_expandarray");
+        if schemas.split('|').all(|schema| schema != name.text) && !is_expanding {
             return stop(Error::unsupported("a schema other than public").at(at));
         }
         Ok(self.take_name(Class::Reserved)?.of(name))
@@ -2369,10 +2371,15 @@ impl Parser<'_> {
             });
             self.expect("]")?;
         }
-        if self.is(".") {
-            return self.refuse("a field of a value");
+        let value = if all.is_empty() { array } else { self.node(array.at, Node::At(Box::new(array), all))? };
+        if !self.eat(".") {
+            return Ok(value);
         }
-        if all.is_empty() { Ok(array) } else { self.node(array.at, Node::At(Box::new(array), all)) }
+        if self.is("*") {
+            return self.refuse("all fields of a value");
+        }
+        let name = self.take_name(Class::Reserved)?;
+        self.node(value.at, Node::Field(Box::new(value), name))
     }
 
     /// `ARRAY[1, 2]`, or `ARRAY(SELECT ...)`

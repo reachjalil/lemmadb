@@ -68,3 +68,22 @@ CREATE TABLE counted (n int DEFAULT generate_series(1, 2));
 CREATE TABLE counted (n int CHECK (n > generate_series(1, 2)));
 PREPARE one (int) AS SELECT $1;
 EXECUTE one (generate_series(1, 2));
+
+-- The entries of an array with their places, as the JDBC driver asks for the columns of a key
+SELECT information_schema._pg_expandarray('{7,NULL,9}'::smallint[]) AS both;
+SELECT (information_schema._pg_expandarray('{a,"b,)"}'::text[])).x, (information_schema._pg_expandarray('{a,b}'::text[])).n AS place;
+SELECT * FROM information_schema._pg_expandarray('{{1,2},{3,4}}'::int[]);
+SELECT place, x, o FROM information_schema._pg_expandarray('{a,b}'::text[]) WITH ORDINALITY AS e (x, place, o) WHERE place > 1;
+SELECT * FROM information_schema._pg_expandarray(NULL::int[]);
+SELECT (r.both).x + 1 AS next, (r.both).n, r.both::text, pg_typeof(r.both), pg_typeof((r.both).x)
+  FROM (SELECT information_schema._pg_expandarray('{7,NULL,9}'::smallint[]) AS both) r;
+SELECT r.name, r.place, r.of FROM (SELECT attname AS name, conname AS of, (information_schema._pg_expandarray(conkey)).n AS place,
+    information_schema._pg_expandarray(conkey) AS both, attnum FROM pg_constraint JOIN pg_attribute ON attrelid = conrelid
+    WHERE contype = 'p' AND conrelid = 'post'::regclass) r WHERE r.attnum = (r.both).x;
+SELECT e.x, e.n, pg_get_indexdef(i.indexrelid, e.n, false) FROM pg_index i
+  JOIN information_schema._pg_expandarray(i.indkey) e ON 1 = 1 WHERE i.indrelid = 'post'::regclass;
+SELECT (information_schema._pg_expandarray('{1}'::int[])).y;
+SELECT (r.both).y FROM (SELECT information_schema._pg_expandarray('{1}'::smallint[]) AS both) r;
+SELECT information_schema._pg_expandarray(5);
+SELECT * FROM information_schema._pg_expandarray(5);
+SELECT _pg_expandarray('{1}'::int[]);

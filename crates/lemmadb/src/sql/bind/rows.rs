@@ -3,13 +3,18 @@
 //! They stand side by side in one more input behind those of FROM, and each is a column there. So nothing is left of a row
 //! for which they give none, and NULL is where one has fewer rows than another.
 
-use super::{Binder, FROM, INSIDE, Typed, on_json, plain};
-use crate::Error;
-use crate::sql::ast::Call;
+use super::{Binder, FROM, INSIDE, Typed, no_function, on_json, plain};
+use crate::sql::ast::{Call, Expr, Name, Node};
 use crate::sql::eval::{Exp, Op, is_random};
 use crate::sql::select::{Input, Reads};
 use crate::sql::subquery::{Args, handed};
+use crate::sql::types::Type::{Int2, Int4, Record, Text};
+use crate::{Error, Value};
 use std::mem;
+
+/// The only function of `information_schema`, and the names of its columns
+pub const EXPAND: &str = "_pg_expandarray";
+pub const FIELDS: [&str; 2] = ["x", "n"];
 
 /// Those that a query has
 pub struct Calls {
@@ -99,20 +104,32 @@ impl Binder<'_, '_> {
 
     /// A call in an expression. One that gives rows becomes a column of them.
     pub fn single(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
+        if call.name.is_in("information_schema") {
+            return self.pair(call, at);
+        }
         let it = self.call(call, at)?;
+        if let Exp::Call(Op::Rows, _) = it.exp
+            && on_json::columns(&call.name.text).len() > 1
+        {
+            return Err(Error::unsupported("a row as a value").at(at));
+        }
+        self.listed(it)
+    }
+
+    /// The column that a value becomes if it is one of many rows
+    fn listed(&mut self, it: Typed) -> Result<Typed, Error> {
         let Exp::Call(Op::Series | Op::Steps(_) | Op::Rows, _) = it.exp else { return Ok(it) };
         let Calls { first, all } = match &mut self.calls {
             Ok(calls) => calls,
-            Err(place) => return Err(misplaced(place).at(at)),
+            Err(place) => return Err(misplaced(place).at(it.at)),
         };
         let first = *first;
-        let refused = [
-            (on_json::columns(&call.name.text).len() > 1, "a row as a value"),
-            (gives_rows(&it.exp, first), "a function that gives rows inside of another one"),
-            (it.exp.has(&is_random), "a random value, a sequence or a lock inside of a function that gives rows"),
-        ];
-        if let Some((_, what)) = refused.iter().find(|(is_so, _)| *is_so) {
-            return Err(Error::unsupported(*what).at(at));
+        if gives_rows(&it.exp, first) {
+            return Err(Error::unsupported("a function that gives rows inside of another one").at(it.at));
+        }
+        if it.exp.has(&is_random) {
+            let what = "a random value, a sequence or a lock inside of a function that gives rows";
+            return Err(Error::unsupported(what).at(it.at));
         }
         // The same one twice gives the same rows.
         let known = all.iter().position(|other| other.exp == it.exp);
@@ -121,5 +138,60 @@ impl Binder<'_, '_> {
             all.push(it.clone());
         }
         Ok(Typed { exp: Exp::Column(place), ..it })
+    }
+
+    // ---- The entries of an array with their places
+
+    /// `information_schema._pg_expandarray(a)`: a row for each entry of an array, with the entry and its place. The JDBC
+    /// driver asks for the columns of a key with it.
+    pub fn expanded(&mut self, call: &Call, at: usize) -> Result<[Typed; 2], Error> {
+        let args = self.arguments(call)?;
+        let [array] = &args[..] else { return Err(no_function(&call.name.shown(), &args, at)) };
+        if array.kind.element().is_none() || !call.is_plain() {
+            return Err(no_function(&call.name.shown(), &args, at));
+        }
+        let mut own = |name, args| self.function(&Name::special(name, at), args, at);
+        let count = own("cardinality", vec![array.clone()])?;
+        let places = own("generate_series", vec![Typed::new(Exp::value(Value::Int(1)), Int4, at), count])?;
+        Ok([own("unnest", vec![array.clone()])?, places])
+    }
+
+    /// The same as one value, which is the text of such a row
+    fn pair(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
+        let [entry, place] = self.expanded(call, at)?;
+        if entry.kind != Int2 {
+            return Err(Error::unsupported("a row as a value").at(at));
+        }
+        let text = |text: &str| Typed::new(Exp::value(Value::Text(text.into())), Text, at);
+        let parts = vec![text("("), self.listed(entry)?, text(","), self.listed(place)?, text(")")];
+        Ok(Typed { kind: Record, ..self.function(&Name::special("concat", at), parts, at)? })
+    }
+
+    /// `(row).x`, where the only rows are those of this function
+    pub fn field(&mut self, inner: &Expr, name: &Name) -> Result<Typed, Error> {
+        let place = FIELDS.iter().position(|field| *field == name.text);
+        let none = || {
+            let message = format!("could not identify column \"{}\" in record data type", name.text);
+            Error::new("42703", message).at(inner.at)
+        };
+        if let Node::Call(call) = &inner.node
+            && call.name.is_in("information_schema")
+        {
+            let [entry, count] = self.expanded(call, inner.at)?;
+            return self.listed(if place.ok_or_else(none)? == 0 { entry } else { count });
+        }
+        let it = self.expr(inner)?;
+        if it.kind != Record {
+            return Err(Error::unsupported("a field of a value").at(inner.at));
+        }
+        let place = place.ok_or_else(none)?;
+        let at = it.at;
+        let text = |text: &str| Typed::new(Exp::value(Value::Text(text.into())), Text, at);
+        let mut own = |name, args| self.function(&Name::special(name, at), args, at);
+        let bare = own("btrim", vec![Typed { kind: Text, ..it }, text("()")])?;
+        let number = Typed::new(Exp::value(Value::Int(place as i64 + 1)), Int4, at);
+        let part = own("split_part", vec![bare, text(","), number])?;
+        let part = self.function(&Name::new("nullif", at), vec![part, text("")], at)?;
+        self.cast_to(part, [Int2, Int4][place], at)
     }
 }
