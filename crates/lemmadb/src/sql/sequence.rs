@@ -697,15 +697,16 @@ impl Work<'_> {
     /// Gives the sequence behind a column an entry of its own, from where on it can change without the table.
     pub fn unfold(&mut self, table: &mut Table, at: usize) -> Result<(), Error> {
         let Some(sequence) = table.counting(at) else { return Ok(()) };
-        let (name, old) = (sequence.name.clone(), sequence.counter);
+        let name = sequence.name.clone();
         let owner = Some((Name::new(&table.name, 0), table.columns[at].name.clone()));
-        // A table that isn't made yet has no counter.
-        let is_new = old.0 == SCHEMA;
-        let state = if is_new { (sequence.range.start, true) } else { self.state(&sequence) };
+        // Its counter is where the catalog has the column, and a DROP COLUMN in the same statement can have given that
+        // another place by now. A new column has none yet, and only that has asked for its numbers.
+        let is_new = self.asked.iter().any(|it| it.takes && it.sequence.as_ref().is_some_and(|it| it.name == name));
+        let old = if is_new { None } else { self.implied(&name) };
+        let old = old.and_then(|old| old.counting(old.counts_with(&name)?));
+        let state = old.as_ref().map_or((sequence.range.start, true), |old| self.state(old));
         let counter = self.put_sequence(Vec::new(), Sequence { owner, ..sequence }, state)?;
-        if !is_new {
-            self.transaction.moved.push((counter, old));
-        }
+        self.transaction.moved.extend(old.map(|old| (counter, old.counter)));
         let column = &mut table.columns[at];
         column.label = None;
         match column.identity.take_if(|identity| *identity == Identity::Serial) {
