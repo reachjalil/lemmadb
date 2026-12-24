@@ -775,7 +775,20 @@ SHOW ALL;
 RESET ALL;
 ```
 
-`current_setting(name)` gives in a query what `SHOW` shows, and `set_config(name, value, false)` does what `SET` does. With `true` behind the name, `current_setting` gives `NULL` for a setting that isn't there.
+`SET LOCAL` changes a setting only until the transaction ends, also if that is a `COMMIT`. Outside of a transaction block it does nothing, and says so with a warning.
+
+A name with a dot in it, such as `shop.country`, is for your own use, and takes any text. So a program can tell a transaction for whom it works, and a query, a default or a view can ask for that:
+
+```sql run
+CREATE VIEW own_city AS SELECT * FROM city WHERE country = current_setting('shop.country', true);
+BEGIN;
+SET LOCAL shop.country = 'NO';
+SELECT name FROM own_city;
+COMMIT;
+DROP VIEW own_city;
+```
+
+`current_setting(name)` gives in a query what `SHOW` shows, and `set_config(name, value, false)` does what `SET` does. With `true` it does what `SET LOCAL` does, and can take the value from a parameter. A name of your own is an error before the first `SET`, or `NULL` for a `current_setting` with `true` behind the name. After that the session knows it, and it has an empty text once its value is gone. Key words need quotes there, as in `app."user"`.
 
 ## Dates and times
 
@@ -896,8 +909,7 @@ Each of these is refused by name:
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT rolname FROM pg_roles` | `SELECT current_user`, since there is one user |
-| `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
-| `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
+| `SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` | `SET LOCAL default_transaction_read_only = on` |
 | `SELECT current_role`, `SELECT user` | `SELECT current_user` |
 | `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
 | `CREATE SCHEMA shop` | A part of each table's name, as in `shop_city` |
@@ -906,7 +918,7 @@ Each of these is refused by name:
 
 There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
-A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`), and so is one with a name of your own, such as `shop.customer`.
+A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 
 ## Differences from PostgreSQL
 
@@ -985,6 +997,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | Keys and checks of a table | 1600 |
 | Columns of an index | 32, as in PostgreSQL |
 | Advisory locks that sessions have or wait for | 10,000 |
+| Settings of your own, such as `shop.customer`, with what is in them | 1 MiB in each session |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
 | Queries of a `WITH` that each read the one before | Some 200, or fewer if there is much in each |

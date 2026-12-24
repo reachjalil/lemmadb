@@ -2271,6 +2271,8 @@ fn whoever_gives_up_waiting_for_a_table_is_in_nobodys_way() {
             assert_eq!(error(&mut other, sql), wanted);
         }
         run(&mut other, "RESET ALL");
+        assert_eq!(error(&mut other, &format!("BEGIN; SET LOCAL {setting} = '20ms'; DROP TABLE account")), wanted);
+        assert_eq!(rows(&mut other, &format!("ROLLBACK; SHOW {setting}")), "0");
     }
     run(&mut third, "INSERT INTO account VALUES (5, 1)");
 }
@@ -2983,6 +2985,26 @@ fn a_setting_belongs_to_its_session() {
     );
     assert_eq!(error(&mut me, "SHOW nosuch"), "42704 unrecognized configuration parameter \"nosuch\"");
     assert_eq!(error(&mut me, "SET server_version = '1'"), "55P02 parameter \"server_version\" cannot be changed");
+}
+
+/// Nobody but the client knows what these are for, so it could keep anything in them.
+#[test]
+fn a_session_has_1_mib_for_settings_of_its_own() {
+    let db = fresh();
+    let mut me = db.connect();
+    let full = "54000 a session can't keep more than 1 MiB in settings of its own in LemmaDB";
+    let set = |name: &str, size: usize| format!("SET {name} = '{}'", "x".repeat(size));
+    run(&mut me, &set("shop.large", 600_000));
+    assert_eq!(error(&mut me, &set("shop.other", 500_000)), full);
+    assert_eq!(error(&mut me, "SHOW shop.other"), "42704 unrecognized configuration parameter \"shop.other\"");
+    // One that gets another value needs no room for both. The names count too, and stay when the values go.
+    run(&mut me, &set("shop.large", 1_000_000));
+    let long = format!("SELECT set_config('shop.{}', '', false)", "x".repeat(50_000));
+    assert_eq!(error(&mut me, &long), full);
+    assert_eq!(rows(&mut me, "SELECT length(current_setting('shop.large'))"), "1000000");
+    run(&mut me, &format!("RESET ALL; {long}"));
+    assert_eq!(error(&mut me, &set("shop.large", 1_000_000)), full);
+    run(&mut me, &set("shop.large", 990_000));
 }
 
 #[test]

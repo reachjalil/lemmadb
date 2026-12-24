@@ -277,6 +277,25 @@ fn a_client_can_bring_its_settings() {
     );
 }
 
+/// Nobody but the client knows a name with a dot in it.
+#[test]
+fn a_client_can_bring_settings_of_its_own() {
+    let mut client = Client::dial(server());
+    client.send(&startup(3 << 16, &["user", "postgres", "options", "-c shop.customer=7", "shop.town", "Riga"]));
+    client.answers();
+    let mut shown = |sql: &str| {
+        client.query(sql);
+        client.query("SELECT current_setting('shop.customer'), current_setting('shop.town')")[1].clone()
+    };
+    assert_eq!(shown(""), "D 7|Riga");
+    assert_eq!(shown("BEGIN; SET LOCAL shop.customer = 8; SET shop.town = 'Oslo'"), "D 8|Oslo");
+    assert_eq!(shown("COMMIT"), "D 7|Oslo");
+    assert_eq!(shown("SET shop.customer = 9"), "D 9|Oslo");
+    assert_eq!(shown("RESET ALL"), "D 7|Riga");
+    let all = client.query("SHOW ALL");
+    assert!(all.len() > 9 && !all.iter().any(|row| row.contains("shop.")), "{all:?}");
+}
+
 #[test]
 fn a_client_can_bring_its_time_zone() {
     let address = server();
@@ -393,6 +412,18 @@ fn a_client_hears_of_each_setting_that_changes() {
     assert_eq!(query("ROLLBACK TO a"), "S application_name a, Z T");
     assert_eq!(query("ROLLBACK"), "S application_name, Z I");
     assert_eq!(query("SET application_name = 'four'; SELECT 1 / 0"), "Z I");
+    // What is set only for the transaction is over with it.
+    assert_eq!(query("BEGIN; SET LOCAL application_name = 'a'"), "S application_name a, Z T");
+    assert_eq!(query("COMMIT"), "S application_name, Z I");
+    assert_eq!(
+        query("BEGIN; SET application_name = 'b'; SET LOCAL application_name = 'c'"),
+        "S application_name c, Z T"
+    );
+    assert_eq!(query("COMMIT"), "S application_name b, Z I");
+    assert_eq!(query("BEGIN; SELECT set_config('application_name', 'd', true)"), "S application_name d, Z T");
+    assert_eq!(query("ROLLBACK"), "S application_name b, Z I");
+    assert_eq!(query("SET LOCAL application_name = 'e'"), "Z I");
+    assert_eq!(query("SET LOCAL application_name = 'e'; SHOW application_name"), "Z I");
     // The name of a program goes to terminals, so it has no other characters than these.
     assert_eq!(query("SET application_name = 'é\n~'"), "S application_name \\xc3\\xa9\\x0a~, Z I");
 }
@@ -402,6 +433,28 @@ fn a_client_hears_of_a_change_with_the_sync() {
     let mut client = Client::connect(server());
     let set = [run("SET application_name = 'one'", &[]), run("SELECT 1", &[]), sync()];
     assert_eq!(client.ask(&set), ["1", "2", "C SET", "1", "2", "D 1", "C SELECT 1", "S application_name one", "Z I"]);
+}
+
+/// Without BEGIN, all up to the next Sync is one transaction.
+#[test]
+fn a_setting_can_last_as_long_as_a_pipeline() {
+    let mut client = Client::connect(server());
+    let set = run("SELECT set_config($1, $2, true)", &["shop.customer", "7"]);
+    let show = run("SELECT current_setting('shop.customer', true)", &[]);
+    let shown = |value: &str| ["1", "2", &format!("D {value}"), "C SELECT 1"].map(String::from);
+    let end = ["Z I".to_string()];
+    assert_eq!(client.ask(&[show.clone(), sync()]), [&shown("NULL")[..], &end].concat());
+    assert_eq!(client.ask(&[set, show.clone(), sync()]), [&shown("7")[..], &shown("7"), &end].concat());
+    assert_eq!(client.ask(&[show.clone(), sync()]), [&shown("")[..], &end].concat());
+    // The first statement can't know yet that others follow.
+    let set = run("SET LOCAL shop.customer = 8", &[]);
+    let warning = "N WARNING 25P01 SET LOCAL can only be used in transaction blocks";
+    assert_eq!(
+        client.ask(&[set.clone(), show.clone(), sync()]),
+        [&["1", "2", warning, "C SET"].map(String::from)[..], &shown("8"), &end].concat()
+    );
+    assert_eq!(client.ask(&[show.clone(), set, sync()])[4..], ["1", "2", "C SET", "Z I"]);
+    assert_eq!(client.ask(&[show, sync()]), [&shown("")[..], &end].concat());
 }
 
 #[test]

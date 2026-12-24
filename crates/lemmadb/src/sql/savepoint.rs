@@ -109,7 +109,7 @@ impl Connection {
     /// Goes back to the newest savepoint.
     pub(super) fn go_back(&mut self) -> Result<(), Error> {
         let Some(savepoint) = self.savepoints.all.last() else { return Ok(()) };
-        self.settings = savepoint.settings.clone();
+        self.settings = self.settings.back_to(&savepoint.settings);
         let (number, locks) = (savepoint.number, savepoint.locks);
         self.savepoints.close(number);
         if self.transaction.is_some() {

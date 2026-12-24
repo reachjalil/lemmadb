@@ -250,7 +250,8 @@ LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 - Sequences, with `nextval`, `setval` and `lastval`, options for an identity column, and `OVERRIDING SYSTEM VALUE`.
 - [Files that `pg_dump` has written](#tables-from-postgresql), if they have `INSERT` statements.
 - `CREATE DATABASE`, `pg_database`, and [tables of its own](#several-databases) for each name.
-- Any function in `FROM`, `current_setting`, `set_config` and `CREATE SCHEMA IF NOT EXISTS public`.
+- `SET LOCAL`, `current_setting` and `set_config`, also for [settings of your own](/docs/sql#settings) such as `request.jwt.claims`, which some programs set for each request.
+- Any function in `FROM`, and `CREATE SCHEMA IF NOT EXISTS public`.
 
 The tools for JavaScript have run again with it, and [a table of its own](#javascript-with-the-source) says what came of that. Of the others, we have only played back what they sent on that day. On tables without foreign keys, `jsonb` and enum types, only `SELECT … FOR UPDATE` was still in the way of these:
 

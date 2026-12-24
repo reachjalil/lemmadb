@@ -107,7 +107,9 @@ of those before it, from 0.1.0 on.
   `Type::Jsonb` are new.
   `Connection::fail` gives a `Result`, which says if the disk has failed. `Error` also has a `context`, and its `hint`
   is an `Option<Box<str>>` as that is.
-- **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
+- **Settings**: `current_setting` and `set_config` read and change settings in a query. `SET LOCAL` changes one until the
+  transaction ends, and so does `set_config` with `true`. A name with a dot in it, such as `shop.customer`, takes any
+  text, so that a program can tell its queries for whom they run. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
   which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and
   `SET SESSION AUTHORIZATION` with the name of the one who has connected. `idle_session_timeout` ends a session whose

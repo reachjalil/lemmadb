@@ -1041,6 +1041,20 @@
       ]
     },
     {
+      "id": "sql-set-local",
+      "area": "sql",
+      "label": "tested",
+      "says": "What SET LOCAL sets is over when the transaction ends.",
+      "means": "At COMMIT, at ROLLBACK, and at a ROLLBACK TO a savepoint from before, with the answers of PostgreSQL 18 in a script and in random ones, also together with SET and RESET of the same setting and through set_config. The client hears of the value that comes back. A name with a dot in it takes any text, and LemmaDB only keeps that, so whether a query asks for it is up to whoever writes the query.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/set_local.sql",
+        "crates/lemmadb/tests/wire.rs",
+        "sql-scripts",
+        "sql-random"
+      ]
+    },
+    {
       "id": "sql-serializable",
       "area": "sql",
       "label": "missing",
