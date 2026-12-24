@@ -1,0 +1,265 @@
+-- A change to a row that is in memory does the same whether quiet rows stand beside the table or not. `hot_change` says
+-- it once for all calls that change a row by its id, and `delete_whole` is what `delete` makes of it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use
+    Rows, Spot, and_then, delete, delete_at_place, did, end_version, ended, may_target, no_version, noted, row_with,
+    snapshot_of, table_at, take_row, target, target_at, target_seen, with_active, with_tables, writer
+from Rattle.lemma_core.specs.Heap use find, ids, later, may_end, position, seen_version
+from Rattle.lemma_core.specs.Lemmas.Along use
+    fail_along, on, snapshot_along, taken_along, then_along, wait_along, writer_along, writer_tables
+from Rattle.lemma_core.specs.Lemmas.Loops.Calls use writer_ok
+from Rattle.lemma_core.specs.Lemmas.Quiet use among, among_inserted, same_id
+from Rattle.lemma_core.specs.Lemmas.RecoveryTables use length_changed, the_changed, versions_inserted
+from Rattle.lemma_core.specs.Lemmas.UniqueVersions use versions_at_is
+from Rattle.lemma_core.specs.Lemmas.Warming use alike, is_nothing, twice
+from Rattle.lemma_core.specs.Plan use is_some
+from Rattle.lemma_core.specs.Quiet use Files, Is_warm, beside, beside_row, is_among, quiet_rows, whole
+from Rattle.lemma_core.specs.RowLock use changed_at
+from Rattle.lemma_core.specs.Table use
+    alone, changed, index_row, insert_at, no_record, versions_at, versions_of, with_rows, with_versions
+from Rattle.lemma_core.types use
+    Conflict, Db, Done, Free, Gone, Keyed, Outcome, Table, TooLate, Update, Wait, heap-Record as Record,
+    heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op, quiet-Leaf as Leaf
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One row, by its id
+
+abbrev pub Change : Type 0
+Change = List Version → List Version
+
+-- The calls find a row by its place, which is another one once quiet rows stand there too. The id stays.
+abbrev pub edited : (id : ℕ) → Change → List Record → List Record
+edited _ _ [] = []
+edited id change (it ∷ rest) =
+    cond (eqb it.id id) (with_versions it (change it.versions) ∷ rest) (it ∷ edited id change rest)
+
+by_place : (id : ℕ) (change : Change) (records : List Record) {place : ℕ} → find id (ids records) ≡ some place
+    → changed_at place (λ it. with_versions it (change it.versions)) records ≡ edited id change records
+by_place _ _ [] is = absurd cc
+by_place id change (it ∷ rest) {place} is = by_bool (eqb it.id id)
+    (λ here. first place (cc only (rw here at is)) here)
+    λ isnt. behind (λ at. by_place id change rest {place = at}) place (find id (ids rest)) refl (rw isnt at is) isnt
+  where
+    Goal : ℕ → Type 0
+    Goal place = changed_at place (λ it. with_versions it (change it.versions)) (it ∷ rest) ≡ edited id change (it ∷ rest)
+    first : (place : ℕ) → 0 ≡ place → eqb it.id id ≡ true → Goal place
+    first zero _ here = rw here refl
+    first (suc _) is _ = absurd omega
+    behind : ((at : ℕ) → find id (ids rest) ≡ some at
+          → changed_at at (λ it. with_versions it (change it.versions)) rest ≡ edited id change rest)
+        → (place : ℕ) (at : Option ℕ) → find id (ids rest) ≡ at → later at ≡ some place → eqb it.id id ≡ false → Goal place
+    behind _ _ none _ is _ = absurd cc
+    behind _ zero (some _) _ is _ = absurd cc
+    behind again (suc place) (some at) found is isnt =
+        let same : at ≡ place = cc only is in
+        rw isnt (ap (λ l. it ∷ l) (again place (found ∙ ap some same)))
+
+-- ---- Which rows are there
+
+or_nothing : (b : Bool) → b || false ≡ b
+or_nothing true = refl
+or_nothing false = refl
+
+or_all : (b : Bool) → b || true ≡ true
+or_all true = refl
+or_all false = refl
+
+differs : (id other : ℕ) (records : List Record) → is_among id (ids records) ≡ true → is_among other (ids records) ≡ false
+    → eqb other id ≡ false
+differs id other records hot cold = by_bool (eqb other id)
+    (λ same.
+      let e : other ≡ id = grind only same in
+      absurd (cc only (subst (λ n. is_among n (ids records) ≡ false) e cold, hot)))
+    λ isnt. isnt
+
+one_among : (id : ℕ) (it : ℕ × List Value) (table : Table)
+    → is_among id (ids (beside_row it table).records) ≡ is_among id (ids table.records) || eqb it.0 id
+one_among id it table = by_bool (is_among it.0 (ids table.records))
+    (λ is. rw is (by_bool (eqb it.0 id)
+      (λ same.
+        let e : it.0 ≡ id = grind only same in
+        rw (same, subst (λ n. is_among n (ids table.records) ≡ true) e is) refl)
+      λ other. rw other (sym (or_nothing (is_among id (ids table.records))))))
+    λ isnt. rw isnt (among_inserted (position it.0 (ids table.records)) it.0 id it.1 table.records
+      ∙ swap (eqb it.0 id) (is_among id (ids table.records)))
+  where
+    swap : (a b : Bool) → a || b ≡ b || a
+    swap true b = sym (or_all b)
+    swap false b = sym (or_nothing b)
+
+among_beside : (id : ℕ) (rows : Rows) (table : Table)
+    → is_among id (ids (beside rows table).records) ≡ is_among id (ids table.records) || is_some (row_with id rows)
+among_beside id [] table = sym (or_nothing (is_among id (ids table.records)))
+among_beside id (it ∷ rest) table =
+    among_beside id rest (beside_row it table) ∙ ap (λ b. b || is_some (row_with id rest)) (one_among id it table)
+    ∙ by_bool (eqb it.0 id) (λ is. rw is (ap (λ b. b || is_some (row_with id rest)) (or_all (is_among id (ids table.records)))
+        ∙ sym (or_all (is_among id (ids table.records)))))
+      λ isnt. rw isnt (ap (λ b. b || is_some (row_with id rest)) (or_nothing (is_among id (ids table.records))))
+
+still_hot : (id : ℕ) (it : ℕ × List Value) (table : Table) → is_among id (ids table.records) ≡ true
+    → is_among id (ids (beside_row it table).records) ≡ true
+still_hot id it table hot = one_among id it table ∙ rw hot refl
+
+not_found : (id : ℕ) (records : List Record) → is_among id (ids records) ≡ false → find id (ids records) ≡ none
+not_found id records cold = is_nothing (find id (ids records)) (sym (among id (ids records)) ∙ cold)
+
+versions_beside : (id : ℕ) (rows : Rows) (table : Table) → is_among id (ids table.records) ≡ true
+    → versions_of id (beside rows table).records ≡ versions_of id table.records
+versions_beside _ [] _ _ = refl
+versions_beside id (it ∷ rest) table hot =
+    versions_beside id rest (beside_row it table) (still_hot id it table hot)
+    ∙ by_bool (is_among it.0 (ids table.records)) (λ is. rw is refl)
+      λ isnt. rw isnt (versions_inserted it.0 (position it.0 (ids table.records)) id it.1 table.records (not_found it.0 table.records isnt)
+        ∙ rw (differs id it.0 table.records hot isnt) refl)
+
+-- ---- One change, before other rows come or after them
+
+mod _ (id : ℕ) (change : Change) where
+  ids_edited : (records : List Record) → ids (edited id change records) ≡ ids records
+  ids_edited [] = refl
+  ids_edited (it ∷ rest) = by_bool (eqb it.id id) (λ is. rw is refl) λ isnt. rw isnt (ap (λ l. it.id ∷ l) (ids_edited rest))
+
+  edited_beside : (at other : ℕ) (row : List Value) (records : List Record) → eqb other id ≡ false
+      → edited id change (insert_at at (alone other row) records) ≡ insert_at at (alone other row) (edited id change records)
+  edited_beside zero _ _ _ isnt = rw isnt refl
+  edited_beside (suc _) _ _ [] isnt = rw isnt refl
+  edited_beside (suc at) other row (it ∷ rest) isnt = by_bool (eqb it.id id)
+      (λ here. rw here refl)
+      λ there. rw there (ap (λ l. it ∷ l) (edited_beside at other row rest isnt))
+
+  -- `rekey` is what the call does to the indexes. Entries of another row can come before it or after it.
+  mod _ (rekey : List Keyed → List Keyed)
+      (apart : (other : ℕ) (row : List Value) (indexes : List Keyed) → eqb other id ≡ false
+        → rekey (index_row other row indexes) ≡ index_row other row (rekey indexes)) where
+    abbrev pub by_id : Table → Table
+    by_id table = with_rows table table.next_id (edited id change table.records) (rekey table.indexes)
+
+    one_change : (it : ℕ × List Value) (table : Table) → is_among id (ids table.records) ≡ true
+        → by_id (beside_row it table) ≡ beside_row it (by_id table)
+    one_change it table hot = by_bool (is_among it.0 (ids table.records))
+        (λ is. rw (ids_edited table.records, is) refl)
+        λ isnt.
+          let other = differs id it.0 table.records hot isnt in
+          rw (ids_edited table.records, isnt)
+            (rw (edited_beside (position it.0 (ids table.records)) it.0 it.1 table.records other, apart it.0 it.1 table.indexes other) refl)
+
+    pub hot_change : (rows : Rows) (table : Table) → is_among id (ids table.records) ≡ true
+        → by_id (beside rows table) ≡ beside rows (by_id table)
+    hot_change [] _ _ = refl
+    hot_change (it ∷ rest) table hot =
+        hot_change rest (beside_row it table) (still_hot id it table hot) ∙ ap (beside rest) (one_change it table hot)
+
+-- ---- Finding a hot row, and changing it
+
+mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) where
+  abbrev rows : Rows
+  rows = quiet_rows files leaves
+
+  abbrev quiet : List Table → List Table
+  quiet = changed table (beside (quiet_rows files leaves))
+
+  -- What the calls look for: the place of the row, which can be another one in the whole table, and its versions
+  record Hot (table_ : Table) : Type 0 where
+    place : ℕ
+    other : ℕ
+    here : find id (ids table_.records) ≡ some place
+    there : find id (ids (beside rows table_).records) ≡ some other
+    versions : (get_or (beside rows table_).records other no_record).versions ≡ (get_or table_.records place no_record).versions
+
+  hot_row : (table_ : Table) → is_among id (ids table_.records) ≡ true → Hot table_
+  hot_row table_ hot = go (find id (ids table_.records)) refl (find id (ids (beside rows table_).records)) refl
+    where
+      among_all : is_among id (ids (beside rows table_).records) ≡ true
+      among_all = among_beside id rows table_ ∙ rw hot refl
+      go : (at : Option ℕ) → find id (ids table_.records) ≡ at
+          → (at' : Option ℕ) → find id (ids (beside rows table_).records) ≡ at' → Hot table_
+      go none is _ _ = absurd (cc only (among id (ids table_.records) ∙ ap is_some is, hot))
+      go (some _) _ none is = absurd (cc only (among id (ids (beside rows table_).records) ∙ ap is_some is, among_all))
+      go (some place) here (some other) there = record {
+        place = place; other = other; here = here; there = there;
+        versions = ap (versions_at (beside rows table_).records) (sym there) ∙ versions_at_is id (beside rows table_).records
+          ∙ versions_beside id rows table_ hot ∙ sym (versions_at_is id table_.records)
+          ∙ ap (versions_at table_.records) here
+      }
+
+  mod _ (db : Db) (inside : table < length db.tables) where
+    the_table : table_at table (whole files leaves table db) ≡ beside rows (table_at table db)
+    the_table = the_changed table table (beside rows) db.tables inside ∙ rw (same_id table) refl
+
+    -- A call goes on with a version of the row, or stops, in both databases.
+    aimed : (at xid : ℕ) (hot : Hot (table_at table db)) {next then : Spot → Db → Db × Outcome}
+        → ((s : ℕ) → then (hot.other, s) (whole files leaves table db) ≡ on quiet [] (next (hot.place, s) db))
+        → and_then (target at xid table id (whole files leaves table db)) then ≡ on quiet [] (and_then (target at xid table id db) next)
+    aimed at xid hot {next} {then} along =
+        ap (λ (table_ : Table). and_then (target_at at xid table_.records (find id (ids table_.records)) (whole files leaves table db)) then) the_table
+        ∙ rw (hot.there, hot.here, hot.versions, snapshot_along quiet [] at db)
+          (go (seen_version db.status (snapshot_of at db) versions))
+      where
+        versions : List Version
+        versions = (get_or (table_at table db).records hot.place no_record).versions
+        may : (s : ℕ) (verdict : Verdict) → and_then (may_target at xid (hot.other, s) verdict (whole files leaves table db)) then
+            ≡ on quiet [] (and_then (may_target at xid (hot.place, s) verdict db) next)
+        may s Free = along s
+        may _ (Wait holder) = wait_along quiet [] at xid holder db
+        may _ TooLate = ap (λ (db : Db). (db, Conflict)) (fail_along quiet [] at db)
+        go : (seen : Option ℕ) → and_then (target_seen at xid hot.other versions seen (whole files leaves table db)) then
+            ≡ on quiet [] (and_then (target_seen at xid hot.place versions seen db) next)
+        go none = refl
+        go (some s) = may s (may_end db.status xid (get_or versions s no_version).xmax)
+
+    did_along : (at : ℕ) (then next : Table → Table) (op : Op) → then (beside rows (table_at table db)) ≡ beside rows (next (table_at table db))
+        → did at table then op (whole files leaves table db) ≡ whole files leaves table (did at table next op db)
+    did_along at then next op same =
+        ap (λ tables. with_active (changed_at at (noted op) db.active) (with_tables tables db))
+          (twice table (beside rows) then db.tables
+            ∙ alike table (λ table. then (beside rows table)) (λ table. beside rows (next table)) db.tables same
+            ∙ sym (twice table next (beside rows) db.tables))
+
+  ended_beside : (xid s : ℕ) (table_ : Table) (hot : Hot table_) → is_among id (ids table_.records) ≡ true
+      → end_version xid (hot.other, s) (beside rows table_) ≡ beside rows (end_version xid (hot.place, s) table_)
+  ended_beside xid s table_ hot is =
+      let change = changed_at s (ended xid) in
+      let all = beside rows table_ in
+      ap (λ records. with_rows all all.next_id records all.indexes) (by_place id change all.records hot.there)
+      ∙ hot_change id change (λ indexes. indexes) (λ _ _ _ _. refl) rows table_ is
+      ∙ ap (λ records. beside rows (with_rows table_ table_.next_id records table_.indexes)) (sym (by_place id change table_.records hot.here))
+
+-- ---- `delete`
+
+  gone_too : (db : Db) → table < length db.tables → Is_warm files leaves table id db → is_among id (ids (table_at table db).records) ≡ false
+      → find id (ids (table_at table (whole files leaves table db)).records) ≡ none
+  gone_too db inside warm cold =
+      ap (λ (table_ : Table). find id (ids table_.records)) (the_table db inside)
+      ∙ not_found id (beside rows (table_at table db)).records
+        (among_beside id rows (table_at table db) ∙ rw (cold, warm inside cold) refl)
+
+  delete_there : (at xid : ℕ) (db : Db) → table < length db.tables → Is_warm files leaves table id db
+      → delete_at_place xid table id at (whole files leaves table db) ≡ on quiet [] (delete_at_place xid table id at db)
+  delete_there at xid db inside warm = by_bool (is_among id (ids (table_at table db).records))
+      (λ is.
+        let hot = hot_row (table_at table db) is in
+        aimed db inside at xid hot λ s.
+          let taken = take_row at xid table id Update db in
+          taken_along quiet [] at xid taken
+            (ap (λ (db : Db). (db, Done)) (did_along taken.0 inside at (end_version xid (hot.other, s)) (end_version xid (hot.place, s))
+              (Gone table id) (ended_beside xid s (table_at table db) hot is))))
+      λ isnt. rw (gone_too db inside warm isnt, not_found id (table_at table db).records isnt) refl
+
+  pub delete_whole : (xid : ℕ) (db : Db) → Is_warm files leaves table id db
+      → delete xid table id (whole files leaves table db)
+        ≡ (whole files leaves table (delete xid table id db).0, (delete xid table id db).1)
+  delete_whole xid db warm =
+      let step = writer xid table db in
+      ap (λ it. and_then it (delete_at_place xid table id)) (writer_along quiet [] (length_changed table (beside rows)) xid table db)
+      ∙ then_along quiet [] step λ at ok.
+        let writes = writer_ok xid table at db step.0 (λ j. (step.0, sym ok j)) in
+        delete_there at xid step.0 writes.inside
+          (subst (λ tables. Is_warm files leaves table id (with_tables tables step.0)) (sym (writer_tables xid table db)) warm)

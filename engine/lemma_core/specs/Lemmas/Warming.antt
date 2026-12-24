@@ -15,11 +15,11 @@ from Rattle.lemma_core.specs.Quiet use Files, Is_warm, Quiet_fit, beside, beside
 from Rattle.lemma_core.specs.Table use Tree, add_row, alone, changed, index_row, insert_at, key_of, new_table, raised, with_rows, with_tree
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, quiet-Leaf as Leaf
 from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, length, set
+from native.List use drop, get_elem?, get_or, length, set, take
 from std.Bool use false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use none, some
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- Two entries of an index, in either order
@@ -62,7 +62,7 @@ put_swap x y l = elim (before_total x y) [
   | inr (inr more) ↦ sym (swap_less y x l more)
 ]
 
-index_swap : (a b : ℕ) (one other : List Value) (indexes : List Keyed)
+pub index_swap : (a b : ℕ) (one other : List Value) (indexes : List Keyed)
     → index_row a one (index_row b other indexes) ≡ index_row b other (index_row a one indexes)
 index_swap _ _ _ _ [] = refl
 index_swap a b one other (it ∷ rest) =
@@ -167,18 +167,31 @@ warmed_same id row (it ∷ rest) table is cold = by_bool (eqb it.0 id)
 
 -- ---- `warm` on the whole database
 
-twice : (at : ℕ) (first second : Table → Table) (tables : List Table)
+-- What `Vec::insert` leaves
+pub inserted_is : {A : Type 0} (at : ℕ) (x : A) (l : List A) → take at l ++ (x ∷ drop at l) ≡ insert_at at x l
+inserted_is zero _ _ = refl
+inserted_is (suc _) _ [] = refl
+inserted_is (suc at) x (y ∷ l) = ap (λ l. y ∷ l) (inserted_is at x l)
+
+pub twice : (at : ℕ) (first second : Table → Table) (tables : List Table)
     → changed at second (changed at first tables) ≡ changed at (λ table. second (first table)) tables
 twice _ _ _ [] = refl
 twice zero _ _ (_ ∷ _) = refl
 twice (suc at) first second (table ∷ rest) = ap (λ rest. table ∷ rest) (twice at first second rest)
 
-alike : (at : ℕ) (one other : Table → Table) (tables : List Table) {its : Table} → get_elem? tables at ≡ some its
-    → one its ≡ other its → changed at one tables ≡ changed at other tables
-alike _ _ _ [] found _ = absurd cc
-alike zero one other (table ∷ rest) {its} found is =
-    let same : its ≡ table = cc only found in ap (λ table. table ∷ rest) (subst (λ it. one it ≡ other it) same is)
-alike (suc at) one other (table ∷ rest) found is = ap (λ rest. table ∷ rest) (alike at one other rest found is)
+pub alike : (at : ℕ) (one other : Table → Table) (tables : List Table)
+    → one (get_or tables at (new_table 0)) ≡ other (get_or tables at (new_table 0)) → changed at one tables ≡ changed at other tables
+alike _ _ _ [] _ = refl
+alike zero _ _ (_ ∷ rest) is = ap (λ table. table ∷ rest) is
+alike (suc at) one other (table ∷ rest) is = ap (λ rest. table ∷ rest) (alike at one other rest is)
+
+pub is_nothing : (at : Option ℕ) → is_some at ≡ false → at ≡ none
+is_nothing none _ = refl
+is_nothing (some _) is = absurd (cc only is)
+
+-- A table that has given out the id counts on as before.
+pub as_high : (id : ℕ) (its : Table) → id < its.next_id → raised its.next_id id ≡ its.next_id
+as_high id its less = let isnt : leb its.next_id id ≡ false = grind only less in rw isnt refl
 
 mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) (old : Db) (fits : Quiet_fit files leaves table old) where
   abbrev pub Warmed : Db → Type 0
@@ -192,29 +205,28 @@ mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) (old : Db) (fits : Q
     here_is : table_at table old ≡ its
     here_is = at_or old.tables table (new_table 0) there
 
-    -- Its leaf is there, and has this row. A table that has given out the id counts on as before.
+    -- Its leaf is there, and has this row.
     pub warmed : {row : List Value} (now : Db) → some row ≡ row_with id (quiet_rows files leaves) → id < its.next_id
         → now ≡ with_tables (set old.tables table (with_rows its its.next_id
             (insert_at (position id (ids its.records)) (alone id row) its.records) (index_row id row its.indexes))) old
         → Warmed now
     warmed {row} now quiet less is =
-        let as_high : raised its.next_id id ≡ its.next_id = (let isnt : leb its.next_id id ≡ false = grind only less in rw isnt refl) in
         let after = add_row id row its in
         let next : now ≡ with_tables (set old.tables table after) old =
               is ∙ ap (λ n. with_tables (set old.tables table (with_rows its n
-                (insert_at (position id (ids its.records)) (alone id row) its.records) (index_row id row its.indexes))) old) (sym as_high) in
+                (insert_at (position id (ids its.records)) (alone id row) its.records) (index_row id row its.indexes))) old) (sym (as_high id its less)) in
         let at_it : table_at table now ≡ after =
               ap (table_at table) next ∙ at_or (set old.tables table after) table (new_table 0) (at_set old.tables table after (at_fits old.tables table there)) in
         let same_next : (table_at table now).next_id ≡ (table_at table old).next_id =
-              ap (λ (it : Table). it.next_id) at_it ∙ as_high ∙ ap (λ (it : Table). it.next_id) (sym here_is) in
+              ap (λ (it : Table). it.next_id) at_it ∙ as_high id its less ∙ ap (λ (it : Table). it.next_id) (sym here_is) in
         let stands : is_among id (ids after.records) ≡ true =
               among_inserted (position id (ids its.records)) id id row its.records ∙ rw (same_id id) refl in
         let rows = quiet_rows files leaves in
         let tables : changed table (beside rows) (set old.tables table after) ≡ changed table (beside rows) old.tables =
               ap (changed table (beside rows)) (table_set old.tables table (add_row id row) there)
               ∙ twice table (add_row id row) (beside rows) old.tables
-              ∙ alike table (λ table. beside rows (add_row id row table)) (beside rows) old.tables there
-                (warmed_same id row rows its (sym quiet) is_cold) in
+              ∙ alike table (λ table. beside rows (add_row id row table)) (beside rows) old.tables
+                (subst (λ its. beside rows (add_row id row its) ≡ beside rows its) (sym here_is) (warmed_same id row rows its (sym quiet) is_cold)) in
         ( (fits.0, subst (λ n. AllBelow n (row_ids rows)) (sym same_next) fits.1)
         , ap (whole files leaves table) next ∙ ap (λ tables. with_tables tables old) tables
         , λ _ isnt. absurd (cc only (ap (λ (it : Table). is_among id (ids it.records)) at_it ∙ stands, isnt)) )
@@ -233,5 +245,8 @@ mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) (old : Db) (fits : Q
     pub is_hot : is_some (find id (ids (table_at table old).records)) ≡ true → Warmed now
     is_hot found = stays λ _ isnt. absurd (cc only (among id (ids (table_at table old).records), found, isnt))
 
-    pub in_no_leaf : none ≡ in_leaf files leaves id (leaf_of id leaves) → Warmed now
-    in_no_leaf nowhere = stays λ _ _. sym (nowhere ∙ leaf_right files id leaves fits.0)
+    pub in_no_leaf : none ≡ leaf_of id leaves → Warmed now
+    in_no_leaf nowhere = stays λ _ _. sym (ap (in_leaf files leaves id) nowhere ∙ leaf_right files id leaves fits.0)
+
+    pub not_in_its_leaf : none ≡ row_with id (quiet_rows files leaves) → Warmed now
+    not_in_its_leaf nowhere = stays λ _ _. sym nowhere

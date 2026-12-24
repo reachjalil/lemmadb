@@ -1,27 +1,27 @@
 -- What each table keeps true of itself, after each change that the code makes to one.
 -- `Keeping.antt` and `Valuing.antt` have the facts, about the spec's tables. These take the code's table, `now`.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌<◌
 from Rattle.lemma_index.specs use Sorted
 from Rattle.lemma_row.specs use AreValues
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     Spot, end_version, taken_back, vacuum_row, with_new_row, with_new_version, without_empty
-from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, ids
+from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, Ascending, find, ids, position
 from Rattle.lemma_core.specs.Lemmas.Scanning.Covering use fill_covers, fill_sorted, unique_sorted
 from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
-    delete_sound, empty_sound, index_sound, insert_sound, new_sound, row_sound, shortened_sound, taken_sound,
+    add_sound, delete_sound, empty_sound, index_sound, insert_sound, new_sound, row_sound, shortened_sound, taken_sound,
     update_sound, vacuum_sound
 from Rattle.lemma_core.specs.Lemmas.Valuing use
-    valued_delete, valued_insert, valued_not_empty, valued_row, valued_taken, valued_update, valued_vacuum
+    valued_delete, valued_insert, valued_insert_at, valued_not_empty, valued_row, valued_taken, valued_update, valued_vacuum
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound
 from Rattle.lemma_core.specs.Table use
-    Covered, RecordsIn, Tree, Valued, fill, fill_unique, new_table, shortened, vacuum_records, with_index, with_rows
+    Covered, RecordsIn, Tree, Valued, add_row, alone, fill, fill_unique, new_table, shortened, vacuum_records, with_index, with_rows
 from Rattle.lemma_core.types use Keyed, Table, heap-Record as Record
 from native.List use get_elem?
 from std.Bool use Bool, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Option use some
+from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌≡◌
 
 -- The ghost fields of `Table`
@@ -77,6 +77,13 @@ mod _ (table now : Table) (keeps : Keeps table) where
   pub keeps_insert : (xid : ℕ) (row : List Value) → AreValues row → now ≡ with_new_row xid row table → Keeps now
   keeps_insert xid row good is =
       keeps_of now is (insert_sound xid row table (sound_of keeps)) (valued_insert xid row table good keeps.valued)
+
+  -- A row comes from a file.
+  pub keeps_warm : (id : ℕ) (row : List Value) → AreValues row → find id (ids table.records) ≡ none
+      → id < 18446744073709551615 → now ≡ add_row id row table → Keeps now
+  keeps_warm id row good cold small is =
+      keeps_of now is (add_sound id row table (sound_of keeps) cold small)
+        (valued_insert_at (position id (ids table.records)) (alone id row) table.records (good, tt) keeps.valued)
 
   -- `target_ok` gives the place of the id.
   pub keeps_update : (xid id : ℕ) (row : List Value) (spot : Spot) → AreValues row

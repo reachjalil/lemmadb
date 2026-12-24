@@ -107,6 +107,15 @@ leaf_right files id (leaf ∷ rest) fits = by_bool (ltb id leaf.first)
     go none _ again = nothing_after (row_with id (rows_at files leaf)) (row_with id (quiet_rows files rest)) again
     go (some i) is again = rw (past_leaf id rest (rows_at files leaf) i is fits.1.1) (sym again)
 
+-- What is found in the bytes that were brought is what all leaves have.
+pub in_its_leaf : (files : Files) (id : ℕ) (leaves : List Leaf) → Files_fit files leaves
+    → {place : ℕ} {leaf : Leaf} → some place ≡ leaf_of id leaves → get_elem? leaves place ≡ some leaf
+    → {bytes : List ℕ} → bytes ≡ files leaf.file leaf.place → {row : Option (List Value)} → row ≡ row_with id (leaf_rows bytes)
+    → row ≡ row_with id (quiet_rows files leaves)
+in_its_leaf files id leaves fits {place} is_at there brought is =
+    is ∙ ap (λ b. row_with id (leaf_rows b)) brought ∙ sym (at_place files leaves id place there)
+    ∙ ap (in_leaf files leaves id) is_at ∙ leaf_right files id leaves fits
+
 -- ---- A quiet row beside those in memory
 
 pub same_id : (id : ℕ) → eqb id id ≡ true

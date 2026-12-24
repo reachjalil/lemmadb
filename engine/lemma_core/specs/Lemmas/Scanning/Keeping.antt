@@ -280,7 +280,7 @@ drop_absent id table sound = go (find id (ids table.records)) refl
         remove_absent id i (ids table.records) sound.ascending
           (find_gives id (ids table.records) i is))
 
-add_sound : (id : ℕ) (row : List Value) (table : Table)
+pub add_sound : (id : ℕ) (row : List Value) (table : Table)
     → Sound table
     → find id (ids table.records) ≡ none
     → id < 18446744073709551615
