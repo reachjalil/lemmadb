@@ -26,7 +26,9 @@ of those before it, from 0.1.0 on.
   `->>`, `#>` and `#>>` take a value out of both. A `jsonb` can be compared and sorted too, and has `@>`, `<@`, `?`, `?|`,
   `?&`, `||`, `-`, `#-` and subscripts such as `data['tags'][0]`. `to_jsonb`, `jsonb_build_object` and
   `jsonb_build_array` make a value out of others, also out of a whole row by the name of its table, and `jsonb_agg` and
-  `jsonb_object_agg` out of many rows. All of these are there for `json` too.
+  `jsonb_object_agg` out of many rows. `jsonb_typeof`, `jsonb_array_length`, `jsonb_extract_path` and
+  `jsonb_strip_nulls` look into a value, and `jsonb_array_elements`, `jsonb_each` and `jsonb_object_keys` make rows of it in
+  `FROM`. All of these are there for `json` too. `jsonb_set`, `jsonb_insert` and `jsonb_pretty` are for `jsonb`.
 - **Aggregates**: `ORDER BY` inside of each, as in `string_agg(name, ', ' ORDER BY id DESC)`, and `FILTER (WHERE ..)`
   behind it.
 - **Parameters** in a list have the type of the column in front of `IN`, as in PostgreSQL. Beside a `varchar` they were

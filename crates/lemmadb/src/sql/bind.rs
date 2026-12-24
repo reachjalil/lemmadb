@@ -36,7 +36,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::{iter, mem};
 
-mod on_json;
+pub mod on_json;
 
 pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
@@ -159,6 +159,8 @@ pub struct Source {
     pub schema: &'static str,
     /// Whether an outer join can have no row of it, and then has NULLs
     pub is_filled: bool,
+    /// Whether it is a function that gives one value for each row. Then its name is that value, and not a row.
+    pub is_value: bool,
     /// The columns of its primary key
     pub key: Vec<usize>,
     pub columns: Vec<Field>,
@@ -329,6 +331,7 @@ const FUNCTIONS: &[Function] = &[
     ("get_bit", &[Bytea, Int8], Int4, Op::Place(1)),
     ("get_byte", &[Bytea, Int4], Int4, Op::Place(8)),
     ("initcap", &[Text], Text, Op::Capitals),
+    ("jsonb_pretty", &[Type::Jsonb], Text, Op::Json(json::Act::Pretty, Type::Jsonb)),
     ("justify_days", &[Interval], Interval, Op::Justify(true, false)),
     ("justify_hours", &[Interval], Interval, Op::Justify(false, true)),
     ("justify_interval", &[Interval], Interval, Op::Justify(true, true)),
@@ -567,6 +570,7 @@ fn is_missing(name: &str) -> bool {
         && cast_by(name).is_none()
         && !OTHERS.contains(&name)
         && !on_json::is_maker(name)
+        && on_json::ways(name, 1).is_empty()
         && !is_on_arrays(name)
         && !is_aggregate(name)
         && is_function(name)
@@ -1269,7 +1273,18 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             is_there = has_table(&around[level].sources);
         }
-        Err(self.no_column(table, name).at(at))
+        match self.value_of(name).filter(|_| table.is_none()) {
+            Some(column) => self.column(Some(name), &column),
+            None => Err(self.no_column(table, name).at(at)),
+        }
+    }
+
+    /// The one column of a function in FROM that has this name, if it gives one value for each row
+    fn value_of(&self, name: &Name) -> Option<Name> {
+        let around = self.work.context.around.iter().rev().flat_map(|scope| &scope.sources);
+        let source = self.sources[self.hidden..].iter().chain(around).find(|source| source.is(name))?;
+        let column = source.columns.first().filter(|_| source.is_value)?;
+        Some(Name::new(&column.name[..], name.at))
     }
 
     /// Whether a query around it has a table with this name
@@ -1721,7 +1736,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             args.push(self.convert(step, Text)?.exp);
         }
-        Ok(Typed::call(Op::Json(json::Act::Subscript, Type::Jsonb), args, Type::Jsonb, at))
+        Ok(Typed::call(Op::Json(json::Act::Subscript(false), Type::Jsonb), args, Type::Jsonb, at))
     }
 
     fn subscript(&mut self, expr: &Expr) -> Result<Exp, Error> {
@@ -1748,7 +1763,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         let (Call { name, args, .. }, at) = (call, call.name.at);
         let is_plain = !call.distinct && call.order.is_empty() && call.filter.is_none();
         if !is_plain || args.len() < 2 || name.shown() != "unnest" {
-            return Ok(vec![self.call(call, at)?]);
+            let it = self.call(call, at)?;
+            return Ok(self.json_columns(it));
         }
         let one = |arg: &Expr| Call::new(Name::special("unnest", at), vec![arg.clone()]);
         args.iter().map(|arg| self.call(&one(arg), at)).collect()
@@ -1866,7 +1882,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         let first = args.first().map_or(at, |first| first.at);
         let own = FUNCTIONS.iter().filter(|function| function.0 == name);
         let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
-        let (args, (_, kind, op)) = self.choose(own.chain(numbers).collect(), shown, args, at)?;
+        let ways = own.chain(numbers).chain(on_json::ways(name, args.len())).collect();
+        let (args, (_, kind, op)) = self.choose(ways, shown, args, at)?;
         if let Op::System(_) = op {
             self.work.list()?;
         }
@@ -1883,6 +1900,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let exp = self.work.ask_sequence(ask, args, self.phase, first);
                 Typed::new(exp.map_err(|error| if error.code == "0A000" { error.at(at) } else { error })?, kind, at)
             }
+            Op::Json(act, _) if act.has_rows() => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
             _ => Typed::call(op, args, kind, at),
         })
     }

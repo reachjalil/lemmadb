@@ -803,6 +803,39 @@ pub fn quote(text: &str, out: &mut String) {
     out.push('"');
 }
 
+/// A JSON text without blanks, and without each pair whose value is null. With the flag the nulls in arrays go too.
+pub fn without_nulls(text: &str, also_in_arrays: bool) -> Result<String, Error> {
+    let (mut reader, mut out) = (Reader::new(text, true), String::new());
+    // Where the last key begins, with the comma before it
+    let mut start = 0;
+    loop {
+        let token = reader.step()?;
+        let is_in = |bracket: u8| reader.open.last() == Some(&bracket);
+        match token {
+            "" => return Ok(out),
+            "," => continue,
+            "null" if is_in(b'[') && also_in_arrays => continue,
+            "null" if is_in(b'{') => {
+                out.truncate(start);
+                continue;
+            }
+            ":" | "}" | "]" => {
+                out += token;
+                continue;
+            }
+            _ => {}
+        }
+        if let Place::Colon = reader.place {
+            start = out.len();
+        }
+        out += if out.is_empty() || out.ends_with(['{', '[', ':']) { "" } else { "," };
+        match &reader.word {
+            Some(word) if token.starts_with('"') => quote(&String::from_utf8_lossy(word), &mut out),
+            _ => out += token,
+        }
+    }
+}
+
 /// A value of any type as JSON has it
 pub(crate) fn write(kind: Type, value: &Value, style: Style) -> String {
     if let (Type::Array(_), Value::Text(_)) = (kind, value) {

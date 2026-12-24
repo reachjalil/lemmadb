@@ -301,6 +301,7 @@ class Writer:
                         lambda: f"({self.safe('jsonb', depth - 1)} ? '{rng.choice('abc')}')",
                         lambda: f"({self.safe('jsonb', depth - 1)} {rng.choice(['?|', '?&'])} {self.safe('text[]', depth - 1)})"],
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
+                        lambda: f"jsonb_array_length('[]' || {self.safe('jsonb', depth - 1)})",
                         lambda: f"length({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"{rng.choice(['octet', 'bit'])}_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
                         lambda: f"ascii({self.safe(rng.choice(TEXTS), depth - 1)})",
@@ -342,13 +343,19 @@ class Writer:
                       lambda: f"('[]' || {some()}) - {rng.randint(-2, 3)}", lambda: f"{some()}::json::jsonb",
                       lambda: f"('[0]' || {some()}) #- '{{{rng.randint(-3, 3)}}}'", lambda: f"to_jsonb({any_kind()}::{other})",
                       lambda: f"jsonb_build_array({any_kind()}, {any_kind()})",
-                      lambda: f"jsonb_build_object('a', {any_kind()}, coalesce({self.safe('text', depth - 1)}, ''), {some()})"],
+                      lambda: f"jsonb_build_object('a', {any_kind()}, coalesce({self.safe('text', depth - 1)}, ''), {some()})",
+                      lambda: f"{rng.choice(['jsonb_set', 'jsonb_insert'])}('[]' || {some()}, '{{{rng.randint(-3, 3)}}}', {some()}{self.flag()})",
+                      lambda: f"jsonb_set(jsonb_build_object('a', {some()}), '{{{rng.choice('ab')}}}', {some()}{self.flag()})",
+                      lambda: f"jsonb_strip_nulls({some()}{self.flag()})", lambda: f"json_strip_nulls({some()}::json{self.flag()})::jsonb",
+                      lambda: f"jsonb_extract_path({some()}, '{rng.choice('ab')}', '{rng.choice('01a')}')"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"({self.safe('jsonb', depth - 1)}{rng.choice(['', '::json'])} {self.step('>')})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
                              f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
-                     lambda: f"to_json({any_kind()}::{other})::text",
+                     lambda: f"to_json({any_kind()}::{other})::text", lambda: f"jsonb_pretty({self.safe('jsonb', depth - 1)})",
+                     lambda: f"jsonb_typeof({self.safe('jsonb', depth - 1)})",
+                     lambda: f"json_extract_path_text({self.safe('jsonb', depth - 1)}::json, '{rng.choice('ab')}')",
                      lambda: f"json_build_object(coalesce({some()}, ''), {any_kind()}, 1, json_build_array({any_kind()}))::text",
                      lambda: f"concat({any_kind()}, {some()}, {any_kind()})",
                      lambda: f"concat_ws({self.atom(kind)}, {any_kind()}, {some()}, {any_kind()})",
@@ -426,6 +433,10 @@ class Writer:
         ways = [f"-> '{self.rng.choice('abc')}'", f"-> {self.rng.randint(-2, 2)}",
                 f"#> '{{{self.rng.choice(['a', 'a,b', 'a,b,0', '0', '-1,a', '0,1', '', 'NULL'])}}}'"]
         return self.rng.choice(ways).replace(">", f">{more}", 1)
+
+    def flag(self):
+        """The last argument of functions that work without it too"""
+        return self.rng.choice(["", ", true", ", false"])
 
     def place(self):
         """One value for format, which has three of them and gets two of these"""
@@ -582,8 +593,10 @@ class Writer:
                                f"(array_remove({array}, {name}))", f"(array_append({array}, {name}))"]) + "[1]"
         document = self.column(["jsonb"])
         if document and self.some(0.4):
-            less = rng.choice([f"- {rng.randint(-2, 3)}", f"- '{rng.choice('abc')}'", "#- '{a,b,0}'", "#- '{0,a}'"])
-            return f"length(({document} {less})::text)"
+            path = rng.choice(["{a,b,0}", "{0,a}", "{a}", "{1}"])
+            less = rng.choice([f"- {rng.randint(-2, 3)}", f"- '{rng.choice('abc')}'", f"#- '{path}'"])
+            new = f"jsonb_{rng.choice(['set', 'insert'])}({document}, '{path}', '[1.50]'{self.flag()})"
+            return rng.choice([f"length(({document} {less})::text)", f"length({new}::text)", f"jsonb_array_length({document})"])
         if self.some(0.1):
             return f"{name}::smallint"
         return rng.choice(ways)
@@ -1362,6 +1375,8 @@ class Writer:
             text, kinds = f"unnest({', '.join(self.safe(array, 1) for array in arrays)})", [kind[:-2] for kind in arrays]
         elif self.some(0.3):
             text, kinds = f"generate_subscripts({self.safe(rng.choice(ARRAYS), 1)}, {rng.randint(1, 2)})", ["integer"]
+        elif self.some(0.4):
+            return self.parts(alias)
         columns = [(alias, kinds[0])]
         if len(kinds) > 1 or self.some(0.3):
             columns = list(zip("vw", kinds))
@@ -1370,6 +1385,18 @@ class Writer:
             text += " WITH ORDINALITY"
             columns.append(("ordinality", "bigint"))
         return f"{text} {alias}", columns
+
+    def parts(self, alias):
+        """The entries of a JSON in FROM"""
+        value = self.safe("jsonb", 1)
+        kind, ending, given = self.rng.choice([("json", "_text", "text"), ("jsonb", "_text", "text"), ("jsonb", "", "jsonb")])
+        if self.some(0.5):
+            return f"{kind}_array_elements{ending}(('[]' || {value})::{kind}) {alias}", [("value", given)]
+        # Only one that is an object, or else a NULL
+        value = f"CASE jsonb_typeof({value}) WHEN 'object' THEN {value} END::{kind}"
+        if self.some(0.3):
+            return f"{kind}_object_keys({value}) {alias}", [(alias, "text")]
+        return f"{kind}_each{ending}({value}) {alias}", [("key", "text"), ("value", given)]
 
     def source(self, table, alias):
         """A table, a subquery that gives some of its rows, or other rows of its kind. Its columns may get new names."""

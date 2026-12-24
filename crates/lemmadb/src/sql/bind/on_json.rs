@@ -1,11 +1,11 @@
 //! Functions that make JSON out of any values, and out of whole rows.
 
-use super::{Binder, Op, Total, Typed, no_function};
+use super::{Binder, Op, Total, Typed, Way, no_function};
 use crate::sql::ast::{Call, Name, Node};
 use crate::sql::eval::Exp;
-use crate::sql::json::Shape;
+use crate::sql::json::{Act, Shape};
 use crate::sql::types::Type;
-use crate::sql::types::Type::{Bool, Json, Jsonb, Text, Unknown};
+use crate::sql::types::Type::{Bool, Int4, Json, Jsonb, Text, Unknown};
 use crate::sql::types::json::quote;
 use crate::{Error, Value};
 
@@ -26,6 +26,56 @@ pub const TOTALS: [&str; 4] = ["json_agg", "json_object_agg", "jsonb_agg", "json
 
 pub fn is_maker(name: &str) -> bool {
     MAKERS.contains(&name)
+}
+
+/// The functions that take one apart. Each is there for both types, with `json_` or `jsonb_` in front of this name. Then
+/// come the types of its other arguments, and what it gives if that isn't the type itself.
+const PARTS: &[(&str, &[Type], Option<Type>, Act)] = &[
+    ("array_elements", &[], None, Act::Elements(false)),
+    ("array_elements_text", &[], Some(Text), Act::Elements(true)),
+    ("array_length", &[], Some(Int4), Act::Length),
+    ("each", &[], None, Act::Each(false, false)),
+    ("each_text", &[], Some(Text), Act::Each(false, true)),
+    // These two take any number of texts.
+    ("extract_path", &[], None, Act::Subscript(false)),
+    ("extract_path_text", &[], Some(Text), Act::Subscript(true)),
+    ("object_keys", &[], Some(Text), Act::Keys),
+    ("strip_nulls", &[], None, Act::Strip),
+    ("strip_nulls", &[Bool], None, Act::Strip),
+    ("typeof", &[], Some(Text), Act::Sort),
+];
+
+/// The functions with this name that take one apart or change it, for so many arguments
+pub fn ways(name: &str, count: usize) -> Vec<Way> {
+    if let "jsonb_insert" | "jsonb_set" = name {
+        let act = if name == "jsonb_set" { Act::Set } else { Act::Insert };
+        let mut wanted = vec![Jsonb, Text.array(), Jsonb, Bool];
+        // The last one has a default.
+        wanted.truncate(count.max(3));
+        return vec![(wanted, Jsonb, Op::Json(act, Jsonb))];
+    }
+    let (kind, own) = match name.split_once('_') {
+        Some(("json", own)) => (Json, own),
+        Some(("jsonb", own)) => (Jsonb, own),
+        _ => return Vec::new(),
+    };
+    let way = |(_, more, result, act): &(_, &[Type], Option<Type>, Act)| {
+        let mut wanted = [&[kind], *more].concat();
+        if let Act::Subscript(_) = act {
+            wanted.resize(count.max(2), Text);
+        }
+        (wanted, result.unwrap_or(kind), Op::Json(*act, kind))
+    };
+    PARTS.iter().filter(|(name, ..)| *name == own).map(way).collect()
+}
+
+/// The names of the columns that a function in FROM gives, if they aren't the function's own name
+pub fn columns(name: &str) -> &'static [&'static str] {
+    match ways(name, 1).first() {
+        Some((.., Op::Json(Act::Elements(_), _))) => &["value"],
+        Some((.., Op::Json(Act::Each(..), _))) => &["key", "value"],
+        _ => &[],
+    }
 }
 
 /// The type that one of these gives
@@ -72,8 +122,19 @@ impl Binder<'_, '_> {
     fn is_row(&self, name: &Name) -> bool {
         let around = self.work.context.around.iter().flat_map(|scope| &scope.sources);
         let mut all = self.sources[self.hidden..].iter().chain(around);
-        all.clone().any(|source| source.is(name))
+        all.clone().find(|source| source.is(name)).is_some_and(|source| !source.is_value)
             && !all.any(|source| source.seen().any(|column| column.name == name.text))
+    }
+
+    /// The columns of a function in FROM
+    pub fn json_columns(&self, it: Typed) -> Vec<Typed> {
+        if let Exp::Call(Op::Rows, rows) = &it.exp
+            && let [Exp::Call(Op::Json(Act::Each(_, is_text), kind), args)] = &rows[..]
+        {
+            let keys = Exp::Call(Op::Json(Act::Each(true, *is_text), *kind), args.clone());
+            return vec![Typed::call(Op::Rows, vec![keys], Text, it.at), it];
+        }
+        vec![it]
     }
 
     /// The row of a table or a subquery as a JSON object, which has a value for each column. It is NULL if an outer

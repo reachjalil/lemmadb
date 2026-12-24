@@ -236,6 +236,7 @@ LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 
 - Most of [the catalog](/docs/sql#the-catalog), such as `pg_class`, `pg_attribute` and `pg_type`. `information_schema` and a part of `pg_catalog` are still missing.
 - Arrays: a list as one parameter, as in `= ANY ($1)` and `unnest($1)`, and columns that hold lists.
+- [`json` and `jsonb`](/docs/sql#json): columns, their operators, and the functions that make JSON of a row or a group, or take it apart.
 - `LIKE … ESCAPE`. Because it was missing, the tables below say that `like`, `contains` or `startsWith` is refused.
 - Times with a number of digits, such as `timestamp(3)`. Prisma, Hibernate, Laravel and Doctrine write them, and settings below prevent that for 0.2.0.
 - `WITH`, also `RECURSIVE`, every kind of join, also in parentheses or with `LATERAL`, `DISTINCT ON`, and `ORDER BY` inside of an aggregate.

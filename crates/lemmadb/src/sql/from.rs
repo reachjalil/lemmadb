@@ -6,7 +6,7 @@
 //! names don't notice any of that: each column knows what it is in a row of all inputs.
 
 use super::ast::{self, Binary, From, Join, JoinKind, Name, On};
-use super::bind::{Binder, Field, Source, Typed, fields, plain};
+use super::bind::{Binder, Field, Source, Typed, fields, on_json, plain};
 use super::eval::{Exp, Op, internal};
 use super::run::Work;
 use super::select::{
@@ -160,9 +160,11 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
         }
         From::Call(call, is_counted) => {
             let mut calls = Binder::new(&[], work, "functions in FROM").calls(call)?;
-            // If there is only one column, an alias names it too.
+            // If there is only one column, an alias names it too, unless the function has a name for it.
             let name = &alias.filter(|_| calls.len() == 1).unwrap_or(&call.name).text;
-            let mut columns: Vec<Column> = calls.iter().map(|it| column(name, it.kind)).collect();
+            let own = on_json::columns(&call.name.text);
+            let name_of = |at: usize| own.get(at).copied().unwrap_or(name);
+            let mut columns: Vec<Column> = (0..).zip(&calls).map(|(at, it)| column(name_of(at), it.kind)).collect();
             columns.extend(is_counted.then(|| column("ordinality", Type::Int8)));
             calls.iter_mut().for_each(|it| plain(&mut it.exp));
             let calls = calls.into_iter().map(|it| it.exp).collect();
@@ -434,7 +436,9 @@ impl Tables {
         let key = if let Reads::Table(table) = &from { table.key().to_vec() } else { Vec::new() };
         let (first, kinds) = (self.width(), kinds_of(&columns));
         let columns = fields(columns, first);
-        let mut source = Source { name: name.to_string(), hidden, schema: "", is_filled: false, key, columns };
+        let is_value = matches!(&from, Reads::Call(calls, false) if calls.len() == 1);
+        let mut source =
+            Source { name: name.to_string(), hidden, schema: "", is_filled: false, is_value, key, columns };
         if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
             let schema = if let Reads::System(system) = &from { system.names().0 } else { "public" };
             if alias.is_none() || work.context.views.is_reading() {

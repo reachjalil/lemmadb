@@ -1421,7 +1421,7 @@ pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let hidden = alias.map(|_| table.name.clone());
     let schema = if alias.is_none() { "public" } else { "" };
     let (key, columns) = (table.key().to_vec(), fields(columns_of(table), first));
-    Source { name, hidden, schema, is_filled: false, key, columns }
+    Source { name, hidden, schema, key, columns, ..Source::default() }
 }
 
 /// The place of a column that a statement writes to
