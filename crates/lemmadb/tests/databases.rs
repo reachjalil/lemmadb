@@ -454,6 +454,22 @@ fn a_lost_log_is_no_new_database() {
 }
 
 #[test]
+fn nothing_stays_of_one_that_could_not_be_made() {
+    let folder = place("half");
+    let server = Server::start(&folder);
+    let mut boss = server.connect("postgres");
+    // With a folder in its place, the file with the name can't be written.
+    let hurdle = folder.join("databases/shop/name.new");
+    fs::create_dir_all(hurdle.join("full")).unwrap();
+    let said = boss.ask("CREATE DATABASE shop");
+    assert!(said.starts_with("ERROR 58030"), "{said}");
+    assert_eq!(boss.ask("SELECT count(*) FROM pg_database WHERE datname = 'shop'"), "0\nSELECT 1");
+    fs::remove_dir_all(hurdle).unwrap();
+    assert_eq!(boss.ask("CREATE DATABASE shop"), "CREATE DATABASE");
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+}
+
+#[test]
 fn one_that_cannot_be_opened_harms_no_other() {
     let folder = place("damaged");
     let server = Server::start(&folder);
