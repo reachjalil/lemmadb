@@ -93,6 +93,12 @@ SELECT $1 IN (ARRAY[1, 2], $2) \bind '{1,2}' '{3}' \g
 PREPARE beside AS SELECT id FROM tag WHERE id NOT IN ($1, big);
 EXECUTE beside(3);
 EXECUTE beside(5000000000);
+-- To a function in FROM the columns on its left are such columns too, and to a subquery they are values.
+PREPARE on_the_left AS SELECT id, v FROM tag, coalesce(id IN ($1, big)) AS t (v) ORDER BY id;
+EXECUTE on_the_left(3);
+EXECUTE on_the_left(5000000000);
+PREPARE around AS SELECT id, (SELECT id IN ($1, big)) AS v FROM tag ORDER BY id;
+EXECUTE around(5000000000);
 
 -- What takes any type settles none, and then no later place can. A cast does it right there.
 SELECT id FROM city WHERE $1 IS NULL OR id = $1 \bind 1 \g

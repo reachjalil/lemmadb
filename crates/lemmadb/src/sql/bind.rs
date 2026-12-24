@@ -1479,7 +1479,12 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// others is compared on its own. So if n is 2, `'01' IN (n, '1')` is false, since what has no type is a text there.
     fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
         let mut first = args.remove(0);
-        let is_column = |part: &Exp| matches!(part, Exp::Column(_));
+        // A function in FROM gets the columns on its left from outside, though they are of the same query.
+        let beside = if self.place == FROM { self.work.context.around.last() } else { None };
+        let is_column = |part: &Exp| match part {
+            Exp::Outer(at) => beside.is_some_and(|scope| !matches!(scope.args[*at].0, Exp::Outer(_))),
+            _ => matches!(part, Exp::Column(_)),
+        };
         let is_in_it = |part: &Exp| match part {
             Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
             _ => is_column(part),
