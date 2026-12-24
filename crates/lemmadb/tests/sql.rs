@@ -2282,6 +2282,28 @@ fn whoever_gives_up_waiting_for_a_table_is_in_nobodys_way() {
     run(&mut third, "INSERT INTO account VALUES (5, 1)");
 }
 
+/// As in PostgreSQL, a write that a transaction may not do doesn't wait for the sequence that it would count with.
+#[test]
+fn a_refused_write_waits_for_no_sequence() {
+    let db = fresh();
+    let (mut me, mut other) = (db.connect(), db.connect());
+    run(&mut me, "CREATE TABLE t (v int); CREATE SEQUENCE q");
+    run(&mut me, "BEGIN; ALTER SEQUENCE q INCREMENT BY 3");
+    run(&mut other, "SET lock_timeout = '1ms'");
+    let next = "nextval('q')";
+    for (sql, what) in [
+        (format!("INSERT INTO t VALUES ({next})"), "INSERT"),
+        (format!("WITH w AS (SELECT 1) INSERT INTO t SELECT {next} FROM w"), "INSERT"),
+        (format!("UPDATE t SET v = {next}"), "UPDATE"),
+        (format!("CREATE TABLE u AS SELECT {next}"), "CREATE TABLE AS"),
+    ] {
+        let refused = format!("25006 cannot execute {what} in a read-only transaction");
+        assert_eq!(error(&mut other, &format!("BEGIN READ ONLY; {sql}")), refused);
+        let waited = "55P03 canceling statement due to lock timeout";
+        assert_eq!(error(&mut other, &format!("ROLLBACK; {sql}")), waited);
+    }
+}
+
 /// As in PostgreSQL, a statement that waits twice may wait as long as `lock_timeout` says each time.
 #[test]
 fn each_wait_has_the_whole_lock_timeout() {
