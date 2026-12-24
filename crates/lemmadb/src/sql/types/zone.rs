@@ -4,7 +4,7 @@
 //! somebody names its zone, and what it says stays in memory.
 
 use super::TIMESTAMP;
-use super::time::{EPOCH, SECOND, date_of, days_of};
+use super::time::{EPOCH, MOMENTS, SECOND, date_of, days_of};
 use crate::Error;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,8 @@ const CYCLE: i64 = 146_097 * DAY;
 /// Other names of UTC, which need no file
 const UTC: &str = "UTC GMT UCT Zulu Universal Greenwich Etc/UTC Etc/GMT Etc/UCT Etc/Zulu Etc/Universal Etc/Greenwich";
 
-/// How many hours ahead of UTC an abbreviation is, if the zone of the session has no such one
+/// How many hours ahead of UTC an abbreviation is, if the zone of the session has no such one. Those whose hours have
+/// changed, such as MSK, aren't here.
 const SHORT: [(i64, &str); 17] = [
     (-10, "HST"),
     (-9, "AKST"),
@@ -31,8 +32,8 @@ const SHORT: [(i64, &str); 17] = [
     (0, "Z UTC GMT UT UCT ZULU WET"),
     (1, "CET MET MEZ BST"),
     (2, "EET CEST MEST MESZ IST SAST"),
-    (3, "MSK EEST EAT"),
-    (8, "HKT SGT AWST"),
+    (3, "EEST EAT"),
+    (8, "HKT AWST"),
     (9, "JST KST"),
     (10, "AEST"),
     (11, "AEDT"),
@@ -40,17 +41,35 @@ const SHORT: [(i64, &str); 17] = [
     (13, "NZDT"),
 ];
 
+/// No file of a zone has as many bytes.
+const LONGEST: u64 = 1 << 20;
+
+/// An abbreviation, with zeros behind it. Without one, or if it is too long, there are only zeros.
+type Short = [u8; 10];
+
+fn short(name: &str) -> Short {
+    let mut short = Short::default();
+    if let Some(place) = short.get_mut(..name.len()) {
+        place.copy_from_slice(name.as_bytes());
+    }
+    short
+}
+
 #[derive(Clone, Copy)]
 pub enum Zone {
-    /// Always so many seconds ahead of UTC
-    Fixed(i64),
+    /// Always so many seconds ahead of UTC, and what its time is called if the name of the zone says that
+    Fixed(i64, Short),
     Rules(&'static Rules),
 }
 
 impl Default for Zone {
     fn default() -> Zone {
-        Zone::Fixed(0)
+        fixed(0)
     }
+}
+
+fn fixed(ahead: i64) -> Zone {
+    Zone::Fixed(ahead, Short::default())
 }
 
 /// What a file says about a zone
@@ -85,8 +104,9 @@ impl Rules {
         kinds.find(is_it).map(|kind| self.kinds[kind].0)
     }
 
-    /// Reads a file. `None` says that it isn't one of a zone, or that it counts leap seconds, which SQL doesn't have.
-    fn read(file: &[u8]) -> Option<Rules> {
+    /// Reads a file. `None` says that it isn't one of a zone, or a damaged one, or that it counts leap seconds, which SQL
+    /// doesn't have.
+    pub fn read(file: &[u8]) -> Option<Rules> {
         let mut rest = file;
         // The first part of a file is for programs that know only 32 bits.
         let [utc, standard, leaps, changes, kinds, letters] = counts(&mut rest)?;
@@ -101,7 +121,11 @@ impl Rules {
             let name = letters.get(usize::from(*name)..)?.split(|byte| *byte == 0).next()?;
             Some((i32::from_be_bytes([*a, *b, *c, *d]).into(), str::from_utf8(name).ok()?.to_string()))
         };
-        let since = |second: &[u8; 8]| i64::from_be_bytes(*second).saturating_add(EPOCH * DAY);
+        // Some files begin with a change long before all moments.
+        let since = |second: &[u8; 8]| {
+            let second = i64::from_be_bytes(*second).saturating_add(EPOCH * DAY);
+            second.clamp(MOMENTS.start() / SECOND, MOMENTS.end() / SECOND)
+        };
         let mut rules = Rules {
             changes: seconds.iter().map(since).zip(places.iter().map(|place| usize::from(*place))).collect(),
             kinds: kinds.iter().map(kind).collect::<Option<_>>()?,
@@ -110,7 +134,8 @@ impl Rules {
         let is_whole = leaps == 0 && rules.kinds.len() > places.iter().copied().max().unwrap_or(0).into();
         let (line, _) = str::from_utf8(rest).ok()?.strip_prefix('\n')?.split_once('\n')?;
         rules.go_on(line).filter(|()| is_whole)?;
-        Some(rules)
+        let is_near = rules.kinds.iter().all(|(ahead, _)| ahead.abs() < DAY);
+        (is_near && rules.changes.is_sorted_by_key(|it| it.0)).then_some(rules)
     }
 
     /// Adds what the last line of a file says about the time after its changes, such as `CET-1CEST,M3.5.0,M10.5.0/3`.
@@ -216,7 +241,6 @@ impl Turn {
 }
 
 /// The zones that somebody has named so far, by their names in lower case, with the names that their files have.
-/// There can't be more of them than there are files.
 static KNOWN: Mutex<BTreeMap<String, (String, &'static Rules)>> = Mutex::new(BTreeMap::new());
 
 /// Where the files are
@@ -225,11 +249,11 @@ fn folder() -> PathBuf {
 }
 
 /// The name of a file however its letters are written, and what is in it. A name can't lead out of the folder, since no
-/// part of it has a dot.
-fn find(mut path: PathBuf, name: &str) -> Option<(String, Vec<u8>)> {
+/// part of it has a dot. It has at most four parts, so a link to a folder above it doesn't make names without an end.
+pub fn find(mut path: PathBuf, name: &str) -> Option<(String, Vec<u8>)> {
     let mut found = Vec::new();
     let is_plain = |byte| matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'+' | b'-' | b'/');
-    if !name.bytes().all(is_plain) {
+    if !name.bytes().all(is_plain) || name.split('/').count() > 4 {
         return None;
     }
     for part in name.split('/') {
@@ -238,7 +262,9 @@ fn find(mut path: PathBuf, name: &str) -> Option<(String, Vec<u8>)> {
         path.push(&part);
         found.push(part);
     }
-    Some((found.join("/"), fs::read(path).ok()?))
+    // Anything but a file could make everybody wait who names a zone.
+    let is_file = fs::metadata(&path).is_ok_and(|it| it.is_file() && it.len() < LONGEST);
+    Some((found.join("/"), is_file.then(|| fs::read(path).ok())??))
 }
 
 /// The zone of a file, and its name
@@ -256,9 +282,9 @@ fn in_file(name: &str) -> Option<(String, Zone)> {
 /// A zone as POSIX writes it, such as `<+03>-3` or `UTC+5`, where the number says how far it is **behind** UTC. One with
 /// a summer time of its own isn't among them.
 fn posix(mut text: &str) -> Option<Zone> {
-    name(&mut text)?;
+    let own = short(name(&mut text)?);
     let behind = clock(&mut text)?;
-    text.is_empty().then_some(Zone::Fixed(-behind))
+    text.is_empty().then_some(Zone::Fixed(-behind, own))
 }
 
 /// Says why nobody finds a zone if the files are missing.
@@ -297,7 +323,7 @@ impl Zone {
     /// How many seconds the clocks are ahead of UTC at a moment
     pub fn ahead(self, moment: i64) -> i64 {
         match self {
-            Zone::Fixed(ahead) => ahead,
+            Zone::Fixed(ahead, _) => ahead,
             Zone::Rules(rules) => rules.kinds[rules.at(moment.div_euclid(SECOND)).0].0,
         }
     }
@@ -311,7 +337,7 @@ impl Zone {
     /// change, and of two that look the same it is the later one.
     pub fn moment(self, local: i64) -> i64 {
         let ahead = match self {
-            Zone::Fixed(ahead) => ahead,
+            Zone::Fixed(ahead, _) => ahead,
             Zone::Rules(rules) => {
                 let second = local.div_euclid(SECOND);
                 // No clock is a whole day away from UTC, and no two changes are as near to each other as that.
@@ -326,13 +352,14 @@ impl Zone {
     /// The zone that AT TIME ZONE or a literal names. An abbreviation has the meaning that it has in the zone of the
     /// session at this moment.
     pub fn named(self, name: &str, moment: i64) -> Result<Zone, Error> {
-        let short = || match self {
+        let own = || match self {
             Zone::Rules(rules) => rules.short(name, moment.div_euclid(SECOND)),
-            Zone::Fixed(_) => None,
+            // In the zone `<+03>-03`, `+03` is 3 hours ahead of UTC, and elsewhere 3 hours behind it.
+            Zone::Fixed(ahead, own) => (own[0] != 0 && own.eq_ignore_ascii_case(&short(name))).then_some(ahead),
         };
         let is_in = |names: &str| names.split(' ').any(|other| other.eq_ignore_ascii_case(name));
         let known = || SHORT.iter().find(|(_, names)| is_in(names)).map(|(hours, _)| hours * 3600);
-        let zone = short().or_else(known).map(Zone::Fixed).or_else(|| is_in(UTC).then_some(Zone::Fixed(0)));
+        let zone = own().or_else(known).map(fixed).or_else(|| is_in(UTC).then_some(fixed(0)));
         let zone = zone.or_else(|| Some(in_file(name)?.1)).or_else(|| posix(name));
         zone.ok_or_else(|| explained(Error::new("22023", format!("time zone \"{name}\" not recognized"))))
     }
@@ -341,14 +368,16 @@ impl Zone {
     pub fn setting(value: &str) -> Result<(String, Zone), Error> {
         let wrong = || Error::new("22023", format!("invalid value for parameter \"TimeZone\": \"{value}\""));
         if let Some(name) = UTC.split(' ').find(|name| name.eq_ignore_ascii_case(value)) {
-            return Ok((name.to_string(), Zone::Fixed(0)));
+            return Ok((name.to_string(), fixed(0)));
         }
         if let Ok(hours) = value.trim_start().parse::<f64>() {
             let ahead = (hours * 3600.0) as i64;
             if hours.is_nan() || hours.abs() >= 168.0 {
                 return Err(wrong().detail("UTC timezone offset is out of range."));
             }
-            return Ok((fixed_name(ahead), Zone::Fixed(ahead)));
+            let name = fixed_name(ahead);
+            let zone = posix(&name).unwrap_or(fixed(ahead));
+            return Ok((name, zone));
         }
         let shown = |zone| (value.to_ascii_uppercase(), zone);
         in_file(value).or_else(|| posix(value).map(shown)).ok_or_else(|| explained(wrong()))

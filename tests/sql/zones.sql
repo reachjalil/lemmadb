@@ -180,3 +180,13 @@ SET TimeZone TO 'Asia/Tokyo';
 ALTER TABLE day ALTER at TYPE timestamp;
 SELECT * FROM day;
 RESET TimeZone;
+
+-- What the session's own zone calls its time goes before what others mean by it.
+SET TIME ZONE 3;
+SHOW TimeZone;
+SELECT '2024-01-01 00:00:00'::timestamp AT TIME ZONE '+03', '2024-01-01 00:00:00'::timestamp AT TIME ZONE '+3', '2024-01-01 00:00:00 +03'::timestamptz;
+SET TimeZone TO 'UTC+5';
+SELECT '2024-01-01 00:00:00'::timestamp AT TIME ZONE 'UTC', '2024-01-01 00:00:00 utc'::timestamptz, '2024-01-01 00:00:00Z'::timestamptz;
+SET TimeZone TO 'EST+3';
+SELECT '2024-01-01 00:00:00 EST'::timestamptz, '2024-01-01 00:00:00 PST'::timestamptz, '2024-01-01 00:00:00'::timestamp AT TIME ZONE 'est';
+RESET TimeZone;

@@ -826,9 +826,9 @@ RESET TIME ZONE;
 | Zone | What it means |
 |---|---|
 | `'Europe/Oslo'` | A place. Capital letters don't matter |
-| `'EST'`, `'CEST'` | What this abbreviation means in the zone of the session, or else one of about 40 that are common. PostgreSQL knows more of them |
+| `'EST'`, `'CEST'` | What this abbreviation means in the zone of the session, or else one of about 40 that are common. PostgreSQL knows more of them, such as `'MSK'` |
 | `SET TIME ZONE -3`, `SET TIME ZONE '5.5'` | So many hours ahead of UTC |
-| `'+05:30'`, `'UTC+3'` | So far **behind** UTC, as POSIX has it. A text with a date and a time is the exception: there `+05:30` is ahead of UTC |
+| `'+05:30'`, `'UTC+3'` | So far **behind** UTC, as POSIX has it. A text with a date and a time is an exception: there `+05:30` is ahead of UTC. So it is everywhere after `SET TIME ZONE '+05:30'`, as in PostgreSQL 18 |
 
 The rules of the zones aren't part of LemmaDB. It reads them from the files of the system in `/usr/share/zoneinfo`, or in the folder that the environment variable `TZDIR` names, when somebody asks for a zone for the first time. After an update of these files, start the server again. LemmaDB's container has them. Where they are missing, as in some small containers, UTC, the abbreviations and the numbers work, and each other zone is an error (`22023`), also for a client that asks for it as it connects. The package is mostly called `tzdata`.
 
