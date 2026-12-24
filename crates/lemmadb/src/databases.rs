@@ -59,7 +59,7 @@ pub struct Databases {
 struct Names {
     /// The name of the first database, the one that the folder itself holds, once it has one
     first: Option<String>,
-    /// Whether that one had tables already when it was opened without a name
+    /// Whether that one had something in it already when it was opened without a name
     is_older: bool,
     /// Those that a client has asked for, by their folders
     homes: HashMap<PathBuf, Arc<Home>>,
@@ -101,7 +101,7 @@ impl Names {
         is_closed
     }
 
-    /// An error as long as the first database has tables and no name, since then nobody knows whether this is its name.
+    /// An error as long as the first database is older than its name, since then nobody knows whether this is its name.
     /// A test run can be the first to come, and begins with making a database or with dropping all that it finds.
     fn check_known(&self, name: &str) -> Result<(), Error> {
         if self.first.is_some() || !self.is_older {
@@ -120,7 +120,9 @@ impl Databases {
     pub fn new(folder: impl AsRef<Path>, first: Database, open: Open) -> Result<Databases, Error> {
         let folder = folder.as_ref().canonicalize()?;
         let name = name_in(&folder)?;
-        let is_older = name.is_none() && !first.connect().tables()?.is_empty();
+        // A sequence or a view can be all that there is, so this asks the catalog.
+        let made = first.connect().run("SELECT 1 FROM lemma_schema LIMIT 1")?;
+        let is_older = name.is_none() && !made[0].rows.is_empty();
         let homes = HashMap::from([(folder.clone(), Arc::new(Mutex::new(Some(first))))]);
         let names = Names { first: name, is_older, homes, seats: Vec::new() };
         Ok(Databases { folder, open, names: Mutex::new(names) })
