@@ -24,6 +24,7 @@ use crate::{Column, Error, Value};
 use lemmadb_core::lemma_exec::Pred;
 use lemmadb_core::lemma_row::copy_value;
 use std::collections::HashMap;
+use std::mem;
 use std::sync::{Arc, LazyLock};
 
 /// A table of the catalog
@@ -827,11 +828,16 @@ impl Work<'_> {
         let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
         let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
+        // To say which columns a view has is no use of its tables. So the database gets no name by it, and the session
+        // remembers none of them, since each still has to give it one.
+        let login = Arc::new(Login::new(&self.context.login.user, Some(&self.context.login.database)));
+        let own = (mem::take(&mut self.known), mem::replace(&mut self.context.login, login));
         let settled = tables.iter_mut().try_for_each(|table| match self.settle_view(table) {
             // An earlier version knows no views, and can have dropped what this one reads. The others are still there.
             Err(error) if error.code.starts_with("42") => Ok(()),
             settled => settled,
         });
+        (self.known, self.context.login) = own;
         self.listing = unsettled;
         settled?;
         self.keep_listing(Arc::new(Listing { is_settled: true, ..Listing::new(tables, None) }));

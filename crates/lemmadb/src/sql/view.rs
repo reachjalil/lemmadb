@@ -292,6 +292,11 @@ impl Work<'_> {
             _ => {}
         });
         refused.map_or(Ok(()), Err)?;
+        let named = row_named(self.turn.view(), self.transaction.xid, self.sought(&create.name));
+        if create.replaces && named.is_some() {
+            // The view that goes can't be the first thing that somebody uses here, and the tables come first below.
+            self.settle(true)?;
+        }
         // Until this transaction ends, nobody can change what it reads.
         relations.iter().try_for_each(|name| self.claim(self.sought(name), false).map(|_| ()))?;
         let mut columns = Vec::new();
