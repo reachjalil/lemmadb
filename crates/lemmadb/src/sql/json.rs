@@ -2,8 +2,8 @@
 
 use super::eval::internal;
 use super::types::array::Array;
-use super::types::json::{Entries, Kept, Node, Part, made, place_in, without_nulls};
-use super::types::{BLANKS, Type, check_text};
+use super::types::json::{Entries, Kept, Node, Part, made, place_in, quote, without_nulls};
+use super::types::{BLANKS, Style, Type, check_text};
 use crate::store::Limits;
 use crate::{Error, Value};
 use std::borrow::Cow;
@@ -50,6 +50,10 @@ pub enum Act {
     Each(bool, bool),
     /// `json_object_keys`
     Keys,
+    /// `json_to_record`, which gives the object as it is
+    Record,
+    /// `json_to_recordset`
+    Records,
 }
 
 /// What is put together from the texts of some values, where NULL is one too
@@ -117,7 +121,7 @@ fn texts(list: &Value) -> Vec<Vec<u8>> {
 impl Act {
     /// Whether it gives an array whose entries are rows
     pub fn has_rows(self) -> bool {
-        matches!(self, Act::Elements(_) | Act::Each(..) | Act::Keys)
+        matches!(self, Act::Elements(_) | Act::Each(..) | Act::Keys | Act::Records)
     }
 
     /// What it gives for a value of one of the types and the other arguments
@@ -153,34 +157,17 @@ impl Act {
                 kind.parse(&without_nulls(&it.print(false), matches!(more, [Value::Flag(true)]))?)?
             }
             (Act::Pretty, Part::Kept(it)) => Value::Text(it.print(true).into()),
+            (Act::Record, _) => match self.no_rows(kind, it.sort()) {
+                Some(message) => return Err(wrong(&message)),
+                None => it.keep(),
+            },
             _ => return self.on_jsonb(it, more, limits),
         })
     }
 
     /// The rows that a function in FROM gives, as an array
     fn rows(self, kind: Type, it: Part) -> Result<Value, Error> {
-        let sort = it.sort();
-        let (one, wanted) = match sort {
-            "object" => ("an object", "object"),
-            "array" => ("an array", "array"),
-            _ => ("a scalar", ""),
-        };
-        let (name, is_jsonb) = (kind.name(), kind == Type::Jsonb);
-        let text = |is_text| if is_text { "_text" } else { "" };
-        let message = match self {
-            Act::Elements(_) if wanted == "array" => String::new(),
-            Act::Elements(_) if is_jsonb => format!("cannot extract elements from {one}"),
-            Act::Elements(is_text) => {
-                let one = if wanted.is_empty() { one } else { "a non-array" };
-                format!("cannot call json_array_elements{} on {one}", text(is_text))
-            }
-            _ if wanted == "object" => String::new(),
-            Act::Each(_, is_text) if is_jsonb => format!("cannot call jsonb_each{} on a non-object", text(is_text)),
-            Act::Each(..) if wanted == "array" => "cannot deconstruct an array as an object".to_string(),
-            Act::Each(..) => "cannot deconstruct a scalar".to_string(),
-            _ => format!("cannot call {name}_object_keys on {one}"),
-        };
-        if !message.is_empty() {
+        if let Some(message) = self.no_rows(kind, it.sort()) {
             return Err(wrong(&message));
         }
         let mut rows = Vec::new();
@@ -192,8 +179,38 @@ impl Act {
                 _ => entry.keep(),
             });
         }
-        let has_json = matches!(self, Act::Elements(false) | Act::Each(false, false));
+        let has_json = matches!(self, Act::Elements(false) | Act::Each(false, false) | Act::Records);
         Ok(Array::list(rows)?.keep(if has_json { kind } else { Type::Text }))
+    }
+
+    /// PostgreSQL's words for a value that this can't make rows of
+    fn no_rows(self, kind: Type, sort: &str) -> Option<String> {
+        let one = match sort {
+            "object" => "an object",
+            "array" => "an array",
+            _ => "a scalar",
+        };
+        let (name, is_jsonb) = (kind.name(), kind == Type::Jsonb);
+        let text = |is_text| if is_text { "_text" } else { "" };
+        Some(match (self, sort) {
+            (Act::Elements(_) | Act::Records, "array") | (Act::Each(..) | Act::Keys | Act::Record, "object") => {
+                return None;
+            }
+            (Act::Elements(_), _) if is_jsonb => format!("cannot extract elements from {one}"),
+            (Act::Elements(is_text), _) => {
+                let one = if sort == "object" { "a non-array" } else { one };
+                format!("cannot call json_array_elements{} on {one}", text(is_text))
+            }
+            (Act::Records, _) if is_jsonb => "cannot call jsonb_to_recordset on a non-array".to_string(),
+            (Act::Records, _) => format!("cannot call json_to_recordset on {one}"),
+            (Act::Record, _) => format!("cannot call populate_composite on {one}"),
+            (Act::Each(_, is_text), _) if is_jsonb => {
+                format!("cannot call jsonb_each{} on a non-object", text(is_text))
+            }
+            (Act::Each(..), "array") => "cannot deconstruct an array as an object".to_string(),
+            (Act::Each(..), _) => "cannot deconstruct a scalar".to_string(),
+            _ => format!("cannot call {name}_object_keys on {one}"),
+        })
     }
 
     /// The same for what a `json` doesn't have
@@ -375,6 +392,86 @@ fn follow<'a>(mut it: Part<'a>, path: &[Value]) -> Result<Option<Part<'a>>, Erro
         it = next;
     }
     Ok(Some(it))
+}
+
+/// The value of a column in the row that an object stands for
+pub fn field(it: Part, key: &[u8], to: Type, style: Style) -> Result<Value, Error> {
+    if it.sort() != "object" {
+        let name = if let Part::Text(_) = it { "json" } else { "jsonb" };
+        return Err(wrong(&format!("argument of {name}_to_recordset must be an array of objects")));
+    }
+    let value = it.get(key)?.map_or(Ok(Value::Null), |part| typed(part, to, style));
+    value.map_err(|error| match &error.hint {
+        Some(place) if error.message == NO_ARRAY => {
+            let hint = format!("{place} key \"{}\".", String::from_utf8_lossy(key));
+            error.hint(hint)
+        }
+        _ => error,
+    })
+}
+
+const NO_ARRAY: &str = "expected JSON array";
+
+/// A part as a value of this type, which is read as any text of it is
+fn typed(it: Part, to: Type, style: Style) -> Result<Value, Error> {
+    let text = match (it, it.sort(), to.element()) {
+        (_, "null", _) => return Ok(Value::Null),
+        (_, "array", Some(entry)) => return nested(it, entry, style),
+        (_, sort, Some(_)) if sort != "string" => {
+            return Err(Error::new("22P02", NO_ARRAY).hint("See the value of"));
+        }
+        (Part::Kept(it), ..) if to == Type::Json || to == Type::Jsonb => it.print(false),
+        _ => match it.text()? {
+            Value::Text(text) => String::from_utf8_lossy(&text).into_owned(),
+            _ => String::new(),
+        },
+    };
+    let text = match it {
+        // PostgreSQL has read its escapes, and writes it anew.
+        Part::Text(_) if it.sort() == "string" && (to == Type::Json || to == Type::Jsonb) => {
+            let mut quoted = String::new();
+            quote(&text, &mut quoted);
+            quoted
+        }
+        _ => text,
+    };
+    to.fits(to.parse_in(&text, style)?)
+}
+
+/// An array of a JSON one. Its first entries say how many dimensions there are.
+fn nested(it: Part, entry: Type, style: Style) -> Result<Value, Error> {
+    let (mut sizes, mut first) = (Vec::new(), Some(it));
+    while let Some(next) = first.filter(|next| next.sort() == "array") {
+        sizes.push(next.entries(true)?.len());
+        first = next.entry(0)?;
+    }
+    let mut entries = Vec::new();
+    gather(it, &sizes, "", &mut entries, &|part| typed(part, entry, style))?;
+    let bounds = if entries.is_empty() { Vec::new() } else { sizes.iter().map(|size| (*size as i32, 1)).collect() };
+    Ok(Array::new(bounds, entries)?.keep(entry))
+}
+
+/// Adds the entries of an array whose dimensions have these sizes, and which stands at this place of the whole.
+fn gather(
+    it: Part,
+    sizes: &[usize],
+    at: &str,
+    out: &mut Vec<Value>,
+    read: &dyn Fn(Part) -> Result<Value, Error>,
+) -> Result<(), Error> {
+    let entries = it.entries(true)?;
+    let fits = entries.len() == sizes[0];
+    for (place, (_, part)) in entries.into_iter().enumerate() {
+        if sizes.len() == 1 {
+            out.push(read(part)?);
+        } else if part.sort() == "array" {
+            gather(part, &sizes[1..], &format!("{at}[{place}]"), out, read)?;
+        } else {
+            return Err(Error::new("22P02", NO_ARRAY).hint(format!("See the array element {at}[{place}] of")));
+        }
+    }
+    let detail = "Multidimensional arrays must have sub-arrays with matching dimensions.";
+    if fits { Ok(()) } else { Err(Error::new("22P02", "malformed JSON array").detail(detail)) }
 }
 
 /// The place in an array that a text names

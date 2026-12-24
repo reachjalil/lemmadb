@@ -159,6 +159,10 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
             (&name.text, from, columns)
         }
         From::Call(call, is_counted) => {
+            if on_json::record(&call.name).is_some() {
+                let message = "a column definition list is required for functions returning \"record\"";
+                return Err(Error::new("42601", message).at(call.name.at));
+            }
             let mut calls = Binder::new(&[], work, "functions in FROM").calls(call)?;
             // If there is only one column, an alias names it too, unless the function has a name for it.
             let name = &alias.filter(|_| calls.len() == 1).unwrap_or(&call.name).text;
@@ -169,6 +173,12 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
             calls.iter_mut().for_each(|it| plain(&mut it.exp));
             let calls = calls.into_iter().map(|it| it.exp).collect();
             (&call.name.text, Reads::Call(calls, *is_counted), columns)
+        }
+        From::Record(call, columns) => {
+            let (mut value, fields) = Binder::new(&[], work, "functions in FROM").records(call, columns)?;
+            plain(&mut value);
+            let columns = columns.iter().map(|(name, kind)| column(&name.text, *kind)).collect();
+            (&call.name.text, Reads::Records(value, fields), columns)
         }
         From::Query(select) | From::Lateral(select) => {
             let query = bind(work, select, false)?.0;
@@ -418,7 +428,7 @@ impl Tables {
             return alias.as_ref().map_or(Ok(()), |alias| self.hide(start, alias, names));
         }
         // It has a scope of its own, which knows what it uses of the sources before it and of the queries around.
-        let is_open = matches!(from, From::Lateral(_) | From::Call(..));
+        let is_open = matches!(from, From::Lateral(_) | From::Call(..) | From::Record(..));
         let (mut scope, before) = (Scope::default(), mem::take(&mut self.sources));
         *if is_open { &mut scope.sources } else { &mut scope.barred } = before;
         let ((own, from, mut columns), scope) = work.scoped(scope, |work| reads(work, from, alias.as_ref()))?;
@@ -447,7 +457,9 @@ impl Tables {
             work.meet_views(relation, schema, &mut source, names.len());
         }
         let label = match from {
-            Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) => labelled(own, name),
+            Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) | Reads::Records(..) => {
+                labelled(own, name)
+            }
             _ => source.shown().to_string(),
         };
         self.inputs.push(Input::new(from, label, first, kinds, scope.args));

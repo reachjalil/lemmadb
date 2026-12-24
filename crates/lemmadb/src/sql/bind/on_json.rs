@@ -69,6 +69,17 @@ pub fn ways(name: &str, count: usize) -> Vec<Way> {
     PARTS.iter().filter(|(name, ..)| *name == own).map(way).collect()
 }
 
+/// The type that a function takes which needs a list of columns, and what it does
+pub fn record(name: &Name) -> Option<(Type, Act)> {
+    Some(match &name.text[..] {
+        "json_to_record" => (Json, Act::Record),
+        "json_to_recordset" => (Json, Act::Records),
+        "jsonb_to_record" => (Jsonb, Act::Record),
+        "jsonb_to_recordset" => (Jsonb, Act::Records),
+        _ => return None,
+    })
+}
+
 /// The names of the columns that a function in FROM gives, if they aren't the function's own name
 pub fn columns(name: &str) -> &'static [&'static str] {
     match ways(name, 1).first() {
@@ -124,6 +135,29 @@ impl Binder<'_, '_> {
         let mut all = self.sources[self.hidden..].iter().chain(around);
         all.clone().find(|source| source.is(name)).is_some_and(|source| !source.is_value)
             && !all.any(|source| source.seen().any(|column| column.name == name.text))
+    }
+
+    /// `json_to_record(j) AS t (a int)` in FROM: what gives its objects, and what each column is of one
+    pub fn records(&mut self, call: &Call, columns: &[(Name, Type)]) -> Result<(Exp, Vec<Exp>), Error> {
+        let (name, at) = (&call.name, call.name.at);
+        let Some((kind, act)) = record(name) else {
+            // What is wrong with the call itself comes first.
+            self.calls(call)?;
+            let only = "a column definition list is only allowed for functions returning \"record\"";
+            return Err(Error::new("42601", only).at(columns[0].0.at));
+        };
+        let args = self.arguments(call)?;
+        let way = (vec![kind], kind, Op::Json(act, kind));
+        let (args, (.., op)) = self.choose(vec![way], &name.shown(), args, at)?;
+        let mut fields = Vec::new();
+        for (place, (name, to)) in columns.iter().enumerate() {
+            if columns[..place].iter().any(|(other, _)| other.text == name.text) {
+                return Err(Error::new("42701", format!("column name \"{}\" specified more than once", name.text)));
+            }
+            fields.push(Exp::Call(Op::OfJson(kind, *to), vec![Exp::Column(0), text(&name.text)]));
+        }
+        let value = Exp::Call(op, args);
+        Ok((if act.has_rows() { Exp::Call(Op::Rows, vec![value]) } else { value }, fields))
     }
 
     /// The columns of a function in FROM

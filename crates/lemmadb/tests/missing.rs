@@ -121,7 +121,6 @@ SELECT (WITH s AS (SELECT t.a) SELECT a FROM s) FROM t
 SELECT row_number() OVER () FROM t
 SELECT count(*) FROM t GROUP BY ()
 SELECT t.ctid FROM t
-SELECT * FROM generate_series(1, 2) AS (a int)
 SELECT generate_series(1, 2)
 SELECT unnest('{1}'::int[]) + 1 FROM t
 SELECT width_bucket(5, '{1,3}'::int[])

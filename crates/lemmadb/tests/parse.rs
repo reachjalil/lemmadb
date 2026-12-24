@@ -343,6 +343,7 @@ INSERT INTO t AS x (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = x.a + 1 RETU
 INSERT INTO t SELECT a FROM u ON CONFLICT (a, b) DO UPDATE SET a = excluded.a, b = DEFAULT WHERE t.a < 5 RETURNING a AS \"select\", t.*
 UPDATE t AS x SET a = a + 1, b = DEFAULT WHERE x.b IS NULL RETURNING a
 DELETE FROM t AS x WHERE a = $1 RETURNING *
+SELECT * FROM json_to_record($1) AS r (a integer, \"B\" character varying(3)[]), f() AS (c numeric(5,1))
 EXPLAIN SELECT DISTINCT a, count(*), sum(DISTINCT b) AS s FROM t AS x JOIN u ON x.a = u.a LEFT JOIN v ON true CROSS JOIN generate_series(1, 3) AS i WHERE a = 1 GROUP BY a, b HAVING count(*) > 1 ORDER BY a DESC NULLS LAST, 2 NULLS FIRST LIMIT 1 OFFSET 2
 SELECT DISTINCT ON (a, b + 1) c FROM t ORDER BY b + 1 DESC, a, c
 SELECT
@@ -505,7 +506,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
-        ("SELECT * FROM f(1) x (a int)", 24, "a list of columns with types"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
@@ -966,14 +966,19 @@ impl Random {
 
     fn source(&mut self, depth: usize) -> Source {
         let from = match self.below(12) {
-            0..4 => From::Call(Box::new(Call { filter: None, ..*self.call(1) }), self.flag()),
+            0..3 => From::Call(Box::new(Call { filter: None, ..*self.call(1) }), self.flag()),
+            3 => {
+                let columns = self.some(1, |random| (random.name(), random.kind()));
+                From::Record(Box::new(Call { filter: None, ..*self.call(1) }), columns)
+            }
             4 if self.flag() => From::Lateral(Box::new(self.select())),
             4 => From::Query(Box::new(self.select())),
             5 | 6 if depth > 0 => From::Joined(self.joins(1, depth - 1)),
             _ => From::Table(self.table_name()),
         };
         let alias = self.maybe(Random::name);
-        let columns = if alias.is_some() { self.some(0, Random::name) } else { Vec::new() };
+        let has_names = alias.is_some() && !matches!(from, From::Record(..));
+        let columns = if has_names { self.some(0, Random::name) } else { Vec::new() };
         Source { from, alias, columns }
     }
 

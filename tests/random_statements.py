@@ -1390,13 +1390,26 @@ class Writer:
         """The entries of a JSON in FROM"""
         value = self.safe("jsonb", 1)
         kind, ending, given = self.rng.choice([("json", "_text", "text"), ("jsonb", "_text", "text"), ("jsonb", "", "jsonb")])
-        if self.some(0.5):
+        if self.some(0.4):
             return f"{kind}_array_elements{ending}(('[]' || {value})::{kind}) {alias}", [("value", given)]
+        if self.some(0.4):
+            return self.records(alias)
         # Only one that is an object, or else a NULL
         value = f"CASE jsonb_typeof({value}) WHEN 'object' THEN {value} END::{kind}"
         if self.some(0.3):
             return f"{kind}_object_keys({value}) {alias}", [(alias, "text")]
         return f"{kind}_each{ending}({value}) {alias}", [("key", "text"), ("value", given)]
+
+    def records(self, alias):
+        """The rows of a JSON whose columns have types. All values of a column are of that type already."""
+        kind, kinds = self.rng.choice(["json", "jsonb"]), self.rng.choices([*NUMBERS, "text", "date", "boolean", "jsonb", *ARRAYS], k=2)
+        rows = [f"{kind}_build_object('v', {self.safe(kinds[0], 1)}, '{self.rng.choice('wx')}', {self.safe(kinds[1], 1)})"
+                for _ in range(self.rng.randint(1, 3))]
+        columns = list(zip("vw", kinds))
+        names = ", ".join(f"{name} {given}" for name, given in columns)
+        if self.some(0.3):
+            return f"{kind}_to_record({rows[0]}) AS {alias} ({names})", columns
+        return f"{kind}_to_recordset({kind}_build_array({', '.join(rows)})) AS {alias} ({names})", columns
 
     def source(self, table, alias):
         """A table, a subquery that gives some of its rows, or other rows of its kind. Its columns may get new names."""

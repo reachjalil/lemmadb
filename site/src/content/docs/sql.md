@@ -509,6 +509,12 @@ SELECT tag, count(*)
   GROUP BY tag ORDER BY tag;
 ```
 
+`json_to_recordset` gives the keys of each object as columns with types. So one parameter can bring any number of rows with several columns, as in `INSERT INTO city (name, people) SELECT * FROM json_to_recordset($1) AS new (name text, people integer)`:
+
+```sql run
+SELECT * FROM json_to_recordset('[{"name": "Bergen", "people": 291940}, {"name": "Molde"}]') AS new (name text, people integer);
+```
+
 `to_jsonb` makes a value out of any other one, `jsonb_build_object` out of keys and values in turns, and `jsonb_build_array` out of a list. `jsonb_agg` makes an array out of many rows, and `jsonb_object_agg` an object. All five are there for `json` too, with names such as `json_agg`. For these functions, and for `row_to_json`, the name of a table or a subquery is its whole row, an object with a value for each column:
 
 ```sql run
@@ -656,7 +662,8 @@ These give many rows, and only stand in `FROM`:
 | `unnest(array)`, `unnest(array, other)` and so on | The entries of the arrays, with a column for each array |
 | `jsonb_array_elements(j)`, `jsonb_array_elements_text(j)` | The entries of a [JSON](#json) array, as they are or as texts |
 | `jsonb_each(j)`, `jsonb_each_text(j)` | The pairs of a JSON object, in the columns `key` and `value` |
-| `jsonb_object_keys(j)` | The keys of a JSON object. All five are there for `json` too, such as `json_each` |
+| `jsonb_object_keys(j)` | The keys of a JSON object |
+| `jsonb_to_recordset(j) AS t (a integer, b text)`, `jsonb_to_record(j) AS …` | A row for each object in a JSON array, or for one object, with a column for each of these keys. These two and the ones above for JSON are there for `json` too, such as `json_each` |
 | `generate_subscripts(array, 1)` | The numbers that the entries of an array have. The second argument is the dimension, and with `true` behind it they come backwards |
 
 ## The catalog

@@ -443,6 +443,11 @@ impl Display for Source {
         match &self.from {
             From::Table(name) => name.fmt(out)?,
             From::Call(call, is_counted) => write!(out, "{call}{}", when(*is_counted, " WITH ORDINALITY"))?,
+            From::Record(call, columns) => {
+                let columns: Vec<String> = columns.iter().map(|(name, kind)| format!("{name} {kind}")).collect();
+                let alias = self.alias.as_ref().map_or(String::new(), |alias| format!(" {alias}"));
+                return write!(out, "{call} AS{alias}{}", tuple(&columns));
+            }
             From::Query(select) => write!(out, "({select})")?,
             From::Lateral(select) => write!(out, "LATERAL ({select})")?,
             From::Set(kind, is_all, parts) => {

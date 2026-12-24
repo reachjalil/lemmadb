@@ -1745,17 +1745,39 @@ impl Parser<'_> {
     /// Something in FROM with its alias
     fn named_source(&mut self, from: From) -> Parsed<Source> {
         self.without("tablesample")?;
-        if matches!(from, From::Call(..)) && self.is("as (") {
-            return self.refuse("a list of columns with types");
+        if let From::Call(call, is_counted) = from {
+            return self.named_call(call, is_counted);
         }
         let alias = self.alias()?;
-        let (is_call, is_list) = (matches!(from, From::Call(..)), alias.is_some() && self.is("("));
-        let one = |parser: &mut Self| {
-            let name = parser.name()?;
-            if is_call && !parser.is(",|)") { parser.refuse("a list of columns with types") } else { Ok(name) }
-        };
-        let columns = if is_list { self.tuple(one)? } else { Vec::new() };
+        let columns = if alias.is_some() && self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
         Ok(Source { from, alias, columns })
+    }
+
+    /// The same behind a call, where the columns can have types: `AS t (a, b)`, `AS t (a int, b text)`, `AS (a int)`
+    fn named_call(&mut self, call: Box<Call>, is_counted: bool) -> Parsed<Source> {
+        let has_types = self.is("as (") && self.eat("as");
+        let alias = if has_types { None } else { self.alias()? };
+        let (mut columns, mut kinds, mut is_first) = (Vec::new(), Vec::new(), true);
+        if self.is("(") && (alias.is_some() || has_types) {
+            columns = self.tuple(|parser| {
+                let name = parser.name()?;
+                // The first column says whether they have types.
+                if has_types || !kinds.is_empty() || mem::take(&mut is_first) && !parser.is(",|)") {
+                    kinds.push(parser.kind()?);
+                }
+                Ok(name)
+            })?;
+        }
+        if kinds.is_empty() {
+            return Ok(Source { from: From::Call(call, is_counted), alias, columns });
+        }
+        if is_counted {
+            let message = "WITH ORDINALITY cannot be used with a column definition list";
+            let hint = "Put the column definition list inside ROWS FROM().";
+            return Err(Error::new("42601", message).hint(hint).at(columns[0].at).into());
+        }
+        let from = From::Record(call, columns.into_iter().zip(kinds).collect());
+        Ok(Source { from, alias, columns: Vec::new() })
     }
 
     /// A call in FROM. An expression that only begins like one can't stand there.

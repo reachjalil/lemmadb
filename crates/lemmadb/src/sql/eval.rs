@@ -17,7 +17,7 @@ use super::system::Fact;
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, simple_pattern, translate};
 use super::types::array::Array;
 use super::types::interval::Interval;
-use super::types::json::{Kept, Node, write};
+use super::types::json::{Kept, Node, Part, write};
 use super::types::{
     Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment,
     number_in, numeric, to_float,
@@ -133,6 +133,8 @@ pub enum Op {
     Json(json::Act, Type),
     /// A value of this type as JSON
     ToJson(Type),
+    /// What stands at a key of a JSON of the first type, as a value of the second one
+    OfJson(Type, Type),
     /// What is put together from such texts, for one of the two types
     Made(json::Shape, Type),
     Concat,
@@ -443,6 +445,7 @@ impl Op {
             _ if args.iter().any(is_null) => Null,
             (Op::Json(act, kind), _) => act.call(kind, args, limits)?,
             (Op::ToJson(kind), [it]) => Text(write(kind, it, style).into()),
+            (Op::OfJson(kind, to), [Text(it), Text(key)]) => json::field(Part::of(kind, it)?, key, to, style)?,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,

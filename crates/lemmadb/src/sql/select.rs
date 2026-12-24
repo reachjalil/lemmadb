@@ -195,6 +195,8 @@ pub enum Reads {
     With(usize, bool),
     /// The calls of functions that stand side by side, and whether their rows get numbers
     Call(Vec<Exp>, bool),
+    /// A function that gives JSON objects, and what each column of its rows is of one
+    Records(Exp, Vec<Exp>),
     /// A subquery
     Query(Box<Query>),
     /// The queries that UNION, INTERSECT or EXCEPT puts together, and whether it has ALL
@@ -210,6 +212,7 @@ impl Reads {
             // A recursive query has other rows in each round, as if they were random.
             Reads::With(_, is_last) => *is_last && test(&Exp::Call(Op::Random, Vec::new())),
             Reads::Call(calls, _) => calls.iter().any(|call| call.has(&test)),
+            Reads::Records(call, _) => call.has(&test),
             Reads::Query(query) => query.has(test),
             Reads::Set(_, _, parts) => parts.iter().any(|part| part.query.has(test)),
             Reads::Values(rows) => rows.iter().flatten().any(|exp| exp.has(&test)),
@@ -1174,6 +1177,10 @@ impl Work<'_> {
             Reads::Call(calls, is_counted) => {
                 scan("Function");
                 return self.called(calls, *is_counted, uses, &alone(), most);
+            }
+            Reads::Records(call, fields) => {
+                scan("Function");
+                self.given(uses, || each_value(call, self)?.map(|it| self.values(&vec![it], fields)).collect())
             }
             Reads::With(at, is_last) => {
                 let rows = self.read_with(*at, *is_last, &alone(), most)?;

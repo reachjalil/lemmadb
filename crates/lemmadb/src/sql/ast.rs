@@ -494,7 +494,9 @@ impl Join {
         }
         match &mut self.source.from {
             From::Table(_) => {}
-            From::Call(call, _) => call.args.iter_mut().for_each(|arg| arg.each_inside(show)),
+            From::Call(call, _) | From::Record(call, _) => {
+                call.args.iter_mut().for_each(|arg| arg.each_inside(show));
+            }
             From::Query(select) | From::Lateral(select) => select.each(show),
             From::Set(_, _, selects) => selects.iter_mut().for_each(|select| select.each(show)),
             From::Values(rows) => rows.iter_mut().flatten().for_each(|expr| expr.each_inside(show)),
@@ -547,6 +549,8 @@ pub enum From {
     Table(Name),
     /// `generate_series(1, 10)`, or any other function. The flag is for WITH ORDINALITY.
     Call(Box<Call>, bool),
+    /// `json_to_record(j)` and the like, whose columns and their types stand behind the alias
+    Record(Box<Call>, Vec<(Name, Type)>),
     /// `(SELECT ...)`
     Query(Box<Select>),
     /// `LATERAL (SELECT ...)`, which can use the columns of what stands before it. A function can too, without the word.
