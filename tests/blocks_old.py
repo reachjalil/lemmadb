@@ -309,7 +309,7 @@ def file_system(program, number, kind):
     """Plays all histories on this file system, and the last one without each of its flushes. Gives what is wrong."""
     with tempfile.TemporaryDirectory() as home:
         ENVIRONMENT.update({name: f"{home}/{name}" for name in ("LD_PRELOAD", "FLUSHES", "KILL")})
-        run(["cc", "-shared", "-fPIC", "-o", ENVIRONMENT["LD_PRELOAD"], Path(__file__).parent / "leave_out.c"])
+        run(["cc", "-shared", "-fPIC", "-o", ENVIRONMENT["LD_PRELOAD"], Path(__file__).parent / "leave_out_old.c"])
         disk, failed = Disk(number, kind, Path(tempfile.mkdtemp(dir=home))), []
         for history in HISTORIES:
             tried, wrong, calls, _ = play(disk, program, history)
