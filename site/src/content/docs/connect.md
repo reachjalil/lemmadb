@@ -292,7 +292,7 @@ Later on the same day, all of these ran again with LemmaDB's source, in the same
 
 | Tool | What else it can do with the source | What is still refused |
 |---|---|---|
-| Prisma 6 and 7 | A `DateTime` doesn't need `@db.Timestamptz` | `migrate`, `db push` and `db pull`. A cursor over a key of two columns, and in version 6 `updateMany` with such a key |
+| Prisma 6 and 7 | `migrate deploy`, `migrate status` and `migrate reset`, with migrations that `migrate dev` has written on a PostgreSQL. A `DateTime` doesn't need `@db.Timestamptz` | `migrate dev`, `db push` and `db pull`. A cursor over a key of two columns, and in version 6 `updateMany` with such a key |
 | Prisma 8 | `include()` | `db init`, `db update` and `db migrate` |
 | Drizzle | `with:` in `db.query`, `migrate()` with `migrationsSchema: "public"`, and `drizzle-kit migrate` with `migrations: { schema: "public" }` | `push`, `pull`, and `update().from()` |
 | TypeORM | `typeorm schema:drop` | `synchronize` and migrations |

@@ -845,7 +845,7 @@ Each of these is refused by name:
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it. `FOR SHARE`, `FOR NO KEY UPDATE` and `SKIP LOCKED` are missing too |
-| `LOCK TABLE city`, `SELECT pg_advisory_lock(1)` | A table with one row for each such lock, and an `UPDATE` of that row. It is locked until the transaction ends |
+| `LOCK TABLE city` | `SELECT pg_advisory_xact_lock(1)`, at the beginning of each transaction that needs the table for itself. This [lock](#advisory-locks) lasts until the transaction ends, and only stops those that ask for the same number |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)`. The same goes for `DELETE FROM city USING country` |
 | `UPDATE city SET (name, people) = ('Rome', 1)` | `SET name = 'Rome', people = 1` |
 | `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
