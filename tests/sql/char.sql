@@ -47,6 +47,7 @@ SELECT id FROM flight WHERE airport IN ('XY', 'BER ') OR airport > 'x' ORDER BY 
 -- Several values in a list get one type first, and the left side decides which. Columns are compared one by one.
 SELECT 'a'::char(3) IN ('a '::text, 'b'::text), 'a '::text IN ('a'::char(3), 'b'::char(3)), 'a '::varchar IN ('a'::char(3), 'b'::char(3)), 'a '::text IN ('a', 'a'::char(3)), 'a'::char(3) NOT IN ('b', 'a '::varchar);
 SELECT id, airport IN (remark, 'q'::text), airport IN (remark, code), remark IN (airport, 'xy '), airport IN ('BER '::text, 'xy  '::text, remark) FROM flight ORDER BY id;
+SELECT id, 'xy' IN (airport, 'xy '), 'xy' NOT IN ('xy ', remark, airport) FROM flight ORDER BY id;
 SELECT 'a'::char(3) = 5;
 SELECT 'a'::char(3) + 1;
 SELECT -'a'::char(3);

@@ -136,6 +136,8 @@ of those before it, from 0.1.0 on.
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
 - **A text in the place of an operator**, as in `SELECT true 'and' false`, is an error, as in PostgreSQL. Until now such
   an `and` or `or` kept a processor core busy without end, and no time limit stopped it.
+- **A value in quotes in front of `IN`**: `'07' IN (n, '7')` with an integer `n` is true only where `n` is 7, as in
+  PostgreSQL, since `'07'` and `'7'` are two texts. Until now they were compared as integers, and every row had it true.
 - **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
   after the next start another row could get the same numbers. A server that can't write its log ends at once, also if

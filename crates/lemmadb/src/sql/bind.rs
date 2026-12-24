@@ -1449,33 +1449,27 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
     }
 
-    /// `x IN (a, b)`. PostgreSQL gives two or more values without a column one type, and compares each of the others on
-    /// its own. That only makes a difference if one is a parameter or a float, or a char(n) beside another text.
+    /// `x IN (a, b)`. As in PostgreSQL, two or more values without a column get one type and come first, and each of the
+    /// others is compared on its own. So if n is 2, `'01' IN (n, '1')` is false, since what has no type is a text there.
     fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
-        let has = |is: fn(Type) -> bool| args.iter().any(|arg| is(arg.kind));
-        let are = |is: fn(Type) -> bool| args.iter().all(|arg| arg.kind == Unknown || is(arg.kind));
-        let has_char =
-            has(|kind| matches!(kind, Char(_))) && has(|kind| matches!(kind, Text | Varchar(_) | Type::Name));
-        let has_param = args.iter().any(|arg| arg.kind == Unknown && matches!(arg.exp, Exp::Param(_)));
-        if !(has(Type::is_float) && are(Type::is_number) || has_char && are(Type::is_text) || has_param) {
-            return Ok(one_of(self.alike(args, operator, at)?.0));
-        }
         let first = args.remove(0);
         let is_column = |part: &Exp| matches!(part, Exp::Column(_));
-        let has_column = |part: &Exp| match part {
+        let is_in_it = |part: &Exp| match part {
             Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
             _ => is_column(part),
         };
-        let (columns, values): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| arg.exp.has(&has_column));
-        let mut groups: Vec<_> = columns.into_iter().map(|column| vec![column]).collect();
-        match same_kind(iter::once(&first).chain(&values), "IN") {
-            // PostgreSQL would make an array of the values, and it has none of arrays.
-            Ok(kind) if values.len() > 1 && kind.element().is_none() => {
-                let values = values.into_iter().map(|value| self.convert(value, kind));
-                groups.insert(0, values.collect::<Result<_, _>>()?);
-            }
-            _ => groups.extend(values.into_iter().map(|value| vec![value])),
+        let has_column = |arg: &Typed| arg.exp.has(&is_in_it);
+        let values: Vec<_> = iter::once(&first).chain(args.iter().filter(|arg| !has_column(arg))).collect();
+        // PostgreSQL makes an array of the values, and it has none of arrays.
+        let is_array = |kind: &Type| values.len() > 2 && kind.element().is_none();
+        let mut groups = vec![];
+        if let Some(kind) = same_kind(values.iter().copied(), "IN").ok().filter(is_array) {
+            let (columns, values): (Vec<_>, Vec<_>) = args.into_iter().partition(has_column);
+            let values = values.into_iter().map(|value| self.convert(value, kind));
+            groups.push(values.collect::<Result<_, _>>()?);
+            args = columns;
         }
+        groups.extend(args.into_iter().map(|arg| vec![arg]));
         let tests = groups.into_iter().map(|mut group| {
             group.insert(0, self.copy(&first)?);
             Ok(one_of(self.alike(group, operator, at)?.0))
