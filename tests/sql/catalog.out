@@ -950,6 +950,31 @@ SELECT name, comment FROM pg_available_extensions() WHERE name = 'plpgsql';
  plpgsql | PL/pgSQL procedural language
 (1 row)
 
+-- The columns of a key are in its own order, and not in that of the table.
+CREATE TABLE turned (a int, b int, c int, PRIMARY KEY (c, a), UNIQUE (b, a));
+SELECT conname, conkey, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'turned'::regclass AND contype <> 'n' ORDER BY 1;
+    conname     | conkey | pg_get_constraintdef 
+----------------+--------+----------------------
+ turned_b_a_key | {2,1}  | UNIQUE (b, a)
+ turned_pkey    | {3,1}  | PRIMARY KEY (c, a)
+(2 rows)
+
+SELECT indexrelid::regclass::text, indkey FROM pg_index WHERE indrelid = 'turned'::regclass ORDER BY 1;
+   indexrelid   | indkey 
+----------------+--------
+ turned_b_a_key | 2 1
+ turned_pkey    | 3 1
+(2 rows)
+
+SELECT constraint_name, column_name, ordinal_position FROM information_schema.key_column_usage WHERE table_name = 'turned' ORDER BY 1, 3;
+ constraint_name | column_name | ordinal_position 
+-----------------+-------------+------------------
+ turned_b_a_key  | b           |                1
+ turned_b_a_key  | a           |                2
+ turned_pkey     | c           |                1
+ turned_pkey     | a           |                2
+(4 rows)
+
 -- Its types beside others
 SELECT max('pg_class'::regclass), pg_typeof(min('int4'::regtype)), max('a'::name), max('a'::"char");
  max  | pg_typeof | max | max 

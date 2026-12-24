@@ -222,6 +222,12 @@ SELECT pg_get_function_result(1), pg_get_function_arguments(1), pg_get_function_
   pg_function_is_visible(42), pg_get_statisticsobjdef_columns(1);
 SELECT * FROM pg_available_extensions WHERE name = 'plpgsql';
 SELECT name, comment FROM pg_available_extensions() WHERE name = 'plpgsql';
+-- The columns of a key are in its own order, and not in that of the table.
+CREATE TABLE turned (a int, b int, c int, PRIMARY KEY (c, a), UNIQUE (b, a));
+SELECT conname, conkey, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'turned'::regclass AND contype <> 'n' ORDER BY 1;
+SELECT indexrelid::regclass::text, indkey FROM pg_index WHERE indrelid = 'turned'::regclass ORDER BY 1;
+SELECT constraint_name, column_name, ordinal_position FROM information_schema.key_column_usage WHERE table_name = 'turned' ORDER BY 1, 3;
+
 -- Its types beside others
 SELECT max('pg_class'::regclass), pg_typeof(min('int4'::regtype)), max('a'::name), max('a'::"char");
 SELECT coalesce('a'::"char", 'b'), 'a'::"char" || 'b', 'a'::"char" = 'a'::text, '1 2'::int2vector::int[];

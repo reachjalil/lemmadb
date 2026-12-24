@@ -94,6 +94,9 @@ SETTINGS = {
     "shop.customer": ["7", "'it''s'", "Ada", "DEFAULT"],
     "shop.town": ["''", "'é \"x\"'", "DEFAULT"],
 }
+# The columns of a key in its own order. Their numbers aren't the same after DROP COLUMN.
+KEY = """ARRAY(SELECT attname FROM unnest({}) WITH ORDINALITY k (number, place)
+    JOIN pg_attribute ON attrelid = {} AND attnum = number ORDER BY place)"""
 # Questions about all tables, as tools ask them
 CATALOG = [
     # PostgreSQL keeps the old name of a column in the rows of its indexes, and has no number of dimensions, `attndims`, for an
@@ -104,10 +107,12 @@ CATALOG = [
     FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
     WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
     AND (c.relkind <> 'i' OR a.atttypid NOT IN ('name'::regtype, 2275))""",
-    """SELECT i.relname, i.oid::regclass::text, x.indrelid::regclass::text, x.indisunique, x.indisprimary, x.indnkeyatts,
-    x.indoption, x.indclass, x.indcollation, pg_get_indexdef(i.oid), pg_get_indexdef(i.oid, 1, true)
+    f"""SELECT i.relname, i.oid::regclass::text, x.indrelid::regclass::text, x.indisunique, x.indisprimary, x.indnkeyatts,
+    x.indoption, x.indclass, x.indcollation, {KEY.format("indkey", "indrelid")}, pg_get_indexdef(i.oid),
+    pg_get_indexdef(i.oid, 1, true)
     FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid WHERE i.relnamespace = 'public'::regnamespace""",
-    """SELECT c.relname, CASE WHEN contype <> 'n' THEN conname END, contype, cardinality(conkey), conindid::regclass::text,
+    f"""SELECT c.relname, CASE WHEN contype <> 'n' THEN conname END, contype, conindid::regclass::text,
+    CASE WHEN contype <> 'c' THEN {KEY.format("conkey", "conrelid")} END, cardinality(conkey),
     CASE WHEN contype <> 'c' THEN pg_get_constraintdef(o.oid) END
     FROM pg_constraint o LEFT JOIN pg_class c ON c.oid = o.conrelid WHERE connamespace = 'public'::regnamespace""",
     """SELECT t.oid, t.typname, t.typlen, t.typelem, t.typarray, t.typinput, t.typcategory, e.typname
@@ -122,7 +127,8 @@ CATALOG = [
     """SELECT table_name, column_name, is_nullable, data_type, udt_name, character_maximum_length, numeric_precision,
     numeric_scale, datetime_precision, identity_generation, identity_start, identity_increment, identity_maximum, identity_minimum
     FROM information_schema.columns WHERE table_schema = 'public'""",
-    """SELECT c.table_name, c.constraint_name, constraint_type, column_name FROM information_schema.table_constraints c
+    """SELECT c.table_name, c.constraint_name, constraint_type, column_name, ordinal_position
+    FROM information_schema.table_constraints c
     LEFT JOIN information_schema.key_column_usage k ON k.constraint_name = c.constraint_name AND k.table_name = c.table_name
     WHERE c.table_schema = 'public' AND constraint_type <> 'CHECK'""",
     "SELECT * FROM information_schema.sequences WHERE sequence_schema = 'public'",
