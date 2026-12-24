@@ -54,6 +54,11 @@ SELECT 1 < 2, 1 <= 1, 1 > 2, 2 >= 3, 1 <> 1, 1 != 2;
 SELECT 5 BETWEEN 1 AND 5, 5 BETWEEN 5 AND 1, 5 NOT BETWEEN 1 AND 4;
 SELECT 3 IN (1, 2, 3), 3 NOT IN (1, 2, 3), 'b' IN ('a', 'b');
 SELECT id FROM ratio WHERE up IN (10, -9) ORDER BY id;
+-- Two values without a type are texts to each other. Beside a column, one is what the column is.
+SELECT id, '07' IN (up, '7'), '07' NOT IN ('7', up, '8'), '07' IN ('seven', up) FROM ratio ORDER BY id;
+-- A list ends at the first value that is equal. Two or more without a column come before all others.
+SELECT id, 10 IN (10, up / down), 10 IN (up / down, 10, 11) FROM ratio ORDER BY id;
+SELECT id, 10 IN (up / down, id) FROM ratio ORDER BY id;
 
 -- The type of an expression with several branches is the one that all of them fit in.
 SELECT coalesce(NULL, 1::smallint, 2::bigint), CASE WHEN true THEN 1 ELSE 2.5::double precision END;

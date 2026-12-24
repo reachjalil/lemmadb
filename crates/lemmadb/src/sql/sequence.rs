@@ -512,6 +512,11 @@ impl Work<'_> {
         if args.iter().any(is_null) {
             return Ok(Value::Null);
         }
+        // EXPLAIN only shows how it would be done.
+        if matches!(ask, Ask::Next | Ask::Set) && self.plan.borrow().is_none() {
+            let what = if ask == Ask::Next { "nextval()" } else { "setval()" };
+            self.context.settings.borrow().check_writes(what)?;
+        }
         let [Value::Int(place), more @ ..] = args else { return Err(internal("a sequence has no place")) };
         let mut given = self.known.given.borrow_mut();
         let undefined = |what: &str| Error::new("55000", format!("{what} is not yet defined in this session"));

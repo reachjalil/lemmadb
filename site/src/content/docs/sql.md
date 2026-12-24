@@ -315,7 +315,7 @@ What a view uses can't be dropped, and the error names the view. With `CASCADE`,
 
 A condition about a view works as if it stood in there, as it does for a query in `FROM`, so an index of the table helps with it. A view with `GROUP BY`, `DISTINCT`, `LIMIT` or `UNION` runs to its end first. So put the condition into such a view if its table is large.
 
-Nobody can write to a view, and `INSERT`, `UPDATE` and `DELETE` are errors. In PostgreSQL, those for a simple view change the rows of its table. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
+Nobody can write to a view, and `INSERT`, `UPDATE` and `DELETE` are errors. In PostgreSQL, those for a simple view change the rows of its table. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. If only a schema tells two entries of `FROM` apart, as `public.city` and `country AS city`, give one of them another alias. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
 ## Transactions
 
@@ -354,6 +354,16 @@ COMMIT;
 ```
 
 That goes for rows, tables, indexes and settings, and whoever waited for one of them goes on at once. `RELEASE` keeps the changes and only forgets the savepoint, as `COMMIT` does with all of them. Names can repeat, and then the last one counts.
+
+`BEGIN READ ONLY` begins a transaction in which nothing can write. `INSERT`, `CREATE TABLE`, `nextval` and all others that would do so fail with `25006`:
+
+```sql run
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT count(*) > 0 AS any_cities FROM city;
+COMMIT;
+```
+
+`SET TRANSACTION READ ONLY` says the same about a transaction that is open, and `SET default_transaction_read_only = on` about every transaction of the session that isn't begun with `READ WRITE`. That guards against mistakes, and makes nothing faster. `DEFERRABLE` can stand there too. It is about `SERIALIZABLE`, so it changes nothing.
 
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
@@ -548,7 +558,7 @@ SELECT name, (SELECT json_agg(x ORDER BY x.people)
 
 A row that an outer join lacks is `NULL`. LemmaDB knows it by the primary key, so on that side of the join it refuses the whole row of something that has none.
 
-A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger is an error (`54001`, `54000`). An index can't hold a `jsonb`, and doesn't help with these operators.
+A value can be 1,000 levels deep. A `jsonb` can have 64 MiB, and its numbers 67 million digits together. What is larger is an error (`54001`, `54000`). An index can't hold a `jsonb`, and doesn't help with these operators.
 
 ## Functions
 
@@ -703,9 +713,21 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` is empty, although there are functions. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
+These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
 
-`information_schema` is missing, and so are some tables of `pg_catalog`, such as `pg_roles` and `pg_settings`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
+`information_schema` has the same in the words of the SQL standard, which other databases have too:
+
+```sql run
+SELECT column_name, data_type, is_nullable, column_default
+FROM information_schema.columns WHERE table_name = 'city'
+ORDER BY ordinal_position;
+```
+
+Its views are `tables`, `columns`, `schemata`, `sequences`, `table_constraints`, `check_constraints`, `referential_constraints`, `key_column_usage`, `constraint_column_usage`, `constraint_table_usage`, `table_privileges`, `column_privileges`, `role_table_grants`, `role_column_grants`, `views`, `triggers`, `routines` and `information_schema_catalog_name`. As in PostgreSQL, they list the catalog's own tables too, so a query should say `table_schema = 'public'`.
+
+Some tables of `pg_catalog` are missing, such as `pg_roles` and `pg_settings`, and some views of `information_schema`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
+
+An answer says for each of its columns which column of which table it is, by the numbers that both have here, so a driver can ask more about it. An expression has none.
 
 A name gives the number of a table with `'city'::regclass`, and a number gives the name with `number::regclass`. `regtype`, `regnamespace`, `regrole` and `regproc` do the same for types, schemas, users and functions. A table can't have a column of these types, but `oid`, `name` and `"char"` are types like any other.
 
@@ -727,6 +749,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | Setting | What it takes |
 |---|---|
 | `transaction_isolation`, `default_transaction_isolation` | `read committed`, `repeatable read` and `read uncommitted` |
+| `transaction_read_only`, `default_transaction_read_only` | `on` and `off` |
 | `application_name` | Anything. Nothing depends on it. Letters outside of ASCII are written out as `\xc3`, as in PostgreSQL |
 | `search_path` | `public`, `pg_catalog`, `"$user"` and `''`, in any order. Without `public`, a table is only found if its schema is in front of its name, as in `public.city` |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
@@ -845,7 +868,7 @@ Each of these is refused by name:
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it. `FOR SHARE`, `FOR NO KEY UPDATE` and `SKIP LOCKED` are missing too |
-| `LOCK TABLE city`, `SELECT pg_advisory_lock(1)` | A table with one row for each such lock, and an `UPDATE` of that row. It is locked until the transaction ends |
+| `LOCK TABLE city` | `SELECT pg_advisory_xact_lock(1)`, at the beginning of each transaction that needs the table for itself. This [lock](#advisory-locks) lasts until the transaction ends, and only stops those that ask for the same number |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)`. The same goes for `DELETE FROM city USING country` |
 | `UPDATE city SET (name, people) = ('Rome', 1)` | `SET name = 'Rome', people = 1` |
 | `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
@@ -872,8 +895,7 @@ Each of these is refused by name:
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
-| `SELECT * FROM information_schema.tables` | `SELECT * FROM pg_tables` |
-| `BEGIN READ ONLY` | `BEGIN` |
+| `SELECT rolname FROM pg_roles` | `SELECT current_user`, since there is one user |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
 | `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
 | `SELECT current_role`, `SELECT user` | `SELECT current_user` |
@@ -918,9 +940,11 @@ These run, and do something else than in PostgreSQL:
 | `CLOSE ALL`, or `DISCARD` with `TEMP`, `PLANS` or `SEQUENCES`, at the beginning of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
 | The number of a table, an index or a constraint in the catalog, its `oid` | Is the next free one, and stays the same after a `RENAME` | Follows from the name. So it is the same after a restart, a `VACUUM` or an `ALTER TABLE`, and also if a table is dropped and made again. A `RENAME` gives another one |
 | A column that was renamed, in the rows of `pg_attribute` for its indexes | Still has the old name there | Has the new one |
+| The numbers of columns, `attnum` and `ordinal_position`, once one before them was dropped | Leave out the number of the one that is gone | Go on without a gap |
 | How many dimensions a column's array has in the catalog, its `attndims` | As many as its definition says, such as 2 for `int[][]`, and 0 in a table that is made with `AS` | Always 1. Neither database lets that decide what the column can keep |
 | A `CHECK` in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric` |
-| The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)` |
+| The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)`. If somebody runs that text again after the table has got another column, a `*` in it means that one too |
+| `is_updatable` and `is_insertable_into` for a simple view, in `information_schema` | `YES` | `NO`, since nobody can write to a view |
 | `CREATE OR REPLACE VIEW` with a query that reads the view itself, also through others | Works, and then every query of the view fails with `42P17` | Fails with `42P17` |
 | Whom a table belongs to, in the catalog | The user who made it | Whoever asks |
 | A `SELECT` from a table of the catalog that LemmaDB lacks, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for some words behind which somebody presses Tab |

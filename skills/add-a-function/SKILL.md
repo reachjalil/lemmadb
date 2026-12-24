@@ -26,13 +26,14 @@ python3 tests/compare.py text --program target/debug/lemmadb      # shows where 
    its result, and an operation. One line for each signature that PostgreSQL has. Those that you leave out get
    `Op::Missing`, or LemmaDB says that there is no such function. The rules that choose among several signatures are
    PostgreSQL's and are there already.
-   A function of one number or two goes into `MATH` below it, with all types that it takes, and one on arrays into
-   `ON_ARRAYS`.
+   A function of one number or two goes into `MATH` below it, with all types that it takes, one on arrays into
+   `ON_ARRAYS`, and one that `json` and `jsonb` both have into `PARTS` in `sql/bind/on_json.rs`.
 4. **Do the work** in `crates/lemmadb/src/sql/eval.rs`: a new `Op`, and an arm in `apply`, or in `on_text` if its first
    argument is a text. What takes more than a few lines has a function in the file that fits, as `translate` does in
    `sql/text.rs`. One of `MATH` gets a new `Math` instead, and an arm in `call` in `sql/types/float.rs` or
-   `sql/types/numeric.rs`, and one on arrays an `Act` in `sql/arrays.rs`. It gets values of the types that you named. If
-   an argument is NULL, so is the result: a line in `apply` sees to that, and only the arms above it get a NULL.
+   `sql/types/numeric.rs`, one on arrays an `Act` in `sql/arrays.rs`, and one on JSON an `Act` in `sql/json.rs`. It gets
+   values of the types that you named. If an argument is NULL, so is the result: a line in `apply` sees to that, and only
+   the arms above it get a NULL.
 5. **Tell others**: give it a line in the table of functions in `site/src/content/docs/sql.md`, whose examples `./check`
    tries, and a word in `CHANGELOG.md`. Random questions use it once `tests/random_statements.py` has it, in `safe` if it
    can't fail and otherwise in `risky`.

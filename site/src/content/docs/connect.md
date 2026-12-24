@@ -58,7 +58,7 @@ Any user name will do. Nobody looks at it, and `current_user` gives it back. The
 
 What `psql` does by itself works: files with `-f`, variables, `\gset`, `\if`, `\x`, `\bind`, `\watch` and every format of its output. The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
 
-`\d`, `\dt` and `\di` list your tables and indexes. With the name of a table, `\d item` doesn't work yet, and neither do `\l`, `\du`, `\df`, `\dx` and `\dp`, since they ask for more of the catalog than LemmaDB has. Nor does `\copy`, since `COPY` is missing. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
+`\d`, `\dt`, `\di`, `\ds` and `\dv` list your tables, indexes, sequences and views. `\d` also shows a sequence or a view that you name, and `\sv` the query of a view. With the name of a table, `\d item` doesn't work yet, and neither do `\l`, `\du`, `\df`, `\dx` and `\dp`, since they ask for more of the catalog than LemmaDB has. Nor does `\copy`, since `COPY` is missing. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
 ## Tables from PostgreSQL
 
@@ -206,7 +206,7 @@ The top four in this table are those of our tests, which run with each change. A
 
 `pg` for Ruby worked too, on an earlier day, but we didn't write down its version.
 
-Through none of them can you begin a read-only transaction, or use `COPY` and `LISTEN`. In 0.2.0 you can't begin a transaction inside of another or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
+Through none of them can you use `COPY` and `LISTEN`. In 0.2.0 you can't begin a read-only transaction, begin one inside of another, or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
 
 ## With an ORM or another tool
 
@@ -234,7 +234,7 @@ These parts of PostgreSQL are missing in 0.2.0. The one that stopped the most to
 
 LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 
-- Most of [the catalog](/docs/sql#the-catalog), such as `pg_class`, `pg_attribute` and `pg_type`. `information_schema` and a part of `pg_catalog` are still missing.
+- Most of [the catalog](/docs/sql#the-catalog): `pg_class`, `pg_attribute`, `pg_type` and others of `pg_catalog`, and the views of `information_schema` that most tools read.
 - Arrays: a list as one parameter, as in `= ANY ($1)` and `unnest($1)`, and columns that hold lists.
 - [`json` and `jsonb`](/docs/sql#json): columns, their operators, and the functions that make JSON of a row or a group, or take it apart.
 - `LIKE … ESCAPE`. Because it was missing, the tables below say that `like`, `contains` or `startsWith` is refused.
@@ -243,6 +243,7 @@ LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 - Intervals, as in `now() - interval '1 day'`, and `time`, a time of day.
 - Dates in other forms than `2026-12-23`, such as `20261223`, `23 Dec 2026`, and one with a zone behind it, as JDBC's `setDate` sends it.
 - Savepoints, which most libraries use for a transaction inside of another. `psql` sends them if your `.psqlrc` sets `ON_ERROR_ROLLBACK`. In 0.2.0 a transaction fails with that, and `psql -X`, which doesn't read that file, helps.
+- Read-only transactions, as Go's `sql.TxOptions{ReadOnly: true}` and Java's `setReadOnly(true)` begin them.
 - [Advisory locks](/docs/sql#advisory-locks), which tools that change a schema take first, so that two of them never do it at once.
 - After an `ALTER TABLE`, the error by which `asyncpg` and other drivers know that they have to prepare a statement again.
 - A [time zone](/docs/sql#time-zones) for each session, which is the one that its client asks for, and `AT TIME ZONE`.
@@ -292,7 +293,7 @@ Later on the same day, all of these ran again with LemmaDB's source, in the same
 
 | Tool | What else it can do with the source | What is still refused |
 |---|---|---|
-| Prisma 6 and 7 | A `DateTime` doesn't need `@db.Timestamptz` | `migrate`, `db push` and `db pull`. A cursor over a key of two columns, and in version 6 `updateMany` with such a key |
+| Prisma 6 and 7 | `migrate deploy`, `migrate status` and `migrate reset`, with migrations that `migrate dev` has written on a PostgreSQL. A `DateTime` doesn't need `@db.Timestamptz` | `migrate dev`, `db push` and `db pull`. A cursor over a key of two columns, and in version 6 `updateMany` with such a key |
 | Prisma 8 | `include()` | `db init`, `db update` and `db migrate` |
 | Drizzle | `with:` in `db.query`, `migrate()` with `migrationsSchema: "public"`, and `drizzle-kit migrate` with `migrations: { schema: "public" }` | `push`, `pull`, and `update().from()` |
 | TypeORM | `typeorm schema:drop` | `synchronize` and migrations |

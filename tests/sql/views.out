@@ -674,6 +674,72 @@ SELECT to_jsonb(papers) FROM papers ORDER BY name;
 (2 rows)
 
 DROP VIEW papers;
+-- A schema says which table is meant, unless that has an alias.
+CREATE TABLE near (id int);
+CREATE TABLE far (id int);
+INSERT INTO near VALUES (1), (2);
+INSERT INTO far VALUES (3);
+CREATE VIEW one_name AS SELECT public.near.*, (SELECT public.near.id + public.far.id FROM far) AS both_of_them FROM near;
+SELECT * FROM one_name ORDER BY 1;
+ id | both_of_them 
+----+--------------
+  1 |            4
+  2 |            5
+(2 rows)
+
+CREATE VIEW one_name AS SELECT public.near.id FROM near AS near;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "near"
+LINE 1: CREATE VIEW one_name AS SELECT public.near.id FROM near AS n...
+                                       ^
+DETAIL:  There is an entry for table "near", but it cannot be referenced from this part of the query.
+CREATE VIEW one_name AS SELECT public.near.id FROM far AS near;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "near"
+LINE 1: CREATE VIEW one_name AS SELECT public.near.id FROM far AS ne...
+                                       ^
+DETAIL:  There is an entry for table "near", but it cannot be referenced from this part of the query.
+CREATE VIEW one_name AS SELECT public.far.* FROM near;
+ERROR:  42P01: missing FROM-clause entry for table "far"
+LINE 1: CREATE VIEW one_name AS SELECT public.far.* FROM near;
+                                       ^
+DROP TABLE near, far CASCADE;
+NOTICE:  00000: drop cascades to view one_name
+-- A key on a column that came later
+CREATE TABLE grown (a int, b int);
+INSERT INTO grown VALUES (1, 2), (1, 3), (2, 4);
+CREATE VIEW counted AS SELECT a, count(*) FROM grown GROUP BY a;
+ALTER TABLE grown ADD id serial PRIMARY KEY;
+SELECT * FROM counted ORDER BY a;
+ a | count 
+---+-------
+ 1 |     2
+ 2 |     1
+(2 rows)
+
+CREATE VIEW by_key AS SELECT id, a, b, count(*) FROM grown GROUP BY id;
+SELECT * FROM by_key ORDER BY id;
+ id | a | b | count 
+----+---+---+-------
+  1 | 1 | 2 |     1
+  2 | 1 | 3 |     1
+  3 | 2 | 4 |     1
+(3 rows)
+
+ALTER TABLE grown DROP CONSTRAINT grown_pkey;
+ERROR:  2BP01: cannot drop constraint grown_pkey on table grown because other objects depend on it
+DETAIL:  view by_key depends on constraint grown_pkey on table grown
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE grown DROP CONSTRAINT grown_pkey CASCADE;
+NOTICE:  00000: drop cascades to view by_key
+ALTER TABLE grown ADD PRIMARY KEY (id, b);
+SELECT * FROM counted ORDER BY a;
+ a | count 
+---+-------
+ 1 |     2
+ 2 |     1
+(2 rows)
+
+DROP TABLE grown CASCADE;
+NOTICE:  00000: drop cascades to view counted
 -- Nobody writes to these.
 CREATE VIEW v1 AS SELECT DISTINCT id FROM t;
 CREATE VIEW v2 AS SELECT id, count(*) FROM t GROUP BY id;

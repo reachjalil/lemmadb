@@ -1911,6 +1911,18 @@ fn a_writer_waits_for_a_drop() {
     assert_eq!(kind, Ok("text".to_string()));
 }
 
+/// So its queries read the new table too, and not the one that was there when it came.
+#[test]
+fn a_writer_waits_before_its_with() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let anew = "CREATE TABLE account (name text, id int); INSERT INTO account VALUES ('Ada', 7)";
+    run(&mut me, &format!("BEGIN; DROP TABLE account; {anew}"));
+    let copy = "WITH all_of_it AS (SELECT * FROM account) INSERT INTO account SELECT * FROM all_of_it";
+    assert_eq!(waits(&mut other, copy, || drop(run(&mut me, "COMMIT"))), Ok("INSERT 0 1".to_string()));
+    assert_eq!(rows(&mut me, "SELECT * FROM account"), "Ada|7\nAda|7");
+}
+
 /// Whoever makes a view and whoever takes away what it reads wait for each other. Otherwise nobody could read the view.
 #[test]
 fn a_view_and_a_drop_of_its_table_wait_for_each_other() {
@@ -1943,6 +1955,33 @@ fn a_view_and_a_drop_of_its_table_wait_for_each_other() {
     run(&mut me, "BEGIN; DROP TABLE account");
     let gone = Err("42P01 relation \"account\" does not exist".to_string());
     assert_eq!(waits(&mut other, make, || drop(run(&mut me, "COMMIT"))), gone);
+}
+
+/// Whoever writes down a schema runs the text of each view again.
+#[test]
+fn the_text_of_a_view_makes_it_again() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (a int, b int); CREATE TABLE u (a int, c text)");
+    run(&mut me, "INSERT INTO t VALUES (1, 2), (3, 4); INSERT INTO u VALUES (1, 'x'), (5, 'y')");
+    for (query, rows_of) in [
+        ("SELECT * FROM t WHERE public.t.a = 1", "1|2"),
+        ("SELECT public.t.*, public.u.c FROM t LEFT JOIN public.u USING (a) ORDER BY public.t.b", "1|2|x\n3|4|"),
+        ("SELECT public.t.a, count(*) FROM t GROUP BY public.t.a HAVING max(public.t.b) > 2", "3|1"),
+        ("SELECT a, (SELECT c FROM u WHERE public.u.a = public.t.a) FROM t ORDER BY a", "1|x\n3|"),
+        ("WITH w AS (SELECT public.t.* FROM t) SELECT w.a, c FROM w, u WHERE public.u.a > w.a ORDER BY 1", "1|y\n3|y"),
+        ("SELECT a FROM t WHERE EXISTS (SELECT FROM public.t WHERE public.t.a = 3) ORDER BY public.t.a", "1\n3"),
+    ] {
+        run(&mut me, &format!("CREATE VIEW v AS {query}"));
+        let read = "SELECT sql FROM lemma_schema WHERE name = 'v'";
+        let text = rows(&mut me, read);
+        assert_eq!(rows(&mut me, "SELECT * FROM v"), rows_of, "{query}");
+        run(&mut me, "DROP VIEW v");
+        run(&mut me, &text);
+        assert_eq!(rows(&mut me, read), text);
+        assert_eq!(rows(&mut me, "SELECT * FROM v"), rows_of, "{text}");
+        run(&mut me, "DROP VIEW v");
+    }
 }
 
 /// It can't see such a view, and so it can't tell its owner of it either.
@@ -2770,7 +2809,8 @@ fn a_table_with_an_unknown_type_leaves_the_others_alone() {
     assert_eq!(rows(&mut me, "SELECT a FROM t"), "1");
     let unread = "0A000 the definition of \"moon\" can't be read by this version of LemmaDB A newer version may have \
                   written it. This one says: type \"lunar\" does not exist";
-    for sql in ["SELECT * FROM moon", "INSERT INTO moon VALUES (1)", "CREATE INDEX ON moon (phase)"] {
+    let all = "SELECT relname FROM pg_class";
+    for sql in ["SELECT * FROM moon", "INSERT INTO moon VALUES (1)", "CREATE INDEX ON moon (phase)", all] {
         assert_eq!(error(&mut me, sql), unread);
     }
     run(&mut me, "CREATE UNIQUE INDEX t_a ON t (a)");
@@ -2997,4 +3037,39 @@ fn a_json_can_be_deep() {
     run(&mut me, double);
     run(&mut me, double);
     assert_eq!(error(&mut me, double), "54000 a jsonb can't have more than 64 MiB in LemmaDB");
+}
+
+/// Each step of a path can walk over the whole value, and a short number can have a great many digits.
+#[test]
+fn a_large_json_keeps_to_the_limits() {
+    let db = fresh();
+    let mut me = db.connect();
+    let list = format!("[1{}]", ",1".repeat(1_000_000));
+    let deep = format!("{}{list}{}", "[".repeat(900), "]".repeat(900));
+    run(&mut me, "CREATE TABLE large (deep jsonb, list jsonb, row jsonb, path text[], keys text[])");
+    run(&mut me, "INSERT INTO large (path) VALUES (array_fill('0'::text, ARRAY[901]))");
+    run(&mut me, &format!("UPDATE large SET deep = '{deep}', list = '{list}', row = '{{\"a\": {deep}}}'"));
+    run(&mut me, "UPDATE large SET keys = (SELECT array_agg('x' || i) FROM generate_series(1, 10000) i)");
+    let queries = [
+        "SELECT deep #> path FROM large",
+        "SELECT deep::json #>> path FROM large",
+        "SELECT jsonb_set(deep, path, '2') FROM large",
+        "SELECT deep #- path FROM large",
+        "SELECT list ?| keys FROM large",
+        "SELECT r.a FROM large, jsonb_to_record(row) AS r(a int[])",
+    ];
+    run(&mut me, "SET statement_timeout = 300");
+    for query in queries {
+        let start = Instant::now();
+        assert_eq!(error(&mut me, query), "57014 canceling statement due to statement timeout", "{query}");
+        assert!(start.elapsed().as_secs() < 5, "{query}");
+    }
+    run(&mut me, "RESET statement_timeout");
+    let too_large = "54000 a jsonb can't have more than 64 MiB in LemmaDB";
+    let numbers = |count: usize| format!("('[' || repeat('1e131071,', {count}) || '1]')::jsonb");
+    assert_eq!(error(&mut me, &format!("SELECT {}", numbers(512))), too_large);
+    assert_eq!(error(&mut me, &format!("SELECT x || x FROM (SELECT {}) AS t(x)", numbers(300))), too_large);
+    assert_eq!(rows(&mut me, &format!("SELECT length({}::text)", numbers(20))), "2621483");
+    let pretty = error(&mut me, "SELECT jsonb_pretty(deep) FROM large");
+    assert_eq!(pretty, "54000 an expression can't make a text of more than 64 MiB in LemmaDB");
 }

@@ -6,8 +6,9 @@ usage: system.py [--check] [--bin FOLDER]
 Each table there has a paragraph. The first line is its name and its number, and then come its columns with their types.
 What stands behind a `=` is the value that each row of LemmaDB has there, and it stays as it is. A line with a `|` is a
 row that every database has, without the columns that have a `=`. The first word in it says which row, and the others are
-asked for. So to add a table or a row, write its first line or its first word, and run this. The last paragraph has the
-tables that LemmaDB lacks. `--check` only looks whether PostgreSQL says the same.
+asked for. So to add a table or a row, write its first line or its first word, and run this. The lines with a `>` are the
+query of a view, which has the columns without a `=`. They stay as they are. The last paragraph has the tables that
+LemmaDB lacks. `--check` only looks whether PostgreSQL says the same.
 """
 import argparse
 import difflib
@@ -33,28 +34,30 @@ WHERE c.relkind = 'v' AND c.relnamespace = 'information_schema'::regnamespace OR
 
 
 def value(column, kind):
-    """The text of a column in a row. A function has its number too, since a query can ask for that."""
-    text = f"{column}::oid || '/' || {column}" if kind == "regproc" else f"{column}::text"
-    return f"coalesce(nullif({text}, ''), '''''')"
+    """The text of a column in a row, which has no blanks. pg_proc has the names of functions."""
+    text = f"{column}::oid" if kind == "regproc" else column
+    return f"coalesce(nullif(replace({text}::text, ' ', ','), ''), '''''')"
 
 
-def paragraph(server, old):
-    """What PostgreSQL says about the table of this paragraph"""
+def paragraph(server, old, functions):
+    """What PostgreSQL says about the table of this paragraph. pg_proc comes last, with the functions that the others name."""
     first, *lines = old.splitlines()
     name = first.split()[0]
     schema = "" if "." in name else "pg_catalog."
     asked = server.rows(COLUMNS.format(schema + name))
-    fixed = dict(re.findall(r'(\w+) [^,=]+=(\'[^\']*\'|[^,\s]+)', " ".join(lines)))
+    fixed = dict(re.findall(r'(\w+) [^,=]+=(\'[^\']*\'|[^,\s]+)', " ".join(line for line in lines if line[0] == " ")))
     columns = [f"{column} {kind}" + (f"={fixed[column]}" if column in fixed else "") for _, column, kind, _ in asked]
     text = textwrap.fill(", ".join(columns), 118, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False)
     free = [(column, kind) for _, column, _, kind in asked if column not in fixed]
-    keys = [line.split()[1] for line in lines if line.startswith("|")]
+    keys = sorted(functions, key=int) if name == "pg_proc" else [line.split()[1] for line in lines if line.startswith("|")]
     rows = []
     for key in keys:
         what = ", ".join(value(column, kind) for column, kind in free)
         [row] = server.rows(f"SELECT {what} FROM {schema}{name} WHERE {free[0][0]} = '{key}'")
+        functions.update(part for (_, kind), part in zip(free, row) if kind == "regproc" and part != "0")
         rows.append("| " + " ".join("NULL" if part is None else part for part in row))
-    return "\n".join([f"{name} {asked[0][0] if schema else 0}", text, *rows])
+    query = [line for line in lines if line.startswith(">")]
+    return "\n".join([f"{name} {asked[0][0] if schema else 0}", text, *query, *rows])
 
 
 def main():
@@ -66,7 +69,9 @@ def main():
     *tables, _ = old.strip().split("\n\n")
     with Postgres(args.bin) as running:
         server = running.connect()
-        new = [paragraph(server, table) for table in tables]
+        functions = set()
+        new = [paragraph(server, table, functions) for table in sorted(tables, key=lambda it: it.startswith("pg_proc "))]
+        new.sort(key=lambda it: it.split()[0])
         there = {table.split()[0] for table in tables}
         missing = [name for name, in server.rows(ALL) if name not in there]
     new.append("missing\n" + textwrap.fill(" ".join(missing), 118, initial_indent="  ", subsequent_indent="  "))

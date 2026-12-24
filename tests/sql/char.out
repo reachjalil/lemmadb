@@ -195,6 +195,18 @@ SELECT id, airport IN (remark, 'q'::text), airport IN (remark, code), remark IN 
   7 |          |          |          | 
 (7 rows)
 
+SELECT id, 'xy' IN (airport, 'xy '), 'xy' NOT IN ('xy ', remark, airport) FROM flight ORDER BY id;
+ id | ?column? | ?column? 
+----+----------+----------
+  1 | f        | t
+  2 | f        | t
+  3 | t        | f
+  4 |          | 
+  5 | f        | 
+  6 | f        | 
+  7 | f        | 
+(7 rows)
+
 SELECT 'a'::char(3) = 5;
 ERROR:  42883: operator does not exist: character = integer
 LINE 1: SELECT 'a'::char(3) = 5;

@@ -458,7 +458,7 @@ impl Op {
             _ if args.iter().any(is_null) => Null,
             (Op::Json(act, kind), _) => act.call(kind, args, limits)?,
             (Op::ToJson(kind), [it]) => Text(write(kind, it, style).into()),
-            (Op::OfJson(kind, to), [Text(it), Text(key)]) => json::field(Part::of(kind, it)?, key, to, style)?,
+            (Op::OfJson(kind, to), [Text(it), Text(key)]) => json::field(Part::of(kind, it)?, key, to, style, limits)?,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,

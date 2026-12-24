@@ -9,8 +9,8 @@ use super::bind::{
     Aggregate, Binder, EQUALITY, RECURSION, Source, Total, Typed, check_compared, float, plain, sort_keys, start,
 };
 use super::catalog::{Index, Table};
-use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
-use super::from::{Tables, add, name_of, use_all};
+use super::eval::{Exp, Op, Set, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
+use super::from::{Tables, add, name_of, shown_as, use_all};
 use super::run::{Row, Work, sort};
 use super::sequence::Phase;
 use super::subquery::{Args, Stack, failed};
@@ -58,12 +58,12 @@ pub const MOST_COLUMNS: usize = 1664;
 pub struct Query {
     pub columns: Vec<Column>,
     distinct: bool,
-    inputs: Vec<Input>,
-    conditions: Vec<Condition>,
+    pub inputs: Vec<Input>,
+    pub conditions: Vec<Condition>,
     groups: Option<Groups>,
     having: Option<Exp>,
     /// The columns of the answer, and behind them what only ORDER BY needs
-    items: Vec<Exp>,
+    pub items: Vec<Exp>,
     /// Which items decide the order, the first one first, and whether each is descending
     order: Vec<(usize, bool)>,
     /// With so many of these keys DISTINCT ON compares the rows, and the first of those that are equal stays.
@@ -137,6 +137,7 @@ impl Query {
             && !self.inputs.iter().any(|input| input.is_full)
             && match &self.inputs[0].from {
                 Reads::Table(table) => table.indexes.iter().any(|index| index.columns.first() == Some(&column)),
+                Reads::System(system) => system.is_about_table(column),
                 Reads::Query(query) => query.origin(column).is_some_and(|column| query.has_index(column)),
                 _ => false,
             }
@@ -441,7 +442,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     if !open {
         settle(&mut binder, &mut outputs[..shown])?;
     }
-    let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
+    let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| shown_as(&sources, name, it)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.of_query(at)).collect();
     let (mut aggregates, places) = (binder.aggregates, binder.places);
     let texts =
@@ -480,7 +481,7 @@ fn check_equal<'t>(all: impl IntoIterator<Item = &'t Typed>) -> Result<(), Error
 }
 
 pub fn column(name: &str, kind: Type) -> Column {
-    Column { name: name.to_string(), kind }
+    Column { name: name.to_string(), kind, origin: (0, 0) }
 }
 
 /// Gives the first columns of something other names.
@@ -565,9 +566,9 @@ pub fn values(work: &mut Work, rows: &[Vec<Expr>]) -> Result<(Vec<Vec<Exp>>, Vec
     }
     check_columns(found.len())?;
     let (mut all, mut columns) = (vec![Vec::new(); rows.len()], Vec::new());
-    for (at, column) in (1..).zip(found) {
-        let (exps, kind) = binder.same_type(column, "VALUES")?;
-        columns.push(Column { name: format!("column{at}"), kind });
+    for (at, values) in (1..).zip(found) {
+        let (exps, kind) = binder.same_type(values, "VALUES")?;
+        columns.push(column(&format!("column{at}"), kind));
         for (row, mut exp) in all.iter_mut().zip(exps) {
             plain(&mut exp);
             row.push(exp);
@@ -576,8 +577,10 @@ pub fn values(work: &mut Work, rows: &[Vec<Expr>]) -> Result<(Vec<Vec<Exp>>, Vec
     Ok((all, columns))
 }
 
-pub fn columns_of(table: &Table) -> Vec<Column> {
-    table.columns.iter().map(|it| column(&it.name.text, it.kind)).collect()
+/// The columns of a table that has this number in PostgreSQL's catalog
+pub fn columns_of(table: &Table, number: u32) -> Vec<Column> {
+    let columns = (1..).zip(&table.columns);
+    columns.map(|(at, it)| Column { origin: (number, at), ..column(&it.name.text, it.kind) }).collect()
 }
 
 /// The entries of a select list or of RETURNING, each with its name. A literal has no type yet.
@@ -1250,7 +1253,9 @@ impl Work<'_> {
             }
             Reads::System(system) => {
                 scan("Seq");
-                return self.kept_rows(self.system_rows(system)?, |row| row, &alone(), most);
+                let (alone, first_ones) = (alone(), MOST_COMPARISONS);
+                let preds: Vec<Pred> = alone.iter().filter_map(|exp| pred(exp, self)).take(first_ones).collect();
+                return self.kept_rows(self.system_rows(system, &preds)?, |row| row, &alone, most);
             }
             Reads::Call(calls, is_counted) => {
                 scan("Function");
@@ -1501,9 +1506,24 @@ impl Work<'_> {
         }
         let equal = query.conditions(at, &[Use::Equal]);
         let (keys, own): (Vec<&Exp>, Vec<&Exp>) = equal.iter().filter_map(|it| sides(&it.exp, input.first)).unzip();
-        let hashed = self.hashed(query, at, &own)?;
+        let hashed = self.hashed(query, at, &own, self.narrowed(input, &equal, left)?)?;
         let key = |row: &Row| self.limits.check().and_then(|()| key_of(&keys, row, self));
         Ok(Others::Kept(hashed, left.iter().map(key).collect::<Result<_, _>>()?))
+    }
+
+    /// A condition for the only rows of a table of the catalog that can go with those on the left, if these are few. It
+    /// says which tables they are about, and so all others needn't be looked at.
+    fn narrowed(&self, input: &Input, equal: &[&Condition], left: &[Row]) -> Result<Option<Condition>, Error> {
+        let Reads::System(system) = &input.from else { return Ok(None) };
+        let mut all = equal.iter().filter_map(|it| Some((it, sides(&it.exp, input.first)?)));
+        let is_about = |own: &Exp| matches!(own, Exp::Column(at) if system.is_about_table(at - input.first));
+        let Some((condition, (value, own))) = all.find(|(_, (_, own))| is_about(own)) else { return Ok(None) };
+        if input.is_full || input.looks.get() > LOOKUPS {
+            return Ok(None);
+        }
+        let values = left.iter().map(|row| value.eval(row, self)).collect::<Result<_, _>>()?;
+        let exp = Exp::Call(Op::In, vec![own.clone(), Exp::Set(Arc::new(Set::new(values)))]);
+        Ok(Some(Condition { exp, ..(*condition).clone() }))
     }
 
     /// Whether an index finds the rows of the first table that a subquery asks for in this run
@@ -1524,8 +1544,8 @@ impl Work<'_> {
     }
 
     /// The rows of a source that meet the conditions about it alone, and where they are by the values that they have to
-    /// equal. A query that runs again keeps them.
-    fn hashed(&self, query: &Query, at: usize, own: &[&Exp]) -> Result<Rc<Hashed>, Error> {
+    /// equal. A query that runs again keeps them, unless one more condition leaves only the rows for this run.
+    fn hashed(&self, query: &Query, at: usize, own: &[&Exp], more: Option<Condition>) -> Result<Rc<Hashed>, Error> {
         let input = &query.inputs[at];
         if let Some(kept) = &*input.kept.borrow() {
             self.step(|| kept.steps.clone());
@@ -1534,7 +1554,8 @@ impl Work<'_> {
         let own: Vec<Exp> = own.iter().map(|exp| shifted(exp, input.first)).collect();
         let own: Vec<&Exp> = own.iter().collect();
         let (mut rows, mut places, mut bytes) = (Vec::new(), HashMap::<_, Vec<usize>>::new(), 0);
-        for row in self.read(query, at, &[], &query.conditions(at, &[Use::Alone]), usize::MAX)? {
+        let conditions: Vec<&Condition> = query.conditions(at, &[Use::Alone]).into_iter().chain(&more).collect();
+        for row in self.read(query, at, &[], &conditions, usize::MAX)? {
             self.limits.check()?;
             let key = key_of(&own, &row, self)?;
             if key.is_some() || input.is_full {
@@ -1546,7 +1567,7 @@ impl Work<'_> {
             }
         }
         let hashed = Rc::new(Hashed { rows, places, steps: self.plan.borrow().clone().unwrap_or_default() });
-        if query.runs.get() > 1 && !input.changes {
+        if query.runs.get() > 1 && !input.changes && more.is_none() {
             self.keep(bytes)?;
             input.kept.replace(Some(hashed.clone()));
         }

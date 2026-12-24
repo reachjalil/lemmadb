@@ -105,6 +105,8 @@ CREATE VIEW n AS SELECT last_value FROM s
 CREATE VIEW n AS SELECT nextval('s')
 CREATE VIEW n AS SELECT 't'::regclass
 CREATE VIEW n AS SELECT to_jsonb(t) FROM t
+CREATE VIEW n AS SELECT (SELECT public.t.a FROM docs AS t) FROM t
+CREATE VIEW n AS SELECT public.t.* FROM t WHERE EXISTS (SELECT 1 FROM docs AS t)
 CREATE VIEW n AS SELECT (SELECT json_agg(x) FROM t AS x)
 ALTER VIEW v SET (security_barrier = true)
 ALTER VIEW v ALTER COLUMN a SET DEFAULT 1
@@ -172,7 +174,7 @@ UPDATE t SET a = 1 RETURNING old
 DELETE FROM t RETURNING WITH (old AS o) o.a
 SELECT * FROM pg_stats
 SELECT * FROM pg_catalog.pg_stats
-SELECT * FROM information_schema.tables
+SELECT * FROM information_schema.domains
 COPY t FROM STDIN
 LISTEN news
 ";

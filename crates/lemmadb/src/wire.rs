@@ -667,6 +667,11 @@ impl<'a> Session<'a> {
         self.sql.statements.get(name).cloned().ok_or_else(none)
     }
 
+    /// This statement as it is with the tables of now
+    fn current(&mut self, name: &str, statement: Arc<PreparedText>) -> Result<Arc<PreparedText>, Stop> {
+        self.sql.describe_again(name, statement.clone()).map_err(|error| Stop::within(&statement.text, error))
+    }
+
     /// Refuses a large statement or portal if this connection keeps a lot already.
     fn check_kept(&self, size: usize) -> Result<(), Error> {
         self.sql.check_kept(size, self.portals.values().map(|portal| portal.size))
@@ -678,7 +683,7 @@ impl<'a> Session<'a> {
         let statement = self.statement(source)?;
         let size = size + statement.size;
         self.sql.check_state(statement.statement())?;
-        self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
+        let statement = self.current(source, statement)?;
         let params = body.params(name, source, statement.params(), self.sql.style(), &mut self.context)?;
         let formats = body.formats()?;
         body.end()?;
@@ -703,12 +708,10 @@ impl<'a> Session<'a> {
     fn describe(&mut self, mut body: Body) -> Result<(), Stop> {
         let (kind, name) = (body.byte()?, body.string()?);
         body.end()?;
-        let (statement, formats) = match kind {
-            b'S' => (self.statement(name)?, &[][..]),
-            b'P' => {
-                let portal = self.portals.get(name).ok_or_else(|| no_portal(&self.sql, name))?;
-                (portal.statement.clone(), &portal.formats[..])
-            }
+        let portal = self.portals.get(name).filter(|_| kind == b'P');
+        let mut statement = match kind {
+            b'S' => self.statement(name)?,
+            b'P' => portal.ok_or_else(|| no_portal(&self.sql, name))?.statement.clone(),
             _ => return Err(violation(format!("invalid DESCRIBE message subtype {kind}")).into()),
         };
         if statement.columns().is_some() {
@@ -719,8 +722,10 @@ impl<'a> Session<'a> {
                 put_int16(out, statement.params().len());
                 statement.params().iter().for_each(|kind| put_int32(out, kind.oid() as i32));
             });
-            self.sql.describe_again(&statement).map_err(|error| Stop::within(&statement.text, error))?;
+            statement = self.current(name, statement)?;
         }
+        let portal = self.portals.get(name).filter(|_| kind == b'P');
+        let formats = portal.map_or(&[][..], |portal| &portal.formats);
         let out = &mut self.client.out;
         match statement.columns() {
             Some(columns) => put_columns(out, columns, formats),
@@ -990,9 +995,8 @@ fn put_columns(out: &mut Vec<u8>, columns: &[Column], formats: &[bool]) {
         put_int16(out, columns.len());
         for (i, column) in columns.iter().enumerate() {
             put_string(out, &column.name);
-            // The table and the place in it that the column comes from. Zero says that it is computed.
-            put_int32(out, 0);
-            put_int16(out, 0);
+            put_int32(out, column.origin.0 as i32);
+            put_int16(out, column.origin.1.into());
             put_int32(out, column.kind.oid() as i32);
             out.extend(column.kind.size().to_be_bytes());
             put_int32(out, column.kind.modifier());

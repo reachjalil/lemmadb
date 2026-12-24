@@ -70,6 +70,14 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
             raise AssertionError("an update was lost")
         except errors.SerializationFailure:
             other.rollback()
+        # A transaction can also say that it only reads. Then nothing in it can write.
+        other.read_only = True
+        assert other.execute("SELECT count FROM item WHERE id = 1").fetchone() == {"count": 8}
+        try:
+            other.execute("DELETE FROM item")
+            raise AssertionError("it wrote")
+        except errors.ReadOnlySqlTransaction:
+            other.rollback()
 
     # A transaction inside of another one is a savepoint, and an error there takes back nothing else.
     with connection.transaction():

@@ -20,6 +20,7 @@ use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{Value::Int, Value::Null, encode_row};
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -42,13 +43,16 @@ pub type Counter = (usize, usize);
 /// The next number of a counter, and whether that is also its last one, since nobody has got it yet
 pub type State = (i64, bool);
 
+/// A listing, and when a definition was changed last before that, as a position in the log
+pub type Dated = (u64, Arc<Listing>);
+
 /// What the sessions of a database share besides the engine. All of it can be read again from the engine.
 #[derive(Default)]
 pub struct Kept {
     /// Tables by the rows of the catalog that define them, so that no text is read twice
     pub tables: HashMap<Vec<u8>, Arc<Table>>,
-    /// All of them as they are since this position in the log
-    pub listing: Option<(u64, Arc<Listing>)>,
+    /// All of them, for whoever sees what was committed last
+    pub listing: Option<Dated>,
     /// The counters that were used
     pub counters: HashMap<Counter, State>,
     /// Those that have moved since they were written to the log. There the second part of a state has a row of its own, at
@@ -107,8 +111,14 @@ pub fn number_at(row: &[Value], column: usize) -> usize {
 /// The rows of a table and of its indexes, the table first
 pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Row)> {
     let mut rows = db.index_scan(xid, SCHEMA, BY_PARENT, &[Value::Text(table.into())]).unwrap_or_default();
-    rows.sort_unstable_by_key(|(_, row)| (text_at(row, 0) != "table", number_at(row, 3)));
+    rows.sort_unstable_by(in_order);
     rows
+}
+
+/// The order of rows of the catalog: by table, and there its own first
+fn in_order((_, one): &(u64, Row), (_, other): &(u64, Row)) -> Ordering {
+    let key = |row| (text_at(row, 2), text_at(row, 0) != "table", number_at(row, 3));
+    key(one).cmp(&key(other))
 }
 
 /// The row of a table or an index, whichever has this name
@@ -133,6 +143,8 @@ pub struct Known {
     /// When a definition was changed last, as a position in the log
     at: u64,
     tables: HashMap<String, Arc<Table>>,
+    /// The listing that the session used last, so that it needn't ask the others for it
+    pub listing: Option<Dated>,
     pub given: RefCell<Given>,
 }
 
@@ -175,11 +187,18 @@ impl Kept {
     }
 
     /// All tables, sequences and views that this transaction sees, the oldest first
-    pub fn all(&mut self, db: &Db, xid: u64) -> Result<Vec<Arc<Table>>, Error> {
+    pub fn list(&mut self, db: &Db, xid: u64) -> Arc<Listing> {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
-        rows.retain(|(_, row)| text_at(row, 0) == "table");
-        rows.sort_unstable_by_key(|(_, row)| number_at(row, 3));
-        rows.iter().filter_map(|(_, row)| self.table(db, xid, text_at(row, 1)).transpose()).collect()
+        rows.sort_unstable_by(in_order);
+        let (mut tables, mut unread) = (Vec::new(), None);
+        for rows in rows.chunk_by(|(_, one), (_, other)| text_at(one, 2) == text_at(other, 2)) {
+            match self.read(rows) {
+                Ok(table) => tables.push(table),
+                Err(error) => unread = unread.or(Some(error)),
+            }
+        }
+        tables.sort_unstable_by_key(|table| table.number);
+        Arc::new(Listing::new(tables, unread))
     }
 
     /// The table that these rows of the catalog define, its own first
@@ -188,8 +207,9 @@ impl Kept {
         if let Some(table) = self.tables.get(&key) {
             return Ok(table.clone());
         }
-        // Old definitions stay until there are many, and then all go.
-        if self.tables.len() >= 1000 {
+        // Old definitions stay until there are many more than tables, and then all go.
+        let count = self.listing.as_ref().map_or(0, |(_, listing)| listing.count());
+        if self.tables.len() >= 1000 + 2 * count {
             self.tables.clear();
         }
         let table = Arc::new(Table::read(rows)?);

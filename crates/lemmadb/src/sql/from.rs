@@ -96,6 +96,17 @@ fn whose<'s>(sources: &'s [Source], exp: &Exp) -> Option<(&'s Source, &'s Field)
     all.find(|(_, column)| column.exp == *exp)
 }
 
+/// A column of an answer, which knows its table if it is a column of that and nothing else
+pub fn shown_as(sources: &[Source], name: &str, it: &Typed) -> Column {
+    let of = |source: &Source| {
+        // The columns of a table stand side by side in a row of all sources.
+        let (Exp::Column(first), Exp::Column(at)) = (&source.columns.first()?.exp, &it.exp) else { return None };
+        let found = source.columns.get(at.checked_sub(*first)?)?;
+        (found.exp == it.exp && found.kind == it.kind).then_some(found.origin)
+    };
+    Column { origin: sources.iter().rev().find_map(of).unwrap_or_default(), ..column(name, it.kind) }
+}
+
 /// How messages and EXPLAIN show a column, with the name of its table
 pub fn name_of(sources: &[Source], exp: &Exp) -> String {
     match whose(sources, exp) {
@@ -133,11 +144,11 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         return Ok(found);
     }
     if let Some(system) = system(name) {
-        work.list()?;
-        return Ok((Reads::System(system), system.columns.clone()));
+        let from = work.look_into(system)?.map_or(Reads::System(system), Reads::Query);
+        return Ok((from, system.columns.clone()));
     }
     let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
-    let columns = columns_of(&table);
+    let columns = columns_of(&table, work.number(&table));
     Ok(match &table.sequence {
         Some(_) if work.context.views.is_making() => {
             return Err(Error::unsupported("a view of a sequence").at(name.at));
@@ -145,7 +156,8 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         Some(sequence) => (Reads::Values(vec![work.row_of(sequence)]), columns),
         None if table.view.is_some() => {
             let query = work.open(&table)?;
-            let columns = query.columns.clone();
+            let kinds = columns.into_iter().zip(&query.columns);
+            let columns = kinds.map(|(column, own)| Column { kind: own.kind, ..column }).collect();
             (Reads::Query(Box::new(query)), columns)
         }
         None => (Reads::Table(table), columns),
@@ -451,8 +463,8 @@ impl Tables {
         let mut source =
             Source { name: name.to_string(), hidden, schema: "", is_filled: false, is_value, key, columns };
         if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
-            let schema = if let Reads::System(system) = &from { system.names().0 } else { "public" };
-            if alias.is_none() || work.context.views.is_reading() {
+            let schema = system(relation).map_or("public", |system| system.names().0);
+            if alias.is_none() {
                 source.schema = schema;
             }
             work.meet_views(relation, schema, &mut source, names.len());

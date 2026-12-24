@@ -129,6 +129,13 @@ SELECT * FROM nosuch('{"a": 1}') AS t(a int);
 EXPLAIN (COSTS OFF) SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a int) WHERE a > 1;
 EXPLAIN (COSTS OFF) SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS (a int);
 
+-- More dimensions than an array can have
+SELECT * FROM jsonb_to_record('{"a": [[[[[[]]]]]]}') AS t(a int[]);
+SELECT * FROM jsonb_to_record('{"a": [[[[[[[]]]]]]]}') AS t(a int[]);
+SELECT * FROM json_to_record('{"a": [[[[[[[1]]]]]]]}') AS t(a int[]);
+SELECT * FROM json_to_record('{"a": [[[[[[["x"]]]]]]]}') AS t(a int[]);
+SELECT * FROM jsonb_to_record('{"a": [[], [1]]}') AS t(a int[]);
+
 -- In a view, which goes on to read a column that gets another name
 CREATE TABLE place (id int PRIMARY KEY, facts jsonb);
 INSERT INTO place VALUES (1, '{"size": 3, "tags": ["a", "b"]}'), (2, '{"size": 4}'), (3, NULL);

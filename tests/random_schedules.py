@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from answers import Difference, same, text
 from client import Lost
-from random_statements import saving
+from random_statements import beginning, saving
 
 START = [
     "CREATE TABLE t (id int PRIMARY KEY, v int NOT NULL, u int UNIQUE)",
@@ -142,10 +142,12 @@ class Schedule:
             if is_open[session] and rng.random() < 0.25:
                 self.steps.append(Turn(session, saving(rng, names[session])))
             elif rng.random() < (0.15 if is_open[session] else 0.85):
-                level = "" if moving or counting else rng.choice(["", " ISOLATION LEVEL REPEATABLE READ"])
-                word = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open[session] else f"BEGIN{level}"
-                self.steps.append(Turn(session, word))
+                level = "" if moving or counting else rng.choice(["", "ISOLATION LEVEL REPEATABLE READ"])
+                end = rng.choice(["COMMIT", "COMMIT", "ROLLBACK"])
+                self.steps.append(Turn(session, end if is_open[session] else beginning(rng, level)))
                 is_open[session], names[session] = not is_open[session], []
+            elif rng.random() < 0.03:
+                self.steps.append(Turn(session, f"SET TRANSACTION READ {rng.choice(['ONLY', 'ONLY', 'WRITE'])}"))
             elif self.locks and rng.random() < 0.6:
                 self.steps.append(Turn(session, locking(rng, moving)))
             elif moving and rng.random() < 0.3:

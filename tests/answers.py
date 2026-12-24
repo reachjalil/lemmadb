@@ -3,8 +3,8 @@ from dataclasses import dataclass
 
 
 # What can go wrong with one row, while the next one can go wrong otherwise
-ROW_ERRORS = {"21000", "22001", "22003", "22007", "22008", "22012", "2201E", "2201F", "2201G", "22P02", "23502", "23505",
-              "23514"}
+ROW_ERRORS = {"21000", "22001", "22003", "22007", "22008", "22012", "2201E", "2201F", "2201G", "22023", "22P02", "23502",
+              "23505", "23514"}
 # If a row was changed and then deleted, PostgreSQL names the first of these, and LemmaDB the second.
 GONE = tuple(f"could not serialize access due to concurrent {what}" for what in ("update", "delete"))
 # What some processors make of Infinity - Infinity, as a real and as a double precision in the binary format. It has a
@@ -51,7 +51,7 @@ def is_about_a_row(error):
 def unsigned(row, columns):
     """The same row with each NaN as the usual one"""
     return tuple(b"\x7f" + value[1:] if value and value == SIGNED.get(kind) else value
-                 for value, (_, kind) in zip(row, columns))
+                 for value, (_, kind, _) in zip(row, columns))
 
 
 def said(error):
@@ -69,7 +69,7 @@ def text(answers):
             lines.append(" ".join(f"{name} {answer.error[letter]}" for name, letter in parts if letter in answer.error))
             continue
         if answer.columns is not None:
-            lines.append(" | ".join(f"{name}:{kind}" for name, kind in answer.columns))
+            lines.append(" | ".join(f"{name}:{kind}{' of a table' * is_kept}" for name, kind, is_kept in answer.columns))
             lines += [" | ".join("NULL" if value is None else str(value) for value in row) for row in answer.rows]
         lines.append(answer.tag)
     return "\n".join("    " + line for line in lines)

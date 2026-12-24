@@ -1,3 +1,192 @@
+information_schema.check_constraints 0
+  constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, check_clause
+  character_data
+> SELECT current_database(), connamespace::regnamespace, conname,
+>   CASE contype WHEN 'c' THEN pg_get_expr(conbin, conrelid) ELSE attname || ' IS NOT NULL' END
+> FROM pg_constraint LEFT JOIN pg_attribute ON contype = 'n' AND attrelid = conrelid AND attnum = ANY (conkey)
+> WHERE contype IN ('c', 'n')
+
+information_schema.column_privileges 0
+  grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
+  table_name sql_identifier, column_name sql_identifier, privilege_type character_data, is_grantable yes_or_no=YES
+> SELECT pg_get_userbyid(relowner), pg_get_userbyid(relowner), current_database(), relnamespace::regnamespace, relname,
+>   attname, kind
+> FROM pg_class c JOIN pg_attribute ON attrelid = c.oid
+>   CROSS JOIN (VALUES ('INSERT'), ('REFERENCES'), ('SELECT'), ('UPDATE')) p (kind)
+> WHERE relkind IN ('r', 'v')
+
+information_schema.columns 0
+  table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier,
+  ordinal_position cardinal_number, column_default character_data, is_nullable yes_or_no, data_type character_data,
+  character_maximum_length cardinal_number, character_octet_length cardinal_number, numeric_precision cardinal_number,
+  numeric_precision_radix cardinal_number, numeric_scale cardinal_number, datetime_precision cardinal_number,
+  interval_type character_data=NULL, interval_precision cardinal_number=NULL, character_set_catalog
+  sql_identifier=NULL, character_set_schema sql_identifier=NULL, character_set_name sql_identifier=NULL,
+  collation_catalog sql_identifier, collation_schema sql_identifier, collation_name sql_identifier, domain_catalog
+  sql_identifier=NULL, domain_schema sql_identifier=NULL, domain_name sql_identifier=NULL, udt_catalog sql_identifier,
+  udt_schema sql_identifier, udt_name sql_identifier, scope_catalog sql_identifier=NULL, scope_schema
+  sql_identifier=NULL, scope_name sql_identifier=NULL, maximum_cardinality cardinal_number=NULL, dtd_identifier
+  sql_identifier, is_self_referencing yes_or_no=NO, is_identity yes_or_no, identity_generation character_data,
+  identity_start character_data, identity_increment character_data, identity_maximum character_data, identity_minimum
+  character_data, identity_cycle yes_or_no, is_generated character_data=NEVER, generation_expression
+  character_data=NULL, is_updatable yes_or_no
+> SELECT current_database(), relnamespace::regnamespace, relname, attname, attnum, pg_get_expr(adbin, adrelid),
+>   CASE WHEN attnotnull THEN 'NO' ELSE 'YES' END,
+>   CASE WHEN typcategory = 'A' THEN 'ARRAY' WHEN typnamespace = 11 THEN format_type(t.oid, NULL) ELSE 'USER-DEFINED' END,
+>   CASE WHEN t.oid IN (1042, 1043) AND atttypmod > 0 THEN atttypmod - 4 END,
+>   CASE WHEN t.oid IN (25, 1042, 1043) THEN CASE WHEN atttypmod > 0 THEN (atttypmod - 4) * 4 ELSE 1073741824 END END,
+>   CASE t.oid WHEN 21 THEN 16 WHEN 23 THEN 32 WHEN 20 THEN 64 WHEN 700 THEN 24 WHEN 701 THEN 53
+>     WHEN 1700 THEN CASE WHEN atttypmod > 0 THEN (atttypmod - 4) >> 16 END END,
+>   CASE WHEN t.oid IN (20, 21, 23, 700, 701) THEN 2 WHEN t.oid = 1700 THEN 10 END,
+>   CASE WHEN t.oid IN (20, 21, 23) THEN 0 WHEN t.oid = 1700 AND atttypmod > 0 THEN (atttypmod - 4) & 2047 END,
+>   CASE WHEN t.oid = 1082 THEN 0
+>     WHEN t.oid IN (1083, 1114, 1184, 1186) THEN CASE WHEN atttypmod < 0 THEN 6 ELSE atttypmod & 65535 END END,
+>   CASE attcollation WHEN 950 THEN current_database() END, CASE attcollation WHEN 950 THEN 'pg_catalog' END,
+>   CASE attcollation WHEN 950 THEN 'C' END, current_database(), typnamespace::regnamespace, typname, attnum,
+>   CASE attidentity WHEN '' THEN 'NO' ELSE 'YES' END,
+>   CASE attidentity WHEN 'a' THEN 'ALWAYS' WHEN 'd' THEN 'BY DEFAULT' END,
+>   seqstart, seqincrement, seqmax, seqmin, CASE WHEN seqcycle THEN 'YES' ELSE 'NO' END,
+>   CASE relkind WHEN 'r' THEN 'YES' ELSE 'NO' END
+> FROM pg_class c JOIN pg_attribute ON attrelid = c.oid JOIN pg_type t ON t.oid = atttypid
+>   LEFT JOIN pg_attrdef ON adrelid = c.oid AND adnum = attnum
+>   LEFT JOIN (pg_sequence JOIN pg_depend ON objid = seqrelid AND deptype = 'i') ON refobjid = c.oid AND refobjsubid = attnum
+> WHERE relkind IN ('r', 'v')
+
+information_schema.constraint_column_usage 0
+  table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier,
+  constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier
+> SELECT current_database(), relnamespace::regnamespace, relname, attname, current_database(), connamespace::regnamespace,
+>   conname
+> FROM pg_constraint CROSS JOIN LATERAL unnest(CASE contype WHEN 'f' THEN confkey ELSE conkey END) k (key)
+>   JOIN pg_attribute ON attrelid = CASE contype WHEN 'f' THEN confrelid ELSE conrelid END AND attnum = key
+>   JOIN pg_class c ON c.oid = attrelid
+
+information_schema.constraint_table_usage 0
+  table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, constraint_catalog
+  sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier
+> SELECT current_database(), relnamespace::regnamespace, relname, current_database(), connamespace::regnamespace, conname
+> FROM pg_constraint JOIN pg_class c ON c.oid = CASE contype WHEN 'f' THEN confrelid ELSE conrelid END
+> WHERE contype IN ('p', 'u', 'f')
+
+information_schema.information_schema_catalog_name 0
+  catalog_name sql_identifier
+> SELECT current_database()
+
+information_schema.key_column_usage 0
+  constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, table_catalog
+  sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier, ordinal_position
+  cardinal_number, position_in_unique_constraint cardinal_number=NULL
+> SELECT current_database(), connamespace::regnamespace, conname, current_database(), relnamespace::regnamespace, relname,
+>   attname, place
+> FROM pg_constraint JOIN pg_class c ON c.oid = conrelid CROSS JOIN LATERAL unnest(conkey) WITH ORDINALITY k (key, place)
+>   JOIN pg_attribute ON attrelid = conrelid AND attnum = key
+> WHERE contype IN ('p', 'u', 'f')
+
+information_schema.referential_constraints 0
+  constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier,
+  unique_constraint_catalog sql_identifier, unique_constraint_schema sql_identifier, unique_constraint_name
+  sql_identifier, match_option character_data, update_rule character_data, delete_rule character_data
+
+information_schema.role_column_grants 0
+  grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
+  table_name sql_identifier, column_name sql_identifier, privilege_type character_data, is_grantable yes_or_no=YES
+> SELECT grantor, grantee, table_catalog, table_schema, table_name, column_name, privilege_type
+> FROM information_schema.column_privileges
+
+information_schema.role_table_grants 0
+  grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
+  table_name sql_identifier, privilege_type character_data, is_grantable yes_or_no=YES, with_hierarchy yes_or_no
+> SELECT grantor, grantee, table_catalog, table_schema, table_name, privilege_type, with_hierarchy
+> FROM information_schema.table_privileges
+
+information_schema.routines 0
+  specific_catalog sql_identifier, specific_schema sql_identifier, specific_name sql_identifier, routine_catalog
+  sql_identifier, routine_schema sql_identifier, routine_name sql_identifier, routine_type character_data,
+  module_catalog sql_identifier, module_schema sql_identifier, module_name sql_identifier, udt_catalog sql_identifier,
+  udt_schema sql_identifier, udt_name sql_identifier, data_type character_data, character_maximum_length
+  cardinal_number, character_octet_length cardinal_number, character_set_catalog sql_identifier, character_set_schema
+  sql_identifier, character_set_name sql_identifier, collation_catalog sql_identifier, collation_schema
+  sql_identifier, collation_name sql_identifier, numeric_precision cardinal_number, numeric_precision_radix
+  cardinal_number, numeric_scale cardinal_number, datetime_precision cardinal_number, interval_type character_data,
+  interval_precision cardinal_number, type_udt_catalog sql_identifier, type_udt_schema sql_identifier, type_udt_name
+  sql_identifier, scope_catalog sql_identifier, scope_schema sql_identifier, scope_name sql_identifier,
+  maximum_cardinality cardinal_number, dtd_identifier sql_identifier, routine_body character_data, routine_definition
+  character_data, external_name character_data, external_language character_data, parameter_style character_data,
+  is_deterministic yes_or_no, sql_data_access character_data, is_null_call yes_or_no, sql_path character_data,
+  schema_level_routine yes_or_no, max_dynamic_result_sets cardinal_number, is_user_defined_cast yes_or_no,
+  is_implicitly_invocable yes_or_no, security_type character_data, to_sql_specific_catalog sql_identifier,
+  to_sql_specific_schema sql_identifier, to_sql_specific_name sql_identifier, as_locator yes_or_no, created
+  time_stamp, last_altered time_stamp, new_savepoint_level yes_or_no, is_udt_dependent yes_or_no,
+  result_cast_from_data_type character_data, result_cast_as_locator yes_or_no, result_cast_char_max_length
+  cardinal_number, result_cast_char_octet_length cardinal_number, result_cast_char_set_catalog sql_identifier,
+  result_cast_char_set_schema sql_identifier, result_cast_char_set_name sql_identifier, result_cast_collation_catalog
+  sql_identifier, result_cast_collation_schema sql_identifier, result_cast_collation_name sql_identifier,
+  result_cast_numeric_precision cardinal_number, result_cast_numeric_precision_radix cardinal_number,
+  result_cast_numeric_scale cardinal_number, result_cast_datetime_precision cardinal_number, result_cast_interval_type
+  character_data, result_cast_interval_precision cardinal_number, result_cast_type_udt_catalog sql_identifier,
+  result_cast_type_udt_schema sql_identifier, result_cast_type_udt_name sql_identifier, result_cast_scope_catalog
+  sql_identifier, result_cast_scope_schema sql_identifier, result_cast_scope_name sql_identifier,
+  result_cast_maximum_cardinality cardinal_number, result_cast_dtd_identifier sql_identifier
+
+information_schema.schemata 0
+  catalog_name sql_identifier, schema_name sql_identifier, schema_owner sql_identifier, default_character_set_catalog
+  sql_identifier=NULL, default_character_set_schema sql_identifier=NULL, default_character_set_name
+  sql_identifier=NULL, sql_path character_data=NULL
+> SELECT current_database(), nspname, pg_get_userbyid(nspowner) FROM pg_namespace
+
+information_schema.sequences 0
+  sequence_catalog sql_identifier, sequence_schema sql_identifier, sequence_name sql_identifier, data_type
+  character_data, numeric_precision cardinal_number, numeric_precision_radix cardinal_number=2, numeric_scale
+  cardinal_number=0, start_value character_data, minimum_value character_data, maximum_value character_data, increment
+  character_data, cycle_option yes_or_no
+> SELECT current_database(), relnamespace::regnamespace, relname, format_type(seqtypid, NULL),
+>   CASE seqtypid WHEN 21 THEN 16 WHEN 23 THEN 32 ELSE 64 END, seqstart, seqmin, seqmax, seqincrement,
+>   CASE WHEN seqcycle THEN 'YES' ELSE 'NO' END
+> FROM pg_sequence JOIN pg_class c ON c.oid = seqrelid
+> WHERE NOT EXISTS (SELECT FROM pg_depend WHERE objid = seqrelid AND deptype = 'i')
+
+information_schema.table_constraints 0
+  constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, table_catalog
+  sql_identifier, table_schema sql_identifier, table_name sql_identifier, constraint_type character_data,
+  is_deferrable yes_or_no, initially_deferred yes_or_no, enforced yes_or_no=YES, nulls_distinct yes_or_no
+> SELECT current_database(), connamespace::regnamespace, conname, current_database(), relnamespace::regnamespace, relname,
+>   CASE contype WHEN 'p' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE' WHEN 'f' THEN 'FOREIGN KEY' ELSE 'CHECK' END,
+>   CASE WHEN condeferrable THEN 'YES' ELSE 'NO' END, CASE WHEN condeferred THEN 'YES' ELSE 'NO' END,
+>   CASE contype WHEN 'u' THEN 'YES' END
+> FROM pg_constraint JOIN pg_class c ON c.oid = conrelid
+
+information_schema.table_privileges 0
+  grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
+  table_name sql_identifier, privilege_type character_data, is_grantable yes_or_no=YES, with_hierarchy yes_or_no
+> SELECT pg_get_userbyid(relowner), pg_get_userbyid(relowner), current_database(), relnamespace::regnamespace, relname, kind,
+>   CASE kind WHEN 'SELECT' THEN 'YES' ELSE 'NO' END
+> FROM pg_class CROSS JOIN (VALUES ('INSERT'), ('SELECT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER'))
+>   p (kind)
+> WHERE relkind IN ('r', 'v')
+
+information_schema.tables 0
+  table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, table_type character_data,
+  self_referencing_column_name sql_identifier=NULL, reference_generation character_data=NULL,
+  user_defined_type_catalog sql_identifier=NULL, user_defined_type_schema sql_identifier=NULL, user_defined_type_name
+  sql_identifier=NULL, is_insertable_into yes_or_no, is_typed yes_or_no=NO, commit_action character_data=NULL
+> SELECT current_database(), relnamespace::regnamespace, relname, CASE relkind WHEN 'v' THEN 'VIEW' ELSE 'BASE TABLE' END,
+>   CASE relkind WHEN 'v' THEN 'NO' ELSE 'YES' END
+> FROM pg_class WHERE relkind IN ('r', 'v')
+
+information_schema.triggers 0
+  trigger_catalog sql_identifier, trigger_schema sql_identifier, trigger_name sql_identifier, event_manipulation
+  character_data, event_object_catalog sql_identifier, event_object_schema sql_identifier, event_object_table
+  sql_identifier, action_order cardinal_number, action_condition character_data, action_statement character_data,
+  action_orientation character_data, action_timing character_data, action_reference_old_table sql_identifier,
+  action_reference_new_table sql_identifier, action_reference_old_row sql_identifier, action_reference_new_row
+  sql_identifier, created time_stamp
+
+information_schema.views 0
+  table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, view_definition
+  character_data, check_option character_data=NONE, is_updatable yes_or_no=NO, is_insertable_into yes_or_no=NO,
+  is_trigger_updatable yes_or_no=NO, is_trigger_deletable yes_or_no=NO, is_trigger_insertable_into yes_or_no=NO
+> SELECT current_database(), relnamespace::regnamespace, relname, pg_get_viewdef(oid) FROM pg_class WHERE relkind = 'v'
+
 pg_aggregate 2600
   aggfnoid regproc, aggkind "char", aggnumdirectargs smallint, aggtransfn regproc, aggfinalfn regproc, aggcombinefn
   regproc, aggserialfn regproc, aggdeserialfn regproc, aggmtransfn regproc, aggminvtransfn regproc, aggmfinalfn
@@ -7,8 +196,8 @@ pg_aggregate 2600
 
 pg_am 2601
   oid oid, amname name, amhandler regproc, amtype "char"
-| 2 heap 3/heap_tableam_handler t
-| 403 btree 330/bthandler i
+| 2 heap 3 t
+| 403 btree 330 i
 
 pg_attrdef 2604
   oid oid, adrelid oid, adnum smallint, adbin pg_node_tree
@@ -92,6 +281,9 @@ pg_index 2610
   indkey int2vector, indcollation oidvector, indclass oidvector, indoption int2vector, indexprs pg_node_tree=NULL,
   indpred pg_node_tree=NULL
 
+pg_indexes 12043
+  schemaname name=public, tablename name, indexname name, tablespace name=NULL, indexdef text
+
 pg_inherits 2611
   inhrelid oid, inhparent oid, inhseqno integer, inhdetachpending boolean
 
@@ -144,11 +336,160 @@ pg_policy 3256
   polwithcheck pg_node_tree
 
 pg_proc 1255
-  oid oid, proname name, pronamespace oid, proowner oid, prolang oid, procost real, prorows real, provariadic oid,
-  prosupport regproc, prokind "char", prosecdef boolean, proleakproof boolean, proisstrict boolean, proretset boolean,
-  provolatile "char", proparallel "char", pronargs smallint, pronargdefaults smallint, prorettype oid, proargtypes
-  oidvector, proallargtypes oid[], proargmodes "char"[], proargnames text[], proargdefaults pg_node_tree, protrftypes
-  oid[], prosrc text, probin text, prosqlbody pg_node_tree, proconfig text[], proacl aclitem[]
+  oid oid, proname name, pronamespace oid=11, proowner oid=10, prolang oid=12, procost real=1, prorows real=0,
+  provariadic oid=0, prosupport regproc, prokind "char"=f, prosecdef boolean=f, proleakproof boolean=f, proisstrict
+  boolean=t, proretset boolean=f, provolatile "char", proparallel "char"=s, pronargs smallint, pronargdefaults
+  smallint=0, prorettype oid, proargtypes oidvector, proallargtypes oid[]=NULL, proargmodes "char"[]=NULL, proargnames
+  text[]=NULL, proargdefaults pg_node_tree=NULL, protrftypes oid[]=NULL, prosrc text, probin text=NULL, prosqlbody
+  pg_node_tree=NULL, proconfig text[]=NULL, proacl aclitem[]=NULL
+| 3 heap_tableam_handler 0 v 1 269 2281 heap_tableam_handler
+| 31 byteaout 0 i 1 2275 17 byteaout
+| 33 charout 0 i 1 2275 18 charout
+| 34 namein 0 i 1 19 2275 namein
+| 35 nameout 0 i 1 2275 19 nameout
+| 38 int2in 0 i 1 21 2275 int2in
+| 39 int2out 0 i 1 2275 21 int2out
+| 40 int2vectorin 0 i 1 22 2275 int2vectorin
+| 41 int2vectorout 0 i 1 2275 22 int2vectorout
+| 42 int4in 0 i 1 23 2275 int4in
+| 43 int4out 0 i 1 2275 23 int4out
+| 44 regprocin 0 s 1 24 2275 regprocin
+| 45 regprocout 0 s 1 2275 24 regprocout
+| 46 textin 0 i 1 25 2275 textin
+| 47 textout 0 i 1 2275 25 textout
+| 54 oidvectorin 0 i 1 30 2275 oidvectorin
+| 55 oidvectorout 0 i 1 2275 30 oidvectorout
+| 109 unknownin 0 i 1 705 2275 unknownin
+| 110 unknownout 0 i 1 2275 705 unknownout
+| 200 float4in 0 i 1 700 2275 float4in
+| 201 float4out 0 i 1 2275 700 float4out
+| 214 float8in 0 i 1 701 2275 float8in
+| 215 float8out 0 i 1 2275 701 float8out
+| 321 json_in 0 i 1 114 2275 json_in
+| 322 json_out 0 i 1 2275 114 json_out
+| 323 json_recv 0 i 1 114 2281 json_recv
+| 324 json_send 0 i 1 17 114 json_send
+| 330 bthandler 0 v 1 325 2281 bthandler
+| 460 int8in 0 i 1 20 2275 int8in
+| 461 int8out 0 i 1 2275 20 int8out
+| 750 array_in 0 s 3 2277 2275,26,23 array_in
+| 751 array_out 0 s 1 2275 2277 array_out
+| 1044 bpcharin 0 i 3 1042 2275,26,23 bpcharin
+| 1045 bpcharout 0 i 1 2275 1042 bpcharout
+| 1046 varcharin 0 i 3 1043 2275,26,23 varcharin
+| 1047 varcharout 0 i 1 2275 1043 varcharout
+| 1084 date_in 0 s 1 1082 2275 date_in
+| 1085 date_out 0 s 1 2275 1082 date_out
+| 1143 time_in 0 s 3 1083 2275,26,23 time_in
+| 1144 time_out 0 i 1 2275 1083 time_out
+| 1150 timestamptz_in 0 s 3 1184 2275,26,23 timestamptz_in
+| 1151 timestamptz_out 0 s 1 2275 1184 timestamptz_out
+| 1160 interval_in 0 s 3 1186 2275,26,23 interval_in
+| 1161 interval_out 0 s 1 2275 1186 interval_out
+| 1242 boolin 0 i 1 16 2275 boolin
+| 1243 boolout 0 i 1 2275 16 boolout
+| 1244 byteain 0 i 1 17 2275 byteain
+| 1245 charin 0 i 1 18 2275 charin
+| 1312 timestamp_in 0 s 3 1114 2275,26,23 timestamp_in
+| 1313 timestamp_out 0 s 1 2275 1114 timestamp_out
+| 1701 numeric_in 0 i 3 1700 2275,26,23 numeric_in
+| 1702 numeric_out 0 i 1 2275 1700 numeric_out
+| 1798 oidin 0 i 1 26 2275 oidin
+| 1799 oidout 0 i 1 2275 26 oidout
+| 2218 regclassin 0 s 1 2205 2275 regclassin
+| 2219 regclassout 0 s 1 2275 2205 regclassout
+| 2220 regtypein 0 s 1 2206 2275 regtypein
+| 2221 regtypeout 0 s 1 2275 2206 regtypeout
+| 2298 void_in 0 i 1 2278 2275 void_in
+| 2299 void_out 0 i 1 2275 2278 void_out
+| 2400 array_recv 0 s 3 2277 2281,26,23 array_recv
+| 2401 array_send 0 s 1 17 2277 array_send
+| 2404 int2recv 0 i 1 21 2281 int2recv
+| 2405 int2send 0 i 1 17 21 int2send
+| 2406 int4recv 0 i 1 23 2281 int4recv
+| 2407 int4send 0 i 1 17 23 int4send
+| 2408 int8recv 0 i 1 20 2281 int8recv
+| 2409 int8send 0 i 1 17 20 int8send
+| 2410 int2vectorrecv 0 i 1 22 2281 int2vectorrecv
+| 2411 int2vectorsend 0 i 1 17 22 int2vectorsend
+| 2412 bytearecv 0 i 1 17 2281 bytearecv
+| 2413 byteasend 0 i 1 17 17 byteasend
+| 2414 textrecv 0 s 1 25 2281 textrecv
+| 2415 textsend 0 s 1 17 25 textsend
+| 2416 unknownrecv 0 i 1 705 2281 unknownrecv
+| 2417 unknownsend 0 i 1 17 705 unknownsend
+| 2418 oidrecv 0 i 1 26 2281 oidrecv
+| 2419 oidsend 0 i 1 17 26 oidsend
+| 2420 oidvectorrecv 0 i 1 30 2281 oidvectorrecv
+| 2421 oidvectorsend 0 i 1 17 30 oidvectorsend
+| 2422 namerecv 0 s 1 19 2281 namerecv
+| 2423 namesend 0 s 1 17 19 namesend
+| 2424 float4recv 0 i 1 700 2281 float4recv
+| 2425 float4send 0 i 1 17 700 float4send
+| 2426 float8recv 0 i 1 701 2281 float8recv
+| 2427 float8send 0 i 1 17 701 float8send
+| 2430 bpcharrecv 0 s 3 1042 2281,26,23 bpcharrecv
+| 2431 bpcharsend 0 s 1 17 1042 bpcharsend
+| 2432 varcharrecv 0 s 3 1043 2281,26,23 varcharrecv
+| 2433 varcharsend 0 s 1 17 1043 varcharsend
+| 2434 charrecv 0 i 1 18 2281 charrecv
+| 2435 charsend 0 i 1 17 18 charsend
+| 2436 boolrecv 0 i 1 16 2281 boolrecv
+| 2437 boolsend 0 i 1 17 16 boolsend
+| 2444 regprocrecv 0 i 1 24 2281 regprocrecv
+| 2445 regprocsend 0 i 1 17 24 regprocsend
+| 2452 regclassrecv 0 i 1 2205 2281 regclassrecv
+| 2453 regclasssend 0 i 1 17 2205 regclasssend
+| 2454 regtyperecv 0 i 1 2206 2281 regtyperecv
+| 2455 regtypesend 0 i 1 17 2206 regtypesend
+| 2460 numeric_recv 0 i 3 1700 2281,26,23 numeric_recv
+| 2461 numeric_send 0 i 1 17 1700 numeric_send
+| 2468 date_recv 0 i 1 1082 2281 date_recv
+| 2469 date_send 0 i 1 17 1082 date_send
+| 2470 time_recv 0 i 3 1083 2281,26,23 time_recv
+| 2471 time_send 0 i 1 17 1083 time_send
+| 2474 timestamp_recv 0 i 3 1114 2281,26,23 timestamp_recv
+| 2475 timestamp_send 0 i 1 17 1114 timestamp_send
+| 2476 timestamptz_recv 0 i 3 1184 2281,26,23 timestamptz_recv
+| 2477 timestamptz_send 0 i 1 17 1184 timestamptz_send
+| 2478 interval_recv 0 i 3 1186 2281,26,23 interval_recv
+| 2479 interval_send 0 i 1 17 1186 interval_send
+| 2903 intervaltypmodin 0 i 1 23 1263 intervaltypmodin
+| 2904 intervaltypmodout 0 i 1 2275 23 intervaltypmodout
+| 2905 timestamptypmodin 0 i 1 23 1263 timestamptypmodin
+| 2906 timestamptypmodout 0 i 1 2275 23 timestamptypmodout
+| 2907 timestamptztypmodin 0 i 1 23 1263 timestamptztypmodin
+| 2908 timestamptztypmodout 0 i 1 2275 23 timestamptztypmodout
+| 2909 timetypmodin 0 i 1 23 1263 timetypmodin
+| 2910 timetypmodout 0 i 1 2275 23 timetypmodout
+| 2913 bpchartypmodin 0 i 1 23 1263 bpchartypmodin
+| 2914 bpchartypmodout 0 i 1 2275 23 bpchartypmodout
+| 2915 varchartypmodin 0 i 1 23 1263 varchartypmodin
+| 2916 varchartypmodout 0 i 1 2275 23 varchartypmodout
+| 2917 numerictypmodin 0 i 1 23 1263 numerictypmodin
+| 2918 numerictypmodout 0 i 1 2275 23 numerictypmodout
+| 2952 uuid_in 0 i 1 2950 2275 uuid_in
+| 2953 uuid_out 0 i 1 2275 2950 uuid_out
+| 2961 uuid_recv 0 i 1 2950 2281 uuid_recv
+| 2962 uuid_send 0 i 1 17 2950 uuid_send
+| 3120 void_recv 0 i 1 2278 2281 void_recv
+| 3121 void_send 0 i 1 17 2278 void_send
+| 3803 jsonb_send 0 i 1 17 3802 jsonb_send
+| 3804 jsonb_out 0 i 1 2275 3802 jsonb_out
+| 3805 jsonb_recv 0 i 1 3802 2281 jsonb_recv
+| 3806 jsonb_in 0 i 1 3802 2275 jsonb_in
+| 3816 array_typanalyze 0 s 1 16 2281 array_typanalyze
+| 4084 regnamespacein 0 s 1 4089 2275 regnamespacein
+| 4085 regnamespaceout 0 s 1 2275 4089 regnamespaceout
+| 4087 regnamespacerecv 0 i 1 4089 2281 regnamespacerecv
+| 4088 regnamespacesend 0 i 1 17 4089 regnamespacesend
+| 4092 regroleout 0 s 1 2275 4096 regroleout
+| 4094 regrolerecv 0 i 1 4096 2281 regrolerecv
+| 4095 regrolesend 0 i 1 17 4096 regrolesend
+| 4098 regrolein 0 s 1 4096 2275 regrolein
+| 6098 jsonb_subscript_handler 0 i 1 2281 2281 jsonb_subscript_handler
+| 6179 array_subscript_handler 6380 i 1 2281 2281 array_subscript_handler
+| 6180 raw_array_subscript_handler 0 i 1 2281 2281 raw_array_subscript_handler
 
 pg_publication 6104
   oid oid, pubname name, pubowner oid, puballtables boolean, pubinsert boolean, pubupdate boolean, pubdelete boolean,
@@ -204,6 +545,10 @@ pg_subscription 6100
 pg_subscription_rel 6102
   srsubid oid, srrelid oid, srsubstate "char", srsublsn pg_lsn
 
+pg_tables 12033
+  schemaname name, tablename name, tableowner name, tablespace name=NULL, hasindexes boolean, hasrules boolean=f,
+  hastriggers boolean=f, rowsecurity boolean=f
+
 pg_tablespace 1213
   oid oid, spcname name, spcowner oid=10, spcacl aclitem[]=NULL, spcoptions text[]=NULL
 | 1663 pg_default
@@ -237,64 +582,64 @@ pg_type 1247
   regproc, typmodin regproc, typmodout regproc, typanalyze regproc, typalign "char", typstorage "char", typnotnull
   boolean=f, typbasetype oid=0, typtypmod integer=-1, typndims integer=0, typcollation oid, typdefaultbin
   pg_node_tree=NULL, typdefault text=NULL, typacl aclitem[]=NULL
-| 16 bool 1 true b B true 0/- 0 1000 1242/boolin 1243/boolout 2436/boolrecv 2437/boolsend 0/- 0/- 0/- c p 0
-| 17 bytea -1 false b U false 0/- 0 1001 1244/byteain 31/byteaout 2412/bytearecv 2413/byteasend 0/- 0/- 0/- i x 0
-| 18 char 1 true b Z false 0/- 0 1002 1245/charin 33/charout 2434/charrecv 2435/charsend 0/- 0/- 0/- c p 0
-| 19 name 64 false b S false 6180/raw_array_subscript_handler 18 1003 34/namein 35/nameout 2422/namerecv 2423/namesend 0/- 0/- 0/- c p 950
-| 20 int8 8 true b N false 0/- 0 1016 460/int8in 461/int8out 2408/int8recv 2409/int8send 0/- 0/- 0/- d p 0
-| 21 int2 2 true b N false 0/- 0 1005 38/int2in 39/int2out 2404/int2recv 2405/int2send 0/- 0/- 0/- s p 0
-| 22 int2vector -1 false b A false 6179/array_subscript_handler 21 1006 40/int2vectorin 41/int2vectorout 2410/int2vectorrecv 2411/int2vectorsend 0/- 0/- 0/- i p 0
-| 23 int4 4 true b N false 0/- 0 1007 42/int4in 43/int4out 2406/int4recv 2407/int4send 0/- 0/- 0/- i p 0
-| 24 regproc 4 true b N false 0/- 0 1008 44/regprocin 45/regprocout 2444/regprocrecv 2445/regprocsend 0/- 0/- 0/- i p 0
-| 25 text -1 false b S true 0/- 0 1009 46/textin 47/textout 2414/textrecv 2415/textsend 0/- 0/- 0/- i x 100
-| 26 oid 4 true b N true 0/- 0 1028 1798/oidin 1799/oidout 2418/oidrecv 2419/oidsend 0/- 0/- 0/- i p 0
-| 30 oidvector -1 false b A false 6179/array_subscript_handler 26 1013 54/oidvectorin 55/oidvectorout 2420/oidvectorrecv 2421/oidvectorsend 0/- 0/- 0/- i p 0
-| 114 json -1 false b U false 0/- 0 199 321/json_in 322/json_out 323/json_recv 324/json_send 0/- 0/- 0/- i x 0
-| 199 _json -1 false b A false 6179/array_subscript_handler 114 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 700 float4 4 true b N false 0/- 0 1021 200/float4in 201/float4out 2424/float4recv 2425/float4send 0/- 0/- 0/- i p 0
-| 701 float8 8 true b N true 0/- 0 1022 214/float8in 215/float8out 2426/float8recv 2427/float8send 0/- 0/- 0/- d p 0
-| 705 unknown -2 false p X false 0/- 0 0 109/unknownin 110/unknownout 2416/unknownrecv 2417/unknownsend 0/- 0/- 0/- c p 0
-| 1000 _bool -1 false b A false 6179/array_subscript_handler 16 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1001 _bytea -1 false b A false 6179/array_subscript_handler 17 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1002 _char -1 false b A false 6179/array_subscript_handler 18 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1003 _name -1 false b A false 6179/array_subscript_handler 19 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 950
-| 1005 _int2 -1 false b A false 6179/array_subscript_handler 21 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1007 _int4 -1 false b A false 6179/array_subscript_handler 23 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1008 _regproc -1 false b A false 6179/array_subscript_handler 24 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1009 _text -1 false b A false 6179/array_subscript_handler 25 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 100
-| 1014 _bpchar -1 false b A false 6179/array_subscript_handler 1042 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2913/bpchartypmodin 2914/bpchartypmodout 3816/array_typanalyze i x 100
-| 1015 _varchar -1 false b A false 6179/array_subscript_handler 1043 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2915/varchartypmodin 2916/varchartypmodout 3816/array_typanalyze i x 100
-| 1016 _int8 -1 false b A false 6179/array_subscript_handler 20 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze d x 0
-| 1021 _float4 -1 false b A false 6179/array_subscript_handler 700 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1022 _float8 -1 false b A false 6179/array_subscript_handler 701 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze d x 0
-| 1028 _oid -1 false b A false 6179/array_subscript_handler 26 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1042 bpchar -1 false b S false 0/- 0 1014 1044/bpcharin 1045/bpcharout 2430/bpcharrecv 2431/bpcharsend 2913/bpchartypmodin 2914/bpchartypmodout 0/- i x 100
-| 1043 varchar -1 false b S false 0/- 0 1015 1046/varcharin 1047/varcharout 2432/varcharrecv 2433/varcharsend 2915/varchartypmodin 2916/varchartypmodout 0/- i x 100
-| 1082 date 4 true b D false 0/- 0 1182 1084/date_in 1085/date_out 2468/date_recv 2469/date_send 0/- 0/- 0/- i p 0
-| 1083 time 8 true b D false 0/- 0 1183 1143/time_in 1144/time_out 2470/time_recv 2471/time_send 2909/timetypmodin 2910/timetypmodout 0/- d p 0
-| 1114 timestamp 8 true b D false 0/- 0 1115 1312/timestamp_in 1313/timestamp_out 2474/timestamp_recv 2475/timestamp_send 2905/timestamptypmodin 2906/timestamptypmodout 0/- d p 0
-| 1115 _timestamp -1 false b A false 6179/array_subscript_handler 1114 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2905/timestamptypmodin 2906/timestamptypmodout 3816/array_typanalyze d x 0
-| 1182 _date -1 false b A false 6179/array_subscript_handler 1082 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 1183 _time -1 false b A false 6179/array_subscript_handler 1083 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2909/timetypmodin 2910/timetypmodout 3816/array_typanalyze d x 0
-| 1184 timestamptz 8 true b D true 0/- 0 1185 1150/timestamptz_in 1151/timestamptz_out 2476/timestamptz_recv 2477/timestamptz_send 2907/timestamptztypmodin 2908/timestamptztypmodout 0/- d p 0
-| 1185 _timestamptz -1 false b A false 6179/array_subscript_handler 1184 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2907/timestamptztypmodin 2908/timestamptztypmodout 3816/array_typanalyze d x 0
-| 1186 interval 16 false b T true 0/- 0 1187 1160/interval_in 1161/interval_out 2478/interval_recv 2479/interval_send 2903/intervaltypmodin 2904/intervaltypmodout 0/- d p 0
-| 1187 _interval -1 false b A false 6179/array_subscript_handler 1186 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2903/intervaltypmodin 2904/intervaltypmodout 3816/array_typanalyze d x 0
-| 1231 _numeric -1 false b A false 6179/array_subscript_handler 1700 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 2917/numerictypmodin 2918/numerictypmodout 3816/array_typanalyze i x 0
-| 1700 numeric -1 false b N false 0/- 0 1231 1701/numeric_in 1702/numeric_out 2460/numeric_recv 2461/numeric_send 2917/numerictypmodin 2918/numerictypmodout 0/- i m 0
-| 2205 regclass 4 true b N false 0/- 0 2210 2218/regclassin 2219/regclassout 2452/regclassrecv 2453/regclasssend 0/- 0/- 0/- i p 0
-| 2206 regtype 4 true b N false 0/- 0 2211 2220/regtypein 2221/regtypeout 2454/regtyperecv 2455/regtypesend 0/- 0/- 0/- i p 0
-| 2210 _regclass -1 false b A false 6179/array_subscript_handler 2205 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 2211 _regtype -1 false b A false 6179/array_subscript_handler 2206 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 2278 void 4 true p P false 0/- 0 0 2298/void_in 2299/void_out 3120/void_recv 3121/void_send 0/- 0/- 0/- i p 0
-| 2950 uuid 16 false b U false 0/- 0 2951 2952/uuid_in 2953/uuid_out 2961/uuid_recv 2962/uuid_send 0/- 0/- 0/- c p 0
-| 2951 _uuid -1 false b A false 6179/array_subscript_handler 2950 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 3802 jsonb -1 false b U false 6098/jsonb_subscript_handler 0 3807 3806/jsonb_in 3804/jsonb_out 3805/jsonb_recv 3803/jsonb_send 0/- 0/- 0/- i x 0
-| 3807 _jsonb -1 false b A false 6179/array_subscript_handler 3802 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 4089 regnamespace 4 true b N false 0/- 0 4090 4084/regnamespacein 4085/regnamespaceout 4087/regnamespacerecv 4088/regnamespacesend 0/- 0/- 0/- i p 0
-| 4090 _regnamespace -1 false b A false 6179/array_subscript_handler 4089 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
-| 4096 regrole 4 true b N false 0/- 0 4097 4098/regrolein 4092/regroleout 4094/regrolerecv 4095/regrolesend 0/- 0/- 0/- i p 0
-| 4097 _regrole -1 false b A false 6179/array_subscript_handler 4096 0 750/array_in 751/array_out 2400/array_recv 2401/array_send 0/- 0/- 3816/array_typanalyze i x 0
+| 16 bool 1 true b B true 0 0 1000 1242 1243 2436 2437 0 0 0 c p 0
+| 17 bytea -1 false b U false 0 0 1001 1244 31 2412 2413 0 0 0 i x 0
+| 18 char 1 true b Z false 0 0 1002 1245 33 2434 2435 0 0 0 c p 0
+| 19 name 64 false b S false 6180 18 1003 34 35 2422 2423 0 0 0 c p 950
+| 20 int8 8 true b N false 0 0 1016 460 461 2408 2409 0 0 0 d p 0
+| 21 int2 2 true b N false 0 0 1005 38 39 2404 2405 0 0 0 s p 0
+| 22 int2vector -1 false b A false 6179 21 1006 40 41 2410 2411 0 0 0 i p 0
+| 23 int4 4 true b N false 0 0 1007 42 43 2406 2407 0 0 0 i p 0
+| 24 regproc 4 true b N false 0 0 1008 44 45 2444 2445 0 0 0 i p 0
+| 25 text -1 false b S true 0 0 1009 46 47 2414 2415 0 0 0 i x 100
+| 26 oid 4 true b N true 0 0 1028 1798 1799 2418 2419 0 0 0 i p 0
+| 30 oidvector -1 false b A false 6179 26 1013 54 55 2420 2421 0 0 0 i p 0
+| 114 json -1 false b U false 0 0 199 321 322 323 324 0 0 0 i x 0
+| 199 _json -1 false b A false 6179 114 0 750 751 2400 2401 0 0 3816 i x 0
+| 700 float4 4 true b N false 0 0 1021 200 201 2424 2425 0 0 0 i p 0
+| 701 float8 8 true b N true 0 0 1022 214 215 2426 2427 0 0 0 d p 0
+| 705 unknown -2 false p X false 0 0 0 109 110 2416 2417 0 0 0 c p 0
+| 1000 _bool -1 false b A false 6179 16 0 750 751 2400 2401 0 0 3816 i x 0
+| 1001 _bytea -1 false b A false 6179 17 0 750 751 2400 2401 0 0 3816 i x 0
+| 1002 _char -1 false b A false 6179 18 0 750 751 2400 2401 0 0 3816 i x 0
+| 1003 _name -1 false b A false 6179 19 0 750 751 2400 2401 0 0 3816 i x 950
+| 1005 _int2 -1 false b A false 6179 21 0 750 751 2400 2401 0 0 3816 i x 0
+| 1007 _int4 -1 false b A false 6179 23 0 750 751 2400 2401 0 0 3816 i x 0
+| 1008 _regproc -1 false b A false 6179 24 0 750 751 2400 2401 0 0 3816 i x 0
+| 1009 _text -1 false b A false 6179 25 0 750 751 2400 2401 0 0 3816 i x 100
+| 1014 _bpchar -1 false b A false 6179 1042 0 750 751 2400 2401 2913 2914 3816 i x 100
+| 1015 _varchar -1 false b A false 6179 1043 0 750 751 2400 2401 2915 2916 3816 i x 100
+| 1016 _int8 -1 false b A false 6179 20 0 750 751 2400 2401 0 0 3816 d x 0
+| 1021 _float4 -1 false b A false 6179 700 0 750 751 2400 2401 0 0 3816 i x 0
+| 1022 _float8 -1 false b A false 6179 701 0 750 751 2400 2401 0 0 3816 d x 0
+| 1028 _oid -1 false b A false 6179 26 0 750 751 2400 2401 0 0 3816 i x 0
+| 1042 bpchar -1 false b S false 0 0 1014 1044 1045 2430 2431 2913 2914 0 i x 100
+| 1043 varchar -1 false b S false 0 0 1015 1046 1047 2432 2433 2915 2916 0 i x 100
+| 1082 date 4 true b D false 0 0 1182 1084 1085 2468 2469 0 0 0 i p 0
+| 1083 time 8 true b D false 0 0 1183 1143 1144 2470 2471 2909 2910 0 d p 0
+| 1114 timestamp 8 true b D false 0 0 1115 1312 1313 2474 2475 2905 2906 0 d p 0
+| 1115 _timestamp -1 false b A false 6179 1114 0 750 751 2400 2401 2905 2906 3816 d x 0
+| 1182 _date -1 false b A false 6179 1082 0 750 751 2400 2401 0 0 3816 i x 0
+| 1183 _time -1 false b A false 6179 1083 0 750 751 2400 2401 2909 2910 3816 d x 0
+| 1184 timestamptz 8 true b D true 0 0 1185 1150 1151 2476 2477 2907 2908 0 d p 0
+| 1185 _timestamptz -1 false b A false 6179 1184 0 750 751 2400 2401 2907 2908 3816 d x 0
+| 1186 interval 16 false b T true 0 0 1187 1160 1161 2478 2479 2903 2904 0 d p 0
+| 1187 _interval -1 false b A false 6179 1186 0 750 751 2400 2401 2903 2904 3816 d x 0
+| 1231 _numeric -1 false b A false 6179 1700 0 750 751 2400 2401 2917 2918 3816 i x 0
+| 1700 numeric -1 false b N false 0 0 1231 1701 1702 2460 2461 2917 2918 0 i m 0
+| 2205 regclass 4 true b N false 0 0 2210 2218 2219 2452 2453 0 0 0 i p 0
+| 2206 regtype 4 true b N false 0 0 2211 2220 2221 2454 2455 0 0 0 i p 0
+| 2210 _regclass -1 false b A false 6179 2205 0 750 751 2400 2401 0 0 3816 i x 0
+| 2211 _regtype -1 false b A false 6179 2206 0 750 751 2400 2401 0 0 3816 i x 0
+| 2278 void 4 true p P false 0 0 0 2298 2299 3120 3121 0 0 0 i p 0
+| 2950 uuid 16 false b U false 0 0 2951 2952 2953 2961 2962 0 0 0 c p 0
+| 2951 _uuid -1 false b A false 6179 2950 0 750 751 2400 2401 0 0 3816 i x 0
+| 3802 jsonb -1 false b U false 6098 0 3807 3806 3804 3805 3803 0 0 0 i x 0
+| 3807 _jsonb -1 false b A false 6179 3802 0 750 751 2400 2401 0 0 3816 i x 0
+| 4089 regnamespace 4 true b N false 0 0 4090 4084 4085 4087 4088 0 0 0 i p 0
+| 4090 _regnamespace -1 false b A false 6179 4089 0 750 751 2400 2401 0 0 3816 i x 0
+| 4096 regrole 4 true b N false 0 0 4097 4098 4092 4094 4095 0 0 0 i p 0
+| 4097 _regrole -1 false b A false 6179 4096 0 750 751 2400 2401 0 0 3816 i x 0
 
 pg_user_mapping 1418
   oid oid, umuser oid, umserver oid, umoptions text[]
@@ -305,52 +650,37 @@ pg_user_mappings 12338
 pg_views 12028
   schemaname name, viewname name, viewowner name, definition text
 
-pg_tables 12033
-  schemaname name, tablename name, tableowner name, tablespace name=NULL, hasindexes boolean, hasrules boolean=f,
-  hastriggers boolean=f, rowsecurity boolean=f
-
-pg_indexes 12043
-  schemaname name=public, tablename name, indexname name, tablespace name=NULL, indexdef text
-
 missing
   information_schema._pg_foreign_data_wrappers information_schema._pg_foreign_servers
   information_schema._pg_foreign_table_columns information_schema._pg_foreign_tables
   information_schema._pg_user_mappings information_schema.administrable_role_authorizations
   information_schema.applicable_roles information_schema.attributes information_schema.character_sets
-  information_schema.check_constraint_routine_usage information_schema.check_constraints
-  information_schema.collation_character_set_applicability information_schema.collations
-  information_schema.column_column_usage information_schema.column_domain_usage information_schema.column_options
-  information_schema.column_privileges information_schema.column_udt_usage information_schema.columns
-  information_schema.constraint_column_usage information_schema.constraint_table_usage
-  information_schema.data_type_privileges information_schema.domain_constraints information_schema.domain_udt_usage
-  information_schema.domains information_schema.element_types information_schema.enabled_roles
-  information_schema.foreign_data_wrapper_options information_schema.foreign_data_wrappers
-  information_schema.foreign_server_options information_schema.foreign_servers
-  information_schema.foreign_table_options information_schema.foreign_tables
-  information_schema.information_schema_catalog_name information_schema.key_column_usage information_schema.parameters
-  information_schema.referential_constraints information_schema.role_column_grants
-  information_schema.role_routine_grants information_schema.role_table_grants information_schema.role_udt_grants
+  information_schema.check_constraint_routine_usage information_schema.collation_character_set_applicability
+  information_schema.collations information_schema.column_column_usage information_schema.column_domain_usage
+  information_schema.column_options information_schema.column_udt_usage information_schema.data_type_privileges
+  information_schema.domain_constraints information_schema.domain_udt_usage information_schema.domains
+  information_schema.element_types information_schema.enabled_roles information_schema.foreign_data_wrapper_options
+  information_schema.foreign_data_wrappers information_schema.foreign_server_options
+  information_schema.foreign_servers information_schema.foreign_table_options information_schema.foreign_tables
+  information_schema.parameters information_schema.role_routine_grants information_schema.role_udt_grants
   information_schema.role_usage_grants information_schema.routine_column_usage information_schema.routine_privileges
   information_schema.routine_routine_usage information_schema.routine_sequence_usage
-  information_schema.routine_table_usage information_schema.routines information_schema.schemata
-  information_schema.sequences information_schema.table_constraints information_schema.table_privileges
-  information_schema.tables information_schema.transforms information_schema.triggered_update_columns
-  information_schema.triggers information_schema.udt_privileges information_schema.usage_privileges
-  information_schema.user_defined_types information_schema.user_mapping_options information_schema.user_mappings
-  information_schema.view_column_usage information_schema.view_routine_usage information_schema.view_table_usage
-  information_schema.views pg_aios pg_amop pg_amproc pg_authid pg_available_extension_versions pg_available_extensions
-  pg_backend_memory_contexts pg_cast pg_config pg_cursors pg_extension pg_file_settings pg_group pg_hba_file_rules
-  pg_ident_file_mappings pg_language pg_largeobject pg_largeobject_metadata pg_locks pg_operator pg_opfamily
-  pg_parameter_acl pg_prepared_statements pg_prepared_xacts pg_replication_origin pg_replication_origin_status
-  pg_replication_slots pg_roles pg_sequences pg_settings pg_shadow pg_shdepend pg_shmem_allocations
-  pg_shmem_allocations_numa pg_shseclabel pg_stat_activity pg_stat_all_indexes pg_stat_all_tables pg_stat_archiver
-  pg_stat_bgwriter pg_stat_checkpointer pg_stat_database pg_stat_database_conflicts pg_stat_gssapi pg_stat_io
-  pg_stat_progress_analyze pg_stat_progress_basebackup pg_stat_progress_cluster pg_stat_progress_copy
-  pg_stat_progress_create_index pg_stat_progress_vacuum pg_stat_recovery_prefetch pg_stat_replication
-  pg_stat_replication_slots pg_stat_slru pg_stat_ssl pg_stat_subscription pg_stat_subscription_stats
-  pg_stat_sys_indexes pg_stat_sys_tables pg_stat_user_functions pg_stat_user_indexes pg_stat_user_tables pg_stat_wal
-  pg_stat_wal_receiver pg_stat_xact_all_tables pg_stat_xact_sys_tables pg_stat_xact_user_functions
-  pg_stat_xact_user_tables pg_statio_all_indexes pg_statio_all_sequences pg_statio_all_tables pg_statio_sys_indexes
-  pg_statio_sys_sequences pg_statio_sys_tables pg_statio_user_indexes pg_statio_user_sequences pg_statio_user_tables
-  pg_statistic pg_stats pg_stats_ext pg_stats_ext_exprs pg_timezone_abbrevs pg_timezone_names pg_ts_config_map pg_user
-  pg_wait_events
+  information_schema.routine_table_usage information_schema.transforms information_schema.triggered_update_columns
+  information_schema.udt_privileges information_schema.usage_privileges information_schema.user_defined_types
+  information_schema.user_mapping_options information_schema.user_mappings information_schema.view_column_usage
+  information_schema.view_routine_usage information_schema.view_table_usage pg_aios pg_amop pg_amproc pg_authid
+  pg_available_extension_versions pg_available_extensions pg_backend_memory_contexts pg_cast pg_config pg_cursors
+  pg_extension pg_file_settings pg_group pg_hba_file_rules pg_ident_file_mappings pg_language pg_largeobject
+  pg_largeobject_metadata pg_locks pg_operator pg_opfamily pg_parameter_acl pg_prepared_statements pg_prepared_xacts
+  pg_replication_origin pg_replication_origin_status pg_replication_slots pg_roles pg_sequences pg_settings pg_shadow
+  pg_shdepend pg_shmem_allocations pg_shmem_allocations_numa pg_shseclabel pg_stat_activity pg_stat_all_indexes
+  pg_stat_all_tables pg_stat_archiver pg_stat_bgwriter pg_stat_checkpointer pg_stat_database
+  pg_stat_database_conflicts pg_stat_gssapi pg_stat_io pg_stat_progress_analyze pg_stat_progress_basebackup
+  pg_stat_progress_cluster pg_stat_progress_copy pg_stat_progress_create_index pg_stat_progress_vacuum
+  pg_stat_recovery_prefetch pg_stat_replication pg_stat_replication_slots pg_stat_slru pg_stat_ssl
+  pg_stat_subscription pg_stat_subscription_stats pg_stat_sys_indexes pg_stat_sys_tables pg_stat_user_functions
+  pg_stat_user_indexes pg_stat_user_tables pg_stat_wal pg_stat_wal_receiver pg_stat_xact_all_tables
+  pg_stat_xact_sys_tables pg_stat_xact_user_functions pg_stat_xact_user_tables pg_statio_all_indexes
+  pg_statio_all_sequences pg_statio_all_tables pg_statio_sys_indexes pg_statio_sys_sequences pg_statio_sys_tables
+  pg_statio_user_indexes pg_statio_user_sequences pg_statio_user_tables pg_statistic pg_stats pg_stats_ext
+  pg_stats_ext_exprs pg_timezone_abbrevs pg_timezone_names pg_ts_config_map pg_user pg_wait_events

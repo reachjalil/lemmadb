@@ -149,7 +149,10 @@ fn a_view_that_does_not_fit_is_an_error_for_its_readers() {
         assert_eq!(me.run("SELECT * FROM g").err().map(|error| error.code), Some(code), "{sql}");
         assert!(me.run("DELETE FROM f").is_err(), "{sql}");
         let listed = me.run("SELECT relname FROM pg_class WHERE relname IN ('f', 'g')");
-        assert_eq!(listed.map_or(0, |answers| answers[0].rows.len()), if code == "22P02" { 0 } else { 2 }, "{sql}");
+        assert_eq!(listed.unwrap()[0].rows.len(), 2, "{sql}");
+        // Only the query of a view knows the types of its columns.
+        let columns = me.run("SELECT attname FROM pg_attribute WHERE attname = 'id'");
+        assert_eq!(columns.err().map(|error| error.code), Some(code).filter(|code| *code == "22P02"), "{sql}");
         me.run("INSERT INTO a (n, s) VALUES (4, 'four')").unwrap();
         me.run("DROP VIEW f CASCADE").unwrap();
     }

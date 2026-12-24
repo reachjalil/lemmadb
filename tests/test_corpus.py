@@ -105,7 +105,7 @@ class Corpus(unittest.TestCase):
                          ([], ["BEGIN", "SELECT 1/0", "READ"]))
         # What only LemmaDB fails to do is taken back.
         self.assertEqual(self.beside(["ADD"], {"ADD": [failed]}, {}), (["ADD"], ["BEGIN", "ADD", "ROLLBACK"]))
-        text, number = Answer("READ", [("a", 25)], [("1",)]), Answer("READ", [("a", 23)], [("1",)])
+        text, number = (Answer("READ", [("a", kind, False)], [("1",)]) for kind in (25, 23))
         self.assertEqual(self.beside(["READ"], {"READ": [text]}, {"READ": [number]}), (["READ"], ["READ"]))
         # This can't run in a transaction, so it is asked once more without one.
         self.assertEqual(self.beside(["VACUUM"], {"VACUUM": [failed]}, {"VACUUM": [error("25001"), failed]}),

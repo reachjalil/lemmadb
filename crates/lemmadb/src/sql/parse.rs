@@ -595,17 +595,23 @@ impl Parser<'_> {
         Ok(end)
     }
 
-    /// What a transaction can be, with commas or without. The last isolation level counts.
-    fn modes(&mut self) -> Parsed<Option<Isolation>> {
-        let mut isolation = None;
-        let mut comma = false;
+    /// What a transaction is said to be, with commas or without
+    fn modes(&mut self) -> Parsed<Vec<Mode>> {
+        let (mut modes, mut comma) = (Vec::new(), false);
         loop {
-            self.without("read only")?;
-            if self.begins("isolation level")? {
-                isolation = Some(self.isolation()?);
-            } else if !(self.begins("read write")? || self.eat("deferrable") || self.begins("not deferrable")?) {
-                return if comma { Err(self.unexpected()) } else { Ok(isolation) };
-            }
+            modes.push(if self.begins("isolation level")? {
+                Mode::Isolation(self.isolation()?)
+            } else if self.eat("read only") {
+                Mode::ReadOnly(true)
+            } else if self.begins("read write")? {
+                Mode::ReadOnly(false)
+            } else if self.eat("deferrable") {
+                Mode::Deferrable(true)
+            } else if self.begins("not deferrable")? {
+                Mode::Deferrable(false)
+            } else {
+                return if comma { Err(self.unexpected()) } else { Ok(modes) };
+            });
             comma = self.eat(",");
         }
     }
@@ -628,7 +634,6 @@ impl Parser<'_> {
 
     fn set(&mut self) -> Parsed<Statement> {
         self.expect("set")?;
-        let at = self.at();
         let default = self.eat("session characteristics as");
         if !default && self.is("local") {
             return self.refuse("SET LOCAL");
@@ -642,12 +647,8 @@ impl Parser<'_> {
         }
         if default || self.is("transaction") {
             self.expect("transaction")?;
-            let Some(isolation) = self.modes()? else {
-                return self.refuse("SET TRANSACTION without ISOLATION LEVEL");
-            };
-            let name = Name::new("default_transaction_isolation", at);
-            let set = Statement::Set(name, Some(vec![isolation.to_string()]));
-            return Ok(if default { set } else { Statement::SetIsolation(isolation) });
+            let modes = self.modes()?;
+            return if modes.is_empty() { Err(self.unexpected()) } else { Ok(Statement::SetModes(modes, default)) };
         }
         // These two have no sign between the name and the value.
         let special = self.is("names|time zone");

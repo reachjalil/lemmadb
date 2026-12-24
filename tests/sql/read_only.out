@@ -1,0 +1,406 @@
+-- Transactions that may only read.
+CREATE TABLE city (id int PRIMARY KEY, name text);
+CREATE SEQUENCE ticket;
+INSERT INTO city VALUES (1, 'Riga');
+PREPARE new AS INSERT INTO city VALUES ($1, 'Oslo');
+-- Each statement that writes is refused with its own name, also if there is nothing to write.
+BEGIN READ ONLY;
+SAVEPOINT a;
+SELECT name FROM city;
+ name 
+------
+ Riga
+(1 row)
+
+INSERT INTO city VALUES (1, 'Oslo');
+ERROR:  25006: cannot execute INSERT in a read-only transaction
+ROLLBACK TO a;
+INSERT INTO city SELECT * FROM city WHERE false;
+ERROR:  25006: cannot execute INSERT in a read-only transaction
+ROLLBACK TO a;
+UPDATE city SET name = 'Oslo';
+ERROR:  25006: cannot execute UPDATE in a read-only transaction
+ROLLBACK TO a;
+WITH one AS (SELECT 1) DELETE FROM city WHERE false;
+ERROR:  25006: cannot execute DELETE in a read-only transaction
+ROLLBACK TO a;
+EXECUTE new (2);
+ERROR:  25006: cannot execute INSERT in a read-only transaction
+ROLLBACK TO a;
+TRUNCATE city;
+ERROR:  25006: cannot execute TRUNCATE TABLE in a read-only transaction
+ROLLBACK TO a;
+CREATE TABLE IF NOT EXISTS city (id int);
+ERROR:  25006: cannot execute CREATE TABLE in a read-only transaction
+ROLLBACK TO a;
+CREATE TABLE town AS SELECT * FROM city;
+ERROR:  25006: cannot execute CREATE TABLE AS in a read-only transaction
+ROLLBACK TO a;
+ALTER TABLE city RENAME TO town;
+ERROR:  25006: cannot execute ALTER TABLE in a read-only transaction
+ROLLBACK TO a;
+DROP TABLE IF EXISTS town;
+ERROR:  25006: cannot execute DROP TABLE in a read-only transaction
+ROLLBACK TO a;
+CREATE INDEX ON city (name);
+ERROR:  25006: cannot execute CREATE INDEX in a read-only transaction
+ROLLBACK TO a;
+DROP INDEX town;
+ERROR:  25006: cannot execute DROP INDEX in a read-only transaction
+ROLLBACK TO a;
+CREATE SEQUENCE town;
+ERROR:  25006: cannot execute CREATE SEQUENCE in a read-only transaction
+ROLLBACK TO a;
+ALTER SEQUENCE ticket RESTART;
+ERROR:  25006: cannot execute ALTER SEQUENCE in a read-only transaction
+ROLLBACK TO a;
+DROP SEQUENCE ticket;
+ERROR:  25006: cannot execute DROP SEQUENCE in a read-only transaction
+ROLLBACK TO a;
+CREATE OR REPLACE VIEW town AS SELECT * FROM city;
+ERROR:  25006: cannot execute CREATE VIEW in a read-only transaction
+ROLLBACK TO a;
+ALTER VIEW town RENAME COLUMN name TO title;
+ERROR:  25006: cannot execute ALTER VIEW in a read-only transaction
+ROLLBACK TO a;
+DROP VIEW IF EXISTS town;
+ERROR:  25006: cannot execute DROP VIEW in a read-only transaction
+ROLLBACK TO a;
+CREATE SCHEMA IF NOT EXISTS public;
+ERROR:  25006: cannot execute CREATE SCHEMA in a read-only transaction
+ROLLBACK TO a;
+DROP SCHEMA public CASCADE;
+ERROR:  25006: cannot execute DROP SCHEMA in a read-only transaction
+ROLLBACK TO a;
+CREATE DATABASE other;
+ERROR:  25006: cannot execute CREATE DATABASE in a read-only transaction
+ROLLBACK TO a;
+SELECT nextval('ticket');
+ERROR:  25006: cannot execute nextval() in a read-only transaction
+ROLLBACK TO a;
+SELECT setval('ticket', 0);
+ERROR:  25006: cannot execute setval() in a read-only transaction
+ROLLBACK TO a;
+-- These change nothing that others can see.
+SELECT setval('ticket', NULL), nextval('ticket') FROM city WHERE false;
+ setval | nextval 
+--------+---------
+(0 rows)
+
+EXPLAIN (COSTS OFF) INSERT INTO city VALUES (2);
+   QUERY PLAN   
+----------------
+ Insert on city
+   ->  Result
+(2 rows)
+
+EXPLAIN (COSTS OFF) SELECT nextval('ticket'), setval('ticket', 5);
+ QUERY PLAN 
+------------
+ Result
+(1 row)
+
+PREPARE gone AS DELETE FROM city;
+DEALLOCATE gone;
+SELECT pg_advisory_lock(1), pg_advisory_xact_lock(1);
+ pg_advisory_lock | pg_advisory_xact_lock 
+------------------+-----------------------
+                  | 
+(1 row)
+
+SELECT pg_advisory_unlock(1);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+SET application_name = 'reader';
+SHOW application_name;
+ application_name 
+------------------
+ reader
+(1 row)
+
+COMMIT;
+-- What is wrong with a statement comes first where rows are written, and last where something is defined.
+BEGIN READ ONLY;
+SAVEPOINT a;
+INSERT INTO town VALUES (1);
+ERROR:  42P01: relation "town" does not exist
+LINE 1: INSERT INTO town VALUES (1);
+                    ^
+ROLLBACK TO a;
+INSERT INTO city VALUES (1 / 0);
+ERROR:  22012: division by zero
+ROLLBACK TO a;
+INSERT INTO city VALUES (1) ON CONFLICT (name) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+ROLLBACK TO a;
+UPDATE city SET mayor = 'x';
+ERROR:  42703: column "mayor" of relation "city" does not exist
+LINE 1: UPDATE city SET mayor = 'x';
+                        ^
+ROLLBACK TO a;
+CREATE TABLE a AS SELECT * FROM town;
+ERROR:  42P01: relation "town" does not exist
+LINE 1: CREATE TABLE a AS SELECT * FROM town;
+                                        ^
+ROLLBACK TO a;
+SELECT nextval('town');
+ERROR:  42P01: relation "town" does not exist
+LINE 1: SELECT nextval('town');
+                       ^
+ROLLBACK TO a;
+DROP TABLE town;
+ERROR:  25006: cannot execute DROP TABLE in a read-only transaction
+ROLLBACK TO a;
+CREATE VIEW town AS SELECT mayor FROM city;
+ERROR:  25006: cannot execute CREATE VIEW in a read-only transaction
+ROLLBACK TO a;
+CREATE INDEX ON city (mayor);
+ERROR:  25006: cannot execute CREATE INDEX in a read-only transaction
+ROLLBACK;
+-- How it is said, in any order. The last one counts.
+BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+COMMIT;
+START TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ, NOT DEFERRABLE;
+SELECT current_setting('transaction_read_only'), current_setting('transaction_isolation');
+ current_setting | current_setting 
+-----------------+-----------------
+ on              | repeatable read
+(1 row)
+
+COMMIT;
+BEGIN READ ONLY READ WRITE DEFERRABLE;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ off
+(1 row)
+
+COMMIT;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+INSERT INTO city VALUES (2, 'Oslo');
+ERROR:  25006: cannot execute INSERT in a read-only transaction
+COMMIT;
+BEGIN;
+SET transaction_read_only = 'yes';
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+RESET ALL;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+ROLLBACK;
+BEGIN READ ONLY,;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: BEGIN READ ONLY,;
+                        ^
+BEGIN READ;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: BEGIN READ;
+                  ^
+SET TRANSACTION;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SET TRANSACTION;
+                       ^
+SET TRANSACTION READ ONLY,;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SET TRANSACTION READ ONLY,;
+                                  ^
+SET transaction_read_only = maybe;
+ERROR:  22023: parameter "transaction_read_only" requires a Boolean value
+SET transaction_read_only TO DEFAULT;
+ERROR:  0A000: parameter "transaction_read_only" cannot be reset
+-- A transaction can give up writing at any time, but not take that back once it has read.
+BEGIN;
+INSERT INTO city VALUES (2, 'Oslo');
+SET TRANSACTION READ WRITE;
+SET TRANSACTION READ ONLY;
+SELECT count(*) FROM city;
+ count 
+-------
+     2
+(1 row)
+
+SAVEPOINT a;
+SET TRANSACTION READ WRITE;
+ERROR:  25001: cannot set transaction read-write mode inside a read-only transaction
+ROLLBACK TO a;
+RELEASE a;
+SET TRANSACTION READ WRITE;
+ERROR:  25001: transaction read-write mode must be set before any query
+COMMIT;
+BEGIN READ ONLY;
+SET TRANSACTION READ WRITE;
+INSERT INTO city VALUES (2, 'Oslo');
+BEGIN READ ONLY;
+WARNING:  25001: there is already a transaction in progress
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+SELECT set_config('transaction_read_only', 'off', false);
+ERROR:  25001: transaction read-write mode must be set before any query
+ROLLBACK;
+BEGIN;
+SELECT set_config('transaction_read_only', 'on', false), current_setting('transaction_read_only');
+ set_config | current_setting 
+------------+-----------------
+ on         | on
+(1 row)
+
+DELETE FROM city;
+ERROR:  25006: cannot execute DELETE in a read-only transaction
+ROLLBACK;
+BEGIN;
+SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+SET TRANSACTION DEFERRABLE;
+ERROR:  25001: SET TRANSACTION [NOT] DEFERRABLE must be called before any query
+ROLLBACK;
+BEGIN;
+SAVEPOINT a;
+SET TRANSACTION NOT DEFERRABLE;
+ERROR:  25001: SET TRANSACTION [NOT] DEFERRABLE cannot be called within a subtransaction
+ROLLBACK;
+-- It ends with the savepoint behind which it was said, also with a RELEASE.
+BEGIN;
+SAVEPOINT a;
+SAVEPOINT b;
+SET TRANSACTION READ ONLY;
+SAVEPOINT c;
+RELEASE c;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+RELEASE b;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ off
+(1 row)
+
+SET TRANSACTION READ ONLY;
+ROLLBACK TO a;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ off
+(1 row)
+
+INSERT INTO city VALUES (3, 'Bergen');
+COMMIT;
+-- Alone it does nothing. Statements that arrive together are one transaction.
+SET TRANSACTION READ ONLY;
+WARNING:  25P01: SET TRANSACTION can only be used in transaction blocks
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ off
+(1 row)
+
+SET TRANSACTION READ ONLY \; INSERT INTO city VALUES (4, 'Turku');
+ERROR:  25006: cannot execute INSERT in a read-only transaction
+BEGIN READ ONLY \; SELECT count(*) FROM city \; COMMIT \; INSERT INTO city VALUES (4, 'Turku');
+ count 
+-------
+     2
+(1 row)
+
+-- A session can say it for all of its transactions.
+SET default_transaction_read_only = on;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+DELETE FROM city;
+ERROR:  25006: cannot execute DELETE in a read-only transaction
+DROP INDEX city_name;
+ERROR:  25006: cannot execute DROP INDEX in a read-only transaction
+DROP DATABASE other;
+ERROR:  25006: cannot execute DROP DATABASE in a read-only transaction
+VACUUM;
+BEGIN READ WRITE;
+UPDATE city SET name = 'Tartu' WHERE id = 4;
+COMMIT;
+BEGIN;
+SET default_transaction_read_only = off;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+COMMIT;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ off
+(1 row)
+
+SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ;
+SHOW default_transaction_read_only;
+ default_transaction_read_only 
+-------------------------------
+ on
+(1 row)
+
+SHOW default_transaction_isolation;
+ default_transaction_isolation 
+-------------------------------
+ repeatable read
+(1 row)
+
+DISCARD ALL;
+SHOW default_transaction_read_only;
+ default_transaction_read_only 
+-------------------------------
+ off
+(1 row)
+
+SET SESSION CHARACTERISTICS AS TRANSACTION;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SET SESSION CHARACTERISTICS AS TRANSACTION;
+                                                  ^
+SET default_transaction_read_only = maybe;
+ERROR:  22023: parameter "default_transaction_read_only" requires a Boolean value
+SELECT * FROM city ORDER BY id;
+ id |  name  
+----+--------
+  1 | Riga
+  3 | Bergen
+  4 | Tartu
+(3 rows)
+

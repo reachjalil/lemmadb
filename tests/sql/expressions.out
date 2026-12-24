@@ -166,6 +166,28 @@ SELECT id FROM ratio WHERE up IN (10, -9) ORDER BY id;
   4
 (2 rows)
 
+-- Two values without a type are texts to each other. Beside a column, one is what the column is.
+SELECT id, '07' IN (up, '7'), '07' NOT IN ('7', up, '8'), '07' IN ('seven', up) FROM ratio ORDER BY id;
+ id | ?column? | ?column? | ?column? 
+----+----------+----------+----------
+  1 | f        | t        | f
+  2 | t        | f        | t
+  3 |          |          | 
+  4 | f        | t        | f
+(4 rows)
+
+-- A list ends at the first value that is equal. Two or more without a column come before all others.
+SELECT id, 10 IN (10, up / down), 10 IN (up / down, 10, 11) FROM ratio ORDER BY id;
+ id | ?column? | ?column? 
+----+----------+----------
+  1 | t        | t
+  2 | t        | t
+  3 | t        | t
+  4 | t        | t
+(4 rows)
+
+SELECT id, 10 IN (up / down, id) FROM ratio ORDER BY id;
+ERROR:  22012: division by zero
 -- The type of an expression with several branches is the one that all of them fit in.
 SELECT coalesce(NULL, 1::smallint, 2::bigint), CASE WHEN true THEN 1 ELSE 2.5::double precision END;
  coalesce | case 

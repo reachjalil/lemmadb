@@ -3,8 +3,9 @@
 //! LemmaDB has one encoding, one way to write a date and so on. So a setting takes only the values that it really
 //! follows, and anything else is an error instead of a surprise later.
 
-use super::ast::{Isolation, Name, Statement};
+use super::ast::{Isolation, Mode, Name, Statement};
 use super::bind::{Context, Login, OWN_NAME, SERVER_VERSION};
+use super::select::column;
 use super::types::interval::Look;
 use super::types::{DateOrder, Style, Type, Zone, parse_bool};
 use crate::{Answer, Column, Error, Value};
@@ -25,7 +26,7 @@ const SETTINGS: [(&str, &str, &str); 39] = [
     ("default_table_access_method", "heap", ""),
     ("default_tablespace", "", "=|pg_default"),
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
-    ("default_transaction_read_only", "off", "false=off"),
+    (DEFAULT_READ_ONLY, "off", "bool"),
     ("extra_float_digits", "1", "2|3"),
     ("idle_in_transaction_session_timeout", "0", "ms"),
     ("idle_session_timeout", "0", "ms"),
@@ -52,7 +53,7 @@ const SETTINGS: [(&str, &str, &str); 39] = [
     ("TimeZone", "UTC", "zone"),
     ("work_mem", "4MB", "kB"),
     *ISOLATION,
-    ("transaction_read_only", "off", "false=off"),
+    *READ_ONLY,
     (TRANSACTION, "0", "ms"),
     ("xmloption", "content", "document"),
 ];
@@ -63,7 +64,7 @@ const REPORTED: [&str; 14] = [
     "application_name",
     "client_encoding",
     "DateStyle",
-    "default_transaction_read_only",
+    DEFAULT_READ_ONLY,
     "in_hot_standby",
     "integer_datetimes",
     "IntervalStyle",
@@ -81,9 +82,11 @@ const ROLE: &str = "role";
 const TRANSACTION: &str = "transaction_timeout";
 const PATH: &str = "search_path";
 
-/// This one belongs to the transaction, and not to the session as the others do.
+/// These two belong to the transaction, and not to the session as the others do.
 const ISOLATION: Entry = &("transaction_isolation", "read committed", "repeatable read|read uncommitted");
+const READ_ONLY: Entry = &("transaction_read_only", "off", "bool");
 const DEFAULT_ISOLATION: &str = "default_transaction_isolation";
+const DEFAULT_READ_ONLY: &str = "default_transaction_read_only";
 
 /// The settings of a session that aren't what they are for everybody at first
 #[derive(Clone, Default)]
@@ -93,6 +96,8 @@ pub struct Settings {
     start: BTreeMap<&'static str, String>,
     /// What those of now say about dates and times
     style: Style,
+    /// Whether the transaction may only read
+    pub read_only: bool,
 }
 
 impl PartialEq for Settings {
@@ -115,7 +120,7 @@ fn changed(entry: Entry, value: Option<&str>) -> Result<Option<String>, Error> {
         _ if *others == "!" => Err(Error::new("55P02", format!("parameter \"{name}\" cannot be changed"))),
         Some(value) => accepted(entry, value).map(Some),
         // A transaction doesn't go back to how another one began.
-        None if [ISOLATION.0, "transaction_read_only"].contains(name) => {
+        None if [ISOLATION, READ_ONLY].contains(&entry) => {
             Err(Error::new("0A000", format!("parameter \"{name}\" cannot be reset")))
         }
         None => Ok(None),
@@ -300,12 +305,13 @@ pub fn joined(name: &str, values: &[String]) -> Result<String, Error> {
     Ok(values.iter().map(shown).collect::<Vec<_>>().join(", "))
 }
 
-/// The level that `SET transaction_isolation` asks for, or `None` if it is another setting
-pub fn isolation(name: &str, value: Option<&str>) -> Result<Option<Isolation>, Error> {
-    if !name.eq_ignore_ascii_case(ISOLATION.0) {
+/// What a setting says about the transaction, or `None` if it belongs to the session
+pub fn mode(name: &str, value: Option<&str>) -> Result<Option<Mode>, Error> {
+    let Some(entry) = [ISOLATION, READ_ONLY].into_iter().find(|it| it.0.eq_ignore_ascii_case(name)) else {
         return Ok(None);
-    }
-    Ok(changed(ISOLATION, value)?.map(|value| level(&value)))
+    };
+    let mode = |it: String| if entry == ISOLATION { Mode::Isolation(level(&it)) } else { Mode::ReadOnly(it == "on") };
+    Ok(changed(entry, value)?.map(mode))
 }
 
 fn level(value: &str) -> Isolation {
@@ -326,14 +332,14 @@ pub fn columns(statement: &Statement) -> Option<Result<Vec<Column>, Error>> {
             Err(error) => return Some(Err(error)),
         },
     };
-    Some(Ok(names.into_iter().map(|name| Column { name: name.to_string(), kind: Type::Text }).collect()))
+    Some(Ok(names.into_iter().map(|name| column(name, Type::Text)).collect()))
 }
 
 impl Settings {
     /// Those of a client that says who it is
     pub fn of(login: &Login) -> Settings {
         let start = BTreeMap::from([(USER, login.user.clone())]);
-        Settings { now: start.clone(), start, style: Style::default() }
+        Settings { now: start.clone(), start, ..Settings::default() }
     }
 
     fn get(&self, (name, first, _): Entry) -> &str {
@@ -435,9 +441,33 @@ impl Settings {
         self.now.get(DEFAULT_ISOLATION).map_or(Isolation::ReadCommitted, |value| level(value))
     }
 
+    /// Whether a transaction may only read if it doesn't say so itself
+    pub fn default_read_only(&self) -> bool {
+        self.now.get(DEFAULT_READ_ONLY).is_some_and(|value| value == "on")
+    }
+
+    /// Takes what SET SESSION CHARACTERISTICS says about the transactions to come.
+    pub fn set_default(&mut self, mode: Mode) -> Result<(), Error> {
+        match mode {
+            Mode::Isolation(level) => self.set(DEFAULT_ISOLATION, Some(&level.to_string())),
+            Mode::ReadOnly(yes) => self.set(DEFAULT_READ_ONLY, Some(if yes { "on" } else { "off" })),
+            Mode::Deferrable(_) => Ok(()),
+        }
+    }
+
+    /// Refuses a statement or a function that writes if the transaction may only read.
+    pub fn check_writes(&self, what: &str) -> Result<(), Error> {
+        let message = || format!("cannot execute {what} in a read-only transaction");
+        if self.read_only { Err(Error::new("25006", message())) } else { Ok(()) }
+    }
+
     /// What a setting is in a transaction of this level
     fn value(&self, it: Entry, isolation: Isolation) -> String {
-        if it == ISOLATION { isolation.to_string() } else { self.get(it).to_string() }
+        match it {
+            _ if it == ISOLATION => isolation.to_string(),
+            _ if it == READ_ONLY => if self.read_only { "on" } else { "off" }.to_string(),
+            _ => self.get(it).to_string(),
+        }
     }
 
     /// SHOW, in a transaction of this level
@@ -478,8 +508,10 @@ impl Context {
     /// `set_config`, where no value means the one from the start
     pub fn set_config(&self, name: &str, value: Option<&str>, is_local: bool) -> Result<Option<String>, Error> {
         let old = self.setting(name, false)?;
-        match isolation(name, value)? {
-            Some(level) if level != self.isolation => return Err(too_late()),
+        match mode(name, value)? {
+            Some(Mode::Isolation(level)) if level != self.isolation => return Err(too_late(LEVEL)),
+            Some(Mode::ReadOnly(false)) if self.settings.borrow().read_only => return Err(too_late(READ_WRITE)),
+            Some(Mode::ReadOnly(yes)) => Arc::make_mut(&mut self.settings.borrow_mut()).read_only = yes,
             Some(_) => {}
             None => Arc::make_mut(&mut self.settings.borrow_mut()).set(name, value)?,
         }
@@ -494,7 +526,12 @@ impl Context {
     }
 }
 
-/// The error for a level that comes when the transaction has seen something
-pub fn too_late() -> Error {
-    Error::new("25001", "SET TRANSACTION ISOLATION LEVEL must be called before any query")
+/// What can come too late
+pub const LEVEL: &str = "SET TRANSACTION ISOLATION LEVEL must be called";
+pub const READ_WRITE: &str = "transaction read-write mode must be set";
+pub const DEFERRABLE: &str = "SET TRANSACTION [NOT] DEFERRABLE must be called";
+
+/// The error for something about the transaction that comes when it has seen something
+pub fn too_late(what: &str) -> Error {
+    Error::new("25001", format!("{what} before any query"))
 }
