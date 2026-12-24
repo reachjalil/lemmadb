@@ -757,6 +757,31 @@ fn a_wrong_name_hears_which_databases_there_are() {
     }
 }
 
+/// The rows never go with an answer that says something went wrong.
+#[test]
+fn a_rename_that_fails_changes_nothing() {
+    let folder = place("stuck");
+    let server = Server::start(&folder);
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
+    let mut boss = server.connect("postgres");
+    assert_eq!(boss.ask("CREATE DATABASE other"), "CREATE DATABASE");
+    assert_eq!(server.connect("other").ask(TABLE), "CREATE TABLE");
+    for (old, home) in [("other", folder.join("databases/other")), ("shop", folder.clone())] {
+        // No file can be written in the place of a folder.
+        let stone = home.join("name.new");
+        fs::create_dir(&stone).unwrap();
+        let rename = format!("ALTER DATABASE {old} RENAME TO new");
+        let said = boss.ask(&rename);
+        assert!(said.starts_with("ERROR 58030") && said.contains("name.new"), "{said}");
+        assert_eq!(server.refusal("new"), no("new"));
+        assert_eq!(server.connect(old).ask("SELECT * FROM item"), "SELECT 0");
+        fs::remove_dir(&stone).unwrap();
+        assert_eq!(boss.ask(&rename), "ALTER DATABASE");
+        assert_eq!(server.connect("new").ask("SELECT * FROM item"), "SELECT 0");
+        assert_eq!(boss.ask("DROP DATABASE new"), "DROP DATABASE");
+    }
+}
+
 /// Whoever looks into an older database with a tool can give it a wrong name, and is in there then.
 #[test]
 fn whoever_is_alone_in_a_database_can_rename_it() {
