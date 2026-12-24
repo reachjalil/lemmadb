@@ -826,7 +826,7 @@ impl<'a> Work<'a> {
     fn answer_to(&mut self, ready: &Ready) -> Result<Answer, Error> {
         match ready {
             Ready::Query(query) => {
-                let rows = self.query(query)?;
+                let rows = self.whole_query(query)?;
                 Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
             }
             Ready::Insert(insert) => self.insert(insert),

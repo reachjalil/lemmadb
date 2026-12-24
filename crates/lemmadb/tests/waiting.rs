@@ -905,6 +905,63 @@ fn a_long_read_leaves_room_for_other_reads() {
     });
 }
 
+/// The work for each row of these takes long, and it comes after all rows were read. Nobody has to wait for that.
+#[test]
+fn a_long_read_leaves_room_for_a_write_once_it_has_its_rows() {
+    let db = Database::memory();
+    let mut me = db.connect();
+    me.run("CREATE TABLE t (id int, k int); INSERT INTO t SELECT n, n % 3 FROM generate_series(1, 20000) n").unwrap();
+    me.run("CREATE TABLE other (v int); INSERT INTO other VALUES (0)").unwrap();
+    let slow = "length(repeat('x', 9000000 + id))";
+    for sql in [
+        format!("SELECT sum({slow}) FROM t"),
+        format!("SELECT k, max({slow}) FROM t GROUP BY k"),
+        format!("SELECT {slow}, count(*) FROM t GROUP BY 1 HAVING count(*) > 1"),
+        format!("SELECT id FROM t ORDER BY {slow} DESC"),
+        format!("SELECT DISTINCT {slow} FROM t"),
+        format!("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT sum({slow}) FROM t"),
+    ] {
+        let mut long = db.connect();
+        // If the writes wait after all, they do so for no longer than this.
+        long.run("SET statement_timeout = '20s'").unwrap();
+        let stop = long.cancel_token();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| said(&mut long, &sql));
+            for _ in 0..50 {
+                thread::sleep(Duration::from_millis(1));
+                assert_eq!(said(&mut me, "UPDATE other SET v = v + 1"), "UPDATE 1");
+            }
+            assert!(!reader.is_finished(), "the writes had to wait for {sql}");
+            while !reader.is_finished() {
+                stop.cancel();
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(reader.join().unwrap(), "57014");
+        });
+    }
+}
+
+/// A subquery in one of these places reads for each row or group, once the query around it has all of its own rows.
+#[test]
+fn a_subquery_still_reads_after_the_rows_of_its_query() {
+    let mut me = Database::memory().connect();
+    me.run("CREATE TABLE t (id int, k int); INSERT INTO t VALUES (1, 7), (2, 8), (3, 7), (4, 9)").unwrap();
+    me.run("CREATE TABLE u (k int, v int); INSERT INTO u VALUES (7, 50), (8, 10), (8, 20), (9, 30)").unwrap();
+    let sum = "(SELECT sum(v) FROM u WHERE u.k = t.k)";
+    for (sql, expected) in [
+        (format!("SELECT id, {sum} FROM t"), "1,50 2,30 3,50 4,30"),
+        (format!("SELECT id FROM t ORDER BY {sum}, id DESC"), "4 2 3 1"),
+        (format!("SELECT DISTINCT {sum} FROM t"), "50 30"),
+        (format!("SELECT count(*) FROM t GROUP BY {sum}"), "2 2"),
+        (format!("SELECT sum({sum}) FROM t"), "160"),
+        (format!("SELECT sum(id) FILTER (WHERE {sum} = 50) FROM t"), "4"),
+        (format!("SELECT string_agg(id::text, '' ORDER BY {sum}, id) FROM t"), "2413"),
+        (format!("SELECT k FROM t GROUP BY k HAVING {sum} = 30"), "8 9"),
+    ] {
+        assert_eq!(said(&mut me, &sql), expected, "{sql}");
+    }
+}
+
 #[test]
 fn a_time_limit_ends_a_read_beside_others() {
     let db = Database::memory();

@@ -94,12 +94,22 @@ impl Query {
 
     /// Whether something like this is in one of its expressions, or in what it reads
     pub fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
+        let conditions = self.conditions.iter().map(|condition| &condition.exp);
+        conditions.chain(&self.limit).chain(&self.offset).any(|exp| exp.has(&test))
+            || self.has_behind(test)
+            || self.inputs.iter().any(|input| input.from.has(test))
+    }
+
+    /// The same for what is worked out once it has its rows
+    fn has_behind(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
         let groups =
             self.groups.iter().flat_map(|it| it.keys.iter().chain(it.aggregates.iter().flat_map(|it| &it.args)));
-        let conditions = self.conditions.iter().map(|condition| &condition.exp);
-        let limits = self.having.iter().chain(&self.limit).chain(&self.offset);
-        self.items.iter().chain(conditions).chain(groups).chain(limits).any(|exp| exp.has(&test))
-            || self.inputs.iter().any(|input| input.from.has(test))
+        self.items.iter().chain(groups).chain(&self.having).any(|exp| exp.has(&test))
+    }
+
+    /// How many rows it needs at most to give so many
+    fn needs(&self, end: usize) -> usize {
+        if self.order.is_empty() && !self.distinct { end } else { usize::MAX }
     }
 
     /// The parts of a UNION or the like, and whether it has ALL
@@ -172,6 +182,28 @@ struct Hashed {
     rows: Vec<Row>,
     places: HashMap<Vec<u8>, Vec<usize>>,
     steps: Vec<String>,
+}
+
+/// What a query has once it has read all, and which part of the answer it is for
+struct Halfway {
+    rows: Vec<Row>,
+    are: Are,
+    /// So many rows of the answer are skipped, and it ends before this one of all.
+    offset: usize,
+    end: usize,
+    /// Whether the query says one of these
+    is_limited: bool,
+}
+
+/// What such rows are
+#[derive(PartialEq)]
+enum Are {
+    /// Those of the inputs that meet the conditions
+    Rows,
+    /// The groups of these already, as `group` makes them
+    Groups,
+    /// The first ones of these, in the order of the answer
+    First,
 }
 
 /// Where a join finds the rows that can go with each row on the left
@@ -1889,8 +1921,24 @@ impl Work<'_> {
         self.first_rows(query, usize::MAX)
     }
 
-    /// The same if nobody needs more rows than `most`
+    /// The same for the query of a whole statement. If it shares the engine, it lets go of that as soon as it has all
+    /// that it needs, so nobody waits to write while it sorts or adds up.
+    pub fn whole_query(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+        let half = self.first_half(query, usize::MAX)?;
+        if !self.turn.is_alone() && !query.has_behind(&|part| matches!(part, Exp::Sub(..))) {
+            self.turn.let_go();
+        }
+        self.second_half(query, half)
+    }
+
+    /// The same as `query` if nobody needs more rows than `most`
     pub fn first_rows(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
+        let half = self.first_half(query, most)?;
+        self.second_half(query, half)
+    }
+
+    /// The first half of a query: all that it reads, except for what a subquery reads later.
+    fn first_half(&self, query: &Query, most: usize) -> Result<Halfway, Error> {
         // Queries that wait for each other, such as those of a WITH, all have their place on the stack.
         if self.queries.stack.0.abs_diff(Stack::default().0) > MOST_STACK {
             return Err(Error::new("54001", "stack depth limit exceeded"));
@@ -1899,11 +1947,24 @@ impl Work<'_> {
         let offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
         let limit = count(&query.limit, "2201W", "LIMIT", self)?;
         let end = limit.unwrap_or(usize::MAX).min(most).saturating_add(offset);
-        let mut rows = match self.by_plan(query, end) {
-            Some(rows) => self.project(rows, &query.items)?,
-            None => self.by_steps(query, end)?,
+        let is_first = |rows| (rows, Are::First);
+        let known = self.by_plan(query, end).map(is_first).or_else(|| Some((vec![self.ends(query)?], Are::Groups)));
+        let (rows, are) = match known {
+            Some(known) => known,
+            None if query.groups.is_some() => (self.rows_of(query, usize::MAX)?, Are::Rows),
+            None => (self.rows_of(query, query.needs(end))?, Are::Rows),
         };
-        if limit.is_some() || offset > 0 {
+        Ok(Halfway { rows, are, offset, end, is_limited: limit.is_some() || offset > 0 })
+    }
+
+    /// The other half, which makes the answer. It needs the engine only for subqueries.
+    fn second_half(&self, query: &Query, half: Halfway) -> Result<Vec<Row>, Error> {
+        let Halfway { rows, are, offset, end, is_limited } = half;
+        let mut rows = match are {
+            Are::First => self.project(rows, &query.items)?,
+            _ => self.by_steps(query, rows, are == Are::Groups, end)?,
+        };
+        if is_limited {
             self.step(|| vec!["Limit".to_string()]);
         }
         rows.truncate(end);
@@ -1971,7 +2032,8 @@ impl Work<'_> {
     }
 
     /// What `min` and `max` give for all rows of a query, if an index has each of these values at one of its ends
-    fn ends(&self, query: &Query, aggregates: &[Aggregate]) -> Option<Row> {
+    fn ends(&self, query: &Query) -> Option<Row> {
+        let Groups { aggregates, .. } = query.groups.as_ref().filter(|groups| groups.keys.is_empty())?;
         let end = |aggregate: &Aggregate| match (aggregate.what, &aggregate.args[..]) {
             (what @ (Total::Least | Total::Greatest), [Exp::Column(column)]) => {
                 Some((*column, what == Total::Greatest))
@@ -1998,23 +2060,13 @@ impl Work<'_> {
         Some(row)
     }
 
-    /// The rows of a query up to HAVING, which are groups if there are any
-    fn grouped(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
-        let Some(groups) = &query.groups else { return self.rows_of(query, most) };
-        if groups.keys.is_empty()
-            && let Some(row) = self.ends(query, &groups.aggregates)
-        {
-            return Ok(vec![row]);
+    /// Makes the answer from the rows of the inputs, or from their groups if it has these already.
+    fn by_steps(&self, query: &Query, mut rows: Vec<Row>, are_groups: bool, end: usize) -> Result<Vec<Row>, Error> {
+        if let Some(groups) = query.groups.as_ref().filter(|_| !are_groups) {
+            rows = self.group(rows, groups)?;
+            self.step(|| query.texts[0].clone());
         }
-        let rows = self.rows_of(query, usize::MAX)?;
-        let rows = self.group(rows, groups)?;
-        self.step(|| query.texts[0].clone());
-        Ok(rows)
-    }
-
-    fn by_steps(&self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
-        let most = if query.order.is_empty() && !query.distinct { end } else { usize::MAX };
-        let mut rows = self.grouped(query, most)?;
+        let most = query.needs(end);
         if let Some(having) = &query.having {
             rows = self.kept_rows(rows, |row| row, std::slice::from_ref(having), most)?;
         }
