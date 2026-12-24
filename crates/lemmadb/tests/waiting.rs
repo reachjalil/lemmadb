@@ -567,6 +567,27 @@ fn a_view_is_seen_once_it_is_durable() {
     later(("DROP VIEW o", &format!("{made}; BEGIN"), "DROP TABLE t"), "DROP TABLE");
 }
 
+/// CREATE and DROP SCHEMA look at everything that is there, and a function in FROM or a FILTER at what a subquery finds.
+#[test]
+fn a_schema_and_a_call_tell_only_of_what_is_durable() {
+    let (make, empty) = ("CREATE TABLE other (id int)", "DROP TABLE t, numbered");
+    let emptied = format!("{empty}; BEGIN");
+    later((empty, "BEGIN", "CREATE SCHEMA public"), "CREATE SCHEMA");
+    later((empty, "BEGIN", "DROP SCHEMA public"), "DROP SCHEMA");
+    later((make, &emptied, "CREATE SCHEMA public"), "42P06");
+    later((make, &emptied, "DROP SCHEMA public"), "2BP01");
+    later((make, "BEGIN", "DROP SCHEMA public CASCADE"), "DROP SCHEMA");
+    for sql in [
+        "SELECT * FROM abs((SELECT v FROM t WHERE id = 1))",
+        "SELECT max(n) FROM t, generate_series(1, t.v) AS n WHERE id = 1",
+        "SELECT max(v ORDER BY id) FILTER (WHERE id = 1) FROM t",
+        "SELECT sum(v) FILTER (WHERE v = (SELECT v FROM t WHERE id = 1)) FROM t",
+    ] {
+        at_once((CHANGE, "", sql), "10");
+        later((CHANGE, WROTE, sql), "11");
+    }
+}
+
 /// A session keeps the definitions that it has looked up. One that it reads while the change is on its way to the disk is
 /// the old one, which it may not take for the new one afterwards.
 #[test]
