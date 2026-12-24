@@ -532,7 +532,7 @@ impl Op {
             }
             (Op::Begin(kind), [Text(name), Int(moment), zone @ ..]) => {
                 let zone =
-                    if let [Text(zone)] = zone { style.zone.named(check_text(zone)?, *moment)? } else { style.zone };
+                    if let [Text(zone)] = zone { style.zone.cutting(check_text(zone)?, *moment)? } else { style.zone };
                 kind.fits(Int(kind.begin(&check_text(name)?.to_ascii_lowercase(), *moment, zone)?))?
             }
             (Op::Zone(TIMESTAMP), [Text(name), Int(local)]) => {
