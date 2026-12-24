@@ -358,7 +358,9 @@ pub fn cannot_open(name: &str, sort: &str) -> Error {
 /// What statements ask of sequences
 impl Work<'_> {
     /// The sequence with this name. If the statement `takes` a number, nobody can change it before the transaction ends.
+    /// One that is refused gets none, and doesn't wait for whoever changes it.
     fn sequence(&mut self, name: &Name, takes: bool) -> Result<Sequence, Error> {
+        let takes = takes && !self.is_refused;
         let known = self.asked.iter().filter(|it| it.takes >= takes).filter_map(|it| it.sequence.as_ref());
         if let Some(known) = known.into_iter().find(|it| it.name == self.sought(name)) {
             return Ok(known.clone());

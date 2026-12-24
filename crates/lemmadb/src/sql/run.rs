@@ -177,6 +177,8 @@ pub struct Work<'a> {
     pub notices: Vec<Error>,
     /// The sequences that it uses
     pub asked: Vec<Asked>,
+    /// Whether it writes rows in a transaction that may only read, so that it ends once its names are settled
+    pub is_refused: bool,
     pub locks: Locks,
     /// What EXPLAIN shows, if this is for one
     pub plan: RefCell<Option<Vec<String>>>,
@@ -407,6 +409,7 @@ impl<'a> Work<'a> {
             waited: false,
             notices: Vec::new(),
             asked: Vec::new(),
+            is_refused: false,
             locks: Locks::default(),
             plan: RefCell::default(),
             subplans: RefCell::default(),
@@ -593,6 +596,8 @@ impl<'a> Work<'a> {
     // ---- Names and types
 
     pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
+        let writes = statement.target().is_some() || matches!(statement, Statement::CreateTableAs(_));
+        self.is_refused |= writes && self.context.settings.borrow().read_only;
         Ok(match statement {
             Statement::Select(select) => Ready::Query(Box::new(select::bind(self, select, false)?.0)),
             Statement::CreateTableAs(create) => {
