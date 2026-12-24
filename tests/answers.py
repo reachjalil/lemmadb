@@ -51,7 +51,7 @@ def is_about_a_row(error):
 def unsigned(row, columns):
     """The same row with each NaN as the usual one"""
     return tuple(b"\x7f" + value[1:] if value and value == SIGNED.get(kind) else value
-                 for value, (_, kind) in zip(row, columns))
+                 for value, (_, kind, _) in zip(row, columns))
 
 
 def said(error):
@@ -69,7 +69,7 @@ def text(answers):
             lines.append(" ".join(f"{name} {answer.error[letter]}" for name, letter in parts if letter in answer.error))
             continue
         if answer.columns is not None:
-            lines.append(" | ".join(f"{name}:{kind}" for name, kind in answer.columns))
+            lines.append(" | ".join(f"{name}:{kind}{' of a table' * is_kept}" for name, kind, is_kept in answer.columns))
             lines += [" | ".join("NULL" if value is None else str(value) for value in row) for row in answer.rows]
         lines.append(answer.tag)
     return "\n".join("    " + line for line in lines)

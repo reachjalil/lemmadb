@@ -181,11 +181,13 @@ pub struct Field {
     pub is_merged: bool,
     /// Set once somebody uses it, if that matters
     pub is_used: Option<Rc<Cell<bool>>>,
+    /// The table that it comes from and its place there, as in [`Column`]
+    pub origin: (u32, u16),
 }
 
 impl Field {
     pub fn new(name: String, kind: Type, exp: Exp) -> Field {
-        Field { name, kind, exp, is_merged: false, is_used: None }
+        Field { name, kind, exp, is_merged: false, is_used: None, origin: (0, 0) }
     }
 
     /// What it is, for somebody who uses it
@@ -203,7 +205,8 @@ impl Field {
 
 /// These columns, of which the first one has this place in a row of all sources
 pub fn fields(columns: Vec<Column>, first: usize) -> Vec<Field> {
-    (first..).zip(columns).map(|(at, Column { name, kind })| Field::new(name, kind, Exp::Column(at))).collect()
+    let field = |(at, it): (_, Column)| Field { origin: it.origin, ..Field::new(it.name, it.kind, Exp::Column(at)) };
+    (first..).zip(columns).map(field).collect()
 }
 
 impl Source {
@@ -1053,7 +1056,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             // After a RENAME it would be the number of nothing.
             return Err(Error::unsupported("the regclass of a table in a view").at(at));
         }
-        self.work.list()?;
+        self.work.list();
         let it = it.cast(kind, asked);
         let exp =
             if is_known { Exp::value(it.exp.eval(&[], self.work).map_err(|error| error.at(at))?) } else { it.exp };
@@ -1253,7 +1256,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn one_value(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
         let (query, args) = self.subquery(select, at)?;
-        let Column { kind, name } = only_column(&query, at)?;
+        let Column { kind, name, .. } = only_column(&query, at)?;
         self.names.push((at, name));
         Ok(Typed::new(self.work.subquery(query, args, Asks::Value, select), kind, at))
     }
@@ -1963,7 +1966,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let ways = own.chain(numbers).chain(on_json::ways(name, args.len())).collect();
         let (args, (_, kind, op)) = self.choose(ways, shown, args, at)?;
         if let Op::System(_) = op {
-            self.work.list()?;
+            self.work.list();
         }
         Ok(match op {
             // The day and the time are those of the session's zone.

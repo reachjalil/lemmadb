@@ -109,10 +109,20 @@ pub struct Answer {
     pub(crate) style: Style,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Column {
     pub name: String,
     pub kind: Type,
+    /// The number of the table that it comes from, as `pg_class` has it, and that of the column there. Both are 0 if it
+    /// is computed.
+    pub origin: (u32, u16),
+}
+
+/// A prepared statement gives the same columns if its table was made anew, although that can have other numbers.
+impl PartialEq for Column {
+    fn eq(&self, other: &Column) -> bool {
+        (&self.name, self.kind) == (&other.name, other.kind)
+    }
 }
 
 impl Answer {

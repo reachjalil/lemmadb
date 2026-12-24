@@ -717,6 +717,8 @@ Its views are `tables`, `columns`, `schemata`, `sequences`, `table_constraints`,
 
 Some tables of `pg_catalog` are missing, such as `pg_roles` and `pg_settings`, and some views of `information_schema`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
 
+An answer says for each of its columns which column of which table it is, by the numbers that both have here, so a driver can ask more about it. An expression has none.
+
 A name gives the number of a table with `'city'::regclass`, and a number gives the name with `number::regclass`. `regtype`, `regnamespace`, `regrole` and `regproc` do the same for types, schemas, users and functions. A table can't have a column of these types, but `oid`, `name` and `"char"` are types like any other.
 
 | Function | Example | Result |

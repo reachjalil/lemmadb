@@ -72,7 +72,6 @@ use savepoint::Savepoints;
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use std::{iter, mem};
 use types::{NUMERIC, Style, Type};
@@ -176,7 +175,7 @@ pub struct Prepared {
     /// `None` if it gives no rows
     pub columns: Option<Vec<Column>>,
     /// When a definition was changed last before all of this was settled
-    seen: AtomicU64,
+    seen: u64,
 }
 
 /// Makes the catalog of a new database, or what a crash has left out of it.
@@ -321,7 +320,7 @@ impl Connection {
     }
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
-        let seen = self.store.defined().into();
+        let seen = self.store.defined();
         self.check_state(Some(&statement))?;
         self.start_clock();
         // As in PostgreSQL, a parameter has no length.
@@ -363,15 +362,18 @@ impl Connection {
 
     /// Settles a prepared statement again if a table has changed since. So a client hears before its first answer that
     /// something is missing by now, or that there are other columns, which is where PostgreSQL says it.
-    pub(crate) fn describe_again(&mut self, text: &PreparedText) -> Result<(), Error> {
-        let is_old = |prepared: &&Prepared| prepared.seen.load(Ordering::Relaxed) != self.store.defined();
-        let Some(prepared) = text.prepared.as_ref().filter(is_old) else { return Ok(()) };
+    pub(crate) fn describe_again(&mut self, name: &str, kept: Arc<PreparedText>) -> Result<Arc<PreparedText>, Error> {
+        let is_old = |prepared: &&Prepared| prepared.seen != self.store.defined();
+        let Some(prepared) = kept.prepared.as_ref().filter(is_old) else { return Ok(kept) };
         self.begin_message();
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();
         let now = self.describe(prepared.statement.clone(), &params);
         let now = now.and_then(|now| if now.columns == prepared.columns { Ok(now) } else { Err(other_columns()) });
-        prepared.seen.store(now.map_err(|error| self.failed(error))?.seen.into_inner(), Ordering::Relaxed);
-        Ok(())
+        let prepared = Some(now.map_err(|error| self.failed(error))?);
+        let (text, size) = (kept.text.clone(), kept.size);
+        let kept = Arc::new(PreparedText { text, size, prepared, unused: Vec::new() });
+        self.statements.insert(name.to_string(), kept.clone());
+        Ok(kept)
     }
 
     /// Keeps a prepared statement by its name.

@@ -2770,7 +2770,8 @@ fn a_table_with_an_unknown_type_leaves_the_others_alone() {
     assert_eq!(rows(&mut me, "SELECT a FROM t"), "1");
     let unread = "0A000 the definition of \"moon\" can't be read by this version of LemmaDB A newer version may have \
                   written it. This one says: type \"lunar\" does not exist";
-    for sql in ["SELECT * FROM moon", "INSERT INTO moon VALUES (1)", "CREATE INDEX ON moon (phase)"] {
+    let all = "SELECT relname FROM pg_class";
+    for sql in ["SELECT * FROM moon", "INSERT INTO moon VALUES (1)", "CREATE INDEX ON moon (phase)", all] {
         assert_eq!(error(&mut me, sql), unread);
     }
     run(&mut me, "CREATE UNIQUE INDEX t_a ON t (a)");

@@ -15,7 +15,7 @@ use super::eval::{internal, is_null};
 use super::parse::{BARE, asks_sequence, kind_of, names_in, parse};
 use super::print::quoted_name;
 use super::run::{Row, Work};
-use super::select::{Query, bind};
+use super::select::{self, Query, bind};
 use super::sequence::next_of;
 use super::types::array::Array;
 use super::types::{NUMERIC, TIMESTAMPTZ, Type, check_text, named_number, number_in};
@@ -157,7 +157,7 @@ impl System {
             let (name, rest) = column.split_once(' ').expect("a column has a type");
             let (word, fixed) = rest.split_once('=').map_or((rest, None), |(word, fixed)| (word, Some(fixed)));
             let kind = kind(word);
-            columns.push(Column { name: name.to_string(), kind });
+            columns.push(Column { origin: (number, columns.len() as u16 + 1), ..select::column(name, kind) });
             same.push(fixed.map(|fixed| value(fixed, kind)));
             kinds.extend(fixed.is_none().then_some(kind));
         }
@@ -282,7 +282,7 @@ struct Listed {
 static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
     let listed = |system: &System| {
         let (schema, name) = system.names();
-        let column = |Column { name, kind }: &Column| ColumnDef::new(Name::new(name, 0), *kind);
+        let column = |column: &Column| ColumnDef::new(Name::new(&column.name, 0), column.kind);
         let columns = system.columns.iter().map(column).collect();
         let (name, number) = (name.to_string(), system.number);
         let what = if number < VIEWS { What::Table } else { What::View };
@@ -297,6 +297,10 @@ pub struct Listing {
     tables: Vec<Listed>,
     /// The place of a table and of one of its parts, by the number of that
     places: HashMap<u32, (usize, usize)>,
+    /// Why one of the tables isn't among them, if this version can't read its definition
+    unread: Option<Error>,
+    /// Whether the columns of views have their types, which only their queries know
+    is_settled: bool,
 }
 
 /// The number that something gets if nothing else has it. Clients may keep numbers for as long as they like, so this has
@@ -393,7 +397,8 @@ fn databases(login: &Login) -> Result<Vec<Row>, Error> {
 }
 
 impl Listing {
-    pub fn new(tables: Vec<Arc<Table>>) -> Listing {
+    pub fn new(tables: Vec<Arc<Table>>, unread: Option<Error>) -> Listing {
+        let is_settled = tables.iter().all(|table| table.view.is_none());
         let listed = |table: Arc<Table>| Listed { schema: "public", parts: parts(&table), table };
         let mut tables: Vec<_> = tables.into_iter().map(listed).collect();
         let mut all = Vec::new();
@@ -403,7 +408,7 @@ impl Listing {
         let places = numbered(all).into_iter().map(|(number, (.., at, part))| (number, (at, part)));
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
-        Listing { tables, places }
+        Listing { tables, places, unread, is_settled }
     }
 
     /// Whatever has this number
@@ -804,14 +809,45 @@ fn is_only_null(expr: &Expr, kind: Type) -> bool {
 impl Work<'_> {
     /// Makes the tables known for a query that reads this one. If it is a view, this gives its query.
     pub fn look_into(&mut self, system: &System) -> Result<Option<Box<Query>>, Error> {
-        self.list()?;
+        self.list();
+        if system.name == "pg_attribute" {
+            self.settle_views()?;
+        }
         let Some(view) = &system.view else { return Ok(None) };
         let query = self.apart(|work| bind(work, view, false))?;
         Ok(Some(Box::new(query.0)))
     }
 
+    /// Gives the columns of all views their types.
+    fn settle_views(&mut self) -> Result<(), Error> {
+        let listing = self.listed()?;
+        if listing.is_settled {
+            return Ok(());
+        }
+        let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
+        // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
+        let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
+        let settled = tables.iter_mut().try_for_each(|table| match self.settle_view(table) {
+            // An earlier version knows no views, and can have dropped what this one reads. The others are still there.
+            Err(error) if error.code.starts_with("42") => Ok(()),
+            settled => settled,
+        });
+        self.listing = unsettled;
+        settled?;
+        self.keep_listing(Arc::new(Listing { is_settled: true, ..Listing::new(tables, None) }));
+        Ok(())
+    }
+
+    /// The number of a table that a query reads. The engine's own table with the definitions has none.
+    pub fn number(&mut self, table: &Table) -> u32 {
+        self.list();
+        self.listing.as_ref().and_then(|listing| listing.named(&table.name)).map_or(0, |(_, part)| part.number)
+    }
+
+    /// All tables. If one of them can't be read, whoever asks what tables there are has to know that.
     fn listed(&self) -> Result<&Listing, Error> {
-        self.listing.as_deref().ok_or_else(|| internal("nobody has listed the tables"))
+        let listing = self.listing.as_deref().ok_or_else(|| internal("nobody has listed the tables"))?;
+        listing.unread.clone().map_or(Ok(listing), Err)
     }
 
     /// The rows of a table of the catalog, or those of them that can meet these conditions
@@ -1031,7 +1067,7 @@ mod tests {
         let [one, other] = meet.next().expect("a million names are enough");
         let listed = |names: &[&str]| {
             let table = |name: &&str| Arc::new(Table { name: name.to_string(), ..Table::default() });
-            let listing = Listing::new(names.iter().map(table).collect());
+            let listing = Listing::new(names.iter().map(table).collect(), None);
             let mut all: Vec<_> = listing.places.iter().map(|(number, at)| (*number, at.0)).collect();
             all.sort();
             all.into_iter().map(|(number, at)| (names[at].to_string(), number)).collect::<Vec<_>>()

@@ -6,8 +6,9 @@
 
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
-use super::catalog::{Counter, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
+use super::catalog::{Counter, Dated, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
 use super::eval::{Exp, Op, internal, is_null, is_setting, is_true};
+use super::from::shown_as;
 use super::locks::Locks;
 use super::print::quoted_name;
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
@@ -67,6 +68,8 @@ pub struct Transaction {
     pub sees: u64,
     /// Whether it has changed a definition
     pub defines: bool,
+    /// The tables as it sees them, if others see something else
+    listing: Option<Dated>,
     /// Where the log ended after its last number of a sequence. They are stored with its end, whatever that is.
     pub numbers: u64,
 }
@@ -84,6 +87,7 @@ impl Transaction {
             claims: false,
             sees,
             defines: false,
+            listing: None,
             numbers: 0,
         }
     }
@@ -439,32 +443,39 @@ impl<'a> Work<'a> {
         Ok(table)
     }
 
-    /// Has to come before anything asks PostgreSQL's catalog.
-    pub fn list(&mut self) -> Result<(), Error> {
+    /// Lists the tables, which has to come before anything asks PostgreSQL's catalog.
+    pub fn list(&mut self) {
         if self.listing.is_some() {
-            return Ok(());
+            return;
         }
         let view = self.transaction.view();
         self.turn.read_definition(view);
-        let last = self.turn.definitions(view).filter(|_| !self.transaction.defines);
-        let known = self.kept().listing.clone().filter(|(at, _)| Some(*at) == last);
-        self.listing = known.map(|(_, listing)| listing);
+        let (last, is_common) = (self.store.defined(), self.is_common());
+        let is_current = |(at, _): &Dated| *at == last;
+        let own = if is_common { &self.known.listing } else { &self.transaction.listing };
+        self.listing = own.clone().filter(is_current).map(|it| it.1);
         if self.listing.is_none() {
-            let mut tables = self.kept().all(self.turn.view(), view.0)?;
-            // A view of the catalog asks for this again, and needs no row of it to say what its types are.
-            self.listing = Some(Arc::new(Listing::new(Vec::new())));
-            let settled = tables.iter_mut().try_for_each(|table| match self.settle_view(table) {
-                // An earlier version knows no views, and can have dropped what this one reads. The others are still there.
-                Err(error) if error.code.starts_with("42") => Ok(()),
-                settled => settled,
-            });
-            self.listing = None;
-            settled?;
-            let listing = Arc::new(Listing::new(tables));
-            self.kept().listing = last.map(|last| (last, listing.clone()));
-            self.listing = Some(listing);
+            let shared = self.kept().listing.clone().filter(|it| is_common && is_current(it));
+            let listing = shared.map(|it| it.1);
+            self.keep_listing(listing.unwrap_or_else(|| self.kept().list(self.turn.view(), view.0)));
         }
-        Ok(())
+    }
+
+    /// Keeps a listing for this statement and for all others that see the same definitions.
+    pub fn keep_listing(&mut self, listing: Arc<Listing>) {
+        let dated = Some((self.store.defined(), listing.clone()));
+        self.listing = Some(listing);
+        if self.is_common() {
+            self.kept().listing.clone_from(&dated);
+            self.known.listing = dated;
+        } else {
+            self.transaction.listing = dated;
+        }
+    }
+
+    /// Whether the transaction sees the definitions as the last change has left them, as everybody else does
+    fn is_common(&self) -> bool {
+        !self.transaction.defines && self.turn.definitions(self.transaction.view()).is_some()
     }
 
     /// Comes before each use of a table. See [`Seat::settle`](crate::databases::Seat::settle).
@@ -539,7 +550,7 @@ impl<'a> Work<'a> {
 
     /// Counts a row that is part of a definition.
     pub fn wrote_definition(&mut self, size: usize) -> Result<(), Error> {
-        self.transaction.defines = true;
+        (self.transaction.defines, self.transaction.listing) = (true, None);
         self.wrote(size)
     }
 
@@ -570,7 +581,7 @@ impl<'a> Work<'a> {
             Statement::Explain(inner) => {
                 // The subqueries run while their names are settled, and it shows their steps too.
                 self.plan.replace(Some(Vec::new()));
-                let columns = vec![Column { name: "QUERY PLAN".to_string(), kind: Type::Text }];
+                let columns = vec![select::column("QUERY PLAN", Type::Text)];
                 Ready::Explain(Box::new(self.bind(inner)?), columns)
             }
             Statement::Vacuum(tables) => {
@@ -854,11 +865,12 @@ impl<'a> Work<'a> {
         if items.is_empty() {
             return Ok(None);
         }
-        let sources = [source(table, alias, 0)];
+        let columns = fields(columns_of(table, self.number(table)), 0);
+        let sources = [Source { columns, ..source(table, alias, 0) }];
         let mut binder = Binder::new(&sources, self, "RETURNING");
         let mut outputs = outputs(&mut binder, items)?;
         select::settle(&mut binder, &mut outputs)?;
-        Ok(Some(outputs.into_iter().map(|(name, it)| (Column { name, kind: it.kind }, it.exp)).unzip()))
+        Ok(Some(outputs.into_iter().map(|(name, it)| (shown_as(&sources, &name, &it), it.exp)).unzip()))
     }
 
     // ---- Work
@@ -1425,7 +1437,7 @@ pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let name = alias.map_or(&table.name, |alias| &alias.text).clone();
     let hidden = alias.map(|_| table.name.clone());
     let schema = if alias.is_none() { "public" } else { "" };
-    let (key, columns) = (table.key().to_vec(), fields(columns_of(table), first));
+    let (key, columns) = (table.key().to_vec(), fields(columns_of(table, 0), first));
     Source { name, hidden, schema, key, columns, ..Source::default() }
 }
 

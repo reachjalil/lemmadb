@@ -55,6 +55,8 @@ of those before it, from 0.1.0 on.
   the rest, an open transaction stays open, however the query is written.
 - **`information_schema`** with its views `tables`, `columns`, `table_constraints`, `key_column_usage`, `sequences`,
   `schemata` and the others that most tools read.
+- **The columns of an answer** say which column of which table they are, by their numbers in the catalog. `sqlx` and the
+  JDBC driver ask with them whether a column can be `NULL`.
 - **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
 - **Advisory locks**: `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_unlock` and `pg_advisory_unlock_all`, and
   `pg_advisory_xact_lock` and `pg_try_advisory_xact_lock` for a transaction, each with one `bigint`. Most tools that

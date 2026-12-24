@@ -10,7 +10,7 @@ use super::bind::{
 };
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, Set, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
-use super::from::{Tables, add, name_of, use_all};
+use super::from::{Tables, add, name_of, shown_as, use_all};
 use super::run::{Row, Work, sort};
 use super::sequence::Phase;
 use super::subquery::{Args, Stack, failed};
@@ -442,7 +442,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     if !open {
         settle(&mut binder, &mut outputs[..shown])?;
     }
-    let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| column(name, it.kind)).collect();
+    let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| shown_as(&sources, name, it)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.of_query(at)).collect();
     let (mut aggregates, places) = (binder.aggregates, binder.places);
     let texts =
@@ -481,7 +481,7 @@ fn check_equal<'t>(all: impl IntoIterator<Item = &'t Typed>) -> Result<(), Error
 }
 
 pub fn column(name: &str, kind: Type) -> Column {
-    Column { name: name.to_string(), kind }
+    Column { name: name.to_string(), kind, origin: (0, 0) }
 }
 
 /// Gives the first columns of something other names.
@@ -566,9 +566,9 @@ pub fn values(work: &mut Work, rows: &[Vec<Expr>]) -> Result<(Vec<Vec<Exp>>, Vec
     }
     check_columns(found.len())?;
     let (mut all, mut columns) = (vec![Vec::new(); rows.len()], Vec::new());
-    for (at, column) in (1..).zip(found) {
-        let (exps, kind) = binder.same_type(column, "VALUES")?;
-        columns.push(Column { name: format!("column{at}"), kind });
+    for (at, values) in (1..).zip(found) {
+        let (exps, kind) = binder.same_type(values, "VALUES")?;
+        columns.push(column(&format!("column{at}"), kind));
         for (row, mut exp) in all.iter_mut().zip(exps) {
             plain(&mut exp);
             row.push(exp);
@@ -577,8 +577,10 @@ pub fn values(work: &mut Work, rows: &[Vec<Expr>]) -> Result<(Vec<Vec<Exp>>, Vec
     Ok((all, columns))
 }
 
-pub fn columns_of(table: &Table) -> Vec<Column> {
-    table.columns.iter().map(|it| column(&it.name.text, it.kind)).collect()
+/// The columns of a table that has this number in PostgreSQL's catalog
+pub fn columns_of(table: &Table, number: u32) -> Vec<Column> {
+    let columns = (1..).zip(&table.columns);
+    columns.map(|(at, it)| Column { origin: (number, at), ..column(&it.name.text, it.kind) }).collect()
 }
 
 /// The entries of a select list or of RETURNING, each with its name. A literal has no type yet.

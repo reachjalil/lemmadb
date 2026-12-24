@@ -5,6 +5,7 @@
 
 use super::ast::{Isolation, Name, Statement};
 use super::bind::{Context, Login, OWN_NAME, SERVER_VERSION};
+use super::select::column;
 use super::types::interval::Look;
 use super::types::{DateOrder, Style, Type, Zone, parse_bool};
 use crate::{Answer, Column, Error, Value};
@@ -326,7 +327,7 @@ pub fn columns(statement: &Statement) -> Option<Result<Vec<Column>, Error>> {
             Err(error) => return Some(Err(error)),
         },
     };
-    Some(Ok(names.into_iter().map(|name| Column { name: name.to_string(), kind: Type::Text }).collect()))
+    Some(Ok(names.into_iter().map(|name| column(name, Type::Text)).collect()))
 }
 
 impl Settings {

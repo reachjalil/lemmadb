@@ -1814,6 +1814,53 @@ fn lemmadb_limits_what_a_client_keeps() {
     }
 }
 
+/// The number of the table and that of the column in it, for each column of the answers
+fn origins(client: &mut Client, messages: &[Vec<u8>]) -> Vec<(i32, i16)> {
+    client.send(&messages.concat());
+    let mut origins = Vec::new();
+    while let Some((kind, body)) = client.message().filter(|(kind, _)| *kind != b'Z') {
+        let mut body = Reader(&body);
+        for _ in 0..if kind == b'T' { body.int16() } else { 0 } {
+            body.string();
+            origins.push((body.int32(), body.int16()));
+            body.take(12);
+        }
+    }
+    origins
+}
+
+/// sqlx and pgjdbc ask the catalog about a column by the numbers that they get here.
+#[test]
+fn a_column_says_which_one_of_which_table_it_is() {
+    let mut client = Client::connect(server());
+    let number = |client: &mut Client, name: &str| -> i32 {
+        client.query(&format!("SELECT '{name}'::regclass::oid"))[1][2..].parse().unwrap()
+    };
+    let ask = |name: &str| [describe(b'S', name), bind("", name, &[], &[], &[]), describe(b'P', ""), sync()].concat();
+    client.query("CREATE TABLE origin (a int, b text); CREATE TABLE other (id serial, a int)");
+    let (origin, other) = (number(&mut client, "origin"), number(&mut client, "other"));
+    let sql = "SELECT b, a + 1, x.a, b AS c, b::text FROM origin AS x";
+    let expected = [(origin, 2), (0, 0), (origin, 1), (origin, 2), (origin, 2)];
+    assert_eq!(origins(&mut client, &[query(sql)]), expected);
+    assert_eq!(origins(&mut client, &[parse("kept", sql, &[]), ask("kept")]), [expected, expected].concat());
+    let sql = "WITH w AS (SELECT * FROM other) SELECT *, count(*) FROM origin JOIN (SELECT a, id FROM w) AS o USING (a) \
+               GROUP BY a, b, id";
+    assert_eq!(origins(&mut client, &[query(sql)]), [(origin, 1), (origin, 2), (other, 1), (0, 0)]);
+    let sql = "INSERT INTO other (a) VALUES (1) RETURNING a, id; SELECT relname FROM pg_class LIMIT 1";
+    assert_eq!(origins(&mut client, &[query(sql)]), [(other, 2), (other, 1), (1259, 2)]);
+    // Those of a view are its own, and not those of the table that it reads.
+    client.query("CREATE VIEW seen AS SELECT b, a FROM origin");
+    let seen = number(&mut client, "seen");
+    assert_eq!(origins(&mut client, &[query("SELECT a, b FROM seen")]), [(seen, 2), (seen, 1)]);
+    // A table that was made anew has other places for the same columns.
+    client.query("DROP TABLE origin CASCADE; CREATE TABLE origin (b text, c int, a int)");
+    let origin = number(&mut client, "origin");
+    let expected = [(origin, 1), (0, 0), (origin, 3), (origin, 1), (origin, 1)];
+    for _ in 0..2 {
+        assert_eq!(origins(&mut client, &[ask("kept")]), [expected, expected].concat());
+    }
+}
+
 #[test]
 fn a_changed_table_never_gives_the_wrong_columns() {
     let mut client = Client::connect(server());
