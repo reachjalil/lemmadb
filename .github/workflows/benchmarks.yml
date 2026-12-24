@@ -1,11 +1,12 @@
-# Measures LemmaDB beside PostgreSQL and SQLite. benchmarks/README.md says what the numbers mean.
-#
-#   gh workflow run benchmarks.yml
-#   gh run download --name results --dir benchmarks/results      when the run is over
+# Only on the branch try-blocks: runs the tests of power cuts there.
 name: benchmarks
 
 on:
   workflow_dispatch:
+    inputs:
+      words:
+        description: 'A planted mistake or none, and then what to run. One job for each'
+        default: '["none power_blocks.py"]'
 
 permissions:
   contents: read
@@ -18,22 +19,30 @@ env:
   RUSTUP_TOOLCHAIN: 1.98.0
 
 jobs:
-  measure:
+  blocks:
+    strategy:
+      fail-fast: false
+      matrix:
+        words: ${{ fromJSON(inputs.words) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: PostgreSQL 18 from apt.postgresql.org, without its own server
-        run: |
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-          sudo systemctl stop postgresql
-      - run: python3 benchmarks/run.py --rounds 5 --bin /usr/lib/postgresql/18/bin --machine github-linux-x86-64
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: results
-          path: benchmarks/results
-          if-no-files-found: error
+      - run: |
+          words=(${{ matrix.words }})
+          python3 tests/blocks_plant.py "${words[0]}"
+          git diff
+          cargo build --release --package lemmadb
+      - run: |
+          words=(${{ matrix.words }})
+          test="${words[1]}"
+          settings=() rest=()
+          for word in "${words[@]:2}"; do
+            if [[ "$word" == *=* ]]; then settings+=("$word"); else rest+=("$word"); fi
+          done
+          time sudo env "${settings[@]}" timeout 1500 python3 -B "tests/$test" target/release/lemmadb "${rest[@]}"
+      - if: always()
+        run: sudo dmesg | tail -n 30
