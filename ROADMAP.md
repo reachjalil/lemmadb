@@ -7,7 +7,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 
 ## Now
 
-- SQL for tables, keys, checks, indexes and sequences, joins, `WITH`, grouping, arrays, dates and intervals, and
+- SQL for tables, keys, checks, indexes and sequences, joins, `WITH`, grouping, arrays, JSON, dates and intervals, and
   transactions with savepoints, with PostgreSQL's answers and PostgreSQL's errors. The rest of SQL is refused with an
   error that names it.
 - A log on disk that holds every commit before anyone hears of it, and recovery after a crash at any byte. Each release
@@ -25,7 +25,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
   model of both is there already, with a proof that it's enough to wait for the flush.
 - **Foreign keys and `SELECT .. FOR UPDATE`.** The engine has the locks on rows that both need, with theorems about them.
   No SELECT asks for one yet.
-- **What frameworks and their tools ask for most**: `json`, views, window functions, enums and the rest of the catalog.
+- **What frameworks and their tools ask for most**: views, window functions, enums and the rest of the catalog.
   [A record](proofs/results/corpus.json) names many more.
 - **Less work for each statement.** A prepared statement is bound to its tables anew each time that it runs, which is
   about half of what it takes to read one row.
