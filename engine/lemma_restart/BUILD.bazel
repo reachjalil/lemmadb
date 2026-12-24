@@ -5,6 +5,7 @@ rattle_binary(
     deps = [
         "//engine/lemma_core",
         "//engine/lemma_exec",
+        "//engine/lemma_file",
         "//engine/lemma_row",
         "//engine/lemma_wal",
         "@rattle//library/std",
