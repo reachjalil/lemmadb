@@ -136,7 +136,7 @@ What differs from PostgreSQL:
 - PostgreSQL never renames the database that you are in. LemmaDB does if you are alone there, and your connection ends with the next statement (`57P01`).
 - Nobody can connect to `template1`, and `pg_database` says so.
 - If you came with another name before the first use of a table, your connection ends with the next statement (`57P01`). A pool connects again by itself.
-- As long as the first database has no name and no tables, every name gets you in. So `DROP DATABASE` with any name has nothing to do then, and says `DROP DATABASE`.
+- As long as the first database has no name and nothing in it, every name gets you in. So `DROP DATABASE` with any name has nothing to do then, and says `DROP DATABASE`.
 - The shell and the library have one database in each folder, so they refuse `CREATE DATABASE` and `DROP DATABASE`.
 
 ## With a driver
