@@ -1,42 +1,42 @@
 -- The caller stores the log and cuts it out of memory. From then on, the database answers and changes as
 -- the one that kept the whole log would, so that every theorem on recovery holds of what is in the file.
 
-from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.lemma_exec.types use Pred
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
-from Rattle.lemma_lock.specs use blocker, deadlock, released, tried
-from Rattle.lemma_mvcc.specs use horizon
+from Rattle.lemma_lock.specs use blocker, released, tried
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from Rattle.lemma_core.specs.Drafts use finish_index, has_columns, is_full, is_idle, may_go_on, share_table, start_index
 from Rattle.lemma_core.specs.Engine use
-    BUILDING, LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, build_index, commit, commit_free,
-    commit_logged, create_index, create_table, cut_log, delete, delete_at_place, did, drop_last_index, end_version,
-    fail, fail_with, hold, hold_with, if_free, if_taken, in_the_way, insert, insert_at_place, is_failed, is_held,
-    let_go, live_snapshots, lock, lock_at_place, lock_if, lock_table, lock_taken, locker, locker_at, logged, lock_seen,
-    mark, mark_with, may_lock, may_target, no_version, old_row, oldest, ops_at, reached_by, reader, recover, refused,
-    replace, scan, seen_rows, snapshot_for, snapshot_of, store, table_at, take_row, target, target_at, target_seen,
-    undo_to, undo_with, update, update_at_place, update_mode, vacuum, vacuum_each, vacuum_rows, wait, waiting,
-    with_locks, with_log, with_new_version, with_tables, with_waits, without_waiter, writer, writer_at
+    BUILDING, LAST, Spot, active_at, and_then, append_ops, build_index, create_index, create_table, cut_log, delete,
+    delete_at_place, did, drop_last_index, end_version, if_taken, in_the_way, insert, insert_at_place, is_failed,
+    is_held, lock, lock_at_place, lock_if, lock_taken, locker, locker_at, lock_seen, may_lock, no_version, old_row,
+    reached_by, reader, recover, refused, replace, scan, seen_rows, snapshot_of, store, table_at, take_row, target,
+    target_at, target_seen, undo_to, undo_with, update, update_at_place, update_mode, vacuum, vacuum_each,
+    vacuum_rows, with_locks, with_log, with_new_version, with_tables, with_waits, without_waiter, writer
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
+from Rattle.lemma_core.specs.Lemmas.Along use
+    abort_along, commit_along, fail_along, hold_along, if_free_along, mark_along, may_target_along, oldest_along,
+    ops_along, snapshot_along, taken_along, then_along, wait_along, writer_along
 from Rattle.lemma_core.specs.Lemmas.Recovery use CutAt, cut, durable, since_reach
 from Rattle.lemma_core.specs.Ops use ops_bytes
 from Rattle.lemma_core.specs.Plan use ordered, query
 from Rattle.lemma_core.specs.Sound use
     Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold, Insert,
-    Lock, Mark, Renew, Since, Stands_for, StartIndex, UndoTo, Update, Vacuum, VacuumRows, committed, goes_on, recovered,
-    renews
+    Lock, Mark, Renew, Since, Stands_for, StartIndex, UndoTo, Update, Vacuum, VacuumRows, committed, goes_on,
+    recovered, renews
 from Rattle.lemma_core.specs.Table use
-    all_under, changed, fill, fill_unique, new_table, no_record, shortened, unique_allows, vacuum_tables, versions_at, with_index
+    all_under, changed, fill, fill_unique, new_table, no_record, shortened, unique_allows, vacuum_tables, versions_at,
+    with_index
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Deadlock, Done, Draft, DropIndex, Duplicate, Free,
-    Gone, Outcome, Put, TooLate, Update, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version,
-    ops-Op as Op, rowlock-RowMode as RowMode
-from RattleGenerated.Prelude use Err, Ok, Result
+    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Done, Draft, DropIndex, Duplicate, Free, Gone,
+    Outcome, Put, TooLate, Update, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version,
+    ops-Op as Op, rowlock-RowMode as RowMode, Table
+from RattleGenerated.Prelude use Result
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -48,59 +48,14 @@ mod _ (file : List ℕ) where
   abbrev on : {A : Type 0} → Db × A → Db × A
   on it = (on_file file it.0, it.1)
 
-  -- ---- The same answer, and the same change
+  -- What looks at no table is in `Along.antt`.
+  abbrev all : List Table → List Table
+  all tables = tables
 
-  snapshot_along : (at : ℕ) (db : Db) → snapshot_of at (on_file file db) ≡ snapshot_of at db
-  snapshot_along at db = go (get_elem? db.active at)
-    where
-      go : (mine : Option Active) → snapshot_for mine (on_file file db) ≡ snapshot_for mine db
-      go none = refl
-      go (some _) = refl
-
-  fail_along : (at : ℕ) (db : Db) → fail at (on_file file db) ≡ on_file file (fail at db)
-  fail_along at db = go (get_elem? db.active at)
-    where
-      go : (mine : Option Active) → fail_with at mine (on_file file db) ≡ on_file file (fail_with at mine db)
-      go none = refl
-      go (some mine) = by_bool mine.marked (λ is. rw is refl) λ is. rw is refl
-
-  wait_along : (at xid holder : ℕ) (db : Db) → wait at xid holder (on_file file db) ≡ on (wait at xid holder db)
-  wait_along at xid holder db = by_bool (deadlock (waiting xid holder db).waits xid)
-      (λ is. rw is (ap (λ db. (db, Deadlock)) (fail_along at (waiting xid holder db)))) λ is. rw is refl
-
-  then_along : {A : Type 0} (it : Db × Result A Outcome) (next : A → Db → Db × Outcome)
+  then_same : {A : Type 0} (it : Db × Result A Outcome) (next : A → Db → Db × Outcome)
       → ((a : A) (db : Db) → next a (on_file file db) ≡ on (next a db))
       → and_then (on_file file it.0, it.1) next ≡ on (and_then it next)
-  then_along (db, Err _) _ _ = refl
-  then_along (db, Ok a) _ along = along a db
-
-  if_free_along : (at xid : ℕ) (late : Outcome) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db)
-      → next (on_file file db) ≡ on (next db)
-      → if_free at xid late verdict next (on_file file db) ≡ on (if_free at xid late verdict next db)
-  if_free_along _ _ _ Free _ _ along = along
-  if_free_along at xid _ (Wait holder) _ db _ = wait_along at xid holder db
-  if_free_along at _ late TooLate _ db _ = ap (λ db. (db, late)) (fail_along at db)
-
-  pub hold_along : (xid : ℕ) (up : Bool) (db : Db) → hold xid up (on_file file db) ≡ on (hold xid up db)
-  hold_along xid up db = go (active_at xid db.active) refl
-    where
-      with_it : (at : ℕ) (mine : Option Active) → hold_with at mine up (on_file file db) ≡ on (hold_with at mine up db)
-      with_it _ none = refl
-      with_it at (some mine) = by_bool (mine.failed || mine.stopped) (λ is. rw is refl)
-          λ is. by_bool mine.repeatable (λ kept. rw (is, kept) refl) λ kept. rw (is, kept) refl
-      go : (at : Option ℕ) → active_at xid db.active ≡ at → hold xid up (on_file file db) ≡ on (hold xid up db)
-      go none is = rw is refl
-      go (some at) is = rw is (with_it at (get_elem? db.active at))
-
-  pub mark_along : (xid : ℕ) (db : Db) → mark xid (on_file file db) ≡ on (mark xid db)
-  mark_along xid db = go (active_at xid db.active) refl
-    where
-      with_it : (at : ℕ) (mine : Option Active) → mark_with at mine (on_file file db) ≡ on (mark_with at mine db)
-      with_it _ none = refl
-      with_it at (some mine) = by_bool (mine.failed || mine.stopped) (λ is. rw is refl) λ is. rw is refl
-      go : (at : Option ℕ) → active_at xid db.active ≡ at → mark xid (on_file file db) ≡ on (mark xid db)
-      go none is = rw is refl
-      go (some at) is = rw is (with_it at (get_elem? db.active at))
+  then_same it _ along = then_along all file it λ a _. along a it.0
 
   pub undo_along : (xid to : ℕ) (db : Db) → undo_to xid to (on_file file db) ≡ on (undo_to xid to db)
   undo_along xid to db = go (active_at xid db.active) refl
@@ -115,37 +70,15 @@ mod _ (file : List ℕ) where
 
   -- ---- INSERT, UPDATE, DELETE and row locks
 
-  writer_along : (xid table : ℕ) (db : Db) → writer xid table (on_file file db) ≡ on (writer xid table db)
-  writer_along xid table db = go (active_at xid db.active)
-    where
-      locked : (at : ℕ) (db : Db) → lock_table at xid table (on_file file db) ≡ on (lock_table at xid table db)
-      locked at db = held (blocker xid table WRITING db.locks) refl
-        where
-          held : (holder : Option ℕ) → blocker xid table WRITING db.locks ≡ holder
-              → lock_table at xid table (on_file file db) ≡ on (lock_table at xid table db)
-          held none is = rw is refl
-          held (some holder) is = rw is (ap refused (wait_along at xid holder db))
-      go : (at : Option ℕ) → writer_at at xid table (on_file file db) ≡ on (writer_at at xid table db)
-      go none = refl
-      go (some at) = by_bool (is_failed at db) (λ off. rw off refl)
-          λ off. by_bool (is_held at db || leb (length db.tables) table) (λ bad. rw (off, bad) refl)
-            λ bad. rw (off, bad) (locked at (with_waits (without_waiter xid db.waits) db))
-
   pub insert_along : (xid table : ℕ) (row : List Value) (db : Db)
       → insert xid table row (on_file file db) ≡ on (insert xid table row db)
   insert_along xid table row db =
-      ap (λ it. and_then it (insert_at_place xid table row)) (writer_along xid table db)
-      ∙ then_along (writer xid table db) (insert_at_place xid table row) λ at db.
+      ap (λ it. and_then it (insert_at_place xid table row)) (writer_along all file (λ _. refl) xid table db)
+      ∙ then_same (writer xid table db) (insert_at_place xid table row) λ at db.
         by_bool (not (eqb (length row) (table_at table db).columns) || eqb (table_at table db).next_id LAST)
           (λ bad. rw bad refl)
-          λ bad. rw bad (if_free_along at xid Duplicate (unique_allows db.status xid (table_at table db) none row)
+          λ bad. rw bad (if_free_along all file at xid Duplicate (unique_allows db.status xid (table_at table db) none row)
             (store at xid table row) db refl)
-
-  may_target_along : (at xid : ℕ) (spot : Spot) (verdict : Verdict) (db : Db)
-      → may_target at xid spot verdict (on_file file db) ≡ on (may_target at xid spot verdict db)
-  may_target_along _ _ _ Free _ = refl
-  may_target_along at xid _ (Wait holder) db = ap refused (wait_along at xid holder db)
-  may_target_along at _ _ TooLate db = ap (λ (db : Db). (db, Err Conflict)) (fail_along at db)
 
   target_along : (at xid table id : ℕ) (db : Db) → target at xid table id (on_file file db) ≡ on (target at xid table id db)
   target_along at xid table id db = go (find id (ids records))
@@ -155,49 +88,43 @@ mod _ (file : List ℕ) where
       seen : (place : ℕ) (versions : List Version) (found : Option ℕ)
           → target_seen at xid place versions found (on_file file db) ≡ on (target_seen at xid place versions found db)
       seen _ _ none = refl
-      seen place versions (some i) = may_target_along at xid (place, i) (may_end db.status xid (get_or versions i no_version).xmax) db
+      seen place versions (some i) = may_target_along all file at xid (place, i) (may_end db.status xid (get_or versions i no_version).xmax) db
       go : (place : Option ℕ) → target_at at xid records place (on_file file db) ≡ on (target_at at xid records place db)
       go none = refl
       go (some place) =
           let versions = (get_or records place no_record).versions in
-          ap (λ snap. target_seen at xid place versions (seen_version db.status snap versions) (on_file file db)) (snapshot_along at db)
+          ap (λ snap. target_seen at xid place versions (seen_version db.status snap versions) (on_file file db)) (snapshot_along all file at db)
           ∙ seen place versions (seen_version db.status (snapshot_of at db) versions)
-
-  taken_along : (at xid : ℕ) (it : Db × Option ℕ) (next : Db → Db × Outcome)
-      → ((db : Db) → next (on_file file db) ≡ on (next db))
-      → if_taken at xid (on_file file it.0, it.1) next ≡ on (if_taken at xid it next)
-  taken_along _ _ (db, none) _ along = along db
-  taken_along at xid (db, some holder) _ _ = wait_along at xid holder db
 
   pub update_along : (xid table id : ℕ) (row : List Value) (db : Db)
       → update xid table id row (on_file file db) ≡ on (update xid table id row db)
   update_along xid table id row db =
-      ap (λ it. and_then it (update_at_place xid table id row)) (writer_along xid table db)
-      ∙ then_along (writer xid table db) (update_at_place xid table id row) at_place
+      ap (λ it. and_then it (update_at_place xid table id row)) (writer_along all file (λ _. refl) xid table db)
+      ∙ then_same (writer xid table db) (update_at_place xid table id row) at_place
     where
       next : (at : ℕ) → Spot → Db → Db × Outcome
       next at spot db = if_taken at xid
           (take_row at xid table id (update_mode (old_row table spot db) row (table_at table db).indexes) db)
           (replace at xid table id row spot)
       after_target : (at : ℕ) (spot : Spot) (db : Db) → next at spot (on_file file db) ≡ on (next at spot db)
-      after_target at spot db = taken_along at xid
-          (take_row at xid table id (update_mode (old_row table spot db) row (table_at table db).indexes) db)
-          (replace at xid table id row spot)
-          λ db. if_free_along at xid Duplicate (unique_allows db.status xid (table_at table db) (some id) row)
-            (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db, Done)) db refl
+      after_target at spot db =
+          let taken = take_row at xid table id (update_mode (old_row table spot db) row (table_at table db).indexes) db in
+          taken_along all file at xid taken
+            (if_free_along all file at xid Duplicate (unique_allows taken.0.status xid (table_at table taken.0) (some id) row)
+              (λ db. (did at table (with_new_version xid id row spot) (Put table id row) db, Done)) taken.0 refl)
       at_place : (at : ℕ) (db : Db) → update_at_place xid table id row at (on_file file db) ≡ on (update_at_place xid table id row at db)
       at_place at db = by_bool (eqb (length row) (table_at table db).columns)
           (λ is. rw is (ap (λ it. and_then it (next at)) (target_along at xid table id db)
-            ∙ then_along (target at xid table id db) (next at) (after_target at)))
+            ∙ then_same (target at xid table id db) (next at) (after_target at)))
           λ is. rw is refl
 
   pub delete_along : (xid table id : ℕ) (db : Db) → delete xid table id (on_file file db) ≡ on (delete xid table id db)
   delete_along xid table id db =
-      ap (λ it. and_then it (delete_at_place xid table id)) (writer_along xid table db)
-      ∙ then_along (writer xid table db) (delete_at_place xid table id) λ at db.
+      ap (λ it. and_then it (delete_at_place xid table id)) (writer_along all file (λ _. refl) xid table db)
+      ∙ then_same (writer xid table db) (delete_at_place xid table id) λ at db.
         ap (λ it. and_then it (next at)) (target_along at xid table id db)
-        ∙ then_along (target at xid table id db) (next at) λ spot db.
-          taken_along at xid (take_row at xid table id Update db) (gone at spot) λ _. refl
+        ∙ then_same (target at xid table id db) (next at) λ spot db.
+          taken_along all file at xid (take_row at xid table id Update db) refl
     where
       gone : (at : ℕ) → Spot → Db → Db × Outcome
       gone at spot db = (did at table (end_version xid spot) (Gone table id) db, Done)
@@ -208,7 +135,7 @@ mod _ (file : List ℕ) where
       → lock xid table id mode waits (on_file file db) ≡ on (lock xid table id mode waits db)
   lock_along xid table id mode waits db =
       ap (λ it. and_then it (lock_at_place xid table id mode waits)) (locker_along (active_at xid db.active))
-      ∙ then_along (locker xid table db) (lock_at_place xid table id mode waits) λ at db.
+      ∙ then_same (locker xid table db) (lock_at_place xid table id mode waits) λ at db.
         ap (λ may. lock_if at xid table id mode waits may (on_file file db)) (may_along at db)
         ∙ if_along at (may_lock at xid table id mode db) db
     where
@@ -220,7 +147,7 @@ mod _ (file : List ℕ) where
       may_along at db =
           let it = table_at table db in
           let versions = versions_at it.records (find id (ids it.records)) in
-          ap (λ snap. lock_seen xid mode versions (seen_version db.status snap versions) it.indexes (on_file file db)) (snapshot_along at db)
+          ap (λ snap. lock_seen xid mode versions (seen_version db.status snap versions) it.indexes (on_file file db)) (snapshot_along all file at db)
           ∙ seen versions (seen_version db.status (snapshot_of at db) versions)
         where
           seen : (versions : List Version) (found : Option ℕ)
@@ -229,7 +156,7 @@ mod _ (file : List ℕ) where
           seen _ none = refl
           seen _ (some _) = refl
       way_along : (at holder : ℕ) (db : Db) → in_the_way at xid waits holder (on_file file db) ≡ on (in_the_way at xid waits holder db)
-      way_along at holder db = by_bool waits (λ is. rw is (wait_along at xid holder db)) λ is. rw is refl
+      way_along at holder db = by_bool waits (λ is. rw is (wait_along all file at xid holder db)) λ is. rw is refl
       taking_along : (at : ℕ) (it : Db × Option ℕ) → lock_taken at xid waits (on_file file it.0, it.1) ≡ on (lock_taken at xid waits it)
       taking_along _ (_, none) = refl
       taking_along at (db, some holder) = way_along at holder db
@@ -238,62 +165,23 @@ mod _ (file : List ℕ) where
       if_along _ none _ = refl
       if_along at (some Free) db = taking_along at (take_row at xid table id mode db)
       if_along at (some (Wait holder)) db = way_along at holder db
-      if_along at (some TooLate) db = ap (λ (db : Db). (db, Conflict)) (fail_along at db)
+      if_along at (some TooLate) db = ap (λ (db : Db). (db, Conflict)) (fail_along all file at db)
 
   -- ---- COMMIT, ROLLBACK and VACUUM
 
-  append_along : (payload : List ℕ) (db : Db) → append payload (on_file file db) ≡ on (append payload db)
-  append_along payload db = by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
-      (λ is. rw is (ap (λ log. (with_log log (suc db.frames) db, true)) (append_assoc file db.log (frame (suc db.frames) payload))))
-      λ is. rw is refl
-
-  ops_along : (payload : Option (List ℕ)) (db : Db) → append_ops payload (on_file file db) ≡ on (append_ops payload db)
-  ops_along none _ = refl
-  ops_along (some payload) db = append_along payload db
-
-  pub commit_along : (xid : ℕ) (db : Db) → commit xid (on_file file db) ≡ on (commit xid db)
-  commit_along xid db = go (active_at xid db.active) refl
-    where
-      ends : (at : ℕ) (it : Db × Bool) → commit_logged at xid (on_file file it.0, it.1) ≡ on (commit_logged at xid it)
-      ends _ (_, true) = refl
-      ends _ (_, false) = refl
-      logged_along : (at : ℕ) (db : Db) → logged at (on_file file db) ≡ on (logged at db)
-      logged_along at db = by_bool (eqb (length (ops_at at db.active)) 0) (λ is. rw is refl)
-          λ is. rw is (ops_along (ops_bytes (ops_at at db.active)) db)
-      free : (at : ℕ) (db : Db) → commit_free at xid (on_file file db) ≡ on (commit_free at xid db)
-      free at db = by_bool (is_failed at db) (λ off. rw off refl)
-          λ off. rw off (ap (commit_logged at xid) (logged_along at db) ∙ ends at (logged at db))
-      go : (at : Option ℕ) → active_at xid db.active ≡ at → commit xid (on_file file db) ≡ on (commit xid db)
-      go none is = rw is refl
-      go (some at) is = rw is (free at (let_go at xid db))
-
-  pub abort_along : (xid : ℕ) (db : Db) → abort xid (on_file file db) ≡ on (abort xid db)
-  abort_along xid db = go (active_at xid db.active) refl
-    where
-      go : (at : Option ℕ) → active_at xid db.active ≡ at → abort xid (on_file file db) ≡ on (abort xid db)
-      go none is = rw is refl
-      go (some _) is = rw is refl
-
-  oldest_along : (db : Db) → oldest (on_file file db) ≡ oldest db
-  oldest_along db = ap (λ snapshots. horizon snapshots (length db.status)) (go db.active)
-    where
-      go : (active : List Active) → live_snapshots active (on_file file db) ≡ live_snapshots active db
-      go [] = refl
-      go (mine ∷ rest) = rw (go rest) refl
-
   pub vacuum_along : (db : Db) → vacuum (on_file file db) ≡ on (vacuum db)
   vacuum_along db =
-      ap (λ low. let left = vacuum_tables db.status low db.tables in (with_tables left.0 (on_file file db), left.1)) (oldest_along db)
+      ap (λ low. let left = vacuum_tables db.status low db.tables in (with_tables left.0 (on_file file db), left.1)) (oldest_along all file db)
 
   pub rows_along : (table : ℕ) (rows : List ℕ) (db : Db) → vacuum_rows table rows (on_file file db) ≡ on (vacuum_rows table rows db)
   rows_along table rows db = ap (λ low.
       (with_tables (changed table (λ it. (vacuum_each db.status low rows it).0) db.tables) (on_file file db),
-        (vacuum_each db.status low rows (table_at table db)).1)) (oldest_along db)
+        (vacuum_each db.status low rows (table_at table db)).1)) (oldest_along all file db)
 
   -- ---- Tables and indexes
 
   pub table_along : (columns : ℕ) (db : Db) → create_table columns (on_file file db) ≡ on (create_table columns db)
-  table_along columns db = ap ends (ops_along (ops_bytes [ AddTable columns ]) db) ∙ go (append_ops (ops_bytes [ AddTable columns ]) db)
+  table_along columns db = ap ends (ops_along all file (ops_bytes [ AddTable columns ]) db) ∙ go (append_ops (ops_bytes [ AddTable columns ]) db)
     where
       ends : Db × Bool → Db × Option ℕ
       ends it = cond it.1 (with_tables (it.0.tables ++ [ new_table columns ]) it.0, some (length db.tables)) (it.0, none)
@@ -319,7 +207,7 @@ mod _ (file : List ℕ) where
       ended _ _ (_, false) = refl
       built : (tree : List (List ℕ × ℕ)) (db : Db)
           → build_index table columns unique tree (on_file file db) ≡ on (build_index table columns unique tree db)
-      built tree db = ap (ends tree db) (ops_along (ops_bytes [ op ]) db) ∙ ended tree db (append_ops (ops_bytes [ op ]) db)
+      built tree db = ap (ends tree db) (ops_along all file (ops_bytes [ op ]) db) ∙ ended tree db (append_ops (ops_bytes [ op ]) db)
       -- `create_index`, with what it asks for as arguments
       steps : (bad : Bool) (holder : Option ℕ) (first : List (List ℕ × ℕ) × Bool) (free db : Db) → Db × Outcome
       steps bad holder first free db = cond bad (db, BadInput) (elim holder [
@@ -342,7 +230,7 @@ mod _ (file : List ℕ) where
       shared : (at : ℕ) (holder : Option ℕ) → blocker xid table BUILDING db.locks ≡ holder
           → share_table at xid table columns unique (on_file file free) ≡ on (share_table at xid table columns unique free)
       shared _ none is = rw is refl
-      shared at (some holder) is = rw is (ap refused (wait_along at xid holder free))
+      shared at (some holder) is = rw is (ap refused (wait_along all file at xid holder free))
       go : (at : Option ℕ) → active_at xid db.active ≡ at
           → start_index xid table columns unique (on_file file db) ≡ on (start_index xid table columns unique db)
       go none is = rw is refl
@@ -352,7 +240,7 @@ mod _ (file : List ℕ) where
 
   pub finish_along : (draft : Draft) (db : Db) → finish_index draft (on_file file db) ≡ on (finish_index draft db)
   finish_along draft db = by_bool (is_full draft.stage && may_go_on draft db)
-      (λ goes. rw goes (ap ends (ops_along payload db) ∙ go (append_ops payload db)))
+      (λ goes. rw goes (ap ends (ops_along all file payload db) ∙ go (append_ops payload db)))
       λ isnt. rw isnt refl
     where
       payload : Option (List ℕ)
@@ -367,7 +255,7 @@ mod _ (file : List ℕ) where
   pub drop_along : (table : ℕ) (db : Db) → drop_last_index table (on_file file db) ≡ on (drop_last_index table db)
   drop_along table db = by_bool (leb (length db.tables) table || eqb (length (table_at table db).indexes) 0)
       (λ bad. rw bad refl)
-      λ bad. rw bad (ap ends (ops_along (ops_bytes [ DropIndex table ]) db) ∙ go (append_ops (ops_bytes [ DropIndex table ]) db))
+      λ bad. rw bad (ap ends (ops_along all file (ops_bytes [ DropIndex table ]) db) ∙ go (append_ops (ops_bytes [ DropIndex table ]) db))
     where
       ends : Db × Bool → Db × Outcome
       ends it = cond it.1 (with_tables (changed table shortened it.0.tables) it.0, Done) (it.0, BadInput)
@@ -382,7 +270,7 @@ mod _ (file : List ℕ) where
     where
       go : (at : Option ℕ) → reader xid table db ≡ at → scan xid table (on_file file db) ≡ scan xid table db
       go none is = rw is refl
-      go (some at) is = rw is (ap (λ snap. some (seen_rows db.status snap (table_at table db).records)) (snapshot_along at db))
+      go (some at) is = rw is (ap (λ snap. some (seen_rows db.status snap (table_at table db).records)) (snapshot_along all file at db))
 
   pub query_along : (xid table : ℕ) (pred : Pred) (column : ℕ) (desc : Bool) (limit : ℕ) (db : Db)
       → query xid table pred column desc limit (on_file file db) ≡ query xid table pred column desc limit db
@@ -401,8 +289,8 @@ mod _ (file : List ℕ) where
 
   call_along : {db after : Db} → (call : Call db after) → renews call ≡ false → Moved (on_file file db) (on_file file after)
   call_along (Begin repeatable) _ = (Begin repeatable, refl)
-  call_along {db} (Hold xid up a) _ = moved (Hold xid up a) refl (ap (λ it. it.0) (hold_along xid up db))
-  call_along {db} (Mark xid a) _ = moved (Mark xid a) refl (ap (λ it. it.0) (mark_along xid db))
+  call_along {db} (Hold xid up a) _ = moved (Hold xid up a) refl (ap (λ it. it.0) (hold_along all file xid up db))
+  call_along {db} (Mark xid a) _ = moved (Mark xid a) refl (ap (λ it. it.0) (mark_along all file xid db))
   call_along {db} (UndoTo xid to a b) _ = moved (UndoTo xid to a b) refl (ap (λ it. it.0) (undo_along xid to db))
   call_along {db} (Insert xid table row a b c) _ = moved (Insert xid table row a b c) refl (ap (λ it. it.0) (insert_along xid table row db))
   call_along {db} (Update xid table id row a b c d) _ =
@@ -410,8 +298,8 @@ mod _ (file : List ℕ) where
   call_along {db} (Delete xid table id a b c) _ = moved (Delete xid table id a b c) refl (ap (λ it. it.0) (delete_along xid table id db))
   call_along {db} (Lock xid table id mode waits a b c) _ =
       moved (Lock xid table id mode waits a b c) refl (ap (λ it. it.0) (lock_along xid table id mode waits db))
-  call_along {db} (Commit xid a) _ = moved (Commit xid a) refl (ap (λ it. it.0) (commit_along xid db))
-  call_along {db} (Abort xid a) _ = moved (Abort xid a) refl (ap (λ it. it.0) (abort_along xid db))
+  call_along {db} (Commit xid a) _ = moved (Commit xid a) refl (ap (λ it. it.0) (commit_along all file xid db))
+  call_along {db} (Abort xid a) _ = moved (Abort xid a) refl (ap (λ it. it.0) (abort_along all file xid db))
   call_along {db} Vacuum _ = moved Vacuum refl (ap (λ it. it.0) (vacuum_along db))
   call_along {db} (VacuumRows table rows) _ = moved (VacuumRows table rows) refl (ap (λ it. it.0) (rows_along table rows db))
   call_along (DropEmpty table) _ = (DropEmpty table, refl)

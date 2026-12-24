@@ -7,19 +7,20 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
     Rows, Spot, and_then, delete, delete_at_place, did, end_version, ended, may_target, no_version, noted, row_with,
     snapshot_of, table_at, take_row, target, target_at, target_seen, with_active, with_tables, writer
-from Rattle.lemma_core.specs.Heap use find, ids, later, may_end, position, seen_version
+from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, later, may_end, position, seen_version
 from Rattle.lemma_core.specs.Lemmas.Along use
-    fail_along, on, snapshot_along, taken_along, then_along, wait_along, writer_along, writer_tables
+    fail_along, on, snapshot_along, taken_along, taken_keeps, target_tables, then_along, then_keeps, wait_along,
+    writer_along, writer_tables
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use writer_ok
 from Rattle.lemma_core.specs.Lemmas.Quiet use among, among_inserted, same_id
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use length_changed, the_changed, versions_inserted
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use versions_at_is
 from Rattle.lemma_core.specs.Lemmas.Warming use alike, is_nothing, twice
 from Rattle.lemma_core.specs.Plan use is_some
-from Rattle.lemma_core.specs.Quiet use Files, Is_warm, beside, beside_row, is_among, quiet_rows, whole
+from Rattle.lemma_core.specs.Quiet use Files, Is_warm, Quiet_fit, beside, beside_row, is_among, quiet_rows, row_ids, whole
 from Rattle.lemma_core.specs.RowLock use changed_at
 from Rattle.lemma_core.specs.Table use
-    alone, changed, index_row, insert_at, no_record, versions_at, versions_of, with_rows, with_versions
+    alone, changed, index_row, insert_at, new_table, no_record, versions_at, versions_of, with_rows, with_versions
 from Rattle.lemma_core.types use
     Conflict, Db, Done, Free, Gone, Keyed, Outcome, Table, TooLate, Update, Wait, heap-Record as Record,
     heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op, quiet-Leaf as Leaf
@@ -263,3 +264,44 @@ mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) where
         let writes = writer_ok xid table at db step.0 (λ j. (step.0, sym ok j)) in
         delete_there at xid step.0 writes.inside
           (subst (λ tables. Is_warm files leaves table id (with_tables tables step.0)) (sym (writer_tables xid table db)) warm)
+
+  abbrev Next_is : ℕ → List Table → Type 0
+  Next_is n tables = (get_or tables table (new_table 0)).next_id ≡ n
+
+  -- A change of a row gives out no id.
+  next_stays : (change : Table → Table) (tables : List Table) (n : ℕ) → ((table_ : Table) → (change table_).next_id ≡ table_.next_id)
+      → Next_is n tables → Next_is n (changed table change tables)
+  next_stays change tables n same was = go table tables ∙ was
+    where
+      go : (at : ℕ) (tables : List Table)
+          → (get_or (changed at change tables) at (new_table 0)).next_id ≡ (get_or tables at (new_table 0)).next_id
+      go _ [] = refl
+      go zero (table_ ∷ _) = same table_
+      go (suc at) (_ ∷ tables) = go at tables
+
+  delete_fits : (xid : ℕ) (db : Db) → Quiet_fit files leaves table db → Quiet_fit files leaves table (delete xid table id db).0
+  delete_fits xid db fits = (fits.0, subst (λ n. AllBelow n (row_ids rows)) (sym next_same) fits.1)
+    where
+      n : ℕ
+      n = (table_at table db).next_id
+      next_same : Next_is n (delete xid table id db).0.tables
+      next_same =
+          let step = writer xid table db in
+          let first : Next_is n step.0.tables = ap (λ tables. (get_or tables table (new_table 0)).next_id) (writer_tables xid table db) in
+          then_keeps (Next_is n) step (delete_at_place xid table id) first λ at.
+            let aim = target at xid table id step.0 in
+            let still : Next_is n aim.0.tables = subst (Next_is n) (sym (target_tables at xid table id step.0)) first in
+            then_keeps (Next_is n) aim _ still λ spot.
+              taken_keeps (Next_is n) at xid (take_row at xid table id Update aim.0) _ still
+                (next_stays (end_version xid spot) aim.0.tables n (λ _. refl) still)
+
+  -- `mid` is what `warm` leaves.
+  pub deleted_same : (xid : ℕ) (old mid now : Db) (outcome : Outcome) → Quiet_fit files leaves table mid
+      → whole files leaves table mid ≡ whole files leaves table old → Is_warm files leaves table id mid
+      → (now, outcome) ≡ delete xid table id mid
+      → Quiet_fit files leaves table now
+        × ((whole files leaves table now, outcome) ≡ delete xid table id (whole files leaves table old))
+  deleted_same xid old mid now outcome fits same warm is =
+      ( subst (Quiet_fit files leaves table) (sym (ap (λ (it : Db × Outcome). it.0) is)) (delete_fits xid mid fits)
+      , ap (λ (it : Db × Outcome). (whole files leaves table it.0, it.1)) is ∙ sym (delete_whole xid mid warm)
+        ∙ ap (delete xid table id) same )

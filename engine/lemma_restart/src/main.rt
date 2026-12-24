@@ -153,12 +153,11 @@ fn delete_quiet(row: Vec<Value>) {
     db.abort(first);
     db.vacuum();
     let leaves = vec![Leaf { first: 1, file: 1, place: 20, size: bytes.len() as u64 }];
-    if let Some(place) = quiet::warm(&mut db, &leaves, 0, 1, None) {
-        let leaf = &leaves[place];
-        quiet::warm(&mut db, &leaves, 0, 1, Some((leaf.file, leaf.place, bytes.as_slice())));
-    }
     let xid = db.begin(false);
-    db.delete(xid, 0, 1);
+    if let Err(place) = quiet::delete(&mut db, &leaves, xid, 0, 1, None) {
+        let leaf = &leaves[place];
+        let _done = quiet::delete(&mut db, &leaves, xid, 0, 1, Some((leaf.file, leaf.place, bytes.as_slice())));
+    }
     db.commit(xid);
 }
 

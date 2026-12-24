@@ -2456,14 +2456,16 @@ fn a_row_in_a_file_is_older_than_every_transaction() {
     assert!(matches!(quiet::get(&db, &leaves, first, 0, 1, None), Got::Answer(None)));
 }
 
-/// Brings a row into memory if a leaf has it, and gives whether the engine wanted that leaf.
-fn warm(db: &mut Db, leaves: &[Leaf], files: &[Vec<u8>], id: u64) -> bool {
-    let Some(place) = quiet::warm(db, leaves, 0, id, None) else { return false };
+/// Asks for a change of a row, and brings the leaf if the engine wants one. Also gives whether it did.
+fn change_twice(leaves: &[Leaf], files: &[Vec<u8>], mut change: impl FnMut(Option<(u64, u64, &[u8])>) -> Result<Outcome, usize>) -> (Outcome, bool) {
+    let place = match change(None) {
+        Ok(outcome) => return (outcome, false),
+        Err(place) => place,
+    };
     let leaf = &leaves[place];
     let elsewhere = Some((leaf.file + 1, leaf.place, &files[place][..]));
-    assert_eq!(quiet::warm(db, leaves, 0, id, elsewhere), Some(place), "it takes the bytes of another file");
-    assert_eq!(quiet::warm(db, leaves, 0, id, Some((leaf.file, leaf.place, &files[place]))), None);
-    true
+    assert_eq!(change(elsewhere), Err(place), "it takes the bytes of another file");
+    (change(Some((leaf.file, leaf.place, &files[place]))).expect("it has the leaf and wants a leaf"), true)
 }
 
 /// Two databases delete the same rows. One has them all in memory, and the other one fetches them from leaves first.
@@ -2498,13 +2500,15 @@ fn a_row_in_a_file_is_deleted_as_if_it_was_in_memory() {
             }
             let (at, id) = (rng.below(xids.len() as u64) as usize, rng.below(23));
             let xid = xids[at];
-            // A row that is warm stays as it is, also after it was deleted.
-            fetched += u64::from(warm(&mut db, &leaves, &files, id));
             let (one, other) = match rng.below(9) {
                 0 => (db.commit(xids.swap_remove(at)), whole.commit(xid)),
                 1 => (db.abort(xids.swap_remove(at)), whole.abort(xid)),
                 2 => (Outcome::Row(db.vacuum_rows(0, &[id]) as u64), Outcome::Row(whole.vacuum_rows(0, &[id]) as u64)),
-                _ => (db.delete(xid, 0, id), whole.delete(xid, 0, id)),
+                _ => {
+                    let (outcome, needed) = change_twice(&leaves, &files, |brought| quiet::delete(&mut db, &leaves, xid, 0, id, brought));
+                    fetched += u64::from(needed);
+                    (outcome, whole.delete(xid, 0, id))
+                }
             };
             assert_eq!(one, other, "seed {seed}, row {id}");
             deleted += u64::from(one == Outcome::Done);

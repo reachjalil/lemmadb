@@ -7,7 +7,7 @@
 
 use super::heap::{Record, Version, find, position};
 use super::ops::{Op, decode_ops};
-use super::{Db, index_row};
+use super::{Db, Outcome, index_row};
 use crate::lemma_mvcc::visible;
 use crate::lemma_row::{Value, check_row};
 
@@ -106,4 +106,19 @@ pub fn warm(db: &mut Db, leaves: &[Leaf], table: usize, id: u64, brought: Option
     versions.push(Version { xmin: EARLIER, xmax: 0, row });
     into.records.insert(at, Record { id, versions });
     None
+}
+
+/// `Db::delete` for a row that is in memory or in a leaf. `Err` has the leaf that it needs first, as `warm` gives it.
+pub fn delete(
+    db: &mut Db,
+    leaves: &[Leaf],
+    xid: u64,
+    table: usize,
+    id: u64,
+    brought: Option<(u64, u64, &[u8])>,
+) -> Result<Outcome, usize> {
+    if let Some(place) = warm(db, leaves, table, id, brought) {
+        return Err(place);
+    }
+    Ok(db.delete(xid, table, id))
 }

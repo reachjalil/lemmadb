@@ -9,7 +9,8 @@ from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Ops use ops_of
 from Rattle.lemma_core.specs.Table use add_row, changed
 from RattleOwnership.References use RefValue
-from Rattle.lemma_core.types use Answer, Db, Need, Put, Table, ops-Op as Op, quiet-Got as Got, quiet-Leaf as Leaf
+from Rattle.lemma_core.types use Answer, Db, Need, Outcome, Put, Table, ops-Op as Op, quiet-Got as Got, quiet-Leaf as Leaf
+from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, ◌||◌
@@ -132,3 +133,15 @@ Lacks leaves brought (some place) =
 abbrev pub Asks_new : List Leaf → Brought → Got → Type 0
 Asks_new _ _ (Answer _) = Unit {0}
 Asks_new leaves brought (Need place) = Lacks leaves brought (some place)
+
+-- ---- Changing a row that a leaf has
+
+-- A call that is done has done to the whole database what it does if all rows are in memory. One that asks for a leaf
+-- has done nothing yet.
+abbrev pub Does : (all : Db × Outcome) → (before now : Db) → Result Outcome ℕ → Type 0
+Does all _ now (Ok outcome) = (now, outcome) ≡ all
+Does _ before now (Err _) = now ≡ before
+
+abbrev pub asked : Result Outcome ℕ → Option ℕ
+asked (Ok _) = none
+asked (Err place) = some place

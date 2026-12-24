@@ -10,17 +10,19 @@ from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from Rattle.lemma_core.specs.Engine use
     LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, commit, commit_free, commit_logged, fail,
     fail_with, hold, hold_with, if_free, if_taken, is_failed, is_held, let_go, live_snapshots, lock_table, logged,
-    mark, mark_with, may_target, oldest, ops_at, refused, snapshot_for, snapshot_of, wait, waiting, with_log,
+    mark, mark_with, may_target, no_version, table_at, target, target_at, target_seen, oldest, ops_at, refused, snapshot_for, snapshot_of, wait, waiting, with_log,
     with_tables, with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Ops use ops_bytes
-from Rattle.lemma_core.types use Active, Table, Conflict, Db, Deadlock, Free, Outcome, TooLate, Wait, heap-Verdict as Verdict
+from Rattle.lemma_core.specs.Table use no_record
+from Rattle.lemma_core.types use Active, Table, Conflict, Db, Deadlock, Free, Outcome, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
-from native.List use get_elem?, length
+from native.List use get_elem?, get_or, length
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- What leaves the tables as they are
 
@@ -47,6 +49,36 @@ writer_tables xid table db = go (active_at xid db.active)
     go (some at) = by_bool (is_failed at db) (λ off. rw off refl)
         λ off. by_bool (is_held at db || leb (length db.tables) table) (λ bad. rw (off, bad) refl)
           λ bad. rw (off, bad) (held at (with_waits (without_waiter xid db.waits) db) (blocker xid table WRITING db.locks) refl)
+
+pub target_tables : (at xid table id : ℕ) (db : Db) → (target at xid table id db).0.tables ≡ db.tables
+target_tables at xid table id db = go (find id (ids records))
+  where
+    records : List Record
+    records = (table_at table db).records
+    may : (spot : Spot) (verdict : Verdict) → (may_target at xid spot verdict db).0.tables ≡ db.tables
+    may _ Free = refl
+    may _ (Wait holder) = wait_tables at xid holder db
+    may _ TooLate = fail_tables at db
+    seen : (place : ℕ) (versions : List Version) (found : Option ℕ) → (target_seen at xid place versions found db).0.tables ≡ db.tables
+    seen _ _ none = refl
+    seen place versions (some i) = may (place, i) (may_end db.status xid (get_or versions i no_version).xmax)
+    go : (place : Option ℕ) → (target_at at xid records place db).0.tables ≡ db.tables
+    go none = refl
+    go (some place) =
+        let versions = (get_or records place no_record).versions in
+        seen place versions (seen_version db.status (snapshot_of at db) versions)
+
+-- What holds of the tables still does after a call, if each of its steps keeps it.
+mod _ (P : List Table → Type 0) where
+  pub then_keeps : {A : Type 0} (it : Db × Result A Outcome) (next : A → Db → Db × Outcome) → P it.0.tables
+      → ((a : A) → P (next a it.0).0.tables) → P (and_then it next).0.tables
+  then_keeps (_, Err _) _ was _ = was
+  then_keeps (_, Ok a) _ _ each = each a
+
+  pub taken_keeps : (at xid : ℕ) (it : Db × Option ℕ) (next : Db → Db × Outcome) → P it.0.tables
+      → P (next it.0).0.tables → P (if_taken at xid it next).0.tables
+  taken_keeps _ _ (_, none) _ _ kept = kept
+  taken_keeps at xid (db, some holder) _ was _ = subst P (sym (wait_tables at xid holder db)) was
 
 -- ---- What stands beside
 

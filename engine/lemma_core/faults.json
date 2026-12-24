@@ -1521,5 +1521,12 @@
     "old": "    versions.push(Version { xmin: EARLIER, xmax: 0, row });",
     "new": "    versions.push(Version { xmin: db.status.len() as u64, xmax: 0, row });",
     "breaks": "warm"
+  },
+  {
+    "name": "nobody fetches the row that is to be deleted",
+    "file": "src/quiet.rt",
+    "old": "    if let Some(place) = warm(db, leaves, table, id, brought) {\n        return Err(place);\n    }\n    Ok(db.delete(xid, table, id))",
+    "new": "    if leaves.len() == 0 && brought.is_some() {\n        return Err(0);\n    }\n    Ok(db.delete(xid, table, id))",
+    "breaks": "delete"
   }
 ]
