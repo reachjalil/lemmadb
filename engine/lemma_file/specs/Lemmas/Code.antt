@@ -4,8 +4,7 @@
 from Prim.Native.Nat use max, min, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_file.specs.Contract use adds, can_add, given, good_head, taken_back, told, told_if
 from Rattle.lemma_file.specs.Form use
-    Damaged, HEAD, Headed, Kind, MARK, NAME, Newer, NoBytes, Old, Other, TODAY, Zeros, all_zero, before, head, head_crc,
-    is_known, is_old, kind, old_log_in, said_form, said_whole, starts_with, used, without_mark, without_zeros, zeros_for
+    HEAD, MARK, NAME, before, head, head_crc, old_log_in, starts_with, used, without_mark, without_zeros, zeros_for
 from Rattle.lemma_file.specs.Lemmas.Ends use mark_goes, zeros_go
 from Rattle.lemma_file.specs.Lemmas.Heads use starts_with_gives, starts_with_itself
 use Rattle.lemma_file.types as code
@@ -44,64 +43,6 @@ begins_if part file false _ other = go (starts_with part file) refl
         let (rest, same) = starts_with_gives part file is in
         absurd (other refl (sym (ap (take (length part)) same ∙ take_left part rest)))
     go false is = sym is
-
--- What `kind` says, in the order in which the code finds it out. `form` is the digit, and `size` the file's length.
-abbrev pub kind_by : (old named begun : Bool) (good : Option ℕ) (form size : ℕ) (zeros : Bool) → Kind
-kind_by true _ _ _ _ _ _ = Old
-kind_by false _ _ (some whole) _ _ _ = Headed whole
-kind_by false named begun none form size zeros =
-    cond (named && (eqb form 0x30 || (ltb TODAY form && leb form 0x39))) Newer
-      (cond (eqb size 0) NoBytes (cond ((named && eqb form TODAY) || begun) Damaged (cond zeros Zeros Other)))
-
-today : (form : ℕ) → (leb 0x31 form && leb form TODAY) ≡ eqb form TODAY
-today form = grind
-
--- A file that begins with a head of today's begins with `LemmaDB1`, so the code needn't look for that first.
-named_too : (file : List ℕ) → starts_with (head TODAY (said_whole file)) file ≡ true
-    → (is_known TODAY file ≡ true) × (said_form file ≡ TODAY)
-named_too file is =
-    let (rest, same) = starts_with_gives (head TODAY (said_whole file)) file is in
-    (ap (is_known TODAY) same, ap said_form same)
-
-pub kind_is : (file : List ℕ) → kind TODAY file ≡ kind_by (is_old file) (starts_with NAME file) (starts_with file NAME)
-    (good_head file) (said_form file) (length file) (all_zero (take HEAD file))
-kind_is file = go (is_old file) (starts_with (head TODAY whole) file) refl
-  where
-    whole : ℕ
-    whole = said_whole file
-    form : ℕ
-    form = said_form file
-    named : Bool
-    named = starts_with NAME file
-    begun : Bool
-    begun = starts_with file NAME
-    zeros : Bool
-    zeros = all_zero (take HEAD file)
-    rest : (known_ : Bool) → Kind
-    rest known_ = cond (named && (eqb form 0x30 || (ltb TODAY form && leb form 0x39))) Newer
-      (cond (eqb (length file) 0) NoBytes (cond (known_ || begun) Damaged (cond zeros Zeros Other)))
-    go : (old good : Bool) → starts_with (head TODAY whole) file ≡ good
-        → cond old Old (cond (is_known TODAY file && starts_with (head form whole) file)
-            (cond (eqb form TODAY) (Headed whole) (Kind.Lower whole)) (rest (is_known TODAY file)))
-          ≡ kind_by old named begun (cond good (some whole) none) form (length file) zeros
-    go true _ _ = refl
-    go false true is =
-        let (known_, digit) = named_too file is in
-        ap₂ (λ k f. cond (k && starts_with (head f whole) file) (cond (eqb f TODAY) (Headed whole) (Kind.Lower whole)) (rest k))
-            known_ digit
-        ∙ ap (λ t. cond t (Headed whole) (rest true)) is
-    go false false is =
-        ap₂ (λ t k. cond t (cond (eqb form TODAY) (Headed whole) (Kind.Lower whole)) (rest k)) (no_head (eqb form TODAY) refl)
-          (ap (λ t. named && t) (today form))
-      where
-        and_not : (t : Bool) → (t && false) ≡ false
-        and_not true = refl
-        and_not false = refl
-        no_head : (own : Bool) → eqb form TODAY ≡ own → (is_known TODAY file && starts_with (head form whole) file) ≡ false
-        no_head true one = ap (λ t. is_known TODAY file && t)
-              (ap (λ f. starts_with (head f whole) file) ((eqb-eq-true_iff form TODAY).0 one) ∙ is) ∙ and_not (is_known TODAY file)
-        no_head false other = ap (λ t. t && starts_with (head form whole) file)
-              (ap (λ t. named && t) (today form ∙ other) ∙ and_not named)
 
 -- ---- The end of the log
 

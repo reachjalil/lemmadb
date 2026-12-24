@@ -15,6 +15,7 @@ from Rattle.lemma_wal.specs.Lemmas.Recovering use good_part
 from native.List use drop, length, length-append, length-drop, replicate, take, take-length, take_of_length-le
 from std.Bool use false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_lists, append-nil, append_assoc, from_at_most, up_to_at_most)
@@ -63,6 +64,27 @@ used-room-preserved known =
       ∙ end_back bytes known.room.end known.element-bytes.value known.if-end-gt0.is known.element-bytes.is
           known.if-bytes-eq0.is
       ∙ so_far.1)
+
+pub used-returns-then-bytes-eq1 {𝓁} : needs.used-returns-then-bytes-eq1-goal {𝓁}
+used-returns-then-bytes-eq1 known =
+    mark_last known.args.bytes.now known.room.end known.element-bytes.value known.if-end-gt0-2.is known.element-bytes.is
+      known.if-bytes-eq1.is known.room.invariant.1
+
+pub used-returns {𝓁} : needs.used-returns-goal {𝓁}
+used-returns known =
+    let bytes = known.args.bytes.now in
+    let so_far = known.room.invariant.1 in
+    elim known.not-then-end-gt0.branch [
+      | inl none_ ↦ all_room bytes known.room.end (omega only none_.if-end-gt0.is) so_far
+      | inr last ↦ elim known.not-then-end-gt0-2.branch [
+        | inl none_ ↦ absurd (omega only (last.if-end-gt0.is, none_.if-end-gt0-2.is))
+        | inr again ↦
+            let same : last.element-bytes.value ≡ again.element-bytes.value =
+                  grind only (last.element-bytes.is, again.element-bytes.is) in
+            no_mark_last bytes known.room.end last.element-bytes.value last.if-end-gt0.is last.element-bytes.is
+              last.if-bytes-eq0.is (λ is. again.if-bytes-eq1.is (sym same ∙ is)) so_far
+      ]
+    ]
 
 pub old_log_in-index-requires {𝓁} : needs.old_log_in-index-requires-goal {𝓁}
 old_log_in-index-requires known =
