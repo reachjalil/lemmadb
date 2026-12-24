@@ -10,6 +10,7 @@
 
 use super::array::Array;
 use super::{BLANKS, Style, Type, array, check_text, numeric};
+use crate::store::Limits;
 use crate::{Error, Value};
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -167,7 +168,7 @@ impl<'a> Reader<'a> {
     /// A number, true, false or null. All letters and digits that follow belong to the same token.
     fn plain(&mut self) -> Result<(), Error> {
         let (start, rest) = (self.at, &self.text.as_bytes()[self.at..]);
-        let (is_number, size) = if rest[0] == b'.' { (false, 0) } else { number(rest) };
+        let (is_number, size) = if matches!(rest[0], b'-' | b'0'..=b'9') { number(rest) } else { (false, 0) };
         let is_more = |byte: &&u8| byte.is_ascii_alphanumeric() || **byte == b'_' || !byte.is_ascii();
         let more = rest[size..].iter().take_while(is_more).count();
         self.at += (size + more).max(1);
@@ -581,6 +582,33 @@ impl<'a> Kept<'a> {
         Some(Kept { bytes, places: &start.places[..start.places.len() - self.places.len()] })
     }
 
+    /// The entries of an array, or of an object with their keys. In an array the keys are empty.
+    pub fn each(mut self) -> impl Iterator<Item = (&'a [u8], Kept<'a>)> {
+        let (count, is_object) = match self.step() {
+            Some(Node::Array(count)) => (count, false),
+            Some(Node::Object(count)) => (count, true),
+            _ => (0, false),
+        };
+        (0..count).map_while(move |_| {
+            let mut key: &[u8] = &[];
+            if is_object {
+                let Some(Node::String(own)) = self.step() else { return None };
+                key = own;
+            }
+            Some((key, self.take()?))
+        })
+    }
+
+    pub fn is_array(self) -> bool {
+        matches!(self.bytes.first(), Some(&(ALONE | ARRAY)))
+    }
+
+    /// The entry of an array at this place
+    pub fn entry(self, place: i64) -> Option<Kept<'a>> {
+        let place = place_in(Part::Kept(self).count().ok()?, place)?;
+        self.each().nth(place).map(|(_, value)| value)
+    }
+
     /// The text that PostgreSQL shows, or the one of `jsonb_pretty`, which has a line for each entry. With all its blanks
     /// that one can get too large, and then this stops.
     pub fn print(mut self, has_lines: bool) -> String {
@@ -720,72 +748,122 @@ impl<'a> Part<'a> {
 
     /// Its entries. PostgreSQL only looks at the escapes of a `json` where it needs a text of it.
     pub fn entries(self, has_words: bool) -> Result<Entries<'a>, Error> {
-        let mut entries = Vec::new();
-        match self {
-            Part::Kept(mut it) => {
-                let (count, is_object) = match it.step() {
-                    Some(Node::Array(count)) => (count, false),
-                    Some(Node::Object(count)) => (count, true),
-                    _ => (0, false),
-                };
-                for _ in 0..count {
-                    let key = if is_object { it.take() } else { None };
-                    let Some(value) = it.take() else { break };
-                    entries.push((key.and_then(Kept::string).unwrap_or_default().into(), Part::Kept(value)));
-                }
-            }
-            Part::Text(text) => {
-                let mut reader = Reader::new(text, has_words);
-                let (mut key, mut start) = (Vec::new(), 0);
-                loop {
-                    let (is_outer, before) = (reader.open.len() == 1, reader.place);
-                    let token = reader.step()?;
-                    if is_outer && matches!(before, Place::Value | Place::First) {
-                        start = reader.at - token.len();
-                    }
-                    match reader.place {
-                        Place::End if token.is_empty() => break,
-                        Place::Colon if is_outer => key = reader.word.clone().unwrap_or_default(),
-                        // Here a value has just ended.
-                        Place::Entry | Place::Pair if reader.open.len() == 1 => {
-                            entries.push((mem::take(&mut key).into(), Part::Text(&text[start..reader.at])));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        Ok(entries)
-    }
-
-    /// The value of a key, if this is an object that has it
-    pub fn get(self, key: &[u8]) -> Result<Option<Part<'a>>, Error> {
-        let Part::Kept(mut it) = self else {
-            let mut entries = if self.sort() == "object" { self.entries(true)? } else { Vec::new() };
-            let place = entries.iter().rposition(|(other, _)| **other == *key);
-            return Ok(place.map(|place| entries.swap_remove(place).1));
+        let text = match self {
+            Part::Kept(it) => return Ok(it.each().map(|(key, value)| (key.into(), Part::Kept(value))).collect()),
+            Part::Text(text) => text,
         };
-        let Some(Node::Object(count)) = it.step() else { return Ok(None) };
-        for _ in 0..count {
-            let is_it = it.step() == Some(Node::String(key));
-            let Some(value) = it.take() else { break };
-            if is_it {
-                return Ok(Some(Part::Kept(value)));
+        let (mut entries, mut reader) = (Vec::new(), Reader::new(text, has_words));
+        let (mut key, mut start) = (Vec::new(), 0);
+        loop {
+            let (is_outer, before) = (reader.open.len() == 1, reader.place);
+            let token = reader.step()?;
+            if is_outer && matches!(before, Place::Value | Place::First) {
+                start = reader.at - token.len();
+            }
+            match reader.place {
+                Place::End if token.is_empty() => return Ok(entries),
+                Place::Colon if is_outer => key = reader.word.clone().unwrap_or_default(),
+                // Here a value has just ended.
+                Place::Entry | Place::Pair if reader.open.len() == 1 => {
+                    entries.push((mem::take(&mut key).into(), Part::Text(&text[start..reader.at])));
+                }
+                _ => {}
             }
         }
-        Ok(None)
     }
 
-    /// The entry of an array at this place
-    pub fn entry(self, place: i64) -> Result<Option<Part<'a>>, Error> {
-        let mut entries = if self.sort() == "array" { self.entries(true)? } else { Vec::new() };
-        Ok(place_in(entries.len(), place).map(|place| entries.swap_remove(place).1))
+    /// How many entries an array has
+    pub fn count(self) -> Result<usize, Error> {
+        match self {
+            Part::Kept(mut it) => Ok(if let Some(Node::Array(count)) = it.step() { count } else { 0 }),
+            Part::Text(text) => count(text),
+        }
     }
 
     /// The text that it is, if it is one in a `jsonb`
     pub fn string(self) -> Option<&'a [u8]> {
         if let Part::Kept(it) = self { it.string() } else { None }
     }
+}
+
+/// How many entries the array has with which a text begins
+fn count(text: &str) -> Result<usize, Error> {
+    let (mut reader, mut count) = (Reader::new(text, false), 0);
+    reader.step()?;
+    while !reader.open.is_empty() {
+        reader.step()?;
+        // Behind an entry, and not inside of one
+        count += usize::from(reader.open.len() == 1 && matches!(reader.place, Place::Entry));
+    }
+    Ok(count)
+}
+
+/// How many entries of the array with which a text begins come before the one that a step names, or -1 if it names none
+fn before(step: &Value, text: &str) -> Result<i64, Error> {
+    let place = match step {
+        Value::Int(place) => Some(*place),
+        Value::Text(text) => place_of(text),
+        _ => None,
+    };
+    Ok(match place {
+        Some(place) if place < 0 => place_in(count(text)?, place).map_or(-1, |place| place as i64),
+        _ => place.unwrap_or(-1),
+    })
+}
+
+/// The part of a `json` to which a path leads. PostgreSQL reads all of the text for that, with each escape. If a key is
+/// there twice, the last part counts to which the whole path leads.
+pub fn find<'a>(text: &'a str, path: &[Value], limits: &Limits) -> Result<Option<&'a str>, Error> {
+    let (mut reader, mut found) = (Reader::new(text, true), None);
+    // Of each array on the path that is open: how many entries come before the one where the path goes on. An object
+    // has a number here too.
+    let mut ahead: Vec<i64> = Vec::new();
+    // Whether the path goes on behind the last key, and where the part begins that is being read
+    let (mut is_key, mut start) = (false, None);
+    loop {
+        let (place, depth) = (reader.place, reader.open.len());
+        let token = reader.step()?;
+        if token.is_empty() {
+            return Ok(found);
+        }
+        if depth == ahead.len() && matches!(place, Place::Value | Place::First) && token != "]" {
+            // A value begins, and all that is around it is on the path.
+            let is_next = match ahead.last_mut() {
+                Some(left) if reader.open[depth - 1] == b'[' => mem::replace(left, *left - 1) == 0,
+                Some(_) => is_key,
+                None => true,
+            };
+            let at = reader.at - token.len();
+            match (path.get(depth), token) {
+                _ if !is_next => {}
+                (None, _) => start = Some(at),
+                (Some(step), "[") => {
+                    limits.check()?;
+                    ahead.push(before(step, &text[at..])?);
+                }
+                (Some(_), "{") => ahead.push(0),
+                _ => {}
+            }
+        }
+        let depth = reader.open.len();
+        match (reader.place, &reader.word) {
+            (Place::Colon, Some(word)) if depth == ahead.len() => {
+                is_key = matches!(&path[depth - 1], Value::Text(key) if key == word);
+            }
+            // A value has just ended.
+            (Place::Entry | Place::Pair | Place::End, _) if depth <= path.len() => {
+                ahead.truncate(depth);
+                found = start.take().map(|start| &text[start..reader.at]).or(found);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The place in an array that a text names
+pub fn place_of(text: &[u8]) -> Option<i64> {
+    let number: i32 = str::from_utf8(text).ok()?.trim_start_matches(BLANKS).parse().ok()?;
+    Some(number.into())
 }
 
 /// The place in an array with so many entries. The first one is at 0, and the last one at -1.

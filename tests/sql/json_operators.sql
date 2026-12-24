@@ -12,6 +12,16 @@ SELECT '{"a":{"b":[1,2,{"c":"x"}]}}'::jsonb #> '{a,b,2,c}', '{"a":{"b":[1,2,{"c"
 SELECT '{"a":1}'::jsonb #> '{}', '{"a": 1}'::json #> '{}', '"a"'::jsonb #>> '{}', '"a"'::json #>> '{}', '1'::jsonb #> '{a}', '1'::json #> '{0}', 'null'::json #>> '{}', 'null'::jsonb #> '{}';
 SELECT '[1,2]'::json #> '{x}', '[1,2]'::json #> '{1x}', '[1,2]'::json #> '{" 1"}', '[1,2]'::jsonb #> '{+1}', '[1,2]'::json #> '{99999999999}', '[1,2]'::jsonb #> '{""}';
 SELECT '{"a":1}'::json #> '{a,NULL}', '{"a":1}'::jsonb #> '{NULL}', '{"a":{"b":1}}'::jsonb #> '{{a,b}}', '{"a":{"b":1}}'::json #>> '{{a,b}}';
+-- If a key is there twice, the last part counts to which the whole path leads. All of a json is read for a path, and each escape in it.
+SELECT '{"a":{"b":1},"a":{"c":2}}'::json #> '{a,b}', '{"a":{"b":1},"a":{"b":2}}'::json #> '{a,b}', '{"a":[1,2],"a":3}'::json #>> '{a,-1}', '{"a":{"b":1},"a":{"b":null}}'::json #>> '{a,b}', '{"a":{"b":1},"a":{"b":null}}'::json #> '{a,b}';
+SELECT json_extract_path('{"a":{"b":[1,{"c":2}]},"a":{"b":[3]}}'::json, 'a', 'b', '1', 'c'), '{"a":{"b":1},"a":{"c":2}}'::json -> 'a' -> 'b', '{"a":{"b":{"a":1}},"b":2}'::json #> '{a,b}', '{"b":{"a":1},"a":[[],{"a":3}]}'::json #> '{a,1,a}';
+SELECT '[[1,2],[4,[5,6]],"x"]'::json #> '{1,-1,0}', '[[1,2,3],[4,[5,6]],"x"]'::json #> '{-3,-3}', '[[1,2,3],[4,[5,6]],"x"]'::json #> '{-4,0}', '[[],[[]]]'::json #> '{-1,-1}', '[[],[[]]]'::json #> '{0,0}', '[1,2]'::json -> '1', '{"1":2}'::json -> 1;
+SELECT '["\ud83d"]'::json #> '{NULL}', '["\ud83d"]'::json -> NULL::int;
+SELECT '"\ud83d"'::json -> 'a';
+SELECT '["\ud83d"]'::json -> 'a';
+SELECT '["\ud83d", 1]'::json #> '{x}';
+SELECT '["\u0000"]'::json #> '{}';
+SELECT '[e5]'::json;
 SELECT null::jsonb -> 'a', '{}'::jsonb -> null, '{}'::jsonb ->> null, '{"a":1}'::jsonb #> null;
 SELECT '{"a":"\ud800"}'::json -> 'a';
 SELECT '{"a":"\ud800", "b":1}'::json -> 'b';

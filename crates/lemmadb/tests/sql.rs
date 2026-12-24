@@ -3134,13 +3134,14 @@ fn a_large_json_keeps_to_the_limits() {
     let mut me = db.connect();
     let list = format!("[1{}]", ",1".repeat(1_000_000));
     let deep = format!("{}{list}{}", "[".repeat(900), "]".repeat(900));
-    run(&mut me, "CREATE TABLE large (deep jsonb, list jsonb, row jsonb, path text[], keys text[])");
+    run(&mut me, "CREATE TABLE large (deep jsonb, list jsonb, row jsonb, path text[], back text[], keys text[])");
     run(&mut me, "INSERT INTO large (path) VALUES (array_fill('0'::text, ARRAY[901]))");
     run(&mut me, &format!("UPDATE large SET deep = '{deep}', list = '{list}', row = '{{\"a\": {deep}}}'"));
+    run(&mut me, "UPDATE large SET back = array_fill('-1'::text, ARRAY[901])");
     run(&mut me, "UPDATE large SET keys = (SELECT array_agg('x' || i) FROM generate_series(1, 10000) i)");
     let queries = [
         "SELECT deep #> path FROM large",
-        "SELECT deep::json #>> path FROM large",
+        "SELECT deep::json #>> back FROM large",
         "SELECT jsonb_set(deep, path, '2') FROM large",
         "SELECT deep #- path FROM large",
         "SELECT list ?| keys FROM large",
