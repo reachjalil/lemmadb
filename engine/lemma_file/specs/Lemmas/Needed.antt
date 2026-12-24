@@ -8,7 +8,7 @@ from Rattle.lemma_file.specs.Disk use
     FirstPart, Folder, Left, Log, New, Nothing, OnDisk, PartOfLog, Partly, Remove, Rename, SetLen, Shown, SyncAll,
     SyncData, SyncFolder, Write, each, forgotten, given_up, is_there, now, on_disk, settled, worked
 from Rattle.lemma_file.specs.Form use
-    HEAD, IsForm, MARK, MOST, ROOM, TODAY, again_from, head, kind, log_in, new_file, old_log_in
+    HEAD, IsForm, MARK, MOST, Old, ROOM, TODAY, again_from, head, kind, log_in, new_file, old_log_in
 from Rattle.lemma_file.specs.History use
     Adopt, Append, Begin, Empty, Enough, Enter, Gives, Kept, Raise, Reached, Renew, Replace, Safe, Start, Stays,
     as_new, if_done, is_done
@@ -24,7 +24,6 @@ from Rattle.lemma_file.specs.Lemmas.Starting use Says, raise_reads, start_is, st
 from Rattle.lemma_file.specs.Steps use
     Answer, Done, End, Ends, Failed, Fails, No_head, Outcome, Plan, Refused, Runs, Said, Stops, Then, Works,
     appends, cuts, enters, opens, put, replaces, saves, starts, starts_with, written_again
-from Rattle.lemma_file.types use Old
 from Rattle.lemma_wal.specs use Fits, frame, frames
 from native.Bool use ltb
 from native.Decide use dec_lt

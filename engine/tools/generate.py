@@ -17,7 +17,8 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
 TARGET = ENGINE.parent / "crates/lemmadb-core/src"
-CRATES = ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core"]
+CRATES = ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core",
+          "lemma_file"]
 # Rattle knows 64-bit machines only, and the web page runs on a 32-bit one. The value on 64 bits is the same.
 PORTABLE = {
     "lemma_row/mod.rs": ("const TOO_LONG: usize = 1 << 32;",

@@ -1,22 +1,54 @@
--- What the compiler will write in `Rattle.lemma_file.types` once the crate has code, for the lemma checker. The code
--- needs an enum with these variants, in any order.
+-- What the compiler writes in `Rattle.lemma_file.types` from the code, for the lemma checker. Each of these is explained
+-- in src/lib.rt.
 from Prim.Native.Nat use ℕ
+from RattleOwnership.References use RefValue
+from std.Bool use Bool
+from std.List use List
 
--- What the first bytes of a file say to a program. Each program has a number of its own for the form of its files.
 pub data Kind : Type 0 where
-  -- A log from before version 0.1, which has no head
   Old : Kind
-  -- A log with a head that has the program's number. It says how many bytes of the log were written in one piece.
   Headed : ℕ → Kind
-  -- The same with a smaller number, so an older version has written it
-  Lower : ℕ → Kind
-  -- The rest is refused. A newer version may have written this one,
   Newer : Kind
-  -- this one has nothing in it,
   NoBytes : Kind
-  -- this one begins like a head, and a part of that is missing or wrong,
   Damaged : Kind
-  -- this one begins with zeros,
   Zeros : Kind
-  -- and this one is no log.
   Other : Kind
+
+pub data Bytes : Type 0 where
+  Own : List ℕ → Bytes
+  Lent : RefValue (List ℕ) → Bytes
+
+pub data Act : Type 0 where
+  Write : ℕ → Bytes → Act
+  SetLen : ℕ → Act
+  SyncData : Act
+  SyncAll : Act
+
+pub data Name : Type 0 where
+  First : Name
+  Draft : Name
+  Copy : Name
+
+pub data Sign : Type 0 where
+  MakesFirst : Sign
+  MakesLock : Sign
+  DropsFirst : Sign
+
+pub data Call : Type 0 where
+  Log : Act → Call
+  Create : Name → Call
+  New : Act → Call
+  Remove : Call
+  Rename : Name → Call
+  SyncFolder : Call
+  Beside : Sign → Call
+
+pub record Step : Type 0 where
+  pub looks : Bool
+  pub call : Call
+  pub if_failed : List Call
+
+pub record Plan : Type 0 where
+  pub steps : List Step
+  pub len : ℕ
+  pub room : ℕ

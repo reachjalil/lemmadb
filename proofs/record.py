@@ -42,7 +42,7 @@ RESULTS = ROOT / "proofs/results"
 ON_REQUEST = ("rattle", "rattle-again", "rattle-faults", "corpus", *(["theorems-again"] if platform.system() != "Linux" else []))
 # What a check says if nothing went wrong. One that only counts has nothing to pass.
 FINE = ("passed", "counted")
-CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core"
+CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core lemma_file"
 # The checker's own arithmetic. No proof covers it, so nothing else may be added without a word.
 NATIVE = {"nat", "char", "string"}
 SPECS = ["engine/*/specs/**/*.antt", "engine/*/tests/types.antt"]

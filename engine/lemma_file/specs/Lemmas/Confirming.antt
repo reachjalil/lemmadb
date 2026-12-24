@@ -4,7 +4,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     Act, Do, File, Folder, Log, OnDisk, SetLen, SyncAll, SyncData, Write, acted, all_stored, data_stored, each, make,
     on_file, settled
-from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, used, zeros_for
+from Rattle.lemma_file.specs.Form use HEAD, Headed, MARK, MOST, again_from, head, kind, log_in, used, zeros_for
 from Rattle.lemma_file.specs.History use Begins, Enough, Safe, Stays
 from Rattle.lemma_file.specs.Lemmas.Changes use after_all, after_data, flushed_less, write_is
 from Rattle.lemma_file.specs.Lemmas.Ends use used_back
@@ -12,7 +12,6 @@ from Rattle.lemma_file.specs.Lemmas.Finishing use at_end, first_worked
 from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, Harmless, HarmlessPlan, Holds, plan_keeps
 from Rattle.lemma_file.specs.Lemmas.Heads use headed_is
 from Rattle.lemma_file.specs.Steps use Done, End, Failed, Outcome, Runs, Said, Then, appends, written_again
-from Rattle.lemma_file.types use Headed
 from native.List use
     drop, drop-drop, drop_left, get_or, get_or-append, get_or-append_right, get_or-drop, length, length-append,
     length-drop, length-take, replicate, take, take-append-drop, take-append_of_le, take_left

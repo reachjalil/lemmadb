@@ -11,6 +11,7 @@
 use lemma_core::rowlock::RowMode;
 use lemma_core::{Db, Draft, Growth, plan};
 use lemma_exec::{Pred, count_sum, count_sum_lent, join_eq, min_max, min_max_lent, top_lent};
+use lemma_file::{append, cut, enter, head, kind, log_in, old_log_in, open, replace};
 use lemma_row::{Value, check_row, compare, compare_rows, push_row};
 use lemma_wal::crc32c;
 use std::io;
@@ -114,6 +115,23 @@ fn ask(db: &Db, xid: u64, table: usize, call: &[u8]) {
     if let Some(rows) = plan::matching_lent(db, xid, table, &pred) {
         use_lent(&rows, byte(call, 7) as usize % 2, limit);
     }
+    for_a_file(db.log(), call);
+}
+
+/// What a program would do to keep this log in a file. This one has no file and doesn't do it.
+#[total]
+fn for_a_file(log: &[u8], call: &[u8]) {
+    let whole = byte(call, 3) as u64;
+    let mut file = head(whole);
+    file.extend_from_slice(log);
+    kind(&file);
+    old_log_in(&file);
+    let has_head = byte(call, 5) % 2 == 0;
+    enter(has_head);
+    open(has_head, byte(call, 5) > 127);
+    cut(has_head, whole, file.len() as u64, log_in(&file), call);
+    append(log.len() as u64, file.len() as u64, log);
+    replace(log);
 }
 
 /// What a query does with rows that it has only borrowed: it counts and adds them up, looks for the first ones, and writes

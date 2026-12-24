@@ -14,6 +14,7 @@
 
 pub mod lemma_core;
 pub mod lemma_exec;
+pub mod lemma_file;
 pub mod lemma_index;
 pub mod lemma_key;
 pub mod lemma_lock;

@@ -1,0 +1,148 @@
+-- What the compiler leaves to show about src/lib.rt: that the code reads a head, finds the end of a log and puts its
+-- lists together as the specs say.
+
+from Prim.Native.Nat use max, min, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_file.specs.Contract use adds, can_add, given, taken_back, told, told_if
+from Rattle.lemma_file.specs.Form use
+    HEAD, MARK, NAME, before, head, head_crc, old_log_in, starts_with, used, without_mark, without_zeros, zeros_for
+from Rattle.lemma_file.specs.Lemmas.Ends use mark_goes, zeros_go
+from Rattle.lemma_file.specs.Lemmas.Heads use starts_with_gives, starts_with_itself
+use Rattle.lemma_file.types as code
+from Rattle.lemma_wal.specs use big_endian, crc32c, recover
+from native.Bool use eqb
+from native.Decide use dec_lt
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length, replicate, take, take-add,
+    take-append-drop, take-suc, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- A head
+
+-- It is put together from the front.
+pub head_in_parts : (form whole : ℕ) → let numbered = (NAME ++ [ form ]) ++ big_endian 8 whole in
+    numbered ++ big_endian 4 (crc32c numbered) ≡ head form whole
+unfolding head_crc
+head_in_parts form whole =
+    append_assoc (NAME ++ [ form ]) (big_endian 8 whole) (big_endian 4 (crc32c ((NAME ++ [ form ]) ++ big_endian 8 whole)))
+
+-- Whether a file begins with these bytes is what comparing them with its first ones says.
+pub begins_if : (part file : List ℕ) (says : Bool) → (says ≡ true → part ≡ take (length part) file)
+    → (says ≡ false → part ≢ take (length part) file) → says ≡ starts_with part file
+begins_if part file true same _ =
+    let whole : file ≡ part ++ drop (length part) file =
+          sym (take-append-drop (length part) file) ∙ ap (λ l. l ++ drop (length part) file) (sym (same refl)) in
+    sym (ap (starts_with part) whole ∙ starts_with_itself part (drop (length part) file))
+begins_if part file false _ other = go (starts_with part file) refl
+  where
+    go : (is : Bool) → starts_with part file ≡ is → false ≡ starts_with part file
+    go true is =
+        let (rest, same) = starts_with_gives part file is in
+        absurd (other refl (sym (ap (take (length part)) same ∙ take_left part rest)))
+    go false is = sym is
+
+-- ---- The end of the log
+
+there : (bytes : List ℕ) (i byte : ℕ) → get_elem? bytes i ≡ some byte → (i < length bytes) × (get_or bytes i 0 ≡ byte)
+there bytes i byte is = go (dec_lt i (length bytes))
+  where
+    go : Dec (i < length bytes) → (i < length bytes) × (get_or bytes i 0 ≡ byte)
+    go (yes inside) = (inside, grind only (get_elem?-eq-get_or bytes 0 inside, is))
+    go (no outside) = absurd (grind only (get_elem?-eq-none bytes {n = i} (omega only outside), is))
+
+-- The first `end` bytes, if the last one of them is `byte`
+with_last : (bytes : List ℕ) (end byte : ℕ) → 0 < end → get_elem? bytes (end - 1) ≡ some byte
+    → take end bytes ≡ take (end - 1) bytes ++ [ byte ]
+with_last bytes end byte some_ is =
+    let (inside, value) = there bytes (end - 1) byte is in
+    ap (λ n. take n bytes) (let next : end ≡ suc (end - 1) = omega only some_ in next)
+    ∙ take-suc bytes (end - 1) 0 inside ∙ ap (λ b. take (end - 1) bytes ++ [ b ]) value
+
+zero_goes : (bytes : List ℕ) → without_zeros (bytes ++ [ 0 ]) ≡ without_zeros bytes
+zero_goes [] = refl
+zero_goes (byte ∷ bytes) = ap (before byte) (zero_goes bytes)
+
+-- A zero at the end is room,
+pub end_back : (bytes : List ℕ) (end byte : ℕ) → 0 < end → get_elem? bytes (end - 1) ≡ some byte → byte ≡ 0
+    → without_zeros (take (end - 1) bytes) ≡ without_zeros (take end bytes)
+end_back bytes end byte some_ is none_ =
+    sym (ap without_zeros (with_last bytes end byte some_ is ∙ ap (λ b. take (end - 1) bytes ++ [ b ]) none_)
+      ∙ zero_goes (take (end - 1) bytes))
+
+-- another byte is the last one,
+stays : (bytes : List ℕ) (end byte : ℕ) → 0 < end → get_elem? bytes (end - 1) ≡ some byte → byte ≢ 0
+    → without_zeros (take end bytes) ≡ take end bytes
+stays bytes end byte some_ is other =
+    ap without_zeros (with_last bytes end byte some_ is) ∙ zeros_go (take (end - 1) bytes) [] byte other
+    ∙ sym (with_last bytes end byte some_ is)
+
+-- and if that is the mark, it goes too.
+pub mark_last : (bytes : List ℕ) (end byte : ℕ) → 0 < end → get_elem? bytes (end - 1) ≡ some byte → byte ≡ MARK
+    → without_zeros (take end bytes) ≡ without_zeros bytes → take (end - 1) bytes ≡ used bytes
+mark_last bytes end byte some_ is one same =
+    sym (ap without_mark (sym same ∙ stays bytes end byte some_ is (λ none_. absurd (omega only (one, none_)))
+          ∙ with_last bytes end byte some_ is ∙ ap (λ b. take (end - 1) bytes ++ [ b ]) one)
+      ∙ mark_goes (take (end - 1) bytes) [] MARK ∙ append-nil (take (end - 1) bytes))
+
+pub no_mark_last : (bytes : List ℕ) (end byte : ℕ) → 0 < end → get_elem? bytes (end - 1) ≡ some byte → byte ≢ 0
+    → byte ≢ MARK → without_zeros (take end bytes) ≡ without_zeros bytes → take end bytes ≡ used bytes
+no_mark_last bytes end byte some_ is other no_mark same =
+    sym (ap without_mark (sym same ∙ stays bytes end byte some_ is other ∙ with_last bytes end byte some_ is)
+      ∙ mark_goes (take (end - 1) bytes) [] byte
+      ∙ ap (λ t. take (end - 1) bytes ++ cond t [] [ byte ]) (let no_ : eqb byte MARK ≡ false = grind only no_mark in no_)
+      ∙ sym (with_last bytes end byte some_ is))
+
+pub all_room : (bytes : List ℕ) (end : ℕ) → end ≡ 0 → without_zeros (take end bytes) ≡ without_zeros bytes
+    → take end bytes ≡ used bytes
+all_room bytes end none_ same =
+    ap (λ n. take n bytes) none_
+    ∙ ap without_mark (ap (λ n. without_zeros (take n bytes)) (sym none_) ∙ same)
+
+-- ---- Parts of a file
+
+pub from_at_most : (n : ℕ) (file : List ℕ) → drop (min (length file) n) file ≡ drop n file
+from_at_most n file = go (dec_lt n (length file))
+  where
+    go : Dec (n < length file) → drop (min (length file) n) file ≡ drop n file
+    go (yes inside) = ap (λ k. drop k file) (let is : min (length file) n ≡ n = omega only inside in is)
+    go (no outside) =
+        drop_of_length-le file (let all : length file ≤ min (length file) n = omega only outside in all)
+        ∙ sym (drop_of_length-le file (let all : length file ≤ n = omega only outside in all))
+
+pub up_to_at_most : (n : ℕ) (file : List ℕ) → take (min (length file) n) file ≡ take n file
+up_to_at_most n file = go (dec_lt n (length file))
+  where
+    go : Dec (n < length file) → take (min (length file) n) file ≡ take n file
+    go (yes inside) = ap (λ k. take k file) (let is : min (length file) n ≡ n = omega only inside in is)
+    go (no outside) =
+        take_of_length-le file (let all : length file ≤ min (length file) n = omega only outside in all)
+        ∙ sym (take_of_length-le file (let all : length file ≤ n = omega only outside in all))
+
+-- The bytes of an old log that make whole commits, and what stands behind them without the room
+pub old_in_parts : (file : List ℕ) (good n : ℕ) → good ≡ (recover file).1 → take n (drop good file) ≡ used (drop good file)
+    → take (good + n) file ≡ old_log_in file
+old_in_parts file good n is ends =
+    take-add good n file ∙ ap (λ l. take good file ++ l) ends ∙ ap (λ k. take k file ++ used (drop k file)) is
+
+-- ---- A commit
+
+abbrev pub gives : (start : ℕ) (all : List ℕ) (len room : ℕ) → code.Plan
+gives start all len room = record {
+  steps = taken_back (code.Log (code.Write start (code.Own all))) start ∷ taken_back (code.Log code.SyncData) start ∷ [];
+  len = len; room = room }
+
+-- What `append` gives, from what it has worked out
+pub added : (len room start end zeros : ℕ) (bytes all : List ℕ) → can_add len bytes ≡ true → start ≡ HEAD + len
+    → end ≡ start + length bytes + 1 → zeros ≡ zeros_for end room → all ≡ bytes ++ MARK ∷ replicate zeros 0
+    → told_if (some (gives start all (len + length bytes) (max room (end + zeros)))) ≡ adds len room bytes
+added len room start end zeros bytes all can starts ends room_ whole =
+    let end_ : end ≡ HEAD + len + length bytes + 1 = ends ∙ ap (λ s. s + length bytes + 1) starts in
+    let zeros_ : zeros ≡ zeros_for (HEAD + len + length bytes + 1) room = room_ ∙ ap (λ e. zeros_for e room) end_ in
+    (λ i. told_if (some (gives (starts i) ((whole ∙ ap (λ z. bytes ++ MARK ∷ replicate z 0) zeros_) i)
+      (len + length bytes) (max room (end_ i + zeros_ i)))))
+    ∙ sym (ap (λ t. given t (told (gives (HEAD + len)
+        (bytes ++ MARK ∷ replicate (zeros_for (HEAD + len + length bytes + 1) room) 0) (len + length bytes)
+        (max room (HEAD + len + length bytes + 1 + zeros_for (HEAD + len + length bytes + 1) room))))) can)

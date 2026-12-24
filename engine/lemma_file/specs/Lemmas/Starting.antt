@@ -3,7 +3,8 @@
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use
     Copy, Create, Do, File, Folder, New, Remove, Shown, SyncAll, SyncFolder, Write, worked
-from Rattle.lemma_file.specs.Form use IsForm, MOST, head, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Form use
+    Damaged, Headed, IsForm, Kind, Lower, MOST, Newer, NoBytes, Old, Other, Zeros, head, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.History use Enough, Has, Safe
 from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Confirming use Goes_on, again_confirms, written_again_harmless
@@ -14,7 +15,6 @@ from Rattle.lemma_file.specs.Lemmas.Heads use read_back, read_lower
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Outcome, Plan, Refused, Runs, Said, cuts, opens, replaces, saves, starts, starts_with,
     written_again
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from native.Bool use ltb
 from native.Decide use dec_lt
@@ -39,7 +39,7 @@ opens_harmless : (own : ℕ) (sure : List ℕ) (next : Plan) → HarmlessPlan su
 opens_harmless own sure next harmless = (tt, (tt, (tt, harmless, tt), tt), tt)
 
 -- If something is cut off, that is stored and named before the log is touched. The names are flushed in any case.
-saves_worked : (rest : List ℕ) {next : Plan} {before after : Folder} → Runs (saves rest next) before (Said Done) after
+pub saves_worked : (rest : List ℕ) {next : Plan} {before after : Folder} → Runs (saves rest next) before (Said Done) after
     → before.older ≡ [] → (between : Folder) × (between.log ≡ before.log) × (between.older ≡ [])
       × Runs next between (Said Done) after
 saves_worked [] {before} runs none_ = (before, refl, none_, runs)

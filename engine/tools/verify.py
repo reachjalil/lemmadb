@@ -36,7 +36,8 @@ from pathlib import Path
 
 PIN = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 ENGINE = Path(__file__).resolve().parent.parent
-CRATES = ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core"]
+CRATES = ["lemma_row", "lemma_key", "lemma_mvcc", "lemma_lock", "lemma_index", "lemma_wal", "lemma_exec", "lemma_core",
+          "lemma_file"]
 STEPS = ["code", "behavior", "goals", "proof", "faults"]
 SHELL = "lemma_shell"
 # Rattle's authors say to rely on a contract only from a program with a verdict of its own. This one links every crate.

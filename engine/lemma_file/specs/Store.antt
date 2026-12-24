@@ -23,11 +23,10 @@ from Rattle.lemma_core.specs.Ops use ops_of
 from Rattle.lemma_core.specs.Sound use Call, Reach, committed, renews
 from Rattle.lemma_core.types use AddIndex, Db
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, Left, NoneLost, OnDisk, Shown, forgotten, on_disk
-from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, kind, log_in
+from Rattle.lemma_file.specs.Form use Headed, IsForm, Lower, MOST, TODAY, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe, as_new
 from Rattle.lemma_file.specs.Steps use
     Anew, Done, End, Failed, Killed, Outcome, Refused, Runs, Said, appends, enters, gives_up, replaces, starts
-from Rattle.lemma_file.types use Headed, Lower
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from native.List use length
 from std.Bool use Bool, false

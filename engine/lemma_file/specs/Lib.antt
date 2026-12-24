@@ -52,3 +52,5 @@ pub mod Contract
 pub mod Lemmas
 
 pub from Form use *
+pub from Contract use *
+pub from Steps use enters, replaces, saves, written_again

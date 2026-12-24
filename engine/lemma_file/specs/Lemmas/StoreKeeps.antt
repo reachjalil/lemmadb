@@ -14,7 +14,7 @@ from Rattle.lemma_core.specs.Sound use Call, Reach, called, committed, recovers,
 from Rattle.lemma_core.specs.Table use can_apply_all, changed, fill, with_index
 from Rattle.lemma_core.types use AddIndex, Db, Table
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, NoneLost, Shown, on_disk, settled
-from Rattle.lemma_file.specs.Form use IsForm, MOST, head, kind, log_in
+from Rattle.lemma_file.specs.Form use Headed, IsForm, Lower, MOST, head, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Gives, Kept, Safe, as_new, if_done, is_done
 from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Ends use gives
@@ -40,7 +40,6 @@ from Rattle.lemma_file.specs.Store use
     Flushes, Forgets, GivesUp, GoesOn, Goes_on_with, Kept_at, Later, Moment, Nothing, Older, OneRun, OnlyAnIndex, Open,
     PowerCuts, Program, Raises, Shortens, Shut, Starts, StartsWithout, Step, Without_half, and_more, and_shorter,
     and_step, and_without, durable_to, end_of, itself, no_step, once_done, opened, recovered
-from Rattle.lemma_file.types use Headed, Lower
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use Ends, MAX_PAYLOAD, frame, frames, recover as recovered_frames
 from Rattle.lemma_wal.specs.Lemmas.Recovering use fits-append, round_trip
@@ -61,7 +60,7 @@ takes_all log rest is =
     subst (λ l. Begins l (recover (l ++ rest)).0.log) is (flushed_kept (recover log).0 (recovers log) rest)
 
 -- No commit begins with a zero.
-commit_first : (log bytes : List ℕ) (first : ℕ) → AreCommits log → AreCommits (log ++ first ∷ bytes) → first ≢ 0
+pub commit_first : (log bytes : List ℕ) (first : ℕ) → AreCommits log → AreCommits (log ++ first ∷ bytes) → first ≢ 0
 commit_first log bytes first is both zero_ =
     let (ps, replayed) = recover_keeps log in
     let ends : Ends (suc (length ps)) (first ∷ bytes) =

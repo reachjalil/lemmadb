@@ -10,7 +10,7 @@ from Rattle.lemma_file.specs.Disk use
     Folder, Half, Log, Lost, New, NoneLost, Nothing, PartOfLog, PartOfNew, Remove, Rename, SetLen, Shown, Stored,
     SyncAll, SyncData, SyncFolder, Unheard, Waits, Write, acted, all_stored, data_stored, each, given_up, made,
     make, now, on_file, worked
-from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, again_from, head, kind, log_in, used, zeros_for
+from Rattle.lemma_file.specs.Form use HEAD, Headed, MARK, MOST, again_from, head, kind, log_in, used, zeros_for
 from Rattle.lemma_file.specs.History use Kept
 from Rattle.lemma_file.specs.Lemmas.Changes use write_is
 from Rattle.lemma_file.specs.Lemmas.Confirming use ended, written_behind
@@ -21,7 +21,6 @@ from Rattle.lemma_file.specs.Lemmas.Starting use start_is
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Outcome, Plan, Runs, Said, Stops, Then, Works, appends, opens, saves, starts,
     written_again
-from Rattle.lemma_file.types use Headed
 from native.Decide use dec_lt
 from native.List use
     drop, drop-append_of_le, drop-drop, drop-replicate, length, length-append, length-replicate, length-take,

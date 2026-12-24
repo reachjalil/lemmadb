@@ -10,7 +10,7 @@ from Rattle.lemma_core.types use Db
 from Rattle.lemma_file.specs.Disk use
     Change, Fate, File, Folder, Lost, NoneLost, Shown, Stored, Waits, each, flushed, forgotten, given_up, is_there,
     now, on_disk, on_file, settled
-from Rattle.lemma_file.specs.Form use IsForm, MARK, MOST, again_from, head, kind, log_in
+from Rattle.lemma_file.specs.Form use Headed, IsForm, MARK, MOST, again_from, head, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Enough, Kept, Safe
 from Rattle.lemma_file.specs.Lemmas.Beginning use First_log, Nothing_yet, begin_goes, new_safe
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, shown_on_disk
@@ -26,7 +26,6 @@ from Rattle.lemma_file.specs.Lemmas.Starting use start_keeps
 from Rattle.lemma_file.specs.Lemmas.Staying use StaysIf, spared, start_spares
 from Rattle.lemma_file.specs.Steps use Anew, Done, Outcome, Runs, Said, appends, replaces, starts
 from Rattle.lemma_file.specs.Store use AreCommits
-from Rattle.lemma_file.types use Headed
 from Rattle.lemma_wal.specs use Ends
 from native.List use
     drop, length, length-append, length-take, take, take-append, take-append-drop, take_left, take_of_length-le

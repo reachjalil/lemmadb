@@ -4,7 +4,8 @@
 from Prim.Native.Nat use ℕ
 from Rattle.lemma_file.specs.Disk use
     Beside, Call, Copy, Create, Draft, DropsFirst, First, Log, MakesFirst, MakesLock, New, Remove, Rename, SyncFolder
-from Rattle.lemma_file.specs.Form use IsForm, MOST, TODAY, head, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.Form use
+    Damaged, Headed, IsForm, Kind, Lower, MOST, Newer, NoBytes, Old, Other, TODAY, Zeros, head, kind, log_in, old_log_in
 from Rattle.lemma_file.specs.History use is_done
 from Rattle.lemma_file.specs.Lemmas.Replacing use failed_not_done, killed_not_done, refused_not_done
 from Rattle.lemma_file.specs.Lemmas.Heads use read_back
@@ -12,11 +13,10 @@ from Rattle.lemma_file.specs.Lemmas.Histories use AllOf
 from Rattle.lemma_file.specs.Names use
     Change, Committed, Ended, FirstGone, FirstIsLog, FirstMade, Found, Goes, Half_named, Has_been, Listing, LockMade,
     Names, NewIsLog, Open, PowerCut, Replaced, Shut, Some_of, Stage, Started, Untried, all_of, and_then, changed, ended,
-    looks_lost, named, refuses, settled, shown, start
+    looks_lost, named, settled, shown, start
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Killed, Outcome, Plan, Refused, Said, Stops, Then, Works, appends, cuts, enters,
     gives_up, opens, replaces, saves, starts, starts_with, written_again
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
 from native.Bool use ltb
 from native.List use drop, length, take
 from std.Bool use Bool, cond, false, true
@@ -346,7 +346,7 @@ start_goes : (own : ℕ) (seen : List ℕ) (good : ℕ) {before after : Listing}
     → Goes (start own (shown before) seen good) before outcome after → Comes_to outcome after
 start_goes own seen good {before} {after} {outcome} is runs =
     by_lock (shown before).lock refl
-      (subst (λ lost. Goes (enters (shown before).lock (cond lost refuses looks)) before outcome after) (sound_shown is) runs)
+      (subst (λ lost. Goes (enters (shown before).lock (cond lost (End Refused) looks)) before outcome after) (sound_shown is) runs)
   where
     looks : Plan
     looks = starts own (cond (shown before).log (some seen) none) good
@@ -460,8 +460,8 @@ pub gives_up_too : (own : ℕ) → IsForm own → (names : Names) → names.log 
     → (seen : List ℕ) × (start own names seen 0 ≡ enters names.lock (gives_up own))
 gives_up_too own digit names there =
     (seen,
-      ap (λ log. enters names.lock (cond (looks_lost names) refuses (starts own (cond log (some seen) none) 0))) there
-        ∙ ap (λ lost. enters names.lock (cond lost refuses (starts own (some seen) 0))) looks
+      ap (λ log. enters names.lock (cond (looks_lost names) (End Refused) (starts own (cond log (some seen) none) 0))) there
+        ∙ ap (λ lost. enters names.lock (cond lost (End Refused) (starts own (some seen) 0))) looks
         ∙ ap (λ kind_. enters names.lock (starts_with own kind_ seen 0)) (read_back own 1 [ 1 ] digit omega))
   where
     seen : List ℕ
@@ -484,7 +484,7 @@ all_there {it} {stage} been done_ = go stage (stands been) done_
 
 -- So if somebody takes the log away, the next start refuses the folder,
 pub loss_is_noticed : {it : Listing} {stage : Stage} → Has_been it stage → stage ≢ Untried → (own : ℕ) (seen : List ℕ)
-    (good : ℕ) → start own (record (shown it) { log = false }) seen good ≡ enters true refuses
+    (good : ℕ) → start own (record (shown it) { log = false }) seen good ≡ enters true (End Refused)
 loss_is_noticed been done_ own seen good =
     ap (λ names. start own (record names { log = false }) seen good) (all_there been done_)
 
@@ -501,21 +501,14 @@ stays_lost {it} {after} {outcome} own seen good lost runs = go (subst (λ plan. 
     lock = with_lock (shown it).lock lost
     looks : Plan
     looks = starts own (cond (shown it).log (some seen) none) good
-    plan : start own (shown it) seen good ≡ enters true refuses
-    plan = ap (λ lock. enters lock (cond (looks_lost (shown it)) refuses looks)) lock
-        ∙ ap (λ lost. enters true (cond lost refuses looks)) lost
+    plan : start own (shown it) seen good ≡ enters true (End Refused)
+    plan = ap (λ lock. enters lock (cond (looks_lost (shown it)) (End Refused) looks)) lock
+        ∙ ap (λ lost. enters true (cond lost (End Refused) looks)) lost
     same : named (Beside MakesLock) it ≡ it
     same = ap (λ lock. cond lock it (and_then LockMade it)) lock
-    says_no : {between after : Listing} {outcome : Outcome} → Goes refuses between outcome after
-        → (outcome ≢ Said Done) × (after ≡ between)
-    says_no (Works Ends) = (refused_not_done, refl)
-    says_no (Fails (inl is) Ends) = (failed_not_done, is)
-    says_no (Fails (inr is) Ends) = (failed_not_done, is)
-    says_no (Stops (inl is)) = (killed_not_done, is)
-    says_no (Stops (inr is)) = (killed_not_done, is)
-    go : {after : Listing} {outcome : Outcome} → Goes (enters true refuses) it outcome after
+    go : {after : Listing} {outcome : Outcome} → Goes (enters true (End Refused)) it outcome after
         → (outcome ≢ Said Done) × (after ≡ it)
-    go (Works runs) = let (never, is) = says_no runs in (never, is ∙ same)
+    go (Works Ends) = (refused_not_done, same)
     go (Fails (inl is) Ends) = (failed_not_done, is)
     go (Fails (inr is) Ends) = (failed_not_done, is ∙ same)
     go (Stops (inl is)) = (killed_not_done, is)

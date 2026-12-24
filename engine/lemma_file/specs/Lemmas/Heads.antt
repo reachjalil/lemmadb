@@ -3,8 +3,8 @@
 
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Form use
-    HEAD, IsForm, NAME, all_zero, head, head_crc, is_known, is_newer, is_old, kind, said_form, said_whole, starts_with
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
+    Damaged, HEAD, Headed, IsForm, Kind, Lower, NAME, Newer, NoBytes, Old, Other, Zeros, all_zero, head, head_crc,
+    is_known, is_newer, is_old, kind, said_form, said_whole, starts_with
 from Rattle.lemma_wal.specs use MAGIC, big_endian, crc32c, of_big_endian
 from Rattle.lemma_wal.specs.Lemmas.Checksum use changed_byte, crc_small
 from Rattle.lemma_wal.specs.Lemmas.Framing use eight_bytes, four_bytes, split
@@ -344,7 +344,7 @@ damaged_head own form whole front back rest x y digit digit' high small other is
     go {n} true says = (one_byte_changed own form whole front back rest x y digit digit' small other is).1 n says
     go {n} false says = (one_byte_changed own form whole front back rest x y digit digit' small other is).2 n says
 
-too_short : (part file : List ℕ) → length file < length part → starts_with part file ≡ false
+pub too_short : (part file : List ℕ) → length file < length part → starts_with part file ≡ false
 too_short [] file less = absurd (omega only less)
 too_short (a ∷ part) [] less = refl
 too_short (a ∷ part) (b ∷ file) less = rw (too_short part file (omega only less)) (and_false (eqb a b))

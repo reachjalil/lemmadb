@@ -40,8 +40,10 @@ def source():
 
 
 def unreached(warnings):
-    """The names that rustc's warnings of dead code point to. Their text leaves the names out if there are many."""
-    spans = [span for it in warnings if (it["code"] or {}).get("code") == "dead_code" for span in it["spans"] if span["is_primary"]]
+    """The names that rustc's warnings of dead code point to. Their text leaves the names out if there are many. A field that
+    nobody reads is no function: the program makes the calls for a file and doesn't look at them."""
+    dead = [it for it in warnings if (it["code"] or {}).get("code") == "dead_code" and "never read" not in it["message"]]
+    spans = [span for it in dead for span in it["spans"] if span["is_primary"]]
     return Counter(span["text"][0]["text"][span["column_start"] - 1:span["column_end"] - 1] for span in spans)
 
 

@@ -19,8 +19,8 @@ from Rattle.lemma_file.specs.Disk use
     Beside, Broken, Call, Copy, Create, Do, Draft, DropsFirst, First, Folder, Log, MakesFirst, MakesLock, Name, New,
     Remove, Rename, SetLen, SyncAll, SyncData, SyncFolder, Write, worked
 from Rattle.lemma_file.specs.Form use
-    HEAD, MARK, MOST, again_from, head, kind, log_in, new_file, old_log_in, zeros_for
-from Rattle.lemma_file.types use Damaged, Headed, Kind, Lower, Newer, NoBytes, Old, Other, Zeros
+    Damaged, HEAD, Headed, Kind, Lower, MARK, MOST, Newer, NoBytes, Old, Other, Zeros, again_from, head, kind, log_in,
+    new_file, old_log_in, zeros_for
 from Rattle.lemma_wal.specs use recover
 from native.Bool use ltb
 from native.List use drop, length, replicate, take

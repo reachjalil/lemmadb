@@ -18,7 +18,7 @@ not_zero : (first : ℕ) (rest : List ℕ) → first ≢ 0 → before first rest
 not_zero first [] some_ = ap (λ t. cond t [] [ first ]) (let no_ : eqb first 0 ≡ false = grind only some_ in no_)
 not_zero first (next ∷ rest) some_ = refl
 
-zeros_go : (log more : List ℕ) (first : ℕ) → first ≢ 0
+pub zeros_go : (log more : List ℕ) (first : ℕ) → first ≢ 0
     → without_zeros (log ++ first ∷ more) ≡ log ++ first ∷ without_zeros more
 zeros_go [] more first some_ = not_zero first (without_zeros more) some_
 zeros_go (byte ∷ log) more first some_ = ap (before byte) (zeros_go log more first some_) ∙ stays log
@@ -27,7 +27,7 @@ zeros_go (byte ∷ log) more first some_ = ap (before byte) (zeros_go log more f
     stays [] = refl
     stays (_ ∷ _) = refl
 
-mark_goes : (log rest : List ℕ) (first : ℕ) → without_mark (log ++ first ∷ rest) ≡ log ++ without_mark (first ∷ rest)
+pub mark_goes : (log rest : List ℕ) (first : ℕ) → without_mark (log ++ first ∷ rest) ≡ log ++ without_mark (first ∷ rest)
 mark_goes [] rest first = refl
 mark_goes (byte ∷ []) rest first = refl
 mark_goes (byte ∷ next ∷ log) rest first = ap (λ l. byte ∷ l) (mark_goes (next ∷ log) rest first)

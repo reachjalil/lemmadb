@@ -2,35 +2,36 @@
 -- has every step in it, and the checker has worked it out call for call. So the theorems of `StoreKeeps` are about
 -- something, and what the steps take for granted can be true.
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_core.specs.Engine use begin, commit, create_index, create_table, delete, insert, recover
 from Rattle.lemma_core.specs.Lemmas.Recovery use durable, same_log
 from Rattle.lemma_core.specs.Sound use
     Begin, Commit, CreateIndex, CreateTable, Delete, Fits, Insert, Reach, called, committed, recovers
 from Rattle.lemma_core.types use Db
+from Rattle.lemma_file.specs.Contract use can_add
 from Rattle.lemma_file.specs.Disk use
     DataLost, Do, File, Folder, Log, NoneLost, Nothing, PartOfLog, Write, forgotten, is_there, made, on_disk, settled,
     worked
-from Rattle.lemma_file.specs.Form use HEAD, MARK, ROOM, TODAY, log_in, new_file, old_log_in
+from Rattle.lemma_file.specs.Form use HEAD, MARK, MOST, ROOM, TODAY, log_in, new_file, old_log_in
 from Rattle.lemma_file.specs.History use Safe
 from Rattle.lemma_file.specs.Lemmas.Changes use all_there, only_stored, stored
 from Rattle.lemma_file.specs.Lemmas.Confirming use from_the_disk, within_one_write
 from Rattle.lemma_file.specs.Lemmas.Needed use all_work, first_start, goes_well
-from Rattle.lemma_file.specs.Lemmas.StoreKeeps use always_fine
+from Rattle.lemma_file.specs.Lemmas.StoreKeeps use always_fine, commit_first
 from Rattle.lemma_file.specs.Lemmas.StoreNeeded use begun, can_enter, can_flush, new_program, nothing
 from Rattle.lemma_file.specs.Lemmas.StoreStarts use begins_itself
 from Rattle.lemma_file.specs.Steps use
     End, Ends as At_end, Fails, Lower_number, No_head, Plan, Refused, Stops, Works, appends, gives_up, replaces, starts,
     unless_unknown
 from Rattle.lemma_file.specs.Store use
-    All_of_it, Another, Calls, Ends, Exchanges, Extends, First, Flushes, Forgets, GivesUp, GoesOn, Later,
+    All_of_it, Another, AreCommits, Calls, Ends, Exchanges, Extends, First, Flushes, Forgets, GivesUp, GoesOn, Later,
     Nothing as In_no_folder, Older, Open, PowerCuts, Program, Raises, Shortens, Shut, Starts, StartsWithout, Step,
     Without_half, and_step, end_of, opened
 from Rattle.lemma_row.types use Flag, Value
 from native.List use drop, length, replicate
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌≢◌
 from std.Option use none, some
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
@@ -53,6 +54,13 @@ pub can_exchange : (program : Program) (folder : Folder) → Reach program.db �
     → Step Same_rows (Open program folder) (Open (read_anew program) folder)
 can_exchange program folder reach all =
     Exchanges (recovers program.db.log) (sym (durable program.db reach)) (same_log program.db reach ∙ all)
+
+-- `append` in src/lib.rt gives nothing for some bytes. No commits are among those, unless there are too many at once, or
+-- the log would get longer than any file can be.
+pub takes_commits : (log bytes : List ℕ) (first : ℕ) → AreCommits log → AreCommits (log ++ first ∷ bytes)
+    → length (first ∷ bytes) ≤ MOST → length log < 2 ^ 63 → can_add (length log) (first ∷ bytes) ≡ true
+takes_commits log bytes first is both few short =
+    let some_ : first ≢ 0 = commit_first log bytes first is both in grind only (some_, few, short)
 
 -- ---- Transactions and flushes
 

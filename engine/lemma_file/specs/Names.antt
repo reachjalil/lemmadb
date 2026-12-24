@@ -28,7 +28,7 @@ from Rattle.lemma_file.specs.Disk use
     Beside, Call, Create, DropsFirst, First, Log, MakesFirst, MakesLock, New, Remove, Rename, SyncFolder
 from Rattle.lemma_file.specs.History use is_done
 from Rattle.lemma_file.specs.Steps use
-    End, Failed, Outcome, Plan, Refused, Runs_on, Then, appends, enters, replaces, starts
+    End, Outcome, Plan, Refused, Runs_on, appends, enters, replaces, starts
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌≢◌, ◌⊎◌
@@ -114,14 +114,12 @@ Goes = Runs_on named Half_named
 
 -- ---- A start
 
-abbrev pub refuses : Plan
-refuses = Then Remove (End Refused) (End Failed)
-
 -- All of it, from what it sees of the names. If there is a log, `seen` is what it reads there, and the engine takes the
--- first `good` bytes of that.
+-- first `good` bytes of that. If the log is lost, it does nothing more, so that whoever looks for it finds all that is
+-- left.
 abbrev pub start : (own : ℕ) (names : Names) (seen : List ℕ) (good : ℕ) → Plan
 start own names seen good =
-    enters names.lock (cond (looks_lost names) refuses (starts own (cond names.log (some seen) none) good))
+    enters names.lock (cond (looks_lost names) (End Refused) (starts own (cond names.log (some seen) none) good))
 
 -- ---- What can happen
 

@@ -5,7 +5,7 @@ from Prim.Native.Nat use suc, ℕ
 from Rattle.lemma_file.specs.Disk use
     AfterKill, AfterPowerCut, AnyOf, Beside, Broken, Call, Create, File, Finds, Folder, Left, Log, New, Nothing,
     OnDisk, PartOfLog, PartOfNew, Remove, Rename, Shown, SyncAll, SyncFolder, Unheard, acted, worked
-from Rattle.lemma_file.specs.Form use kind, log_in, new_file, old_log_in, used, without_mark
+from Rattle.lemma_file.specs.Form use Old, kind, log_in, new_file, old_log_in, used, without_mark
 from Rattle.lemma_file.specs.History use Safe, as_new
 from Rattle.lemma_file.specs.Lemmas.Beginning use new_safe
 from Rattle.lemma_file.specs.Lemmas.Ends use only_zeros
@@ -16,7 +16,6 @@ from Rattle.lemma_file.specs.Lemmas.Replacing use
 from Rattle.lemma_file.specs.Steps use
     Anew, Done, End, Ends, Failed, Fails, Lower_number, No_head, Outcome, Plan, Refused, Runs, Said, Stops, Then,
     Works, cuts, enters, gives_up, opens, replaces, saves, starts, starts_with
-from Rattle.lemma_file.types use Old
 from Rattle.lemma_wal.specs use Fits, frames, recover
 from Rattle.lemma_wal.specs.Lemmas.Recovering use bad_tail, zeros_end
 from native.Bool use ltb

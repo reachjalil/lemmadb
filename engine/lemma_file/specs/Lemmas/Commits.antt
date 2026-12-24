@@ -3,7 +3,7 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lemma_file.specs.Disk use AnyOf, File, Finds, Folder, NoneLost, Shown
-from Rattle.lemma_file.specs.Form use IsForm, MARK, MOST, kind, log_in
+from Rattle.lemma_file.specs.Form use Headed, IsForm, MARK, MOST, kind, log_in
 from Rattle.lemma_file.specs.History use Begins, Gives, Has, Reached, Safe
 from Rattle.lemma_file.specs.Lemmas.Changes use shown_on_disk
 from Rattle.lemma_file.specs.Lemmas.Ends use used_behind
@@ -15,7 +15,6 @@ from Rattle.lemma_file.specs.Lemmas.Older use giving_up_leaves, leaves_all
 from Rattle.lemma_file.specs.Lemmas.Open use open_rests
 from Rattle.lemma_file.specs.Lemmas.Starting use start_keeps
 from Rattle.lemma_file.specs.Steps use Done, Outcome, Plan, Runs, Said, appends, gives_up, starts, unless_unknown
-from Rattle.lemma_file.types use Headed
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_wal.specs use Ends, Fits, frames, inside, recover, recover_from
 from Rattle.lemma_wal.specs.Lemmas.Recovering use

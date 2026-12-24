@@ -1,0 +1,175 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.lemma_file.crate.needs as needs
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_clones, equal_copies
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
+from Rattle.lemma_file.specs use HEAD, MARK, NAME, TODAY, can_add, used, without_zeros, zeros_for
+from Rattle.lemma_file.specs.Lemmas.Code use
+    added, all_room, begins_if, end_back, from_at_most, head_in_parts, mark_last, no_mark_last, old_in_parts, up_to_at_most
+from Rattle.lemma_file.specs.Lemmas.Contracts use append_adds, cut_stores, replace_exchanges
+from Rattle.lemma_file.specs.Lemmas.Heads use too_short
+use Rattle.lemma_file.types as code
+from Rattle.lemma_wal.specs use big_endian, crc32c, recover
+from Rattle.lemma_wal.specs.Lemmas.Recovering use good_part
+from native.List use drop, length, length-append, length-drop, replicate, take, take-length, take_of_length-le
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc, from_at_most, up_to_at_most)
+
+pub head-returns {𝓁} : needs.head-returns-goal {𝓁}
+head-returns known =
+    let whole = known.args.whole in
+    let name : known.to_vec-bytes.result ≡ NAME = equal_clones NAME known.to_vec-bytes.result known.to_vec-bytes.ensures.value in
+    let numbered : known.borrow-extend_from_slice.new ≡ (NAME ++ [ TODAY ]) ++ big_endian 8 whole =
+          equal_appends known.extend_from_slice.ensures.value
+          ∙ ap₂ (λ a b. a ++ b) (known.push.ensures.value ∙ ap (λ l. l ++ [ TODAY ]) name) known.to_be_bytes.ensures.value in
+    let read : known.deref.result.now ≡ known.borrow-extend_from_slice.new = grind only known.deref.ensures.value in
+    equal_appends known.extend_from_slice-2.ensures.value
+    ∙ ap₂ (λ a b. a ++ b) numbered
+      (known.to_be_bytes-2.ensures.value ∙ ap (big_endian 4) (known.crc32c-crc.ensures.value ∙ ap crc32c (read ∙ numbered)))
+    ∙ head_in_parts TODAY whole
+
+pub starts_with-returns-then-len-len {𝓁} : needs.starts_with-returns-then-len-len-goal {𝓁}
+starts_with-returns-then-len-len known =
+    sym (too_short known.args.part.now known.args.file.now
+      (omega only (known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value)))
+
+pub starts_with-returns {𝓁} : needs.starts_with-returns-goal {𝓁}
+starts_with-returns known =
+    let part = known.args.part.now in
+    let file = known.args.file.now in
+    let first : known.index.result.now ≡ take (length part) file =
+          known.index.ensures.value ∙ ap (λ n. take n file) known.len-3.ensures.value in
+    begins_if part file known.eq.result
+      (λ is. let same : part ≡ known.index.result.now = grind only (known.eq.ensures.value, is, same_if_list_eq) in same ∙ first)
+      (λ is same. let equal : part ≡ known.index.result.now = same ∙ sym first in
+        absurd (grind only (equal, known.eq.ensures.value, is, list_eq_itself)))
+
+pub used-room-init {𝓁} : needs.used-room-init-goal {𝓁}
+used-room-init known =
+    let bytes = known.args.bytes.now in
+    let all = known.len-end.ensures.value in
+    (omega only all, ap (λ n. without_zeros (take n bytes)) all ∙ ap without_zeros (take-length bytes))
+
+pub used-room-preserved {𝓁} : needs.used-room-preserved-goal {𝓁}
+used-room-preserved known =
+    let bytes = known.args.bytes.now in
+    let so_far = known.room.invariant in
+    (omega only (known.end.is, so_far.0),
+      ap (λ n. without_zeros (take n bytes)) known.end.is
+      ∙ end_back bytes known.room.end known.element-bytes.value known.if-end-gt0.is known.element-bytes.is
+          known.if-bytes-eq0.is
+      ∙ so_far.1)
+
+pub used-returns-then-bytes-eq1 {𝓁} : needs.used-returns-then-bytes-eq1-goal {𝓁}
+used-returns-then-bytes-eq1 known =
+    mark_last known.args.bytes.now known.room.end known.element-bytes.value known.if-end-gt0-2.is known.element-bytes.is
+      known.if-bytes-eq1.is known.room.invariant.1
+
+pub used-returns {𝓁} : needs.used-returns-goal {𝓁}
+used-returns known =
+    let bytes = known.args.bytes.now in
+    let so_far = known.room.invariant.1 in
+    elim known.not-then-end-gt0.branch [
+      | inl none_ ↦ all_room bytes known.room.end (omega only none_.if-end-gt0.is) so_far
+      | inr last ↦ elim known.not-then-end-gt0-2.branch [
+        | inl none_ ↦ absurd (omega only (last.if-end-gt0.is, none_.if-end-gt0-2.is))
+        | inr again ↦
+            let same : last.element-bytes.value ≡ again.element-bytes.value =
+                  grind only (last.element-bytes.is, again.element-bytes.is) in
+            no_mark_last bytes known.room.end last.element-bytes.value last.if-end-gt0.is last.element-bytes.is
+              last.if-bytes-eq0.is (λ is. again.if-bytes-eq1.is (sym same ∙ is)) so_far
+      ]
+    ]
+
+pub old_log_in-index-requires {𝓁} : needs.old_log_in-index-requires-goal {𝓁}
+old_log_in-index-requires known =
+    let good : known.recover-good.result.1 ≡ (recover known.args.file.now).1 = ap (λ r. r.1) known.recover-good.ensures.value in
+    omega only (good, good_part known.args.file.now)
+
+pub old_log_in-index-2-requires {𝓁} : needs.old_log_in-index-2-requires-goal {𝓁}
+old_log_in-index-2-requires known =
+    let file = known.args.file.now in
+    let good : known.recover-good.result.1 ≡ (recover file).1 = ap (λ r. r.1) known.recover-good.ensures.value in
+    let left : length known.index.result.now ≡ length file - known.recover-good.result.1 =
+          ap (λ l. length l) known.index.ensures.value ∙ length-drop known.recover-good.result.1 file in
+    omega only (good, good_part file, known.used.ensures.inside, left)
+
+pub old_log_in-returns {𝓁} : needs.old_log_in-returns-goal {𝓁}
+old_log_in-returns known =
+    let file = known.args.file.now in
+    let good = known.recover-good.result.1 in
+    let behind : known.index.result.now ≡ drop good file = known.index.ensures.value in
+    known.index-2.ensures.value
+    ∙ old_in_parts file good known.used.result (ap (λ r. r.1) known.recover-good.ensures.value)
+      (ap (take known.used.result) (sym behind) ∙ known.used.ensures.value ∙ ap used behind)
+
+-- What `cut` gives, and then what that means for the disk
+pub cut-returns-then-has_head-clause-calls {𝓁} : needs.cut-returns-then-has_head-clause-calls-goal {𝓁}
+cut-returns-then-has_head-clause-calls known = grind (default_tactic)
+
+pub cut-returns-then-has_head-clause-disk {𝓁} : needs.cut-returns-then-has_head-clause-disk-goal {𝓁}
+cut-returns-then-has_head-clause-disk known =
+    let args = known.args in
+    let plan : code.Plan =
+          record { steps = known.borrow-append-then-has_head.new; len = known.len-2.result; room = known.if-is_empty.value } in
+    cut_stores (some plan) args.has_head args.whole args.room args.log.now args.rest.now
+      (cut-returns-then-has_head-clause-calls known)
+
+pub cut-returns-clause-calls {𝓁} : needs.cut-returns-clause-calls-goal {𝓁}
+cut-returns-clause-calls known = grind (default_tactic)
+
+pub cut-returns-clause-disk {𝓁} : needs.cut-returns-clause-disk-goal {𝓁}
+cut-returns-clause-disk known =
+    let args = known.args in
+    let plan : code.Plan = record { steps = known.borrow-append-3.new; len = known.len-2.result; room = known.end.result } in
+    cut_stores (some plan) args.has_head args.whole args.room args.log.now args.rest.now (cut-returns-clause-calls known)
+
+pub replace-returns-clause-calls {𝓁} : needs.replace-returns-clause-calls-goal {𝓁}
+replace-returns-clause-calls known = grind (default_tactic)
+
+pub replace-returns-clause-disk {𝓁} : needs.replace-returns-clause-disk-goal {𝓁}
+replace-returns-clause-disk known =
+    let plan : code.Plan = record { steps = known.replaced.result; len = known.len-2.result; room = HEAD + known.len-2.result + 1 } in
+    replace_exchanges plan known.args.log.now (replace-returns-clause-calls known)
+
+pub append-returns-clause-calls {𝓁} : needs.append-returns-clause-calls-goal {𝓁}
+append-returns-clause-calls known =
+    let args = known.args in
+    let bytes = args.bytes.now in
+    let zeros = known.if-end-room.zeros in
+    let copied : known.borrow-extend_from_slice.new ≡ bytes =
+          equal_appends known.extend_from_slice.ensures.value ∙ ap (λ l. l ++ bytes) known.with_capacity-all.ensures.value in
+    let marked : known.borrow-push.new ≡ bytes ++ [ MARK ] = known.push.ensures.value ∙ ap (λ l. l ++ [ MARK ]) copied in
+    let long : length known.borrow-push.new ≡ length bytes + 1 =
+          ap (λ l. length l) marked ∙ length-append bytes [ MARK ] in
+    let size : known.size.result ≡ length bytes + 1 + zeros =
+          known.size.is ∙ ap (λ n. n + 1 + zeros) known.len-3.ensures.value in
+    let (clones, same, whole) = known.resize.ensures.value in
+    let all : known.borrow-resize.new ≡ bytes ++ MARK ∷ replicate zeros 0 =
+          whole
+          ∙ ap₂ (λ a b. a ++ b)
+              (take_of_length-le known.borrow-push.new
+                (let fits : length known.borrow-push.new ≤ known.size.result = omega only (long, size) in fits) ∙ marked)
+              (equal_copies _ clones same ∙ ap (λ n. replicate n 0)
+                (let left : known.size.result - length known.borrow-push.new ≡ zeros = omega only (long, size) in left))
+          ∙ append_assoc bytes [ MARK ] (replicate zeros 0) in
+    let can : can_add args.len bytes ≡ true = grind in
+    let more : zeros ≡ zeros_for known.end.result args.room = grind in
+    grind only (known.vec!from_array.ensures.value, known.taken_back-write.ensures.value, known.taken_back-flush.ensures.value,
+      known.len-4.ensures.value, known.max.ensures.value,
+      added args.len args.room known.start.result known.end.result zeros bytes known.borrow-resize.new can known.start.is
+        (known.end.is ∙ ap (λ n. known.start.result + n + 1) known.len-2.ensures.value) more all)
+
+pub append-returns-clause-disk {𝓁} : needs.append-returns-clause-disk-goal {𝓁}
+append-returns-clause-disk known =
+    let args = known.args in
+    let plan : code.Plan = record { steps = known.vec!from_array.result; len = args.len + known.len-4.result; room = known.max.result } in
+    append_adds (some plan) args.len args.room args.bytes.now (append-returns-clause-calls known)
