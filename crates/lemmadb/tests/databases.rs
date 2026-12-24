@@ -757,6 +757,40 @@ fn a_wrong_name_hears_which_databases_there_are() {
     }
 }
 
+/// Somebody can delete the folder of a database by hand, while the server still has its rows in memory.
+#[test]
+fn a_database_whose_folder_is_gone_stays_gone() {
+    let folder = place("by hand");
+    let server = Server::start(&folder);
+    let mut boss = server.connect("shop");
+    assert_eq!(boss.ask(TABLE), "CREATE TABLE");
+    // A session that has just left can still count for a moment.
+    let mut once_free = |sql: &str| loop {
+        let said = boss.ask(sql);
+        if !said.contains("42P04") {
+            break said;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    let fill = |name: &str| server.connect(name).ask(&format!("{TABLE}; INSERT INTO item VALUES (1, '{name}')"));
+    let delete = |name: &str| fs::remove_dir_all(folder.join("databases").join(name)).unwrap();
+    for name in ["test", "other"] {
+        assert_eq!(once_free(&format!("CREATE DATABASE {name}")), "CREATE DATABASE");
+    }
+    for name in ["postgres", "test", "other"] {
+        assert_eq!(fill(name), "CREATE TABLE\nINSERT 0 1");
+    }
+    delete("postgres");
+    assert_eq!(fill("postgres"), "CREATE TABLE\nINSERT 0 1");
+    delete("test");
+    assert_eq!(server.refusal("test"), no("test"));
+    assert_eq!(once_free("CREATE DATABASE test"), "CREATE DATABASE");
+    assert_eq!(fill("test"), "CREATE TABLE\nINSERT 0 1");
+    delete("test");
+    assert_eq!(once_free("ALTER DATABASE other RENAME TO test"), "ALTER DATABASE");
+    assert_eq!(server.connect("test").ask("SELECT name FROM item"), "other\nSELECT 1");
+}
+
 /// The rows never go with an answer that says something went wrong.
 #[test]
 fn a_rename_that_fails_changes_nothing() {

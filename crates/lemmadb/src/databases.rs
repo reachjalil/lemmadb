@@ -164,7 +164,7 @@ impl Databases {
         let folder = match self.find(&names, name)? {
             Some(folder) => folder,
             None if names.first.is_none() => self.folder.clone(),
-            None if name == ALWAYS => self.make(name)?,
+            None if name == ALWAYS => self.make(&mut names, name)?,
             None => return Err(self.unknown(&names, name)),
         };
         let is_settled = AtomicBool::new(names.first.is_some() || folder != self.folder);
@@ -240,13 +240,13 @@ impl Databases {
     }
 
     fn create(&self, name: &str) -> Result<(), Error> {
-        let names = self.names();
+        let mut names = self.names();
         names.check_known(name)?;
         self.check_new(&names, name)?;
         let folder = self.folder_of(name);
         // One that has lost its log has a lock, and has to go on saying so.
         let was_here = folder.join("lock").try_exists()?;
-        let made = self.make(name);
+        let made = self.make(&mut names, name);
         if made.is_err() && !was_here {
             // PostgreSQL leaves nothing of a database that it couldn't make. If this fails too, an empty one is there.
             let _ = unmake(&folder);
@@ -338,7 +338,8 @@ impl Databases {
             return Ok(());
         }
         let to = self.folder_of(new);
-        // No database has this name, so this is what a crash has left.
+        // No database has this name. So this is one whose folder somebody has deleted, or what a crash has left.
+        names.homes.remove(&to);
         if to.try_exists()? {
             clear(&to)?;
         }
@@ -349,8 +350,10 @@ impl Databases {
     }
 
     /// Makes an empty database, or one of what a crash has left. It is durable once this returns.
-    fn make(&self, name: &str) -> Result<PathBuf, Error> {
+    fn make(&self, names: &mut Names, name: &str) -> Result<PathBuf, Error> {
         let folder = self.folder_of(name);
+        // If somebody has deleted the folder of one by hand, its rows are still in memory.
+        names.homes.remove(&folder);
         Folder::open(&folder)?;
         set_name(&folder, name)?;
         Ok(folder)
