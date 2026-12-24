@@ -118,8 +118,9 @@ of those before it, from 0.1.0 on.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0. Once the prepared statements
   and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one. Until now it
-  could keep 1000 with 64 MiB each. An `INSERT`, `UPDATE` or `DELETE` of millions of rows takes about half as much beside
-  the database as before. [The limits](https://lemmadb.com/docs/sql#limits) say what such statements need.
+  could keep 1000 with 64 MiB each. An `INSERT`, `UPDATE` or `DELETE` makes no second list of its rows any more. One
+  `INSERT` of ten million rows, which is refused in the end, took 2.1 GB beside the database, and now 0.8 GB.
+  [The limits](https://lemmadb.com/docs/sql#limits) say what a statement needs.
 - **Speed**: a database opens in little more than half the time, with a million rows in 0.8 instead of 1.3 seconds. An
   `INSERT` into a table with two indexes on texts takes a fifth less time, and a `SELECT` by such a key a seventh less.
 - **Long transactions** with `REPEATABLE READ` hold back the old versions of rows. When one of them had ended and another
