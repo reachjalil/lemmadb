@@ -16,6 +16,7 @@ engine=$(cd "$(dirname "$0")/.." && pwd)
 declare_deps() {
   case $1 in
     lemma_key|lemma_exec) echo lemma_row ;;
+    lemma_file) echo lemma_wal ;;
     lemma_core) echo lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec ;;
   esac
 }

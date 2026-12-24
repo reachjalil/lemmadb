@@ -1,79 +1,174 @@
--- What the contracts of the code have to say, so that the theorems hold for it. That code isn't written yet.
+-- What the code gives and what that means, for its contracts. The code is in src/lib.rt, and it does nothing itself.
+-- For each step of the program it gives a list of calls, one after another, each with what comes if it fails. `follow`
+-- in crates/lemmadb/src/log.rs does them, and `plan_of` says as what: if a call fails, it does those that the list has
+-- for this case, whether they work or not, and that is all. Otherwise it goes on to the end, and says `Done`.
 --
--- It is to name one call after another, and to hear of each whether it worked. The Rust around it does these calls and
--- decides nothing. So here the code is anything that has a state: `asks` is what it says in a state, and `hears` the
--- state after its call has worked or failed. What it says is the next call, or an answer at the end.
+-- So each contract says that the list of a function is one of the plans in `Steps`, call for call and byte for byte, and
+-- what holds if the program is stopped anywhere in it is what the theorems say about the runs of that plan. Nobody can
+-- do less and keep such a contract. One that only says what isn't lost would be too little, since a program that does
+-- nothing keeps that too (`Lemmas.Needed.idle_loses_nothing`).
 --
--- Its contracts need a function `left`, which says for each state what is left of a plan in `Steps`:
+-- A start is three functions, one for each of `enters`, `opens` and `cuts`, since it learns on the way whether there is
+-- a log, and how much of it is good. `Lemmas.Contracts` puts them together again (`a_start`, `start_in_two`). If the
+-- engine can't use a whole commit that is there, the last one mustn't begin (`Steps.unless_unknown`).
 --
---   - The function that begins a step ensures that `left` of the new state is the whole plan, for example
---     `appends len room bytes`.
---   - The one that hears how a call went ensures that `left` of the new state is `rest` of what was left before.
---   - Both ensure that what they say is the `first` thing of what is left then.
---
--- `Follows` is that. Then all that the code does with the loop around it is a run of that plan
--- (`Lemmas.Contracts.by_contract`), and that is what the theorems are about, those on the files and those on the names.
--- Nobody can do less and satisfy it, since it says which call comes next in each case. A contract that only says what
--- isn't lost would be too little: a program that does nothing satisfies it (`Lemmas.Needed.idle_loses_nothing`).
---
--- A start learns on the way whether there is a log, and then how much of it is good, since the engine reads it there.
--- So it can be three functions, one for each of `enters`, `opens` and `cuts`. `Lemmas.Contracts.and_then` puts their
--- runs together to one of the whole plan (`all_of_a_start`, `start_in_two`). If the engine can't use a whole commit
--- that is there, the last one mustn't begin (`Steps.unless_unknown`).
---
--- Two things are beyond all this. The loop has to do each call as it is told, once, and to say truly whether it worked.
--- And the code keeps two numbers from one step to the next, so its contracts have to say too what they are after an
--- answer: `len` is the length of the log that was confirmed, and `room` is how long the file is. With a wrong `len` the
--- next commit can go over the last one (`Lemmas.Needed.second_writer_loses`). With a wrong `room` nothing is lost. But
--- if it is too small, each commit writes zeros that are there already, and if it is too large, none are written, and
--- each flush has to store a new length too.
+-- What no contract says: that the loop does each call as it is told, once, and says truly whether it worked. That a look
+-- (`looked_before`) finds another program that has written to the log. And that the numbers which the program gives are
+-- those that the last plan has ended with. If `len` is wrong, the next commit can go over the last one
+-- (`Lemmas.Needed.second_writer_loses`). With a wrong `room` nothing is lost. But if it is too small, each commit
+-- writes zeros that are there already, and if it is too large, none are written, and each flush has to store a new
+-- length too.
 
-from Rattle.lemma_file.specs.Disk use Call
-from Rattle.lemma_file.specs.Steps use Answer, Done, End, Failed, Killed, Outcome, Plan, Refused, Said, Then
-from std.Bool use Bool, false, true
-from std.Path use ◌≡◌
+from Prim.Native.Nat use max, ℕ, ◌+◌, ◌^◌
+from Rattle.lemma_file.specs.Disk use
+    Act, Beside, Call, Create, Do, Draft, Log, New, Remove, Rename, SetLen, SyncAll, SyncData, SyncFolder, Write
+from Rattle.lemma_file.specs.Form use HEAD, Kind, MARK, MOST, TODAY, head, said_whole, starts_with, zeros_for
+from Rattle.lemma_file.specs.Steps use Done, End, Failed, Plan, Refused, Then, appends, cuts, opens, replaces
+use Rattle.lemma_file.types as code
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
 
--- What the code says
-pub data Next : Type 0 where
-  Ask : Call → Next
-  Tell : Answer → Next
+-- ---- What the calls of the code are
 
--- What stands first in a plan, and what is left of the plan after that call
-abbrev pub first : Plan → Next
-first (End answer) = Tell answer
-first (Then call _ _) = Ask call
+abbrev pub kind_of : code.Kind → Kind
+kind_of code.Old = Kind.Old
+kind_of (code.Headed whole) = Kind.Headed whole
+kind_of code.Newer = Kind.Newer
+kind_of code.NoBytes = Kind.NoBytes
+kind_of code.Damaged = Kind.Damaged
+kind_of code.Zeros = Kind.Zeros
+kind_of code.Other = Kind.Other
 
-abbrev pub rest : (has_worked : Bool) → Plan → Plan
-rest _ (End answer) = End answer
-rest true (Then _ next _) = next
-rest false (Then _ _ other) = other
+abbrev pub bytes_of : code.Bytes → List ℕ
+bytes_of (code.Own bytes) = bytes
+bytes_of (code.Lent bytes) = bytes.now
 
--- One plan, and where that says `Done` another one
-abbrev pub onto : Plan → (next : Plan) → Plan
+abbrev pub act_of : code.Act → Act
+act_of (code.Write at bytes) = Do (Write at (bytes_of bytes))
+act_of (code.SetLen size) = Do (SetLen size)
+act_of code.SyncData = SyncData
+act_of code.SyncAll = SyncAll
+
+abbrev pub call_of : code.Call → Call
+call_of (code.Log act) = Log (act_of act)
+call_of (code.Create name) = Create name
+call_of (code.New act) = New (act_of act)
+call_of code.Remove = Remove
+call_of (code.Rename name) = Rename name
+call_of code.SyncFolder = SyncFolder
+call_of (code.Beside sign) = Beside sign
+
+-- ---- What the loop in log.rs does with a list of steps
+
+abbrev pub cleans : List code.Call → Plan
+cleans [] = End Failed
+cleans (call ∷ more) = Then (call_of call) (cleans more) (cleans more)
+
+abbrev pub plan_of : List code.Step → Plan
+plan_of [] = End Done
+plan_of (step ∷ more) = Then (call_of step.call) (plan_of more) (cleans step.if_failed)
+
+-- Before these calls the program looks whether another one has written to the log. If so, that counts as a call that
+-- has failed and done nothing (`Disk.Nothing`).
+abbrev pub looked_before : List code.Step → List Call
+looked_before [] = []
+looked_before (step ∷ more) = cond step.looks (call_of step.call ∷ looked_before more) (looked_before more)
+
+-- ---- What the functions give
+
+-- What the head of a file says, if it is a good one with today's number
+abbrev pub good_head : (file : List ℕ) → Option ℕ
+good_head file = cond (starts_with (head TODAY (said_whole file)) file) (some (said_whole file)) none
+
+abbrev pub done : Plan
+done = End Done
+
+-- One step of the code
+abbrev pub step : code.Call → code.Step
+step call = record { looks = false; call = call; if_failed = [] }
+
+abbrev pub or_remove : code.Call → code.Step
+or_remove call = record { looks = false; call = call; if_failed = [ code.Remove ] }
+
+abbrev pub taken_back : code.Call → (start : ℕ) → code.Step
+taken_back call start = record {
+  looks = false; call = call;
+  if_failed = [ code.Log (code.Write start (code.Own [ MARK ])), code.Log (code.SetLen (start + 1)) ] }
+
+-- The two calls that come right after a look: the new log gets the name `log`, and a mark goes behind a log that a start
+-- goes on with
+abbrev pub renames : Call
+renames = Rename Draft
+
+abbrev pub marks : (len : ℕ) → Call
+marks len = Log (Do (Write (HEAD + len) [ MARK ]))
+
+-- All that a `Plan` of the code says: what is done, before which calls the program looks, and the numbers that it keeps
+-- for the next step
+pub record Told : Type 0 where
+  pub plan : Plan
+  pub looks : List Call
+  pub len : ℕ
+  pub room : ℕ
+
+abbrev pub told : Option code.Plan → Option Told
+told none = none
+told (some it) =
+    some (record { plan = plan_of it.steps; looks = looked_before it.steps; len = it.len; room = it.room })
+
+-- If there is nothing to do, no call is made, and the program says that it refuses.
+abbrev pub does : Option Told → Plan
+does none = End Refused
+does (some it) = it.plan
+
+abbrev pub given : (is_given : Bool) → Told → Option Told
+given is_given it = cond is_given (some it) none
+
+-- No file is as long as this.
+abbrev pub TOO_LONG : ℕ
+TOO_LONG = 2 ^ 63
+
+-- `enter` gives the plan `enters`, up to where the program looks which files there are. If there is neither a log nor a
+-- `log.first` then, `open` gives none, since the log is lost (`Names`).
+abbrev pub opens_if : (has_log has_first : Bool) → Option Plan
+opens_if has_log has_first = cond (has_log || has_first) (some (opens TODAY has_log (End Done))) none
+
+abbrev pub plan_if : Option (List code.Step) → Option Plan
+plan_if none = none
+plan_if (some steps) = some (plan_of steps)
+
+-- `cut` gives the last part of a start, unless fewer bytes are good than the head says. The mark of a file that goes on
+-- may fall into its room. If something was cut off, or the log is in a new file, that ends behind the mark.
+abbrev pub goes_on : (has_head : Bool) (whole room : ℕ) (log rest : List ℕ) → Option Told
+goes_on has_head whole room log rest =
+    let end = HEAD + length log + 1 in
+    given (leb whole (length log) && ltb (length log) TOO_LONG) (record {
+      plan = cuts TODAY has_head whole log rest;
+      looks = [ cond has_head (marks (length log)) renames ];
+      len = length log;
+      room = cond (has_head && eqb (length rest) 0) (max room end) end })
+
+-- Commits can go behind a log of `len` bytes if there is at least one, and its first byte isn't zero, or it would look
+-- like room. There may be no more of them than a start writes again.
+abbrev pub can_add : (len : ℕ) (bytes : List ℕ) → Bool
+can_add len bytes = ltb 0 (get_or bytes 0 0) && (leb (length bytes) MOST && ltb len TOO_LONG)
+
+abbrev pub adds : (len room : ℕ) (bytes : List ℕ) → Option Told
+adds len room bytes =
+    let end = HEAD + len + length bytes + 1 in
+    given (can_add len bytes) (record {
+      plan = appends len room bytes; looks = []; len = len + length bytes; room = max room (end + zeros_for end room) })
+
+abbrev pub shortens : (log : List ℕ) → Option Told
+shortens log = given (ltb (length log) TOO_LONG) (record {
+  plan = replaces TODAY log; looks = [ renames ]; len = length log; room = HEAD + length log + 1 })
+
+-- If the first part of a step has said `Done`, the next part goes on from there.
+abbrev pub onto : (plan next : Plan) → Plan
 onto (End Done) next = next
-onto (End Failed) _ = End Failed
-onto (End Refused) _ = End Refused
+onto (End Failed) next = End Failed
+onto (End Refused) next = End Refused
 onto (Then call if_worked if_failed) next = Then call (onto if_worked next) (onto if_failed next)
-
--- The contracts
-abbrev pub Follows : {State : Type 0} (asks : State → Next) (hears : Bool → State → State) (left : State → Plan) → Type 0
-Follows {State} asks hears left =
-    ((state : State) → asks state ≡ first (left state))
-    × ((state : State) (call : Call) (has_worked : Bool) → asks state ≡ Ask call
-        → left (hears has_worked state) ≡ rest has_worked (left state))
-
--- The code and the loop around it, from a state on. As in `Steps.Runs_on`, a call can fail, or the program is killed in
--- the middle of it. Here too the things that the calls change can be the files or the names.
-pub data Loop_on {Things : Type 0} (does : Call → Things → Things) (breaks : Call → (before after : Things) → Type 0)
-    {State : Type 0} (asks : State → Next) (hears : Bool → State → State)
-    : State → (before : Things) → Outcome → (after : Things) → Type 0 where
-  Tells : {state : State} {answer : Answer} {things : Things}
-      → asks state ≡ Tell answer → Loop_on does breaks asks hears state things (Said answer) things
-  Does : {state : State} {call : Call} {before after : Things} {outcome : Outcome} → asks state ≡ Ask call
-      → Loop_on does breaks asks hears (hears true state) (does call before) outcome after
-      → Loop_on does breaks asks hears state before outcome after
-  DoesNot : {state : State} {call : Call} {before between after : Things} {outcome : Outcome} → asks state ≡ Ask call
-      → breaks call before between → Loop_on does breaks asks hears (hears false state) between outcome after
-      → Loop_on does breaks asks hears state before outcome after
-  Dies : {state : State} {call : Call} {before after : Things}
-      → asks state ≡ Ask call → breaks call before after → Loop_on does breaks asks hears state before Killed after

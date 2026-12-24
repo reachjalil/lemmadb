@@ -50,6 +50,9 @@
 -- commits that come behind them can be lost (`History.Enough`).
 
 from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+-- The names besides `log` are the code's: `First` is `log.first`, `Draft` is `log.new` and `Copy` is `log.cut-N`. And a
+-- `Sign` is what a start does to the names `log.first` and `lock`, which `Names` explains.
+pub from Rattle.lemma_file.types use Copy, Draft, DropsFirst, First, MakesFirst, MakesLock, Name, Sign
 from native.List use drop, get_or, length, replicate, take
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -199,21 +202,6 @@ pub record Folder : Type 0 where
   pub older : List (Option File)
   -- The file that was made last under another name. No start reads it.
   pub new : Option File
-
--- The other names: `log.first`, `log.new` and `log.cut-N`
-pub data Name : Type 0 where
-  First : Name
-  Draft : Name
-  Copy : Name
-
--- What a start does to the names `log.first` and `lock`. `Names` has what they are for.
-pub data Sign : Type 0 where
-  -- Makes `log.first`, if it isn't there. Nothing is written into it here.
-  MakesFirst : Sign
-  -- Makes `lock`, if it isn't there
-  MakesLock : Sign
-  -- Takes `log.first` away, if it is there
-  DropsFirst : Sign
 
 pub data Call : Type 0 where
   -- To the file `log`

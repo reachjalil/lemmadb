@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "lemma_file",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//engine/lemma_wal",
+        "@rattle//library/std",
+    ],
+)

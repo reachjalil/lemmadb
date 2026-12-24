@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌≤◌
+from Rattle.lemma_file.crate.given use all_zero-given, used-given
+use Rattle.lemma_file.specs as specs
+from native.List use length, take
+from std.Path use ◌≡◌
+
+abbrev pub all_zero {𝓁} : all_zero-given {𝓁, _}
+all_zero = record { loop-byte = λ now. specs.all_zero now.byte-iterator ≡ specs.all_zero now.bytes.now }
+
+abbrev pub used {𝓁} : used-given {𝓁, _}
+used = record {
+  room = λ now. (now.end ≤ length now.bytes.now)
+      × (specs.without_zeros (take now.end now.bytes.now) ≡ specs.without_zeros now.bytes.now);
+  room-measure = λ now. now.end;
+}

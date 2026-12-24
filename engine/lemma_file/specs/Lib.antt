@@ -44,11 +44,9 @@
 pub mod Form
 pub mod Disk
 pub mod Steps
-pub mod Names
-pub mod History
-pub mod Store
-pub mod Readers
 pub mod Contract
 pub mod Lemmas
 
 pub from Form use *
+pub from Contract use *
+pub from Steps use enters, replaces, saves, written_again

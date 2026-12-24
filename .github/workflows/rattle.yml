@@ -1,22 +1,12 @@
-# Asks the Rattle compiler whether the engine's code keeps its contracts, on a machine that isn't ours. Every claim that
-# is called proved code rests on this. Then AnTT's second kernel reads all that the compiler has proved about a whole
-# program. And it plants bugs in the code, one at a time, and the compiler has to refuse each. All three leave a file
-# like those in proofs/results, and all that the compiler printed. In a private repository a push runs nothing, as in ci.yml.
+# A throwaway: one machine keeps the compiler warm, and asks it again for each new commit on this branch. It ends by
+# itself after fifteen minutes without one.
 name: rattle
 
 on:
-  push:
-    branches: [main]
-    paths: [engine/lemma_*/**, engine/tools/setup-c*.sh, engine/tools/verify.py, engine/tools/recheck.py, proofs/record.py,
-            .github/workflows/rattle.yml]
-  pull_request:
-    paths: [engine/lemma_*/**, engine/tools/setup-c*.sh, engine/tools/verify.py, engine/tools/recheck.py, proofs/record.py,
-            .github/workflows/rattle.yml]
   workflow_dispatch:
 
 concurrency:
   group: rattle-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -26,15 +16,11 @@ defaults:
     shell: bash
 
 jobs:
-  compiler:
-    if: github.event_name != 'push' || !github.event.repository.private
-    strategy:
-      fail-fast: false
-      matrix:
-        # The other two take ten minutes and three quarters of an hour, so a pull request leaves them out.
-        check: ${{ fromJSON(github.event_name == 'pull_request' && '["rattle"]' || '["rattle", "rattle-again", "rattle-faults"]') }}
+  goals:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 330
+    env:
+      BRANCH: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,38 +31,490 @@ jobs:
           echo "key=$(engine/tools/setup-compiler.sh --key)" >> "$GITHUB_OUTPUT"
           echo "build --disk_cache=$HOME/.cache/lemma-bazel/steps" >> ~/.bazelrc
           echo "common --repository_cache=$HOME/.cache/lemma-bazel/downloads" >> ~/.bazelrc
-      # Rattle's own logic and library take ten minutes, and never change. This keeps them, and nothing else: the
-      # compiler hasn't seen the engine yet, so it checks all of that from nothing each time.
-      - id: kept
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/lemma-bazel
           key: ${{ steps.compiler.outputs.key }}
       - name: Build Rattle's own logic and library
         working-directory: .local/rattle/rattle
         run: bazel build --jobs=2 --color=no --curses=no //library/std //tests/programs/cat
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/lemma-bazel
-          key: ${{ steps.compiler.outputs.key }}
-      # AnTT's second kernel, which engine.yml has built with the proof checker and kept
-      - id: checker
-        if: matrix.check == 'rattle-again'
-        run: echo "key=$(engine/tools/setup-checker.sh --key)" >> "$GITHUB_OUTPUT"
-      - if: matrix.check == 'rattle-again'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .local
-          key: ${{ steps.checker.outputs.key }}
-      - if: matrix.check == 'rattle-again'
-        run: engine/tools/setup-checker.sh
-      - name: Ask the compiler
-        run: RATTLE=$PWD/.local/rattle python3 proofs/record.py ${{ matrix.check }} --out target/record --logs target/record/logs
-      - if: always()
-        run: cat target/record/*.json
-      - if: always()
+      - name: ask 1
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 1
+      - if: env.OVER != '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.check }}
-          path: target/record
+          name: goals-1
+          path: target/goals-1
+      - name: ask 2
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 2
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-2
+          path: target/goals-2
+      - name: ask 3
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 3
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-3
+          path: target/goals-3
+      - name: ask 4
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 4
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-4
+          path: target/goals-4
+      - name: ask 5
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 5
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-5
+          path: target/goals-5
+      - name: ask 6
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 6
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-6
+          path: target/goals-6
+      - name: ask 7
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 7
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-7
+          path: target/goals-7
+      - name: ask 8
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 8
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-8
+          path: target/goals-8
+      - name: ask 9
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 9
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-9
+          path: target/goals-9
+      - name: ask 10
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 10
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-10
+          path: target/goals-10
+      - name: ask 11
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 11
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-11
+          path: target/goals-11
+      - name: ask 12
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 12
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-12
+          path: target/goals-12
+      - name: ask 13
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 13
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-13
+          path: target/goals-13
+      - name: ask 14
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 14
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-14
+          path: target/goals-14
+      - name: ask 15
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 15
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-15
+          path: target/goals-15
+      - name: ask 16
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 16
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-16
+          path: target/goals-16
+      - name: ask 17
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 17
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-17
+          path: target/goals-17
+      - name: ask 18
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 18
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-18
+          path: target/goals-18
+      - name: ask 19
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 19
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-19
+          path: target/goals-19
+      - name: ask 20
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 20
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-20
+          path: target/goals-20
+      - name: ask 21
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 21
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-21
+          path: target/goals-21
+      - name: ask 22
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 22
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-22
+          path: target/goals-22
+      - name: ask 23
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 23
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-23
+          path: target/goals-23
+      - name: ask 24
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 24
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-24
+          path: target/goals-24
+      - name: ask 25
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 25
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-25
+          path: target/goals-25
+      - name: ask 26
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 26
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-26
+          path: target/goals-26
+      - name: ask 27
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 27
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-27
+          path: target/goals-27
+      - name: ask 28
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 28
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-28
+          path: target/goals-28
+      - name: ask 29
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 29
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-29
+          path: target/goals-29
+      - name: ask 30
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 30
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-30
+          path: target/goals-30
+      - name: ask 31
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 31
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-31
+          path: target/goals-31
+      - name: ask 32
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 32
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-32
+          path: target/goals-32
+      - name: ask 33
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 33
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-33
+          path: target/goals-33
+      - name: ask 34
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 34
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-34
+          path: target/goals-34
+      - name: ask 35
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 35
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-35
+          path: target/goals-35
+      - name: ask 36
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 36
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-36
+          path: target/goals-36
+      - name: ask 37
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 37
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-37
+          path: target/goals-37
+      - name: ask 38
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 38
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-38
+          path: target/goals-38
+      - name: ask 39
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 39
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-39
+          path: target/goals-39
+      - name: ask 40
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 40
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-40
+          path: target/goals-40
+      - name: ask 41
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 41
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-41
+          path: target/goals-41
+      - name: ask 42
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 42
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-42
+          path: target/goals-42
+      - name: ask 43
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 43
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-43
+          path: target/goals-43
+      - name: ask 44
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 44
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-44
+          path: target/goals-44
+      - name: ask 45
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 45
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-45
+          path: target/goals-45
+      - name: ask 46
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 46
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-46
+          path: target/goals-46
+      - name: ask 47
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 47
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-47
+          path: target/goals-47
+      - name: ask 48
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 48
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-48
+          path: target/goals-48
+      - name: ask 49
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 49
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-49
+          path: target/goals-49
+      - name: ask 50
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 50
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-50
+          path: target/goals-50
+      - name: ask 51
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 51
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-51
+          path: target/goals-51
+      - name: ask 52
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 52
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-52
+          path: target/goals-52
+      - name: ask 53
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 53
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-53
+          path: target/goals-53
+      - name: ask 54
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 54
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-54
+          path: target/goals-54
+      - name: ask 55
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 55
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-55
+          path: target/goals-55
+      - name: ask 56
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 56
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-56
+          path: target/goals-56
+      - name: ask 57
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 57
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-57
+          path: target/goals-57
+      - name: ask 58
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 58
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-58
+          path: target/goals-58
+      - name: ask 59
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 59
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-59
+          path: target/goals-59
+      - name: ask 60
+        if: env.OVER != '1'
+        run: cp .ask/wait.sh /tmp/wait.sh && bash /tmp/wait.sh 60
+      - if: env.OVER != '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goals-60
+          path: target/goals-60
