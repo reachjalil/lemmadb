@@ -1,0 +1,18 @@
+[package]
+name = "cost"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lemmadb = { path = "../../crates/lemmadb" }
+
+# As in LemmaDB's own Cargo.toml, but with the names of the functions
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+debug = 1
+strip = "none"
+
+[workspace]
