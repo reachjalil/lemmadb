@@ -13,7 +13,7 @@
 //! database for anything while they have the names. A database has a mutex of its own while it is opened, since that can
 //! take long, and only those who want the same one wait for it.
 
-use crate::log::{Folder, about, create, flush, lock, put, remove};
+use crate::log::{Folder, about, create, empty, flush, lock, remove};
 use crate::sql::Login;
 use crate::sql::ast::{DatabaseAction, Name};
 use crate::store::{CancelToken, Limits};
@@ -311,8 +311,7 @@ impl Databases {
         if folder != self.folder {
             return clear(folder);
         }
-        put(folder, &[], || Ok(()))?;
-        flush(folder)?;
+        empty(folder)?;
         remove(&folder.join("name"))?;
         flush(folder)?;
         (names.first, names.is_older) = (None, false);

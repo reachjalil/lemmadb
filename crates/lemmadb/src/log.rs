@@ -5,10 +5,18 @@
 //! Whoever wants to keep the log somewhere else implements the same four calls. There,
 //! too, `append` may only return once the bytes are safe.
 //!
-//! None of this is proved. It is Rust over the operating system, and it is tested by
-//! killing the program and by cutting and damaging the files.
+//! What goes to these files, where, and in which order is decided in `lemma_file`, a crate of
+//! the engine, and that is proved. For each step it gives a list of calls to the system. The
+//! rest is here, in Rust, and nothing proves it: it does each call as it is told, stops where
+//! one fails, and looks whether the folder still belongs to this program. It is tested by
+//! killing the program, by cutting the power, and by cutting and damaging the files.
 
-use lemmadb_core::lemma_wal::{MAX_PAYLOAD, crc32c, recover};
+pub use lemmadb_core::lemma_file::MOST;
+#[cfg(test)]
+use lemmadb_core::lemma_file::ROOM;
+use lemmadb_core::lemma_file::{self, Act, Bytes, Call, HEAD, Kind, MARK, Name, Plan, Sign, Step};
+#[cfg(test)]
+use lemmadb_core::lemma_wal::recover;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -86,21 +94,8 @@ pub struct Head {
     pub whole: u64,
 }
 
-const HEAD: usize = 20;
-/// The first bytes of the file
-const FORM: &[u8] = b"LemmaDB1";
-/// What stands behind the last commit
-const MARK: u8 = 1;
-/// The engine starts each commit with these bytes. So a file from before version 0.1 does too.
-const COMMIT: &[u8] = b"LMW1";
-/// How many bytes the engine puts before what a commit does: these four, the length, the number and the checksum
+/// How many bytes the engine puts before what a commit does: `LMW1`, the length, the number and the checksum
 pub const BEFORE_COMMIT: usize = 20;
-/// The most that one `append` gets, which is enough for any commit
-pub const MOST: usize = BEFORE_COMMIT + MAX_PAYLOAD;
-
-/// The file's length is a multiple of this. If each commit made the file longer, each flush would have to store
-/// the new length too, in another place of the disk, and take about twice as long.
-const ROOM: u64 = 64 * 1024;
 
 impl Folder {
     /// Opens the folder, and makes it if it isn't there. A second program gets `WouldBlock`.
@@ -112,33 +107,25 @@ impl Folder {
         }
         make(path.as_ref())?;
         let path = path.as_ref().canonicalize()?;
-        let [first, was_here] = ["log.first", "lock"].map(|name| path.join(name));
-        if !was_here.try_exists().map_err(about(&was_here))? {
-            files().create(true).truncate(false).open(&first).map_err(about(&first))?;
-            // Otherwise a power cut could leave the `lock` alone, and that would look as if the log was lost.
-            flush(&path)?;
-        }
-        let lock = lock(&path)?;
+        let [log, first, lock, name] = ["log", "log.first", "lock", "name"].map(|name| path.join(name));
+        let mut runner = Runner::new(&path, None);
+        runner.follow(lemma_file::enter(lock.try_exists().map_err(about(&lock))?), || Ok(()))?;
         // For a second after a Mac has changed the log, a container on it can see the new bytes with the old length.
         // The last commit looks torn then, and would be cut off. A list of the folder brings the length up to date,
         // which `tests/turns.py` shows.
         fs::read_dir(&path).map_err(about(&path))?.count();
-        let found = find(&path.join("log"))?;
-        remove(&path.join("log.new"))?;
-        let (head, file) = match found {
-            Some(found) => {
-                // A second program that began at the same moment can have left it. It would hide a loss later on.
-                remove(&first)?;
-                found
-            }
-            None if first.try_exists()? && !path.join("name").try_exists()? => begin(&path)?,
-            None => {
-                let why = "this file isn't there, but a database was in this folder, so its log is lost. Go back to a \
-                           backup, or use another folder.";
-                return Err(about(&path.join("log"))(io::Error::new(ErrorKind::InvalidData, why)));
-            }
+        let found = find(&log)?;
+        // A database with a name had a log, or it wouldn't have got one.
+        let can_begin = found.is_none() && first.try_exists()? && !name.try_exists()?;
+        let Some(steps) = lemma_file::open(found.is_some(), can_begin) else {
+            let why = "this file isn't there, but a database was in this folder, so its log is lost. Go back to a \
+                       backup, or use another folder.";
+            return Err(about(&log)(io::Error::new(ErrorKind::InvalidData, why)));
         };
-        flush(&path)?;
+        runner.follow(steps, || Ok(()))?;
+        let begun = runner.renamed.map(|file| (Head { size: HEAD, whole: 0 }, file));
+        let (head, file) = found.or(begun).expect("a start makes a log if there is none");
+        let lock = runner.lock.expect("each start locks the folder");
         let room = file.metadata()?.len();
         Ok(Folder { path, file, head, len: 0, room, lock })
     }
@@ -207,30 +194,113 @@ impl Folder {
         is_ours.then_some(()).ok_or_else(other)
     }
 
-    /// Writes the end mark behind this many bytes of the log.
-    fn mark(&mut self, len: u64) -> io::Result<()> {
-        self.file.seek(SeekFrom::Start(HEAD as u64 + len))?;
-        self.file.write_all(&[MARK])
+    /// Does what the plan says, and keeps what it ends with for the next one.
+    fn go_on(&mut self, plan: Plan, look: impl Fn(&Folder) -> io::Result<()>) -> io::Result<()> {
+        let mut runner = Runner::new(&self.path, Some(&self.file));
+        let done = runner.follow(plan.steps, || look(self));
+        // Once it has the name, the new file is the log, also if the flush of the folder has failed.
+        if let Some(file) = runner.renamed {
+            (self.file, self.head) = (file, Head { size: HEAD, whole: plan.len });
+        }
+        done?;
+        (self.len, self.room) = (plan.len, plan.room);
+        Ok(())
+    }
+}
+
+/// Does the calls that `lemma_file` gives, in this folder.
+struct Runner<'a> {
+    folder: &'a Path,
+    log: Option<&'a File>,
+    /// The file that was made last, and where it is
+    new: Option<(PathBuf, File)>,
+    /// The one that has got the name `log`
+    renamed: Option<File>,
+    lock: Option<File>,
+}
+
+impl<'a> Runner<'a> {
+    fn new(folder: &'a Path, log: Option<&'a File>) -> Runner<'a> {
+        Runner { folder, log, new: None, renamed: None, lock: None }
     }
 
-    /// Writes the last bytes of the log anew, as many as one `append` can have written.
-    ///
-    /// After a flush that failed, the system can go on showing bytes that the disk never got, and say nothing at the
-    /// next flush. If the program was killed right then, nobody has taken them away. So a start doesn't believe that
-    /// what it has read there is stored, or will be with the next flush.
-    fn write_again(&mut self, log: &[u8]) -> io::Result<()> {
-        // The bytes that were written in one piece took their place only after their flush.
-        let from = log.len().saturating_sub(MOST).max(self.head.whole as usize);
-        self.file.seek(SeekFrom::Start((HEAD + from) as u64))?;
-        self.file.write_all(&log[from..])
+    /// Does one step after another. If one fails, what it has for this case comes next, whether that works or not, and
+    /// then it's over. The proofs take for granted that this does just that, and says truly whether it all worked.
+    fn follow(&mut self, steps: Vec<Step>, look: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        for step in steps {
+            let looked = if step.looks { look() } else { Ok(()) };
+            if let Err(error) = looked.and_then(|()| self.call(&step.call)) {
+                for call in &step.if_failed {
+                    let _ = self.call(call);
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
-    /// Takes away all that is behind this many bytes of the log.
-    fn end_at(&mut self, len: u64) -> io::Result<()> {
-        self.mark(len)?;
-        // If only the new length got to the disk, zeros at the end of the last commit would look like room.
-        self.file.sync_data()?;
-        self.file.set_len(HEAD as u64 + len + 1)
+    fn call(&mut self, call: &Call) -> io::Result<()> {
+        let path = |name| self.folder.join(name);
+        match call {
+            Call::Log(act) => change(self.log.expect("the log is open"), act).map_err(about(&path("log"))),
+            Call::Create(name) => {
+                let (is_there, path) = match name {
+                    Name::First => (true, path("log.first")),
+                    Name::Draft => (false, path("log.new")),
+                    Name::Copy => (false, place_for_rest(self.folder)),
+                };
+                let file = files().truncate(is_there).create_new(!is_there).open(&path).map_err(about(&path))?;
+                self.new = Some((path, file));
+                Ok(())
+            }
+            Call::New(act) => {
+                let (path, file) = self.new.as_ref().expect("a file is made before it is written");
+                change(file, act).map_err(about(path))
+            }
+            Call::Remove => match &self.new {
+                // Whoever took the folder away can have put another file there.
+                Some((path, file)) => {
+                    if is_at(path, file)? {
+                        remove(path)
+                    } else {
+                        Ok(())
+                    }
+                }
+                None => remove(&path("log.new")),
+            },
+            Call::Rename(_) => {
+                let (from, _) = self.new.as_ref().expect("a file is made before it gets another name");
+                fs::rename(from, path("log")).map_err(about(from))?;
+                self.renamed = self.new.take().map(|(_, file)| file);
+                Ok(())
+            }
+            Call::SyncFolder => flush(self.folder),
+            Call::Beside(Sign::MakesFirst) => {
+                let path = path("log.first");
+                files().create(true).truncate(false).open(&path).map_err(about(&path)).map(drop)
+            }
+            Call::Beside(Sign::MakesLock) => {
+                self.lock = Some(lock(self.folder)?);
+                Ok(())
+            }
+            Call::Beside(Sign::DropsFirst) => remove(&path("log.first")),
+        }
+    }
+}
+
+fn change(mut file: &File, act: &Act) -> io::Result<()> {
+    match act {
+        Act::Write(at, bytes) => {
+            file.seek(SeekFrom::Start(*at))?;
+            file.write_all(match bytes {
+                Bytes::Own(bytes) => bytes,
+                Bytes::Lent(bytes) => bytes,
+            })
+        }
+        Act::SetLen(size) => file.set_len(*size),
+        // On a Mac, Rust asks the drive itself to flush (F_FULLFSYNC). A plain fsync there doesn't.
+        Act::SyncData => file.sync_data(),
+        Act::SyncAll => file.sync_all(),
     }
 }
 
@@ -248,54 +318,32 @@ pub fn place_for_rest(folder: &Path) -> PathBuf {
 /// crash has left of the last write can stand behind the log, or damage.
 pub fn inside(file: &[u8]) -> io::Result<(Head, &[u8])> {
     let head = Head::read(file)?;
-    let bytes = &file[head.size..];
-    // In an old file no mark tells the zeros of the last commit from the room, so they count if they make it whole. A
-    // copy without its head is read as an old file too, and has a mark.
-    let sure = if head.size == 0 { recover(bytes).1 } else { 0 };
-    let last = bytes[sure..].iter().rposition(|byte| *byte != 0);
-    let used = &bytes[..last.map_or(sure, |last| sure + last + 1)];
-    let is_marked = used.len() > sure && used.last() == Some(&MARK);
-    Ok((head, &used[..used.len() - usize::from(is_marked)]))
+    Ok((head, if head.size == 0 { lemma_file::old_log_in(file) } else { lemma_file::log_in(file) }))
 }
 
 impl Head {
     /// The same head as it stands in the file
+    #[cfg(test)]
     fn bytes(self) -> Vec<u8> {
-        let mut bytes = [FORM, &self.whole.to_be_bytes()].concat();
-        bytes.extend(crc32c(&bytes).to_be_bytes());
-        bytes
+        lemma_file::head(self.whole)
     }
 
     /// Reads the head from a file, of which the first 20 bytes are enough.
     fn read(file: &[u8]) -> io::Result<Head> {
-        // One letter could be the beginning of an old log or of a head, so it isn't taken for either.
-        if file.starts_with(COMMIT) || file.len() > 1 && COMMIT.starts_with(file) {
-            return Ok(Head { size: 0, whole: 0 });
-        }
-        if let Some(whole) = file.get(8..16) {
-            let whole = u64::from_be_bytes(whole.try_into().expect("these are eight bytes"));
-            let head = Head { size: HEAD, whole };
-            if file.starts_with(&head.bytes()) {
-                return Ok(head);
-            }
-        }
-        let (kind, why) = match file.strip_prefix(b"LemmaDB") {
-            Some([b'0' | b'2'..=b'9', ..]) => (
+        let (kind, why) = match lemma_file::kind(file) {
+            Kind::Old => return Ok(Head { size: 0, whole: 0 }),
+            Kind::Headed(whole) => return Ok(Head { size: HEAD, whole }),
+            Kind::Newer => (
                 ErrorKind::Unsupported,
                 "this log has a form that this version of LemmaDB doesn't know. A newer version may have written it, \
                  and that one can open the database. The log wasn't changed.",
             ),
-            // No crash leaves this, but a copy that failed does. Taken for a new database, it would hide the loss.
-            _ if file.is_empty() => {
-                (ErrorKind::InvalidData, "this file is empty, so its log is lost or was never written")
-            }
-            _ if file.starts_with(FORM) || FORM.starts_with(file) => {
-                (ErrorKind::InvalidData, "the first 20 bytes of this log are damaged")
-            }
-            _ if file.iter().take(HEAD).all(|byte| *byte == 0) => {
+            Kind::NoBytes => (ErrorKind::InvalidData, "this file is empty, so its log is lost or was never written"),
+            Kind::Damaged => (ErrorKind::InvalidData, "the first 20 bytes of this log are damaged"),
+            Kind::Zeros => {
                 (ErrorKind::InvalidData, "this file begins with zeros, so its log is lost or was never written")
             }
-            _ => (ErrorKind::InvalidData, "this file isn't a log of LemmaDB"),
+            Kind::Other => (ErrorKind::InvalidData, "this file isn't a log of LemmaDB"),
         };
         Err(io::Error::new(kind, why))
     }
@@ -344,32 +392,9 @@ fn find(log: &Path) -> io::Result<Option<(Head, File)>> {
     Ok(Some((head.map_err(about(log))?, file)))
 }
 
-/// Writes the log of a new database. It gets its name as a whole, so a crash never leaves a part of a head there. What a
-/// crash has left in the draft goes, since it can be from a database that was dropped. The draft itself always stays,
-/// or a crash right then would look like a loss.
-fn begin(folder: &Path) -> io::Result<(Head, File)> {
-    let (draft, head) = (folder.join("log.first"), Head { size: HEAD, whole: 0 });
-    let written = files().truncate(true).open(&draft).and_then(|mut file| {
-        file.write_all(&[&head.bytes()[..], &[MARK]].concat())?;
-        file.sync_all()?;
-        fs::rename(&draft, folder.join("log"))?;
-        Ok(file)
-    });
-    Ok((head, written.map_err(about(&draft))?))
-}
-
-/// Writes a new log and puts it in place of the old one. The folder isn't flushed yet.
-///
-/// Writing can take seconds. So `check` is asked right before the new log takes the place of the other.
-pub(crate) fn put(folder: &Path, log: &[u8], check: impl FnOnce() -> io::Result<()>) -> io::Result<File> {
-    let draft = folder.join("log.new");
-    let head = Head { size: HEAD, whole: log.len() as u64 };
-    let file = create(&draft, &[&head.bytes(), log, &[MARK]])?;
-    let done = check().and_then(|()| fs::rename(&draft, folder.join("log")).map_err(about(&draft)));
-    if done.is_err() && is_at(&draft, &file).unwrap_or(false) {
-        let _ = fs::remove_file(&draft);
-    }
-    done.map(|()| file)
+/// Puts the log of a new database in the place of the one in this folder, which nobody has open.
+pub(crate) fn empty(folder: &Path) -> io::Result<()> {
+    Runner::new(folder, None).follow(lemma_file::replace(&[]).steps, || Ok(()))
 }
 
 /// Whether the file that was opened still has this name
@@ -451,70 +476,36 @@ impl Log for Folder {
 
     fn cut(&mut self, log: &[u8], rest: &[u8]) -> io::Result<()> {
         let (good, whole) = (log.len() as u64, self.head.whole);
-        if good < whole {
+        let Some(plan) = lemma_file::cut(self.head.size == HEAD, whole, self.room, log, rest) else {
             let why = format!(
                 "{whole} bytes of this log were written in one piece, and only the first {good} are there and good. \
                  They can have half of a transaction, so the database doesn't open. The log wasn't changed. Go back \
                  to a backup. https://lemmadb.com/docs/crash says how to look at what is left."
             );
             return Err(about(&self.log())(io::Error::new(ErrorKind::InvalidData, why)));
-        }
+        };
         self.check_since_read(good, rest)?;
-        if !rest.is_empty() {
-            create(&place_for_rest(&self.path), &[rest])?;
-            flush(&self.path)?;
-        }
-        if self.head.size == 0 {
-            // An old log may have been written in one piece or not. Nobody can tell, so from now on it has to be whole.
-            return self.replace(log);
-        }
-        self.write_again(log).map_err(about(&self.log()))?;
-        // Up to here the log is as it was. What follows would harm a commit that somebody else has added meanwhile.
-        self.check_since_read(good, rest)?;
-        // The last commit can be on the disk without its mark, so this writes one in any case.
-        let done = if rest.is_empty() { self.mark(good) } else { self.end_at(good) };
-        done.and_then(|()| self.file.sync_all()).map_err(about(&self.log()))?;
-        self.len = good;
-        self.room = self.file.metadata()?.len();
-        Ok(())
+        self.go_on(plan, |it| it.check_since_read(good, rest))
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let Some(plan) = lemma_file::append(self.len, self.room, bytes) else {
+            let why = "these are no commits, or more than 64 MiB of them at once";
+            return Err(io::Error::new(ErrorKind::InvalidInput, why));
+        };
         self.check()?;
-        let start = HEAD as u64 + self.len;
-        let mut all = [bytes, &[MARK]].concat();
-        let end = start + all.len() as u64;
-        if end > self.room {
-            // Real zeros, since the file system would note for a hole too when it gets its first bytes.
-            all.resize((end.next_multiple_of(ROOM) - start) as usize, 0);
-        }
-        let at = self.file.seek(SeekFrom::Start(start));
-        // On a Mac, Rust asks the drive itself to flush (F_FULLFSYNC). A plain fsync there doesn't.
-        let done = at.and_then(|_| self.file.write_all(&all)).and_then(|()| self.file.sync_data());
-        if done.is_err() {
-            // Nobody was told of these bytes, so they go. A new start would have to keep them, and on a full disk it
-            // couldn't. This may fail too, and then nothing is lost: the byte behind the last commit stays in any case,
-            // as the mark or as the first of the new bytes.
-            let _ = self.mark(self.len);
-            let _ = self.file.set_len(start + 1);
-            return done.map_err(about(&self.log()));
-        }
+        let mut runner = Runner::new(&self.path, Some(&self.file));
+        runner.follow(plan.steps, || self.check())?;
         // Another program that looked at the same moment as this one can have written to the same place since.
         let first = &bytes[..bytes.len().min(BEFORE_COMMIT)];
         self.expect(self.behind(self.len, first.len() as u64)? == first)?;
-        self.len += bytes.len() as u64;
-        self.room = self.room.max(start + all.len() as u64);
+        (self.len, self.room) = (plan.len, plan.room);
         Ok(())
     }
 
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.check()?;
-        self.file = put(&self.path, bytes, || self.check())?;
-        self.len = bytes.len() as u64;
-        self.head = Head { size: HEAD, whole: self.len };
-        self.room = HEAD as u64 + self.len + 1;
-        // Until this is done, a power cut can bring the old log back.
-        flush(&self.path)
+        self.go_on(lemma_file::replace(bytes), Folder::check)
     }
 }
 
@@ -1052,6 +1043,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What the proofs take for granted: each call is done once and in its order, up to the first that fails. Then come
+    /// those that it has for this case, all of them, and nothing else.
+    #[test]
+    fn the_calls_are_done_as_they_are_told() {
+        let place = Place::new("told");
+        let write = |at, bytes| Call::New(Act::Write(at, Bytes::Lent(bytes)));
+        let step = |call, if_failed| Step { looks: false, call, if_failed };
+        let begin = || vec![step(Call::Create(Name::Draft), vec![]), step(write(0, b"one"), vec![])];
+        let last = || vec![Call::Create(Name::Draft), write(3, b" two"), Call::Beside(Sign::MakesFirst)];
+        for looks in [false, true] {
+            // The third call can't work, or the look before it finds something. The first of the last three can't work either.
+            let call = if looks { Call::SyncFolder } else { Call::Create(Name::Draft) };
+            let mut steps = begin();
+            steps.extend([Step { looks, call, if_failed: last() }, step(Call::New(Act::SetLen(0)), vec![])]);
+            let look = || Err(io::Error::other("somebody else"));
+            assert!(Runner::new(&place.0, None).follow(steps, look).is_err());
+            assert_eq!(place.has("log.new").unwrap(), b"one two");
+            assert_eq!(place.has("log.first").unwrap(), b"");
+            ["log.new", "log.first"].iter().for_each(|name| fs::remove_file(place.0.join(name)).unwrap());
+        }
+        // A folder with this name keeps the new log from getting it, and then the draft goes.
+        fs::create_dir_all(place.0.join("log/in the way")).unwrap();
+        let error = empty(&place.0).unwrap_err().to_string();
+        assert!(error.contains("/log.new: "), "{error}");
+        assert_eq!(place.has("log.new"), None);
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub const MARK: u8 = 1;
 
 /// The file's length is a multiple of this. If each commit made the file longer, each flush would have to store the
 /// new length too, in another place of the disk, and take about twice as long.
-const ROOM: u64 = 65_536;
+pub const ROOM: u64 = 65_536;
 
 /// The most that one `append` takes: a commit, and the 20 bytes that the engine puts before it. A start writes just as
 /// much of the log again.
