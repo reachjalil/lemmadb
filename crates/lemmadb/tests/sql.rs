@@ -2698,6 +2698,7 @@ fn a_setting_belongs_to_its_session() {
     assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "read committed");
     // A setting that LemmaDB couldn't follow is refused, since tables only have one schema.
     assert!(error(&mut me, "SET search_path = tenant").starts_with("0A000 a schema other than public"));
+    assert!(error(&mut me, "SET transaction_timeout = '5s'").starts_with("0A000 a time limit for a transaction"));
     assert_eq!(
         error(&mut me, "SET timezone = 'Mars/Base'"),
         "22023 invalid value for parameter \"TimeZone\": \"Mars/Base\""
