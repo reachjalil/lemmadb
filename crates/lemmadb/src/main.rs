@@ -1,5 +1,7 @@
 //! The `lemmadb` program: a shell for a database in a folder, and a server for `psql` and drivers.
 
+#[cfg(keep)]
+mod keep;
 mod shell;
 
 use lemmadb::databases::Databases;
@@ -16,6 +18,13 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 use std::{env, fs, process, thread};
+
+#[cfg(keep)]
+#[global_allocator]
+static KEEP: keep::Keep = keep::Keep;
+#[cfg(mimalloc)]
+#[global_allocator]
+static OTHER: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 

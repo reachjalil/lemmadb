@@ -1,7 +1,4 @@
-# Measures LemmaDB beside PostgreSQL and SQLite. benchmarks/README.md says what the numbers mean.
-#
-#   gh workflow run benchmarks.yml
-#   gh run download --name results --dir benchmarks/results      when the run is over
+# A throwaway: the program with the machine's C library, with musl as people download it, and with musl and memory kept by each thread.
 name: benchmarks
 
 on:
@@ -9,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 defaults:
   run:
@@ -16,11 +14,49 @@ defaults:
 
 env:
   RUSTUP_TOOLCHAIN: 1.98.0
+  MUSL: x86_64-unknown-linux-musl
 
 jobs:
-  measure:
+  builds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$MUSL"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - run: |
+          out=$RUNNER_TEMP/out; mkdir -p "$out"
+          build() { # NAME FLAGS WORDS...
+            name=$1 flags=$2; shift 2
+            RUSTFLAGS=$flags CARGO_TARGET_DIR=$RUNNER_TEMP/$name cargo build --release --quiet -p lemmadb "$@"
+            cp "$(find "$RUNNER_TEMP/$name" -path '*release/lemmadb' -type f)" "$out/$name"
+          }
+          build gnu "" &
+          build musl "" --target "$MUSL" &
+          build musl-keep "--cfg keep" --target "$MUSL" &
+          build gnu-keep "--cfg keep" &
+          wait
+          cp Cargo.toml "$RUNNER_TEMP/root.toml"
+          (cd crates/lemmadb && cargo add --quiet mimalloc)
+          CC_x86_64_unknown_linux_musl=musl-gcc build musl-mimalloc "--cfg mimalloc" --target "$MUSL"
+          ls -l "$out"
+          file "$out"/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  server:
+    needs: builds
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,9 +67,23 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-18
           sudo systemctl stop postgresql
-      - run: python3 benchmarks/run.py --rounds 5 --bin /usr/lib/postgresql/18/bin --machine github-linux-x86-64
+      - run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" --name programs --dir "$RUNNER_TEMP/programs" && chmod +x "$RUNNER_TEMP"/programs/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          grep -m1 "model name" /proc/cpuinfo | tee "$RUNNER_TEMP/out/machine.txt"
+          for round in 1 2 3 4; do
+            for name in PostgreSQL gnu musl musl-keep musl-mimalloc gnu-keep; do
+              only=LemmaDB; program=$RUNNER_TEMP/programs/$name
+              if [ $name = PostgreSQL ]; then only=PostgreSQL; program=$RUNNER_TEMP/programs/gnu; fi
+              python3 benchmarks/run.py --rounds 1 --only $only --program "$program" --bin /usr/lib/postgresql/18/bin \
+                --machine ab --out "$RUNNER_TEMP/out/$name-$round.json" > /dev/null 2>&1
+            done
+          done
+          python3 measure/show.py "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: results
-          path: benchmarks/results
+          name: server-${{ matrix.machine }}
+          path: ${{ runner.temp }}/out
           if-no-files-found: error

@@ -378,6 +378,7 @@ def main():
         Linked("LemmaDB", library / "with-lemmadb", args), Linked("SQLite", library / "with-sqlite", args),
     ]
     databases = [one for one in databases if not args.only or one.name in args.only]
+    databases = [one for one in databases if isinstance(one, Served)]
     if before[0] > os.cpu_count() / 4:
         print("This machine is busy with other work, so these results are only a rehearsal.", file=sys.stderr)
     report = {
