@@ -997,6 +997,8 @@ impl World {
                 world.first.as_deref() == Some(name) || folder.join("databases").join(name).join("log").exists();
             let rows = server.try_connect(name).map(|mut client| {
                 let said = client.ask("SELECT id FROM item");
+                // No new database can have this name before the session has ended, as long as the first one has none.
+                client.is_gone();
                 said.lines().filter_map(|line| line.parse().ok()).collect::<Vec<u32>>()
             });
             match rows {
