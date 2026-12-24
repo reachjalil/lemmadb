@@ -1945,6 +1945,33 @@ fn a_view_and_a_drop_of_its_table_wait_for_each_other() {
     assert_eq!(waits(&mut other, make, || drop(run(&mut me, "COMMIT"))), gone);
 }
 
+/// Whoever writes down a schema runs the text of each view again.
+#[test]
+fn the_text_of_a_view_makes_it_again() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE t (a int, b int); CREATE TABLE u (a int, c text)");
+    run(&mut me, "INSERT INTO t VALUES (1, 2), (3, 4); INSERT INTO u VALUES (1, 'x'), (5, 'y')");
+    for (query, rows_of) in [
+        ("SELECT * FROM t WHERE public.t.a = 1", "1|2"),
+        ("SELECT public.t.*, public.u.c FROM t LEFT JOIN public.u USING (a) ORDER BY public.t.b", "1|2|x\n3|4|"),
+        ("SELECT public.t.a, count(*) FROM t GROUP BY public.t.a HAVING max(public.t.b) > 2", "3|1"),
+        ("SELECT a, (SELECT c FROM u WHERE public.u.a = public.t.a) FROM t ORDER BY a", "1|x\n3|"),
+        ("WITH w AS (SELECT public.t.* FROM t) SELECT w.a, c FROM w, u WHERE public.u.a > w.a ORDER BY 1", "1|y\n3|y"),
+        ("SELECT a FROM t WHERE EXISTS (SELECT FROM public.t WHERE public.t.a = 3) ORDER BY public.t.a", "1\n3"),
+    ] {
+        run(&mut me, &format!("CREATE VIEW v AS {query}"));
+        let read = "SELECT sql FROM lemma_schema WHERE name = 'v'";
+        let text = rows(&mut me, read);
+        assert_eq!(rows(&mut me, "SELECT * FROM v"), rows_of, "{query}");
+        run(&mut me, "DROP VIEW v");
+        run(&mut me, &text);
+        assert_eq!(rows(&mut me, read), text);
+        assert_eq!(rows(&mut me, "SELECT * FROM v"), rows_of, "{text}");
+        run(&mut me, "DROP VIEW v");
+    }
+}
+
 /// It can't see such a view, and so it can't tell its owner of it either.
 #[test]
 fn a_snapshot_cannot_take_a_table_from_a_later_view() {

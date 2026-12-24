@@ -464,7 +464,7 @@ impl Tables {
             Source { name: name.to_string(), hidden, schema: "", is_filled: false, is_value, key, columns };
         if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
             let schema = system(relation).map_or("public", |system| system.names().0);
-            if alias.is_none() || work.context.views.is_reading() {
+            if alias.is_none() {
                 source.schema = schema;
             }
             work.meet_views(relation, schema, &mut source, names.len());
