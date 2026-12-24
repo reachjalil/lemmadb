@@ -397,7 +397,10 @@ impl Tables {
         };
         self.sources.iter_mut().flat_map(|source| &mut source.columns).for_each(|column| change(&mut column.exp));
         self.inputs.iter_mut().flat_map(|input| &mut input.args).for_each(|(arg, _)| change(arg));
-        self.inputs[begin..end].iter_mut().for_each(|input| input.first = moved(input.first, places));
+        // One without columns begins where the next one does, so its place in a row doesn't say on which side it is.
+        let (left, right) = self.inputs[begin..end].split_at_mut(middle - begin);
+        left.iter_mut().for_each(|input| input.first += places[2] - places[1]);
+        right.iter_mut().for_each(|input| input.first -= places[1] - places[0]);
         self.inputs[begin..end].rotate_left(middle - begin);
         for condition in &mut self.conditions {
             change(&mut condition.exp);
