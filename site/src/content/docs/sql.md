@@ -829,6 +829,7 @@ RESET TIME ZONE;
 | `'EST'`, `'CEST'` | What this abbreviation means in the zone of the session, or else one of about 40 that are common. PostgreSQL knows more of them, such as `'MSK'` |
 | `SET TIME ZONE -3`, `SET TIME ZONE '5.5'` | So many hours ahead of UTC |
 | `'+05:30'`, `'UTC+3'` | So far **behind** UTC, as POSIX has it. A text with a date and a time is an exception: there `+05:30` is ahead of UTC. So it is everywhere after `SET TIME ZONE '+05:30'`, as in PostgreSQL 18 |
+| `'CET-1CEST,M3.5.0,M10.5.0/3'` | A zone with the rules of its summer time written out. PostgreSQL takes it, and LemmaDB refuses it with `22023` |
 
 The rules of the zones aren't part of LemmaDB. It reads them from the files of the system in `/usr/share/zoneinfo`, or in the folder that the environment variable `TZDIR` names, when somebody asks for a zone for the first time. After an update of these files, start the server again. LemmaDB's container has them. Where they are missing, as in some small containers, UTC, the abbreviations and the numbers work, and each other zone is an error (`22023`), also for a client that asks for it as it connects. The package is mostly called `tzdata`.
 
@@ -946,6 +947,7 @@ These run, and do something else than in PostgreSQL:
 | `DROP TABLE` or `TRUNCATE … RESTART IDENTITY`, if somebody else has taken a number of the table's `serial` column and gone back to a savepoint from before | Waits until that transaction has ended | Doesn't wait |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
+| The next number of a sequence in a `REPEATABLE READ` transaction, if `ALTER SEQUENCE` has changed the sequence since it began | Comes, by the new rules | Fails with `40001`, so the transaction has to start over |
 | An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
