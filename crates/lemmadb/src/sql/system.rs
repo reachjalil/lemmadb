@@ -7,7 +7,7 @@
 //! VACUUM and an ALTER TABLE, and nothing has to be written down for that. Only RENAME gives another one. The types and
 //! the catalog itself have PostgreSQL's numbers.
 
-use super::ast::{ColumnDef, Expr, Identity, Item, Name, Node, Select, Statement};
+use super::ast::{Call, ColumnDef, Expr, Identity, Item, Name, Node, Select, Statement};
 use super::bind::{Context, Login, Way, is_function};
 use super::catalog::Table;
 use super::define::{free_name, no_relation, unplaced};
@@ -40,9 +40,10 @@ pub struct System {
     view: Option<Select>,
 }
 
-/// The tables of the catalog, and the names of those that only PostgreSQL has
-static SYSTEMS: LazyLock<(Vec<System>, Vec<&str>)> = LazyLock::new(|| {
-    let (mut systems, mut missing) = (Vec::new(), Vec::new());
+/// The tables of the catalog, and the names of those that only PostgreSQL has. Between them are functions without arguments
+/// whose rows are those of a query, as the rows of a view are.
+static SYSTEMS: LazyLock<(Vec<System>, Vec<System>, Vec<&str>)> = LazyLock::new(|| {
+    let (mut systems, mut functions, mut missing) = (Vec::new(), Vec::new(), Vec::new());
     for part in include_str!("system.txt").trim_end().split("\n\n") {
         let (first, lines) = part.split_once('\n').unwrap_or((part, ""));
         match first.split_once(' ') {
@@ -50,12 +51,13 @@ static SYSTEMS: LazyLock<(Vec<System>, Vec<&str>)> = LazyLock::new(|| {
                 // The numbers of information_schema aren't the same everywhere, so the file has none.
                 let own = INFORMATION + 1 + systems.len() as u32;
                 let number = number.parse().ok().filter(|number| *number > 0).unwrap_or(own);
-                systems.push(System::read(name, number, lines));
+                let list = if name.ends_with("()") { &mut functions } else { &mut systems };
+                list.push(System::read(name, number, lines));
             }
             None => missing = lines.split_whitespace().collect(),
         }
     }
-    (systems, missing)
+    (systems, functions, missing)
 });
 
 /// What pg_attribute and pg_index repeat of each type: whether it is kept by value, its alignment, how it is stored, and
@@ -223,7 +225,7 @@ impl System {
         let mut system = System { name, number, columns, same, rows: Vec::new(), view: None };
         let row = |line: &str| system.row(line.split_whitespace().zip(&kinds).map(|(word, kind)| value(word, *kind)));
         system.rows = of('|').map(row).collect();
-        system.view = system.view(&of('>').collect::<Vec<_>>().join(" "));
+        system.view = system.view(&of('>').map(str::trim_start).collect::<Vec<_>>().join(" "));
         system
     }
 
@@ -286,9 +288,15 @@ pub fn system(name: &Name) -> Option<&'static System> {
     SYSTEMS.0.iter().find(|system| is_possible && is_same(name, system.name))
 }
 
+/// The function of the catalog that a call in FROM means, if it is one with a query
+pub fn function(call: &Call) -> Option<&'static System> {
+    let is_it = |it: &&System| it.name.strip_suffix("()").is_some_and(|own| is_same(&call.name, own));
+    SYSTEMS.1.iter().find(is_it).filter(|_| call.args.is_empty() && call.is_plain())
+}
+
 /// Whether PostgreSQL has this one in its catalog and LemmaDB doesn't
 pub fn is_missing(name: &Name) -> bool {
-    SYSTEMS.1.iter().any(|own| is_same(name, own))
+    SYSTEMS.2.iter().any(|own| is_same(name, own))
 }
 
 /// The names of the functions in pg_proc, by their numbers. The rows of the other tables only have the numbers.

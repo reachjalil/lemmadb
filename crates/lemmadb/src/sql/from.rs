@@ -14,7 +14,7 @@ use super::select::{
 };
 use super::select::{kinds_of, labelled, rename, set, sides, values};
 use super::subquery::{Args, Scope, handed};
-use super::system::system;
+use super::system::{function, system};
 use super::types::Type;
 use crate::{Column, Error};
 use std::mem;
@@ -172,6 +172,11 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
             (&name.text, from, columns)
         }
         From::Call(call, is_counted) => {
+            if let Some(system) = function(call).filter(|_| !is_counted) {
+                let from = work.look_into(system)?.map_or(Reads::System(system), Reads::Query);
+                let columns = system.columns.iter().map(|it| column(&it.name, it.kind)).collect();
+                return Ok((&call.name.text, from, columns));
+            }
             if on_json::record(&call.name).is_some() {
                 let message = "a column definition list is required for functions returning \"record\"";
                 return Err(Error::new("42601", message).at(call.name.at));

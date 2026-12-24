@@ -206,3 +206,8 @@ SELECT has_table_privilege('nobody', 'customer', 'SELECT');
 SELECT pg_get_partkeydef('customer'::regclass), pg_get_triggerdef(0), pg_get_functiondef(0), pg_is_other_temp_schema(2200),
   row_security_active('customer'::regclass), pg_collation_is_visible(100), pg_collation_is_visible(1), pg_type_is_visible(1);
 SELECT pg_encoding_to_char(6), pg_encoding_to_char(0), pg_encoding_to_char(99) = '', oidvectortypes('23 1043 1009'), oidvectortypes('') = '';
+-- The words of SQL, of which the JDBC driver asks for those that the standard doesn't have.
+SELECT catcode, barelabel, catdesc, baredesc, count(*), string_agg(word, ' ') FROM pg_get_keywords() GROUP BY 1, 2, 3, 4 ORDER BY 1, 2;
+SELECT count(*), min(word), max(k.word) FROM pg_catalog.pg_get_keywords() AS k WHERE (quote_ident(k.word) = k.word) = (k.catcode = 'U');
+SELECT word, code, pg_typeof(code), pg_typeof(barelabel) FROM pg_get_keywords() AS k (word, code) WHERE word <> ALL ('{abort,absent}'::text[]) LIMIT 2;
+SELECT * FROM "pg_get_keywords()";

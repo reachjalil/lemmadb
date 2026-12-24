@@ -11,7 +11,8 @@ of those before it, from 0.1.0 on.
   `CREATE EXTENSION IF NOT EXISTS plpgsql` gives the notice that it does in PostgreSQL, since files made there ask for it.
 - **Functions that give many rows** can stand in the list of a query too, as in `SELECT id, unnest(tags) FROM post`.
   Several of them go side by side. SQLAlchemy, Prisma, Drizzle and TypeORM ask for the columns of a key in this way.
-- **JDBC** gets its answers for `getPrimaryKeys` and `getIndexInfo`, which ask the catalog for the columns of a key.
+- **JDBC** gets its answers for `getPrimaryKeys` and `getIndexInfo`, which ask the catalog for the columns of a key, and
+  for `getSQLKeywords`, which Hibernate asks as it starts.
 
 ## 0.3.0 (unreleased)
 

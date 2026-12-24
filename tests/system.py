@@ -7,8 +7,8 @@ Each table there has a paragraph. The first line is its name and its number, and
 What stands behind a `=` is the value that each row of LemmaDB has there, and it stays as it is. A line with a `|` is a
 row that every database has, without the columns that have a `=`. The first word in it says which row, and the others are
 asked for. So to add a table or a row, write its first line or its first word, and run this. The lines with a `>` are the
-query of a view, which has the columns without a `=`. They stay as they are. The last paragraph has the tables that
-LemmaDB lacks. `--check` only looks whether PostgreSQL says the same.
+query of a view, which has the columns without a `=`. They stay as they are. A name with `()` is a function that gives
+such rows. The last paragraph has the tables that LemmaDB lacks. `--check` only looks whether PostgreSQL says the same.
 """
 import argparse
 import difflib
@@ -25,6 +25,11 @@ SELECT c.oid, a.attname, coalesce(d.typname, format_type(a.atttypid, a.atttypmod
 FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid JOIN pg_type t ON t.oid = a.atttypid
 LEFT JOIN pg_type d ON d.oid = t.oid AND d.typtype = 'd'
 WHERE c.oid = '{}'::regclass AND a.attnum > 0 ORDER BY a.attnum
+"""
+FUNCTION = """
+SELECT p.oid, it.name, format_type(t.oid, NULL), t.typname
+FROM pg_proc p, unnest(p.proargnames, p.proallargtypes) WITH ORDINALITY it (name, type, place) JOIN pg_type t ON t.oid = type
+WHERE proname || '()' = '{}' ORDER BY place
 """
 ALL = """
 SELECT c.relname FROM pg_class c WHERE c.relkind IN ('r', 'v') AND c.relnamespace = 'pg_catalog'::regnamespace
@@ -44,7 +49,7 @@ def paragraph(server, old, functions):
     first, *lines = old.splitlines()
     name = first.split()[0]
     schema = "" if "." in name else "pg_catalog."
-    asked = server.rows(COLUMNS.format(schema + name))
+    asked = server.rows(FUNCTION.format(name) if name.endswith("()") else COLUMNS.format(schema + name))
     fixed = dict(re.findall(r'(\w+) [^,=]+=(\'[^\']*\'|[^,\s]+)', " ".join(line for line in lines if line[0] == " ")))
     columns = [f"{column} {kind}" + (f"={fixed[column]}" if column in fixed else "") for _, column, kind, _ in asked]
     text = textwrap.fill(", ".join(columns), 118, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False)
