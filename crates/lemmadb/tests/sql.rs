@@ -2604,7 +2604,8 @@ fn a_wait_for_an_advisory_lock_can_be_ended() {
         ("statement_timeout", "57014 canceling statement due to statement timeout"),
     ] {
         if !setting.is_empty() {
-            run(&mut other, &format!("SET {setting} = '50ms'"));
+            // Long enough for a slow machine to see it wait
+            run(&mut other, &format!("SET {setting} = '500ms'"));
         }
         let stop = other.cancel_token();
         let done = waits(&mut other, &lock_seven(1), || {
