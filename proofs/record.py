@@ -154,7 +154,7 @@ def refused(_, tmp):
 
 
 def reread(out, _):
-    """What the second kernel said about the compiler's proofs. The verdict may rest on no axiom, and on all eight crates."""
+    """What the second kernel said about the compiler's proofs. The verdict may rest on no axiom, and on every crate."""
     crates = {name for name in CRATES.split() if f"/{name}/{name}.theorem.cache" in out}
     rests, axioms = find(r"^-- it rests on (\d+) other items; .*; axioms: (.*)$", out)[-1]
     if axioms != "none" or len(crates) != len(CRATES.split()) or not out.endswith("\npassed\n"):

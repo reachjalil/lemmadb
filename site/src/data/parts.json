@@ -6,5 +6,6 @@
   ["index", "Sorted pages of keys"],
   ["wal", "Log and recovery scan"],
   ["exec", "Filter, sort, join, count"],
-  ["core", "Transactions, plans, recovery"]
+  ["core", "Transactions, plans, recovery"],
+  ["file", "What goes to the files, and when"]
 ]

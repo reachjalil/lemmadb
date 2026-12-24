@@ -5,10 +5,10 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
-Transactions, snapshots, locks, indexes, the log and crash recovery take **3,970 lines of Rattle**.
-Beside them stand **32,689 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
-source of all eight parts of this engine against their contracts, and a whole program that links them. The SQL, the files
-and the network around the engine are tested, and not proved.
+Transactions, snapshots, locks, indexes, the log, its file and crash recovery take **4,267 lines of Rattle**.
+Beside them stand **39,480 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
+source of all nine parts of this engine against their contracts, and a whole program that links them. The SQL, the network
+and the calls to the operating system around the engine are tested, and not proved.
 [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
 
 ```sh
@@ -136,26 +136,26 @@ The counts describe this revision. The website counts the revision it was built 
 Run `python3 site/scripts/parts.py --check` to check these numbers against the source.
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
-340 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 23,300 lines, and no proof covers those.
+340 lines are about a small model of the disk that no contract names. The ordinary Rust around the engine has
+about 23,800 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets the same ones, except for
 two that make the engine slow and no answer wrong, since a contract doesn't speak of time. Two others show in no answer at
-all, so only the compiler gets those. It has refused all 360.
+all, so only the compiler gets those. It has refused all 406.
 
 The proof checker accepts every file of definitions and proofs, from an empty cache.
 [proofs/README.md](proofs/README.md#what-was-run) names the recorded run. Nothing in them is assumed, apart
-from the checker's own arithmetic on numbers and strings. Another 3,937 lines hold loop invariants and answers to the
+from the checker's own arithmetic on numbers and strings. Another 4,080 lines hold loop invariants and answers to the
 compiler's own questions. Only the Rattle compiler can check those, and it has.
 
 ## What is proved, and what isn't
 
 | | What it means | What it covers |
 |---|---|---|
-| ■ **Proved code** | The Rattle compiler accepted a function against its contract. So for every input that the contract allows, it does what the contract says, it ends and it doesn't panic, unless memory or stack runs out. | The source of the whole engine: rows, keys, snapshots, locks, indexes, the log, operators, transactions, queries, recovery and cleanup |
-| □ **Proved design** | The proof checker accepted a theorem about the definitions that the contracts name. | Recovery, what an answer has to wait for, snapshots, savepoints, index scans, query plans, key order, deadlocks, cleanup |
-| **Tested** | Random tests, planted bugs, crashes, and answers compared with PostgreSQL. | The program that you run: the engine as Rust's compiler builds it, and the SQL, the files and the protocol around it |
+| ■ **Proved code** | The Rattle compiler accepted a function against its contract. So for every input that the contract allows, it does what the contract says, it ends and it doesn't panic, unless memory or stack runs out. | The source of the whole engine: rows, keys, snapshots, locks, indexes, the log and what is written to its file, operators, transactions, queries, recovery and cleanup |
+| □ **Proved design** | The proof checker accepted a theorem about the definitions that the contracts name. | Recovery, what a crash leaves of the files, what an answer has to wait for, snapshots, savepoints, index scans, query plans, key order, deadlocks, cleanup |
+| **Tested** | Random tests, planted bugs, crashes, and answers compared with PostgreSQL. | The program that you run: the engine as Rust's compiler builds it, and the SQL, the protocol and the calls to the system around it |
 | **Trusted** | Taken as given. | Rattle and its checker, Rust's compiler and library, the Rust around the engine, the operating system, the processor, the disk |
 
 The first two belong together. The code does what its contracts say, and the theorems say what that is good for.
@@ -166,13 +166,15 @@ crashes. Jepsen's authors haven't tested LemmaDB.
 
 One small program puts both to work, [`lemma_restart`](engine/DESIGN.md#one-whole-program). It takes any bytes for a list of
 calls to the engine, starts again from the log whenever the list says so, and compares what the old and the new database
-show. The compiler has given its verdict on this program as a whole, with all eight parts in it: whatever it reads, its exit
+show. The compiler has given its verdict on this program as a whole, with all nine parts in it: whatever it reads, its exit
 status is 0 when it ends, unless memory or stack runs out. That means that nothing was different. It is a demonstration, and
 opens no file.
 
 Three things to know before you rely on it:
 
-- **Around the engine nothing is proved.** SQL text, sessions, files and the network are plain Rust with tests.
+- **Around the engine nothing is proved.** SQL text, sessions and the network are plain Rust with tests. The engine decides
+  which calls change the files, in which order, and what a start does with what it finds there. Plain Rust makes these
+  calls, and holds back each answer until the disk has what it rests on. That the disk then keeps it is taken as given.
 - **The proof is about the source in `engine/`.** Rattle makes programs for x86-64 Linux only. So the one that you run is
   built from the same source by Rust's compiler, after a script has taken out the contracts.
 - **The judges are young.** Rattle and its proof checker are a research preview. Their authors say that both have known
@@ -197,8 +199,8 @@ LemmaDB isn't the only database in Rattle. We read the others on 22 and 23 Decem
 their sources and their authors say. [Databases in Rattle](https://lemmadb.com/databases-in-rattle) has more about each, with links to
 the lines that we read. [rattleDB](https://github.com/Dampish0/rattledb) speaks PostgreSQL's protocol too and takes far
 more of its SQL, and its README says that the whole program is proved memory safe.
-[Stele](https://github.com/larsgart/stele) is a key-value store with proofs that LemmaDB still lacks, about the code that
-changes the file on the disk. [JomoDB_rattle](https://github.com/ryogrid/JomoDB_rattle) is one too, with every contract proved.
+[Stele](https://github.com/larsgart/stele) is a key-value store with proofs about the code that changes the file on the disk,
+where LemmaDB's end with a list of the calls. [JomoDB_rattle](https://github.com/ryogrid/JomoDB_rattle) is one too, with every contract proved.
 [QEDB](https://github.com/relationalproof/qedb) and [RattleSQL](https://github.com/RattleSQL/RattleSQL) have proofs about parts
 of an SQL database and of a reader for SQLite's files. LemmaDB's theorems are about whole histories of transactions:
 what one of them sees while others run, and what is left when the log is cut.
@@ -219,15 +221,15 @@ flowchart LR
   antt["engine/**/*.antt<br/>definitions and proofs"] -- checked by AnTT --> ok["□ proved design"]
   rt -- "the Rattle compiler" --> full["■ proved code"]
   antt --> full
-  rs --> rust["crates/lemmadb<br/>SQL, files and network, in plain Rust"]
+  rs --> rust["crates/lemmadb<br/>SQL, network and system calls, in plain Rust"]
   rust --> run["lemmadb<br/>one native program"]
 ```
 
 - [`engine/`](engine) is LemmaDB. Everything in it that matters is Rattle. Start with [DESIGN.md](engine/DESIGN.md).
 - `crates/lemmadb-core` is a copy of the engine that a script writes, so that `cargo` can build it on any
   machine. Nobody edits this copy.
-- `crates/lemmadb` is the ordinary Rust that a proof doesn't reach: SQL text, files and the network. It is kept as
-  small as it can be, and tested against PostgreSQL 18.
+- `crates/lemmadb` is the ordinary Rust that a proof doesn't reach: SQL text, the network and the calls to the operating
+  system. It is kept as small as it can be, and tested against PostgreSQL 18.
 - `site/` is [lemmadb.com](https://lemmadb.com).
 
 ## What comes next
@@ -236,8 +238,8 @@ flowchart LR
 on today. First come these three:
 
 1. More of PostgreSQL's SQL.
-2. A proof about our own code that nobody hears of a commit before it is flushed to the disk. There is one about a
-   small model of it.
+2. A proof about the code that holds back an answer until the disk has what it rests on. What goes to the disk is decided in
+   proved code already.
 3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.
 
 [docs/run.md](docs/run.md) has every way to run it, the engine alone too, and

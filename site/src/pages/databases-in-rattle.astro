@@ -126,10 +126,11 @@ const words = {
         <li set:html={linked(`[Publishing all that the compiler prints](lemmadb/docs/run.md#L120-L122). JomoDB_rattle keeps
           [its log](JomoDB_rattle/docs/verification-build-output.txt) in the repository, and GitHub keeps ours for 90 days.`)} />
       </ul>
-      <p set:html={linked(`We want to take up a sixth: a proof about the code that puts a commit on the disk before it is answered. Stele has
+      <p set:html={linked(`We have begun with a sixth: a proof about the code that puts a commit on the disk before it is answered. Stele has
         one for a disk that may keep any part of what wasn't synced, and JomoDB_rattle has one that reaches as far as the sync of its log.
-        LemmaDB has [a test with such a disk](lemmadb/tests/power.py#L2-L13), and a proof about a small model of one, but none about
-        its own code yet. From mpedb-rattle we want to learn to measure before moving code.`)} />
+        In LemmaDB, proved code says which calls that takes and in which order, and theorems say what a crash can leave then. But plain
+        Rust makes the calls and holds back the answer. [A test with such a disk](lemmadb/tests/power.py#L2-L13) is all that stands behind
+        that. From mpedb-rattle we want to learn to measure before moving code.`)} />
     </div>
   </div>
 </Page>

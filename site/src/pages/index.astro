@@ -47,7 +47,7 @@ const theorems = [
           <p class="soft">Line counts for <a href={`${repository}/blob/${revision}/README.md#the-engine-in-numbers`}>commit {revision.slice(0, 8)}</a></p>
         )}
         <p class="status">
-          <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the files and the network around the engine are tested. '}It is open source.
+          <b>Research preview.</b> Theorems about the design are proved. {code.short} {code.all && 'The SQL, the network and the system calls around the engine are tested. '}It is open source.
         </p>
         <p class="actions">
           <a class="button" href="/play">Try it in your browser</a>
@@ -173,7 +173,7 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
         <p>
           For each line of Rattle there are about {Math.round((all.proof - model) / all.rattle)} lines that say what it should do
           and why that is right. Another {count(model)} are about
-          <a href="/paper#theorem-heard">a small model of the disk</a>, and no proof ties our code to it.
+          <a href="/paper#theorem-heard">a small model of the disk</a> that no contract names.
           The checker accepted all {checked.counts.files} files on {day}, from an empty cache. Nothing in them is assumed, apart
           from the checker’s own arithmetic on numbers and strings.
         </p>
@@ -234,7 +234,7 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
         </p>
         {code.all && (
           <ul>
-            <li>The SQL, the files and the network around the engine: {count(around)} lines of plain Rust, with tests and no proofs.</li>
+            <li>The SQL, the network and the system calls around the engine: {count(around)} lines of plain Rust, with tests and no proofs.</li>
             <li>The program that you run. Rust’s compiler builds it from the same source, after a script has taken out the contracts.</li>
             <li>Mistakes of the judges. Rattle and its checker are a research preview with known holes, by their authors’ own words.</li>
           </ul>
@@ -255,7 +255,7 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb</code></pre>
         <div>
           <dt><span class="box test"></span> Tested</dt>
           <dd>Compared with PostgreSQL, random tests, planted bugs, crash tests.</dd>
-          <dd><i>Here:</i> The program that you run: the engine as Rust’s compiler builds it, and the SQL, the files and the protocol around it</dd>
+          <dd><i>Here:</i> The program that you run: the engine as Rust’s compiler builds it, and the SQL, the protocol and the system calls around it</dd>
         </div>
         <div>
           <dt><span class="box trust"></span> Trusted</dt>

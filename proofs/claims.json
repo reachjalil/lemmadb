@@ -260,7 +260,7 @@
       "area": "log",
       "label": "proved-code",
       "says": "The code that writes a record to the log, computes its checksum and reads a log back does what its contracts say, for any bytes.",
-      "means": "It is about bytes in memory. The Rust around the engine writes them to a file and flushes it, and that is tested.",
+      "means": "It is about bytes in memory. How they get into a file is what the code about files decides, and that has a claim of its own.",
       "theorems": [],
       "tests": ["rattle-faults"],
       "crates": ["lemma_wal"]
@@ -341,7 +341,7 @@
       "area": "log",
       "label": "proved-design",
       "says": "The log can leave the engine's memory piece by piece, and that changes no answer.",
-      "means": "With all pieces in front of what is left, the database is one that calls can reach, so the other claims hold for it. The pieces bring back every committed row, and the beginning of them what was committed at an earlier moment. A file that was written anew can take their place, also while transactions are open, if a start would read the same rows and the same indexes from it. Two such files are a copy of what is committed, and that with all that came later behind it. This is about lists of bytes. That they get into a file, and in this order, is up to the Rust around the engine.",
+      "means": "With all pieces in front of what is left, the database is one that calls can reach, so the other claims hold for it. The pieces bring back every committed row, and the beginning of them what was committed at an earlier moment. A file that was written anew can take their place, also while transactions are open, if a start would read the same rows and the same indexes from it. Two such files are a copy of what is committed, and that with all that came later behind it. This is about lists of bytes. That each piece goes into the file behind the one before is up to the Rust around the engine.",
       "theorems": [
         {"name": "handed_reach", "file": "engine/lemma_core/specs/Lemmas/HandingOver.antt"},
         {"name": "handed_durable", "file": "engine/lemma_core/specs/Lemmas/HandingOver.antt"},
@@ -887,6 +887,16 @@
       "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
     },
     {
+      "id": "code-file",
+      "area": "storage",
+      "label": "proved-code",
+      "says": "The code that decides what is written to a database's files, where and in which order does what its contracts say, for any bytes.",
+      "means": "For each start, each commit and each shorter log it gives a list of calls to the system, and what to do if one of them fails. By the contracts these are the calls that the claims about the real files are about, call for call and byte for byte. It also reads the head of a file and finds the log in it. It makes no call itself. The Rust around it does that, and is tested.",
+      "theorems": [],
+      "tests": ["rattle-faults"],
+      "crates": ["lemma_file"]
+    },
+    {
       "id": "storage-flush-first",
       "area": "storage",
       "label": "tested",
@@ -900,7 +910,7 @@
       "area": "storage",
       "label": "proved-design",
       "says": "No crash takes back what an answer said, if the answer waited until the disk had all that it rests on.",
-      "means": "In a small model of our own, with one file: the disk keeps what a flush has confirmed, also if a crash cuts off a later write, and any bytes whatever can stand behind that after a crash. After a flush that failed no other one counts, not even in the next program, until the bytes were written again or the power was gone. However many crashes follow, no commit that the answer rests on is missing, and later ones are there as a whole or not at all. While a program runs, it can compare the length of the log with how much of it a flush has confirmed, and needn't look at the bytes. After each crash the rows are those of one earlier moment, unless other bytes pass for a commit. That LemmaDB's Rust flushes before it answers is a claim of its own, tested and not proved. The head and the end mark of the real file aren't in the model, and neither is the shorter log that takes the place of the old one from time to time.",
+      "means": "In a small model of our own, with one file: the disk keeps what a flush has confirmed, also if a crash cuts off a later write, and any bytes whatever can stand behind that after a crash. After a flush that failed no other one counts, not even in the next program, until the bytes were written again or the power was gone. However many crashes follow, no commit that the answer rests on is missing, and later ones are there as a whole or not at all. While a program runs, it can compare the length of the log with how much of it a flush has confirmed, and needn't look at the bytes. After each crash the rows are those of one earlier moment, unless other bytes pass for a commit. That LemmaDB's Rust flushes before it answers is a claim of its own, tested and not proved. This small model leaves out the head and the end mark of the real file, and the shorter log that takes the place of the old one from time to time. Other claims here are about a larger one that has them.",
       "theorems": [
         {"name": "flushed_kept", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
         {"name": "acknowledged", "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt"},
@@ -930,13 +940,172 @@
       "tests": []
     },
     {
+      "id": "storage-real-file",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "However many commits, starts, shorter logs and crashes follow each other, no commit that was flushed before its answer is missing or half there.",
+      "means": "In a model with the real form of the files: the head, the end mark and the room behind it, the names of the files, and each call that the program makes to the system. Kills, power cuts and flushes that fail can come at any moment, also in a start. If an answer has waited until a flush has confirmed all that it rests on, nothing of that is missing later, neither in the engine that is open nor in what a start recovers if a crash comes at that moment. The first theorem is about a program that makes the calls that the code of `lemma_file` gives, and the last one says why it needn't keep its log in memory. Four things are left to trust and to tests: that the Rust around the engine makes these calls and waits for them, that a shorter log has the same rows, that a version which can use every commit reads them as the one did that wrote them, and that the system and the disk do what `engine/lemma_file/specs/Disk.antt` takes for granted. One case needs more. After a flush that failed, with no power cut since, the disk must have what stands before the last 64 MiB of the log, since a start writes only those again.",
+      "theorems": [
+        {"name": "acknowledged_rows", "file": "engine/lemma_file/specs/Lemmas/CodeKeeps.antt"},
+        {"name": "acknowledged_rows", "file": "engine/lemma_file/specs/Lemmas/StoreKeeps.antt"},
+        {"name": "is_in_store", "file": "engine/lemma_file/specs/Lemmas/StoreLetsGo.antt"}
+      ],
+      "tests": ["crates/lemmadb/tests/crash.rs", "tests/power.py", "power-blocks"]
+    },
+    {
+      "id": "storage-found",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "Whatever a crash leaves of the file, the next start finds every commit that a flush has confirmed, whole and in its place.",
+      "means": "In the same model, after any number of steps and crashes. Behind these commits it can find others that nobody was told of. It doesn't refuse the file, and opens the database if its calls work, unless the file has a newer form or a whole commit that its engine can't use. A newer version can have written these, and after a power cut or a failed flush other bytes can pass for such a commit by chance. The real program also looks whether the catalog fits the tables, which isn't in the model.",
+      "theorems": [
+        {"name": "found_again", "file": "engine/lemma_file/specs/Lemmas/Histories.antt"},
+        {"name": "confirmed_commits", "file": "engine/lemma_file/specs/Lemmas/Commits.antt"},
+        {"name": "takes_all", "file": "engine/lemma_file/specs/Lemmas/Commits.antt"},
+        {"name": "never_refused", "file": "engine/lemma_file/specs/Lemmas/StoreKeeps.antt"},
+        {"name": "can_start", "file": "engine/lemma_file/specs/Lemmas/StoreKeeps.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/log.rs", "crates/lemmadb/tests/crash.rs", "tests/power.py", "power-blocks"]
+    },
+    {
+      "id": "storage-nothing-made-up",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "If the program is killed while it writes commits, the next start finds the first ones of them or none, each whole, and nothing else.",
+      "means": "All commits from before are there too. This needs no checksum, but it holds only as long as no flush of this file has ever failed. A start that is killed leaves what it has found, or just the commits that it has kept. After a failed flush or a power cut, other bytes can stand behind the confirmed commits, and only the checksum tells them from a commit. That can fit by chance. Then there is a commit that nobody made, and still no other one is missing.",
+      "theorems": [
+        {"name": "nothing_made_up", "file": "engine/lemma_file/specs/Lemmas/Commits.antt"},
+        {"name": "killed_in_start", "file": "engine/lemma_file/specs/Lemmas/Commits.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/log.rs", "crashes"]
+    },
+    {
+      "id": "storage-one-piece",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "A start refuses a log that has lost a part of what was written in one piece, and leaves it as it is.",
+      "means": "Half of that could have half of a transaction, so the head of the file says how many bytes belong together. A start also refuses a file that this version can't read, and leaves the whole folder as it is: one with a damaged head, with a newer form, with nothing or only zeros in it, or one that is no log. It refuses no other file here. Afterwards it still can for what is in the commits: one that its engine can't use, or definitions that don't fit.",
+      "theorems": [
+        {"name": "too_few", "file": "engine/lemma_file/specs/Lemmas/Starting.antt"},
+        {"name": "not_ours", "file": "engine/lemma_file/specs/Lemmas/Starting.antt"},
+        {"name": "refuses_only", "file": "engine/lemma_file/specs/Lemmas/Starting.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/log.rs"]
+    },
+    {
+      "id": "storage-start",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "A start takes away no commit that was confirmed, however far it gets, and once it is done no crash takes anything of the log that it has read.",
+      "means": "That goes for commits that a killed program had written and never flushed, too, and it holds after a flush that failed. For this a start writes the end of the log again, up to 64 MiB of it, and the disk has to have what stands before that. What it cuts off was never confirmed. If its engine can't use one of the commits, since a newer version has written it, it leaves the log alone.",
+      "theorems": [
+        {"name": "start_keeps", "file": "engine/lemma_file/specs/Lemmas/Starting.antt"},
+        {"name": "start_confirms", "file": "engine/lemma_file/specs/Lemmas/Starting.antt"},
+        {"name": "unknown_stays", "file": "engine/lemma_file/specs/Lemmas/Commits.antt"},
+        {"name": "any_engine_keeps", "file": "engine/lemma_file/specs/Lemmas/Commits.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/log.rs", "crates/lemmadb/src/store.rs", "tests/power.py"]
+    },
+    {
+      "id": "storage-exchange",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "While a new log takes the place of the old one, a crash at any moment leaves one of the two as a whole.",
+      "means": "Once that is done it leaves the new one. So it is for a shorter log, and for a log from before version 0.1, which a start puts into a new file. This rests on a file system that gives a file another name in one step, and that has the name on the disk after a flush of the folder. That both logs have the same rows is a claim of its own, which is tested.",
+      "theorems": [
+        {"name": "replaced_whole", "file": "engine/lemma_file/specs/Lemmas/Replacing.antt"},
+        {"name": "replaced_done", "file": "engine/lemma_file/specs/Lemmas/Replacing.antt"},
+        {"name": "renewed_whole", "file": "engine/lemma_file/specs/Lemmas/Older.antt"},
+        {"name": "renewed_leaves", "file": "engine/lemma_file/specs/Lemmas/Older.antt"},
+        {"name": "renewed_done", "file": "engine/lemma_file/specs/Lemmas/Older.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/log.rs", "tests/power.py", "power-blocks"]
+    },
+    {
+      "id": "storage-head",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "The head of the file is read back as it was written, and with one changed byte in it the file isn't taken for a log.",
+      "means": "The head has the number of the file's form and how many bytes were written in one piece, and a checksum of both. A file with only a part of a head is refused too, and so is one with nothing or only zeros in it. If several bytes have changed, the checksum can fit by chance.",
+      "theorems": [
+        {"name": "read_back", "file": "engine/lemma_file/specs/Lemmas/Heads.antt"},
+        {"name": "one_byte_changed", "file": "engine/lemma_file/specs/Lemmas/Heads.antt"},
+        {"name": "damaged_head", "file": "engine/lemma_file/specs/Lemmas/Heads.antt"},
+        {"name": "part_of_a_head", "file": "engine/lemma_file/specs/Lemmas/Heads.antt"},
+        {"name": "nothing_in_it", "file": "engine/lemma_file/specs/Lemmas/Heads.antt"},
+        {"name": "zeros_are", "file": "engine/lemma_file/specs/Lemmas/Heads.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/log.rs", "host", "faults"]
+    },
+    {
+      "id": "storage-lost-log",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "If somebody takes the log of a database away, each start after that refuses the folder, and no crash makes a folder look like that.",
+      "means": "Three names tell a start whether a log is lost: then there is a `lock`, and neither a `log` nor a `log.first`. This is about any number of starts, shorter logs, kills and power cuts, from the very first start on. It takes for granted that after a flush of the folder the disk has every name in it, and that nobody has taken the `lock` away as well. Versions 0.1.0 and 0.2.0 made no `log.first`. If one of them was killed in the first moment of a new database, its folder is refused too, though nothing was in it.",
+      "theorems": [
+        {"name": "no_false_alarm", "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt"},
+        {"name": "all_there", "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt"},
+        {"name": "loss_is_noticed", "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt"},
+        {"name": "stays_lost", "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/log.rs", "crates/lemmadb/tests/crash.rs", "tests/power.py"]
+    },
+    {
+      "id": "storage-readers",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "A statement that only reads needn't wait for the disk, and still shows nothing that a crash can take back.",
+      "means": "It shows all tables as they were when the last finished flush began, and nothing is missing there that anybody was told of before. So whoever gets the answer to a COMMIT sees that commit with the next SELECT. All other answers wait until the disk has what they rest on, or go out at once if they are just as true of the state on the disk and, during a flush, of the one that this flush stores. Then all answers from one snapshot are true of one moment, which no crash takes back. This is about the program's two readers and its steps on the real files. It isn't about the last number of a sequence, for which the program waits until the disk has the whole log. That the program does all this is tested and not proved.",
+      "theorems": [
+        {"name": "reads_what_is_kept", "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt"},
+        {"name": "told_is_kept", "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt"},
+        {"name": "told_is_shown", "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt"},
+        {"name": "from_one_moment", "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt"}
+      ],
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/waiting.rs"]
+    },
+    {
+      "id": "storage-needed",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "Nearly the same steps can lose what somebody was told of, or show something that a crash takes back.",
+      "means": "One example each, in the same model: a commit without its end mark, or with the mark in a write of its own behind the flush. An answer before the flush, or after a second flush when the first one has failed. A start that writes too little of the log again, or cuts off a commit that its engine doesn't know. A new log that gets its name before it is flushed, or whose name isn't flushed. A shorter log that nobody has compared with the old one. Readers that change places too early, or take their snapshot too late. A transaction that looks at one of the two readers only.",
+      "theorems": [
+        {"name": "unmarked_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "marked_later_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "unflushed_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "flushed_twice_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "too_little_again_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "takes_less_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "renamed_early_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "not_named_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "not_named_again_loses", "file": "engine/lemma_file/specs/Lemmas/Needed.antt"},
+        {"name": "too_early_loses", "file": "engine/lemma_file/specs/Lemmas/StoreNeeded.antt"},
+        {"name": "careless_loses", "file": "engine/lemma_file/specs/Lemmas/StoreNeeded.antt"},
+        {"name": "used_too_early_loses", "file": "engine/lemma_file/specs/Lemmas/ReadersNeeded.antt"},
+        {"name": "snapshot_too_late_loses", "file": "engine/lemma_file/specs/Lemmas/ReadersNeeded.antt"},
+        {"name": "compares_with_one_loses", "file": "engine/lemma_file/specs/Lemmas/ReadersNeeded.antt"}
+      ],
+      "tests": []
+    },
+    {
+      "id": "storage-loop",
+      "area": "storage",
+      "label": "tested",
+      "says": "The Rust around the engine makes the calls that the proved code gives, one after another, and stops where one fails.",
+      "means": "A loop of a dozen lines does that, with a few lines for each kind of call. One test gives it lists with a call that can't work, and in another one each flush of a short run fails once. The others look at what is in the files afterwards: with a disk that is full after any number of bytes, with a program that is killed at a random moment, and on the disks that a simulated power cut leaves.",
+      "theorems": [],
+      "tests": ["crates/lemmadb/src/log.rs", "crates/lemmadb/tests/crash.rs", "tests/power.py", "power-blocks"]
+    },
+    {
       "id": "storage-failed-write",
       "area": "storage",
       "label": "tested",
       "says": "If the log can't be written, no acknowledged commit is lost, and the database refuses to go on until it is opened again.",
-      "means": "On a simulated disk that is full after any number of bytes for one session, and after sixty random ones for four that move money at once, and once in a real folder with a limit on the size of its files; the commits that were being written are there or not, and their sessions are told that this is unknown.",
+      "means": "On a simulated disk that is full after any number of bytes for one session, and after sixty random ones for four that move money at once, and once in a real folder with a limit on the size of its files; the commits that were being written are there or not, and their sessions are told that this is unknown. Under Linux each flush of a short run also fails once, and nothing is confirmed after that.",
       "theorems": [],
-      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/crash.rs"]
+      "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/crash.rs", "tests/power.py"]
     },
     {
       "id": "storage-damage",
@@ -997,7 +1166,7 @@
       "area": "storage",
       "label": "trusted",
       "says": "The operating system and the disk keep what they were told to flush.",
-      "means": "LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits. Two more things are taken as given: a write harms no byte that was flushed before, neither beside it nor in its place, though each commit writes the last sector of the one before it again, and each start up to 64 MiB of the log's end; and a flush that fails says so once. Of bytes that weren't flushed, any part may be there after a power cut, in any order. Nobody has tested this by cutting the power.",
+      "means": "LemmaDB asks for every flush and waits for the answer, on a Mac with the call that reaches the drive itself; if that answer comes too early, a power cut can lose commits. Four more things are taken as given: a write harms no byte that was flushed before, neither beside it nor in its place, though each commit writes the last sector of the one before it again, and each start up to 64 MiB of the log's end; a flush that fails says so once; a file gets another name in one step; and after a flush of the folder the disk has that name. The theorems about files rest on these, and `engine/lemma_file/specs/Disk.antt` has them all. Of bytes that weren't flushed, any part may be there after a power cut, in any order. Nobody has tested this by cutting the power.",
       "theorems": [],
       "tests": []
     },
@@ -1341,7 +1510,7 @@
     }
   ],
   "gaps": [
-    "A proof covers only the piece that it names. The Rattle compiler's proofs are about the eight crates in engine/. SQL, sessions, files and the network around them are plain Rust, which is tested.",
+    "A proof covers only the piece that it names. The Rattle compiler's proofs are about the nine crates in engine/. SQL, sessions and the network around them are plain Rust, which is tested. So is the loop that changes the files: the engine decides which calls that takes, and plain Rust makes them.",
     "Those proofs are about the engine's source. The program that people run comes from the same source in another way: a script takes out the contracts, and Rust's compiler builds what is left, since Rattle makes programs for x86-64 Linux only. That step is trusted, and tested.",
     "Recovery accepts damage that leaves a record's checksum right. One changed byte never does that, unless it is in the record's length, but several can. A power cut can leave later parts of a commit without those before them, and then, too, it is the checksum that tells it from a whole one.",
     "A forged log can hold two rows with one unique key, so whoever can write to the database's folder is trusted.",

@@ -1,7 +1,7 @@
 # The engine: a small PostgreSQL core in Rattle
 
 This folder is the core of LemmaDB: rows, index keys, snapshots, locks, indexes, a log and
-query operators, and the database that they make together. It is written in
+query operators, the database that they make together, and what goes to its files. It is written in
 [Rattle](https://github.com/anthropics/rattle), which is Rust with contracts that a proof
 checker reads. LemmaDB is a research preview, and so is Rattle.
 
@@ -27,11 +27,12 @@ Its earlier history isn't public, so what stands here has to be judged by what c
 | `engine/CRATE/tests/` | Tests, and beside them `faults.json`, bugs that the tests have to catch |
 | `engine/tools/` | The scripts that check all of this |
 | `crates/lemmadb-core/` | The same code without its contracts, as Rust for cargo. `engine/tools/generate.py` writes it |
-| `crates/lemmadb/` | SQL, sessions, the log on disk and PostgreSQL's protocol, in ordinary Rust |
+| `crates/lemmadb/` | SQL, sessions, the calls that change the files, and PostgreSQL's protocol, in ordinary Rust |
 
 The engine is a state machine in memory. It opens no file, starts no thread and reads no
 clock. `Db::log` shows the bytes to store before anyone hears that a transaction committed,
-and `Db::hand_over` gives them away. Whoever calls the engine has to store them.
+and `Db::hand_over` gives them away. Whoever calls the engine has to store them. `lemma_file` says
+how: it gives a list of calls to the system, and makes none of them.
 
 ## Try it
 
@@ -61,9 +62,10 @@ The last line is `SELECT * FROM t WHERE c0 > 5 ORDER BY c0 LIMIT 10`.
 | `lemma_index` | | Pairs of a key and a row id in sorted pages |
 | `lemma_wal` | | The log: records with a checksum, and reading them back after a crash |
 | `lemma_exec` | row | WHERE, ORDER BY, LIMIT, equality joins, count, sum, min and max |
-| `lemma_core` | all | Tables, transactions, unique indexes, queries, COMMIT, VACUUM and recovery |
-| `lemma_restart` | all | [A whole program](#one-whole-program) for the compiler's verdict |
-| `lemma_shell` | all | The shell above. It has no contracts, and exists to compare the engine with PostgreSQL |
+| `lemma_core` | all above | Tables, transactions, unique indexes, queries, COMMIT, VACUUM and recovery |
+| `lemma_file` | wal | [Which calls put the log into its file](#what-a-crash-leaves), and what a start makes of the file that it finds |
+| `lemma_restart` | all above | [A whole program](#one-whole-program) for the compiler's verdict |
+| `lemma_shell` | all but file | The shell above. It has no contracts, and exists to compare the engine with PostgreSQL |
 
 They share plain types, since Rattle's types can't be shared freely.
 
@@ -127,6 +129,9 @@ made, so it can't say yes without a look. That a database survives if calls have
 
 The list can also build an index in parts, with any other calls between them. For that, `build` and `act` promise more than
 that the database is a good one: a draft is still one of this database after them.
+
+It also asks `lemma_file` what would keep its log in a file, and doesn't do it. So the verdict covers the code of that
+crate too: it always ends, and never panics.
 
 The rest is said by the source alone, since the result is the same without it: that the program does each call that it has
 read, starts again when the list says so, and would end with 1 if `restart` gave false. So is the comparison of joins,
@@ -311,28 +316,56 @@ that the copying can take its time.
 
 ## What a crash leaves
 
-The engine opens no file. So the program around it has to get the log onto the disk before it answers, and that is
-Rust with tests. `specs/Disk.antt` is a small model of such a program and of one file. The first bytes of the file
-were confirmed by a flush, and the others were only written. A crash keeps the first ones, and can leave anything
-whatever behind them. And a flush can fail. Then the system may forget that the disk lacks some bytes, and go on
-showing them to everybody, also to the next program. No flush counts for these bytes after that, until they were
+The engine opens no file, so the program around it has to get the log onto the disk before it answers. Which calls that
+takes, with which bytes and in which order, is decided in `lemma_file`, and so is what a start does with the file that it
+finds. For each step it gives a list of calls, and what comes next if one of them fails. In `crates/lemmadb/src/log.rs`,
+`follow` makes these calls one after another. That it does so is tested and not proved.
+
+The contracts say that each list is the plan for this step in `specs/Steps.antt`, call for call and byte for byte. A list
+without the flush would break them, and so would one that gives a new file its name before the flush of that file.
+`specs/Disk.antt` has what a system and its disk do with such calls, and what a crash leaves of the files. That is a model, and
+nothing proves that a disk does the same. Its head has all that is taken for granted. These are the main points:
+
+- After a flush without an error the disk has all that was written before it.
+- What it has stays, also if a later write beside it or over it is cut short.
+- A file gets the name of another one in one step, and the disk has that after a flush of the folder.
+- Nobody else writes to these files.
+
+It takes nothing else for granted about writes that no flush has confirmed. After a power cut any part of them can be there, in
+any order, and anything whatever behind them. And a flush can fail. Then the system may forget that the disk lacks some bytes,
+and go on showing them to everybody, also to the next program. No flush counts for these bytes after that, until they were
 written again or the power was gone.
 
-`Lemmas/DiskKeeps.antt` proves that an answer is safe if it waits until the disk has the whole log that it rests on:
-after any number of crashes that log is still there, with whole commits only behind it. `store.rs` looks at no bytes
-for that. It compares how long the log was with how much of it a flush has confirmed, and `by_length` proves that this
-is enough while the program runs. `Lemmas/DiskOrders.antt` has five other orders that look nearly the same, such as an
-answer after a flush that began before the write, and for each of them a history that loses what somebody heard of.
+`specs/Store.antt` puts the engine to these files, with all that the program does: commits, starts, shorter logs, and what it
+does after a failure, with kills and power cuts at any moment. `Lemmas/CodeKeeps.antt` has the theorem that all this is for,
+`acknowledged_rows`. If an answer has waited until a flush has confirmed all that it rests on, nothing of that is ever missing
+later, and no commit is there in part. It is about a program that makes the calls which the code gives. The other theorems say
+what each step does for that:
 
-In the last of the five a flush fails, the program is killed, and the next one believes its own flush. So LemmaDB
-writes the end of the log again at each start, up to 64 MiB of it, before it answers anybody. It writes the very bytes
-that the engine has recovered from, and doesn't read the file a second time, since the system can drop what the disk
-never got at any moment. `start_answers` has the same history with this step in it, and then the answer goes out in
-LemmaDB's order.
+| Theorem | What it says |
+|---|---|
+| `found_again` in `Lemmas/Histories.antt` | Whatever has happened, a start finds the log that was confirmed last |
+| `nothing_made_up` in `Lemmas/Commits.antt` | Behind that, a killed program leaves the first ones of the commits that it was writing, whole. This holds only as long as no flush of the file has ever failed |
+| `too_few` and `refuses_only` in `Lemmas/Starting.antt` | A start refuses a log that has lost a part of what was written in one piece, and what is no log of a form that it knows. Of the files themselves it refuses no others |
+| `start_keeps` and `start_confirms` in the same file | A start takes nothing away that was confirmed. Once it is done, no crash takes anything of what it has read |
+| `replaced_whole` in `Lemmas/Replacing.antt` | A crash leaves the old log or the shorter one, each as a whole |
+| `no_false_alarm` and `loss_is_noticed` in `Lemmas/NamesTell.antt` | A start sees by the names in the folder if somebody has taken the log away, and no crash makes it look like that |
 
-The idea is from [Stele](https://github.com/larsgart/stele), and the model is ours. That `store.rs` and `log.rs` keep
-to it is tested and not proved. It doesn't have the head and the end mark of the real file, nor the shorter log that
-takes the place of the old one from time to time.
+A flush that fails is why a start writes the end of the log again, up to 64 MiB of it, before it answers anybody. The program
+before it can have been killed right after such a flush. The start writes the very bytes that the engine has recovered from, and
+doesn't read the file a second time, since the system can drop what the disk never got at any moment.
+
+`Lemmas/Needed.antt` has programs that do nearly the same and lose something, such as one that answers after a flush that was
+tried a second time. It also shows that one flush isn't needed, which a start makes before it cuts something off. LemmaDB makes
+it all the same, as the versions before did.
+
+`store.rs` looks at no bytes to know what is safe. It compares how long the log was with how much of it a flush has confirmed,
+and `acknowledged_rows` says that this is enough. That `store.rs` waits, and that a shorter log has the same rows, is tested.
+
+`specs/Disk.antt` in `lemma_core` is a smaller model that came before this one. The file there is the log and nothing else.
+`Lemmas/DiskKeeps.antt` has the same theorem for it in fewer lines, and `Lemmas/DiskOrders.antt` has five other orders of
+write, flush and answer, with what each of them loses. The idea for both models is from
+[Stele](https://github.com/larsgart/stele), and the models are ours.
 
 ## When an answer may go out
 
@@ -370,8 +403,11 @@ Whether a unique index has a say at all is what `has_unique` tells of a table be
   until then it can come again after a stop.
 
 A COMMIT waits for its own bytes. Everything else waits for the whole log as it was when the statement had its answer, which is
-enough for each line of the table. That the program does all this is tested and not proved. For the second case there is no
-theorem either: none says that rows which both states have can be told.
+enough for each line of the table. That the program does all this is tested and not proved. What it is worth is proved in
+`Lemmas/ReadersSee.antt` of `lemma_file`, with the real files underneath. A read that waits for nothing shows only what no crash
+takes back (`reads_what_is_kept`), and all that anybody was told of before (`told_is_shown`). And whoever looks again and again
+with one snapshot gets answers that are all true of one moment, also if some of them went out at once since both states had the
+same rows. No crash takes that moment back (`from_one_moment`).
 
 ## How a claim is checked
 
@@ -383,7 +419,7 @@ theorem either: none says that rows which both states have can be told.
    and `postgres_locks.sh` in `engine/lemma_lock/tests/` compare the engine with PostgreSQL 18.
 3. **The code against its contracts, by example.** `engine/tools/agree.py` makes random calls and
    has AnTT compute the same calls from the contracts. A contract that says something else than
-   the code shows up here, unless the case is a rare one.
+   the code shows up here, unless the case is a rare one. It leaves out `lemma_file`.
 4. **The code against its contracts, for every input.** That takes the Rattle compiler, on x86-64 Linux
    with AVX2. `engine/tools/verify.py` compiles each crate, tries its proofs, lists every goal that
    stays open, builds [the whole program](#one-whole-program) for its verdict, and plants the bugs again.

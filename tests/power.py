@@ -8,6 +8,8 @@ name, and when an answer leaves. From that this makes disks as a power cut could
 Of what came later, each sector of 512 bytes, each new length and each new name is there or not, by chance. The program
 opens each of these disks, and has to find every row that it had confirmed, and no other but the one under way.
 
+Before that, one flush after another fails, and the program must not take any of them for done.
+
 No real power is cut. A real disk may also lose what it was told to flush, or harm what lies beside a write.
 """
 import random
@@ -205,6 +207,25 @@ def record(program, root):
     return runs
 
 
+# ---- A flush that fails
+
+def unheard(program, root):
+    """What the program says if it takes a flush that has failed for one that hasn't"""
+    statements = [sql for sql, _ in workload()[0][0][:4]]
+    # A start flushes the folder, a new log, the folder again and the log. Then each commit has a flush of the other kind,
+    # and the first one makes the program's own tables.
+    failures = [("fsync", which, 0) for which in range(1, 5)]
+    failures += [("fdatasync", which, max(0, which - 2)) for which in range(1, len(statements) + 2)]
+    for call, which, answers in failures:
+        with tempfile.TemporaryDirectory(dir=root) as folder:
+            done = subprocess.run(
+                ["strace", "-f", "-o", "/dev/null", "-e", f"inject={call}:error=EIO:when={which}", program, folder],
+                input="".join(f"{sql};\n" for sql in statements), capture_output=True, text=True)
+        if done.stdout.count("\n") != answers or "Input/output error" not in done.stderr:
+            return f"{call} {which} has failed, and the program says:\n{done.stdout}{done.stderr}"
+    return None
+
+
 # ---- What a power cut leaves
 
 def disks(runs, root, forgets=None):
@@ -269,6 +290,9 @@ def main():
     # All files are in memory, since the program flushes thousands of times.
     with tempfile.TemporaryDirectory(dir="/dev/shm") as root, ThreadPoolExecutor(4) as pool:
         root = Path(root)
+        if said := unheard(program, root):
+            sys.exit(said)
+        print("Whoever waits for a flush that fails hears of it, and nothing is confirmed after it.")
         runs = record(program, root)
 
         def troubles(forgets=None):

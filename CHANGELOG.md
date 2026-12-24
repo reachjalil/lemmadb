@@ -145,6 +145,11 @@ of those before it, from 0.1.0 on.
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
   after the next start another row could get the same numbers. A server that can't write its log ends at once, also if
   nobody reads what it says. Until now it could wait forever for room in the pipe behind its stderr.
+- **Files**: the engine's proved code now decides which calls change the files of a database, and in which order. Theorems say
+  [what a crash can leave of them](https://lemmadb.com/docs/crash#what-is-proved-about-it-and-what-isnt). The files have the
+  form that they had before, and a commit still takes one write and one flush.
+- **A log that is gone**: if a folder has lost its log, a start refuses it and leaves all that is in it. Until now it took
+  away `log.new` first, a shorter log that wasn't finished, which could be the last thing left of the data.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0. Once the prepared statements
   and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one, also not

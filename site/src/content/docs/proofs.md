@@ -109,7 +109,7 @@ The compiler's proofs are checked by AnTT, too, and its second kernel [reads the
 
 What the compiler says is about the source of the engine. Two things stay open:
 
-- **SQL, files and the network** are plain Rust around the engine, with tests and no proofs.
+- **SQL and the network** are plain Rust around the engine, with tests and no proofs. So are the calls that change the files. The engine says which calls to make, and in which order.
 - **The program that you run** is built from the same source by Rust's compiler, after a script has taken out the contracts.
 
 [What is proved](/proofs) has all claims, and says for each one by which theorem, on what condition, and what it leaves out.

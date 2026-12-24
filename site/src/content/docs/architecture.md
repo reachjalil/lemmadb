@@ -23,9 +23,9 @@ psql and drivers        your program
 
 ## The engine
 
-The engine is the part that the theorems are about. [What is proved](/proofs) lists them. Calls go in, and outcomes and log bytes come out. It never touches a disk, a network, a clock or a thread. So a test can repeat any run exactly, a browser can run it, and a theorem about it needs no words about the world outside.
+The engine is the part that the theorems are about. [What is proved](/proofs) lists them. Calls go in, and outcomes and log bytes come out. It never touches a disk, a network, a clock or a thread. So a test can repeat any run exactly, a browser can run it, and most theorems about it need no words about the world outside. Those about the files take for granted that a disk [keeps what it has confirmed](/docs/crash#what-is-proved-about-it-and-what-isnt).
 
-It is written in [Rattle](https://github.com/anthropics/rattle), a language from Anthropic that looks like Rust, and in which a program carries a proof of what it does. Its functions have contracts, which say what they give for which input. The engine has eight parts:
+It is written in [Rattle](https://github.com/anthropics/rattle), a language from Anthropic that looks like Rust, and in which a program carries a proof of what it does. Its functions have contracts, which say what they give for which input. The engine has nine parts:
 
 | Part | What it does | Lines of Rattle |
 |---|---|---:|
@@ -36,7 +36,8 @@ It is written in [Rattle](https://github.com/anthropics/rattle), a language from
 | `lemma_index` | A sorted index in pages of up to 128 entries | {{lines of index}} |
 | `lemma_wal` | The frames of the log, their checksum, and reading them after a crash | {{lines of wal}} |
 | `lemma_exec` | Filter, sort, join and aggregates | {{lines of exec}} |
-| `lemma_core` | Tables, transactions and queries, made of the other seven | {{lines of core}} |
+| `lemma_core` | Tables, transactions and queries, made of the seven above | {{lines of core}} |
+| `lemma_file` | Which calls to the system put the log into its file, and what a start does with the file that it finds | {{lines of file}} |
 
 In the repository, [`engine/`](https://github.com/reachjalil/lemmadb/tree/main/engine) has each part with its contracts, its definitions and its theorems. `crates/lemmadb-core` is the same code without the contracts, made by a script, so `cargo build` doesn't need Rattle.
 
@@ -49,7 +50,7 @@ Everything else is ordinary Rust in [`crates/lemmadb`](https://github.com/reachj
 | `wire` | Speaks PostgreSQL's protocol, with one thread for each client |
 | `sql` | Reads SQL, looks up tables and types, and turns each statement into calls of the engine |
 | `store` | Lets the sessions share one engine, and holds back each answer until what it rests on is durable |
-| `log` | Puts the log's bytes on disk |
+| `log` | Makes the calls that `lemma_file` asks for, one after another, and says whether they worked |
 
 ## What one statement does
 

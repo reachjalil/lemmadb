@@ -33,7 +33,7 @@ refused = sum(planted(p, "tests") for p, _ in PARTS)
 # Loop invariants and answers for the compiler. Only it can check them, so they are a number of their own.
 answers = sum(lines(f"engine/lemma_{p}/proofs", "antt") for p, _ in PARTS)
 around = lines("crates/lemmadb/src", "rs")
-# The small model of the disk. No proof ties the code to it.
+# The small model of the disk. No contract names it.
 model = code_lines((ROOT / "engine/lemma_core/specs").rglob("Disk*.antt"))
 if "--counts" in sys.argv:
     names = ("name", "what", "rattle", "proof", "bugs")

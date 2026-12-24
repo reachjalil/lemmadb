@@ -44,15 +44,20 @@ Four theorems say what recovery gives, for any database that calls of the engine
 
 Nobody had to think of the right byte to try, since a theorem holds for all of them. [Check the proofs yourself](/docs/proofs) shows how to run the proof checker on these.
 
-They are about the design of the engine. {{proved code}} What writes the file and flushes it is plain Rust with tests. Among them are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
+They are about the design of the engine. {{proved code}}
 
-One more theorem, `acknowledged`, is about the order of these steps. It has a small model of a file, in which a crash can leave any bytes behind those that a flush has confirmed. If an answer waits until all that it rests on is confirmed, no crash takes back what it said. That LemmaDB's Rust waits like this is tested, and not proved.
+The engine also decides which calls change the files: what to write, when to flush, and what comes next if a call fails. It decides what a start does with the file that it finds, too. Two more theorems say what a crash can leave of the files then:
 
-`crash` and `cut_was_there` need no checksum, since they speak of a log that ends too early. A killed program leaves just that. Behind the last commit the file has one byte that marks the end, and behind it only zeros, as room for more. A start takes both away. What is left is the log and a first part of the commit that was being written.
+- `acknowledged_rows`: if an answer has waited until a flush has confirmed all that it rests on, nothing of that is missing later, after any number of commits, starts, shorter logs and crashes. And no commit is there in part.
+- `too_few`: if a part of the log is lost that is worth nothing without the rest, a start refuses the log.
+
+In these theorems a crash can leave anything in the place of bytes that no flush has confirmed. They take for granted that the disk keeps what it has confirmed, that a file gets its new name in one step, and that nobody else writes to the files. Plain Rust makes the calls and holds back the answers. That it does so is tested, and not proved. Among the tests are a log that stops at each of its bytes, with zeros behind it and without, and programs that are killed while they write.
+
+`crash` and `cut_was_there` need no checksum, since they speak of a log that ends too early. A killed program leaves just that, as long as no flush of the file has ever failed. Behind the last commit the file has one byte that marks the end, and behind it only zeros, as room for more. A start takes both away. What is left is the log and a first part of the commit that was being written.
 
 A power cut can do worse. It can leave later bytes of the last write on the disk, with zeros in the place of earlier ones. Then it is the checksum that has to notice.
 
-`cut_was_there` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, or of a single row if that is larger. So one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. No theorem is about that.
+`cut_was_there` speaks of commits as they stand in the log. When LemmaDB [writes the log anew](/docs/architecture#the-log-gets-shorter), it puts all that is there into commits of up to 16 MiB, or of a single row if that is larger. So one transaction can be spread over several of them. The file says how many bytes belong together in this way, and LemmaDB refuses it if some of them are lost. That is what `too_few` is about.
 
 The operating system and the disk are trusted. If a disk says that something is stored and then loses it, no database can help.
 

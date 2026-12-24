@@ -23,7 +23,7 @@ const counted = JSON.parse(execFileSync('python3', ['scripts/parts.py', '--count
 export const parts = counted.parts;
 /** The Rust around the engine */
 export const around = counted.around;
-/** Definitions and proofs about the small model of the disk. No proof ties the code to it */
+/** Definitions and proofs about the small model of the disk. No contract names it */
 export const model = counted.model;
 const sum = (of: 'rattle' | 'proof' | 'bugs') => parts.reduce((all, it) => all + it[of], 0);
 export const all = { rattle: sum('rattle'), proof: sum('proof'), bugs: sum('bugs') };
@@ -56,7 +56,7 @@ const accepted = (name: string) => crates[`lemma_${name}`]?.accepted === true &&
 const proved = parts.filter((it) => accepted(it.name));
 /** Whether it has also given its verdict on engine/lemma_restart, a whole program that links every part */
 const whole = proved.length === parts.length && program?.accepted === true;
-const words = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
+const words = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
 /** What the pages say about it. */
 export const code = {
   all: proved.length === parts.length,

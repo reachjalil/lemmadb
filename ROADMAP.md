@@ -20,9 +20,9 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 
 ## Next
 
-- **A proof that nobody hears of a commit before it is flushed.** That step is plain Rust today, so tests are all that
-  stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
-  model of both is there already, with a proof that it's enough to wait for the flush.
+- **A proof that nobody hears of a commit before it is flushed.** Which calls change the files, and in which order, is decided
+  in [proved code](engine/DESIGN.md#what-a-crash-leaves). But plain Rust makes these calls and holds back the answers, so tests
+  are all that stands behind that. There is a proof already that it's enough to wait for the flush.
 - **Foreign keys and `SELECT .. FOR UPDATE`.** The engine has the locks on rows that both need, with theorems about them.
   No SELECT asks for one yet.
 - **What frameworks and their tools ask for most**: window functions, enums and the rest of the catalog.

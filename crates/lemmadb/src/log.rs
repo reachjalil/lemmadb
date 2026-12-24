@@ -1053,9 +1053,11 @@ mod tests {
         let write = |at, bytes| Call::New(Act::Write(at, Bytes::Lent(bytes)));
         let step = |call, if_failed| Step { looks: false, call, if_failed };
         let begin = || vec![step(Call::Create(Name::Draft), vec![]), step(write(0, b"one"), vec![])];
-        let last = || vec![Call::Create(Name::Draft), write(3, b" two"), Call::Beside(Sign::MakesFirst)];
+        // In another order the two writes would leave other bytes.
+        let last =
+            || vec![Call::Create(Name::Draft), write(3, b" tow"), write(5, b"wo"), Call::Beside(Sign::MakesFirst)];
         for looks in [false, true] {
-            // The third call can't work, or the look before it finds something. The first of the last three can't work either.
+            // The third call can't work, or the look before it finds something. The first of the last ones can't work either.
             let call = if looks { Call::SyncFolder } else { Call::Create(Name::Draft) };
             let mut steps = begin();
             steps.extend([Step { looks, call, if_failed: last() }, step(Call::New(Act::SetLen(0)), vec![])]);

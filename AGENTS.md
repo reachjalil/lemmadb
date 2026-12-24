@@ -14,7 +14,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 |---|---|
 | `engine/` | The engine in Rattle: `src/*.rt`, what the contracts mean in `specs/`, tests and planted bugs |
 | `crates/lemmadb-core/` | The same code as plain Rust. **Generated: never edit it** |
-| `crates/lemmadb/` | The database: SQL, sessions, the log on disk, the protocol and the program |
+| `crates/lemmadb/` | The database: SQL, sessions, the calls that change the files, the protocol and the program |
 | `crates/lemmadb-web/`, `crates/lemmadb-play/` | The engine, and the whole database, in a web page |
 | `site/`, `docs/` | lemmadb.com, and how to run everything |
 | `tests/`, `benchmarks/` | Comparison with PostgreSQL 18: the answers, and the speed |
@@ -28,7 +28,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | A type | `crates/lemmadb/src/sql/types.rs` |
 | Who waits for whom | `crates/lemmadb/src/tables.rs` |
 | How sessions take turns, and when a commit is durable | `crates/lemmadb/src/store.rs` |
-| The files of a database | `crates/lemmadb/src/log.rs` |
+| What goes to the files of a database, and in which order | `engine/lemma_file/src/lib.rt`, and `crates/lemmadb/src/log.rs` for the calls |
 | What `psql` and drivers see | `crates/lemmadb/src/wire.rs` |
 | The program: its words, such as `serve` and `inspect`, and its shell | `crates/lemmadb/src/main.rs` and `shell.rs` |
 | Which database a client gets | `crates/lemmadb/src/databases.rs` |
@@ -108,7 +108,8 @@ Never claim more than was checked. These are the words of [proofs/README.md](pro
 So don't write that the database is proved. The source of the engine is, against its contracts. A text that speaks of this
 says what it leaves out, too:
 
-- The SQL, the sessions, the protocol and the files around the engine are tested, and the disk is trusted.
+- The SQL, the sessions, the protocol and the calls that change the files are tested, and the disk is trusted. Which calls that
+  takes is decided in the engine.
 - What people run is made from the same source, without its contracts, by a script and by Rust's compiler. That is tested.
 - The whole program that has a verdict is `engine/lemma_restart`, a demonstration in memory. It isn't the one that people run.
 - Rattle, its checker and the checker's two kernels are a young research preview, and their authors say that they have known holes.

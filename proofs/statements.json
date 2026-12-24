@@ -1306,6 +1306,424 @@
       "statement": "pub flushed_by_next_loses : Loses flushed_by_next",
       "comment": "What the system has forgotten stays forgotten, and nothing tells the next program that a flush had failed. So its own flush says yes, and stores nothing. That's why LemmaDB writes the end of the log again at each start.",
       "under": []
+    },
+    {
+      "name": "acknowledged_rows",
+      "file": "engine/lemma_file/specs/Lemmas/CodeKeeps.antt",
+      "line": 122,
+      "statement": "pub acknowledged_rows : {Same : (old new : Db) → Type 0} {first later : Moment} {then now : Program}\n    {at folder : Folder} {was : Db} → First_by By_code first\n    → Later_by By_code Same first (Open then at) → (since : Later_by By_code Same (Open then at) (Open now folder))\n    → OneRun since → Reach was → Begins was.log then.db.log → then.base + length was.log ≤ durable_to now\n    → Later_by By_code Same (Open now folder) later → Kept_at Same was later",
+      "comment": "`StoreKeeps.acknowledged_rows`, word for word, for this program",
+      "under": []
+    },
+    {
+      "name": "acknowledged_rows",
+      "file": "engine/lemma_file/specs/Lemmas/StoreKeeps.antt",
+      "line": 718,
+      "statement": "  pub acknowledged_rows : {first later : Moment} {then now : Program} {at folder : Folder} {was : Db} → First first\n      → Later Same first (Open then at) → (since : Later Same (Open then at) (Open now folder)) → OneRun since\n      → Reach was → Begins was.log then.db.log → then.base + length was.log ≤ durable_to now\n      → Later Same (Open now folder) later → Kept_at Same was later",
+      "comment": "Somebody looks at the database, or commits. That is at `then`, and `was` is what an answer rests on: the engine as it was at that moment, or without the last commits if the answer doesn't tell of them. The program gives the answer at `now` or after it, once the disk has the log up to there. Then, whatever happens after that, nothing of `was` is missing at any later moment, and nothing is there in part: not in the engine that is open, and not in what a start recovers if a crash comes at that moment. `Store.Carries` says what that means.",
+      "under": [
+        "mod _ {Same : (old new : Db) → Type 0} where"
+      ]
+    },
+    {
+      "name": "is_in_store",
+      "file": "engine/lemma_file/specs/Lemmas/StoreLetsGo.antt",
+      "line": 107,
+      "statement": "pub is_in_store : {Same : (old new : Db) → Type 0} {first : Moment} {given : List ℕ} {there : Db} {program : Program}\n    {folder : Folder} → InMemory Same first given there program folder\n    → Later Same first (Open program folder) × (on_file given there ≡ program.db)",
+      "comment": "Whatever it does, the program of `Store` does it too, on the same files. So what is proved about that one holds of this one. And with all that was handed over in front, the engine in memory is the one of `Store`.",
+      "under": []
+    },
+    {
+      "name": "found_again",
+      "file": "engine/lemma_file/specs/Lemmas/Histories.antt",
+      "line": 343,
+      "statement": "pub found_again : {folder : Folder} {may : List Kept} {is_open : Bool} → Reached folder may is_open\n    → (found : Option (List ℕ)) → Finds folder found → AnyOf (λ it. Gives it found) may",
+      "comment": "Whatever has happened, and whatever a crash leaves now, a start finds a good head and one of the logs that it may find. After a step that has said `Done` that is only the one that was confirmed then. Whether this one has what an earlier one had is up to the program that made it (`Store`).",
+      "under": []
+    },
+    {
+      "name": "confirmed_commits",
+      "file": "engine/lemma_file/specs/Lemmas/Commits.antt",
+      "line": 42,
+      "statement": "pub confirmed_commits : {folder : Folder} {form whole : ℕ} {is_open : Bool} (ps : List (List ℕ)) → Fits ps\n    → Reached folder [ (form, whole, frames 1 ps) ] is_open → (found : Option (List ℕ)) → Finds folder found\n    → (others : List (List ℕ)) × (commits_in found ≡ ps ++ others)",
+      "comment": "Whatever has happened, and whatever a kill or a power cut leaves now: if `ps` are the commits that were confirmed, the next start finds all of them, whole and in their order. Behind them it can find others that nobody has been told of. These are the commits of the log that is there now. If a shorter one has taken the place of another, look at `StoreKeeps`.",
+      "under": []
+    },
+    {
+      "name": "takes_all",
+      "file": "engine/lemma_file/specs/Lemmas/Commits.antt",
+      "line": 125,
+      "statement": "pub takes_all : {log : List ℕ} (ps : List (List ℕ)) → Fits ps → Begins (frames 1 ps) log\n    → length (frames 1 ps) ≤ (recover log).1",
+      "comment": "`History.Start` wants the engine to take no less than what was confirmed. It never does, whatever stands behind that.",
+      "under": []
+    },
+    {
+      "name": "never_refused",
+      "file": "engine/lemma_file/specs/Lemmas/StoreKeeps.antt",
+      "line": 732,
+      "statement": "  pub never_refused : {own : ℕ} {first : Moment} {may : List Kept} {before after : Folder} {file : File} {seen : List ℕ}\n      {outcome : Outcome} → First first → Later Same first (Shut may before) → AllOf (λ it. it.0 ≤ own) may\n      → before.log ≡ some file → Shown file seen → Runs (starts own (some seen) (recover (log_in seen)).1) before outcome after\n      → outcome ≢ Said Refused",
+      "comment": "Whatever has happened, a start doesn't refuse the file that it finds, if no program with a larger number has made one: the head is good, and all is there that was written in one piece. One thing more can stop it. The start of another version has to give up if its engine can't use one of the commits (`Store.GivesUp`). Nothing here proves that a start never does so with a log of its own version: after a power cut a commit could be there in part, with a checksum that fits by chance. But whenever a start gives up, the log stays as it is.",
+      "under": [
+        "mod _ {Same : (old new : Db) → Type 0} where"
+      ]
+    },
+    {
+      "name": "can_start",
+      "file": "engine/lemma_file/specs/Lemmas/StoreKeeps.antt",
+      "line": 756,
+      "statement": "  pub can_start : {own : ℕ} {first : Moment} {may : List Kept} {before : Folder} {file : File} {seen : List ℕ}\n      → IsForm own → First first → Later Same first (Shut may before) → AllOf (λ it. it.0 ≤ own) may\n      → before.log ≡ some file → Shown file seen → NoneLost file.changes\n      → let (db, good) = recover (log_in seen) in ((n : ℕ) → kind own seen ≡ Lower n → length db.log < 2 ^ 64)\n      → (whole : ℕ) × Step Same (Shut may before)\n          (Open (opened own whole db) (goes_well (starts own (some seen) good) before))",
+      "comment": "And if it doesn't give up and its calls all work, it opens the database, and then the file has its number. If that was a smaller one before, the length of the log has to fit into the new head. After a flush that failed, `Store.Starts` asks for more.",
+      "under": [
+        "mod _ {Same : (old new : Db) → Type 0} where"
+      ]
+    },
+    {
+      "name": "nothing_made_up",
+      "file": "engine/lemma_file/specs/Lemmas/Commits.antt",
+      "line": 90,
+      "statement": "pub nothing_made_up : {own whole room : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} {file : File}\n    (ps : List (List ℕ)) (q : List ℕ) (qs : List (List ℕ)) → Fits ps → Fits (q ∷ qs)\n    → Reached before [ (own, whole, frames 1 ps) ] true\n    → Runs (appends (length (frames 1 ps)) room (frames (suc (length ps)) (q ∷ qs))) before outcome after\n    → after.log ≡ some file → NoneLost file.changes → Shown file seen\n    → (n : ℕ) × ((recover (log_in seen)).0 ≡ ps ++ take n (q ∷ qs))",
+      "comment": "Whatever has happened before: a program that has the commits `ps` in its log writes more of them and is killed, wherever that is. If no flush of this file has ever failed, the next start finds `ps` and the first `n` of the new ones, whole, and nothing else.",
+      "under": []
+    },
+    {
+      "name": "killed_in_start",
+      "file": "engine/lemma_file/specs/Lemmas/Commits.antt",
+      "line": 107,
+      "statement": "pub killed_in_start : {own whole good : ℕ} {seen seen' : List ℕ} {before after : Folder} {outcome : Outcome}\n    {file file' : File} (ps : List (List ℕ)) → Fits ps → take good (log_in seen) ≡ frames 1 ps\n    → kind own seen ≡ Headed whole → whole ≤ length (take good (log_in seen)) → before.log ≡ some file → Shown file seen\n    → Runs (starts own (some seen) good) before outcome after\n    → after.log ≡ some file' → NoneLost file'.changes → Shown file' seen'\n    → (seen' ≡ seen) ⊎ (recover (log_in seen') ≡ (ps, length (frames 1 ps)))",
+      "comment": "A start was killed, wherever that was. If no flush of this file has ever failed, the next one finds the same bytes, or exactly the commits that this one had kept.",
+      "under": []
+    },
+    {
+      "name": "too_few",
+      "file": "engine/lemma_file/specs/Lemmas/Starting.antt",
+      "line": 166,
+      "statement": "pub too_few : {own whole good : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome} → Says own seen whole\n    → length (take good (log_in seen)) < whole → Runs (starts own (some seen) good) before outcome after\n    → (outcome ≢ Said Done) × (after.log ≡ before.log)",
+      "comment": "If it says that more bytes were written in one piece than are good now, the start doesn't say `Done`, and leaves the file alone.",
+      "under": []
+    },
+    {
+      "name": "not_ours",
+      "file": "engine/lemma_file/specs/Lemmas/Starting.antt",
+      "line": 196,
+      "statement": "pub not_ours : {own good : ℕ} {seen : List ℕ} {before after : Folder} {outcome : Outcome}\n    → (Readable (kind own seen) → ⊥) → Runs (starts own (some seen) good) before outcome after\n    → (outcome ≡ Said Refused) × (after ≡ before)",
+      "comment": "What isn't a log that this version can read stays as it is, and the folder with it. That goes for one with a larger number too (`Heads.read_newer`).",
+      "under": []
+    },
+    {
+      "name": "refuses_only",
+      "file": "engine/lemma_file/specs/Lemmas/Starting.antt",
+      "line": 236,
+      "statement": "pub refuses_only : {own good : ℕ} {seen : List ℕ} {before after : Folder}\n    → Runs (starts own (some seen) good) before (Said Refused) after\n    → (Readable (kind own seen) → ⊥)\n      ⊎ ((whole : ℕ) × Says own seen whole × (length (take good (log_in seen)) < whole))",
+      "comment": "So it refuses only files that this version can't read, and those with fewer good bytes than their heads say.",
+      "under": []
+    },
+    {
+      "name": "start_keeps",
+      "file": "engine/lemma_file/specs/Lemmas/Starting.antt",
+      "line": 119,
+      "statement": "pub start_keeps : {own whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}\n    → IsForm own → whole < 2 ^ 64 → whole ≤ length sure → before.log ≡ some file → Safe (own, whole, sure) file\n    → Shown file seen → length sure ≤ good → Runs (starts own (some seen) good) before outcome after\n    → Holds (own, whole, sure) after × Fewer before.older after.older",
+      "comment": "However far a start gets, and however much it takes for good: what no crash took before no crash takes now.",
+      "under": []
+    },
+    {
+      "name": "start_confirms",
+      "file": "engine/lemma_file/specs/Lemmas/Starting.antt",
+      "line": 138,
+      "statement": "pub start_confirms : {own whole good : ℕ} {sure seen : List ℕ} {before after : Folder} {file : File}\n    → IsForm own → whole < 2 ^ 64 → whole ≤ length sure → before.log ≡ some file → Safe (own, whole, sure) file\n    → Shown file seen → length sure ≤ good → Enough (own, whole, take good (log_in seen)) file\n    → Runs (starts own (some seen) good) before (Said Done) after\n    → Holds (own, whole, take good (log_in seen)) after × (after.older ≡ [])",
+      "comment": "And once it says `Done`, no crash takes anything of the log that the engine got, whatever has failed before, if the disk had what the start didn't write again.",
+      "under": []
+    },
+    {
+      "name": "unknown_stays",
+      "file": "engine/lemma_file/specs/Lemmas/Commits.antt",
+      "line": 151,
+      "statement": "pub unknown_stays : {own used : ℕ} {log : List ℕ} {next : Plan} {before after : Folder} {outcome : Outcome}\n    (ps : List (List ℕ)) → Fits ps → Begins (frames 1 ps) log → used < length (frames 1 ps)\n    → Runs (unless_unknown own log used next) before outcome after\n    → (outcome ≢ Said Done) × (after.log ≡ before.log)",
+      "comment": "The engine of another version may not know what is in one of these commits. Then its start isn't `Done`, and the log stays as it is, whatever comes behind them.",
+      "under": []
+    },
+    {
+      "name": "any_engine_keeps",
+      "file": "engine/lemma_file/specs/Lemmas/Commits.antt",
+      "line": 164,
+      "statement": "pub any_engine_keeps : {own whole used : ℕ} {seen : List ℕ} {before after : Folder} {file : File} {outcome : Outcome}\n    (ps : List (List ℕ)) → Fits ps → IsForm own → whole < 2 ^ 64 → whole ≤ length (frames 1 ps)\n    → before.log ≡ some file → Safe (own, whole, frames 1 ps) file → Shown file seen\n    → Runs (unless_unknown own (log_in seen) used (starts own (some seen) used)) before outcome after\n    → Holds (own, whole, frames 1 ps) after × Fewer before.older after.older",
+      "comment": "So whatever engine a version has, and however much of the log that can use: no crash takes one of these commits after its start that took none before. This is for a version with the number that the file has. One with a smaller number refuses the file anyway.",
+      "under": []
+    },
+    {
+      "name": "replaced_whole",
+      "file": "engine/lemma_file/specs/Lemmas/Replacing.antt",
+      "line": 303,
+      "statement": "pub replaced_whole : {own : ℕ} {log : List ℕ} {before after : Folder} {outcome : Outcome}\n    → Runs (replaces own log) before outcome after\n    → (found : Option (List ℕ)) → Finds after found → Finds before found ⊎ (found ≡ some (new_file own log))",
+      "comment": "Whatever a start finds then is what it could have found before, or exactly the new file.",
+      "under": []
+    },
+    {
+      "name": "replaced_done",
+      "file": "engine/lemma_file/specs/Lemmas/Replacing.antt",
+      "line": 321,
+      "statement": "pub replaced_done : {own : ℕ} {log : List ℕ} {before after : Folder} → Runs (replaces own log) before (Said Done) after\n    → (found : Option (List ℕ)) → Finds after found → found ≡ some (new_file own log)",
+      "comment": "And after `Done` it is the new one, whatever happens.",
+      "under": []
+    },
+    {
+      "name": "renewed_whole",
+      "file": "engine/lemma_file/specs/Lemmas/Older.antt",
+      "line": 149,
+      "statement": "pub renewed_whole : {own good : ℕ} {seen log : List ℕ} {before after : Folder} {outcome : Outcome} → Anew own seen log\n    → Runs (starts own (some seen) good) before outcome after → (found : Option (List ℕ)) → Finds after found\n    → Finds before found ⊎ (found ≡ some (new_file own (take good log)))",
+      "comment": "Whatever happens to it, the next one finds what it could have found before, or exactly the new file.",
+      "under": []
+    },
+    {
+      "name": "renewed_leaves",
+      "file": "engine/lemma_file/specs/Lemmas/Older.antt",
+      "line": 163,
+      "statement": "pub renewed_leaves : {own good : ℕ} {seen log : List ℕ} {before after : Folder} {outcome : Outcome} → Anew own seen log\n    → Runs (starts own (some seen) good) before outcome after\n    → (after.log ≡ before.log) ⊎ ((file : File) × (after.log ≡ some file) × Safe (as_new own (take good log)) file)",
+      "comment": "However far it got, the file with the name `log` is the one from before, or a new one from which no crash takes the log. The next start does the same again with the first of them, and goes on from the second.",
+      "under": []
+    },
+    {
+      "name": "renewed_done",
+      "file": "engine/lemma_file/specs/Lemmas/Older.antt",
+      "line": 184,
+      "statement": "pub renewed_done : {own good : ℕ} {seen log : List ℕ} {before after : Folder} → Anew own seen log\n    → Runs (starts own (some seen) good) before (Said Done) after → (found : Option (List ℕ)) → Finds after found\n    → found ≡ some (new_file own (take good log))",
+      "comment": "So from `Done` on the next start finds only the new one, whatever happens.",
+      "under": []
+    },
+    {
+      "name": "read_back",
+      "file": "engine/lemma_file/specs/Lemmas/Heads.antt",
+      "line": 71,
+      "statement": "pub read_back : (own whole : ℕ) (rest : List ℕ) → IsForm own → whole < 2 ^ 64\n    → kind own (head own whole ++ rest) ≡ Headed whole",
+      "comment": "The program's own files,",
+      "under": []
+    },
+    {
+      "name": "one_byte_changed",
+      "file": "engine/lemma_file/specs/Lemmas/Heads.antt",
+      "line": 278,
+      "statement": "pub one_byte_changed : (own form whole : ℕ) (front back rest : List ℕ) (x y : ℕ) → IsForm own → IsForm form\n    → whole < 2 ^ 64 → x ≢ y → head form whole ≡ front ++ x ∷ back\n    → let file = (front ++ y ∷ back) ++ rest in\n      (kind own file ≢ Old) × ((n : ℕ) → kind own file ≢ Headed n) × ((n : ℕ) → kind own file ≢ Lower n)",
+      "comment": "One byte of a head is another one. Then no start takes the file for a log, neither with a head nor without, whatever numbers the program and the file have.",
+      "under": []
+    },
+    {
+      "name": "damaged_head",
+      "file": "engine/lemma_file/specs/Lemmas/Heads.antt",
+      "line": 329,
+      "statement": "pub damaged_head : (own form whole : ℕ) (front back rest : List ℕ) (x y : ℕ) → IsForm own → IsForm form → form ≤ own\n    → whole < 2 ^ 64 → x ≢ y → head form whole ≡ front ++ x ∷ back → 8 ≤ length front\n    → kind own ((front ++ y ∷ back) ++ rest) ≡ Damaged",
+      "comment": "One of the bytes behind `LemmaDB1` is another one.",
+      "under": []
+    },
+    {
+      "name": "part_of_a_head",
+      "file": "engine/lemma_file/specs/Lemmas/Heads.antt",
+      "line": 357,
+      "statement": "pub part_of_a_head : (own form whole n : ℕ) → 0x31 ≤ form → form ≤ own → 0 < n → n < HEAD\n    → kind own (take n (head form whole)) ≡ Damaged",
+      "comment": "A part of a head is there and no more. The file gets its name with the whole head in it, so no crash leaves this.",
+      "under": []
+    },
+    {
+      "name": "nothing_in_it",
+      "file": "engine/lemma_file/specs/Lemmas/Heads.antt",
+      "line": 399,
+      "statement": "pub nothing_in_it : (own : ℕ) → kind own [] ≡ NoBytes",
+      "comment": "A file with nothing in it is neither an old log nor a new database.",
+      "under": []
+    },
+    {
+      "name": "zeros_are",
+      "file": "engine/lemma_file/specs/Lemmas/Heads.antt",
+      "line": 403,
+      "statement": "pub zeros_are : (own n : ℕ) → kind own (replicate (suc n) 0) ≡ Zeros",
+      "comment": "Zeros and nothing else, which some systems leave of a file after a power cut",
+      "under": []
+    },
+    {
+      "name": "no_false_alarm",
+      "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt",
+      "line": 448,
+      "statement": "pub no_false_alarm : {it : Listing} {stage : Stage} → Has_been it stage → looks_lost (shown it) ≡ false",
+      "comment": "No crash makes a folder look as if its log was lost. So no start refuses one for that which nobody else has touched.",
+      "under": []
+    },
+    {
+      "name": "all_there",
+      "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt",
+      "line": 476,
+      "statement": "pub all_there : {it : Listing} {stage : Stage} → Has_been it stage → stage ≢ Untried → shown it ≡ in_use",
+      "comment": "Once a start has said `Done`, there are a log and a `lock` from then on and no `log.first`, also after a crash.",
+      "under": []
+    },
+    {
+      "name": "loss_is_noticed",
+      "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt",
+      "line": 486,
+      "statement": "pub loss_is_noticed : {it : Listing} {stage : Stage} → Has_been it stage → stage ≢ Untried → (own : ℕ) (seen : List ℕ)\n    (good : ℕ) → start own (record (shown it) { log = false }) seen good ≡ enters true (End Refused)",
+      "comment": "So if somebody takes the log away, the next start refuses the folder,",
+      "under": []
+    },
+    {
+      "name": "stays_lost",
+      "file": "engine/lemma_file/specs/Lemmas/NamesTell.antt",
+      "line": 492,
+      "statement": "pub stays_lost : {it after : Listing} {outcome : Outcome} (own : ℕ) (seen : List ℕ) (good : ℕ)\n    → looks_lost (shown it) ≡ true → Goes (start own (shown it) seen good) it outcome after\n    → (outcome ≢ Said Done) × (after ≡ it)",
+      "comment": "and leaves it as it is. So each one after that refuses it too.",
+      "under": []
+    },
+    {
+      "name": "reads_what_is_kept",
+      "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt",
+      "line": 558,
+      "statement": "    pub reads_what_is_kept : {now : Serving} → Can_be Same Reads now\n        → ((t : ℕ) → Reads t → t < length now.seen.tables\n            → scan now.reader t now.program.db ≡ some (table_of now.seen t).1)\n          × ((later : Moment) → Later Same (Open now.program now.folder) later → Kept_at Same now.seen later)",
+      "comment": "A statement that only reads uses the first reader and gives its answer at once. It shows every table that was there in `seen` as it was committed then, all of them at the same moment. And whatever happens after that, nothing of `seen` is missing at any later moment: not in the engine that is open, and not in what a start recovers if a crash comes at that moment.",
+      "under": [
+        "mod _ {Reads : ℕ → Type 0} where",
+        "  mod _ {Same : (old new : Db) → Type 0} where"
+      ]
+    },
+    {
+      "name": "told_is_kept",
+      "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt",
+      "line": 570,
+      "statement": "    pub told_is_kept : {was : Db} {then told : Serving} {later : Moment} → Can_be Same Reads then → Reach was\n        → Begins was.log then.program.db.log → Served Same Reads then told\n        → then.program.base + length was.log ≤ durable told → Later Same (Open told.program told.folder) later\n        → Kept_at Same was later",
+      "comment": "Somebody looks at the database at `then`, or commits, and `was` is what the answer rests on. It goes out at `told` or after it, once `durable` has come that far. Then nothing of `was` is missing at any later moment.",
+      "under": [
+        "mod _ {Reads : ℕ → Type 0} where",
+        "  mod _ {Same : (old new : Db) → Type 0} where"
+      ]
+    },
+    {
+      "name": "told_is_shown",
+      "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt",
+      "line": 583,
+      "statement": "    pub told_is_shown : {was : Db} {then told now : Serving} → Can_be Same Reads then → Reach was\n        → Begins was.log then.program.db.log → Served Same Reads then told\n        → then.program.base + length was.log ≤ durable told → Afterwards Same Reads told now → Carries Same was now.seen",
+      "comment": "And nothing of it is missing for anybody who only reads then: in the same run of the program, or after a crash. So whoever has committed sees that with the next SELECT, and so does everybody who has heard of it.",
+      "under": [
+        "mod _ {Reads : ℕ → Type 0} where",
+        "  mod _ {Same : (old new : Db) → Type 0} where"
+      ]
+    },
+    {
+      "name": "from_one_moment",
+      "file": "engine/lemma_file/specs/Lemmas/ReadersSee.antt",
+      "line": 710,
+      "statement": "    pub from_one_moment : {Says : Type 0} {Holds : Says → Db → Type 0} {was : Db} {first now : Serving} {said : List Says}\n        → Can_be Same Reads first → Reach was → Begins was.log first.program.db.log\n        → Told Same Reads Holds was first said now\n        → (one : Db) × AllOf (λ it. Holds it one) said\n          × ((later : Moment) → Later Same (Open now.program now.folder) later → Kept_at Same one later)",
+      "comment": "Somebody looks again and again with the snapshot that was taken at `first`, and is answered as `Told` says. Then all the answers are true of one moment, `one`, and whatever happens after the last of them, nothing of that moment is missing at any later one: not in the engine that is open, and not in what a start recovers after a crash.",
+      "under": [
+        "mod _ {Reads : ℕ → Type 0} where",
+        "  mod _ {Same : (old new : Db) → Type 0} where"
+      ]
+    },
+    {
+      "name": "unmarked_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 301,
+      "statement": "pub unmarked_loses : Loses first_start (unmarked 0 [ 5, 0 ]) [ (TODAY, 0, [ 5, 0 ]) ] [ (TODAY, 0, []) ]",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "marked_later_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 312,
+      "statement": "pub marked_later_loses : Loses first_start (marked_later 0 [ 5, 0 ]) [ (TODAY, 0, [ 5, 0 ]) ] [ (TODAY, 0, []) ]",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "unflushed_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 321,
+      "statement": "pub unflushed_loses : Loses first_start (unflushed 0 [ 5 ]) [ (TODAY, 0, [ 5 ]) ] [ (TODAY, 0, []) ]",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "flushed_twice_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 333,
+      "statement": "pub flushed_twice_loses : Loses first_start (flushed_twice 0 [ 5 ]) [ (TODAY, 0, [ 5 ]) ] [ (TODAY, 0, []) ]",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "too_little_again_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 369,
+      "statement": "pub too_little_again_loses :\n    Loses (unsure [ 5, 6 ]) (opens TODAY true (written_again 1 0 [ 5, 6 ] [])) [ (TODAY, 0, [ 5, 6 ]) ] [ (TODAY, 0, []) ]",
+      "comment": "If the start writes too little of it again, a power cut takes the rest, though the start has said `Done` and somebody may have read this commit since. Here one write can have only one byte, but the commit had two.",
+      "under": []
+    },
+    {
+      "name": "takes_less_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 385,
+      "statement": "pub takes_less_loses : Loses one_byte (starts TODAY (some (head TODAY 0 ++ [ 5, MARK ])) 0) [ (TODAY, 0, [ 5 ]) ] [ (TODAY, 0, [ 5 ]) ]",
+      "comment": "A log was confirmed, and the engine takes less of it for good. The start cuts the rest off and says `Done`, and only the file `log.cut-1` has it then, which no start reads. That would happen to a commit which this version of the engine doesn't know. So the program refuses if there is a whole one that the engine can't use (`Steps.unless_unknown`), and `Commits.any_engine_keeps` says that this is enough.",
+      "under": []
+    },
+    {
+      "name": "renamed_early_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 398,
+      "statement": "pub renamed_early_loses : Loses one_byte (renamed_early [ 7 ]) [ (TODAY, 1, [ 7 ]) ] ((TODAY, 1, [ 7 ]) ∷ (TODAY, 0, [ 5 ]) ∷ [])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "not_named_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 407,
+      "statement": "pub not_named_loses : Loses one_byte (not_named [ 7 ]) [ (TODAY, 1, [ 7 ]) ] ((TODAY, 1, [ 7 ]) ∷ (TODAY, 0, [ 5 ]) ∷ [])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "not_named_again_loses",
+      "file": "engine/lemma_file/specs/Lemmas/Needed.antt",
+      "line": 424,
+      "statement": "pub not_named_again_loses :\n    Loses just_renamed (not_named_again 1 [ 7 ]) [ (TODAY, 1, [ 7 ]) ] ((TODAY, 1, [ 7 ]) ∷ (TODAY, 0, [ 5 ]) ∷ [])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "too_early_loses",
+      "file": "engine/lemma_file/specs/Lemmas/StoreNeeded.antt",
+      "line": 99,
+      "statement": "pub too_early_loses : (then now : Program) × (at folder : Folder) × Later Never nothing (Open then at)\n    × Later Never (Open then at) (Open now folder)\n    × (committed then.db ≡ [ (1, []) ]) × (committed now.db ≡ [])",
+      "comment": "It tells somebody of a table before the disk has it. No crash is needed: it ends, and the next start finds none.",
+      "under": []
+    },
+    {
+      "name": "careless_loses",
+      "file": "engine/lemma_file/specs/Lemmas/StoreNeeded.antt",
+      "line": 124,
+      "statement": "pub careless_loses : (now later : Program) × (at folder : Folder) × Later Careless nothing (Open now at)\n    × Later Careless (Open now at) (Open later folder) × (now.sure ≡ now.db.log)\n    × (committed now.db ≡ [ (1, []) ]) × (committed later.db ≡ [])",
+      "comment": "It has a table on the disk, and somebody knows of it. Then an empty log takes the place of the one with the table, and everything is gone. `acknowledged_rows` holds for this program too: all that it says of a shorter log is that it was `Same`. So whatever stands for that has to be right.",
+      "under": []
+    },
+    {
+      "name": "used_too_early_loses",
+      "file": "engine/lemma_file/specs/Lemmas/ReadersNeeded.antt",
+      "line": 220,
+      "statement": "pub used_too_early_loses : (before : Serving) × Can_be Never First_table before\n    × Loses (flush_ends before.program.db (flush_begins before))",
+      "comment": "The readers change places when a flush begins, and not when it is over.",
+      "under": []
+    },
+    {
+      "name": "snapshot_too_late_loses",
+      "file": "engine/lemma_file/specs/Lemmas/ReadersNeeded.antt",
+      "line": 266,
+      "statement": "pub snapshot_too_late_loses : (before : Serving) × Can_be Never First_table before\n    × Loses (flush_ends with_table.program.db (works (hold before.other true before.program.db).0 before))",
+      "comment": "The other reader takes its snapshot when the flush is over, and not when it begins.",
+      "under": []
+    },
+    {
+      "name": "compares_with_one_loses",
+      "file": "engine/lemma_file/specs/Lemmas/ReadersNeeded.antt",
+      "line": 354,
+      "statement": "pub compares_with_one_loses : Can_be Never First_table taken × Served Never First_table taken two_there\n    × (Has_there 1 none taken.program.db × Has_there 1 none taken.seen)\n    × (Has_there 2 (some row) taken.program.db × Has_there 2 (some row) two_there.seen)\n    × ((later : Program) × (after : Folder) × Later Never (Open two_there.program two_there.folder) (Open later after)\n      × Has_there 1 (some row) later.db)",
+      "comment": "Another program looks only at the first reader, also while a flush is under way. A transaction looks twice with one snapshot. It finds no row 1, and the first reader has none either, so that answer goes out at once. Then the flush is over. It finds a row 2, and the first reader has that now too. So this one goes out at once as well. The program ends, and the next start finds both rows. The two answers were true together only after a commit that is lost now.",
+      "under": []
     }
   ]
 }
