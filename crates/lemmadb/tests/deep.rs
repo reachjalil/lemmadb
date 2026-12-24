@@ -79,7 +79,7 @@ fn long_lists_are_read_soon() {
         (format!("CREATE INDEX ON t ({names})"), "cannot use more than 32 columns in an index"),
         (format!("CREATE TABLE wide ({columns}, PRIMARY KEY ({names}))"), "tables can have at most 1600 columns"),
         (format!("SELECT a FROM t WHERE {}", vec!["(a = 1 OR a = 2) AND a < 9"; 50_000].join(" AND ")), "SELECT 1"),
-        (format!("SET {} = 1", vec!["a"; 2_000_000].join(".")), "unrecognized configuration parameter"),
+        (format!("SET {} = 1", vec!["a"; 2_000_000].join(".")), "a session can't keep more than 1 MiB in settings"),
     ];
     for (sql, expected) in lists {
         let answer = within_a_minute(move || {

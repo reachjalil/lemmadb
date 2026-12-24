@@ -634,52 +634,59 @@ impl Parser<'_> {
 
     fn set(&mut self) -> Parsed<Statement> {
         self.expect("set")?;
-        let default = self.eat("session characteristics as");
-        if !default && self.is("local") {
-            return self.refuse("SET LOCAL");
+        let is_local = !self.is_setting() && self.eat("local");
+        if is_local && self.is("session characteristics") {
+            return self.refuse("SET LOCAL SESSION CHARACTERISTICS");
         }
-        if !self.is("session authorization") {
+        let default = self.eat("session characteristics as");
+        if !is_local && !self.is_setting() && !self.is("session authorization") {
             self.eat("session");
         }
-        self.without("constraints|schema")?;
-        if let Some(set) = self.set_user()? {
-            return Ok(set);
+        if !self.is_setting() {
+            self.without("constraints|schema")?;
+            if default || self.is("transaction") {
+                self.expect("transaction")?;
+                let modes = self.modes()?;
+                return if modes.is_empty() { Err(self.unexpected()) } else { Ok(Statement::SetModes(modes, default)) };
+            }
+            if let Some((name, value)) = self.set_without_sign()? {
+                return Ok(Statement::Set(name, value.map(|value| vec![value]), is_local));
+            }
         }
-        if default || self.is("transaction") {
-            self.expect("transaction")?;
-            let modes = self.modes()?;
-            return if modes.is_empty() { Err(self.unexpected()) } else { Ok(Statement::SetModes(modes, default)) };
-        }
-        // These two have no sign between the name and the value.
-        let special = self.is("names|time zone");
-        let name = self.setting_name(&[("names", "client_encoding"), ("time zone", "timezone")])?;
-        if !special {
-            self.expect("=|to")?;
-        }
-        if self.eat("default") || special && self.eat("local") {
-            return Ok(Statement::Set(name, None));
-        }
-        let values = match special {
-            true if self.eat("interval") => vec![self.distance()?],
-            true => vec![self.setting()?],
-            false => self.list(Self::setting)?,
-        };
-        Ok(Statement::Set(name, Some(values)))
+        let name = self.setting_name(&[])?;
+        self.without("from current")?;
+        self.expect("=|to")?;
+        let values = if self.eat("default") { None } else { Some(self.list(Self::setting)?) };
+        Ok(Statement::Set(name, values, is_local))
     }
 
-    /// `SET ROLE postgres` and `SET SESSION AUTHORIZATION postgres`, which have no sign in front of the name
-    fn set_user(&mut self) -> Parsed<Option<Statement>> {
+    /// Whether the next word is a setting or the first part of its name, whatever else it can mean behind SET
+    fn is_setting(&self) -> bool {
+        let next = self.word(1);
+        matches!((next.kind, &next.text[..]), (Kind::Sign, "=" | ".") | (Kind::Word, "to"))
+    }
+
+    /// What SET takes without a sign between the name and the value, such as `TIME ZONE 'UTC'` or `ROLE postgres`
+    fn set_without_sign(&mut self) -> Parsed<Option<(Name, Option<String>)>> {
         let at = self.at();
-        let is_role = !self.is("role =|role to") && self.eat("role");
-        if !is_role && !self.eat("session authorization") {
-            return Ok(None);
-        }
-        let name = Name::new(if is_role { "role" } else { "session_authorization" }, at);
-        if !is_role && self.eat("default") {
-            return Ok(Some(Statement::Set(name, None)));
-        }
-        let role = if self.word(0).kind == Kind::Text { self.setting()? } else { self.name()?.text };
-        Ok(Some(Statement::Set(name, Some(vec![role]))))
+        let special = [
+            ("names", "client_encoding"),
+            ("time zone", "timezone"),
+            ("role", "role"),
+            ("session authorization", "session_authorization"),
+        ];
+        let Some((words, name)) = special.into_iter().find(|it| self.eat(it.0)) else { return Ok(None) };
+        let is_zone = words == "time zone";
+        let value = if words != "role" && self.eat("default") || is_zone && self.eat("local") {
+            None
+        } else if is_zone && self.eat("interval") {
+            Some(self.distance()?)
+        } else if is_zone || words == "names" || self.word(0).kind == Kind::Text {
+            Some(self.setting()?)
+        } else {
+            Some(self.name()?.text)
+        };
+        Ok(Some((Name::new(name, at), value)))
     }
 
     /// How far a time zone is ahead of UTC, as in `INTERVAL '+05:30' HOUR TO MINUTE`
@@ -693,7 +700,7 @@ impl Parser<'_> {
         Ok(Zone::ahead_by(&text).ok_or_else(unknown)?)
     }
 
-    /// The name of a setting, such as `work_mem` or `app.user`. Some have other words here, which `renamed` lists.
+    /// The name of a setting, such as `work_mem` or `shop.customer`. Some have other words here, which `renamed` lists.
     fn setting_name(&mut self, renamed: &[(&str, &str)]) -> Parsed<Name> {
         let at = self.at();
         if let Some((_, name)) = renamed.iter().find(|(phrase, _)| self.eat(phrase)) {
@@ -709,7 +716,8 @@ impl Parser<'_> {
 
     /// A value of a setting: a number, a literal or a word
     fn setting(&mut self) -> Parsed<String> {
-        let sign = if self.word(1).kind == Kind::Number && self.eat("-") { "-" } else { "" };
+        let is_signed = self.word(1).kind == Kind::Number && !self.eat("+");
+        let sign = if is_signed && self.eat("-") { "-" } else { "" };
         let word = self.word(0);
         let is_word = self.is_name(Class::Function) || self.is("on|true|false");
         if !is_word && !matches!(word.kind, Kind::Number | Kind::Text) {
@@ -896,7 +904,7 @@ impl Parser<'_> {
             return Ok(Statement::Database(name, DatabaseAction::RenameTo(self.name()?)));
         }
         let start = self.next;
-        if let Statement::Set(setting, Some(values)) = self.set()?
+        if let Statement::Set(setting, Some(values), false) = self.set()?
             && setting.text == "timezone"
             && matches!(&*values.join(",").to_ascii_lowercase(), "utc" | "etc/utc")
         {

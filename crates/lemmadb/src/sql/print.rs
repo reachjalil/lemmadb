@@ -137,10 +137,11 @@ impl Display for Statement {
             Statement::Execute(name, args) => write!(out, "EXECUTE {name}{}", tuple(args)),
             Statement::Vacuum(tables) if tables.is_empty() => out.write_str("VACUUM"),
             Statement::Vacuum(tables) => write!(out, "VACUUM {}", list(tables)),
-            Statement::Set(name, Some(values)) => {
-                write!(out, "SET {name} = {}", list(&values.iter().map(|value| literal(value)).collect::<Vec<_>>()))
+            Statement::Set(name, values, is_local) => {
+                write!(out, "SET {}{name} ", when(*is_local, "LOCAL "))?;
+                let Some(values) = values else { return out.write_str("TO DEFAULT") };
+                write!(out, "= {}", list(&values.iter().map(|value| literal(value)).collect::<Vec<_>>()))
             }
-            Statement::Set(name, None) => write!(out, "SET {name} TO DEFAULT"),
             Statement::Reset(None) => out.write_str("RESET ALL"),
             Statement::Reset(Some(name)) => write!(out, "RESET {name}"),
             Statement::Show(name) => write!(out, "SHOW {name}"),

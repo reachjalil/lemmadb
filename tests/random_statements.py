@@ -90,6 +90,9 @@ SETTINGS = {
     "default_transaction_read_only": ["on", "'No'", "DEFAULT"],
     "transaction_read_only": ["on", "off"],
     "role": ["postgres", "'none'", "other"],
+    # Nobody knows these two before the first SET.
+    "shop.customer": ["7", "'it''s'", "Ada", "DEFAULT"],
+    "shop.town": ["''", "'é \"x\"'", "DEFAULT"],
 }
 # Questions about all tables, as tools ask them
 CATALOG = [
@@ -227,7 +230,7 @@ class Writer:
         if self.can_ask and self.some(0.04):
             return self.subquery([kind], one=True)
         if self.can_ask and kind == "text" and self.some(0.04):
-            return f"current_setting('{self.rng.choice(list(SETTINGS))}')"
+            return f"current_setting('{self.rng.choice(list(SETTINGS))}', true)"
         return name if name and self.some(0.8) else self.literal(kind)
 
     def readable(self):
@@ -1573,10 +1576,12 @@ class Writer:
         name = self.rng.choice(list(SETTINGS))
         value = self.rng.choice(SETTINGS[name])
         text = "NULL" if value == "DEFAULT" else value if value[0] == "'" else f"'{value}'"
-        ways = [f"SHOW {name}", f"RESET {name}", f"SET {name} TO {value}", "SELECT current_schema()",
-                f"SELECT current_setting('{name}'), set_config('{name}', {text}, false), current_setting('{name}')",
-                f"SELECT set_config('{name}', {text}, false), (SELECT current_setting('{name}', true))",
+        local, is_local = self.rng.choice([("", "false"), ("LOCAL ", "true")])
+        ways = [f"SHOW {name}", f"RESET {name}", *[f"SET {local}{name} TO {value}"] * 3, "SELECT current_schema()", "RESET ALL",
+                f"SELECT current_setting('{name}'), set_config('{name}', {text}, {is_local}), current_setting('{name}')",
+                f"SELECT set_config('{name}', {text}, {is_local}), (SELECT current_setting('{name}', true))",
                 f"SELECT (SELECT set_config('{name}', {text}, NULL)) FROM generate_series(1, {self.rng.randint(0, 2)})",
+                f"SELECT current_setting('{name}', true) IS NULL", f"SELECT set_config('{name}', {text}, {is_local})",
                 "CREATE SCHEMA IF NOT EXISTS public", "DROP SCHEMA IF EXISTS other CASCADE", "DROP SCHEMA other",
                 self.misspelled()]
         return Step(self.rng.choice(ways))
@@ -1712,7 +1717,7 @@ class Writer:
                 is_open, self.prepared = False, []
             elif choice < 0.22 and self.prepared:
                 steps.append(self.execute_again())
-            elif choice < 0.22:
+            elif choice < 0.22 or is_open and self.some(0.06):
                 steps.append(self.aside())
             elif choice < 0.23:
                 steps += self.hidden()

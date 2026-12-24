@@ -355,7 +355,7 @@ impl Connection {
             // If it isn't there, that is an error once this runs.
             self.statements.get(&name.text).and_then(|named| Some(named.columns()?.to_vec()))
         } else {
-            settings::columns(&statement).transpose()?
+            self.settings.columns(&statement).transpose()?
         };
         context.check_params()?;
         Ok(Prepared { literals: context.literals, statement, params: context.params, columns, seen })
@@ -483,7 +483,7 @@ impl Connection {
 
     /// A setting that the client asks for as it connects. RESET goes back to this one.
     pub fn configure(&mut self, name: &str, value: &str) -> Result<(), Error> {
-        self.set(name, Some(value))?;
+        self.set(name, Some(value), false)?;
         Arc::make_mut(&mut self.settings).keep();
         Ok(())
     }
@@ -551,14 +551,17 @@ impl Connection {
                 modes.iter().try_for_each(|mode| settings.set_default(*mode))?;
                 tagged("SET", None)
             }
-            Statement::Set(name, values) => {
+            Statement::Set(name, values, is_local) => {
+                if *is_local && is_alone {
+                    self.tell(vec![Error::new("25P01", "SET LOCAL can only be used in transaction blocks")]);
+                }
                 let value = values.as_ref().map(|values| settings::joined(&name.text, values)).transpose()?;
-                self.set(&name.text, value.as_deref())?;
+                self.set(&name.text, value.as_deref(), *is_local)?;
                 tagged("SET", None)
             }
             Statement::Reset(name) => {
                 match name {
-                    Some(name) => self.set(&name.text, None)?,
+                    Some(name) => self.set(&name.text, None, false)?,
                     None => Arc::make_mut(&mut self.settings).reset(false),
                 }
                 tagged("RESET", None)
@@ -711,10 +714,10 @@ impl Connection {
         }
     }
 
-    fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
+    fn set(&mut self, name: &str, value: Option<&str>, is_local: bool) -> Result<(), Error> {
         match settings::mode(name, value)? {
             Some(mode) => self.set_mode(mode),
-            None => Arc::make_mut(&mut self.settings).set(name, value),
+            None => Arc::make_mut(&mut self.settings).set(name, value, is_local),
         }
     }
 
@@ -757,9 +760,17 @@ impl Connection {
         Ok(tagged(if is_commit { "COMMIT" } else { "ROLLBACK" }, notice))
     }
 
-    fn commit(&mut self) -> Result<(), Error> {
+    /// From here on no transaction is open, and what a SET LOCAL has set is over.
+    fn leave(&mut self) {
         self.state = State::Idle;
         self.savepoints.end();
+        if self.settings.has_local() {
+            Arc::make_mut(&mut self.settings).end_local();
+        }
+    }
+
+    fn commit(&mut self) -> Result<(), Error> {
+        self.leave();
         let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let turn = store.enter()?;
@@ -778,7 +789,7 @@ impl Connection {
         turn.answer()?;
         self.unlock(0)?;
         if outcome != Outcome::Done {
-            self.settings = self.before.clone();
+            self.settings = self.settings.back_to(&self.before);
             return Err(run::too_large());
         }
         self.shorten(is_due);
@@ -795,10 +806,9 @@ impl Connection {
     /// Ends the transaction without its changes. An error says that the disk doesn't have the numbers that it has taken.
     fn rollback(&mut self) -> Result<(), Error> {
         if self.state != State::Idle {
-            self.settings = self.before.clone();
+            self.settings = self.settings.back_to(&self.before);
         }
-        self.state = State::Idle;
-        self.savepoints.end();
+        self.leave();
         let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let mut turn = store.enter()?;
@@ -917,9 +927,10 @@ impl Connection {
         (self.locks, self.has_locks) = (locks.count.get(), self.has_locks || locks.at.is_some());
         notices.extend(locks.notices());
         let wanted = locks.wanted.into_inner();
+        let settings = context.settings.into_inner();
         // EXPLAIN runs a query too, but only to say how.
-        if answer.is_ok() && !matches!(statement, Statement::Explain(_)) {
-            self.settings = context.settings.into_inner();
+        if !matches!(statement, Statement::Explain(_)) {
+            self.settings = if answer.is_ok() { settings } else { settings.back_to(&self.settings) };
         }
         // An answer has them already, and an error leaves them.
         self.tell(notices);
@@ -927,7 +938,7 @@ impl Connection {
             // All that it has seen was durable before, except for what a plan rests on.
             turn.answer()?;
         } else if answer.is_ok() && call.is_last && self.state == State::Implicit && wanted.is_empty() {
-            self.state = State::Idle;
+            self.leave();
             turn.leave_others()?;
             self.close(&store, turn, transaction)?;
         } else {

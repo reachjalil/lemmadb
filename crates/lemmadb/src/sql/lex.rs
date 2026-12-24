@@ -167,11 +167,11 @@ fn is_space(byte: u8) -> bool {
 }
 
 /// PostgreSQL takes every character outside of ASCII as a letter.
-fn starts_name(byte: u8) -> bool {
+pub fn starts_name(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80
 }
 
-fn is_in_name(byte: u8) -> bool {
+pub fn is_in_name(byte: u8) -> bool {
     starts_name(byte) || byte.is_ascii_digit() || byte == b'$'
 }
 

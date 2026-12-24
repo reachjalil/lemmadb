@@ -963,11 +963,17 @@ impl Work<'_> {
     pub fn looked_up(&self, value: &Value, from: Type, to: Type) -> Result<Value, Error> {
         let number = match value {
             Value::Null => return Ok(Value::Null),
+            Value::Text(text) if to.element().is_some() && from.element().is_none() => {
+                let texts = Type::Text.array();
+                return self.looked_up(&texts.parse(check_text(text)?)?, texts, to);
+            }
             _ if to.element().is_some() => {
                 let (from, to) = (from.each(), to.each());
                 return Ok(Array::of(value).map(|entry| self.looked_up(entry, from, to))?.keep(to));
             }
-            Value::Int(number) => *number as u32,
+            // A bigint has to fit, while a negative integer has the bits of a large number.
+            Value::Int(it) if from == Type::Int8 => number(&Type::Oid.fits(Value::Int(*it))?) as u32,
+            Value::Int(it) => *it as u32,
             Value::Text(kept) if from.is_reg() => number_in(kept),
             Value::Text(text) => self.number_of(check_text(text)?, to)?,
             Value::Flag(_) => return Err(internal("a boolean can't be a number")),
