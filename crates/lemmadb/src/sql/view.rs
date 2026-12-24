@@ -208,6 +208,10 @@ impl Work<'_> {
         let (views, is_public) = (&mut self.context.views, schema == "public");
         if views.is_reading() && is_public {
             source.columns.truncate(names);
+            // A key that came later says nothing about the columns that the view knows.
+            if source.key.iter().any(|column| *column >= names) {
+                source.key.clear();
+            }
         }
         if let Some(entries) = &mut views.entries {
             let columns =

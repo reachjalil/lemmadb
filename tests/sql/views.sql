@@ -248,6 +248,20 @@ CREATE VIEW one_name AS SELECT public.near.id FROM far AS near;
 CREATE VIEW one_name AS SELECT public.far.* FROM near;
 DROP TABLE near, far CASCADE;
 
+-- A key on a column that came later
+CREATE TABLE grown (a int, b int);
+INSERT INTO grown VALUES (1, 2), (1, 3), (2, 4);
+CREATE VIEW counted AS SELECT a, count(*) FROM grown GROUP BY a;
+ALTER TABLE grown ADD id serial PRIMARY KEY;
+SELECT * FROM counted ORDER BY a;
+CREATE VIEW by_key AS SELECT id, a, b, count(*) FROM grown GROUP BY id;
+SELECT * FROM by_key ORDER BY id;
+ALTER TABLE grown DROP CONSTRAINT grown_pkey;
+ALTER TABLE grown DROP CONSTRAINT grown_pkey CASCADE;
+ALTER TABLE grown ADD PRIMARY KEY (id, b);
+SELECT * FROM counted ORDER BY a;
+DROP TABLE grown CASCADE;
+
 -- Nobody writes to these.
 CREATE VIEW v1 AS SELECT DISTINCT id FROM t;
 CREATE VIEW v2 AS SELECT id, count(*) FROM t GROUP BY id;
