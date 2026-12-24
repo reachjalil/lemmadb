@@ -1384,26 +1384,30 @@ class Writer:
             words += f"{self.order(len(here), everything=True)[0]} LIMIT {self.rng.randint(1, 2)}"
         return f"LATERAL (SELECT *{words}) {alias}", table.columns
 
+    def giving(self, most=2):
+        """A function that gives rows, and the types of its columns"""
+        rng = self.rng
+        if self.some(0.45):
+            return f"generate_series({rng.randint(0, 2)}, {self.atom('integer')} % 5)", ["integer"]
+        if self.some(0.25):
+            # It has no end if the first one is infinite.
+            kind = rng.choice(TIMES[1:3])
+            first = rng.choice([value for value in VALUES[kind] if "infinity" not in value])
+            first, step = f"'{first}'::{kind}", f"interval '{rng.choice(['1 day', '1 mon', '-1 year', '90 min'])}'"
+            return f"generate_series({first}, {first} + {rng.randint(-1, 3)} * {step}, {step})", [kind]
+        if self.some(0.8):
+            arrays = rng.choices(ARRAYS, k=rng.choice([1, 1, most]))
+            return f"unnest({', '.join(self.safe(array, 1) for array in arrays)})", [kind[:-2] for kind in arrays]
+        return f"generate_subscripts({self.safe(rng.choice(ARRAYS), 1)}, {rng.randint(1, 2)})", ["integer"]
+
     def function(self, alias):
         """A function in FROM, which can use what stands on its left"""
-        rng = self.rng
-        kinds = [rng.choice(["integer", "bigint", "numeric", "text", "date", "boolean"])]
-        text = f"coalesce({self.safe(kinds[0], 1)}, {self.literal(kinds[0])})"
-        if self.some(0.4):
-            text, kinds = f"generate_series({rng.randint(0, 2)}, {self.atom('integer')} % 5)", ["integer"]
-        elif self.some(0.2):
-            # It has no end if the first one is infinite.
-            kinds = [rng.choice(TIMES[1:3])]
-            first = rng.choice([value for value in VALUES[kinds[0]] if "infinity" not in value])
-            first, step = f"'{first}'::{kinds[0]}", f"interval '{rng.choice(['1 day', '1 mon', '-1 year', '90 min'])}'"
-            text = f"generate_series({first}, {first} + {rng.randint(-1, 3)} * {step}, {step})"
-        elif self.some(0.6):
-            arrays = rng.choices(ARRAYS, k=rng.choice([1, 1, 2]))
-            text, kinds = f"unnest({', '.join(self.safe(array, 1) for array in arrays)})", [kind[:-2] for kind in arrays]
-        elif self.some(0.3):
-            text, kinds = f"generate_subscripts({self.safe(rng.choice(ARRAYS), 1)}, {rng.randint(1, 2)})", ["integer"]
-        elif self.some(0.4):
+        if self.some(0.05):
             return self.parts(alias)
+        kinds = [self.rng.choice(["integer", "bigint", "numeric", "text", "date", "boolean"])]
+        text = f"coalesce({self.safe(kinds[0], 1)}, {self.literal(kinds[0])})"
+        if self.some(0.9):
+            text, kinds = self.giving()
         columns = [(alias, kinds[0])]
         if len(kinds) > 1 or self.some(0.3):
             columns = list(zip("vw", kinds))
@@ -1412,6 +1416,28 @@ class Writer:
             text += " WITH ORDINALITY"
             columns.append(("ordinality", "bigint"))
         return f"{text} {alias}", columns
+
+    def select_listed(self):
+        """Functions that give rows in the list. They come in step, for each row of a table."""
+        rng = self.rng
+        table = self.readable()
+        self.scope = self.named(table)
+        calls = [self.giving(1) for _ in range(rng.choice([1, 1, 2]))]
+        items = [self.even(kind, text) for text, (kind,) in calls]
+        items = [item if self.some(0.8) else f"concat({item}, '.')" for item in items]
+        if self.some(0.3):
+            by = f" GROUP BY {', '.join(str(place + 1) for place in range(len(items)))}"
+            return Step(f"SELECT {', '.join(items)}, count(*) FROM {table.name}{self.filter(table)}{by}")
+        items += [self.even(kind, self.safe(kind, 1)) for _, kind in rng.choices(table.columns, k=rng.randint(0, 2))]
+        order, keys = self.order(len(items), everything=True) if self.some(0.6) else ("", ())
+        order += f" LIMIT {rng.randint(1, 6)}" if order and self.some(0.5) else ""
+        distinct = "DISTINCT " if self.some(0.15) else ""
+        text = f"SELECT {distinct}{', '.join(items)} FROM {table.name}{self.filter(table)}{order}"
+        if self.some(0.2):
+            names = [f"c{place}" for place in range(len(items))]
+            text = f"SELECT * FROM ({text}) s ({', '.join(names)}) WHERE {rng.choice(names)} IS NOT NULL"
+            keys = ()
+        return Step(text, keys=keys)
 
     def parts(self, alias):
         """The entries of a JSON in FROM"""
@@ -1616,7 +1642,7 @@ class Writer:
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
         ways += [self.select_groups] * 4 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
-        ways += [self.calculate] + [self.count] * 3 * bool(self.sequences)
+        ways += [self.calculate, self.select_listed] + [self.count] * 3 * bool(self.sequences)
         extended = self.some(0.35)
         self.params = [] if extended else None
         self.can_ask = True

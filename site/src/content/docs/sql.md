@@ -282,6 +282,15 @@ SELECT * FROM unnest(ARRAY['PE', 'UA', 'AT'], ARRAY['Peru', 'Ukraine']) AS new (
 
 So `INSERT INTO country SELECT * FROM unnest($1::text[], $2::text[])` adds any number of rows with two parameters.
 
+In the list of a query, a function that gives rows makes so many of each row, and none of a row for which it gives nothing. Several of them go side by side too:
+
+```sql run
+SELECT name, generate_series(1, length(code)) AS n, unnest(string_to_array(code, NULL)) AS letter
+  FROM country WHERE name LIKE 'I%' ORDER BY name, n;
+```
+
+In a query with groups, it can only stand in what `GROUP BY` names, as in `SELECT unnest(tags) AS tag, count(*) FROM post GROUP BY tag`.
+
 `WITH` gives names to queries for the statement behind it, which can be a `SELECT`, `INSERT`, `UPDATE` or `DELETE`. After `RECURSIVE`, such a query can read its own rows too, in the last part of a `UNION`. That part runs again for the rows that it has just made, until there are no new ones:
 
 ```sql run
@@ -688,7 +697,7 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | `json_agg(x)`, `jsonb_agg(x)` | A [JSON](#json) array of the values, also with each `NULL` |
 | `json_object_agg(key, x)`, `jsonb_object_agg(key, x)` | A JSON object with a value for each key |
 
-These give many rows, and only stand in `FROM`:
+These give many rows, in `FROM` or in the list of a query. The ones with several columns only stand in `FROM`:
 
 | Function | What it gives |
 |---|---|
@@ -876,7 +885,7 @@ Each of these is refused by name:
 | `SELECT pg_advisory_lock_shared(1)` | `pg_advisory_lock(1)`, which only one session can have |
 | `SELECT * FROM city WHERE (country, name) IN (('NO', 'Oslo'))` | `country = 'NO' AND name = 'Oslo'`, with `OR` between several of them. A whole row can't be a value either, as in `SELECT c FROM city AS c` |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
-| `SELECT unnest(ARRAY[1, 2])` | `SELECT * FROM unnest(ARRAY[1, 2])`, and `FROM city, unnest(tags)` for the array in each row. The same goes for `generate_series` |
+| `SELECT count(*), generate_series(1, 2) FROM city` | `SELECT * FROM (SELECT count(*) FROM city) AS all_of_them, generate_series(1, 2)` |
 | `SELECT * FROM city WHERE name ~ '^[AO]'` | `LIKE`, `ILIKE`, `starts_with` or `strpos`. A regular expression can only have characters that stand for themselves, `.`, `.*`, `^` and `$`. There is no `SIMILAR TO` |
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |

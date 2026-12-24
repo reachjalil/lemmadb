@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::{iter, mem};
 
 pub mod on_json;
+pub mod rows;
 
 pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
@@ -931,6 +932,8 @@ pub struct Binder<'a, 'w> {
     pub places: Vec<(usize, usize)>,
     /// What no aggregate can be in, as PostgreSQL's message says it. Empty where one can be.
     pub place: &'static str,
+    /// The functions found so far that give rows, or the place where none can be
+    pub calls: Result<rows::Calls, &'static str>,
     /// When this is worked out, which decides whether a sequence can count there
     pub phase: Phase,
     /// The name of the column of each subquery that is a value, by its place in the text
@@ -939,6 +942,9 @@ pub struct Binder<'a, 'w> {
 
 /// The place inside of an aggregate
 const INSIDE: &str = "aggregate functions";
+
+/// The place inside of a function in FROM
+pub const FROM: &str = "functions in FROM";
 
 /// The place where no column can be either
 pub const DEFAULTS: &str = "DEFAULT expressions";
@@ -956,7 +962,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
         let (aggregates, places, names) = (Vec::new(), Vec::new(), Vec::new());
         let phase = if place == DEFAULTS { Phase::Writes } else { Phase::Before };
-        Binder { sources, hidden: 0, work, aggregates, places, place, phase, names }
+        Binder { sources, hidden: 0, work, aggregates, places, place, calls: Err(place), phase, names }
     }
 
     /// A condition as EXPLAIN shows it, which nobody needs otherwise
@@ -998,6 +1004,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             let message = format!("argument of {what} must be type boolean, not type {}", it.kind.name());
             return Err(Error::new("42804", message).at(it.at));
         }
+        self.check_one(&it, what)?;
         Ok(self.settle(it, Bool)?.exp)
     }
 
@@ -1160,7 +1167,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Array(items) => self.array(items, None, at),
             Node::ArrayQuery(select) => self.all_values(select, at),
             Node::At(array, all) => self.part(array, all, at),
-            Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
+            Node::Case(operand, arms, otherwise) => {
+                self.without_rows("CASE", |binder| binder.case(operand.as_deref(), arms, otherwise.as_deref(), at))
+            }
             Node::Cast(inner, kind) => self.cast(inner, *kind, at),
             Node::Collate(inner, _) => self.collate(inner, at),
             Node::Call(call) => self.single(call, at),
@@ -1835,15 +1844,6 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     // ---- Functions
 
-    /// A call where only one value has a place, and not many rows
-    fn single(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
-        let it = self.call(call, at)?;
-        if let Exp::Call(Op::Series | Op::Steps(_) | Op::Rows, _) = it.exp {
-            return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
-        }
-        Ok(it)
-    }
-
     /// A call in FROM. `unnest(a, b)` is one for each array, with a schema in PostgreSQL's messages.
     pub fn calls(&mut self, call: &Call) -> Result<Vec<Typed>, Error> {
         let (Call { name, args, .. }, at) = (call, call.name.at);
@@ -1867,7 +1867,10 @@ impl<'a, 'w> Binder<'a, 'w> {
         let it = if is_there && !is_named && on_json::is_maker(name) {
             self.json_maker(call, at)?
         } else {
-            let mut args = self.arguments(call)?;
+            let mut args = match name {
+                "coalesce" => self.without_rows("COALESCE", |binder| binder.arguments(call))?,
+                _ => self.arguments(call)?,
+            };
             if is_named {
                 args = in_order(call, args, at)?;
             }
@@ -2108,7 +2111,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn aggregate(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let outside = (mem::replace(&mut self.place, INSIDE), mem::take(&mut self.phase), self.places.len());
-        let inside = self.inside(call, at);
+        let inside = self.without_rows(INSIDE, |binder| binder.inside(call, at));
         (self.place, self.phase) = (outside.0, outside.1);
         self.places.truncate(outside.2);
         let (aggregate, kind) = inside?;
@@ -2145,7 +2148,9 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn inside(&mut self, call: &Call, at: usize) -> Result<(Aggregate, Type), Error> {
         let given = self.arguments(call)?;
         self.place = "FILTER";
-        let filter = call.filter.as_ref().map(|filter| self.condition(filter, "FILTER")).transpose()?;
+        let filter = call.filter.as_ref();
+        let filter = filter.map(|filter| self.without_rows("FILTER", |binder| binder.condition(filter, "FILTER")));
+        let filter = filter.transpose()?;
         self.place = INSIDE;
         for arg in given.iter().filter(|_| call.distinct) {
             check_compared(arg.kind, EQUALITY).map_err(|error| error.at(arg.at))?;

@@ -5,6 +5,7 @@
 
 use super::arrays::gather;
 use super::ast::{Binary, Expr, Item, Name, Node, Order, Select, SetKind};
+use super::bind::rows::Calls;
 use super::bind::{
     Aggregate, Binder, EQUALITY, RECURSION, Source, Total, Typed, check_compared, float, plain, sort_keys, start,
 };
@@ -402,6 +403,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let Tables { sources, mut inputs, conditions: mut all, .. } = Tables::of(work, &select.from)?;
     let place = if inputs.iter().any(|it| matches!(it.from, Reads::With(_, true))) { RECURSION } else { "" };
     let mut binder = Binder::new(&sources, work, place);
+    binder.calls = Ok(Calls::new(inputs.last().map_or(0, |input| input.first + input.kinds.len())));
     // PostgreSQL works out the list once the rows have their order, unless that depends on the list.
     let has_order = select.distinct || !select.distinct_on.is_empty() || !select.order.is_empty();
     let is_last = (select.counts || select.locks) && !has_order;
@@ -414,11 +416,14 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     }
     if let Some(filter) = &select.filter {
         binder.place = "WHERE";
-        add(conditions(&mut binder, filter, "WHERE")?, 0, &inputs, &mut all);
+        let found = binder.without_rows("WHERE", |binder| conditions(binder, filter, "WHERE"))?;
+        add(found, 0, &inputs, &mut all);
         binder.place = place;
     }
     use_all(&mut inputs, &mut all);
-    let having = select.having.as_ref().map(|having| binder.condition(having, "HAVING")).transpose()?;
+    let having = select.having.as_ref();
+    let having = having.map(|having| binder.without_rows("HAVING", |binder| binder.condition(having, "HAVING")));
+    let having = having.transpose()?;
     let shown = outputs.len();
     let (entries, count) = entries(&mut binder, select, &mut outputs)?;
     let mut order = keys_of(&entries[..count], &mut outputs)?;
@@ -437,14 +442,22 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let mut counts = [None, None];
     for (count, expr, what) in [(1, &select.offset, "OFFSET"), (0, &select.limit, "LIMIT")] {
         binder.place = what;
-        counts[count] = expr.as_ref().map(|expr| binder.count(expr, what)).transpose()?;
+        let bound = expr.as_ref().map(|expr| binder.without_rows(what, |binder| binder.count(expr, what)));
+        counts[count] = bound.transpose()?;
     }
     if !open {
         settle(&mut binder, &mut outputs[..shown])?;
     }
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| shown_as(&sources, name, it)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.of_query(at)).collect();
-    let (mut aggregates, places) = (binder.aggregates, binder.places);
+    let (mut aggregates, places, calls) = (binder.aggregates, binder.places, binder.calls);
+    let has_groups = !keys.is_empty() || !aggregates.is_empty() || having.is_some();
+    if let Ok(calls) = calls {
+        if has_groups {
+            calls.check(&keys, outputs.iter().map(|(_, it)| &it.exp).chain(&having))?;
+        }
+        inputs.extend(calls.input());
+    }
     let texts =
         if work.plan.borrow().is_some() { [group_lines(select), sort_lines(&entries)] } else { Default::default() };
     let mut query = Query {
@@ -462,7 +475,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         texts,
         ..Query::default()
     };
-    if !keys.is_empty() || !aggregates.is_empty() || query.having.is_some() {
+    if has_groups {
         add_dependent(&sources, &mut keys);
         for exp in query.items.iter_mut().chain(&mut query.having) {
             *exp = over_groups(exp, &keys, &sources, &places)?;

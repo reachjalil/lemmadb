@@ -9,6 +9,8 @@ of those before it, from 0.1.0 on.
 - **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
   `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.
   `CREATE EXTENSION IF NOT EXISTS plpgsql` gives the notice that it does in PostgreSQL, since files made there ask for it.
+- **Functions that give many rows** can stand in the list of a query too, as in `SELECT id, unnest(tags) FROM post`.
+  Several of them go side by side. SQLAlchemy, Prisma, Drizzle and TypeORM ask for the columns of a key in this way.
 
 ## 0.3.0 (unreleased)
 

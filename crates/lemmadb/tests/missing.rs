@@ -148,11 +148,13 @@ SELECT (WITH s AS (SELECT t.a) SELECT a FROM s) FROM t
 SELECT row_number() OVER () FROM t
 SELECT count(*) FROM t GROUP BY ()
 SELECT t.ctid FROM t
-SELECT generate_series(1, 2)
-SELECT unnest('{1}'::int[]) + 1 FROM t
+SELECT count(*), generate_series(1, 2) FROM t
+SELECT generate_series(1, generate_series(1, 2))
+SELECT generate_series(1, (random() * 3)::int) FROM t
+SELECT jsonb_each('{}')
+INSERT INTO t VALUES (generate_series(1, 2))
 SELECT width_bucket(5, '{1,3}'::int[])
 SELECT width_bucket(5, '{1,3}')
-SELECT 1 FROM t WHERE generate_subscripts('{1}'::int[], 1) = 1
 INSERT INTO t (a.b) VALUES (1)
 SELECT 1 OPERATOR(mine.+) 2
 SELECT * FROM extensions.f(1)
