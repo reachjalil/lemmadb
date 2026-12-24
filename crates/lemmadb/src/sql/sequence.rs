@@ -628,6 +628,8 @@ impl Work<'_> {
     /// The owner that a sequence gets, with its names as the catalog has them
     fn owner(&mut self, owner: Option<(Name, Name)>) -> Result<Option<(Name, Name)>, Error> {
         let Some((table, column)) = owner else { return Ok(None) };
+        // Until this transaction ends, nobody can rename or drop the table.
+        self.claim(self.sought(&table), false)?;
         let found = self.table(&table).map_err(unplaced)?;
         if found.number == SCHEMA {
             return Err(is_catalog(&found.name));
@@ -717,11 +719,12 @@ impl Work<'_> {
         if row_named(self.turn.view(), self.transaction.xid, name).is_some() {
             return Ok(());
         }
-        let Some(table) = self.implied(name) else { return Ok(()) };
-        if table.name == changing {
+        let table = |work: &mut Self| Ok(work.implied(name).iter().map(|table| table.name.clone()).collect());
+        let Some(table) = self.close_each(table)?.pop() else { return Ok(()) };
+        if table == changing {
             return Err(no_relation(name));
         }
-        let Some((old, entries)) = self.close(&table.name)? else { return Ok(()) };
+        let Some((old, entries)) = self.close(&table)? else { return Ok(()) };
         let mut draft = Draft::of(&old);
         if let Some(at) = old.counts_with(name) {
             self.unfold(&mut draft.table, at)?;
@@ -739,7 +742,11 @@ impl Work<'_> {
         for Name { text: name, .. } in &names {
             match table.counts_with(name) {
                 Some(at) => self.unfold(table, at)?,
-                None => self.unfold_named(name, &table.name)?,
+                None => {
+                    self.unfold_named(name, &table.name)?;
+                    // Until this transaction ends, nobody can rename or drop it.
+                    self.claim(name, false)?;
+                }
             }
         }
         self.new_default(table, at)?;
@@ -760,7 +767,7 @@ impl Work<'_> {
                 new.columns[at].label = (!is_usual).then(|| Name::new(name, 0));
             }
         }
-        for name in self.owned(&old.name, None) {
+        for name in self.close_owned(&old.name, None)? {
             let Some((sequence, entries)) = self.close(&name)? else { continue };
             let mut sequence = Table::clone(&sequence);
             if let Some(Sequence { owner: Some((table, column)), .. }) = &mut sequence.sequence {
@@ -798,11 +805,12 @@ impl Work<'_> {
 
     /// Changes each column that takes its numbers from this sequence, except in one table.
     fn change_users(&mut self, sequence: &str, except: &str, change: impl Fn(&mut ColumnDef)) -> Result<(), Error> {
-        for table in self.relations("").iter().filter(|table| table.name != except) {
-            if table.users(sequence).is_empty() {
-                continue;
-            }
-            let Some((old, entries)) = self.close(&table.name)? else { continue };
+        let users = |work: &mut Self| {
+            let others = work.relations("").into_iter().filter(|table| table.name != except);
+            Ok(others.filter(|table| !table.users(sequence).is_empty()).map(|table| table.name.clone()).collect())
+        };
+        for name in self.close_each(users)? {
+            let Some((old, entries)) = self.close(&name)? else { continue };
             let mut draft = Draft::of(&old);
             old.users(sequence).into_iter().for_each(|at| change(&mut draft.table.columns[at]));
             self.put(&old, entries, draft)?;
@@ -828,6 +836,11 @@ impl Work<'_> {
         };
         let all = self.relations("CREATE SEQUENCE").into_iter().filter_map(|it| it.sequence.clone());
         all.filter(is_owned).map(|sequence| sequence.name).collect()
+    }
+
+    /// The same, once nobody else can change these sequences
+    pub fn close_owned(&mut self, table: &str, column: Option<&str>) -> Result<Vec<String>, Error> {
+        self.close_each(|work| Ok(work.owned(table, column)))
     }
 
     /// The names of all sequences that are dropped with some table

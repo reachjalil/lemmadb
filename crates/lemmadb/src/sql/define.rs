@@ -638,6 +638,9 @@ impl Work<'_> {
 
     /// Drops all of that with CASCADE, and says so as PostgreSQL does.
     fn drop_everything(&mut self, cascades: bool) -> Result<(), Error> {
+        if cascades {
+            self.close_each(|work| Ok(work.everything().into_iter().map(|(_, name)| name).collect()))?;
+        }
         let mut all = self.everything();
         // Each of these goes with its table, so nobody hears of it.
         let owned = self.owned_sequences();
@@ -648,7 +651,7 @@ impl Work<'_> {
             let error = error.detail(listed(&shown, |one| format!("{one} depends on schema public")));
             return Err(error.hint("Use DROP ... CASCADE to drop the dependent objects too."));
         }
-        // If somebody else has dropped one of them just now, PostgreSQL says nothing about it.
+        // A view can be gone with another one by now, and PostgreSQL says nothing about that.
         let told = std::mem::take(&mut self.notices);
         for what in ["view", "table", "sequence"] {
             let names = all.iter().filter(|(sort, _)| *sort == what).map(|(_, name)| Name::known(name)).collect();
@@ -887,7 +890,7 @@ impl Work<'_> {
             } else {
                 self.transaction.made.push(number_at(&rows[0].1, 3));
                 rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
-                sequences.extend(self.owned(name, None));
+                sequences.extend(self.close_owned(name, None)?);
                 gone.push(name);
             }
         }
@@ -920,7 +923,7 @@ impl Work<'_> {
             let mut draft = Draft::of(&old);
             self.make(&mut draft.table)?;
             if restarts {
-                let sequences = self.owned(name, None);
+                let sequences = self.close_owned(name, None)?;
                 sequences.iter().try_for_each(|sequence| self.tell(sequence, &[Counting::Restart(None)]))?;
             } else {
                 self.move_counters(&old, &draft);
@@ -1264,7 +1267,7 @@ impl Work<'_> {
                 let found = column_to("drop", table, name);
                 if let Ok(at) = found {
                     draft.drop_column(at);
-                    let owned = self.owned(&old.name, Some(&name.text));
+                    let owned = self.close_owned(&old.name, Some(&name.text))?;
                     let own = format!("column {} of table {}", name.text, self.described(&old.name));
                     let place = old.column(&name.text).unwrap_or_default();
                     let views = self.drop_readers(&old.name, Used::Column(place), &own)?;

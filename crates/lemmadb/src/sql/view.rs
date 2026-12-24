@@ -369,22 +369,31 @@ impl Work<'_> {
         if part == Used::Key { Ok(read.is_err()) } else { read.map(|_| is_used.get()) }
     }
 
+    /// The names of the views that use this part of a relation, once nobody else can change them
+    fn close_readers(&mut self, relation: &str, part: Used) -> Result<Vec<String>, Error> {
+        self.close_each(|work| {
+            let mut names = Vec::new();
+            for view in work.readers(relation)? {
+                if work.uses(&view, relation, part)? {
+                    names.push(view.name.clone());
+                }
+            }
+            Ok(names)
+        })
+    }
+
     /// Drops all views that rest on this part of a relation, which messages call `what`. Gives each with what it rests on.
     pub fn drop_readers(&mut self, relation: &str, part: Used, what: &str) -> Result<Vec<(String, String)>, Error> {
         self.check_stack()?;
         let mut dropped = Vec::new();
-        for view in self.readers(relation)? {
+        for name in self.close_readers(relation, part)? {
             // One that reads two of them can be gone by now.
-            let is_there = row_named(self.turn.view(), self.transaction.xid, &view.name).is_some();
-            if !is_there || !self.uses(&view, relation, part)? {
-                continue;
-            }
-            let Some((_, entries)) = self.close(&view.name)? else { continue };
+            let Some((view, entries)) = self.close(&name)? else { continue };
             self.transaction.made.push(view.number);
             entries.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
-            let own = format!("view {}", self.described(&view.name));
+            let own = format!("view {}", self.described(&name));
             dropped.push((own.clone(), what.to_string()));
-            dropped.extend(self.drop_readers(&view.name, Used::Any, &own)?);
+            dropped.extend(self.drop_readers(&name, Used::Any, &own)?);
         }
         Ok(dropped)
     }
@@ -404,8 +413,8 @@ impl Work<'_> {
     /// Lets the views that read a relation go on to read it, once it has another name or has lost the columns at these
     /// places, which none of them uses.
     pub fn keep_readers(&mut self, old: &str, new: &str, gone: &[usize]) -> Result<(), Error> {
-        for view in self.readers(old)? {
-            let Some((view, entries)) = self.close(&view.name)? else { continue };
+        for name in self.close_readers(old, Used::Any)? {
+            let Some((view, entries)) = self.close(&name)? else { continue };
             let mut view = Table::clone(&view);
             view.view.iter_mut().for_each(|select| {
                 select.each(&mut |part| {
