@@ -29,9 +29,9 @@ from servers import ROOT, LemmaDB, lemmadb_program
 
 LOGS = ROOT / "crates/lemmadb/tests/logs"
 # How the codes begin with which an earlier version refuses what it doesn't know, or reads otherwise: by name, as a mistake
-# in the words, names or types of the statement, as a wrong value of a setting, or as a parameter with too few bytes for
-# its type. The codes for what is wrong with a row aren't here.
-UNKNOWN = ("08P01", "0A", "22023", "25001", "42")
+# in the words, names or types of the statement, as a date in a form that it can't read, as a wrong value of a setting, or as
+# a parameter with too few bytes for its type. The codes for what is wrong with a row aren't here.
+UNKNOWN = ("08P01", "0A", "22007", "22023", "25001", "42")
 # This version refuses a parameter that stands for two types, as PostgreSQL does. 0.2.0 took the first one for both.
 REFUSED = "42P08"
 UNREADABLE = "can't be read by this version of LemmaDB"
