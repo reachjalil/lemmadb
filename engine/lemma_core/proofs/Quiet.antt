@@ -1,4 +1,5 @@
--- `quiet.rt`: what `get` says is right for all files that fit, and after `warm` the whole database is the same
+-- `quiet.rt`: what `get` says is right for all files that fit, after `warm` the whole database is the same, and `delete`
+-- does to it what it does if every row is in memory
 from RattleGenerated.Prelude use ThisTarget
 mod Quiet ⦃this_target : ThisTarget⦄ where
 
@@ -8,6 +9,7 @@ from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
 from Rattle.lemma_core.specs use
     Brings, alone, find, ids, index_row, insert_at, is_some, position, quiet_rows, row_with, snapshot_of, table_at,
     with_rows, with_tables
+from Rattle.lemma_core.specs.Lemmas.Hot use deleted_same
 from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps, keeps_warm
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
 from Rattle.lemma_core.specs.Lemmas.Quiet use got_hot, got_nowhere, got_quiet, got_unseen, in_its_leaf
@@ -198,3 +200,11 @@ quiet-warm-returns-clause-same known files fits brings =
     let done = warmed files args.leaves.now args.table args.id db fits there (sym cold) args.db.new quiet less
           (known.end-db ∙ ap (λ tables. with_tables tables db) (tables ∙ ap (set db.tables args.table) into)) in
     (done.0, done.1, λ _. done.2)
+
+pub quiet-delete-returns-clause-same {𝓁} : needs.quiet-delete-returns-clause-same-goal {𝓁}
+quiet-delete-returns-clause-same known files fits brings =
+    let args = known.args in
+    let mid = known.borrow-warm.new in
+    let warmed = known.warm.ensures.same files fits brings in
+    deleted_same files args.leaves.now args.table args.id args.xid args.db.old mid args.db.new known.delete.result
+      warmed.0 warmed.1 (warmed.2 known.in-None.is) known.delete.ensures.value
