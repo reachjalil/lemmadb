@@ -58,7 +58,7 @@ Any user name will do. Nobody looks at it, and `current_user` gives it back. The
 
 What `psql` does by itself works: files with `-f`, variables, `\gset`, `\if`, `\x`, `\bind`, `\watch` and every format of its output. The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
 
-`\d`, `\dt`, `\di`, `\ds` and `\dv` list your tables, indexes, sequences and views, `\l` the databases, `\dn` the schemas and `\du` the users. `\d` also shows a sequence or a view that you name, and `\sv` the query of a view. With the name of a table, `\d item` doesn't work yet, and neither do `\df`, `\dx` and `\dt+`, since they ask for more of the catalog than LemmaDB has. Nor does `\copy`, since `COPY` is missing. `SELECT * FROM lemma_schema` shows what tables there are, and the shell that `lemmadb shop` opens has a `\d` of its own.
+`\d`, `\dt`, `\di`, `\ds` and `\dv` list your tables, indexes, sequences and views, `\l` the databases, `\dn` the schemas and `\du` the users. `\d` also shows a sequence or a view that you name, and `\sv` the query of a view. `\d item` shows the columns of a table with their types and defaults, its indexes and its checks, and `\d+ item` a little more. `\dt+` and `\l+` don't work, since LemmaDB can't say how large a table is, and neither does `\copy`, since `COPY` is missing. `SELECT * FROM lemma_schema` shows what tables there are too, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
 ## Tables from PostgreSQL
 

@@ -722,7 +722,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty. `pg_extension` has one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
+These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -745,18 +745,20 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `format_type` | `format_type(1043, 24)` | `character varying(20)` |
 | `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef`, `pg_get_viewdef` | `pg_get_indexdef(0)` | `NULL` |
 | `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
-| `pg_table_is_visible`, `pg_type_is_visible`, `pg_collation_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
+| `pg_table_is_visible`, `pg_type_is_visible`, `pg_collation_is_visible`, `pg_function_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
 | `has_table_privilege`, `has_schema_privilege`, `has_sequence_privilege`, `has_column_privilege`, `has_any_column_privilege` | `has_schema_privilege('public', 'CREATE')` | `t` |
 | `pg_get_userbyid` | `pg_get_userbyid(10) = current_user` | `t` |
 | `current_schemas` | `current_schemas(true)` | `{pg_catalog,public}` |
 | `oidvectortypes` | `oidvectortypes('23 25')` | `integer, text` |
 | `pg_encoding_to_char` | `pg_encoding_to_char(6)` | `UTF8` |
 | `pg_sequence_last_value` | `pg_sequence_last_value(1259)` | `NULL` |
-| `obj_description`, `col_description`, `shobj_description`, `pg_get_functiondef`, `pg_get_partkeydef`, `pg_get_triggerdef` | `obj_description(1259, 'pg_class')` | `NULL` |
+| `obj_description`, `col_description`, `shobj_description`, `pg_get_triggerdef`, `pg_get_partkeydef`, `pg_partition_root`, `pg_get_statisticsobjdef_columns` | `obj_description(1259, 'pg_class')` | `NULL` |
+| `pg_get_functiondef`, `pg_get_function_arguments`, `pg_get_function_identity_arguments`, `pg_get_function_result` | `pg_get_functiondef(0)` | `NULL` |
 | `pg_is_in_recovery`, `pg_is_other_temp_schema`, `row_security_active` | `pg_is_in_recovery()` | `f` |
+| `pg_relation_is_publishable` | `pg_relation_is_publishable('pg_class')` | `f` |
 | `pg_backend_pid` | `pg_backend_pid() > 0` | `t` |
 
-JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both.
+JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. `pg_partition_ancestors` gives no rows, since no table is a part of another one.
 
 ## Settings
 

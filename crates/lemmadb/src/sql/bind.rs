@@ -408,16 +408,24 @@ const FUNCTIONS: &[Function] = &[
     ("pg_encoding_to_char", &[Int4], Type::Name, Op::System(Fact::Encoding)),
     ("pg_get_expr", &[Text, Oid], Text, Op::System(Fact::Itself)),
     ("pg_get_expr", &[Text, Oid, Bool], Text, Op::System(Fact::Itself)),
+    ("pg_function_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_proc"))),
+    ("pg_get_function_arguments", &[Oid], Text, Op::System(Fact::Function)),
+    ("pg_get_function_identity_arguments", &[Oid], Text, Op::System(Fact::Function)),
+    ("pg_get_function_result", &[Oid], Text, Op::System(Fact::Function)),
     ("pg_get_functiondef", &[Oid], Text, Op::System(Fact::Function)),
     ("pg_get_indexdef", &[Oid], Text, Op::System(Fact::Index)),
     ("pg_get_indexdef", &[Oid, Int4, Bool], Text, Op::System(Fact::Index)),
     ("pg_get_partkeydef", &[Oid], Text, Op::System(Fact::Nothing)),
     ("pg_get_serial_sequence", &[Text, Text], Text, Op::System(Fact::Sequence)),
+    ("pg_get_statisticsobjdef_columns", &[Oid], Text, Op::System(Fact::Nothing)),
     ("pg_get_triggerdef", &[Oid], Text, Op::System(Fact::Nothing)),
     ("pg_get_triggerdef", &[Oid, Bool], Text, Op::System(Fact::Nothing)),
     ("pg_get_userbyid", &[Oid], Type::Name, Op::System(Fact::User)),
     ("pg_is_in_recovery", &[], Bool, Op::Known),
     ("pg_is_other_temp_schema", &[Oid], Bool, Op::System(Fact::Never)),
+    ("pg_partition_ancestors", &[Regclass], Regclass, Op::Rows),
+    ("pg_partition_root", &[Regclass], Regclass, Op::System(Fact::Nothing)),
+    ("pg_relation_is_publishable", &[Regclass], Bool, Op::System(Fact::Published)),
     ("pg_sequence_last_value", &[Oid], Int8, Op::System(Fact::Last)),
     ("pg_table_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_class"))),
     ("pg_try_advisory_lock", &[Int8], Bool, Op::Lock(Hold::Try(true))),
@@ -2017,6 +2025,8 @@ impl<'a, 'w> Binder<'a, 'w> {
                 Typed::new(name.map_or_else(failed, Exp::value), kind, at)
             }
             Op::Json(act, _) if act.has_rows() => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
+            // Those about the parts of a table, and none has any
+            Op::Rows => Typed::call(op, vec![Exp::Call(Op::System(Fact::Nothing), args)], kind, at),
             Op::Lock(_) => {
                 self.work.check_hold(self.phase, at)?;
                 Typed::call(op, args, kind, at)

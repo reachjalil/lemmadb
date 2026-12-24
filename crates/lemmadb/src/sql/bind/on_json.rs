@@ -87,6 +87,7 @@ pub fn columns(name: &str) -> &'static [&'static str] {
         Some((.., Op::Json(Act::Elements(_), _))) => &["value"],
         Some((.., Op::Json(Act::Each(..), _))) => &["key", "value"],
         _ if name == EXPAND => &FIELDS,
+        _ if name == "pg_partition_ancestors" => &["relid"],
         _ => &[],
     }
 }

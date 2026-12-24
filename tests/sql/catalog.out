@@ -903,3 +903,50 @@ SELECT * FROM "pg_get_keywords()";
 ERROR:  42P01: relation "pg_get_keywords()" does not exist
 LINE 1: SELECT * FROM "pg_get_keywords()";
                       ^
+-- What psql asks about a table beside that. No table is a part of another one here, and nobody can publish one.
+SELECT pg_relation_is_publishable('customer') AS own, pg_relation_is_publishable('customer_pkey') AS index,
+  pg_relation_is_publishable('pg_class') AS system, pg_relation_is_publishable(1) AS nothing, pg_partition_root('customer') AS root;
+ own | index | system | nothing | root 
+-----+-------+--------+---------+------
+ t   | f     | f      |         | 
+(1 row)
+
+SELECT count(*) FROM pg_partition_ancestors('customer') AS a WHERE a.relid IS NOT NULL;
+ count 
+-------
+     0
+(1 row)
+
+SELECT * FROM pg_partition_ancestors('customer');
+ relid 
+-------
+(0 rows)
+
+SELECT 1 AS one, pg_partition_ancestors('customer');
+ one | pg_partition_ancestors 
+-----+------------------------
+(0 rows)
+
+SELECT pg_partition_ancestors('nope');
+ERROR:  42P01: relation "nope" does not exist
+LINE 1: SELECT pg_partition_ancestors('nope');
+                                      ^
+SELECT pg_get_function_result(1), pg_get_function_arguments(1), pg_get_function_identity_arguments(1), pg_function_is_visible(1),
+  pg_function_is_visible(42), pg_get_statisticsobjdef_columns(1);
+ pg_get_function_result | pg_get_function_arguments | pg_get_function_identity_arguments | pg_function_is_visible | pg_function_is_visible | pg_get_statisticsobjdef_columns 
+------------------------+---------------------------+------------------------------------+------------------------+------------------------+---------------------------------
+                        |                           |                                    |                        | t                      | 
+(1 row)
+
+SELECT * FROM pg_available_extensions WHERE name = 'plpgsql';
+  name   | default_version | installed_version |           comment            
+---------+-----------------+-------------------+------------------------------
+ plpgsql | 1.0             | 1.0               | PL/pgSQL procedural language
+(1 row)
+
+SELECT name, comment FROM pg_available_extensions() WHERE name = 'plpgsql';
+  name   |           comment            
+---------+------------------------------
+ plpgsql | PL/pgSQL procedural language
+(1 row)
+

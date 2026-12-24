@@ -1,0 +1,245 @@
+-- What people type first in psql. It asks up to a dozen questions about the catalog for each of these.
+CREATE TABLE customer (id serial PRIMARY KEY, email varchar(200) NOT NULL UNIQUE, name text NOT NULL DEFAULT 'nobody',
+  balance numeric(10,2) DEFAULT 0, tags text[], made timestamptz(3) DEFAULT now(), born date, active boolean NOT NULL DEFAULT true);
+CREATE TABLE "Order Item" (order_id bigint GENERATED ALWAYS AS IDENTITY, line integer, what text CONSTRAINT short CHECK (length(what) < 9),
+  body jsonb, code char(3), PRIMARY KEY (order_id, line), CONSTRAINT once UNIQUE (what, code),
+  CHECK (line > 0 AND line <> order_id));
+CREATE INDEX by_name ON customer (name, born);
+CREATE VIEW active AS SELECT id, email, balance * 2 AS twice FROM customer WHERE active;
+CREATE SEQUENCE ticket AS smallint INCREMENT BY 5 CYCLE;
+CREATE TABLE bare ();
+\d
+                   List of relations
+ Schema |          Name           |   Type   |  Owner   
+--------+-------------------------+----------+----------
+ public | Order Item              | table    | postgres
+ public | Order Item_order_id_seq | sequence | postgres
+ public | active                  | view     | postgres
+ public | bare                    | table    | postgres
+ public | customer                | table    | postgres
+ public | customer_id_seq         | sequence | postgres
+ public | ticket                  | sequence | postgres
+(7 rows)
+
+\dt
+             List of tables
+ Schema |    Name    | Type  |  Owner   
+--------+------------+-------+----------
+ public | Order Item | table | postgres
+ public | bare       | table | postgres
+ public | customer   | table | postgres
+(3 rows)
+
+\di
+                       List of indexes
+ Schema |        Name        | Type  |  Owner   |   Table    
+--------+--------------------+-------+----------+------------
+ public | Order Item_pkey    | index | postgres | Order Item
+ public | by_name            | index | postgres | customer
+ public | customer_email_key | index | postgres | customer
+ public | customer_pkey      | index | postgres | customer
+ public | once               | index | postgres | Order Item
+(5 rows)
+
+\ds
+                   List of sequences
+ Schema |          Name           |   Type   |  Owner   
+--------+-------------------------+----------+----------
+ public | Order Item_order_id_seq | sequence | postgres
+ public | customer_id_seq         | sequence | postgres
+ public | ticket                  | sequence | postgres
+(3 rows)
+
+\dv
+           List of views
+ Schema |  Name  | Type |  Owner   
+--------+--------+------+----------
+ public | active | view | postgres
+(1 row)
+
+\dt custom*
+            List of tables
+ Schema |   Name   | Type  |  Owner   
+--------+----------+-------+----------
+ public | customer | table | postgres
+(1 row)
+
+\dt nope
+        List of tables
+ Schema | Name | Type | Owner 
+--------+------+------+-------
+(0 rows)
+
+\d customer
+                                       Table "public.customer"
+ Column  |            Type             | Collation | Nullable |               Default                
+---------+-----------------------------+-----------+----------+--------------------------------------
+ id      | integer                     |           | not null | nextval('customer_id_seq'::regclass)
+ email   | character varying(200)      |           | not null | 
+ name    | text                        |           | not null | 'nobody'::text
+ balance | numeric(10,2)               |           |          | 0
+ tags    | text[]                      |           |          | 
+ made    | timestamp(3) with time zone |           |          | now()
+ born    | date                        |           |          | 
+ active  | boolean                     |           | not null | true
+Indexes:
+    "customer_pkey" PRIMARY KEY, btree (id)
+    "by_name" btree (name, born)
+    "customer_email_key" UNIQUE CONSTRAINT, btree (email)
+
+\d "Order Item"
+                           Table "public.Order Item"
+  Column  |     Type     | Collation | Nullable |           Default            
+----------+--------------+-----------+----------+------------------------------
+ order_id | bigint       |           | not null | generated always as identity
+ line     | integer      |           | not null | 
+ what     | text         |           |          | 
+ body     | jsonb        |           |          | 
+ code     | character(3) |           |          | 
+Indexes:
+    "Order Item_pkey" PRIMARY KEY, btree (order_id, line)
+    "once" UNIQUE CONSTRAINT, btree (what, code)
+Check constraints:
+    "Order Item_check" CHECK (line > 0 AND line <> order_id)
+    "short" CHECK (length(what) < 9)
+
+\d+ customer
+                                                                  Table "public.customer"
+ Column  |            Type             | Collation | Nullable |               Default                | Storage  | Compression | Stats target | Description 
+---------+-----------------------------+-----------+----------+--------------------------------------+----------+-------------+--------------+-------------
+ id      | integer                     |           | not null | nextval('customer_id_seq'::regclass) | plain    |             |              | 
+ email   | character varying(200)      |           | not null |                                      | extended |             |              | 
+ name    | text                        |           | not null | 'nobody'::text                       | extended |             |              | 
+ balance | numeric(10,2)               |           |          | 0                                    | main     |             |              | 
+ tags    | text[]                      |           |          |                                      | extended |             |              | 
+ made    | timestamp(3) with time zone |           |          | now()                                | plain    |             |              | 
+ born    | date                        |           |          |                                      | plain    |             |              | 
+ active  | boolean                     |           | not null | true                                 | plain    |             |              | 
+Indexes:
+    "customer_pkey" PRIMARY KEY, btree (id)
+    "by_name" btree (name, born)
+    "customer_email_key" UNIQUE CONSTRAINT, btree (email)
+Not-null constraints:
+    "customer_id_not_null" NOT NULL "id"
+    "customer_email_not_null" NOT NULL "email"
+    "customer_name_not_null" NOT NULL "name"
+    "customer_active_not_null" NOT NULL "active"
+Access method: heap
+
+\d+ "Order Item"
+                                                      Table "public.Order Item"
+  Column  |     Type     | Collation | Nullable |           Default            | Storage  | Compression | Stats target | Description 
+----------+--------------+-----------+----------+------------------------------+----------+-------------+--------------+-------------
+ order_id | bigint       |           | not null | generated always as identity | plain    |             |              | 
+ line     | integer      |           | not null |                              | plain    |             |              | 
+ what     | text         |           |          |                              | extended |             |              | 
+ body     | jsonb        |           |          |                              | extended |             |              | 
+ code     | character(3) |           |          |                              | extended |             |              | 
+Indexes:
+    "Order Item_pkey" PRIMARY KEY, btree (order_id, line)
+    "once" UNIQUE CONSTRAINT, btree (what, code)
+Check constraints:
+    "Order Item_check" CHECK (line > 0 AND line <> order_id)
+    "short" CHECK (length(what) < 9)
+Not-null constraints:
+    "Order Item_order_id_not_null" NOT NULL "order_id"
+    "Order Item_line_not_null" NOT NULL "line"
+Access method: heap
+
+\d bare
+              Table "public.bare"
+ Column | Type | Collation | Nullable | Default 
+--------+------+-----------+----------+---------
+
+\d active
+                       View "public.active"
+ Column |          Type          | Collation | Nullable | Default 
+--------+------------------------+-----------+----------+---------
+ id     | integer                |           |          | 
+ email  | character varying(200) |           |          | 
+ twice  | numeric                |           |          | 
+
+\d ticket
+                      Sequence "public.ticket"
+   Type   | Start | Minimum | Maximum | Increment | Cycles? | Cache 
+----------+-------+---------+---------+-----------+---------+-------
+ smallint |     1 |       1 |   32767 |         5 | yes     |     1
+
+\d customer_id_seq
+                  Sequence "public.customer_id_seq"
+  Type   | Start | Minimum |  Maximum   | Increment | Cycles? | Cache 
+---------+-------+---------+------------+-----------+---------+-------
+ integer |     1 |       1 | 2147483647 |         1 | no      |     1
+Owned by: public.customer.id
+
+\d by_name
+      Index "public.by_name"
+ Column | Type | Key? | Definition 
+--------+------+------+------------
+ name   | text | yes  | name
+ born   | date | yes  | born
+btree, for table "public.customer"
+
+\d "Order Item_pkey"
+     Index "public.Order Item_pkey"
+  Column  |  Type   | Key? | Definition 
+----------+---------+------+------------
+ order_id | bigint  | yes  | order_id
+ line     | integer | yes  | line
+primary key, btree, for table "public.Order Item"
+
+\d nope
+\dp customer
+                              Access privileges
+ Schema |   Name   | Type  | Access privileges | Column privileges | Policies 
+--------+----------+-------+-------------------+-------------------+----------
+ public | customer | table |                   |                   | 
+(1 row)
+
+\dT
+     List of data types
+ Schema | Name | Description 
+--------+------+-------------
+(0 rows)
+
+\df
+                       List of functions
+ Schema | Name | Result data type | Argument data types | Type 
+--------+------+------------------+---------------------+------
+(0 rows)
+
+\dD
+                        List of domains
+ Schema | Name | Type | Collation | Nullable | Default | Check 
+--------+------+------+-----------+----------+---------+-------
+(0 rows)
+
+-- Nothing in the transaction is lost by them, and they see what it has done.
+BEGIN;
+ALTER TABLE customer RENAME COLUMN name TO called;
+ALTER TABLE customer DROP COLUMN tags;
+\d customer
+                                       Table "public.customer"
+ Column  |            Type             | Collation | Nullable |               Default                
+---------+-----------------------------+-----------+----------+--------------------------------------
+ id      | integer                     |           | not null | nextval('customer_id_seq'::regclass)
+ email   | character varying(200)      |           | not null | 
+ called  | text                        |           | not null | 'nobody'::text
+ balance | numeric(10,2)               |           |          | 0
+ made    | timestamp(3) with time zone |           |          | now()
+ born    | date                        |           |          | 
+ active  | boolean                     |           | not null | true
+Indexes:
+    "customer_pkey" PRIMARY KEY, btree (id)
+    "by_name" btree (called, born)
+    "customer_email_key" UNIQUE CONSTRAINT, btree (email)
+
+ROLLBACK;
+\d by_name
+      Index "public.by_name"
+ Column | Type | Key? | Definition 
+--------+------+------+------------
+ name   | text | yes  | name
+ born   | date | yes  | born
+btree, for table "public.customer"
+
