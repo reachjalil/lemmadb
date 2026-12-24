@@ -329,6 +329,21 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
     assert_eq!(server.connect("shop").ask(all), "TRUNCATE TABLE\nDROP VIEW\nDROP TABLE");
 }
 
+/// The shell can have made a sequence or a view and nothing else.
+#[test]
+fn an_older_database_needs_no_table() {
+    let sequence = ("CREATE SEQUENCE ticket", "DROP SEQUENCE ticket", "SELECT nextval('ticket')");
+    let view = ("CREATE VIEW lit AS SELECT 1", "DROP VIEW lit", "SELECT * FROM lit");
+    for (at, (make, drop, read)) in [sequence, view].into_iter().enumerate() {
+        let folder = place(&format!("tableless/{at}"));
+        shell(&folder, make);
+        let server = Server::start(&folder);
+        assert_eq!(server.connect("shop_test").ask(drop), unclear("shop_test"));
+        assert_eq!(server.connect("postgres").ask("CREATE DATABASE shop"), unclear("shop"));
+        assert!(server.connect("shop").ask(read).ends_with("\n1\nSELECT 1"));
+    }
+}
+
 /// Versions before this one know nothing of names. What they wrote goes on, and they find it again.
 #[test]
 fn a_database_of_an_earlier_version_goes_on() {
