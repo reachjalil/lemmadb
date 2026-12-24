@@ -137,7 +137,7 @@ Run `python3 site/scripts/parts.py --check` to check these numbers against the s
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 340 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 20,800 lines, and no proof covers those.
+about 23,300 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets the same ones, except for
