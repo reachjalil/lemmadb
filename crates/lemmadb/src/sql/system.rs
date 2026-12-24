@@ -7,21 +7,24 @@
 //! VACUUM and an ALTER TABLE, and nothing has to be written down for that. Only RENAME gives another one. The types and
 //! the catalog itself have PostgreSQL's numbers.
 
-use super::ast::{ColumnDef, Expr, Identity, Name, Node};
+use super::ast::{ColumnDef, Expr, Identity, Item, Name, Node, Select, Statement};
 use super::bind::{Login, is_function};
 use super::catalog::Table;
 use super::define::free_name;
 use super::eval::{internal, is_null};
-use super::parse::{BARE, asks_sequence, kind_of, names_in};
+use super::parse::{BARE, asks_sequence, kind_of, names_in, parse};
 use super::print::quoted_name;
 use super::run::{Row, Work};
+use super::select::{self, Query, bind};
 use super::sequence::next_of;
 use super::types::array::Array;
 use super::types::{NUMERIC, TIMESTAMPTZ, Type, check_text, named_number, number_in};
 use crate::databases::ALWAYS;
 use crate::{Column, Error, Value};
+use lemmadb_core::lemma_exec::Pred;
 use lemmadb_core::lemma_row::copy_value;
 use std::collections::HashMap;
+use std::mem;
 use std::sync::{Arc, LazyLock};
 
 /// A table of the catalog
@@ -33,6 +36,8 @@ pub struct System {
     same: Vec<Option<Value>>,
     /// The rows that every database has
     rows: Vec<Row>,
+    /// The query of a view
+    view: Option<Select>,
 }
 
 /// The tables of the catalog, and the names of those that only PostgreSQL has
@@ -132,37 +137,67 @@ fn kind(name: &str) -> Type {
 /// A value in a row, or behind the type of a column
 fn value(word: &str, kind: Type) -> Value {
     let word = word.strip_prefix('\'').and_then(|word| word.strip_suffix('\'')).unwrap_or(word);
-    match word.split_once('/') {
-        _ if word == "NULL" => Value::Null,
-        Some((number, name)) if kind == Type::Regproc => named_number(number.parse().unwrap_or(0), name),
-        _ => kind.parse(word).expect("a value has the type of its column"),
+    if word == "NULL" {
+        return Value::Null;
     }
+    if kind == Type::Regproc {
+        let number = word.parse().expect("a function has a number");
+        return named_number(number, PROCEDURES.get(&number).unwrap_or(&"-"));
+    }
+    let word = if kind.is_vector() { word.replace(',', " ") } else { word.to_string() };
+    kind.parse(&word).expect("a value has the type of its column")
 }
 
 impl System {
     /// Reads a paragraph, whose parts `tests/system.py` explains.
     fn read(name: &'static str, number: u32, lines: &str) -> System {
-        let (rows, columns): (Vec<&str>, Vec<&str>) = lines.lines().partition(|line| line.starts_with('|'));
-        let list = columns.iter().map(|line| line.trim_start()).collect::<Vec<_>>().join(" ");
+        let of = |sign| lines.lines().filter_map(move |line| line.strip_prefix(sign));
+        let list = of(' ').map(str::trim_start).collect::<Vec<_>>().join(" ");
         let (mut columns, mut same, mut kinds) = (Vec::new(), Vec::new(), Vec::new());
         for column in list.split(", ") {
             let (name, rest) = column.split_once(' ').expect("a column has a type");
             let (word, fixed) = rest.split_once('=').map_or((rest, None), |(word, fixed)| (word, Some(fixed)));
             let kind = kind(word);
-            columns.push(Column { name: name.to_string(), kind });
+            columns.push(Column { origin: (number, columns.len() as u16 + 1), ..select::column(name, kind) });
             same.push(fixed.map(|fixed| value(fixed, kind)));
             kinds.extend(fixed.is_none().then_some(kind));
         }
-        let mut system = System { name, number, columns, same, rows: Vec::new() };
-        let row =
-            |line: &&str| system.row(line[1..].split_whitespace().zip(&kinds).map(|(word, kind)| value(word, *kind)));
-        system.rows = rows.iter().map(row).collect();
+        let mut system = System { name, number, columns, same, rows: Vec::new(), view: None };
+        let row = |line: &str| system.row(line.split_whitespace().zip(&kinds).map(|(word, kind)| value(word, *kind)));
+        system.rows = of('|').map(row).collect();
+        system.view = system.view(&of('>').collect::<Vec<_>>().join(" "));
         system
+    }
+
+    /// The query of a view, which gives each column its name and its type
+    fn view(&self, text: &str) -> Option<Select> {
+        let (_, statement) = parse(text).expect("the file has SQL").pop()?;
+        let Statement::Select(mut select) = statement else { return None };
+        let mut items = select.items.into_iter();
+        let mut next = || match items.next() {
+            Some(Item::Expr(expr, _)) => expr,
+            _ => panic!("the query of {} has an item for each column", self.name),
+        };
+        let item = |(column, same): (&Column, &Option<Value>)| {
+            let fixed = |value| column.kind.print(value).map_or(Node::Null, Node::Text);
+            let expr = same.as_ref().map_or_else(&mut next, |value| Expr { at: 0, node: fixed(value) });
+            let node = Node::Cast(Box::new(expr), column.kind);
+            Item::Expr(Expr { at: 0, node }, Some(Name::new(&column.name, 0)))
+        };
+        select.items = self.columns.iter().zip(&self.same).map(item).collect();
+        Some(*select)
     }
 
     /// The names of its schema and of itself
     pub fn names(&self) -> (&'static str, &'static str) {
         both(self.name)
+    }
+
+    /// Whether a column has the number or the name of a table that its row is about, or of a part of that table
+    pub fn is_about_table(&self, column: usize) -> bool {
+        const ABOUT: &str =
+            "oid attrelid adrelid conrelid indrelid indexrelid seqrelid objid relname tablename viewname indexname";
+        ABOUT.split(' ').any(|about| about == self.columns[column].name)
     }
 
     /// A row with these values in the columns that don't have the same one in all rows
@@ -198,11 +233,14 @@ pub fn is_missing(name: &Name) -> bool {
     SYSTEMS.1.iter().any(|own| is_same(name, own))
 }
 
-/// The functions that the file names, with their numbers
-fn procedures() -> impl Iterator<Item = (u32, &'static str)> {
-    let words = include_str!("system.txt").split_whitespace().filter_map(|word| word.split_once('/'));
-    words.filter_map(|(number, name)| Some((number.parse().ok()?, name)))
-}
+/// The names of the functions in pg_proc, by their numbers. The rows of the other tables only have the numbers.
+static PROCEDURES: LazyLock<HashMap<u32, &str>> = LazyLock::new(|| {
+    let lines = include_str!("system.txt").lines().skip_while(|line| !line.starts_with("pg_proc "));
+    let rows = lines.take_while(|line| !line.is_empty()).filter_map(|line| line.strip_prefix("| "));
+    let words =
+        |row: &'static str| row.split_once(' ').and_then(|(number, rest)| Some((number, rest.split_once(' ')?.0)));
+    rows.filter_map(words).map(|(number, name)| (number.parse().expect("a function has a number"), name)).collect()
+});
 
 // ---- What has a number
 
@@ -245,7 +283,7 @@ struct Listed {
 static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
     let listed = |system: &System| {
         let (schema, name) = system.names();
-        let column = |Column { name, kind }: &Column| ColumnDef::new(Name::new(name, 0), *kind);
+        let column = |column: &Column| ColumnDef::new(Name::new(&column.name, 0), column.kind);
         let columns = system.columns.iter().map(column).collect();
         let (name, number) = (name.to_string(), system.number);
         let what = if number < VIEWS { What::Table } else { What::View };
@@ -260,6 +298,10 @@ pub struct Listing {
     tables: Vec<Listed>,
     /// The place of a table and of one of its parts, by the number of that
     places: HashMap<u32, (usize, usize)>,
+    /// Why one of the tables isn't among them, if this version can't read its definition
+    unread: Option<Error>,
+    /// Whether the columns of views have their types, which only their queries know
+    is_settled: bool,
 }
 
 /// The number that something gets if nothing else has it. Clients may keep numbers for as long as they like, so this has
@@ -310,6 +352,22 @@ fn parts(table: &Table) -> Vec<Part> {
     parts
 }
 
+/// All values that a column can have if a condition is true. `None` if that doesn't say it
+fn values(pred: &Pred, column: usize) -> Option<Vec<Value>> {
+    match pred {
+        Pred::Compare(at, 0, value) if *at == column => Some(vec![copy_value(value)]),
+        Pred::Or(one, other) => Some(values(one, column)?.into_iter().chain(values(other, column)?).collect()),
+        Pred::And(one, other) => values(one, column).or_else(|| values(other, column)),
+        _ => None,
+    }
+}
+
+/// The parts of these tables that are one of these
+fn parts_of<'l>(tables: Vec<&'l Listed>, what: &'static [What]) -> impl Iterator<Item = (&'l Listed, &'l Part)> {
+    let all = tables.into_iter().flat_map(|it| it.parts.iter().map(move |part| (it, part)));
+    all.filter(|(_, part)| what.contains(&part.what))
+}
+
 /// Gives each of them the number that it wants, or the next free one. Where two want the same number, their names say who
 /// gets it, and not which of them was there first.
 fn numbered<T: Ord>(mut all: Vec<(u32, T)>) -> HashMap<u32, T> {
@@ -340,7 +398,8 @@ fn databases(login: &Login) -> Result<Vec<Row>, Error> {
 }
 
 impl Listing {
-    pub fn new(tables: Vec<Arc<Table>>) -> Listing {
+    pub fn new(tables: Vec<Arc<Table>>, unread: Option<Error>) -> Listing {
+        let is_settled = tables.iter().all(|table| table.view.is_none());
         let listed = |table: Arc<Table>| Listed { schema: "public", parts: parts(&table), table };
         let mut tables: Vec<_> = tables.into_iter().map(listed).collect();
         let mut all = Vec::new();
@@ -350,7 +409,7 @@ impl Listing {
         let places = numbered(all).into_iter().map(|(number, (.., at, part))| (number, (at, part)));
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
-        Listing { tables, places }
+        Listing { tables, places, unread, is_settled }
     }
 
     /// Whatever has this number
@@ -395,36 +454,59 @@ impl Listing {
         Some(vec![int(1259), int(number), int(0), int(class), int(of), int(column), text(letter)])
     }
 
-    /// All parts that are one of these
-    fn parts(&self, what: &'static [What]) -> impl Iterator<Item = (&Listed, &Part)> {
-        let all = OWN.iter().chain(&self.tables).flat_map(|it| it.parts.iter().map(move |part| (it, part)));
-        all.filter(|(_, part)| what.contains(&part.what))
+    pub fn count(&self) -> usize {
+        self.tables.len()
     }
 
-    /// The rows of a table of the catalog
+    /// The tables that a row of this one can be about if it meets these conditions
+    fn tables_of(&self, system: &System, preds: &[Pred]) -> Vec<&Listed> {
+        let mut columns = (0..system.columns.len()).filter(|at| system.is_about_table(*at));
+        let Some(values) = columns.find_map(|at| preds.iter().find_map(|pred| values(pred, at))) else {
+            return OWN.iter().chain(&self.tables).collect();
+        };
+        let mut found: Vec<&Listed> = Vec::new();
+        for value in values {
+            match value {
+                Value::Int(number) => found.extend(self.part(number as u32).map(|it| it.0)),
+                Value::Text(name) => {
+                    let name = String::from_utf8_lossy(&name);
+                    found.extend(OWN.iter().filter(|it| it.table.name == name));
+                    found.extend(self.named(&name).map(|it| it.0));
+                }
+                _ => {}
+            }
+        }
+        found.sort_unstable_by_key(|it| it.parts[0].number);
+        found.dedup_by_key(|it| it.parts[0].number);
+        found
+    }
+
+    /// The rows of a table of the catalog, or those of them that can meet these conditions
     fn rows<'l>(
         &'l self,
         system: &'static System,
         login: &'l Login,
+        preds: &[Pred],
     ) -> Result<Box<dyn Iterator<Item = Row> + 'l>, Error> {
+        let parts = |what| parts_of(self.tables_of(system, preds), what);
         let index = &[What::Index];
         let made: Box<dyn Iterator<Item = Row>> = match system.name {
-            "pg_attrdef" => Box::new(self.parts(&[What::Default]).map(|(it, part)| it.default(part))),
-            "pg_attribute" => Box::new(self.parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
-            "pg_depend" => Box::new(self.parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
-            "pg_sequence" => Box::new(self.parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
-            "pg_class" => Box::new(self.parts(RELATIONS).map(|(it, part)| it.relation(part))),
-            "pg_constraint" => Box::new(self.parts(CONSTRAINTS).map(|(it, part)| it.constraint(part))),
+            "pg_attrdef" => Box::new(parts(&[What::Default]).map(|(it, part)| it.default(part))),
+            "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
+            "pg_depend" => Box::new(parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
+            "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
+            "pg_class" => Box::new(parts(RELATIONS).map(|(it, part)| it.relation(part))),
+            "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part))),
             "pg_database" => Box::new(databases(login)?.into_iter()),
-            "pg_index" => Box::new(self.parts(index).map(|(it, part)| it.index(part))),
+            "pg_index" => Box::new(parts(index).map(|(it, part)| it.index(part))),
             "pg_indexes" => Box::new(
-                self.parts(index)
+                parts(index)
                     .map(|(it, part)| vec![text(&it.table.name), text(&part.name), text(&it.index_text(part, true))]),
             ),
             "pg_namespace" => {
                 Box::new(SCHEMAS.iter().map(|(number, name, owner)| vec![int(*number), text(name), int(*owner)]))
             }
-            "pg_tables" => Box::new(self.parts(&[What::Table]).map(move |(it, _)| {
+            "pg_tables" => Box::new(parts(&[What::Table]).map(move |(it, _)| {
                 vec![
                     text(it.schema),
                     text(&it.table.name),
@@ -432,7 +514,7 @@ impl Listing {
                     Value::Flag(!it.table.indexes.is_empty()),
                 ]
             })),
-            "pg_views" => Box::new(self.parts(&[What::View]).map(move |(it, _)| {
+            "pg_views" => Box::new(parts(&[What::View]).map(move |(it, _)| {
                 let definition = it.definition().map_or(Value::Null, |definition| text(&definition));
                 vec![text(it.schema), text(&it.table.name), text(&login.user), definition]
             })),
@@ -726,13 +808,61 @@ fn is_only_null(expr: &Expr, kind: Type) -> bool {
 // ---- Names and numbers
 
 impl Work<'_> {
-    fn listed(&self) -> Result<&Listing, Error> {
-        self.listing.as_deref().ok_or_else(|| internal("nobody has listed the tables"))
+    /// Makes the tables known for a query that reads this one. If it is a view, this gives its query.
+    pub fn look_into(&mut self, system: &System) -> Result<Option<Box<Query>>, Error> {
+        self.list();
+        if system.name == "pg_attribute" {
+            self.settle_views()?;
+        }
+        let Some(view) = &system.view else { return Ok(None) };
+        let query = self.apart(|work| bind(work, view, false))?;
+        Ok(Some(Box::new(query.0)))
     }
 
-    /// The rows of a table of the catalog
-    pub fn system_rows(&self, system: &'static System) -> Result<Box<dyn Iterator<Item = Row> + '_>, Error> {
-        self.listed()?.rows(system, &self.context.login)
+    /// Gives the columns of all views their types.
+    fn settle_views(&mut self) -> Result<(), Error> {
+        let listing = self.listed()?;
+        if listing.is_settled {
+            return Ok(());
+        }
+        let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
+        // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
+        let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
+        // To say which columns a view has is no use of its tables. So the database gets no name by it, and the session
+        // remembers none of them, since each still has to give it one.
+        let login = Arc::new(Login::new(&self.context.login.user, Some(&self.context.login.database)));
+        let own = (mem::take(&mut self.known), mem::replace(&mut self.context.login, login));
+        let settled = tables.iter_mut().try_for_each(|table| match self.settle_view(table) {
+            // An earlier version knows no views, and can have dropped what this one reads. The others are still there.
+            Err(error) if error.code.starts_with("42") => Ok(()),
+            settled => settled,
+        });
+        (self.known, self.context.login) = own;
+        self.listing = unsettled;
+        settled?;
+        self.keep_listing(Arc::new(Listing { is_settled: true, ..Listing::new(tables, None) }));
+        Ok(())
+    }
+
+    /// The number of a table that a query reads. The engine's own table with the definitions has none.
+    pub fn number(&mut self, table: &Table) -> u32 {
+        self.list();
+        self.listing.as_ref().and_then(|listing| listing.named(&table.name)).map_or(0, |(_, part)| part.number)
+    }
+
+    /// All tables. If one of them can't be read, whoever asks what tables there are has to know that.
+    fn listed(&self) -> Result<&Listing, Error> {
+        let listing = self.listing.as_deref().ok_or_else(|| internal("nobody has listed the tables"))?;
+        listing.unread.clone().map_or(Ok(listing), Err)
+    }
+
+    /// The rows of a table of the catalog, or those of them that can meet these conditions
+    pub fn system_rows(
+        &self,
+        system: &'static System,
+        preds: &[Pred],
+    ) -> Result<Box<dyn Iterator<Item = Row> + '_>, Error> {
+        self.listed()?.rows(system, &self.context.login, preds)
     }
 
     /// The schema and the name of the table or the index with this number
@@ -760,7 +890,7 @@ impl Work<'_> {
             Type::Regtype => Type::from_oid(number).map(|kind| kind.name().to_string()),
             Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()),
             Type::Regrole => (number == OWNER).then(|| quoted_name(&self.context.login.user)),
-            _ => procedures().find(|it| it.0 == number).map(|it| it.1.to_string()),
+            _ => PROCEDURES.get(&number).map(|name| name.to_string()),
         };
         Ok(found.unwrap_or_else(|| number.to_string()))
     }
@@ -798,8 +928,8 @@ impl Work<'_> {
             (Type::Regnamespace, [name]) => schema(name),
             (Type::Regrole, [name]) if *name == self.context.login.user => Ok(OWNER),
             (Type::Regrole, [name]) => Err(none("42704", "role", name)),
-            (Type::Regproc, [.., name]) => match procedures().find(|it| it.1 == name) {
-                Some((number, _)) => Ok(number),
+            (Type::Regproc, [.., name]) => match PROCEDURES.iter().find(|it| it.1 == name) {
+                Some((number, _)) => Ok(*number),
                 None if is_function(name) => Err(Error::unsupported(format!("the number of the function {name}"))),
                 None => Err(none("42883", "function", &whole)),
             },
@@ -833,11 +963,17 @@ impl Work<'_> {
     pub fn looked_up(&self, value: &Value, from: Type, to: Type) -> Result<Value, Error> {
         let number = match value {
             Value::Null => return Ok(Value::Null),
+            Value::Text(text) if to.element().is_some() && from.element().is_none() => {
+                let texts = Type::Text.array();
+                return self.looked_up(&texts.parse(check_text(text)?)?, texts, to);
+            }
             _ if to.element().is_some() => {
                 let (from, to) = (from.each(), to.each());
                 return Ok(Array::of(value).map(|entry| self.looked_up(entry, from, to))?.keep(to));
             }
-            Value::Int(number) => *number as u32,
+            // A bigint has to fit, while a negative integer has the bits of a large number.
+            Value::Int(it) if from == Type::Int8 => number(&Type::Oid.fits(Value::Int(*it))?) as u32,
+            Value::Int(it) => *it as u32,
             Value::Text(kept) if from.is_reg() => number_in(kept),
             Value::Text(text) => self.number_of(check_text(text)?, to)?,
             Value::Flag(_) => return Err(internal("a boolean can't be a number")),
@@ -943,7 +1079,7 @@ mod tests {
         let [one, other] = meet.next().expect("a million names are enough");
         let listed = |names: &[&str]| {
             let table = |name: &&str| Arc::new(Table { name: name.to_string(), ..Table::default() });
-            let listing = Listing::new(names.iter().map(table).collect());
+            let listing = Listing::new(names.iter().map(table).collect(), None);
             let mut all: Vec<_> = listing.places.iter().map(|(number, at)| (*number, at.0)).collect();
             all.sort();
             all.into_iter().map(|(number, at)| (names[at].to_string(), number)).collect::<Vec<_>>()

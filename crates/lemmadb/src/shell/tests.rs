@@ -6,7 +6,7 @@ use std::time::Duration;
 
 fn answer(columns: &[(&str, Type)], rows: &[&[Option<&str>]]) -> Answer {
     let columns: Vec<Column> =
-        columns.iter().map(|(name, kind)| Column { name: name.to_string(), kind: *kind }).collect();
+        columns.iter().map(|(name, kind)| Column { name: name.to_string(), kind: *kind, origin: (0, 0) }).collect();
     let value = |(cell, column): (&Option<&str>, &Column)| match cell {
         Some(text) => column.kind.parse(text).unwrap(),
         None => Value::Null,

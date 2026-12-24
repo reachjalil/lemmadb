@@ -277,6 +277,25 @@ fn a_client_can_bring_its_settings() {
     );
 }
 
+/// Nobody but the client knows a name with a dot in it.
+#[test]
+fn a_client_can_bring_settings_of_its_own() {
+    let mut client = Client::dial(server());
+    client.send(&startup(3 << 16, &["user", "postgres", "options", "-c shop.customer=7", "shop.town", "Riga"]));
+    client.answers();
+    let mut shown = |sql: &str| {
+        client.query(sql);
+        client.query("SELECT current_setting('shop.customer'), current_setting('shop.town')")[1].clone()
+    };
+    assert_eq!(shown(""), "D 7|Riga");
+    assert_eq!(shown("BEGIN; SET LOCAL shop.customer = 8; SET shop.town = 'Oslo'"), "D 8|Oslo");
+    assert_eq!(shown("COMMIT"), "D 7|Oslo");
+    assert_eq!(shown("SET shop.customer = 9"), "D 9|Oslo");
+    assert_eq!(shown("RESET ALL"), "D 7|Riga");
+    let all = client.query("SHOW ALL");
+    assert!(all.len() > 9 && !all.iter().any(|row| row.contains("shop.")), "{all:?}");
+}
+
 #[test]
 fn a_client_can_bring_its_time_zone() {
     let address = server();
@@ -328,6 +347,9 @@ fn a_client_can_bring_options_of_the_command_line() {
     }
     client.query("SET statement_timeout = 1; RESET ALL");
     assert_eq!(client.query("SHOW statement_timeout")[1], "D 5s");
+    let (answers, mut client) = connect("-c default_transaction_read_only=on -c transaction_read_only=off", &[]);
+    assert!(answers.contains(&"S default_transaction_read_only on".to_string()), "{answers:?}");
+    assert_eq!(client.query("SHOW transaction_read_only")[1], "D on");
     // A setting with a place of its own goes before those.
     let (_, mut client) = connect("-c application_name=a", &["application_name", "b"]);
     assert_eq!(client.query("SHOW application_name")[1], "D b");
@@ -369,6 +391,11 @@ fn a_client_hears_of_each_setting_that_changes() {
     // Not everything is worth a word.
     assert_eq!(query("SET lock_timeout = 5"), "Z I");
     assert_eq!(query("RESET datestyle"), "S DateStyle ISO, MDY, Z I");
+    let reads = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+    assert_eq!(query(reads), "S default_transaction_read_only on, Z I");
+    // Not that of the transaction itself, which says nothing about the next one.
+    assert_eq!(query("BEGIN READ WRITE; SET TRANSACTION READ ONLY; COMMIT"), "Z I");
+    assert_eq!(query("SET default_transaction_read_only = 0"), "S default_transaction_read_only off, Z I");
     assert_eq!(query("RESET ALL"), "S application_name, S search_path \"$user\", public, Z I");
     // A rollback takes a change back, and so does an error.
     assert_eq!(query("BEGIN; SET application_name = 'three'"), "S application_name three, Z T");
@@ -385,6 +412,18 @@ fn a_client_hears_of_each_setting_that_changes() {
     assert_eq!(query("ROLLBACK TO a"), "S application_name a, Z T");
     assert_eq!(query("ROLLBACK"), "S application_name, Z I");
     assert_eq!(query("SET application_name = 'four'; SELECT 1 / 0"), "Z I");
+    // What is set only for the transaction is over with it.
+    assert_eq!(query("BEGIN; SET LOCAL application_name = 'a'"), "S application_name a, Z T");
+    assert_eq!(query("COMMIT"), "S application_name, Z I");
+    assert_eq!(
+        query("BEGIN; SET application_name = 'b'; SET LOCAL application_name = 'c'"),
+        "S application_name c, Z T"
+    );
+    assert_eq!(query("COMMIT"), "S application_name b, Z I");
+    assert_eq!(query("BEGIN; SELECT set_config('application_name', 'd', true)"), "S application_name d, Z T");
+    assert_eq!(query("ROLLBACK"), "S application_name b, Z I");
+    assert_eq!(query("SET LOCAL application_name = 'e'"), "Z I");
+    assert_eq!(query("SET LOCAL application_name = 'e'; SHOW application_name"), "Z I");
     // The name of a program goes to terminals, so it has no other characters than these.
     assert_eq!(query("SET application_name = 'é\n~'"), "S application_name \\xc3\\xa9\\x0a~, Z I");
 }
@@ -394,6 +433,28 @@ fn a_client_hears_of_a_change_with_the_sync() {
     let mut client = Client::connect(server());
     let set = [run("SET application_name = 'one'", &[]), run("SELECT 1", &[]), sync()];
     assert_eq!(client.ask(&set), ["1", "2", "C SET", "1", "2", "D 1", "C SELECT 1", "S application_name one", "Z I"]);
+}
+
+/// Without BEGIN, all up to the next Sync is one transaction.
+#[test]
+fn a_setting_can_last_as_long_as_a_pipeline() {
+    let mut client = Client::connect(server());
+    let set = run("SELECT set_config($1, $2, true)", &["shop.customer", "7"]);
+    let show = run("SELECT current_setting('shop.customer', true)", &[]);
+    let shown = |value: &str| ["1", "2", &format!("D {value}"), "C SELECT 1"].map(String::from);
+    let end = ["Z I".to_string()];
+    assert_eq!(client.ask(&[show.clone(), sync()]), [&shown("NULL")[..], &end].concat());
+    assert_eq!(client.ask(&[set, show.clone(), sync()]), [&shown("7")[..], &shown("7"), &end].concat());
+    assert_eq!(client.ask(&[show.clone(), sync()]), [&shown("")[..], &end].concat());
+    // The first statement can't know yet that others follow.
+    let set = run("SET LOCAL shop.customer = 8", &[]);
+    let warning = "N WARNING 25P01 SET LOCAL can only be used in transaction blocks";
+    assert_eq!(
+        client.ask(&[set.clone(), show.clone(), sync()]),
+        [&["1", "2", warning, "C SET"].map(String::from)[..], &shown("8"), &end].concat()
+    );
+    assert_eq!(client.ask(&[show.clone(), set, sync()])[4..], ["1", "2", "C SET", "Z I"]);
+    assert_eq!(client.ask(&[show, sync()]), [&shown("")[..], &end].concat());
 }
 
 #[test]
@@ -631,6 +692,7 @@ fn each_statement_has_its_tag() {
         ("BEGIN TRANSACTION", "BEGIN", "ABORT", "ROLLBACK"),
         ("START TRANSACTION", "START TRANSACTION", "COMMIT WORK", "COMMIT"),
         ("START TRANSACTION READ WRITE", "START TRANSACTION", "ROLLBACK", "ROLLBACK"),
+        ("BEGIN READ ONLY NOT DEFERRABLE", "BEGIN", "COMMIT", "COMMIT"),
     ] {
         assert_eq!(client.query(begin), [format!("C {tag}"), "Z T".to_string()], "{begin}");
         assert_eq!(client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"), ["C SET", "Z T"]);
@@ -720,6 +782,23 @@ fn a_prepared_statement_can_set_the_isolation_level() {
         assert_eq!(client.query(level)[0], if is_query { late } else { "C SET" }, "{sql}");
         client.query("ROLLBACK");
     }
+}
+
+/// Pools prepare a statement in one transaction and run it in others, so it may only fail where it runs.
+#[test]
+fn a_statement_that_writes_can_be_prepared_where_it_cannot_run() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE prepared_reads (id int)");
+    client.query("BEGIN READ ONLY");
+    let insert = "INSERT INTO prepared_reads VALUES ($1) RETURNING id";
+    let answers = client.ask(&[parse("add", insert, &[23]), describe(b'S', "add"), sync()]);
+    assert_eq!(answers, ["1", "t 23", "T id:23", "Z T"]);
+    let add = [bind("", "add", &[], &[Some(b"1")], &[]), execute("", 0), sync()];
+    let refused = "E ERROR 25006 cannot execute INSERT in a read-only transaction";
+    assert_eq!(client.ask(&add), ["2", refused, "Z E"]);
+    client.query("ROLLBACK");
+    assert_eq!(client.ask(&add), ["2", "D 1", "C INSERT 0 1", "Z I"]);
+    client.query("DROP TABLE prepared_reads");
 }
 
 #[test]
@@ -1814,6 +1893,53 @@ fn lemmadb_limits_what_a_client_keeps() {
     }
 }
 
+/// The number of the table and that of the column in it, for each column of the answers
+fn origins(client: &mut Client, messages: &[Vec<u8>]) -> Vec<(i32, i16)> {
+    client.send(&messages.concat());
+    let mut origins = Vec::new();
+    while let Some((kind, body)) = client.message().filter(|(kind, _)| *kind != b'Z') {
+        let mut body = Reader(&body);
+        for _ in 0..if kind == b'T' { body.int16() } else { 0 } {
+            body.string();
+            origins.push((body.int32(), body.int16()));
+            body.take(12);
+        }
+    }
+    origins
+}
+
+/// sqlx and pgjdbc ask the catalog about a column by the numbers that they get here.
+#[test]
+fn a_column_says_which_one_of_which_table_it_is() {
+    let mut client = Client::connect(server());
+    let number = |client: &mut Client, name: &str| -> i32 {
+        client.query(&format!("SELECT '{name}'::regclass::oid"))[1][2..].parse().unwrap()
+    };
+    let ask = |name: &str| [describe(b'S', name), bind("", name, &[], &[], &[]), describe(b'P', ""), sync()].concat();
+    client.query("CREATE TABLE origin (a int, b text); CREATE TABLE other (id serial, a int)");
+    let (origin, other) = (number(&mut client, "origin"), number(&mut client, "other"));
+    let sql = "SELECT b, a + 1, x.a, b AS c, b::text FROM origin AS x";
+    let expected = [(origin, 2), (0, 0), (origin, 1), (origin, 2), (origin, 2)];
+    assert_eq!(origins(&mut client, &[query(sql)]), expected);
+    assert_eq!(origins(&mut client, &[parse("kept", sql, &[]), ask("kept")]), [expected, expected].concat());
+    let sql = "WITH w AS (SELECT * FROM other) SELECT *, count(*) FROM origin JOIN (SELECT a, id FROM w) AS o USING (a) \
+               GROUP BY a, b, id";
+    assert_eq!(origins(&mut client, &[query(sql)]), [(origin, 1), (origin, 2), (other, 1), (0, 0)]);
+    let sql = "INSERT INTO other (a) VALUES (1) RETURNING a, id; SELECT relname FROM pg_class LIMIT 1";
+    assert_eq!(origins(&mut client, &[query(sql)]), [(other, 2), (other, 1), (1259, 2)]);
+    // Those of a view are its own, and not those of the table that it reads.
+    client.query("CREATE VIEW seen AS SELECT b, a FROM origin");
+    let seen = number(&mut client, "seen");
+    assert_eq!(origins(&mut client, &[query("SELECT a, b FROM seen")]), [(seen, 2), (seen, 1)]);
+    // A table that was made anew has other places for the same columns.
+    client.query("DROP TABLE origin CASCADE; CREATE TABLE origin (b text, c int, a int)");
+    let origin = number(&mut client, "origin");
+    let expected = [(origin, 1), (0, 0), (origin, 3), (origin, 1), (origin, 1)];
+    for _ in 0..2 {
+        assert_eq!(origins(&mut client, &[ask("kept")]), [expected, expected].concat());
+    }
+}
+
 #[test]
 fn a_changed_table_never_gives_the_wrong_columns() {
     let mut client = Client::connect(server());
@@ -1844,6 +1970,19 @@ fn a_changed_table_never_gives_the_wrong_columns() {
     assert!(is_refused || answers.contains(&"C INSERT 0 1".to_string()), "{answers:?}");
     let names = client.query("SELECT name FROM changing WHERE name <> 'two'");
     assert_eq!(names.contains(&"D 2".to_string()), !is_refused, "{names:?}");
+    // It is the same with what only this transaction has changed, and with what it has taken back.
+    let prepare = || [close(b'S', "all"), parse("all", "SELECT * FROM changing", &[]), sync()].concat();
+    let change = "ALTER TABLE changing ADD late int";
+    client.ask(&[prepare()]);
+    client.query(&format!("BEGIN; {change}"));
+    assert_eq!(client.ask(&[ask()]), ["t", other, "Z E"]);
+    for (before, after, state) in [("BEGIN", "ROLLBACK", "Z I"), ("BEGIN; SAVEPOINT a", "ROLLBACK TO a", "Z E")] {
+        client.query("ROLLBACK");
+        client.query(&format!("{before}; {change}"));
+        client.ask(&[prepare()]);
+        client.query(after);
+        assert_eq!(client.ask(&[ask()]), ["t", other, state], "{after}");
+    }
 }
 
 #[test]

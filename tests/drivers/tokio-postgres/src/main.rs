@@ -69,6 +69,13 @@ async fn main() -> Result<(), Error> {
     transaction.commit().await?;
     assert_eq!(client.query_one("SELECT count FROM item WHERE id = 1", &[]).await?.get::<_, i32>(0), 8);
 
+    // A transaction can say that it only reads. Then nothing in it can write.
+    let reader = client.build_transaction().read_only(true).start().await?;
+    assert_eq!(reader.query_one("SELECT count FROM item WHERE id = 1", &[]).await?.get::<_, i32>(0), 8);
+    let refused = reader.execute("DELETE FROM item", &[]).await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::READ_ONLY_SQL_TRANSACTION));
+    reader.rollback().await?;
+
     client.batch_execute("DROP TABLE item").await?;
     println!("tokio-postgres: fine");
     Ok(())

@@ -627,3 +627,74 @@ SELECT count(*) > (SELECT count(*) * 0.4 FROM pg_attribute) AS about_half FROM p
  t
 (1 row)
 
+-- The functions of the types
+SELECT typname, proname, 'array_recv'::regproc::oid = pg_proc.oid AS is_array FROM pg_type JOIN pg_proc ON pg_proc.oid = typreceive
+  WHERE typname IN ('int4', '_text') ORDER BY 1;
+ typname |  proname   | is_array 
+---------+------------+----------
+ _text   | array_recv | t
+ int4    | int4recv   | f
+(2 rows)
+
+SELECT * FROM pg_proc WHERE proname IN ('boolin', 'array_recv', 'numerictypmodin') ORDER BY proname;
+ oid  |     proname     | pronamespace | proowner | prolang | procost | prorows | provariadic | prosupport | prokind | prosecdef | proleakproof | proisstrict | proretset | provolatile | proparallel | pronargs | pronargdefaults | prorettype | proargtypes | proallargtypes | proargmodes | proargnames | proargdefaults | protrftypes |     prosrc      | probin | prosqlbody | proconfig | proacl 
+------+-----------------+--------------+----------+---------+---------+---------+-------------+------------+---------+-----------+--------------+-------------+-----------+-------------+-------------+----------+-----------------+------------+-------------+----------------+-------------+-------------+----------------+-------------+-----------------+--------+------------+-----------+--------
+ 2400 | array_recv      |           11 |       10 |      12 |       1 |       0 |           0 | -          | f       | f         | f            | t           | f         | s           | s           |        3 |               0 |       2277 | 2281 26 23  |                |             |             |                |             | array_recv      |        |            |           | 
+ 1242 | boolin          |           11 |       10 |      12 |       1 |       0 |           0 | -          | f       | f         | f            | t           | f         | i           | s           |        1 |               0 |         16 | 2275        |                |             |             |                |             | boolin          |        |            |           | 
+ 2917 | numerictypmodin |           11 |       10 |      12 |       1 |       0 |           0 | -          | f       | f         | f            | t           | f         | i           | s           |        1 |               0 |         23 | 1263        |                |             |             |                |             | numerictypmodin |        |            |           | 
+(3 rows)
+
+-- A subquery that runs often enough to read a whole table of the catalog
+SELECT count(*) FROM generate_series(1, 1200) AS n WHERE (SELECT attname FROM pg_attribute WHERE attrelid = 'counted'::regclass AND attnum = n % 4) = 'big';
+ count 
+-------
+   300
+(1 row)
+
+SELECT n, relname, attname FROM (VALUES ('customer'), ('nothing'), ('Order Item')) AS v (n) LEFT JOIN pg_class ON relname = n
+  LEFT JOIN pg_attribute ON attrelid = pg_class.oid AND attnum = 1 ORDER BY n;
+     n      |  relname   | attname 
+------------+------------+---------
+ Order Item | Order Item | Order
+ customer   | customer   | id
+ nothing    |            | 
+(3 rows)
+
+SELECT relname FROM pg_class WHERE oid IN ('counted'::regclass, 'pg_class'::regclass, 0) OR relname = 'ticket' ORDER BY 1;
+ relname  
+----------
+ counted
+ pg_class
+ ticket
+(3 rows)
+
+SELECT conname, conindid::regclass FROM pg_constraint WHERE conindid IN ('customer_pkey'::regclass, 0) AND conrelid = 'customer'::regclass ORDER BY 1;
+         conname         |   conindid    
+-------------------------+---------------
+ customer_email_not_null | -
+ customer_id_not_null    | -
+ customer_name_not_null  | -
+ customer_pkey           | customer_pkey
+(4 rows)
+
+SELECT relname FROM pg_class WHERE oid = NULL OR relname IS NULL;
+ relname 
+---------
+(0 rows)
+
+-- A text as an array of names of the catalog, and numbers that are too large for one
+SELECT '{23,text}'::text::regtype[], ' {pg_class,NULL} '::varchar::regclass[], '{}'::text::regtype[], '{-1}'::int[]::regtype[], '{25}'::bigint[]::regtype[];
+    regtype     |    regclass     | regtype |   regtype    | regtype 
+----------------+-----------------+---------+--------------+---------
+ {integer,text} | {pg_class,NULL} | {}      | {4294967295} | {text}
+(1 row)
+
+SELECT '23'::text::regtype[];
+ERROR:  22P02: malformed array literal: "23"
+DETAIL:  Array value must start with "{" or dimension information.
+SELECT 5000000000::bigint::regclass;
+ERROR:  22003: OID out of range
+SELECT '{25,-1}'::bigint[]::regtype[];
+ERROR:  22003: OID out of range
+SELECT '{25,-1}'::bigint[] || 'text'::regtype;
+ERROR:  22003: OID out of range

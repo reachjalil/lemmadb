@@ -87,7 +87,12 @@ SETTINGS = {
     "xmloption": ["document", "'Content'", "text"],
     "plan_cache_mode": ["auto", "force_generic_plan", "'force_custom_plan'"],
     "default_tablespace": ["''", "pg_default", "other"],
+    "default_transaction_read_only": ["on", "'No'", "DEFAULT"],
+    "transaction_read_only": ["on", "off"],
     "role": ["postgres", "'none'", "other"],
+    # Nobody knows these two before the first SET.
+    "shop.customer": ["7", "'it''s'", "Ada", "DEFAULT"],
+    "shop.town": ["''", "'é \"x\"'", "DEFAULT"],
 }
 # Questions about all tables, as tools ask them
 CATALOG = [
@@ -114,6 +119,13 @@ CATALOG = [
     """SELECT i.relname, o.conname, deptype FROM pg_depend JOIN pg_class i ON i.oid = objid JOIN pg_constraint o ON o.oid = refobjid
     WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_constraint'::regclass AND conrelid >= 16384""",
     "SELECT * FROM pg_indexes WHERE schemaname = 'public'",
+    """SELECT table_name, column_name, is_nullable, data_type, udt_name, character_maximum_length, numeric_precision,
+    numeric_scale, datetime_precision, identity_generation, identity_start, identity_increment, identity_maximum, identity_minimum
+    FROM information_schema.columns WHERE table_schema = 'public'""",
+    """SELECT c.table_name, c.constraint_name, constraint_type, column_name FROM information_schema.table_constraints c
+    LEFT JOIN information_schema.key_column_usage k ON k.constraint_name = c.constraint_name AND k.table_name = c.table_name
+    WHERE c.table_schema = 'public' AND constraint_type <> 'CHECK'""",
+    "SELECT * FROM information_schema.sequences WHERE sequence_schema = 'public'",
     "SELECT schemaname, tablename, tableowner, rowsecurity FROM pg_tables WHERE schemaname NOT LIKE '%\\_%'",
     "SELECT schemaname, viewname, viewowner, definition IS NULL FROM pg_views WHERE schemaname = 'public'",
 ]
@@ -218,7 +230,7 @@ class Writer:
         if self.can_ask and self.some(0.04):
             return self.subquery([kind], one=True)
         if self.can_ask and kind == "text" and self.some(0.04):
-            return f"current_setting('{self.rng.choice(list(SETTINGS))}')"
+            return f"current_setting('{self.rng.choice(list(SETTINGS))}', true)"
         return name if name and self.some(0.8) else self.literal(kind)
 
     def readable(self):
@@ -1564,10 +1576,12 @@ class Writer:
         name = self.rng.choice(list(SETTINGS))
         value = self.rng.choice(SETTINGS[name])
         text = "NULL" if value == "DEFAULT" else value if value[0] == "'" else f"'{value}'"
-        ways = [f"SHOW {name}", f"RESET {name}", f"SET {name} TO {value}", "SELECT current_schema()",
-                f"SELECT current_setting('{name}'), set_config('{name}', {text}, false), current_setting('{name}')",
-                f"SELECT set_config('{name}', {text}, false), (SELECT current_setting('{name}', true))",
+        local, is_local = self.rng.choice([("", "false"), ("LOCAL ", "true")])
+        ways = [f"SHOW {name}", f"RESET {name}", *[f"SET {local}{name} TO {value}"] * 3, "SELECT current_schema()", "RESET ALL",
+                f"SELECT current_setting('{name}'), set_config('{name}', {text}, {is_local}), current_setting('{name}')",
+                f"SELECT set_config('{name}', {text}, {is_local}), (SELECT current_setting('{name}', true))",
                 f"SELECT (SELECT set_config('{name}', {text}, NULL)) FROM generate_series(1, {self.rng.randint(0, 2)})",
+                f"SELECT current_setting('{name}', true) IS NULL", f"SELECT set_config('{name}', {text}, {is_local})",
                 "CREATE SCHEMA IF NOT EXISTS public", "DROP SCHEMA IF EXISTS other CASCADE", "DROP SCHEMA other",
                 self.misspelled()]
         return Step(self.rng.choice(ways))
@@ -1677,8 +1691,9 @@ class Writer:
                 continue
             choice = self.rng.random()
             if choice < (0.15 if is_open else 0.06):
-                level = self.rng.choice(["", "", " ISOLATION LEVEL REPEATABLE READ"])
-                steps.append(Step(self.rng.choice(["COMMIT", "COMMIT", "ROLLBACK"]) if is_open else f"BEGIN{level}"))
+                level = self.rng.choice(["", "", "ISOLATION LEVEL REPEATABLE READ"])
+                end = self.rng.choice(["COMMIT", "COMMIT", "ROLLBACK"])
+                steps.append(Step(end if is_open else beginning(self.rng, level)))
                 is_open, names = not is_open, []
             elif choice < 0.11 and not is_open:
                 steps.append(self.create_index())
@@ -1702,7 +1717,7 @@ class Writer:
                 is_open, self.prepared = False, []
             elif choice < 0.22 and self.prepared:
                 steps.append(self.execute_again())
-            elif choice < 0.22:
+            elif choice < 0.22 or is_open and self.some(0.06):
                 steps.append(self.aside())
             elif choice < 0.23:
                 steps += self.hidden()
@@ -1722,6 +1737,13 @@ class Writer:
 
 def cascades(steps):
     return any("CASCADE" in step.sql for step in steps)
+
+
+def beginning(rng, level):
+    """A BEGIN with this level, if it isn't empty. A few say too whether the transaction may write."""
+    modes = [level, rng.choice(["", "", "", "", "", "", "READ ONLY", "READ WRITE"]), rng.choice(["", "", "", "NOT DEFERRABLE"])]
+    modes = [mode for mode in rng.sample(modes, 3) if mode]
+    return f"{rng.choice(['BEGIN', 'START TRANSACTION'])} {rng.choice([' ', ', ']).join(modes)}".rstrip()
 
 
 def saving(rng, names):

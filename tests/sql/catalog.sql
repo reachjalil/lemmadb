@@ -138,3 +138,23 @@ SELECT attname, atthasdef, pg_get_expr(adbin, adrelid) FROM pg_attribute LEFT JO
 
 -- A condition is asked once for each row. Twice would leave a quarter of them.
 SELECT count(*) > (SELECT count(*) * 0.4 FROM pg_attribute) AS about_half FROM pg_attribute WHERE random() < 0.5;
+
+-- The functions of the types
+SELECT typname, proname, 'array_recv'::regproc::oid = pg_proc.oid AS is_array FROM pg_type JOIN pg_proc ON pg_proc.oid = typreceive
+  WHERE typname IN ('int4', '_text') ORDER BY 1;
+SELECT * FROM pg_proc WHERE proname IN ('boolin', 'array_recv', 'numerictypmodin') ORDER BY proname;
+
+-- A subquery that runs often enough to read a whole table of the catalog
+SELECT count(*) FROM generate_series(1, 1200) AS n WHERE (SELECT attname FROM pg_attribute WHERE attrelid = 'counted'::regclass AND attnum = n % 4) = 'big';
+SELECT n, relname, attname FROM (VALUES ('customer'), ('nothing'), ('Order Item')) AS v (n) LEFT JOIN pg_class ON relname = n
+  LEFT JOIN pg_attribute ON attrelid = pg_class.oid AND attnum = 1 ORDER BY n;
+SELECT relname FROM pg_class WHERE oid IN ('counted'::regclass, 'pg_class'::regclass, 0) OR relname = 'ticket' ORDER BY 1;
+SELECT conname, conindid::regclass FROM pg_constraint WHERE conindid IN ('customer_pkey'::regclass, 0) AND conrelid = 'customer'::regclass ORDER BY 1;
+SELECT relname FROM pg_class WHERE oid = NULL OR relname IS NULL;
+
+-- A text as an array of names of the catalog, and numbers that are too large for one
+SELECT '{23,text}'::text::regtype[], ' {pg_class,NULL} '::varchar::regclass[], '{}'::text::regtype[], '{-1}'::int[]::regtype[], '{25}'::bigint[]::regtype[];
+SELECT '23'::text::regtype[];
+SELECT 5000000000::bigint::regclass;
+SELECT '{25,-1}'::bigint[]::regtype[];
+SELECT '{25,-1}'::bigint[] || 'text'::regtype;

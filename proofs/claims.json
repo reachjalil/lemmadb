@@ -1031,6 +1031,35 @@
       ]
     },
     {
+      "id": "sql-read-only",
+      "area": "sql",
+      "label": "tested",
+      "says": "In a transaction that is READ ONLY, every statement that would write fails.",
+      "means": "INSERT, UPDATE and DELETE, nextval and setval, and whatever makes, changes or drops a table, an index or a sequence, with the errors of PostgreSQL 18 in a script and in random histories. The SQL layer sees to it before such a statement changes anything, and the engine knows nothing of it. As in PostgreSQL it is no protection against a program that wants to write, since each can begin another transaction.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/read_only.sql",
+        "crates/lemmadb/tests/wire.rs",
+        "tests/drivers/pgx/main.go",
+        "sql-scripts",
+        "sql-random"
+      ]
+    },
+    {
+      "id": "sql-set-local",
+      "area": "sql",
+      "label": "tested",
+      "says": "What SET LOCAL sets is over when the transaction ends.",
+      "means": "At COMMIT, at ROLLBACK, and at a ROLLBACK TO a savepoint from before, with the answers of PostgreSQL 18 in a script and in random ones, also together with SET and RESET of the same setting and through set_config. The client hears of the value that comes back. A name with a dot in it takes any text, and LemmaDB only keeps that, so whether a query asks for it is up to whoever writes the query.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/set_local.sql",
+        "crates/lemmadb/tests/wire.rs",
+        "sql-scripts",
+        "sql-random"
+      ]
+    },
+    {
       "id": "sql-serializable",
       "area": "sql",
       "label": "missing",
@@ -1061,16 +1090,16 @@
       "id": "sql-catalog-rows",
       "area": "sql",
       "label": "tested",
-      "says": "What pg_catalog says about tables, columns, indexes, constraints and types is what PostgreSQL 18 says.",
-      "means": "For the tables of pg_catalog that LemmaDB has, with all of their columns, and for the questions in the test's script; the numbers of tables, indexes and constraints are LemmaDB's own, and the text of a check lacks the casts that PostgreSQL adds.",
+      "says": "What pg_catalog and information_schema say about tables, columns, indexes, constraints and types is what PostgreSQL 18 says.",
+      "means": "For the tables of the two that LemmaDB has, with all of their columns, and for the questions in the tests' scripts; the numbers of tables, indexes and constraints are LemmaDB's own, and the text of a check lacks the casts that PostgreSQL adds.",
       "theorems": [],
-      "tests": ["tests/sql/catalog.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/catalog.sql", "tests/sql/information_schema.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-catalog",
       "area": "sql",
       "label": "missing",
-      "says": "There is no information_schema, and pg_catalog lacks some tables, so tools that read those don't work.",
+      "says": "Some tables of pg_catalog and some views of information_schema are missing, so tools that read those don't work.",
       "means": "That includes \\d in psql; the shell of the lemmadb program shows tables by itself.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
@@ -1219,7 +1248,7 @@
       "area": "storage",
       "label": "tested",
       "says": "On ext4, XFS and Btrfs, a simulated power cut takes no commit and no database that a client was told of.",
-      "means": "On Linux 7.0 on GitHub's machines, and on ext4 also with data=writeback. Linux has the file system on a disk in the test's memory, which notes each write and each flush. After each of these, and after each answer to a client, the test makes disks that have all that was flushed, and by chance any part of the rest: sectors of 512 bytes, or of 4096 in the first MiB, since ext4 and Btrfs can't mount a disk with half a superblock. Linux mounts some 17,000 of these. On each of them the program finds all that clients were told, and besides that at most what was under way. In one history four sessions write rows of up to 300 KB, in another a fifth one makes and drops an index and shortens the log meanwhile, in a third a log of 66 MB is shortened by itself, and in the last one databases are made, renamed and dropped. In each the program is killed, and in all but the third it goes on from what a cut has left. In the last one each flush of the program is then left out once, and that of every commit that a client was told of next is noticed on each of these file systems. Nothing here is about a disk that confirms a flush too early, about a Mac's file system or about real hardware.",
+      "means": "On Linux 7.0 on GitHub's machines, with file systems of 512 MiB as mkfs and mount make them by themselves, and on ext4 also with data=writeback. Linux has the file system on a disk in the test's memory, which notes each write and each flush. After each of these, and whenever an answer leaves the program, the test makes disks that have all that was flushed, and by chance any part of the rest: whole writes, pieces of 4096 bytes or sectors of 512, but never half a superblock, since ext4 and Btrfs can't mount a disk with that. Linux mounts more than 20,000 of these. On each of them the program finds all that clients were told, also by a query, and besides that at most what was under way. On one disk in five the power is cut once more, at some point from the mount until right after the start. In one history four sessions write and read rows of up to 300 KB, in another a fifth one makes and drops an index and shortens the log meanwhile, in a third a log of 66 MB is shortened by itself, and in the last one databases are made, renamed and dropped. In each the program is killed, and in all but the third it goes on from what a cut has left. The last one is then played again without each flush in turn that the program has asked for on this disk, and that of every commit that a client was told of next is noticed on each of these file systems. Nothing here is about a disk that confirms a flush too early, about a Mac's file system or about real hardware.",
       "theorems": [],
       "tests": ["power-blocks", "tests/power_blocks.py"]
     },

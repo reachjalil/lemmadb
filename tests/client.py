@@ -21,7 +21,7 @@ class Lost(Exception):
 class Answer:
     """What one statement gave: rows and a tag, or an error."""
     tag: str = ""
-    columns: list | None = None  # Pairs of a name and the number of a type
+    columns: list | None = None  # A name, the number of a type, and whether it is a column of a table
     rows: list = field(default_factory=list)  # Tuples of str, or of bytes in the binary format
     error: dict | None = None  # By the protocol's letters, such as C for the SQLSTATE and M for the message
 
@@ -166,7 +166,8 @@ def _columns(body):
     columns, at = [], 2
     for _ in range(struct.unpack_from("!h", body)[0]):
         end = body.index(b"\0", at)
-        columns.append((body[at:end].decode(), struct.unpack_from("!i", body, end + 7)[0]))
+        table, _, kind = struct.unpack_from("!ihi", body, end + 1)
+        columns.append((body[at:end].decode(), kind, table != 0))
         at = end + 19
     return columns
 

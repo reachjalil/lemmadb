@@ -299,7 +299,7 @@ fn whatever_is_made_first_gives_a_database_its_name() {
 #[test]
 fn an_older_database_is_not_taken_apart_under_its_first_name() {
     let folder = place("older");
-    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket; CREATE VIEW one AS SELECT 1 AS id";
+    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket; CREATE VIEW lit AS SELECT * FROM item";
     shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp'); {others}"));
     let server = Server::start(&folder);
     let mut test = server.connect("shop_test");
@@ -314,9 +314,9 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
         "CREATE INDEX ON item (id)",
         "ALTER SEQUENCE ticket RESTART",
         "DROP SEQUENCE ticket",
-        "ALTER VIEW one RENAME TO two",
-        "CREATE OR REPLACE VIEW one AS SELECT 2 AS id",
-        "DROP VIEW one",
+        "ALTER VIEW lit RENAME TO other",
+        "CREATE OR REPLACE VIEW lit AS SELECT * FROM item",
+        "DROP VIEW lit",
     ] {
         let said = test.ask(sql);
         assert!(said.ends_with(&unclear("shop_test")), "{sql}: {said}");
@@ -325,7 +325,8 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
     assert_eq!(name(&folder), None);
     assert!(server.connect("shop").ask("SELECT name FROM item").ends_with("lamp\nSELECT 1"));
     assert_eq!(test.ask("DROP TABLE item"), GONE);
-    assert_eq!(server.connect("shop").ask("TRUNCATE item; DROP TABLE item"), "TRUNCATE TABLE\nDROP TABLE");
+    let all = "TRUNCATE item; DROP VIEW lit; DROP TABLE item";
+    assert_eq!(server.connect("shop").ask(all), "TRUNCATE TABLE\nDROP VIEW\nDROP TABLE");
 }
 
 /// Versions before this one know nothing of names. What they wrote goes on, and they find it again.
@@ -627,14 +628,23 @@ fn a_test_run_cannot_take_an_older_database() {
     let others = [
         ("Laravel, with a database that nobody has made", "shop_test> DROP TABLE item CASCADE"),
         ("Prisma, in the same way", "shop_test> DROP SCHEMA public CASCADE; CREATE SCHEMA public"),
+        (
+            "a tool that asks for the columns before that",
+            "shop_test> SELECT column_name FROM information_schema.columns WHERE table_name = 'item'
+            shop_test> DROP TABLE item CASCADE",
+        ),
     ];
     for (tool, lines) in TOOLS.into_iter().chain(others) {
         let folder = place(&format!("tools/older {tool}"));
-        shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
+        // The catalog has to look at the table of a view to say what columns that has. This isn't a use of the table yet.
+        let view = "CREATE VIEW lit AS SELECT * FROM item";
+        shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp'); {view}"));
         let server = Server::start(&folder);
         let stopped = play(&server, lines);
         assert!(stopped.is_some_and(|error| error.contains("55000")), "{tool}");
-        let said = server.connect("shop").ask("SELECT name FROM item");
+        let mut shop = server.connect("shop");
+        assert!(shop.ask("SELECT attrelid::regclass FROM pg_attribute").contains("lit"));
+        let said = shop.ask("SELECT name FROM item");
         assert!(said.ends_with("lamp\nSELECT 1"), "{tool}: {said}");
         assert_eq!(play(&server, TOOLS[0].1), None);
     }

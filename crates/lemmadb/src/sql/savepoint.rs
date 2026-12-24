@@ -74,9 +74,11 @@ impl Connection {
         Ok(tagged("SAVEPOINT", None))
     }
 
-    /// Forgets a savepoint and those behind it. What was done since then belongs to the one before, or to the whole.
+    /// Forgets a savepoint and those behind it. What was done since then belongs to the one before, or to the whole. Only
+    /// a READ ONLY ends with it.
     pub(super) fn release(&mut self, name: &Name) -> Result<Answer, Error> {
         let at = self.find_savepoint("RELEASE SAVEPOINT", name)?;
+        self.set_read_only(self.savepoints.all[at].settings.read_only);
         self.savepoints.all.truncate(at);
         Ok(tagged("RELEASE", None))
     }
@@ -107,7 +109,7 @@ impl Connection {
     /// Goes back to the newest savepoint.
     pub(super) fn go_back(&mut self) -> Result<(), Error> {
         let Some(savepoint) = self.savepoints.all.last() else { return Ok(()) };
-        self.settings = savepoint.settings.clone();
+        self.settings = self.settings.back_to(&savepoint.settings);
         let (number, locks) = (savepoint.number, savepoint.locks);
         self.savepoints.close(number);
         if self.transaction.is_some() {

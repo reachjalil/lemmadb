@@ -1,12 +1,13 @@
 //! What operators and functions do with JSON. Most of it is the same for both types.
 
-use super::eval::internal;
+use super::eval::{check_size, internal};
 use super::types::array::Array;
 use super::types::json::{Entries, Kept, Node, Part, made, place_in, quote, without_nulls};
 use super::types::{BLANKS, Style, Type, check_text};
 use crate::store::Limits;
 use crate::{Error, Value};
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::slice;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,8 +134,8 @@ impl Act {
             // Here PostgreSQL takes a `jsonb` that is neither an array nor an object for an array of it.
             (Act::Get(_), [Value::Int(0 | -1)]) if kind == Type::Jsonb && is_scalar(it) => Some(it),
             (Act::Get(_), [Value::Int(place)]) => it.entry(*place)?,
-            (Act::Follow(_), [path]) => follow(it, &Array::of(path).entries)?,
-            (Act::Subscript(_), path) => follow(it, path)?,
+            (Act::Follow(_), [path]) => follow(it, &Array::of(path).entries, limits)?,
+            (Act::Subscript(_), path) => follow(it, path, limits)?,
             _ if self.has_rows() => return self.rows(kind, it),
             _ => return self.on_whole(kind, it, more, limits),
         };
@@ -156,7 +157,11 @@ impl Act {
             (Act::Strip, Part::Kept(it)) => {
                 kind.parse(&without_nulls(&it.print(false), matches!(more, [Value::Flag(true)]))?)?
             }
-            (Act::Pretty, Part::Kept(it)) => Value::Text(it.print(true).into()),
+            (Act::Pretty, Part::Kept(it)) => {
+                let text = it.print(true);
+                check_size(text.len())?;
+                Value::Text(text.into())
+            }
             (Act::Record, _) => match self.no_rows(kind, it.sort()) {
                 Some(message) => return Err(wrong(&message)),
                 None => it.keep(),
@@ -219,6 +224,7 @@ impl Act {
             (Act::Has, [Value::Text(key)]) => Value::Flag(has(it, key)?),
             (Act::HasSome(all), [keys]) => {
                 for key in texts(keys) {
+                    limits.check()?;
                     if has(it, &key)? != all {
                         return Ok(Value::Flag(!all));
                     }
@@ -250,12 +256,12 @@ impl Act {
             }
             (Act::Remove, [Value::Text(key)]) => without(it, slice::from_ref(key))?,
             (Act::RemoveSome, [keys]) => without(it, &texts(keys))?,
-            (Act::RemoveAt, [path]) => changed(it, path, Change::Remove)?,
+            (Act::RemoveAt, [path]) => changed(it, path, Change::Remove, limits)?,
             (Act::Set, [path, Value::Text(new), flag @ ..]) => {
-                changed(it, path, Change::Set(Kept::of(new), !matches!(flag, [Value::Flag(false)])))?
+                changed(it, path, Change::Set(Kept::of(new), !matches!(flag, [Value::Flag(false)])), limits)?
             }
             (Act::Insert, [path, Value::Text(new), flag @ ..]) => {
-                changed(it, path, Change::Insert(Kept::of(new), matches!(flag, [Value::Flag(true)])))?
+                changed(it, path, Change::Insert(Kept::of(new), matches!(flag, [Value::Flag(true)])), limits)?
             }
             _ => return Err(internal("JSON got other arguments")),
         })
@@ -284,16 +290,17 @@ fn has(it: Part, key: &[u8]) -> Result<bool, Error> {
 /// An object without these keys, or an array without these texts
 fn without(it: Part, keys: &[Vec<u8>]) -> Result<Value, Error> {
     let is_object = it.sort() == "object";
+    let keys: HashSet<&[u8]> = keys.iter().map(|key| &key[..]).collect();
     let mut entries = it.entries(true)?;
     entries.retain(|(key, value)| {
         let own = if is_object { Some(&key[..]) } else { value.string() };
-        !keys.iter().any(|key| own == Some(key))
+        own.is_none_or(|own| !keys.contains(own))
     });
     made(entries, is_object)
 }
 
-/// The same value with a change at a path
-fn changed(it: Part, path: &Value, change: Change) -> Result<Value, Error> {
+/// The same value with a change at a path. Each level of it can be as large as the whole.
+fn changed(it: Part, path: &Value, change: Change, limits: &Limits) -> Result<Value, Error> {
     let path = Array::of(path);
     if path.bounds.len() > 1 {
         return Err(Error::new("2202E", "wrong number of array subscripts"));
@@ -310,6 +317,7 @@ fn changed(it: Part, path: &Value, change: Change) -> Result<Value, Error> {
     let mut outer = Vec::new();
     let mut next = it;
     for (step, level) in path.entries.iter().zip(1..) {
+        limits.check()?;
         let Value::Text(step) = step else {
             return Err(Error::new("22004", format!("path element at position {level} is null")));
         };
@@ -327,6 +335,7 @@ fn changed(it: Part, path: &Value, change: Change) -> Result<Value, Error> {
         let Some(entries) = change.done(entries, is_object, step, found)? else { break };
         let mut inner = made(entries, is_object)?;
         while let Some((entries, is_object, place)) = outer.pop() {
+            limits.check()?;
             let Value::Text(kept) = &inner else { break };
             let mut entries: Entries = entries;
             entries[place].1 = Part::Kept(Kept::of(kept));
@@ -378,8 +387,9 @@ impl<'a> Change<'a> {
 }
 
 /// What stands at a path of keys and of places
-fn follow<'a>(mut it: Part<'a>, path: &[Value]) -> Result<Option<Part<'a>>, Error> {
+fn follow<'a>(mut it: Part<'a>, path: &[Value], limits: &Limits) -> Result<Option<Part<'a>>, Error> {
     for step in path {
+        limits.check()?;
         let next = match (step, it.sort()) {
             (Value::Text(key), "object") => it.get(key)?,
             (Value::Text(place), "array") => match place_of(place) {
@@ -395,12 +405,12 @@ fn follow<'a>(mut it: Part<'a>, path: &[Value]) -> Result<Option<Part<'a>>, Erro
 }
 
 /// The value of a column in the row that an object stands for
-pub fn field(it: Part, key: &[u8], to: Type, style: Style) -> Result<Value, Error> {
+pub fn field(it: Part, key: &[u8], to: Type, style: Style, limits: &Limits) -> Result<Value, Error> {
     if it.sort() != "object" {
         let name = if let Part::Text(_) = it { "json" } else { "jsonb" };
         return Err(wrong(&format!("argument of {name}_to_recordset must be an array of objects")));
     }
-    let value = it.get(key)?.map_or(Ok(Value::Null), |part| typed(part, to, style));
+    let value = it.get(key)?.map_or(Ok(Value::Null), |part| typed(part, to, style, limits));
     value.map_err(|error| match &error.hint {
         Some(place) if error.message == NO_ARRAY => {
             let hint = format!("{place} key \"{}\".", String::from_utf8_lossy(key));
@@ -413,10 +423,10 @@ pub fn field(it: Part, key: &[u8], to: Type, style: Style) -> Result<Value, Erro
 const NO_ARRAY: &str = "expected JSON array";
 
 /// A part as a value of this type, which is read as any text of it is
-fn typed(it: Part, to: Type, style: Style) -> Result<Value, Error> {
+fn typed(it: Part, to: Type, style: Style, limits: &Limits) -> Result<Value, Error> {
     let text = match (it, it.sort(), to.element()) {
         (_, "null", _) => return Ok(Value::Null),
-        (_, "array", Some(entry)) => return nested(it, entry, style),
+        (_, "array", Some(entry)) => return nested(it, entry, style, limits),
         (_, sort, Some(_)) if sort != "string" => {
             return Err(Error::new("22P02", NO_ARRAY).hint("See the value of"));
         }
@@ -439,16 +449,17 @@ fn typed(it: Part, to: Type, style: Style) -> Result<Value, Error> {
 }
 
 /// An array of a JSON one. Its first entries say how many dimensions there are.
-fn nested(it: Part, entry: Type, style: Style) -> Result<Value, Error> {
+fn nested(it: Part, entry: Type, style: Style, limits: &Limits) -> Result<Value, Error> {
     let (mut sizes, mut first) = (Vec::new(), Some(it));
     while let Some(next) = first.filter(|next| next.sort() == "array") {
-        sizes.push(next.entries(true)?.len());
-        first = next.entry(0)?;
+        limits.check()?;
+        let entries = next.entries(true)?;
+        sizes.push(entries.len());
+        first = entries.first().map(|(_, entry)| *entry);
     }
     let mut entries = Vec::new();
-    gather(it, &sizes, "", &mut entries, &|part| typed(part, entry, style))?;
-    let bounds = if entries.is_empty() { Vec::new() } else { sizes.iter().map(|size| (*size as i32, 1)).collect() };
-    Ok(Array::new(bounds, entries)?.keep(entry))
+    gather(it, &sizes, "", &mut entries, &|part| typed(part, entry, style, limits), limits)?;
+    Ok(Array::new(sizes.iter().map(|size| (*size as i32, 1)).collect(), entries)?.keep(entry))
 }
 
 /// Adds the entries of an array whose dimensions have these sizes, and which stands at this place of the whole.
@@ -458,14 +469,16 @@ fn gather(
     at: &str,
     out: &mut Vec<Value>,
     read: &dyn Fn(Part) -> Result<Value, Error>,
+    limits: &Limits,
 ) -> Result<(), Error> {
+    limits.check()?;
     let entries = it.entries(true)?;
     let fits = entries.len() == sizes[0];
     for (place, (_, part)) in entries.into_iter().enumerate() {
         if sizes.len() == 1 {
             out.push(read(part)?);
         } else if part.sort() == "array" {
-            gather(part, &sizes[1..], &format!("{at}[{place}]"), out, read)?;
+            gather(part, &sizes[1..], &format!("{at}[{place}]"), out, read, limits)?;
         } else {
             return Err(Error::new("22P02", NO_ARRAY).hint(format!("See the array element {at}[{place}] of")));
         }

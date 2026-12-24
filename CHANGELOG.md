@@ -52,12 +52,19 @@ of those before it, from 0.1.0 on.
   `pg_constraint`, `pg_attrdef`, `pg_namespace` and the smaller ones beside them, with the columns that PostgreSQL 18 has
   and the rows that a transaction sees. `'city'::regclass` and its kind, and functions such as `format_type`,
   `pg_get_constraintdef` and `pg_get_indexdef`. So the Tab key completes names in `psql`. If LemmaDB refuses a query of
-  the rest, an open transaction stays open, however the query is written. `information_schema` isn't there yet.
+  the rest, an open transaction stays open, however the query is written.
+- **`information_schema`** with its views `tables`, `columns`, `table_constraints`, `key_column_usage`, `sequences`,
+  `schemata` and the others that most tools read.
+- **The columns of an answer** say which column of which table they are, by their numbers in the catalog. `sqlx` and the
+  JDBC driver ask with them whether a column can be `NULL`.
 - **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
 - **Advisory locks**: `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_unlock` and `pg_advisory_unlock_all`, and
   `pg_advisory_xact_lock` and `pg_try_advisory_xact_lock` for a transaction, each with one `bigint`. Most tools that
   change a schema take one first, so that two of them never do it at once. `hashtext` makes the same number of a text as
   in PostgreSQL. `pg_advisory_unlock_all()` was there before, and did nothing.
+- **Transactions that only read**: `BEGIN READ ONLY`, `SET TRANSACTION READ ONLY`, `SET SESSION CHARACTERISTICS AS
+  TRANSACTION` and `default_transaction_read_only`. What would write fails in them with `25006`. Drivers have an option
+  for this, such as `sql.TxOptions{ReadOnly: true}` in Go and `setReadOnly(true)` in Java.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first. The name of the database can stand in
   front of a schema, as in `shop.public.city`. `DROP SCHEMA public CASCADE` and then `CREATE SCHEMA public`, with which
@@ -85,9 +92,9 @@ of those before it, from 0.1.0 on.
   later is the same time on the next day in the session's zone, also if the clocks are changed in between.
   `generate_series` gives a row for each day, hour or month between two times, and `make_interval(days => 10)` makes an
   interval of numbers.
-- **Dates and times in texts**: `20261223`, `20261223T101500Z`, `23 Dec 2026`, `2026-12-23Z`, `23.12.2026`,
-  `Wed, 23 Dec 2026 10:15:00 GMT`, `+0100` for a zone, and the words `now`, `today`, `yesterday` and `tomorrow`. They are
-  read as PostgreSQL reads them, also in arrays, parameters and defaults.
+- **Dates and times in texts**: `20261223`, `20261223T101500Z`, `23 Dec 2026`, `2026-12-23Z`, `23.12.2026` after
+  `SET DateStyle TO 'DMY'`, `Wed, 23 Dec 2026 10:15:00 GMT`, `+0100` for a zone, and the words `now`, `today`,
+  `yesterday` and `tomorrow`. They are read as PostgreSQL reads them, also in arrays, parameters and defaults.
 - **Times**: `statement_timestamp()`, `clock_timestamp()`, `to_timestamp` for the seconds since 1970, `make_date`,
   `make_time`, `make_timestamp` and `make_timestamptz`, and casts such as `date(added)`. `extract`, `date_part` and
   `date_trunc` know `decade`, `century` and `millennium`, and short names of units such as `mins`.
@@ -100,7 +107,9 @@ of those before it, from 0.1.0 on.
   `Type::Jsonb` are new.
   `Connection::fail` gives a `Result`, which says if the disk has failed. `Error` also has a `context`, and its `hint`
   is an `Option<Box<str>>` as that is.
-- **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
+- **Settings**: `current_setting` and `set_config` read and change settings in a query. `SET LOCAL` changes one until the
+  transaction ends, and so does `set_config` with `true`. A name with a dot in it, such as `shop.customer`, takes any
+  text, so that a program can tell its queries for whom they run. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
   which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and
   `SET SESSION AUTHORIZATION` with the name of the one who has connected. `idle_session_timeout` ends a session whose
@@ -132,6 +141,8 @@ of those before it, from 0.1.0 on.
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
 - **A text in the place of an operator**, as in `SELECT true 'and' false`, is an error, as in PostgreSQL. Until now such
   an `and` or `or` kept a processor core busy without end, and no time limit stopped it.
+- **A value in quotes in front of `IN`**: `'07' IN (n, '7')` with an integer `n` is true only where `n` is 7, as in
+  PostgreSQL, since `'07'` and `'7'` are two texts. Until now they were compared as integers, and every row had it true.
 - **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
   after the next start another row could get the same numbers. A server that can't write its log ends at once, also if

@@ -299,6 +299,8 @@ struct Image {
     bytes: Vec<u8>,
     /// How many digits each number has behind the point, in two bytes
     places: Vec<u8>,
+    /// How many digits all numbers have when they are printed. 1e100000 takes five bytes here.
+    digits: usize,
     /// Where the objects begin and end whose pairs aren't in order yet, and how these have to stand
     moves: Vec<(At, At, Vec<Pair>)>,
 }
@@ -366,16 +368,22 @@ impl Image {
                     let (key, places) = kept.split_at(numeric::bare(&kept).len());
                     self.bytes.push(NUMBER);
                     self.bytes.extend(key);
-                    self.places.extend(places);
+                    self.number(key, u16::from_be_bytes([places[0], places[1]]));
                 }
             }
         }
         Ok(())
     }
 
+    /// Counts the digits of a number that has been added.
+    fn number(&mut self, key: &[u8], places: u16) {
+        self.places.extend(places.to_be_bytes());
+        self.digits += numeric::digits(key) + usize::from(places);
+    }
+
     fn check_size(&self) -> Result<(), Error> {
         let error = || Error::new("54000", "a jsonb can't have more than 64 MiB in LemmaDB");
-        if self.bytes.len() > LARGEST { Err(error()) } else { Ok(()) }
+        if self.bytes.len().max(self.digits) > LARGEST { Err(error()) } else { Ok(()) }
     }
 
     /// How many keys an object has whose keys and values begin at these places. Of two equal keys the last one counts.
@@ -433,7 +441,7 @@ impl Image {
         while let Some(node) = value.step() {
             *left.last_mut().unwrap_or(&mut 0) -= 1;
             match node {
-                Node::Number(_, places) => self.places.extend((places as u16).to_be_bytes()),
+                Node::Number(key, places) => self.number(key, places as u16),
                 Node::Array(count) => left.push(count as u64),
                 Node::Object(count) => left.push(2 * count as u64),
                 _ => {}
@@ -573,7 +581,8 @@ impl<'a> Kept<'a> {
         Some(Kept { bytes, places: &start.places[..start.places.len() - self.places.len()] })
     }
 
-    /// The text that PostgreSQL shows, or the one of `jsonb_pretty`, which has a line for each entry
+    /// The text that PostgreSQL shows, or the one of `jsonb_pretty`, which has a line for each entry. With all its blanks
+    /// that one can get too large, and then this stops.
     pub fn print(mut self, has_lines: bool) -> String {
         let mut out = String::new();
         let line = |out: &mut String, depth: usize| {
@@ -584,7 +593,7 @@ impl<'a> Kept<'a> {
         };
         // The arrays and objects that are open: how many keys and values each still has, and the sign at its end
         let mut open: Vec<(usize, char)> = Vec::new();
-        while let Some(node) = self.step() {
+        while let Some(node) = self.step().filter(|_| !has_lines || out.len() <= LARGEST) {
             let before = open.len();
             match node {
                 Node::Null => out += "null",

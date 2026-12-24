@@ -38,7 +38,7 @@ SELECT oid, typarray, typlen, format_type(oid, NULL) FROM pg_type WHERE typname 
    - `total` in `sql/bind.rs` gives every type a `min` and a `max`. PostgreSQL has none for `boolean`, `uuid` and
      `macaddr`.
    - `known` in `sql/eval.rs` casts a constant only once, and in UTC. If the text goes by a setting of the session, as
-     that of a timestamptz does, `has_style` there has to say so.
+     that of a timestamptz does, `has_to_wait` there has to say so.
 6. **Test it against PostgreSQL**, with the texts that are most likely to go wrong:
    - `sql/types/postgres.txt` has a line for each text: the type, the text, and what PostgreSQL prints and sends, or its
      error.

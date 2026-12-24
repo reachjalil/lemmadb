@@ -56,11 +56,11 @@ impl PartialEq for Name {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
-    /// With the words that it begins with, `BEGIN` or `START TRANSACTION`, which are its answer too. Without a level
-    /// it takes the session's default.
-    Begin(&'static str, Option<Isolation>),
-    /// `SET TRANSACTION ISOLATION LEVEL`
-    SetIsolation(Isolation),
+    /// With the words that it begins with, `BEGIN` or `START TRANSACTION`, which are its answer too. What it doesn't say
+    /// about the transaction is as the session has it by default.
+    Begin(&'static str, Vec<Mode>),
+    /// `SET TRANSACTION`, or `SET SESSION CHARACTERISTICS AS TRANSACTION` if the flag is set
+    SetModes(Vec<Mode>, bool),
     Commit,
     Rollback,
     Savepoint(Name),
@@ -92,8 +92,9 @@ pub enum Statement {
     /// Frees dead rows and writes a shorter log. That is always done for all tables, and those that the text names
     /// only have to be there.
     Vacuum(Vec<Name>),
-    /// `SET name = value`, with the value as text. Some settings take a list. `None` is `DEFAULT`.
-    Set(Name, Option<Vec<String>>),
+    /// `SET name = value`, with the value as text. Some settings take a list. `None` is `DEFAULT`, and the flag is
+    /// `LOCAL`.
+    Set(Name, Option<Vec<String>>, bool),
     /// `None` is `RESET ALL`.
     Reset(Option<Name>),
     /// `SHOW ALL` has the name `all`.
@@ -115,6 +116,33 @@ impl Statement {
     pub fn is_query(&self) -> bool {
         use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update, With};
         matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | With(..) | Explain(_) | CreateTableAs(_))
+    }
+
+    /// The table to which it writes rows
+    pub fn target(&self) -> Option<&Name> {
+        match self {
+            Statement::Insert(Insert { table, .. })
+            | Statement::Update(Update { table, .. })
+            | Statement::Delete(Delete { table, .. }) => Some(table),
+            _ => None,
+        }
+    }
+
+    /// The first words of a statement that changes a definition or a whole table
+    pub fn definition(&self) -> Option<String> {
+        let (verb, what) = match self {
+            Statement::CreateTable(_) => ("CREATE", "table"),
+            Statement::CreateIndex(_) => ("CREATE", "index"),
+            Statement::CreateSequence(_) => ("CREATE", "sequence"),
+            Statement::CreateView(_) => ("CREATE", "view"),
+            Statement::CreateSchema(_) => ("CREATE", "schema"),
+            Statement::AlterTable(alter) => ("ALTER", alter.what),
+            Statement::Drop(drop) => ("DROP", drop.what),
+            Statement::Truncate(..) => ("TRUNCATE", "table"),
+            Statement::Database(_, action) => return Some(action.tag().to_string()),
+            _ => return None,
+        };
+        Some(format!("{verb} {}", what.to_uppercase()))
     }
 }
 
@@ -142,6 +170,15 @@ impl DatabaseAction {
             DatabaseAction::RenameTo(_) | DatabaseAction::SetUtc => "ALTER DATABASE",
         }
     }
+}
+
+/// What a transaction can be
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Isolation(Isolation),
+    ReadOnly(bool),
+    /// Only a SERIALIZABLE transaction would do anything else.
+    Deferrable(bool),
 }
 
 /// SERIALIZABLE is refused, since the engine allows write skew.
@@ -451,11 +488,18 @@ impl Select {
     /// queries in it.
     pub fn each(&mut self, show: &mut dyn FnMut(Part)) {
         self.with.queries.iter_mut().for_each(|it| it.query.each(show));
-        let items = self.items.iter_mut().filter_map(|it| if let Item::Expr(expr, _) = it { Some(expr) } else { None });
+        let mut items = Vec::new();
+        for item in &mut self.items {
+            match item {
+                Item::All(_) => {}
+                Item::AllOf(table) => show(Part::Table(table)),
+                Item::Expr(expr, _) => items.push(expr),
+            }
+        }
         let orders = self.distinct_on.iter_mut().chain(&mut self.order).map(|it| &mut it.expr);
         let clauses = [&mut self.filter, &mut self.having, &mut self.limit, &mut self.offset];
         let clauses = clauses.into_iter().flatten().chain(&mut self.group);
-        items.chain(orders).chain(clauses).for_each(|expr| expr.each_inside(show));
+        items.into_iter().chain(orders).chain(clauses).for_each(|expr| expr.each_inside(show));
         self.from.iter_mut().for_each(|join| join.each(show));
     }
 }
@@ -464,6 +508,8 @@ impl Select {
 pub enum Part<'p> {
     Source(&'p mut Source),
     Expr(&'p mut Expr),
+    /// The name in front of `.*`
+    Table(&'p mut Name),
 }
 
 #[derive(Clone, Debug, PartialEq)]

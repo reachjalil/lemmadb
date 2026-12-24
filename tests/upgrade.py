@@ -84,8 +84,10 @@ class Side(LemmaDB):
 
 
 def without_words(answers):
-    """The answers, with only the code of an error. A later version can say it better."""
-    return [replace(one, error=one.error and {"C": one.error["C"], "M": ""}) for one in answers]
+    """The answers, with only the code of an error, and not whether a column is one of a table. A later version can say
+    both better."""
+    return [replace(one, error=one.error and {"C": one.error["C"], "M": ""},
+                    columns=one.columns and [(name, kind, False) for name, kind, _ in one.columns]) for one in answers]
 
 
 def agree(step, old, new):

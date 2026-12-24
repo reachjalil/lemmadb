@@ -181,11 +181,13 @@ pub struct Field {
     pub is_merged: bool,
     /// Set once somebody uses it, if that matters
     pub is_used: Option<Rc<Cell<bool>>>,
+    /// The table that it comes from and its place there, as in [`Column`]
+    pub origin: (u32, u16),
 }
 
 impl Field {
     pub fn new(name: String, kind: Type, exp: Exp) -> Field {
-        Field { name, kind, exp, is_merged: false, is_used: None }
+        Field { name, kind, exp, is_merged: false, is_used: None, origin: (0, 0) }
     }
 
     /// What it is, for somebody who uses it
@@ -203,7 +205,8 @@ impl Field {
 
 /// These columns, of which the first one has this place in a row of all sources
 pub fn fields(columns: Vec<Column>, first: usize) -> Vec<Field> {
-    (first..).zip(columns).map(|(at, Column { name, kind })| Field::new(name, kind, Exp::Column(at))).collect()
+    let field = |(at, it): (_, Column)| Field { origin: it.origin, ..Field::new(it.name, it.kind, Exp::Column(at)) };
+    (first..).zip(columns).map(field).collect()
 }
 
 impl Source {
@@ -1039,8 +1042,11 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// A value of a type such as `regclass` comes as a text, and here it gets the number that the catalog has for it.
     fn looked_up(&mut self, it: Typed) -> Result<Typed, Error> {
-        let (kind, from) = (it.kind, it.kind.outside());
-        if from == kind { Ok(it) } else { self.recast(Typed { kind: from, ..it }, kind, true) }
+        let (kind, from, at) = (it.kind, it.kind.outside(), it.at);
+        if from == kind {
+            return Ok(it);
+        }
+        self.recast(Typed { kind: from, ..it }, kind, true).map_err(|error| error.at(at))
     }
 
     /// A cast that is known to be possible. One that asks the catalog is done at once if it can be.
@@ -1053,10 +1059,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             // After a RENAME it would be the number of nothing.
             return Err(Error::unsupported("the regclass of a table in a view").at(at));
         }
-        self.work.list()?;
+        self.work.list();
         let it = it.cast(kind, asked);
-        let exp =
-            if is_known { Exp::value(it.exp.eval(&[], self.work).map_err(|error| error.at(at))?) } else { it.exp };
+        let exp = if is_known { Exp::value(it.exp.eval(&[], self.work)?) } else { it.exp };
         Ok(Typed { exp, ..it })
     }
 
@@ -1253,7 +1258,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn one_value(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
         let (query, args) = self.subquery(select, at)?;
-        let Column { kind, name } = only_column(&query, at)?;
+        let Column { kind, name, .. } = only_column(&query, at)?;
         self.names.push((at, name));
         Ok(Typed::new(self.work.subquery(query, args, Asks::Value, select), kind, at))
     }
@@ -1446,38 +1451,37 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
     }
 
-    /// `x IN (a, b)`. PostgreSQL gives two or more values without a column one type, and compares each of the others on
-    /// its own. That only makes a difference if one is a parameter or a float, or a char(n) beside another text.
+    /// `x IN (a, b)`. As in PostgreSQL, two or more values without a column get one type and come first, and each of the
+    /// others is compared on its own. So if n is 2, `'01' IN (n, '1')` is false, since what has no type is a text there.
     fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
-        let has = |is: fn(Type) -> bool| args.iter().any(|arg| is(arg.kind));
-        let are = |is: fn(Type) -> bool| args.iter().all(|arg| arg.kind == Unknown || is(arg.kind));
-        let has_char =
-            has(|kind| matches!(kind, Char(_))) && has(|kind| matches!(kind, Text | Varchar(_) | Type::Name));
-        let has_param = args.iter().any(|arg| arg.kind == Unknown && matches!(arg.exp, Exp::Param(_)));
-        if !(has(Type::is_float) && are(Type::is_number) || has_char && are(Type::is_text) || has_param) {
-            return Ok(one_of(self.alike(args, operator, at)?.0));
-        }
-        let first = args.remove(0);
+        let mut first = args.remove(0);
         let is_column = |part: &Exp| matches!(part, Exp::Column(_));
-        let has_column = |part: &Exp| match part {
+        let is_in_it = |part: &Exp| match part {
             Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
             _ => is_column(part),
         };
-        let (columns, values): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| arg.exp.has(&has_column));
-        let mut groups: Vec<_> = columns.into_iter().map(|column| vec![column]).collect();
-        match same_kind(iter::once(&first).chain(&values), "IN") {
-            // PostgreSQL would make an array of the values, and it has none of arrays.
-            Ok(kind) if values.len() > 1 && kind.element().is_none() => {
-                let values = values.into_iter().map(|value| self.convert(value, kind));
-                groups.insert(0, values.collect::<Result<_, _>>()?);
+        let has_column = |arg: &Typed| arg.exp.has(&is_in_it);
+        let values: Vec<_> = iter::once(&first).chain(args.iter().filter(|arg| !has_column(arg))).collect();
+        // PostgreSQL makes an array of the values, and it has none of arrays.
+        let is_array = |kind: &Type| values.len() > 2 && kind.element().is_none();
+        let mut tests = vec![];
+        if let Some(kind) = same_kind(values.iter().copied(), "IN").ok().filter(is_array) {
+            let (columns, values): (Vec<_>, Vec<_>) = args.into_iter().partition(has_column);
+            let mut group = vec![self.copy(&first)?];
+            for value in values {
+                group.push(self.convert(value, kind)?);
             }
-            _ => groups.extend(values.into_iter().map(|value| vec![value])),
+            tests.push(one_of(self.alike(group, operator, at)?.0));
+            // A parameter goes on with the type that it has got here.
+            if let Exp::Param(number) = first.exp {
+                first.kind = self.work.context.params[number];
+            }
+            args = columns;
         }
-        let tests = groups.into_iter().map(|mut group| {
-            group.insert(0, self.copy(&first)?);
-            Ok(one_of(self.alike(group, operator, at)?.0))
-        });
-        let mut tests = tests.collect::<Result<Vec<_>, Error>>()?;
+        for arg in args {
+            let pair = vec![self.copy(&first)?, arg];
+            tests.push(one_of(self.alike(pair, operator, at)?.0));
+        }
         Ok(if tests.len() == 1 { tests.remove(0) } else { Exp::Call(Op::Or, tests) })
     }
 
@@ -1593,6 +1597,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             let both = self.convert_all([left, right], kind)?;
             return Ok(Typed::call(Op::Json(json::Act::Contains, kind), both, Bool, at));
         }
+        check_compared(kind.each(), EQUALITY)?;
         let both = vec![self.comparable(left, kind)?, self.comparable(right, kind)?];
         let act = if how == Binary::Overlaps { Act::Overlaps } else { Act::Contains };
         Ok(Typed::act(act, kind.each(), both, Bool, at))
@@ -1963,7 +1968,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let ways = own.chain(numbers).chain(on_json::ways(name, args.len())).collect();
         let (args, (_, kind, op)) = self.choose(ways, shown, args, at)?;
         if let Op::System(_) = op {
-            self.work.list()?;
+            self.work.list();
         }
         Ok(match op {
             // The day and the time are those of the session's zone.
@@ -2021,6 +2026,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         let entry = self.same_type(entries, name).map_err(|_| no_function(shown, &args, at))?.1.plain();
         if entry.element().is_some() {
             return Err(no_array(entry));
+        }
+        if matches!(act, Act::Position | Act::Positions | Act::Remove | Act::Replace) {
+            check_compared(entry, EQUALITY)?;
         }
         let args = args.into_iter().zip(*wanted).map(|(arg, slot)| Ok(self.convert(arg, kind_of(slot, entry))?.exp));
         let made = Typed::act(*act, entry, args.collect::<Result<_, Error>>()?, kind_of(result, entry), at);

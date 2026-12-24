@@ -1,0 +1,747 @@
+-- Settings for one transaction, and settings that only the client knows.
+SET lock_timeout = 5;
+-- A SET LOCAL ends with the transaction, however that ends.
+BEGIN;
+SET LOCAL lock_timeout = 7;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 7ms
+(1 row)
+
+COMMIT;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 5ms
+(1 row)
+
+BEGIN;
+SET LOCAL lock_timeout TO DEFAULT;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 0
+(1 row)
+
+ROLLBACK;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 5ms
+(1 row)
+
+-- With a SET of the same name the last one counts until the end. What the SET said stays, if it is committed.
+BEGIN; SET lock_timeout = 1; SET LOCAL lock_timeout = 2; SHOW lock_timeout; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 2ms
+(1 row)
+
+ lock_timeout 
+--------------
+ 1ms
+(1 row)
+
+BEGIN; SET lock_timeout = 3; SET LOCAL lock_timeout = 4; ROLLBACK; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 1ms
+(1 row)
+
+BEGIN; SET LOCAL lock_timeout = 5; SET lock_timeout = 6; SHOW lock_timeout; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 6ms
+(1 row)
+
+ lock_timeout 
+--------------
+ 6ms
+(1 row)
+
+BEGIN; SET LOCAL lock_timeout = 7; SET lock_timeout = 8; ROLLBACK; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 6ms
+(1 row)
+
+BEGIN; SET lock_timeout = 1; SET LOCAL lock_timeout = 2; SET lock_timeout = 3; SET LOCAL lock_timeout = 4; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 3ms
+(1 row)
+
+BEGIN; SET LOCAL lock_timeout = 5; RESET lock_timeout; SHOW lock_timeout; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 0
+(1 row)
+
+ lock_timeout 
+--------------
+ 0
+(1 row)
+
+SET lock_timeout = 5;
+BEGIN; SET LOCAL lock_timeout = 7; RESET ALL; SHOW lock_timeout; ROLLBACK; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 0
+(1 row)
+
+ lock_timeout 
+--------------
+ 5ms
+(1 row)
+
+BEGIN; SET LOCAL datestyle = 'iso, dmy'; SET datestyle = 'iso'; COMMIT; SHOW datestyle;
+ DateStyle 
+-----------
+ ISO, DMY
+(1 row)
+
+BEGIN; SET datestyle = 'iso, ymd'; SET LOCAL datestyle = 'iso'; COMMIT; SHOW datestyle;
+ DateStyle 
+-----------
+ ISO, YMD
+(1 row)
+
+RESET datestyle;
+-- With savepoints
+BEGIN; SET LOCAL lock_timeout = 1; SAVEPOINT a; SET LOCAL lock_timeout = 2; ROLLBACK TO a; SHOW lock_timeout; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 1ms
+(1 row)
+
+ lock_timeout 
+--------------
+ 5ms
+(1 row)
+
+BEGIN; SET LOCAL lock_timeout = 1; SAVEPOINT a; SET lock_timeout = 2; ROLLBACK TO a; SHOW lock_timeout; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 1ms
+(1 row)
+
+ lock_timeout 
+--------------
+ 5ms
+(1 row)
+
+BEGIN; SAVEPOINT a; SET LOCAL lock_timeout = 2; RELEASE a; SHOW lock_timeout; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 2ms
+(1 row)
+
+ lock_timeout 
+--------------
+ 5ms
+(1 row)
+
+BEGIN; SET lock_timeout = 1; SAVEPOINT a; SET LOCAL lock_timeout = 2; RELEASE a; SHOW lock_timeout; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 2ms
+(1 row)
+
+ lock_timeout 
+--------------
+ 1ms
+(1 row)
+
+BEGIN; SET LOCAL lock_timeout = 3; SAVEPOINT a; SET lock_timeout = 4; RELEASE a; COMMIT; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 4ms
+(1 row)
+
+BEGIN; SAVEPOINT a; SET LOCAL lock_timeout = 2; SELECT 1 / 0; ROLLBACK TO a; SHOW lock_timeout; COMMIT;
+ERROR:  22012: division by zero
+ lock_timeout 
+--------------
+ 4ms
+(1 row)
+
+-- Alone it does nothing but look at the value. Statements that arrive together are one transaction.
+SET LOCAL lock_timeout = 7;
+WARNING:  25P01: SET LOCAL can only be used in transaction blocks
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 4ms
+(1 row)
+
+SET LOCAL lock_timeout = nonsense;
+WARNING:  25P01: SET LOCAL can only be used in transaction blocks
+ERROR:  22023: invalid value for parameter "lock_timeout": "nonsense"
+SET LOCAL lock_timeout = 1, 2;
+WARNING:  25P01: SET LOCAL can only be used in transaction blocks
+ERROR:  22023: SET lock_timeout takes only one argument
+SET LOCAL nothing = 1;
+WARNING:  25P01: SET LOCAL can only be used in transaction blocks
+ERROR:  42704: unrecognized configuration parameter "nothing"
+SET LOCAL server_version = 1;
+WARNING:  25P01: SET LOCAL can only be used in transaction blocks
+ERROR:  55P02: parameter "server_version" cannot be changed
+SET LOCAL lock_timeout = 7 \; SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 7ms
+(1 row)
+
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 4ms
+(1 row)
+
+-- set_config can do the same, and it says nothing about being alone.
+SELECT set_config('lock_timeout', '8', true), current_setting('lock_timeout');
+ set_config | current_setting 
+------------+-----------------
+ 8ms        | 8ms
+(1 row)
+
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 4ms
+(1 row)
+
+BEGIN;
+SELECT set_config('lock_timeout', '8', true);
+ set_config 
+------------
+ 8ms
+(1 row)
+
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 8ms
+(1 row)
+
+SELECT set_config('lock_timeout', '9', false);
+ set_config 
+------------
+ 9ms
+(1 row)
+
+SELECT set_config('lock_timeout', NULL, true);
+ set_config 
+------------
+ 0
+(1 row)
+
+COMMIT;
+SHOW lock_timeout;
+ lock_timeout 
+--------------
+ 9ms
+(1 row)
+
+-- The other ways to write it, and what follows from a setting
+BEGIN;
+SET LOCAL SEARCH_PATH TO public, "$user","public";
+SHOW search_path;
+       search_path       
+-------------------------
+ public, "$user", public
+(1 row)
+
+SELECT current_schemas(false), current_schemas(true);
+ current_schemas |   current_schemas   
+-----------------+---------------------
+ {public}        | {pg_catalog,public}
+(1 row)
+
+SET LOCAL TIME ZONE 'Asia/Tokyo';
+SET LOCAL datestyle = 'ISO, DMY';
+SET LOCAL IntervalStyle TO iso_8601;
+SELECT timestamptz '2026-01-01 00:00Z' AS there, date '1/2/2026' AS day, interval '1 day' AS time;
+         there          |    day     | time 
+------------------------+------------+------
+ 2026-01-01 09:00:00+09 | 2026-02-01 | P1D
+(1 row)
+
+SET LOCAL TIME ZONE LOCAL;
+SET LOCAL NAMES 'UTF8';
+SET LOCAL ROLE NONE;
+SET LOCAL SESSION AUTHORIZATION DEFAULT;
+SHOW TIME ZONE;
+ TimeZone 
+----------
+ UTC
+(1 row)
+
+SET LOCAL default_transaction_read_only = on;
+COMMIT;
+SELECT timestamptz '2026-01-01 00:00Z' AS there, date '1/2/2026' AS day, interval '1 day' AS time;
+         there          |    day     | time  
+------------------------+------------+-------
+ 2026-01-01 00:00:00+00 | 2026-01-02 | 1 day
+(1 row)
+
+SHOW search_path;
+   search_path   
+-----------------
+ "$user", public
+(1 row)
+
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ off
+(1 row)
+
+BEGIN;
+SET LOCAL TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET LOCAL transaction_read_only = on;
+SHOW transaction_isolation;
+ transaction_isolation 
+-----------------------
+ repeatable read
+(1 row)
+
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ on
+(1 row)
+
+COMMIT;
+SHOW transaction_read_only;
+ transaction_read_only 
+-----------------------
+ off
+(1 row)
+
+SET LOCAL TRANSACTION READ ONLY;
+WARNING:  25P01: SET TRANSACTION can only be used in transaction blocks
+BEGIN; SET LOCAL client_min_messages = error; DROP TABLE IF EXISTS town; COMMIT;
+DROP TABLE IF EXISTS town;
+NOTICE:  00000: table "town" does not exist, skipping
+SET ROLE postgres;
+BEGIN; SET LOCAL ROLE NONE; RESET ALL; SHOW role; COMMIT; SHOW role;
+ role 
+------
+ none
+(1 row)
+
+   role   
+----------
+ postgres
+(1 row)
+
+BEGIN; SET LOCAL SESSION AUTHORIZATION postgres; SHOW role; COMMIT; SHOW role;
+ role 
+------
+ none
+(1 row)
+
+   role   
+----------
+ postgres
+(1 row)
+
+RESET ROLE;
+SET LOCAL;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SET LOCAL;
+                 ^
+SET LOCAL lock_timeout;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: SET LOCAL lock_timeout;
+                              ^
+SET LOCAL SESSION lock_timeout = 1;
+ERROR:  42601: syntax error at or near "lock_timeout"
+LINE 1: SET LOCAL SESSION lock_timeout = 1;
+                          ^
+SET SESSION LOCAL lock_timeout = 1;
+ERROR:  42601: syntax error at or near "lock_timeout"
+LINE 1: SET SESSION LOCAL lock_timeout = 1;
+                          ^
+RESET LOCAL lock_timeout;
+ERROR:  42601: syntax error at or near "lock_timeout"
+LINE 1: RESET LOCAL lock_timeout;
+                    ^
+-- A name with a dot in it is the client's own, and takes any text. Before the first SET nobody knows it.
+SELECT current_setting('app.who', true) IS NULL AS nothing;
+ nothing 
+---------
+ t
+(1 row)
+
+SELECT current_setting('app.who');
+ERROR:  42704: unrecognized configuration parameter "app.who"
+SHOW app.who;
+ERROR:  42704: unrecognized configuration parameter "app.who"
+SET app.who = 'it''s me';
+SHOW app.who;
+ app.who 
+---------
+ it's me
+(1 row)
+
+SELECT current_setting('app.who'), current_setting('APP.Who', true);
+ current_setting | current_setting 
+-----------------+-----------------
+ it's me         | it's me
+(1 row)
+
+SET app.who = 1.50; SHOW app.who;
+ app.who 
+---------
+ 1.50
+(1 row)
+
+SET app.who = -7; SHOW app.who;
+ app.who 
+---------
+ -7
+(1 row)
+
+SET app.who = on; SHOW app.who;
+ app.who 
+---------
+ on
+(1 row)
+
+SET app.who TO "Some Word"; SHOW app.who;
+  app.who  
+-----------
+ Some Word
+(1 row)
+
+SET app.who = 1, 2;
+ERROR:  22023: SET app.who takes only one argument
+RESET app.who;
+SHOW app.who;
+ app.who 
+---------
+ 
+(1 row)
+
+SELECT current_setting('app.who', true) = '' AS empty;
+ empty 
+-------
+ t
+(1 row)
+
+-- After its transaction it is known, with nothing in it.
+BEGIN;
+SELECT set_config('request.jwt.claims', '{"sub": "7"}', true);
+  set_config  
+--------------
+ {"sub": "7"}
+(1 row)
+
+SELECT current_setting('request.jwt.claims', true);
+ current_setting 
+-----------------
+ {"sub": "7"}
+(1 row)
+
+COMMIT;
+SELECT current_setting('request.jwt.claims', true) = '' AS empty;
+ empty 
+-------
+ t
+(1 row)
+
+BEGIN; SET LOCAL app.a = 1; ROLLBACK; SELECT current_setting('app.a', true) = '' AS empty;
+ empty 
+-------
+ t
+(1 row)
+
+BEGIN; SAVEPOINT a; SET app.b = 1; ROLLBACK TO a; SELECT current_setting('app.b', true) = '' AS empty; COMMIT;
+ empty 
+-------
+ t
+(1 row)
+
+SELECT set_config('app.c', '1', true), current_setting('app.c');
+ set_config | current_setting 
+------------+-----------------
+ 1          | 1
+(1 row)
+
+SELECT current_setting('app.c', true) = '' AS empty;
+ empty 
+-------
+ t
+(1 row)
+
+SET LOCAL app.d = 1;
+WARNING:  25P01: SET LOCAL can only be used in transaction blocks
+SHOW app.d;
+ app.d 
+-------
+ 
+(1 row)
+
+SET app.e = 1, 2;
+ERROR:  22023: SET app.e takes only one argument
+SELECT current_setting('app.e', true) IS NULL AS nothing;
+ nothing 
+---------
+ t
+(1 row)
+
+RESET app.f;
+SHOW app.f;
+ app.f 
+-------
+ 
+(1 row)
+
+SELECT set_config('app.g', NULL, false) = '' AS empty;
+ empty 
+-------
+ t
+(1 row)
+
+SET app.h = 'here'; RESET ALL; SHOW app.h;
+ app.h 
+-------
+ 
+(1 row)
+
+SET app.h = 'here'; DISCARD ALL; SHOW app.h;
+ app.h 
+-------
+ 
+(1 row)
+
+BEGIN; SET app.h = 1; SET LOCAL app.h = 2; SHOW app.h; COMMIT; SHOW app.h;
+ app.h 
+-------
+ 2
+(1 row)
+
+ app.h 
+-------
+ 1
+(1 row)
+
+BEGIN; SET app.h = 3; SET LOCAL app.h = 4; ROLLBACK; SHOW app.h;
+ app.h 
+-------
+ 1
+(1 row)
+
+BEGIN; SET LOCAL app.h TO DEFAULT; SHOW app.h; RESET ALL; COMMIT; SHOW app.h;
+ app.h 
+-------
+ 
+(1 row)
+
+ app.h 
+-------
+ 1
+(1 row)
+
+-- What can be such a name, and how it is written
+SET a.b.c = 1; SHOW a.b.c;
+ a.b.c 
+-------
+ 1
+(1 row)
+
+SET "A".b = 1; SHOW a.b;
+ A.b 
+-----
+ 1
+(1 row)
+
+SET a.B = 2; SHOW a.b;
+ A.b 
+-----
+ 2
+(1 row)
+
+SET a.d = 1; SHOW "A".D;
+ a.d 
+-----
+ 1
+(1 row)
+
+SET "a.e$" = 1; SHOW a.e$;
+ a.e$ 
+------
+ 1
+(1 row)
+
+SET "é"._f = 1; SHOW "é"._f;
+ é._f 
+------
+ 1
+(1 row)
+
+SET local.a = 1; SHOW local.a;
+ local.a 
+---------
+ 1
+(1 row)
+
+SET session.a = 1; SHOW session.a;
+ session.a 
+-----------
+ 1
+(1 row)
+
+SET LOCAL session.a = 2;
+WARNING:  25P01: SET LOCAL can only be used in transaction blocks
+SET role.a = 1; SHOW role.a;
+ role.a 
+--------
+ 1
+(1 row)
+
+SET transaction.a = 1; SHOW transaction.a;
+ transaction.a 
+---------------
+ 1
+(1 row)
+
+SET schema.a = 1; SHOW schema.a;
+ schema.a 
+----------
+ 1
+(1 row)
+
+SET names.a = 1; SHOW names.a;
+ names.a 
+---------
+ 1
+(1 row)
+
+SET local = 1;
+ERROR:  42704: unrecognized configuration parameter "local"
+SET session TO 1;
+ERROR:  42704: unrecognized configuration parameter "session"
+SET app.user = 1;
+ERROR:  42601: syntax error at or near "user"
+LINE 1: SET app.user = 1;
+                ^
+SELECT set_config('app.user', '1', false);
+ set_config 
+------------
+ 1
+(1 row)
+
+SET a."b-c" = 1;
+ERROR:  42602: invalid configuration parameter name "a.b-c"
+DETAIL:  Custom parameter names must be two or more simple identifiers separated by dots.
+SET a."1b" = 1;
+ERROR:  42602: invalid configuration parameter name "a.1b"
+DETAIL:  Custom parameter names must be two or more simple identifiers separated by dots.
+SELECT set_config('.a', 'x', false);
+ERROR:  42602: invalid configuration parameter name ".a"
+DETAIL:  Custom parameter names must be two or more simple identifiers separated by dots.
+SELECT set_config('a.', 'x', false);
+ERROR:  42602: invalid configuration parameter name "a."
+DETAIL:  Custom parameter names must be two or more simple identifiers separated by dots.
+SELECT set_config('a..b', 'x', false);
+ERROR:  42602: invalid configuration parameter name "a..b"
+DETAIL:  Custom parameter names must be two or more simple identifiers separated by dots.
+SELECT set_config('a b.c', 'x', false);
+ERROR:  42602: invalid configuration parameter name "a b.c"
+DETAIL:  Custom parameter names must be two or more simple identifiers separated by dots.
+SELECT set_config('ab', 'x', false);
+ERROR:  42704: unrecognized configuration parameter "ab"
+SELECT set_config('', 'x', false);
+ERROR:  42704: unrecognized configuration parameter ""
+RESET "a-b".c;
+ERROR:  42602: invalid configuration parameter name "a-b.c"
+DETAIL:  Custom parameter names must be two or more simple identifiers separated by dots.
+SELECT current_setting('a-b.c', true) IS NULL AS nothing;
+ nothing 
+---------
+ t
+(1 row)
+
+SELECT set_config('app.a_name_with_more_than_the_letters_that_the_name_of_a_column_can_have', 'x', false);
+ set_config 
+------------
+ x
+(1 row)
+
+SHOW "app.a_name_with_more_than_the_letters_that_the_name_of_a_column";
+ERROR:  42704: unrecognized configuration parameter "app.a_name_with_more_than_the_letters_that_the_name_of_a_column"
+SELECT current_setting('app.a_name_with_more_than_the_letters_that_the_name_of_a_column_can_have');
+ current_setting 
+-----------------
+ x
+(1 row)
+
+-- Rows of one user
+CREATE TABLE note (id serial, who text DEFAULT current_setting('app.who', true), says text);
+SET app.who = 'ada';
+INSERT INTO note (says) VALUES ('one');
+BEGIN; SET LOCAL app.who = 'bob'; INSERT INTO note (says) VALUES ('two'), ('three'); COMMIT;
+PREPARE own AS SELECT id, says FROM note WHERE who = current_setting('app.who') ORDER BY id;
+EXECUTE own;
+ id | says 
+----+------
+  1 | one
+(1 row)
+
+BEGIN; SELECT set_config('app.who', 'bob', true); EXECUTE own; COMMIT;
+ set_config 
+------------
+ bob
+(1 row)
+
+ id | says  
+----+-------
+  2 | two
+  3 | three
+(2 rows)
+
+EXECUTE own;
+ id | says 
+----+------
+  1 | one
+(1 row)
+
+INSERT INTO note (says) VALUES (set_config('app.who', 'eve', true)) RETURNING says, current_setting('app.who');
+ says | current_setting 
+------+-----------------
+ eve  | eve
+(1 row)
+
+SHOW app.who;
+ app.who 
+---------
+ ada
+(1 row)
+
+SELECT set_config('app.last', id::text, false) FROM note;
+ set_config 
+------------
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SHOW app.last;
+ app.last 
+----------
+ 4
+(1 row)
+
+SELECT set_config('app.broken', id::text, true), 1 / (id - 2) FROM note;
+ERROR:  22012: division by zero
+SELECT current_setting('app.broken', true) = '' AS empty;
+ empty 
+-------
+ t
+(1 row)
+

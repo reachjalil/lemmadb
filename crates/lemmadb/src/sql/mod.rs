@@ -58,7 +58,7 @@ mod with;
 use crate::databases;
 use crate::store::{CancelToken, Limits, Store, Turn};
 use crate::{Answer, Column, Error, Value};
-use ast::{CreateIndex, CreateTable, Expr, Isolation, Name, Statement};
+use ast::{CreateIndex, CreateTable, Expr, Isolation, Mode, Name, Statement};
 use bind::{Context, now};
 pub(crate) use bind::{Login, OWN_NAME};
 pub(crate) use catalog::Kept;
@@ -72,7 +72,6 @@ use savepoint::Savepoints;
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use std::{iter, mem};
 use types::{NUMERIC, Style, Type};
@@ -175,8 +174,8 @@ pub struct Prepared {
     pub params: Vec<Type>,
     /// `None` if it gives no rows
     pub columns: Option<Vec<Column>>,
-    /// When a definition was changed last before all of this was settled
-    seen: AtomicU64,
+    /// When a definition was changed last before all of this was settled, or `u64::MAX` if not all can see what this has
+    seen: u64,
 }
 
 /// Makes the catalog of a new database, or what a crash has left out of it.
@@ -321,7 +320,7 @@ impl Connection {
     }
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
-        let seen = self.store.defined().into();
+        let mut seen = self.store.defined();
         self.check_state(Some(&statement))?;
         self.start_clock();
         // As in PostgreSQL, a parameter has no length.
@@ -332,6 +331,7 @@ impl Connection {
             // Nobody keeps what this looks up, so outside of a transaction the snapshot that all share will do.
             let is_whole = self.state == State::Idle;
             let (turn, transaction, is_lent) = self.turn_for(&store, &statement, is_whole)?;
+            seen = transaction.definitions(&turn).unwrap_or(u64::MAX);
             let known = mem::take(&mut self.known);
             let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), false);
             // As before it runs: it may have waited for its turn, and for longer than it has.
@@ -355,7 +355,7 @@ impl Connection {
             // If it isn't there, that is an error once this runs.
             self.statements.get(&name.text).and_then(|named| Some(named.columns()?.to_vec()))
         } else {
-            settings::columns(&statement).transpose()?
+            self.settings.columns(&statement).transpose()?
         };
         context.check_params()?;
         Ok(Prepared { literals: context.literals, statement, params: context.params, columns, seen })
@@ -363,15 +363,20 @@ impl Connection {
 
     /// Settles a prepared statement again if a table has changed since. So a client hears before its first answer that
     /// something is missing by now, or that there are other columns, which is where PostgreSQL says it.
-    pub(crate) fn describe_again(&mut self, text: &PreparedText) -> Result<(), Error> {
-        let is_old = |prepared: &&Prepared| prepared.seen.load(Ordering::Relaxed) != self.store.defined();
-        let Some(prepared) = text.prepared.as_ref().filter(is_old) else { return Ok(()) };
+    pub(crate) fn describe_again(&mut self, name: &str, kept: Arc<PreparedText>) -> Result<Arc<PreparedText>, Error> {
+        // What this transaction itself has changed, nobody else sees yet.
+        let defines = self.transaction.as_ref().is_some_and(|transaction| transaction.defines);
+        let is_old = |prepared: &&Prepared| defines || prepared.seen != self.store.defined();
+        let Some(prepared) = kept.prepared.as_ref().filter(is_old) else { return Ok(kept) };
         self.begin_message();
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();
         let now = self.describe(prepared.statement.clone(), &params);
         let now = now.and_then(|now| if now.columns == prepared.columns { Ok(now) } else { Err(other_columns()) });
-        prepared.seen.store(now.map_err(|error| self.failed(error))?.seen.into_inner(), Ordering::Relaxed);
-        Ok(())
+        let prepared = Some(now.map_err(|error| self.failed(error))?);
+        let (text, size) = (kept.text.clone(), kept.size);
+        let kept = Arc::new(PreparedText { text, size, prepared, unused: Vec::new() });
+        self.statements.insert(name.to_string(), kept.clone());
+        Ok(kept)
     }
 
     /// Keeps a prepared statement by its name.
@@ -478,7 +483,7 @@ impl Connection {
 
     /// A setting that the client asks for as it connects. RESET goes back to this one.
     pub fn configure(&mut self, name: &str, value: &str) -> Result<(), Error> {
-        self.set(name, Some(value))?;
+        self.set(name, Some(value), false)?;
         Arc::make_mut(&mut self.settings).keep();
         Ok(())
     }
@@ -527,25 +532,36 @@ impl Connection {
         if self.state == State::Idle && !matches!(statement, Statement::Commit | Statement::Rollback) {
             self.start();
         }
+        if let Some(what) = statement.definition() {
+            self.settings.check_writes(&what)?;
+        }
         let mut answer = match statement {
-            Statement::Begin(words, isolation) => self.begin(words, *isolation)?,
+            Statement::Begin(words, modes) => self.begin(words, modes)?,
             Statement::Commit | Statement::Rollback => self.end(*statement == Statement::Commit)?,
             Statement::Savepoint(name) => self.set_savepoint(name)?,
             Statement::RollbackTo(name) => self.rollback_to(name)?,
             Statement::Release(name) => self.release(name)?,
-            Statement::SetIsolation(isolation) => {
+            Statement::SetModes(modes, false) => {
                 let notice = Error::new("25P01", "SET TRANSACTION can only be used in transaction blocks");
-                self.set_isolation(*isolation)?;
+                modes.iter().try_for_each(|mode| self.set_mode(*mode))?;
                 tagged("SET", is_alone.then_some(notice))
             }
-            Statement::Set(name, values) => {
+            Statement::SetModes(modes, true) => {
+                let settings = Arc::make_mut(&mut self.settings);
+                modes.iter().try_for_each(|mode| settings.set_default(*mode))?;
+                tagged("SET", None)
+            }
+            Statement::Set(name, values, is_local) => {
+                if *is_local && is_alone {
+                    self.tell(vec![Error::new("25P01", "SET LOCAL can only be used in transaction blocks")]);
+                }
                 let value = values.as_ref().map(|values| settings::joined(&name.text, values)).transpose()?;
-                self.set(&name.text, value.as_deref())?;
+                self.set(&name.text, value.as_deref(), *is_local)?;
                 tagged("SET", None)
             }
             Statement::Reset(name) => {
                 match name {
-                    Some(name) => self.set(&name.text, None)?,
+                    Some(name) => self.set(&name.text, None, false)?,
                     None => Arc::make_mut(&mut self.settings).reset(false),
                 }
                 tagged("RESET", None)
@@ -623,18 +639,24 @@ impl Connection {
         self.state = State::Implicit;
         self.now = self.came;
         self.isolation = self.settings.isolation();
+        self.set_read_only(self.settings.default_read_only());
         self.has_begun = false;
         self.before = self.settings.clone();
     }
 
-    fn begin(&mut self, words: &str, isolation: Option<Isolation>) -> Result<Answer, Error> {
+    /// Says whether the transaction may only read. Most of the time it is as the one before.
+    fn set_read_only(&mut self, yes: bool) {
+        if self.settings.read_only != yes {
+            Arc::make_mut(&mut self.settings).read_only = yes;
+        }
+    }
+
+    fn begin(&mut self, words: &str, modes: &[Mode]) -> Result<Answer, Error> {
         if self.state == State::Open {
             self.tell(vec![Error::new("25001", "there is already a transaction in progress")]);
         }
         // If this fails, no transaction has begun.
-        if let Some(isolation) = isolation {
-            self.set_isolation(isolation)?;
-        }
+        modes.iter().try_for_each(|mode| self.set_mode(*mode))?;
         self.state = State::Open;
         Ok(tagged(words, None))
     }
@@ -692,22 +714,36 @@ impl Connection {
         }
     }
 
-    fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
-        match settings::isolation(name, value)? {
-            Some(isolation) => self.set_isolation(isolation),
-            None => Arc::make_mut(&mut self.settings).set(name, value),
+    fn set(&mut self, name: &str, value: Option<&str>, is_local: bool) -> Result<(), Error> {
+        match settings::mode(name, value)? {
+            Some(mode) => self.set_mode(mode),
+            None => Arc::make_mut(&mut self.settings).set(name, value, is_local),
         }
     }
 
-    fn set_isolation(&mut self, isolation: Isolation) -> Result<(), Error> {
-        if self.has_begun && isolation != self.isolation {
-            return Err(settings::too_late());
+    /// Takes what a statement says about the transaction, unless that comes too late.
+    fn set_mode(&mut self, mode: Mode) -> Result<(), Error> {
+        let (is_late, is_inner) = (self.has_begun, !self.savepoints.is_empty());
+        let reads = self.settings.read_only;
+        let wrong = |message: &str| Err(Error::new("25001", message));
+        match mode {
+            Mode::Isolation(level) if level == self.isolation => {}
+            Mode::Isolation(_) if is_late => return Err(settings::too_late(settings::LEVEL)),
+            Mode::Isolation(_) if is_inner => {
+                return wrong("SET TRANSACTION ISOLATION LEVEL must not be called in a subtransaction");
+            }
+            Mode::Isolation(level) => self.isolation = level,
+            Mode::ReadOnly(false) if reads && is_inner => {
+                return wrong("cannot set transaction read-write mode inside a read-only transaction");
+            }
+            Mode::ReadOnly(false) if reads && is_late => return Err(settings::too_late(settings::READ_WRITE)),
+            Mode::ReadOnly(yes) => self.set_read_only(yes),
+            Mode::Deferrable(_) if is_inner => {
+                return wrong("SET TRANSACTION [NOT] DEFERRABLE cannot be called within a subtransaction");
+            }
+            Mode::Deferrable(_) if is_late => return Err(settings::too_late(settings::DEFERRABLE)),
+            Mode::Deferrable(_) => {}
         }
-        if !self.savepoints.is_empty() && isolation != self.isolation {
-            let message = "SET TRANSACTION ISOLATION LEVEL must not be called in a subtransaction";
-            return Err(Error::new("25001", message));
-        }
-        self.isolation = isolation;
         Ok(())
     }
 
@@ -724,9 +760,17 @@ impl Connection {
         Ok(tagged(if is_commit { "COMMIT" } else { "ROLLBACK" }, notice))
     }
 
-    fn commit(&mut self) -> Result<(), Error> {
+    /// From here on no transaction is open, and what a SET LOCAL has set is over.
+    fn leave(&mut self) {
         self.state = State::Idle;
         self.savepoints.end();
+        if self.settings.has_local() {
+            Arc::make_mut(&mut self.settings).end_local();
+        }
+    }
+
+    fn commit(&mut self) -> Result<(), Error> {
+        self.leave();
         let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let turn = store.enter()?;
@@ -745,7 +789,7 @@ impl Connection {
         turn.answer()?;
         self.unlock(0)?;
         if outcome != Outcome::Done {
-            self.settings = self.before.clone();
+            self.settings = self.settings.back_to(&self.before);
             return Err(run::too_large());
         }
         self.shorten(is_due);
@@ -762,10 +806,9 @@ impl Connection {
     /// Ends the transaction without its changes. An error says that the disk doesn't have the numbers that it has taken.
     fn rollback(&mut self) -> Result<(), Error> {
         if self.state != State::Idle {
-            self.settings = self.before.clone();
+            self.settings = self.settings.back_to(&self.before);
         }
-        self.state = State::Idle;
-        self.savepoints.end();
+        self.leave();
         let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let mut turn = store.enter()?;
@@ -884,9 +927,10 @@ impl Connection {
         (self.locks, self.has_locks) = (locks.count.get(), self.has_locks || locks.at.is_some());
         notices.extend(locks.notices());
         let wanted = locks.wanted.into_inner();
+        let settings = context.settings.into_inner();
         // EXPLAIN runs a query too, but only to say how.
-        if answer.is_ok() && !matches!(statement, Statement::Explain(_)) {
-            self.settings = context.settings.into_inner();
+        if !matches!(statement, Statement::Explain(_)) {
+            self.settings = if answer.is_ok() { settings } else { settings.back_to(&self.settings) };
         }
         // An answer has them already, and an error leaves them.
         self.tell(notices);
@@ -894,7 +938,7 @@ impl Connection {
             // All that it has seen was durable before, except for what a plan rests on.
             turn.answer()?;
         } else if answer.is_ok() && call.is_last && self.state == State::Implicit && wanted.is_empty() {
-            self.state = State::Idle;
+            self.leave();
             turn.leave_others()?;
             self.close(&store, turn, transaction)?;
         } else {

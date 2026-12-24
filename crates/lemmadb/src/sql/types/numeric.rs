@@ -75,6 +75,13 @@ pub fn size(bytes: &[u8]) -> Option<usize> {
     Some(5 + 2 * groups.iter().position(|group| group[1] % 2 == last)?)
 }
 
+/// How many digits a finite number with these bytes can have before the point
+pub fn digits(key: &[u8]) -> usize {
+    let turn = if key.first() == Some(&1) { u16::MAX } else { 0 };
+    let power = pairs(key.get(1..).unwrap_or_default()).next().map_or(0, |power| usize::from(power ^ turn));
+    4 * (power + 1).saturating_sub(4096)
+}
+
 /// The number that is kept as these bytes. A `numeric(p, s)` says how many digits it shows behind the point.
 pub fn read(kept: &[u8], places: Option<i32>) -> Numeric {
     let (key, end) = kept.split_at(if places.is_some() { kept.len() } else { bare(kept).len() });

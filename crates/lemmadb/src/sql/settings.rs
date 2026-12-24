@@ -3,19 +3,24 @@
 //! LemmaDB has one encoding, one way to write a date and so on. So a setting takes only the values that it really
 //! follows, and anything else is an error instead of a surprise later.
 
-use super::ast::{Isolation, Name, Statement};
+use super::ast::{Isolation, Mode, Name, Statement};
 use super::bind::{Context, Login, OWN_NAME, SERVER_VERSION};
+use super::lex::{LONGEST, clip, is_in_name, starts_name};
+use super::select::column;
 use super::types::interval::Look;
 use super::types::{DateOrder, Style, Type, Zone, parse_bool};
 use crate::{Answer, Column, Error, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The name of a setting, its value at first, and the others that it takes. `*` is any, `ms` is a time, `bool` is on or
-/// off, `encoding` is an encoding, `path` is a list of schemas, `zone` is a time zone, `user` is who is connected, and
-/// `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a value.
-const SETTINGS: [(&str, &str, &str); 39] = [
+/// The name of a setting, its value at first, and the others that it takes. `*` is any, `own` is any for a name that only
+/// the client knows, `ms` is a time, `bool` is on or off, `encoding` is an encoding, `path` is a list of schemas, `zone`
+/// is a time zone, `user` is who is connected, and `!` is none: it can't be set. Behind a `=` is how PostgreSQL shows a
+/// value.
+type Entry<'a> = (&'a str, &'a str, &'a str);
+
+const SETTINGS: [Entry; 39] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
     ("check_function_bodies", "on", "bool"),
@@ -25,7 +30,7 @@ const SETTINGS: [(&str, &str, &str); 39] = [
     ("default_table_access_method", "heap", ""),
     ("default_tablespace", "", "=|pg_default"),
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
-    ("default_transaction_read_only", "off", "false=off"),
+    (DEFAULT_READ_ONLY, "off", "bool"),
     ("extra_float_digits", "1", "2|3"),
     ("idle_in_transaction_session_timeout", "0", "ms"),
     ("idle_session_timeout", "0", "ms"),
@@ -51,8 +56,8 @@ const SETTINGS: [(&str, &str, &str); 39] = [
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
     ("TimeZone", "UTC", "zone"),
     ("work_mem", "4MB", "kB"),
-    *ISOLATION,
-    ("transaction_read_only", "off", "false=off"),
+    ISOLATION,
+    READ_ONLY,
     (TRANSACTION, "0", "ms"),
     ("xmloption", "content", "document"),
 ];
@@ -63,7 +68,7 @@ const REPORTED: [&str; 14] = [
     "application_name",
     "client_encoding",
     "DateStyle",
-    "default_transaction_read_only",
+    DEFAULT_READ_ONLY,
     "in_hot_standby",
     "integer_datetimes",
     "IntervalStyle",
@@ -81,18 +86,26 @@ const ROLE: &str = "role";
 const TRANSACTION: &str = "transaction_timeout";
 const PATH: &str = "search_path";
 
-/// This one belongs to the transaction, and not to the session as the others do.
-const ISOLATION: Entry = &("transaction_isolation", "read committed", "repeatable read|read uncommitted");
+/// These two belong to the transaction, and not to the session as the others do.
+const ISOLATION: Entry = ("transaction_isolation", "read committed", "repeatable read|read uncommitted");
+const READ_ONLY: Entry = ("transaction_read_only", "off", "bool");
 const DEFAULT_ISOLATION: &str = "default_transaction_isolation";
+const DEFAULT_READ_ONLY: &str = "default_transaction_read_only";
 
 /// The settings of a session that aren't what they are for everybody at first
 #[derive(Clone, Default)]
 pub struct Settings {
-    now: BTreeMap<&'static str, String>,
+    now: BTreeMap<String, String>,
     /// Those that the client asked for as it connected, which RESET goes back to
-    start: BTreeMap<&'static str, String>,
+    start: BTreeMap<String, String>,
+    /// What each SET LOCAL goes back to when the transaction ends
+    after: BTreeMap<String, Option<String>>,
+    /// The names that only the client knows, such as `shop.customer`. As in PostgreSQL, each stays known for the session.
+    own: BTreeSet<String>,
     /// What those of now say about dates and times
     style: Style,
+    /// Whether the transaction may only read
+    pub read_only: bool,
 }
 
 impl PartialEq for Settings {
@@ -101,21 +114,27 @@ impl PartialEq for Settings {
     }
 }
 
-type Entry = &'static (&'static str, &'static str, &'static str);
+/// The most bytes that a session keeps for settings which only the client knows. A SET in a transaction copies them all.
+const MOST_OWN: usize = 1 << 20;
 
-fn entry(name: &str) -> Result<Entry, Error> {
-    let found = SETTINGS.iter().find(|(other, ..)| other.eq_ignore_ascii_case(name));
-    found.ok_or_else(|| Error::new("42704", format!("unrecognized configuration parameter \"{name}\"")))
+/// Refuses a name that only the client knows if it isn't two or more names of SQL with dots in between.
+fn check_own(name: &str) -> Result<(), Error> {
+    let is_name = |part: &str| part.bytes().next().is_some_and(starts_name) && part.bytes().all(is_in_name);
+    if name.split('.').all(is_name) {
+        return Ok(());
+    }
+    let error = Error::new("42602", format!("invalid configuration parameter name \"{name}\""));
+    Err(error.detail("Custom parameter names must be two or more simple identifiers separated by dots."))
 }
 
 /// The new value of a setting, if it takes that. `None` takes it back to what it was at the start.
 fn changed(entry: Entry, value: Option<&str>) -> Result<Option<String>, Error> {
     let (name, _, others) = entry;
     match value {
-        _ if *others == "!" => Err(Error::new("55P02", format!("parameter \"{name}\" cannot be changed"))),
+        _ if others == "!" => Err(Error::new("55P02", format!("parameter \"{name}\" cannot be changed"))),
         Some(value) => accepted(entry, value).map(Some),
         // A transaction doesn't go back to how another one began.
-        None if [ISOLATION.0, "transaction_read_only"].contains(name) => {
+        None if [ISOLATION, READ_ONLY].contains(&entry) => {
             Err(Error::new("0A000", format!("parameter \"{name}\" cannot be reset")))
         }
         None => Ok(None),
@@ -126,35 +145,35 @@ fn changed(entry: Entry, value: Option<&str>) -> Result<Option<String>, Error> {
 fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> {
     let same = |one: &&str| one.split('=').next().is_some_and(|one| one.eq_ignore_ascii_case(value.trim()));
     let shown = |one: &str| one.rsplit('=').next().unwrap_or(one).to_string();
-    if *others == "*" {
+    if others == "*" {
         return Ok(value.bytes().map(plain).collect());
     }
-    if *others == "kB" {
+    if others == "kB" {
         let kb = memory(value)?;
         let (unit, size) = MEMORY.iter().find(|(_, size)| kb % size == 0).expect("whole kB");
         return Ok(format!("{}{unit}", kb / size));
     }
-    if *others == "ms" {
+    if others == "ms" {
         return time(name, value);
     }
-    if *others == "bool" {
+    if others == "bool" {
         let wrong = || Error::new("22023", format!("parameter \"{name}\" requires a Boolean value"));
         return Ok(if parse_bool(value).ok_or_else(wrong)? { "on" } else { "off" }.to_string());
     }
-    if *others == "user" {
+    if others == "user" || others == "own" {
         return Ok(value.to_string());
     }
-    if *others == "encoding" {
+    if others == "encoding" {
         return encoding(value);
     }
-    if *others == "zone" {
+    if others == "zone" {
         return Zone::setting(value).map(|(name, _)| name);
     }
-    if *others == "path" {
+    if others == "path" {
         let other = || Error::unsupported("a schema other than public in search_path");
         return schemas(value).map(|_| value.to_string()).ok_or_else(other);
     }
-    if let Some(found) = [*first].into_iter().chain(others.split('|')).filter(|one| !one.is_empty()).find(same) {
+    if let Some(found) = [first].into_iter().chain(others.split('|')).filter(|one| !one.is_empty()).find(same) {
         return Ok(shown(found));
     }
     let is_level = name.ends_with(ISOLATION.0);
@@ -162,10 +181,10 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         return Err(Error::unsupported("the isolation level SERIALIZABLE"));
     }
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
-    let mut all: Vec<String> = [*first].into_iter().chain(others.split('|')).map(shown).collect();
+    let mut all: Vec<String> = [first].into_iter().chain(others.split('|')).map(shown).collect();
     all.retain(|one| !one.is_empty());
     all.dedup();
-    Err(match *name {
+    Err(match name {
         "default_tablespace" => error.detail(format!("Tablespace \"{value}\" does not exist.")),
         "default_table_access_method" => error.detail(format!("Table access method \"{value}\" does not exist.")),
         "IntervalStyle" | "plan_cache_mode" | "xmloption" => {
@@ -185,6 +204,7 @@ fn schemas(path: &str) -> Option<Vec<&'static str>> {
         let quoted = name.strip_prefix('"').and_then(|name| name.strip_suffix('"'));
         let is = |own: &str| quoted.map_or(name.eq_ignore_ascii_case(own), |quoted| quoted == own);
         match ["public", "pg_catalog"].into_iter().find(|own| is(own)) {
+            Some(own) if found.contains(&own) => {}
             Some(own) => found.push(own),
             // A user has no schema of his own, and nobody has one without a name.
             None if is("$user") || quoted == Some("") || path.trim().is_empty() => {}
@@ -300,12 +320,13 @@ pub fn joined(name: &str, values: &[String]) -> Result<String, Error> {
     Ok(values.iter().map(shown).collect::<Vec<_>>().join(", "))
 }
 
-/// The level that `SET transaction_isolation` asks for, or `None` if it is another setting
-pub fn isolation(name: &str, value: Option<&str>) -> Result<Option<Isolation>, Error> {
-    if !name.eq_ignore_ascii_case(ISOLATION.0) {
+/// What a setting says about the transaction, or `None` if it belongs to the session
+pub fn mode(name: &str, value: Option<&str>) -> Result<Option<Mode>, Error> {
+    let Some(entry) = [ISOLATION, READ_ONLY].into_iter().find(|it| it.0.eq_ignore_ascii_case(name)) else {
         return Ok(None);
-    }
-    Ok(changed(ISOLATION, value)?.map(|value| level(&value)))
+    };
+    let mode = |it: String| if entry == ISOLATION { Mode::Isolation(level(&it)) } else { Mode::ReadOnly(it == "on") };
+    Ok(changed(entry, value)?.map(mode))
 }
 
 fn level(value: &str) -> Isolation {
@@ -316,59 +337,105 @@ fn level(value: &str) -> Isolation {
     }
 }
 
-/// The columns of the answer to a SHOW, and `None` for any other statement
-pub fn columns(statement: &Statement) -> Option<Result<Vec<Column>, Error>> {
-    let Statement::Show(name) = statement else { return None };
-    let names = match &name.text[..] {
-        "all" => vec!["name", "setting", "description"],
-        name => match entry(name) {
-            Ok((name, ..)) => vec![*name],
-            Err(error) => return Some(Err(error)),
-        },
-    };
-    Some(Ok(names.into_iter().map(|name| Column { name: name.to_string(), kind: Type::Text }).collect()))
-}
-
 impl Settings {
     /// Those of a client that says who it is
     pub fn of(login: &Login) -> Settings {
-        let start = BTreeMap::from([(USER, login.user.clone())]);
-        Settings { now: start.clone(), start, style: Style::default() }
+        let start = BTreeMap::from([(USER.to_string(), login.user.clone())]);
+        Settings { now: start.clone(), start, ..Settings::default() }
     }
 
-    fn get(&self, (name, first, _): Entry) -> &str {
+    /// What is known of the setting with this name
+    fn entry(&self, name: &str) -> Result<Entry<'_>, Error> {
+        let own = self.own.iter().map(|name| (&name[..], "", "own"));
+        let found = SETTINGS.iter().copied().chain(own).find(|(other, ..)| other.eq_ignore_ascii_case(name));
+        found.ok_or_else(|| Error::new("42704", format!("unrecognized configuration parameter \"{name}\"")))
+    }
+
+    fn get<'a>(&'a self, (name, first, _): Entry<'a>) -> &'a str {
         self.now.get(name).map_or(first, |value| value)
     }
 
     /// Takes each setting back to what it was at the start. In PostgreSQL, RESET ALL leaves the role alone.
     pub fn reset(&mut self, with_role: bool) {
-        let role = self.now.remove(ROLE).filter(|_| !with_role);
-        self.now = self.start.clone();
-        self.now.extend(role.map(|role| (ROLE, role)));
+        for name in self.now.keys().filter(|name| with_role || *name != ROLE).cloned().collect::<Vec<_>>() {
+            self.put(&name, None, false);
+        }
         self.settle();
     }
 
-    /// Changes a setting, or takes it back to what it was at the start.
-    pub fn set(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
-        let (entry, own) = (entry(name)?, self.get(entry(USER)?));
-        // ISO alone changes only the output format, which is already ISO here.
-        if entry.0 == "DateStyle" && value.is_some_and(|v| v.trim().eq_ignore_ascii_case("iso")) {
-            return Ok(());
+    /// Changes a setting, or takes it back to what it was at the start. A `SET LOCAL` does that only until the
+    /// transaction ends.
+    pub fn set(&mut self, name: &str, value: Option<&str>, is_local: bool) -> Result<(), Error> {
+        if name.contains('.') {
+            self.know(name, value)?;
         }
+        let (entry, own) = (self.entry(name)?, self.get(self.entry(USER)?));
+        // ISO alone changes only the output format, which is already ISO here.
+        let is_iso = entry.0 == "DateStyle" && value.is_some_and(|v| v.trim().eq_ignore_ascii_case("iso"));
+        let value = if is_iso { Some(self.get(entry)) } else { value };
         // Nobody can be somebody else here, so there is no role but one's own.
         let is_none = |role: &str| entry.0 == ROLE && role == "none";
         if let Some(role) = value.filter(|role| entry.2 == "user" && *role != own && !is_none(role)) {
             return Err(Error::new("22023", format!("role \"{role}\" does not exist")));
         }
-        if entry.0 == USER {
-            self.now.remove(ROLE);
+        let (name, value) = (entry.0.to_string(), changed(entry, value)?);
+        if name == USER {
+            self.put(ROLE, None, is_local);
         }
-        match changed(entry, value)?.or_else(|| self.start.get(entry.0).cloned()) {
-            Some(value) => self.now.insert(entry.0, value),
-            None => self.now.remove(entry.0),
-        };
+        self.put(&name, value, is_local);
         self.settle();
         Ok(())
+    }
+
+    /// Takes a name that only the client knows, if there is room for it and for this value.
+    fn know(&mut self, name: &str, value: Option<&str>) -> Result<(), Error> {
+        let others = self.now.iter().filter(|(other, _)| !other.eq_ignore_ascii_case(name)).map(|(_, value)| value);
+        let size = self.own.iter().chain(others).map(String::len).sum::<usize>();
+        if size + name.len() + value.map_or(0, str::len) > MOST_OWN {
+            return Err(Error::new("54000", "a session can't keep more than 1 MiB in settings of its own in LemmaDB"));
+        }
+        if self.entry(name).is_err() {
+            check_own(name)?;
+            self.own.insert(name.to_string());
+        }
+        Ok(())
+    }
+
+    /// Keeps a value that has been looked at, where none is that of the start.
+    fn put(&mut self, name: &str, value: Option<String>, is_local: bool) {
+        let old = match value.or_else(|| self.start.get(name).cloned()) {
+            Some(value) => self.now.insert(name.to_string(), value),
+            None => self.now.remove(name),
+        };
+        if is_local {
+            self.after.entry(name.to_string()).or_insert(old);
+        } else {
+            self.after.remove(name);
+        }
+    }
+
+    pub fn has_local(&self) -> bool {
+        !self.after.is_empty()
+    }
+
+    /// Ends what each SET LOCAL has set.
+    pub fn end_local(&mut self) {
+        for (name, old) in std::mem::take(&mut self.after) {
+            match old {
+                Some(old) => self.now.insert(name, old),
+                None => self.now.remove(&name),
+            };
+        }
+        self.settle();
+    }
+
+    /// The settings of before, for a ROLLBACK. The names that have come since then stay known.
+    pub fn back_to(&self, before: &Arc<Settings>) -> Arc<Settings> {
+        let mut back = before.clone();
+        if self.own.len() > back.own.len() {
+            Arc::make_mut(&mut back).own = self.own.clone();
+        }
+        back
     }
 
     /// Works out once what each date and each time would ask for.
@@ -396,8 +463,8 @@ impl Settings {
 
     /// What to tell a client that knows only these settings, or nothing yet
     pub fn news(&self, known: Option<&Settings>) -> Vec<(&'static str, &str)> {
-        let reported = SETTINGS.iter().filter(|it| REPORTED.contains(&it.0));
-        let news = reported.filter(|it| known.is_none_or(|known| known.get(it) != self.get(it)));
+        let reported = SETTINGS.into_iter().filter(|it| REPORTED.contains(&it.0));
+        let news = reported.filter(|it| known.is_none_or(|known| known.get(*it) != self.get(*it)));
         news.map(|it| (it.0, self.get(it))).collect()
     }
 
@@ -435,22 +502,59 @@ impl Settings {
         self.now.get(DEFAULT_ISOLATION).map_or(Isolation::ReadCommitted, |value| level(value))
     }
 
+    /// Whether a transaction may only read if it doesn't say so itself
+    pub fn default_read_only(&self) -> bool {
+        self.now.get(DEFAULT_READ_ONLY).is_some_and(|value| value == "on")
+    }
+
+    /// Takes what SET SESSION CHARACTERISTICS says about the transactions to come.
+    pub fn set_default(&mut self, mode: Mode) -> Result<(), Error> {
+        match mode {
+            Mode::Isolation(level) => self.set(DEFAULT_ISOLATION, Some(&level.to_string()), false),
+            Mode::ReadOnly(yes) => self.set(DEFAULT_READ_ONLY, Some(if yes { "on" } else { "off" }), false),
+            Mode::Deferrable(_) => Ok(()),
+        }
+    }
+
+    /// Refuses a statement or a function that writes if the transaction may only read.
+    pub fn check_writes(&self, what: &str) -> Result<(), Error> {
+        let message = || format!("cannot execute {what} in a read-only transaction");
+        if self.read_only { Err(Error::new("25006", message())) } else { Ok(()) }
+    }
+
     /// What a setting is in a transaction of this level
     fn value(&self, it: Entry, isolation: Isolation) -> String {
-        if it == ISOLATION { isolation.to_string() } else { self.get(it).to_string() }
+        match it {
+            _ if it == ISOLATION => isolation.to_string(),
+            _ if it == READ_ONLY => if self.read_only { "on" } else { "off" }.to_string(),
+            _ => self.get(it).to_string(),
+        }
+    }
+
+    /// The columns of the answer to a SHOW, and `None` for any other statement
+    pub fn columns(&self, statement: &Statement) -> Option<Result<Vec<Column>, Error>> {
+        let Statement::Show(name) = statement else { return None };
+        let names = match &name.text[..] {
+            "all" => vec!["name", "setting", "description"],
+            name => match self.entry(name) {
+                Ok((name, ..)) => vec![name],
+                Err(error) => return Some(Err(error)),
+            },
+        };
+        Some(Ok(names.into_iter().map(|name| column(clip(name, LONGEST), Type::Text)).collect()))
     }
 
     /// SHOW, in a transaction of this level
     pub fn show(&self, name: &str, isolation: Isolation) -> Result<Answer, Error> {
         let text = |text: &str| Value::Text(text.into());
         let value = |it: Entry| text(&self.value(it, isolation));
-        let columns = columns(&Statement::Show(super::ast::Name::new(name, 0))).transpose()?;
+        let columns = self.columns(&Statement::Show(Name::new(name, 0))).transpose()?;
         let rows = if name == "all" {
             // As in PostgreSQL, without what is about the user
             let all = SETTINGS.iter().filter(|it| ![USER, ROLE, "is_superuser"].contains(&it.0));
-            all.map(|it| vec![text(it.0), value(it), text("")]).collect()
+            all.map(|it| vec![text(it.0), value(*it), text("")]).collect()
         } else {
-            vec![vec![value(entry(name)?)]]
+            vec![vec![value(self.entry(name)?)]]
         };
         Ok(Answer { tag: "SHOW".to_string(), columns, rows, notices: Vec::new(), style: self.style })
     }
@@ -469,32 +573,34 @@ impl Settings {
 impl Context {
     /// `current_setting`, which can give nothing for a name that nobody knows
     pub fn setting(&self, name: &str, may_miss: bool) -> Result<Option<String>, Error> {
-        match entry(name) {
+        let settings = self.settings.borrow();
+        match settings.entry(name) {
             Err(_) if may_miss => Ok(None),
-            it => Ok(Some(self.settings.borrow().value(it?, self.isolation))),
+            it => Ok(Some(settings.value(it?, self.isolation))),
         }
     }
 
     /// `set_config`, where no value means the one from the start
     pub fn set_config(&self, name: &str, value: Option<&str>, is_local: bool) -> Result<Option<String>, Error> {
-        let old = self.setting(name, false)?;
-        match isolation(name, value)? {
-            Some(level) if level != self.isolation => return Err(too_late()),
+        match mode(name, value)? {
+            Some(Mode::Isolation(level)) if level != self.isolation => return Err(too_late(LEVEL)),
+            Some(Mode::ReadOnly(false)) if self.settings.borrow().read_only => return Err(too_late(READ_WRITE)),
+            Some(Mode::ReadOnly(yes)) => Arc::make_mut(&mut self.settings.borrow_mut()).read_only = yes,
             Some(_) => {}
-            None => Arc::make_mut(&mut self.settings.borrow_mut()).set(name, value)?,
-        }
-        let new = self.setting(name, false)?;
-        // Without a change, there is nothing to take back when the transaction ends.
-        if is_local && new != old {
-            return Err(Error::unsupported("set_config for one transaction only"));
+            None => Arc::make_mut(&mut self.settings.borrow_mut()).set(name, value, is_local)?,
         }
         let Style { now, came, .. } = self.style.get();
         self.style.set(Style { now, came, ..self.settings.borrow().style() });
-        Ok(new)
+        self.setting(name, false)
     }
 }
 
-/// The error for a level that comes when the transaction has seen something
-pub fn too_late() -> Error {
-    Error::new("25001", "SET TRANSACTION ISOLATION LEVEL must be called before any query")
+/// What can come too late
+pub const LEVEL: &str = "SET TRANSACTION ISOLATION LEVEL must be called";
+pub const READ_WRITE: &str = "transaction read-write mode must be set";
+pub const DEFERRABLE: &str = "SET TRANSACTION [NOT] DEFERRABLE must be called";
+
+/// The error for something about the transaction that comes when it has seen something
+pub fn too_late(what: &str) -> Error {
+    Error::new("25001", format!("{what} before any query"))
 }
