@@ -138,6 +138,14 @@ SELECT date_trunc('hour', '2024-11-03 05:30:00+00'::timestamptz), date_trunc('ho
 SELECT date_trunc('hour', '1850-01-01 06:30:30+00'::timestamptz), date_trunc('year', '1850-01-01 03:30:30+00'::timestamptz);
 SELECT date_trunc('day', '2024-07-01 02:00:00+00'::timestamptz, 'Asia/Tokyo'), date_trunc('day', '2024-07-01'::date, 'Asia/Tokyo');
 SELECT date_trunc('day', now(), 'Mars');
+-- BST has been the time of summer in London and, for three years, that of the winter too. So it stands for the whole
+-- zone here. GMT has always been the same, and so it is that time in summer too.
+SET TimeZone TO 'Europe/London';
+SELECT date_trunc('day', '2024-01-15 12:00:00+00'::timestamptz, 'BST'), date_trunc('day', '2024-07-01 23:30:00+00'::timestamptz, 'bst'),
+  date_trunc('day', '2024-07-01 23:30:00+00'::timestamptz, 'GMT'), '2024-01-15 12:00:00+00'::timestamptz AT TIME ZONE 'BST';
+SET TimeZone TO 'America/St_Johns';
+SELECT date_trunc('day', '2024-07-01 12:00:00+00'::timestamptz, 'NST'), date_trunc('day', '2024-07-01 12:00:00+00'::timestamptz, 'EST');
+SET TimeZone TO 'America/New_York';
 
 -- Each statement goes by the zone that holds when it runs, and what a transaction has set goes with it.
 SELECT '2024-07-01 12:00:00+00'::timestamptz \; SET TimeZone TO 'Asia/Tokyo' \; SELECT '2024-07-01 12:00:00+00'::timestamptz;
@@ -179,4 +187,14 @@ SELECT * FROM day;
 SET TimeZone TO 'Asia/Tokyo';
 ALTER TABLE day ALTER at TYPE timestamp;
 SELECT * FROM day;
+RESET TimeZone;
+
+-- What the session's own zone calls its time goes before what others mean by it.
+SET TIME ZONE 3;
+SHOW TimeZone;
+SELECT '2024-01-01 00:00:00'::timestamp AT TIME ZONE '+03', '2024-01-01 00:00:00'::timestamp AT TIME ZONE '+3', '2024-01-01 00:00:00 +03'::timestamptz;
+SET TimeZone TO 'UTC+5';
+SELECT '2024-01-01 00:00:00'::timestamp AT TIME ZONE 'UTC', '2024-01-01 00:00:00 utc'::timestamptz, '2024-01-01 00:00:00Z'::timestamptz;
+SET TimeZone TO 'EST+3';
+SELECT '2024-01-01 00:00:00 EST'::timestamptz, '2024-01-01 00:00:00 PST'::timestamptz, '2024-01-01 00:00:00'::timestamp AT TIME ZONE 'est';
 RESET TimeZone;

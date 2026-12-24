@@ -89,6 +89,9 @@ DROP VIEW named CASCADE;
 CREATE INDEX much_small ON much (small);
 EXPLAIN SELECT * FROM much WHERE small = 1;
 
+-- A place from the end counts in its own array. PostgreSQL counts it in the first array at that depth, and only for a json.
+SELECT '{"a":[1,2,3],"b":[4,5]}'::json #> '{b,-1}' AS json, '{"a":[1,2,3],"b":[4,5]}'::jsonb #> '{b,-1}' AS jsonb;
+
 -- Nobody can connect to a template here, and pg_database says so.
 SELECT datname, datallowconn FROM pg_database WHERE datistemplate ORDER BY datname;
 

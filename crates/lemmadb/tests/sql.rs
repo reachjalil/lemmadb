@@ -2351,6 +2351,66 @@ fn an_index_gets_its_turn() {
     assert_eq!(rows(&mut me, "SELECT id FROM account WHERE balance = 100 ORDER BY id"), "1\n2\n3\n4");
 }
 
+/// A statement that takes a view or a sequence along with a table waits for whoever is changing it, and then takes it
+/// along under its new name.
+#[test]
+fn what_goes_with_a_table_goes_with_it_under_a_new_name() {
+    let start = "CREATE TABLE t (id int, n int); CREATE VIEW v AS SELECT n FROM t; CREATE SEQUENCE own OWNED BY t.n;
+        CREATE SEQUENCE q; CREATE TABLE c (i int DEFAULT nextval('q'), k serial)";
+    let used = "2BP01 cannot drop table t because other objects depend on it view w depends on table t";
+    for (first, then, wanted, left) in [
+        ("ALTER VIEW v RENAME TO w", "DROP TABLE t", used, "c c_k_seq own q t w"),
+        ("ALTER VIEW v RENAME TO w", "DROP TABLE t CASCADE", "DROP TABLE", "c c_k_seq q"),
+        ("ALTER VIEW v RENAME TO w; CREATE VIEW v AS SELECT 1", "DROP TABLE t CASCADE", "DROP TABLE", "c c_k_seq q v"),
+        ("ALTER VIEW v RENAME TO w", "ALTER TABLE t RENAME TO late", "ALTER TABLE", "c c_k_seq late own q w"),
+        ("ALTER SEQUENCE own RENAME TO r", "DROP TABLE t CASCADE", "DROP TABLE", "c c_k_seq q"),
+        ("ALTER SEQUENCE own RENAME TO r", "ALTER TABLE t DROP n CASCADE", "ALTER TABLE", "c c_k_seq q t"),
+        ("CREATE SEQUENCE more OWNED BY t.n", "DROP TABLE t CASCADE", "DROP TABLE", "c c_k_seq q"),
+        ("ALTER SEQUENCE q OWNED BY t.id", "ALTER TABLE t DROP id CASCADE", "ALTER TABLE", "c c_k_seq own t v"),
+        ("ALTER TABLE c RENAME TO late", "ALTER SEQUENCE q RENAME TO r", "ALTER SEQUENCE", "c_k_seq late own r t v"),
+        (
+            "ALTER TABLE t ALTER n SET DEFAULT nextval('q')",
+            "ALTER SEQUENCE q RENAME TO r",
+            "ALTER SEQUENCE",
+            "c c_k_seq own r t v",
+        ),
+        ("ALTER TABLE c RENAME TO late", "ALTER SEQUENCE c_k_seq RENAME TO r", "ALTER SEQUENCE", "late own q r t v"),
+        ("ALTER TABLE t RENAME TO late; CREATE TABLE more (a int)", "DROP SCHEMA public CASCADE", "DROP SCHEMA", ""),
+    ] {
+        let db = fresh();
+        let (mut me, mut other) = (db.connect(), db.connect());
+        run(&mut me, start);
+        run(&mut me, &format!("BEGIN; {first}"));
+        let done = waits(&mut other, then, || drop(run(&mut me, "COMMIT")));
+        assert_eq!(done.unwrap_or_else(|error| error), wanted, "{then} beside {first}");
+        let names = "SELECT string_agg(relname, ' ' ORDER BY relname) FROM pg_class
+            WHERE relnamespace = 'public'::regnamespace AND relkind ";
+        assert_eq!(rows(&mut me, &format!("{names} <> 'i'")), left, "{then} beside {first}");
+        // None of them lacks what it needs.
+        rows(&mut me, &format!("{names} = 'v'")).split_whitespace().for_each(|view| {
+            rows(&mut me, &format!("SELECT * FROM {view}"));
+        });
+        rows(&mut me, &format!("{names} = 'r'")).split_whitespace().for_each(|table| {
+            run(&mut me, &format!("INSERT INTO {table} DEFAULT VALUES"));
+        });
+    }
+}
+
+/// The snapshot of such a transaction goes on showing the old name, under which nobody can drop the view any more.
+#[test]
+fn a_snapshot_with_an_old_name_drops_nothing() {
+    for sql in ["DROP TABLE t CASCADE", "ALTER TABLE t DROP n CASCADE", "DROP SCHEMA public CASCADE"] {
+        let db = fresh();
+        let (mut me, mut other) = (db.connect(), db.connect());
+        run(&mut me, "CREATE TABLE t (n int); CREATE VIEW v AS SELECT n FROM t");
+        run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
+        run(&mut other, "ALTER VIEW v RENAME TO w");
+        assert_eq!(error(&mut me, sql), "40001 could not serialize access due to concurrent update", "{sql}");
+        run(&mut me, "ROLLBACK");
+        assert_eq!(rows(&mut me, "SELECT count(*) FROM w"), "0", "{sql}");
+    }
+}
+
 /// In PostgreSQL the second one fails with 23505 each time. Here it sees what the first one has done.
 #[test]
 fn two_indexes_at_the_same_time_are_made_one_by_one() {
@@ -3074,13 +3134,14 @@ fn a_large_json_keeps_to_the_limits() {
     let mut me = db.connect();
     let list = format!("[1{}]", ",1".repeat(1_000_000));
     let deep = format!("{}{list}{}", "[".repeat(900), "]".repeat(900));
-    run(&mut me, "CREATE TABLE large (deep jsonb, list jsonb, row jsonb, path text[], keys text[])");
+    run(&mut me, "CREATE TABLE large (deep jsonb, list jsonb, row jsonb, path text[], back text[], keys text[])");
     run(&mut me, "INSERT INTO large (path) VALUES (array_fill('0'::text, ARRAY[901]))");
     run(&mut me, &format!("UPDATE large SET deep = '{deep}', list = '{list}', row = '{{\"a\": {deep}}}'"));
+    run(&mut me, "UPDATE large SET back = array_fill('-1'::text, ARRAY[901])");
     run(&mut me, "UPDATE large SET keys = (SELECT array_agg('x' || i) FROM generate_series(1, 10000) i)");
     let queries = [
         "SELECT deep #> path FROM large",
-        "SELECT deep::json #>> path FROM large",
+        "SELECT deep::json #>> back FROM large",
         "SELECT jsonb_set(deep, path, '2') FROM large",
         "SELECT deep #- path FROM large",
         "SELECT list ?| keys FROM large",

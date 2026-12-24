@@ -594,6 +594,14 @@
       ]
     },
     {
+      "name": "it_stops",
+      "file": "engine/lemma_core/specs/Lemmas/Stopping.antt",
+      "line": 34,
+      "statement": "pub it_stops : early 2 0 wanted 0 true 1 three ≡ some [ [ Text [ 8 ], Text [ 1 ] ] ]",
+      "comment": "The greatest of column 0 among the rows that have a value in column 1",
+      "under": []
+    },
+    {
       "name": "early_reads",
       "file": "engine/lemma_core/specs/Lemmas/Reading.antt",
       "line": 233,
@@ -662,11 +670,11 @@
       "under": []
     },
     {
-      "name": "part_within",
-      "file": "engine/lemma_core/specs/Lemmas/Parts.antt",
-      "line": 129,
-      "statement": "pub part_within : (xid table : ℕ) (pred : Pred) (from most : ℕ) (db : Db) (found : Rows) (next : Option ℕ)\n    → part xid table pred from most db ≡ some (found, next)\n    → (rows : Rows) × (scan xid table db ≡ some rows) × Stretch found (keep (meets pred) rows)",
-      "comment": "The rows of a part stand together in what one read of the whole table gives at that moment.",
+      "name": "part_has",
+      "file": "engine/lemma_core/specs/Lemmas/Between.antt",
+      "line": 112,
+      "statement": "pub part_has : (xid table : ℕ) (pred : Pred) (from most : ℕ) (db : Db) (found : Rows) (next : Option ℕ) → Reach db\n    → part xid table pred from most db ≡ some (found, next)\n    → (rows : Rows) × (scan xid table db ≡ some rows) × (found ≡ between from next (keep (meets pred) rows))",
+      "comment": "`scan` gives the rows of the whole table at that moment. An empty part, or one that leaves out a row, is no part.",
       "under": []
     },
     {
@@ -817,6 +825,22 @@
       "line": 339,
       "statement": "pub unseen_get : (xid t id : ℕ) (db : Db) → Reach db → Unseen xid t id db → get xid t id db ≡ none",
       "comment": "Where it sees none, `get` gives nothing.",
+      "under": []
+    },
+    {
+      "name": "one_is_refused",
+      "file": "engine/lemma_core/specs/Lemmas/Losing.antt",
+      "line": 29,
+      "statement": "pub one_is_refused :\n    (get 3 0 1 added ≡ some [ Text [ 5 ] ]) × ((update 3 0 1 [ Text [ 6 ] ] added).1 ≡ Conflict)\n    × (get 4 0 1 added ≡ some [ Text [ 6 ] ]) × ((update 4 0 1 [ Text [ 7 ] ] added).1 ≡ Done)",
+      "comment": "Transaction 3 still reads 5, so it can't write what it makes of that. Transaction 4 reads 6, and can.",
+      "under": []
+    },
+    {
+      "name": "never_through",
+      "file": "engine/lemma_core/specs/Lemmas/Losing.antt",
+      "line": 40,
+      "statement": "pub never_through : Aims 3 0 1 Free added → ⊥",
+      "comment": "If an engine let transaction 3 through as well, the change of transaction 2 would be lost. Then `update_found` would be wrong of it: the newest version has 6, and transaction 3 reads 5.",
       "under": []
     },
     {
@@ -982,7 +1006,7 @@
     {
       "name": "commit_too_early",
       "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
-      "line": 59,
+      "line": 60,
       "statement": "pub commit_too_early : (left (length first.log) second 0 ≡ [ (1, [ Flag true ]) ]) × (left (length first.log - 1) second 0 ≡ [])",
       "comment": "",
       "under": []
@@ -1038,7 +1062,7 @@
     {
       "name": "rows_too_early",
       "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
-      "line": 81,
+      "line": 82,
       "statement": "pub rows_too_early :\n    (scan 3 0 reading ≡ some [ (1, [ Flag true ]) ]) × (left (length first.log) reading 0 ≡ [ (1, [ Flag true ]) ])\n    × (left (length first.log - 1) reading 0 ≡ [])\n    × (scan 3 1 reading ≡ some [ (1, [ Flag false ]) ]) × (left (length second.log - 1) reading 1 ≡ [])",
       "comment": "",
       "under": []
@@ -1046,8 +1070,24 @@
     {
       "name": "snapshot_needs_no_more",
       "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
-      "line": 119,
+      "line": 120,
       "statement": "pub snapshot_needs_no_more :\n    (scan 3 0 changed_since ≡ some [ (1, [ Flag true ]) ]) × (left (length first.log) changed_since 0 ≡ [ (1, [ Flag true ]) ])\n    × (left (length first.log - 1) changed_since 0 ≡ []) × (left (length changed_since.log) changed_since 0 ≡ [ (1, [ Flag false ]) ])",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "one_table_fits",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 136,
+      "statement": "pub one_table_fits : From second (length first.log) changed_since\n    ⊎ (table_of (recover (take (length first.log) changed_since.log)).0 0 ≡ table_of second 0)",
+      "comment": "",
+      "under": []
+    },
+    {
+      "name": "other_table_too_early",
+      "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
+      "line": 148,
+      "statement": "pub other_table_too_early :\n    (scan 3 1 changed_since ≡ some [ (1, [ Flag false ]) ]) × (left (length first.log) changed_since 1 ≡ [])\n    × (left (length second.log) changed_since 1 ≡ [ (1, [ Flag false ]) ])",
       "comment": "",
       "under": []
     },
@@ -1084,7 +1124,7 @@
     {
       "name": "duplicate_too_early",
       "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
-      "line": 95,
+      "line": 96,
       "statement": "pub duplicate_too_early : ((insert 3 0 [ Flag true ] reading).1 ≡ Duplicate) × (left (length first.log - 1) reading 0 ≡ [])",
       "comment": "",
       "under": []
@@ -1092,7 +1132,7 @@
     {
       "name": "key_too_early",
       "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
-      "line": 156,
+      "line": 185,
       "statement": "pub key_too_early : ((insert 3 0 [ Flag true ] emptied).1 ≡ Row 2) × (left (length emptied.log - 1) emptied 0 ≡ [ (1, [ Flag true ]) ])",
       "comment": "",
       "under": []
@@ -1110,7 +1150,7 @@
     {
       "name": "conflict_too_early",
       "file": "engine/lemma_core/specs/Lemmas/Waiting.antt",
-      "line": 138,
+      "line": 167,
       "statement": "pub conflict_too_early : ((delete 3 0 1 raced).1 ≡ Conflict) × (left (length raced.log - 1) raced 0 ≡ [ (1, [ Flag true ]) ])",
       "comment": "",
       "under": []

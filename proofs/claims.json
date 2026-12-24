@@ -453,7 +453,8 @@
       "theorems": [
         {"name": "query_is", "file": "engine/lemma_core/specs/Lemmas/Ordering.antt"},
         {"name": "query_answers", "file": "engine/lemma_core/specs/Lemmas/Valuing.antt"},
-        {"name": "early_answers", "file": "engine/lemma_core/specs/Lemmas/Valuing.antt"}
+        {"name": "early_answers", "file": "engine/lemma_core/specs/Lemmas/Valuing.antt"},
+        {"name": "it_stops", "file": "engine/lemma_core/specs/Lemmas/Stopping.antt"}
       ],
       "tests": ["host", "faults", "agree", "postgres"]
     },
@@ -486,13 +487,13 @@
       "area": "queries",
       "label": "proved-design",
       "says": "A table that is read in parts gives the same rows as one read at the start, whatever others do between the parts.",
-      "means": "For all rows that meet a condition, and for parts of any size, if the transaction keeps one snapshot, as REPEATABLE READ does, and changes nothing in between. With a new snapshot for each part it isn't so, as an example shows. Then each part by itself still has rows as one read of the whole table would give them at that moment. This is about the engine, in any state that calls can reach. The program reads a table at once so far.",
+      "means": "For all rows that meet a condition, and for parts of any size, if the transaction keeps one snapshot, as REPEATABLE READ does, and changes nothing in between. With a new snapshot for each part it isn't so, as an example shows. Then each part by itself still has every row from the id where it begins to the one where the next begins, as one read of the whole table would give them at that moment. This is about the engine, in any state that calls can reach. The program reads a table at once so far.",
       "theorems": [
         {"name": "as_at_once", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
         {"name": "there_are_parts", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
         {"name": "one_read", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
         {"name": "has_one", "file": "engine/lemma_core/specs/Lemmas/InParts.antt"},
-        {"name": "part_within", "file": "engine/lemma_core/specs/Lemmas/Parts.antt"}
+        {"name": "part_has", "file": "engine/lemma_core/specs/Lemmas/Between.antt"}
       ],
       "tests": ["host", "faults", "agree"]
     },
@@ -589,7 +590,9 @@
         {"name": "replaces", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
         {"name": "update_gone", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
         {"name": "delete_gone", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
-        {"name": "unseen_get", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"}
+        {"name": "unseen_get", "file": "engine/lemma_core/specs/Lemmas/Replacing.antt"},
+        {"name": "one_is_refused", "file": "engine/lemma_core/specs/Lemmas/Losing.antt"},
+        {"name": "never_through", "file": "engine/lemma_core/specs/Lemmas/Losing.antt"}
       ],
       "tests": ["host", "faults", "agree", "postgres"]
     },
@@ -757,7 +760,9 @@
         {"name": "held_read_is_safe", "file": "engine/lemma_core/specs/Lemmas/Telling.antt"},
         {"name": "reader_fits", "file": "engine/lemma_core/specs/Lemmas/Outlasting.antt"},
         {"name": "rows_too_early", "file": "engine/lemma_core/specs/Lemmas/Waiting.antt"},
-        {"name": "snapshot_needs_no_more", "file": "engine/lemma_core/specs/Lemmas/Waiting.antt"}
+        {"name": "snapshot_needs_no_more", "file": "engine/lemma_core/specs/Lemmas/Waiting.antt"},
+        {"name": "one_table_fits", "file": "engine/lemma_core/specs/Lemmas/Waiting.antt"},
+        {"name": "other_table_too_early", "file": "engine/lemma_core/specs/Lemmas/Waiting.antt"}
       ],
       "tests": ["crates/lemmadb/src/store.rs", "crashes"]
     },

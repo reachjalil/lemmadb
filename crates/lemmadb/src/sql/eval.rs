@@ -459,7 +459,7 @@ impl Op {
             _ if args.iter().any(is_null) => Null,
             (Op::Json(act, kind), _) => act.call(kind, args, limits)?,
             (Op::ToJson(kind), [it]) => Text(write(kind, it, style).into()),
-            (Op::OfJson(kind, to), [Text(it), Text(key)]) => json::field(Part::of(kind, it)?, key, to, style, limits)?,
+            (Op::OfJson(kind, to), [Text(it), key]) => json::field(Part::of(kind, it)?, key, to, style, limits)?,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,
@@ -532,7 +532,7 @@ impl Op {
             }
             (Op::Begin(kind), [Text(name), Int(moment), zone @ ..]) => {
                 let zone =
-                    if let [Text(zone)] = zone { style.zone.named(check_text(zone)?, *moment)? } else { style.zone };
+                    if let [Text(zone)] = zone { style.zone.cutting(check_text(zone)?, *moment)? } else { style.zone };
                 kind.fits(Int(kind.begin(&check_text(name)?.to_ascii_lowercase(), *moment, zone)?))?
             }
             (Op::Zone(TIMESTAMP), [Text(name), Int(local)]) => {

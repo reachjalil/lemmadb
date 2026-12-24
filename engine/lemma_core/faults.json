@@ -980,6 +980,13 @@
     "breaks": "vacuum_record"
   },
   {
+    "name": "cleanup leaves the key of the last version in the index if many stay",
+    "file": "src/lib.rt",
+    "old": "        unindex_row(indexes, chain.id, &gone[i].row, &chain.versions, &first);",
+    "new": "        if is_little || i + 1 < gone.len() {\n            unindex_row(indexes, chain.id, &gone[i].row, &chain.versions, &first);\n        }",
+    "breaks": "vacuum_record"
+  },
+  {
     "name": "cleanup asks the versions that go whether a key is needed",
     "file": "src/lib.rt",
     "old": "unindex_row(indexes, chain.id, &gone[i].row, &chain.versions, &first);",
@@ -1013,6 +1020,13 @@
     "old": "all.push(firsts(&indexes[i].columns, versions));",
     "new": "all.push(firsts(&indexes[0].columns, versions));",
     "breaks": "first_keys"
+  },
+  {
+    "name": "the tree of keys forgets the version before the last",
+    "file": "src/lib.rt",
+    "old": "        if ids_with(&tree, &key).len() == 0 {",
+    "new": "        if i + 2 != versions.len() && ids_with(&tree, &key).len() == 0 {",
+    "breaks": "firsts"
   },
   {
     "name": "the keys of another row do for this one",
@@ -1404,10 +1418,24 @@
     "breaks": "lent_by"
   },
   {
+    "name": "a row lent from an index is the newest version, and not the one that the transaction sees",
+    "file": "src/plan.rt",
+    "old": "                    rows.push((ids[i], &versions[seen].row));",
+    "new": "                    rows.push((ids[i], &versions[versions.len() - 1].row));",
+    "breaks": "lent_by"
+  },
+  {
     "name": "lent rows need not meet the condition",
     "file": "src/plan.rt",
     "old": "    ensures { specs.lent result ≡ specs.rows_in db.now.status (specs.snapshot_of at db.now) pred.now records.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let mut rows = Vec::new();\n    for i in 0..records.len() {\n        if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {\n            if eval(pred, &records[i].versions[seen].row) == 1 {",
     "new": "    ensures { specs.lent result ≡ specs.rows_in db.now.status (specs.snapshot_of at db.now) pred.now records.now }\n{\n    let snapshot = db.snapshot_of(at);\n    let mut rows = Vec::new();\n    for i in 0..records.len() {\n        if let Some(seen) = seen_version(&db.status, &snapshot, &records[i].versions) {\n            if eval(pred, &records[i].versions[seen].row) < 3 {",
+    "breaks": "lent_in"
+  },
+  {
+    "name": "a lent row is the newest version, and not the one that the transaction sees",
+    "file": "src/plan.rt",
+    "old": "                rows.push((records[i].id, &records[i].versions[seen].row));",
+    "new": "                rows.push((records[i].id, &records[i].versions[records[i].versions.len() - 1].row));",
     "breaks": "lent_in"
   },
   {

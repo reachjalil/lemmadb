@@ -518,6 +518,26 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// Closes each relation that `find` names, and gives these names. Somebody can rename one of them while this waits
+    /// for it, so this looks again until it finds the same ones.
+    pub fn close_each(&mut self, find: impl Fn(&mut Self) -> Result<Vec<String>, Error>) -> Result<Vec<String>, Error> {
+        let mut names = find(self)?;
+        while !names.is_empty() {
+            for name in &names {
+                // A snapshot goes on showing the old name.
+                if self.claim(name, true)?.is_empty() && self.transaction.repeatable {
+                    return Err(failure(Outcome::Conflict));
+                }
+            }
+            let now = find(self)?;
+            if now == names {
+                break;
+            }
+            names = now;
+        }
+        Ok(names)
+    }
+
     /// The rows of the catalog for a table as it is now. A REPEATABLE READ transaction may still see one that was
     /// dropped since its snapshot, or not see an index that was made since. If all rows have moved to a new table, it
     /// can't write to that, since it doesn't see them there.

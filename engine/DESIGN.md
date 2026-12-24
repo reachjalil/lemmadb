@@ -174,10 +174,10 @@ condition in parts. Each begins at a row id, ends once it has looked at so many 
 begins. If an index leaves few rows, the first part has them all. `plan::early` gives the answer of an early stop if there is
 one, and then the table needn't be read.
 
-Each part by itself is a stretch of what one read of the whole table would give at that moment (`part_within` in
-`Lemmas/Parts.antt`). But others can change the table between two parts. `Lemmas/InParts.antt` proves that a transaction with
-one snapshot gets the rows that one read at the start would have given, whatever the others do, and that there is a last part.
-An example at the end of that file shows why it has to be one snapshot.
+Each part by itself has every row from the id where it begins to the one where the next begins, as one read of the whole table
+would give them at that moment (`part_has` in `Lemmas/Between.antt`). But others can change the table between two parts.
+`Lemmas/InParts.antt` proves that a transaction with one snapshot gets the rows that one read at the start would have given,
+whatever the others do, and that there is a last part. An example at the end of that file shows why it has to be one snapshot.
 
 ## How rows are lent
 

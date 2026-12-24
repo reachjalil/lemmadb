@@ -182,6 +182,13 @@
     "breaks": "The count has every value that is not NULL."
   },
   {
+    "name": "sum_lent_leaves_out_the_last_row",
+    "file": "src/lib.rt",
+    "old": "(specs.rows_lent rows.now))) }\n{\n    let mut count: u64 = 0;",
+    "new": "(specs.rows_lent rows.now))) }\n{\n    let rows = if rows.len() > 1 { &rows[0..rows.len() - 1] } else { rows };\n    let mut count: u64 = 0;",
+    "breaks": "The count has every value that is not NULL."
+  },
+  {
     "name": "max_lent_is_null",
     "file": "src/lib.rt",
     "old": "        let row = pair.1;\n        if column < row.len() && !is_null(&row[column]) {\n            let value = &row[column];\n            if compare(value, low) == 0 {\n                low = value;\n            }\n            if is_null(high) || compare(value, high) == 2 {",

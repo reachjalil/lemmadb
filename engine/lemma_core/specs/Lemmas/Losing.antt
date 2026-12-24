@@ -1,0 +1,41 @@
+-- Two transactions that both add to one number, on a small database: none of the two changes is lost. An engine that lets the
+-- later one through is refused by the theorems in `Replacing`.
+
+from Rattle.lemma_row.types use Text
+from Rattle.lemma_core.specs.Engine use begin, commit, create_table, empty, get, insert, update
+from Rattle.lemma_core.specs.Lemmas.Replacing use Aims, replaces, update_found
+from Rattle.lemma_core.specs.Sound use Begin, Commit, CreateTable, Insert, Reach, Update, called, start
+from Rattle.lemma_core.types use Conflict, Db, Done, Free
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- Table 0 has one row, with 5. Transactions 2 and 3 are REPEATABLE READ, and 4 is READ COMMITTED. Then 2 adds one, and commits.
+abbrev five : Db
+five = (commit 1 (insert 1 0 [ Text [ 5 ] ] (begin false (create_table 1 empty).0)).0).0
+
+abbrev added : Db
+added = (commit 2 (update 2 0 1 [ Text [ 6 ] ] (begin false (begin true (begin true five)))).0).0
+
+added_reach : Reach added
+added_reach =
+    let filled = called (called (called (called start (CreateTable 1 omega)) (Begin false)) (Insert 1 0 [ Text [ 5 ] ] omega omega ((omega, tt), tt)))
+          (Commit 1 omega) in
+    called (called (called (called (called filled (Begin true)) (Begin true)) (Begin false))
+      (Update 2 0 1 [ Text [ 6 ] ] omega omega omega ((omega, tt), tt))) (Commit 2 omega)
+
+-- Transaction 3 still reads 5, so it can't write what it makes of that. Transaction 4 reads 6, and can.
+pub one_is_refused :
+    (get 3 0 1 added ≡ some [ Text [ 5 ] ]) × ((update 3 0 1 [ Text [ 6 ] ] added).1 ≡ Conflict)
+    × (get 4 0 1 added ≡ some [ Text [ 6 ] ]) × ((update 4 0 1 [ Text [ 7 ] ] added).1 ≡ Done)
+one_is_refused = (refl, refl, refl, refl)
+
+-- What `update_found` says of the UPDATE that goes through
+goes_through : Aims 4 0 1 Free added
+goes_through = (update_found 4 0 1 [ Text [ 7 ] ] added refl).0
+
+-- If an engine let transaction 3 through as well, the change of transaction 2 would be lost. Then `update_found` would be wrong
+-- of it: the newest version has 6, and transaction 3 reads 5.
+pub never_through : Aims 3 0 1 Free added → ⊥
+never_through aims = let (old, newest, seen) = replaces 3 0 1 added added_reach aims in cc only (newest, seen)

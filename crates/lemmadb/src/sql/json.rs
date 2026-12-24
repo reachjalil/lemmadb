@@ -2,8 +2,8 @@
 
 use super::eval::{check_size, internal};
 use super::types::array::Array;
-use super::types::json::{Entries, Kept, Node, Part, made, place_in, quote, without_nulls};
-use super::types::{BLANKS, Style, Type, check_text};
+use super::types::json::{Entries, Kept, Node, Part, find, made, place_in, place_of, quote, without_nulls};
+use super::types::{Style, Type, check_text};
 use crate::store::Limits;
 use crate::{Error, Value};
 use std::borrow::Cow;
@@ -130,10 +130,11 @@ impl Act {
         let [Value::Text(kept), more @ ..] = args else { return Err(internal("JSON has another form")) };
         let it = Part::of(kind, kept)?;
         let found = match (self, more) {
-            (Act::Get(_), [Value::Text(key)]) => it.get(key)?,
             // Here PostgreSQL takes a `jsonb` that is neither an array nor an object for an array of it.
             (Act::Get(_), [Value::Int(0 | -1)]) if kind == Type::Jsonb && is_scalar(it) => Some(it),
-            (Act::Get(_), [Value::Int(place)]) => it.entry(*place)?,
+            (Act::Get(_), [Value::Int(_)]) => follow(it, more, limits)?,
+            // A text is only a key here, and in a path it can be a place too.
+            (Act::Get(_), _) => follow(it, more, limits)?.filter(|_| it.sort() == "object"),
             (Act::Follow(_), [path]) => follow(it, &Array::of(path).entries, limits)?,
             (Act::Subscript(_), path) => follow(it, path, limits)?,
             _ if self.has_rows() => return self.rows(kind, it),
@@ -148,7 +149,7 @@ impl Act {
     fn on_whole(self, kind: Type, it: Part, more: &[Value], limits: &Limits) -> Result<Value, Error> {
         Ok(match (self, it) {
             (Act::Sort, _) => Value::Text(it.sort().into()),
-            (Act::Length, _) if it.sort() == "array" => Value::Int(it.entries(false)?.len() as i64),
+            (Act::Length, _) if it.sort() == "array" => Value::Int(it.count()? as i64),
             (Act::Length, _) if it.sort() == "object" => return Err(wrong("cannot get array length of a non-array")),
             (Act::Length, _) => return Err(wrong("cannot get array length of a scalar")),
             (Act::Strip, Part::Text(text)) => {
@@ -166,7 +167,8 @@ impl Act {
                 Some(message) => return Err(wrong(&message)),
                 None => it.keep(),
             },
-            _ => return self.on_jsonb(it, more, limits),
+            (_, Part::Kept(it)) => return self.on_jsonb(it, more, limits),
+            _ => return Err(internal("JSON got other arguments")),
         })
     }
 
@@ -219,27 +221,26 @@ impl Act {
     }
 
     /// The same for what a `json` doesn't have
-    fn on_jsonb(self, it: Part, more: &[Value], limits: &Limits) -> Result<Value, Error> {
+    fn on_jsonb(self, kept: Kept, more: &[Value], limits: &Limits) -> Result<Value, Error> {
+        let it = Part::Kept(kept);
         Ok(match (self, more) {
-            (Act::Has, [Value::Text(key)]) => Value::Flag(has(it, key)?),
+            (Act::Has, [Value::Text(key)]) => Value::Flag(has(kept, key)),
             (Act::HasSome(all), [keys]) => {
                 for key in texts(keys) {
                     limits.check()?;
-                    if has(it, &key)? != all {
+                    if has(kept, &key) != all {
                         return Ok(Value::Flag(!all));
                     }
                 }
                 Value::Flag(all)
             }
             (Act::Contains, [Value::Text(other)]) => {
-                let other = Part::of(Type::Jsonb, other)?;
-                let is_there = match (it, other) {
-                    // An array can also have what stands alone.
-                    _ if it.sort() == "array" && is_scalar(other) => {
-                        it.entries(true)?.iter().any(|(_, entry)| *entry == other)
-                    }
-                    (Part::Kept(it), Part::Kept(other)) => contains(it, other, limits),
-                    _ => false,
+                let other = Kept::of(other);
+                // An array can also have what stands alone.
+                let is_there = if kept.is_array() && is_scalar(Part::Kept(other)) {
+                    kept.each().any(|(_, entry)| entry == other)
+                } else {
+                    contains(kept, other, limits)
                 };
                 limits.check()?;
                 Value::Flag(is_there)
@@ -278,13 +279,11 @@ enum Change<'a> {
     Insert(Kept<'a>, bool),
 }
 
-/// Whether a value has this key, or this text among its entries, or is this text
-fn has(it: Part, key: &[u8]) -> Result<bool, Error> {
-    Ok(match it.sort() {
-        "object" => it.get(key)?.is_some(),
-        "array" => it.entries(true)?.iter().any(|(_, entry)| entry.string() == Some(key)),
-        _ => it.string() == Some(key),
-    })
+/// Whether a `jsonb` has this key, or this text among its entries, or is this text
+fn has(it: Kept, key: &[u8]) -> bool {
+    let is_array = it.is_array();
+    it.string() == Some(key)
+        || it.each().any(|(own, entry)| if is_array { entry.string() == Some(key) } else { own == key })
 }
 
 /// An object without these keys, or an array without these texts
@@ -387,32 +386,36 @@ impl<'a> Change<'a> {
 }
 
 /// What stands at a path of keys and of places
-fn follow<'a>(mut it: Part<'a>, path: &[Value], limits: &Limits) -> Result<Option<Part<'a>>, Error> {
+fn follow<'a>(it: Part<'a>, path: &[Value], limits: &Limits) -> Result<Option<Part<'a>>, Error> {
+    let mut it = match it {
+        _ if path.iter().any(|step| matches!(step, Value::Null)) => return Ok(None),
+        Part::Text(text) => return Ok(find(text, path, limits)?.map(Part::Text)),
+        Part::Kept(it) => it,
+    };
     for step in path {
         limits.check()?;
-        let next = match (step, it.sort()) {
-            (Value::Text(key), "object") => it.get(key)?,
-            (Value::Text(place), "array") => match place_of(place) {
-                Some(place) => it.entry(place)?,
-                None => None,
-            },
+        let next = match step {
+            Value::Text(place) if it.is_array() => place_of(place).and_then(|place| it.entry(place)),
+            Value::Text(key) => it.each().find(|(own, _)| own == key).map(|(_, value)| value),
+            Value::Int(place) => it.entry(*place),
             _ => None,
         };
         let Some(next) = next else { return Ok(None) };
         it = next;
     }
-    Ok(Some(it))
+    Ok(Some(Part::Kept(it)))
 }
 
 /// The value of a column in the row that an object stands for
-pub fn field(it: Part, key: &[u8], to: Type, style: Style, limits: &Limits) -> Result<Value, Error> {
+pub fn field(it: Part, key: &Value, to: Type, style: Style, limits: &Limits) -> Result<Value, Error> {
     if it.sort() != "object" {
         let name = if let Part::Text(_) = it { "json" } else { "jsonb" };
         return Err(wrong(&format!("argument of {name}_to_recordset must be an array of objects")));
     }
-    let value = it.get(key)?.map_or(Ok(Value::Null), |part| typed(part, to, style, limits));
-    value.map_err(|error| match &error.hint {
-        Some(place) if error.message == NO_ARRAY => {
+    let found = follow(it, slice::from_ref(key), limits)?;
+    let value = found.map_or(Ok(Value::Null), |part| typed(part, to, style, limits));
+    value.map_err(|error| match (&error.hint, key) {
+        (Some(place), Value::Text(key)) if error.message == NO_ARRAY => {
             let hint = format!("{place} key \"{}\".", String::from_utf8_lossy(key));
             error.hint(hint)
         }
@@ -485,12 +488,6 @@ fn gather(
     }
     let detail = "Multidimensional arrays must have sub-arrays with matching dimensions.";
     if fits { Ok(()) } else { Err(Error::new("22P02", "malformed JSON array").detail(detail)) }
-}
-
-/// The place in an array that a text names
-fn place_of(text: &[u8]) -> Option<i64> {
-    let number: i32 = str::from_utf8(text).ok()?.trim_start_matches(BLANKS).parse().ok()?;
-    Some(number.into())
 }
 
 /// Whether one value has all that is in another one. If the time for that is over it says no, and the caller has to look.

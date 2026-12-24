@@ -1,0 +1,50 @@
+-- A question that the engine can answer from one end of an index, and two that it can't, on a small database
+
+from Rattle.lemma_exec.types use IsNull, Not, Pred
+from Rattle.lemma_row.types use Null, Text
+from Rattle.lemma_core.specs.Engine use begin, commit, create_index, create_table, empty, insert
+from Rattle.lemma_core.specs.Lemmas.Scanning.Reaching use reach_sound
+from Rattle.lemma_core.specs.Lemmas.Valuing use early_answers
+from Rattle.lemma_core.specs.Plan use early, query, stops_early
+from Rattle.lemma_core.specs.Sound use Begin, Commit, CreateIndex, CreateTable, Insert, Reach, called, start
+from Rattle.lemma_core.types use Db
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- Table 0 has an index on column 0, and three rows. The one that comes last has no value in column 1.
+abbrev three : Db
+three =
+    let made = (create_index 0 [ 0 ] false (create_table 2 empty).0).0 in
+    let one = (insert 1 0 [ Text [ 8 ], Text [ 1 ] ] (begin false made)).0 in
+    begin false (commit 1 (insert 1 0 [ Text [ 9 ], Null ] (insert 1 0 [ Text [ 7 ], Text [ 2 ] ] one).0).0).0
+
+three_reach : Reach three
+three_reach =
+    let made = called (called start (CreateTable 2 omega)) (CreateIndex 0 [ 0 ] false omega omega (omega, tt)) in
+    let one = called (called made (Begin false)) (Insert 1 0 [ Text [ 8 ], Text [ 1 ] ] omega omega ((omega, tt), ((omega, tt), tt))) in
+    let two = called one (Insert 1 0 [ Text [ 7 ], Text [ 2 ] ] omega omega ((omega, tt), ((omega, tt), tt))) in
+    called (called (called two (Insert 1 0 [ Text [ 9 ], Null ] omega omega ((omega, tt), (tt, tt)))) (Commit 1 omega)) (Begin false)
+
+abbrev wanted : Pred
+wanted = Not (IsNull 1)
+
+-- The greatest of column 0 among the rows that have a value in column 1
+pub it_stops : early 2 0 wanted 0 true 1 three ≡ some [ [ Text [ 8 ], Text [ 1 ] ] ]
+unfolding Rattle.lemma_index.specs.cmp
+it_stops = refl
+
+-- `query` says the same, by the theorem.
+same_answer : query 2 0 wanted 0 true 1 three ≡ some [ [ Text [ 8 ], Text [ 1 ] ] ]
+same_answer = early_answers 2 0 wanted three tt (reach_sound three three_reach).0
+    ((((omega, tt), ((omega, tt), tt)), tt), ((((omega, tt), ((omega, tt), tt)), tt), ((((omega, tt), (tt, tt)), tt), tt))) 0 true 1 _ it_stops
+
+-- No index is in the order of column 1, and there is no transaction 7. Then it gives nothing, and `query` does what it can.
+pub it_cant : (early 2 0 wanted 1 true 1 three ≡ none) × (query 2 0 wanted 1 true 1 three ≡ some [ [ Text [ 7 ], Text [ 2 ] ] ])
+    × (early 7 0 wanted 0 true 1 three ≡ none) × (query 7 0 wanted 0 true 1 three ≡ none)
+it_cant = (refl, refl, refl, refl)
+
+pub it_knows : (stops_early 2 0 wanted 0 true 1 three ≡ true) × (stops_early 2 0 wanted 1 true 1 three ≡ false)
+unfolding Rattle.lemma_index.specs.cmp
+it_knows = (refl, refl)

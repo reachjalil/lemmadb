@@ -274,7 +274,8 @@ fn a_query_whose_rows_are_too_large_is_refused() {
     let mut me = Database::memory().connect();
     let columns: Vec<String> = (0..500).map(|at| format!("c{at} int")).collect();
     me.run(&format!("CREATE TABLE wide ({})", columns.join(", "))).unwrap();
-    me.run("INSERT INTO wide DEFAULT VALUES; CREATE TABLE long (t text)").unwrap();
+    me.run("INSERT INTO wide DEFAULT VALUES; CREATE TABLE long (t text); CREATE TABLE named (t text PRIMARY KEY)")
+        .unwrap();
     me.run(&format!("INSERT INTO long VALUES ('{}')", "x".repeat(5 << 20))).unwrap();
     for sql in [
         "SELECT count(*) FROM wide, generate_series(1, 1000000)",
@@ -283,6 +284,11 @@ fn a_query_whose_rows_are_too_large_is_refused() {
         // Nobody makes these rows, but they are all there at once.
         &format!("SELECT count(*) FROM ({}) AS x", vec!["SELECT t FROM long"; 300].join(" UNION ALL ")),
         &format!("SELECT {}", vec!["'x' IN (SELECT t FROM long)"; 300].join(", ")),
+        // These rows are short, but a join keeps what they have to equal: for each on the right, for each on the left, and
+        // for each question to an index.
+        "SELECT count(*) FROM long FULL JOIN generate_series(1, 300) AS n ON t = repeat('x', 5000000) || n",
+        "SELECT count(*) FROM generate_series(1, 300) AS n LEFT JOIN long ON t = repeat('x', 5000000) || n",
+        "SELECT count(*) FROM generate_series(1, 300) AS n LEFT JOIN named ON t = repeat('x', 5000000) || n",
         // This has no end, and it keeps the rows of all rounds.
         "WITH RECURSIVE x AS (SELECT t FROM long UNION ALL SELECT t FROM x) SELECT count(*) FROM x",
     ] {

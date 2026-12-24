@@ -1,0 +1,142 @@
+-- What one part of a table has by itself, however the table has changed since the part before: every row that meets the
+-- condition with an id from where the part begins to where the next one begins, and no other.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.lemma_exec.types use Pred
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_mvcc.types use Snapshot
+from Rattle.lemma_row.types use Value
+from Rattle.lemma_core.specs.Engine use Rows, keep, reader, scan, seen_row, seen_rows, snapshot_of, table_at, with_id
+from Rattle.lemma_core.specs.Heap use AllAbove, Ascending, ids
+from Rattle.lemma_core.specs.Lemmas.Parts use kept, later
+from Rattle.lemma_core.specs.Lemmas.RecoveryReach use reach_good
+from Rattle.lemma_core.specs.Plan use
+    fewest, first_id, is_some, meets, part, part_at, records_from, records_in, rows_all, rows_part, worth
+from Rattle.lemma_core.specs.Sound use Reach
+from Rattle.lemma_core.types use Db, heap-Record as Record
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The rows with an id from `from` on, and below `next` if there is one
+abbrev pub is_before : (next : Option ℕ) → (id : ℕ) → Bool
+is_before none _ = true
+is_before (some next) id = ltb id next
+
+abbrev pub between : (from : ℕ) (next : Option ℕ) → Rows → Rows
+between _ _ [] = []
+between from next (it ∷ rest) = cond (leb from it.0 && is_before next it.0) (it ∷ between from next rest) (between from next rest)
+
+mod _ (status : List ℕ) (snap : Snapshot) (test : List Value → Bool) (from : ℕ) where
+  outside : (next : Option ℕ) (id : ℕ) (row : Option (List Value)) (rest : Rows) → (leb from id && is_before next id) ≡ false
+      → between from next (keep test (with_id id row rest)) ≡ between from next (keep test rest)
+  outside _ _ none _ _ = refl
+  outside _ _ (some row) _ is = by_bool (test row) (λ yes. rw (yes, is) refl) λ no. rw no refl
+
+  inside : (next : Option ℕ) (id : ℕ) (row : Option (List Value)) (rest there : Rows) → (leb from id && is_before next id) ≡ true
+      → between from next (keep test rest) ≡ keep test there
+      → between from next (keep test (with_id id row rest)) ≡ keep test (with_id id row there)
+  inside _ _ none _ _ _ same = same
+  inside _ id (some row) _ _ is same = by_bool (test row) (λ yes. rw (yes, is) (ap (λ l. (id, row) ∷ l) same)) λ no. rw no same
+
+  too_low : (next : Option ℕ) (id : ℕ) → ltb id from ≡ true → (leb from id && is_before next id) ≡ false
+  too_low _ id less = let low : leb from id ≡ false = grind only less in rw low refl
+
+  too_high : (next id : ℕ) → next ≤ id → (leb from id && is_before (some next) id) ≡ false
+  too_high next id above = let high : ltb id next ≡ false = grind only above in
+      by_bool (leb from id) (λ is. rw (is, high) refl) λ isnt. rw isnt refl
+
+  -- The records before the part have no row in it.
+  passed : (next : Option ℕ) (records : List Record)
+      → between from next (kept status snap test (records_from from records)) ≡ between from next (kept status snap test records)
+  passed _ [] = refl
+  passed next (it ∷ rest) = by_bool (ltb it.id from)
+      (λ less. rw less (passed next rest
+        ∙ sym (outside next it.id (seen_row status snap it) (seen_rows status snap rest) (too_low next it.id less))))
+      λ reached. rw reached refl
+
+  -- Those after it have none either.
+  all_after : (next : ℕ) (records : List Record) → AllAbove next (ids records)
+      → between from (some next) (kept status snap test records) ≡ []
+  all_after _ [] _ = refl
+  all_after next (it ∷ rest) above =
+      outside (some next) it.id (seen_row status snap it) (seen_rows status snap rest) (too_high next it.id (omega only above.0))
+      ∙ all_after next rest above.1
+
+  abbrev Far : List Record → Type 0
+  Far [] = Unit {0}
+  Far (it ∷ rest) = (from ≤ it.id) × Far rest
+
+  all_far : (low : ℕ) → from ≤ low → (records : List Record) → AllAbove low (ids records) → Far records
+  all_far _ _ [] _ = tt
+  all_far low is (it ∷ rest) above = (omega only (is, above.0), all_far low is rest above.1)
+
+  far : (records : List Record) → Ascending (ids records) → Far (records_from from records)
+  far [] _ = tt
+  far (it ∷ rest) rises = by_bool (ltb it.id from) (λ less. rw less (far rest rises.1))
+      λ reached. let least : from ≤ it.id = grind only reached in rw reached (least, all_far it.id least rest rises.0)
+
+  counts : (first count : ℕ) (rest : List Record) → from ≤ first → AllAbove first (ids rest)
+      → (leb from first && is_before (first_id (drop count rest)) first) ≡ true
+  counts first count rest least above = go (first_id (drop count rest)) refl
+    where
+      reached : leb from first ≡ true
+      reached = grind only least
+      go : (next : Option ℕ) → first_id (drop count rest) ≡ next → (leb from first && is_before next first) ≡ true
+      go none _ = rw reached refl
+      go (some next) is = let less : ltb first next ≡ true = grind only (later first count rest is above) in rw (reached, less) refl
+
+  within : (count : ℕ) (records : List Record) → Ascending (ids records) → Far records
+      → between from (first_id (drop count records)) (kept status snap test records) ≡ kept status snap test (take count records)
+  within zero [] _ _ = refl
+  within zero (it ∷ rest) rises _ =
+      outside (some it.id) it.id (seen_row status snap it) (seen_rows status snap rest) (too_high it.id it.id omega)
+      ∙ all_after it.id rest rises.0
+  within (suc _) [] _ _ = refl
+  within (suc count) (it ∷ rest) rises all = inside (first_id (drop count rest)) it.id (seen_row status snap it)
+      (seen_rows status snap rest) (seen_rows status snap (take count rest)) (counts it.id count rest all.0 rises.0)
+      (within count rest rises.1 all.1)
+
+still_rises : (from : ℕ) (records : List Record) → Ascending (ids records) → Ascending (ids (records_from from records))
+still_rises _ [] _ = tt
+still_rises from (it ∷ rest) rises = by_bool (ltb it.id from) (λ less. rw less (still_rises from rest rises.1)) λ reached. rw reached rises
+
+from_zero : (rows : Rows) → between 0 none rows ≡ rows
+from_zero [] = refl
+from_zero (it ∷ rest) = let any : leb 0 it.0 ≡ true = grind only in rw any (ap (λ l. it ∷ l) (from_zero rest))
+
+-- `scan` gives the rows of the whole table at that moment. An empty part, or one that leaves out a row, is no part.
+pub part_has : (xid table : ℕ) (pred : Pred) (from most : ℕ) (db : Db) (found : Rows) (next : Option ℕ) → Reach db
+    → part xid table pred from most db ≡ some (found, next)
+    → (rows : Rows) × (scan xid table db ≡ some rows) × (found ≡ between from next (keep (meets pred) rows))
+part_has xid table pred from most db found next reach = go (reader xid table db) refl
+  where
+    records : List Record
+    records = (table_at table db).records
+    here : (at from : ℕ) → Rows × Option ℕ → Type 0
+    here at from it = it.0 ≡ between from it.1 (kept db.status (snapshot_of at db) (meets pred) records)
+    rises : Ascending (ids records)
+    rises = (reach_good db reach table).ascending
+    one : (at : ℕ) → here at from (rows_part at pred most db (records_from from records))
+    one at =
+        let snap = snapshot_of at db in
+        let left = records_from from records in
+        let count : ℕ = records_in most left in
+        sym (within db.status snap (meets pred) from count left (still_rises from records rises) (far db.status snap (meets pred) from records rises))
+        ∙ passed db.status snap (meets pred) from (first_id (drop count left)) records
+    -- All at once from an index, which only a part from 0 on does
+    whole : (at : ℕ) (few : Bool) → (eqb from 0 && few) ≡ true → here at from (rows_all at table pred db, none)
+    whole at few is =
+        let start : from ≡ 0 = grind only is in
+        subst (λ from. here at from (rows_all at table pred db, none)) (sym start) (sym (from_zero (rows_all at table pred db)))
+    go : (at : Option ℕ) → reader xid table db ≡ at → elim at [ | none ↦ none | some at ↦ some (part_at at table pred from most db) ] ≡ some (found, next)
+        → (rows : Rows) × (scan xid table db ≡ some rows) × (found ≡ between from next (keep (meets pred) rows))
+    go none _ never = absurd (cc only never)
+    go (some at) reads is =
+        let same : part_at at table pred from most db ≡ (found, next) = cc only is in
+        (seen_rows db.status (snapshot_of at db) records, rw reads refl,
+          subst (here at from) same (by_bool (eqb from 0 && is_some (fewest pred (worth (length records)) (table_at table db).indexes).0)
+            (λ yes. rw yes (whole at _ yes)) λ no. rw no (one at)))

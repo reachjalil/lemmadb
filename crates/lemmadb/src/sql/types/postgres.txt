@@ -837,6 +837,14 @@ interval | p1y | 22007 invalid input syntax for type interval: "p1y"
 interval | -P1D | 22007 invalid input syntax for type interval: "-P1D"
 interval | P1Y ago | 22007 invalid input syntax for type interval: "P1Y ago"
 interval | P178956971Y | 22008 interval out of range
+interval | P2.9M | 2 mons 26 days 24:00:00 | \x000000141dd760000000001a00000002
+interval | P2.9MT-381.1S | 2 mons 26 days 23:53:38.9 | \x00000014072040200000001a00000002
+interval | PT1.0000005S | 00:00:01.000001 | \x00000000000f42410000000000000000
+interval | P1.D | 1 day | \x00000000000000000000000100000000
+interval | P-.5D | -12:00:00 | \xfffffff5f11450000000000000000000
+interval | PT+23H | 22007 invalid input syntax for type interval: "PT+23H"
+interval | PT.S | 22007 invalid input syntax for type interval: "PT.S"
+interval | PT1000000000000001S | 22015 interval field value out of range: "PT1000000000000001S"
 !interval | P0001-02-03T04:05:06 | 1 year 2 mons 3 days 04:05:06 | \x000000036c8bc080000000030000000e
 !interval | P20010203T040506 | 2001 years 2 mons 3 days 04:05:06 | \x000000036c8bc0800000000300005dce
 !interval | P1-2 | 1 year 2 mons | \x0000000000000000000000000000000e
@@ -874,6 +882,22 @@ interval | -0.0000006 seconds | -00:00:00.000001 | \xffffffffffffffff00000000000
 interval | 0.6 microseconds | 00:00:00.000001 | \x00000000000000010000000000000000
 interval | 00:00:00.0000005 | 00:00:00 | \x00000000000000000000000000000000
 interval | 00:00:00.0000015 | 00:00:00.000002 | \x00000000000000020000000000000000
+interval | 9223372036854775807.9 weeks | 22015 interval field value out of range: "9223372036854775807.9 weeks"
+interval | -9223372036854775808.9 weeks | 22015 interval field value out of range: "-9223372036854775808.9 weeks"
+interval | 9223372036854775807.99999999999999999999 days | 22015 interval field value out of range: "9223372036854775807.99999999999999999999 days"
+interval | 1.9 weeks 9223372036854775807 microseconds | 22015 interval field value out of range: "1.9 weeks 9223372036854775807 microseconds"
+interval | 1:30:00 0.1 days | 01:30:00 | \x0000000141dd76000000000000000000
+interval | 0.1 days 1:30:00 | 03:54:00 | \x0000000344d966000000000000000000
+interval | 1:00 5 milliseconds | 22007 invalid input syntax for type interval: "1:00 5 milliseconds"
+interval | 1.5 seconds 5 milliseconds | 22007 invalid input syntax for type interval: "1.5 seconds 5 milliseconds"
+interval | 1.0 second 5 milliseconds | 00:00:01.005 | \x00000000000f55c80000000000000000
+interval | 1hour+365 | 22007 invalid input syntax for type interval: "1hour+365"
+interval | 1h+3 days | 3 days 01:00:00 | \x00000000d693a4000000000300000000
+interval | 1d-2h | 22007 invalid input syntax for type interval: "1d-2h"
+interval | 1dec2h | 10 years 02:00:00 | \x00000001ad2748000000000000000078
+interval | 1h.5m | 22007 invalid input syntax for type interval: "1h.5m"
+interval | 1h/2 | 22007 invalid input syntax for type interval: "1h/2"
+interval | 1min2s | 22007 invalid input syntax for type interval: "1min2s"
 interval | 1 mil 2 c 3 decs 4 yrs 5 mon | 1234 years 5 mons | \x000000000000000000000000000039dd
 interval | 1 w 2 d 3 hrs 4 m 5 s 6 ms 7 us | 9 days 03:04:05.006007 | \x0000000292556ab70000000900000000
 interval | 1 m | 00:01:00 | \x00000000039387000000000000000000

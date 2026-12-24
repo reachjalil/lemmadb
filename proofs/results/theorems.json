@@ -2,17 +2,17 @@
   "check": "theorems",
   "asks": "Does the proof checker accept every definition and theorem, from nothing and with no gap?",
   "command": "engine/tools/lemmas.sh --report /tmp/report.json",
-  "commit": "c24850ccf62ad5b282ae7fbb35b7a521c265e374",
-  "date": "2026-12-23T22:29:28Z",
-  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
+  "commit": "fcbc3da220869327ab2abd7bf2795f7368b1038a",
+  "date": "2026-12-24T01:33:00Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-dd478646bd320dbf0efc2f13b2aa545ed74a5676)",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51451840948",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51482972955",
   "counts": {
-    "files": 181,
-    "declarations": 4986,
+    "files": 184,
+    "declarations": 5018,
     "library files": 260,
     "library declarations": 4660,
     "axioms": 0,
@@ -27,13 +27,13 @@
       "lemma_index": 316,
       "lemma_wal": 169,
       "lemma_exec": 203,
-      "lemma_core": 3916
+      "lemma_core": 3948
     }
   },
-  "seconds": 5.9,
+  "seconds": 8.4,
   "outcome": "passed",
   "reads": {
-    "files": 181,
-    "sha256": "c6993bca0b8d5171c415759cb7dcd34c0d88af1accbd7a8da4372226b1ba3461"
+    "files": 184,
+    "sha256": "f218b2fac7d1dcea35e2a4022dcf20080118ca26cc52071ec8f7930b025b6958"
   }
 }

@@ -241,7 +241,13 @@ impl Databases {
         let names = self.names();
         names.check_known(name)?;
         self.check_new(&names, name)?;
-        self.make(name).map(|_| ())
+        let folder = self.folder_of(name);
+        // One that has lost its log has a lock, and has to go on saying so.
+        let was_here = folder.join("lock").try_exists()?;
+        self.make(name).map(|_| ()).inspect_err(|_| {
+            // PostgreSQL leaves nothing of a database that it couldn't make. If this fails too, an empty one is there.
+            let _ = if was_here { Ok(()) } else { unmake(&folder) };
+        })
     }
 
     /// The folder of a database that `me` can drop, or give the new name, as soon as nobody else is in it
@@ -463,17 +469,22 @@ fn terminated() -> Error {
     Error::new("57P01", "terminating connection due to administrator command")
 }
 
-/// Deletes a folder. After a crash its database is still there, or a new one can begin there. If it had a name or a lock
-/// and no log, that would look like a loss, so these two go first.
+/// Deletes a folder that has a database.
 fn clear(folder: &Path) -> io::Result<()> {
+    unmake(folder)?;
+    // The rest is no database any more.
+    let _ = fs::remove_dir_all(folder);
+    Ok(())
+}
+
+/// Takes the database out of a folder. After a crash it is still there, or a new one can begin there. If it had a name or
+/// a lock and no log, that would look like a loss, so these two go first.
+fn unmake(folder: &Path) -> io::Result<()> {
     remove(&folder.join("name"))?;
     remove(&folder.join("lock"))?;
     flush(folder)?;
     remove(&folder.join("log"))?;
-    flush(folder)?;
-    // The rest is no database any more.
-    let _ = fs::remove_dir_all(folder);
-    Ok(())
+    flush(folder)
 }
 
 /// The name whose folder is called like this. It goes the other way than [`Databases::folder_of`].

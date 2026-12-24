@@ -2,9 +2,9 @@
 
 //! SQL values, their order, and the bytes of a row.
 //!
-//! A row is stored as the engine's binary tuple: a version, the column count, one bit for
-//! each column that is null, and then the other columns, each with a tag. `CONTRACT.md` says
-//! where this reader is stricter than the engine's.
+//! A row is stored as a version, the column count, one bit for each column that is null, and
+//! then the other columns, each with a tag. `CONTRACT.md` has the bytes, and what the reader
+//! refuses so that no two inputs hold one row.
 
 const VERSION: u8 = 1;
 const FLAG: u8 = 1;

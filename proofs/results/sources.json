@@ -2,20 +2,20 @@
   "check": "sources",
   "asks": "Is every source of the proofs and of the engine free of the words that let a proof leave something out?",
   "command": "python3 engine/tools/verify.py --prepare-only",
-  "commit": "c24850ccf62ad5b282ae7fbb35b7a521c265e374",
-  "date": "2026-12-23T22:30:22Z",
-  "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "fcbc3da220869327ab2abd7bf2795f7368b1038a",
+  "date": "2026-12-24T01:35:10Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51451840948",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51482972955",
   "counts": {
-    "files": 230
+    "files": 233
   },
-  "seconds": 0.6,
+  "seconds": 0.8,
   "outcome": "passed",
   "reads": {
-    "files": 248,
-    "sha256": "305f8cd75a88a3422ef3c3cda999cdfa99296c5bc9016988777f66f6c32c74da"
+    "files": 251,
+    "sha256": "d76f64719a92ec286cd4fc1c0a841144da8fc361328ca975620f5efef9feb9a5"
   }
 }

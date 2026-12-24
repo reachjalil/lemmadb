@@ -826,9 +826,10 @@ RESET TIME ZONE;
 | Zone | What it means |
 |---|---|
 | `'Europe/Oslo'` | A place. Capital letters don't matter |
-| `'EST'`, `'CEST'` | What this abbreviation means in the zone of the session, or else one of about 40 that are common. PostgreSQL knows more of them |
+| `'EST'`, `'CEST'` | What this abbreviation means in the zone of the session, or else one of about 40 that are common. PostgreSQL knows more of them, such as `'MSK'` |
 | `SET TIME ZONE -3`, `SET TIME ZONE '5.5'` | So many hours ahead of UTC |
-| `'+05:30'`, `'UTC+3'` | So far **behind** UTC, as POSIX has it. A text with a date and a time is the exception: there `+05:30` is ahead of UTC |
+| `'+05:30'`, `'UTC+3'` | So far **behind** UTC, as POSIX has it. A text with a date and a time is an exception: there `+05:30` is ahead of UTC. So it is everywhere after `SET TIME ZONE '+05:30'`, as in PostgreSQL 18 |
+| `'CET-1CEST,M3.5.0,M10.5.0/3'` | A zone with the rules of its summer time written out. PostgreSQL takes it, and LemmaDB refuses it with `22023` |
 
 The rules of the zones aren't part of LemmaDB. It reads them from the files of the system in `/usr/share/zoneinfo`, or in the folder that the environment variable `TZDIR` names, when somebody asks for a zone for the first time. After an update of these files, start the server again. LemmaDB's container has them. Where they are missing, as in some small containers, UTC, the abbreviations and the numbers work, and each other zone is an error (`22023`), also for a client that asks for it as it connects. The package is mostly called `tzdata`.
 
@@ -935,7 +936,7 @@ These run, and do something else than in PostgreSQL:
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
-| `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table, or a view that reads it | Knows of both | Fails with `40001`, so the transaction has to start over |
+| `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table, or has made, renamed or dropped a view that reads it | Knows of all that | Fails with `40001`, so the transaction has to start over |
 | `ALTER TABLE` or `CREATE INDEX` in a `REPEATABLE READ` transaction, after the table or its rows have changed since the transaction began, also by its own statements | Works | Is refused with `0A000` |
 | An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, if another one has emptied the table with `TRUNCATE` since it began, or has [written all rows of it again](#changing-tables), as a `CREATE INDEX` with other statements in its transaction does | Works, but after a `TRUNCATE`, or if PostgreSQL has written the rows again too, those from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
 | `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
@@ -946,6 +947,7 @@ These run, and do something else than in PostgreSQL:
 | `DROP TABLE` or `TRUNCATE … RESTART IDENTITY`, if somebody else has taken a number of the table's `serial` column and gone back to a savepoint from before | Waits until that transaction has ended | Doesn't wait |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
+| The next number of a sequence in a `REPEATABLE READ` transaction, if `ALTER SEQUENCE` has changed the sequence since it began | Comes, by the new rules | Fails with `40001`, so the transaction has to start over |
 | An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
@@ -954,7 +956,7 @@ These run, and do something else than in PostgreSQL:
 | A column that was renamed, in the rows of `pg_attribute` for its indexes | Still has the old name there | Has the new one |
 | The numbers of columns, `attnum` and `ordinal_position`, once one before them was dropped | Leave out the number of the one that is gone | Go on without a gap |
 | How many dimensions a column's array has in the catalog, its `attndims` | As many as its definition says, such as 2 for `int[][]`, and 0 in a table that is made with `AS` | Always 1. Neither database lets that decide what the column can keep |
-| A `CHECK` in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric` |
+| A `CHECK`, or an expression in a `DEFAULT`, in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric`, and `1 + 2 * 3` isn't `1 + (2 * 3)` |
 | The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)`. If somebody runs that text again after the table has got another column, a `*` in it means that one too |
 | `is_updatable` and `is_insertable_into` for a simple view, in `information_schema` | `YES` | `NO`, since nobody can write to a view |
 | `CREATE OR REPLACE VIEW` with a query that reads the view itself, also through others | Works, and then every query of the view fails with `42P17` | Fails with `42P17` |
@@ -966,9 +968,9 @@ These run, and do something else than in PostgreSQL:
 | An error in a row or a column that the rest of the statement doesn't use, such as one of a query in `FROM` or in a `WITH`, or of a table that is joined with an empty one | Often isn't met, since only what is used is worked out | Ends the statement, unless it is on the right side of a join, an `INTERSECT` or an `EXCEPT` that has no rows on its left |
 | What a driver is told about the column of `coalesce(price, NULL)` or `CASE WHEN true THEN price END`, if `price` is a `numeric(10, 2)` | `numeric(10, 2)` when the query runs, and `numeric` when it is only prepared | `numeric` both times |
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
-| `DROP SCHEMA public CASCADE` | Drops the schema too, so nobody can make a table until somebody has made the schema again | Drops all that is in it. The schema itself stays, and `CREATE SCHEMA public` is an error only if there is something in it |
+| `DROP SCHEMA public CASCADE` | Drops the schema too, so nobody can make a table until somebody has made the schema again | Drops all that is in it. The schema itself stays, and `CREATE SCHEMA public` is an error only if there is something in it. A table that another transaction is making at that moment stays, too |
 | The numbers of the table and of the column in it, which a driver is told for each column of an answer | Are there, if it comes from a table | Are `0`. So JDBC's `isNullable()` doesn't know the answer |
-| The length of `coalesce(n, NULL)` in the answer to a simple query, if `n` is a `varchar(10)` or a `numeric(10, 2)` | Is that of `n` | Is missing. The values are the same |
+| The length of `coalesce(n, NULL)` in the answer to a simple query, if `n` is a `varchar(10)` or a `numeric(10, 2)`, and that of `n` in a query with an `EXCEPT` or `INTERSECT` behind which stands something of another length | Is that of `n` | Is missing. The values are the same |
 | An `INSERT` with a value that doesn't fit its column, such as a text that is too long | Fails, and uses up no number of a `serial` or identity column | Fails, and uses one up |
 | The file, the line and the routine of PostgreSQL's source in an error | Are there | Are missing. Only the error for a prepared statement whose columns have changed names the routine, since some drivers go by it |
 | The context of an error | Says which parameter it was, or which row a statement was waiting for | Only says which parameter it was |
