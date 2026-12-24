@@ -63,6 +63,14 @@ jobs:
           echo "It asks for $newest."
           [ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -V | tail -n 1)" = GLIBC_2.34 ]
           ldd "target/$TARGET/release/lemmadb"
+      - name: It starts on systems of the last years
+        if: endsWith(matrix.target, '-gnu')
+        run: |
+          for system in debian:12-slim ubuntu:22.04 almalinux:9 amazonlinux:2023 fedora:latest opensuse/leap:15.6; do
+            echo "== $system"
+            docker run --rm -v "$PWD/target/$TARGET/release:/here:ro" "$system" \
+              sh -c '/here/lemmadb --version && /here/lemmadb /tmp/bank -c "CREATE TABLE t (a int); INSERT INTO t VALUES (42); SELECT a FROM t"' || echo "NOT on $system"
+          done
       - name: Less than 4 MB, as the README says
         run: |
           size=$(wc -c < "target/$TARGET/release/lemmadb")
