@@ -8,13 +8,13 @@
 //! the catalog itself have PostgreSQL's numbers.
 
 use super::ast::{ColumnDef, Expr, Identity, Item, Name, Node, Select, Statement};
-use super::bind::{Login, is_function};
+use super::bind::{Context, Login, Way, is_function};
 use super::catalog::Table;
-use super::define::free_name;
-use super::eval::{internal, is_null};
+use super::define::{free_name, no_relation, unplaced};
+use super::eval::{Op, internal, is_null};
 use super::parse::{BARE, asks_sequence, kind_of, names_in, parse};
 use super::print::quoted_name;
-use super::run::{Row, Work};
+use super::run::{Row, Work, column_of};
 use super::select::{self, Query, bind};
 use super::sequence::next_of;
 use super::types::array::Array;
@@ -88,25 +88,74 @@ const FIRST: u32 = 16384;
 pub enum Fact {
     /// `pg_get_constraintdef`
     Constraint,
+    /// `pg_encoding_to_char`
+    Encoding,
+    /// `pg_get_functiondef`
+    Function,
     /// `pg_get_indexdef`
     Index,
     /// Its first argument, which is a text already: `pg_get_expr`
     Itself,
+    /// `pg_sequence_last_value`
+    Last,
+    /// `has_table_privilege` and its kind
+    May(&'static Right),
     /// None at all. There are no comments, for example.
     Nothing,
+    /// False for everything, such as `row_security_active`
+    Never,
     /// `to_regclass` and its kind, which give a value of this type or NULL
     Number(Type),
     /// `current_schemas`
     Path,
+    /// `pg_get_serial_sequence`
+    Sequence,
     /// `format_type`
     Type,
+    /// `oidvectortypes`
+    Types,
     /// `pg_get_userbyid`
     User,
-    /// Whether a query finds something by its name alone, if that has a number of this type
-    Visible(Type),
+    /// Whether a query finds something by its name alone, if this table of the catalog has it
+    Visible(&'static str),
     /// `pg_get_viewdef`
     View,
 }
+
+/// The name of a function such as `has_table_privilege`, the type that its objects have as numbers, and what can be allowed.
+/// If the flag is set, a column stands behind the object.
+type Right = (&'static str, Type, &'static str, bool);
+
+const RIGHTS: [Right; 5] = [
+    ("has_any_column_privilege", Type::Regclass, "SELECT INSERT UPDATE REFERENCES", false),
+    ("has_column_privilege", Type::Regclass, "SELECT INSERT UPDATE REFERENCES", true),
+    ("has_schema_privilege", Type::Regnamespace, "CREATE USAGE", false),
+    ("has_sequence_privilege", Type::Regclass, "USAGE SELECT UPDATE", false),
+    ("has_table_privilege", Type::Regclass, "SELECT INSERT UPDATE DELETE TRUNCATE REFERENCES TRIGGER MAINTAIN", false),
+];
+
+/// The ways to call such a function. A user can stand in front, and everything else has a name or a number.
+pub fn ways(name: &str, count: usize) -> Vec<Way> {
+    let found = RIGHTS.iter().find(|right| right.0 == name).filter(|right| count >= 2 + usize::from(right.3));
+    let way = |right: &'static Right, object: Type, column: Type| {
+        let mut kinds = vec![Type::Name; count - 2 - usize::from(right.3)];
+        kinds.push(object);
+        kinds.extend(right.3.then_some(column));
+        kinds.push(Type::Text);
+        (kinds, Type::Bool, Op::System(Fact::May(right)))
+    };
+    let columns = |right: &Right| if right.3 { &[Type::Text, Type::Int2][..] } else { &[Type::Text] };
+    let both = |right| {
+        [Type::Text, Type::Oid].map(|object| columns(right).iter().map(move |column| way(right, object, *column)))
+    };
+    found.into_iter().flat_map(both).flatten().collect()
+}
+
+/// The names of PostgreSQL's encodings, of which the first has the number 0. A database here always has UTF8.
+const ENCODINGS: &str = "SQL_ASCII EUC_JP EUC_CN EUC_KR EUC_TW EUC_JIS_2004 UTF8 MULE_INTERNAL LATIN1 LATIN2 LATIN3 \
+    LATIN4 LATIN5 LATIN6 LATIN7 LATIN8 LATIN9 LATIN10 WIN1256 WIN1258 WIN866 WIN874 KOI8R WIN1251 WIN1252 ISO_8859_5 \
+    ISO_8859_6 ISO_8859_7 ISO_8859_8 WIN1250 WIN1253 WIN1254 WIN1255 WIN1257 KOI8U SJIS BIG5 GBK UHC GB18030 JOHAB \
+    SHIFT_JIS_2004";
 
 fn text(text: &str) -> Value {
     Value::Text(text.into())
@@ -118,6 +167,15 @@ fn int(number: impl TryInto<i64>) -> Value {
 
 fn number(value: &Value) -> i64 {
     if let Value::Int(number) = value { *number } else { 0 }
+}
+
+fn word(value: &Value) -> Result<Option<&str>, Error> {
+    if let Value::Text(word) = value { check_text(word).map(Some) } else { Ok(None) }
+}
+
+/// What a question gives whose answer is always yes, if it is about something that there is
+fn if_there(is_there: bool) -> Value {
+    if is_there { Value::Flag(true) } else { Value::Null }
 }
 
 // ---- The file
@@ -485,9 +543,10 @@ impl Listing {
     fn rows<'l>(
         &'l self,
         system: &'static System,
-        login: &'l Login,
+        context: &'l Context,
         preds: &[Pred],
     ) -> Result<Box<dyn Iterator<Item = Row> + 'l>, Error> {
+        let login = &context.login;
         let parts = |what| parts_of(self.tables_of(system, preds), what);
         let index = &[What::Index];
         let made: Box<dyn Iterator<Item = Row>> = match system.name {
@@ -505,6 +564,9 @@ impl Listing {
             ),
             "pg_namespace" => {
                 Box::new(SCHEMAS.iter().map(|(number, name, owner)| vec![int(*number), text(name), int(*owner)]))
+            }
+            "pg_settings" => {
+                Box::new(context.settings.borrow().rows(context.isolation).collect::<Vec<_>>().into_iter())
             }
             "pg_tables" => Box::new(parts(&[What::Table]).map(move |(it, _)| {
                 vec![
@@ -862,7 +924,7 @@ impl Work<'_> {
         system: &'static System,
         preds: &[Pred],
     ) -> Result<Box<dyn Iterator<Item = Row> + '_>, Error> {
-        self.listed()?.rows(system, &self.context.login, preds)
+        self.listed()?.rows(system, &self.context, preds)
     }
 
     /// The schema and the name of the table or the index with this number
@@ -989,18 +1051,48 @@ impl Work<'_> {
         let found = match fact {
             Fact::Type if !is_null(&args[0]) => Some(self.type_text(first, &args[1])),
             _ if !is_known => None,
+            Fact::Encoding => Some(ENCODINGS.split(' ').nth(first as usize).unwrap_or_default().to_string()),
+            Fact::Function if PROCEDURES.contains_key(&first) => {
+                return Err(Error::unsupported("the definition of a built-in function"));
+            }
             Fact::Itself => {
                 let Value::Text(written) = &args[0] else { return Err(internal("a text has another type")) };
                 let is_seen = self.context.settings.borrow().is_open();
                 Some(check_text(written)?.replace("val('public.", if is_seen { "val('" } else { "val('public." }))
             }
-            Fact::Nothing | Fact::Type => None,
+            Fact::Last => {
+                let found = self.listed()?.part(first).and_then(|(it, part)| it.sequence(part)?.sequence);
+                return Ok(match found.map(|sequence| self.row_of(&sequence)) {
+                    Some([last, _, Value::Flag(true)]) => last,
+                    _ => Value::Null,
+                });
+            }
+            Fact::May(right) => return self.may(right, args),
+            Fact::Never => return Ok(Value::Flag(false)),
+            Fact::Nothing | Fact::Function | Fact::Type => None,
             Fact::Path => return self.path(flag(0)),
+            Fact::Sequence => {
+                let (Value::Text(table), Value::Text(column)) = (&args[0], &args[1]) else {
+                    return Err(internal("a name is no text"));
+                };
+                self.behind(check_text(table)?, check_text(column)?)?
+            }
+            Fact::Types => {
+                let mut names = Vec::new();
+                Array::of(&args[0])
+                    .entries
+                    .iter()
+                    .for_each(|kind| names.push(self.type_text(number(kind) as u32, &Value::Null)));
+                Some(names.join(", "))
+            }
             Fact::User => Some(self.role(first)),
-            Fact::Visible(Type::Regclass) => {
+            Fact::Visible("pg_class") => {
                 return Ok(self.relation(first)?.map_or(Value::Null, |it| Value::Flag(self.is_visible(it.0, it.1))));
             }
-            Fact::Visible(_) => return Ok(Type::from_oid(first).map_or(Value::Null, |_| Value::Flag(true))),
+            Fact::Visible(table) => {
+                let rows = system(&Name::new(table, 0)).map_or(&[][..], |system| &system.rows);
+                return Ok(if_there(rows.iter().any(|row| number(&row[0]) == first.into())));
+            }
             Fact::Number(kind) => match self.looked_up(&args[0], Type::Text, kind) {
                 Err(error) if !["0A000", "42601"].contains(&error.code) => None,
                 found => return found,
@@ -1023,6 +1115,50 @@ impl Work<'_> {
             }),
         };
         Ok(found.map_or(Value::Null, |found| text(&found)))
+    }
+
+    /// The user may do everything, so this only finds out what isn't there.
+    fn may(&self, (_, kind, rights, has_column): &Right, args: &[Value]) -> Result<Value, Error> {
+        let words = args.iter().map(word).collect::<Result<Vec<_>, _>>()?;
+        let at = args.len() - 2 - usize::from(*has_column);
+        if let Some(who) = words[..at].first().copied().flatten().filter(|who| *who != self.context.login.user) {
+            return Err(Error::new("42704", format!("role \"{who}\" does not exist")));
+        }
+        let object = match words[at] {
+            Some(name) if *kind == Type::Regnamespace => self.number_of(&quoted_name(name), *kind)?,
+            Some(name) => self.number_of(name, *kind)?,
+            None => number(&args[at]) as u32,
+        };
+        for word in words[args.len() - 1].unwrap_or_default().split(',').map(str::trim) {
+            let plain = word.to_ascii_uppercase();
+            let plain = plain.strip_suffix(" WITH GRANT OPTION").unwrap_or(&plain);
+            if !rights.split(' ').any(|right| right == plain) {
+                return Err(Error::new("22023", format!("unrecognized privilege type: \"{word}\"")));
+            }
+        }
+        if *kind == Type::Regnamespace {
+            return Ok(if_there(SCHEMAS.iter().any(|it| it.0 == object)));
+        }
+        let Some((it, _)) = self.listed()?.part(object) else { return Ok(Value::Null) };
+        Ok(if_there(match words[at + 1] {
+            _ if !has_column => true,
+            Some(name) => column_of(&it.table, &Name::new(name, 0)).map_err(unplaced).map(|_| true)?,
+            None => (1..=it.table.columns.len() as i64).contains(&number(&args[at + 1])),
+        }))
+    }
+
+    /// The name of the sequence that is dropped with a column
+    fn behind(&self, table: &str, column: &str) -> Result<Option<String>, Error> {
+        let (listing, number) = (self.listed()?, self.number_of(table, Type::Regclass)?);
+        let Some((it, _)) = listing.part(number) else { return Err(no_relation(table)) };
+        let at = column_of(&it.table, &Name::new(column, 0)).map_err(unplaced)?;
+        let is_its = |other: &&Listed| {
+            let owner = other.table.sequence.as_ref().and_then(|sequence| sequence.owner.as_ref());
+            owner.is_some_and(|(table, name)| table.text == it.table.name && name.text == column)
+        };
+        let own = it.table.counting(at).map(|sequence| sequence.name);
+        let name = own.or_else(|| listing.tables.iter().find(is_its).map(|other| other.table.name.clone()));
+        Ok(name.map(|name| Name::known(&name).to_string()))
     }
 
     /// The name of the user, or of the role that has the schema `public` in every database
@@ -1061,8 +1197,8 @@ mod tests {
     fn the_catalog_has_every_type() {
         for kind in (1..FIRST).filter_map(Type::from_oid).filter(|kind| *kind != Type::Unknown) {
             assert!(TRAITS.contains_key(&kind.oid().into()), "add {kind} to pg_type in system.txt");
-            // PostgreSQL can't compare values of these two types.
-            let is_compared = !matches!(kind, Type::Json | Type::Void);
+            // PostgreSQL can't compare values of the first two types, and LemmaDB none of the third.
+            let is_compared = !matches!(kind, Type::Json | Type::Void | Type::Record);
             let is_kept = is_compared && !kind.is_reg() && !kind.is_vector() && kind.element().is_none();
             assert!(!is_kept || number(&class(kind)) > 0, "add an operator class for {kind} to system.txt");
         }

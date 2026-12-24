@@ -5,6 +5,7 @@
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
+use super::bind::rows::ALONE;
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{Counter, Dated, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
 use super::eval::{Exp, Op, internal, is_null, is_setting, is_true};
@@ -711,7 +712,7 @@ impl<'a> Work<'a> {
                     }
                     let places: Vec<Option<usize>> = row.iter().map(|value| Some(value.as_ref()?.at)).collect();
                     check_count(insert, targets.len(), &places)?;
-                    sets.push(self.bind_row(table, &targets, row, &mut defaults)?);
+                    sets.push(self.bind_row(table, &targets, row, rows.len() == 1, &mut defaults)?);
                 }
                 targets.truncate(rows[0].len());
                 Supply::Values(sets)
@@ -794,10 +795,14 @@ impl<'a> Work<'a> {
         table: &Table,
         targets: &[usize],
         row: &[Option<Expr>],
+        is_alone: bool,
         defaults: &mut HashMap<usize, Exp>,
     ) -> Result<Set, Error> {
         let mut binder = Binder::new(&[], self, "VALUES");
         binder.phase = Phase::Writes;
+        if is_alone {
+            binder.calls = Err(ALONE);
+        }
         let values = binder.all(row.iter().map(Option::as_ref))?;
         let mut set = Set::new();
         for (column, it) in targets.iter().zip(values) {
@@ -978,6 +983,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
             Ready::Other(Statement::CreateSchema(if_not_exists)) => self.create_schema(*if_not_exists),
+            Ready::Other(Statement::CreateExtension(if_not_exists)) => self.create_extension(*if_not_exists),
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
             Ready::Other(Statement::Drop(drop)) if drop.what == "schema" => self.drop_schema(drop),
             Ready::Other(Statement::Drop(drop)) => self.drop_relations(drop),

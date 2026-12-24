@@ -873,7 +873,7 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         (Value::Int(it), Float8, Numeric(_)) => to.parse(&float::rounded(to_float(*it), 15)),
         (Value::Int(it), Float4 | Float8, Float4 | Float8) => to.fits(Value::Int(*it)),
         (Value::Int(it), Float4 | Float8, _) => {
-            to.fits(Value::Int(whole(to_float(*it)).ok_or_else(|| to.out_of_range())?))
+            to.fits(Value::Int(float::whole(to_float(*it)).ok_or_else(|| to.out_of_range())?))
         }
         (Value::Int(it), _, Float4) => Ok(Value::Int(from_float((*it as f32).into()))),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
@@ -898,12 +898,6 @@ fn from_json(kept: &[u8], to: Type, asked: bool, style: Style) -> Result<Value, 
         (Some(node), _) => node.sort(),
     };
     Err(Error::new("22023", format!("cannot cast jsonb {sort} to type {}", to.name())))
-}
-
-/// The nearest integer, and the even one if two are as near. `None` if 64 bits have no room for it.
-fn whole(number: f64) -> Option<i64> {
-    let number = number.round_ties_even();
-    (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&number).then_some(number as i64)
 }
 
 /// The characters from `start` up to `end`, where the first one has the number 1

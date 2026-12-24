@@ -50,7 +50,8 @@ fn one_statement_has_many_spellings() {
         ("SET SESSION a.b = +1, x, 'Y', -2.5", "SET \"a.b\" = '1', 'x', 'Y', '-2.5'"),
         ("SET TIME ZONE LOCAL", "SET timezone = DEFAULT"),
         ("SET TIME ZONE INTERVAL '-00:00' HOUR TO MINUTE", "SET timezone = '<+00>-00'"),
-        ("SET TIME ZONE INTERVAL '-01:30' HOUR", "SET timezone = '<-01:30>+01:30'"),
+        ("SET TIME ZONE INTERVAL '-01:30' HOUR TO MINUTE", "SET timezone = '<-01:30>+01:30'"),
+        ("SET TIME ZONE INTERVAL '-1' HOUR", "SET timezone = '<-01>+01'"),
         (
             "SELECT -a::int AT TIME ZONE b || c AT LOCAL",
             "SELECT pg_catalog.timezone(b, -(a::int)) || pg_catalog.timezone(c)",
@@ -89,6 +90,7 @@ fn one_statement_has_many_spellings() {
         ("SELECT ARRAY[[1, 2], [3, 4]], array[[]]", "SELECT ARRAY[ARRAY[1, 2], ARRAY[3, 4]], ARRAY[ARRAY[]]"),
         ("SELECT a [1] [ : ], (a)[1:]", "SELECT a[1][:], a[1:]"),
         ("SELECT ARRAY((SELECT 1)), ((SELECT 1))[1]", "SELECT ARRAY(SELECT 1), (SELECT 1)[1]"),
+        ("SELECT (a).b, (f(a)).\"B\", a[1].b", "SELECT ((a)).b, (f(a)).\"B\", (a[1]).b"),
         ("SELECT a \"(\" FROM t \"(\"", "SELECT a AS \"(\" FROM t AS \"(\""),
         ("SELECT * FROM t, u INNER JOIN v ON true", "SELECT * FROM t, u JOIN v ON true"),
         ("SELECT * FROM t LEFT OUTER JOIN u ON true", "SELECT * FROM t LEFT JOIN u ON true"),
@@ -324,6 +326,8 @@ DROP TABLE IF EXISTS a, \"B\"
 DROP INDEX i
 CREATE SCHEMA public
 CREATE SCHEMA IF NOT EXISTS public
+CREATE EXTENSION plpgsql
+CREATE EXTENSION IF NOT EXISTS plpgsql
 DROP SCHEMA IF EXISTS a, \"B\"
 CREATE DATABASE \"a/b\"
 CREATE DATABASE shop encoding = 'UTF8' connection_limit = '-1' owner = DEFAULT
@@ -530,7 +534,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
         ("UPDATE t SET a[1] = 1", 14, "an entry of an array as a column"),
         ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
-        ("SELECT (a[1]).b", 13, "a field of a value"),
+        ("SELECT (a[1]).*", 14, "all fields of a value"),
         ("SELECT a OPERATOR(mine.=) b", 9, "OPERATOR"),
         ("DELETE FROM t USING u", 14, "USING"),
         ("UPDATE t SET a = 1 FROM u", 19, "FROM"),

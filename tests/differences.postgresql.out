@@ -35,6 +35,15 @@ SELECT 'P1-2'::interval;
  1 year 2 mons
 (1 row)
 
+SELECT '1-1.2'::interval;
+        interval         
+-------------------------
+ 1 year 1 mon 00:00:00.2
+(1 row)
+
+SET TIME ZONE INTERVAL '2' HOUR TO MINUTE;
+SET TIME ZONE INTERVAL '2:30' HOUR;
+RESET TimeZone;
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
        timestamp       

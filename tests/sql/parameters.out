@@ -320,6 +320,27 @@ EXECUTE beside(3);
 
 EXECUTE beside(5000000000);
 ERROR:  22003: integer out of range
+-- To a function in FROM the columns on its left are such columns too, and to a subquery they are values.
+PREPARE on_the_left AS SELECT id, v FROM tag, coalesce(id IN ($1, big)) AS t (v) ORDER BY id;
+EXECUTE on_the_left(3);
+ id | v 
+----+---
+  1 | t
+  2 | f
+  3 | t
+(3 rows)
+
+EXECUTE on_the_left(5000000000);
+ERROR:  22003: integer out of range
+PREPARE around AS SELECT id, (SELECT id IN ($1, big)) AS v FROM tag ORDER BY id;
+EXECUTE around(5000000000);
+ id | v 
+----+---
+  1 | t
+  2 | f
+  3 | f
+(3 rows)
+
 -- What takes any type settles none, and then no later place can. A cast does it right there.
 SELECT id FROM city WHERE $1 IS NULL OR id = $1 \bind 1 \g
 ERROR:  42P08: could not determine data type of parameter $1

@@ -76,6 +76,8 @@ pub enum Statement {
     Drop(Drop),
     /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
     CreateSchema(bool),
+    /// `CREATE EXTENSION plpgsql`, with IF NOT EXISTS if the flag is set
+    CreateExtension(bool),
     /// With `RESTART IDENTITY` if the flag is set
     Truncate(Vec<Name>, bool),
     Insert(Insert),
@@ -647,7 +649,7 @@ impl Expr {
         show(self);
         let parts: Vec<&mut Expr> = match &mut self.node {
             Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
-            Node::Cast(one, _) | Node::InQuery(one, ..) | Node::Collate(one, _) => vec![one],
+            Node::Cast(one, _) | Node::InQuery(one, ..) | Node::Collate(one, _) | Node::Field(one, _) => vec![one],
             Node::Binary(_, one, two) | Node::IsDistinct(one, two, _) => vec![one, two],
             Node::Any(_, one, two, _) => vec![one, two],
             Node::Between(one, two, three, _) => vec![one, two, three],
@@ -734,6 +736,8 @@ pub enum Node {
     ArrayQuery(Box<Select>),
     /// `a[1]`, `a[1:2]` and `a[1][2]`
     At(Box<Expr>, Vec<Subscript>),
+    /// `(f(a)).b`
+    Field(Box<Expr>, Name),
 }
 
 /// What stands in brackets behind an array
@@ -778,6 +782,11 @@ pub struct Call {
 impl Call {
     pub fn new(name: Name, args: Vec<Expr>) -> Call {
         Call { name, args, names: Vec::new(), star: false, distinct: false, order: Vec::new(), filter: None }
+    }
+
+    /// Whether it has nothing but arguments without names
+    pub fn is_plain(&self) -> bool {
+        !self.star && !self.distinct && self.order.is_empty() && self.filter.is_none() && self.names.is_empty()
     }
 }
 

@@ -6,7 +6,7 @@
 //! names don't notice any of that: each column knows what it is in a row of all inputs.
 
 use super::ast::{self, Binary, From, Join, JoinKind, Name, On};
-use super::bind::{Binder, Field, Source, Typed, fields, on_json, plain};
+use super::bind::{Binder, FROM, Field, Source, Typed, fields, on_json, plain};
 use super::eval::{Exp, Op, internal};
 use super::run::Work;
 use super::select::{
@@ -153,7 +153,7 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         Some(_) if work.context.views.is_making() => {
             return Err(Error::unsupported("a view of a sequence").at(name.at));
         }
-        Some(sequence) => (Reads::Values(vec![work.row_of(sequence)]), columns),
+        Some(sequence) => (Reads::Values(vec![work.row_of(sequence).map(Exp::value).into()]), columns),
         None if table.view.is_some() => {
             let query = work.open(&table)?;
             let kinds = columns.into_iter().zip(&query.columns);
@@ -176,7 +176,7 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
                 let message = "a column definition list is required for functions returning \"record\"";
                 return Err(Error::new("42601", message).at(call.name.at));
             }
-            let mut calls = Binder::new(&[], work, "functions in FROM").calls(call)?;
+            let mut calls = Binder::new(&[], work, FROM).calls(call)?;
             // If there is only one column, an alias names it too, unless the function has a name for it.
             let name = &alias.filter(|_| calls.len() == 1).unwrap_or(&call.name).text;
             let own = on_json::columns(&call.name.text);
@@ -188,7 +188,7 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
             (&call.name.text, Reads::Call(calls, *is_counted), columns)
         }
         From::Record(call, columns) => {
-            let (mut value, fields) = Binder::new(&[], work, "functions in FROM").records(call, columns)?;
+            let (mut value, fields) = Binder::new(&[], work, FROM).records(call, columns)?;
             plain(&mut value);
             let columns = columns.iter().map(|(name, kind)| column(&name.text, *kind)).collect();
             (&call.name.text, Reads::Records(value, fields), columns)

@@ -329,7 +329,7 @@ impl Image {
                 ("]" | "}", Some((start, count, starts))) => {
                     let (start, starts) = (*start, mem::take(starts));
                     let count = if token == "}" { self.sort(start, &starts) } else { *count };
-                    self.bytes[start.0 + 1..][..4].copy_from_slice(&(count as u32).to_be_bytes());
+                    self.set_count(start.0, count);
                     open.pop();
                 }
                 (_, outer) => {
@@ -355,11 +355,7 @@ impl Image {
     /// Adds a string, a number, true, false or null.
     fn scalar(&mut self, reader: &Reader, token: &str) -> Result<(), Error> {
         match token.as_bytes().first() {
-            Some(b'"') => {
-                self.bytes.push(STRING);
-                self.bytes.extend(reader.word.as_deref().unwrap_or_default());
-                self.bytes.push(0);
-            }
+            Some(b'"') => self.string(reader.word.as_deref().unwrap_or_default()),
             Some(b'n') => self.bytes.push(NULL),
             Some(b't') => self.bytes.push(TRUE),
             Some(b'f') => self.bytes.push(FALSE),
@@ -374,6 +370,13 @@ impl Image {
             }
         }
         Ok(())
+    }
+
+    /// Adds a string, or a key.
+    fn string(&mut self, text: &[u8]) {
+        self.bytes.push(STRING);
+        self.bytes.extend(text);
+        self.bytes.push(0);
     }
 
     /// Counts the digits of a number that has been added.
@@ -430,8 +433,8 @@ impl Image {
         add(self, at, end);
     }
 
-    /// Adds a value that is there already, as an entry of the array or the object that this will be.
-    fn add(&mut self, mut value: Kept) -> Result<(), Error> {
+    /// Adds a value that is there already, inside of so many arrays and objects.
+    fn add(&mut self, mut value: Kept, around: usize) -> Result<(), Error> {
         let start = self.bytes.len();
         self.bytes.extend(value.bytes);
         if self.bytes.get(start) == Some(&ALONE) {
@@ -447,7 +450,7 @@ impl Image {
                 Node::Object(count) => left.push(2 * count as u64),
                 _ => {}
             }
-            if left.len() > DEEPEST {
+            if left.len() + around > DEEPEST + 1 {
                 return Err(too_deep());
             }
             while left.last() == Some(&0) {
@@ -455,6 +458,23 @@ impl Image {
             }
         }
         self.check_size()
+    }
+
+    /// Adds what another value has up to some place, or from there on.
+    fn run(&mut self, mut nodes: Kept) -> Result<(), Error> {
+        self.bytes.extend(nodes.bytes);
+        while let Some(node) = nodes.step() {
+            if let Node::Number(key, places) = node {
+                self.number(key, places as u16);
+            }
+        }
+        self.check_size()
+    }
+
+    /// Says how many entries the array or the object has that begins at this place.
+    fn set_count(&mut self, at: usize, count: usize) {
+        self.bytes[at] = if self.bytes[at] == OBJECT { OBJECT } else { ARRAY };
+        self.bytes[at + 1..][..4].copy_from_slice(&(count as u32).to_be_bytes());
     }
 
     /// The value that it is kept as
@@ -584,12 +604,8 @@ impl<'a> Kept<'a> {
 
     /// The entries of an array, or of an object with their keys. In an array the keys are empty.
     pub fn each(mut self) -> impl Iterator<Item = (&'a [u8], Kept<'a>)> {
-        let (count, is_object) = match self.step() {
-            Some(Node::Array(count)) => (count, false),
-            Some(Node::Object(count)) => (count, true),
-            _ => (0, false),
-        };
-        (0..count).map_while(move |_| {
+        let is_object = self.bytes.first() == Some(&OBJECT);
+        (0..self.enter()).map_while(move |_| {
             let mut key: &[u8] = &[];
             if is_object {
                 let Some(Node::String(own)) = self.step() else { return None };
@@ -603,10 +619,62 @@ impl<'a> Kept<'a> {
         matches!(self.bytes.first(), Some(&(ALONE | ARRAY)))
     }
 
-    /// The entry of an array at this place
-    pub fn entry(self, place: i64) -> Option<Kept<'a>> {
-        let place = place_in(Part::Kept(self).count().ok()?, place)?;
-        self.each().nth(place).map(|(_, value)| value)
+    /// Goes into an array or an object, and says how many entries it has.
+    pub fn enter(&mut self) -> usize {
+        match self.step() {
+            Some(Node::Array(count) | Node::Object(count)) => count,
+            _ => 0,
+        }
+    }
+
+    /// In an object with so many pairs, goes on to the one with this key, and says whether it is there. If not, this
+    /// stops where the pair would be.
+    pub fn seek_key(&mut self, key: &[u8], count: usize) -> bool {
+        for _ in 0..count {
+            let pair = *self;
+            let Some(Node::String(own)) = self.step() else { return false };
+            let order = (own.len(), own).cmp(&(key.len(), key));
+            if order.is_ge() {
+                *self = pair;
+                return order.is_eq();
+            }
+            self.take();
+        }
+        false
+    }
+
+    /// The same in an array with so many entries. A place before the first one or behind the last one isn't there.
+    pub fn seek_place(&mut self, place: i64, count: usize) -> bool {
+        let found = place_in(count, place);
+        for _ in 0..found.unwrap_or(if place < 0 { 0 } else { count }) {
+            self.take();
+        }
+        found.is_some()
+    }
+
+    /// The same value with something new, or nothing, between two places. These are named by what comes from there on, and
+    /// so is the array or object around them. That is on this level, and it has so many entries then.
+    pub fn splice(
+        self,
+        [from, to]: [Kept; 2],
+        key: Option<&[u8]>,
+        new: Option<Kept>,
+        outer: Kept,
+        level: usize,
+        count: usize,
+    ) -> Result<Value, Error> {
+        let before = |rest: Kept| self.bytes.len() - rest.bytes.len();
+        let mut image = Image::default();
+        image.run(Kept { bytes: &self.bytes[..before(from)], ..self })?;
+        image.set_count(before(outer), count);
+        if let Some(key) = key {
+            image.string(key);
+        }
+        if let Some(new) = new {
+            image.add(new, level)?;
+        }
+        image.run(to)?;
+        Ok(image.keep())
     }
 
     /// The text that PostgreSQL shows, or the one of `jsonb_pretty`, which has a line for each entry. With all its blanks
@@ -663,25 +731,18 @@ impl<'a> Kept<'a> {
     }
 }
 
-/// An array of these entries, or an object. Of two equal keys the last one counts.
-pub fn made(mut entries: Entries, is_object: bool) -> Result<Value, Error> {
-    if is_object {
-        entries.reverse();
-        entries.sort_by(|(one, _), (other, _)| (one.len(), one).cmp(&(other.len(), other)));
-        entries.dedup_by(|(one, _), (other, _)| one == other);
-    }
-    let mut image = Image::default();
-    image.begin(if is_object { OBJECT } else { ARRAY }, entries.len());
+/// An array of these entries, or an object of these pairs, whose keys have to be in their order
+pub fn made<'a>(is_object: bool, entries: impl Iterator<Item = (&'a [u8], Kept<'a>)>) -> Result<Value, Error> {
+    let (mut image, mut count) = (Image::default(), 0);
+    image.begin(if is_object { OBJECT } else { ARRAY }, 0);
     for (key, value) in entries {
         if is_object {
-            image.bytes.push(STRING);
-            image.bytes.extend(&*key);
-            image.bytes.push(0);
+            image.string(key);
         }
-        if let Part::Kept(value) = value {
-            image.add(value)?;
-        }
+        image.add(value, 1)?;
+        count += 1;
     }
+    image.set_count(0, count);
     Ok(image.keep())
 }
 
@@ -746,10 +807,15 @@ impl<'a> Part<'a> {
         })
     }
 
-    /// Its entries. PostgreSQL only looks at the escapes of a `json` where it needs a text of it.
+    /// Its entries, if an array has room for so many. PostgreSQL only looks at the escapes of a `json` where it needs a text
+    /// of it.
     pub fn entries(self, has_words: bool) -> Result<Entries<'a>, Error> {
+        let has_room = |count: usize| array::room(&[(count as i32, 1)]);
         let text = match self {
-            Part::Kept(it) => return Ok(it.each().map(|(key, value)| (key.into(), Part::Kept(value))).collect()),
+            Part::Kept(mut it) => {
+                let entries = it.each().map(|(key, value)| (key.into(), Part::Kept(value)));
+                return has_room(it.enter()).map(|_| entries.collect());
+            }
             Part::Text(text) => text,
         };
         let (mut entries, mut reader) = (Vec::new(), Reader::new(text, has_words));
@@ -766,17 +832,10 @@ impl<'a> Part<'a> {
                 // Here a value has just ended.
                 Place::Entry | Place::Pair if reader.open.len() == 1 => {
                     entries.push((mem::take(&mut key).into(), Part::Text(&text[start..reader.at])));
+                    has_room(entries.len())?;
                 }
                 _ => {}
             }
-        }
-    }
-
-    /// How many entries an array has
-    pub fn count(self) -> Result<usize, Error> {
-        match self {
-            Part::Kept(mut it) => Ok(if let Some(Node::Array(count)) = it.step() { count } else { 0 }),
-            Part::Text(text) => count(text),
         }
     }
 
@@ -787,7 +846,7 @@ impl<'a> Part<'a> {
 }
 
 /// How many entries the array has with which a text begins
-fn count(text: &str) -> Result<usize, Error> {
+pub fn count(text: &str) -> Result<usize, Error> {
     let (mut reader, mut count) = (Reader::new(text, false), 0);
     reader.step()?;
     while !reader.open.is_empty() {

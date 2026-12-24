@@ -698,3 +698,177 @@ SELECT '{25,-1}'::bigint[]::regtype[];
 ERROR:  22003: OID out of range
 SELECT '{25,-1}'::bigint[] || 'text'::regtype;
 ERROR:  22003: OID out of range
+-- The sequence of each column, whose names come from rows
+CREATE SEQUENCE own_seq OWNED BY counted."Number";
+SELECT relname, attname, pg_get_serial_sequence(attrelid::regclass::text, attname), pg_get_serial_sequence(relname, 'id')::regclass::oid = seqrelid
+  FROM pg_class c JOIN pg_attribute ON attrelid = c.oid LEFT JOIN pg_sequence ON seqrelid = CASE WHEN attname = 'id'
+  THEN pg_get_serial_sequence(attrelid::regclass::text, attname)::regclass END WHERE relname = 'counted' AND attnum > 0 AND NOT attisdropped ORDER BY attnum;
+ relname | attname |  pg_get_serial_sequence  | ?column? 
+---------+---------+--------------------------+----------
+ counted | id      | public."Its Numbers"     | t
+ counted | big     | public.counted_big_seq   | 
+ counted | small   | public.counted_small_seq | 
+ counted | Number  | public.own_seq           | 
+(4 rows)
+
+SELECT pg_get_serial_sequence('pg_class', 'oid'), pg_get_serial_sequence('nobody', 'id') IS NULL FROM pg_class WHERE false;
+ pg_get_serial_sequence | ?column? 
+------------------------+----------
+(0 rows)
+
+SELECT pg_get_serial_sequence(relname, 'nothing') FROM pg_class WHERE relname = 'counted';
+ERROR:  42703: column "nothing" of relation "counted" does not exist
+SELECT pg_get_serial_sequence(relname || 'x', 'id') FROM pg_class WHERE relname = 'counted';
+ERROR:  42P01: relation "countedx" does not exist
+-- What else tools ask of sequences, of the user, of settings and of what a database can have beside tables
+SELECT * FROM pg_sequences ORDER BY sequencename;
+ schemaname |   sequencename    | sequenceowner | data_type | start_value | min_value |      max_value      | increment_by | cycle | cache_size | last_value 
+------------+-------------------+---------------+-----------+-------------+-----------+---------------------+--------------+-------+------------+------------
+ public     | Its Numbers       | postgres      | integer   |           1 |         1 |          2147483647 |            1 | f     |          1 |           
+ public     | counted_big_seq   | postgres      | bigint    |           1 |         1 | 9223372036854775807 |            1 | f     |          1 |           
+ public     | counted_small_seq | postgres      | smallint  |           7 |         1 |               32767 |            1 | f     |          1 |           
+ public     | customer_id_seq   | postgres      | integer   |           1 |         1 |          2147483647 |            1 | f     |          1 |           
+ public     | own_seq           | postgres      | bigint    |           1 |         1 | 9223372036854775807 |            1 | f     |          1 |           
+ public     | ticket            | postgres      | integer   |          10 |        10 |                1000 |            5 | t     |          1 |           
+(6 rows)
+
+SELECT nextval('ticket'), nextval('ticket'), setval('own_seq', 5, false);
+ nextval | nextval | setval 
+---------+---------+--------
+      10 |      15 |      5
+(1 row)
+
+SELECT sequencename, last_value, pg_sequence_last_value(quote_ident(sequencename)::regclass) FROM pg_sequences ORDER BY 1;
+   sequencename    | last_value | pg_sequence_last_value 
+-------------------+------------+------------------------
+ Its Numbers       |            |                       
+ counted_big_seq   |            |                       
+ counted_small_seq |            |                       
+ customer_id_seq   |            |                       
+ own_seq           |            |                       
+ ticket            |         15 |                     15
+(6 rows)
+
+SELECT rolname = current_user, rolinherit, rolcanlogin, rolconnlimit, rolpassword, rolvaliduntil, rolconfig FROM pg_roles WHERE oid = 10;
+ ?column? | rolinherit | rolcanlogin | rolconnlimit | rolpassword | rolvaliduntil | rolconfig 
+----------+------------+-------------+--------------+-------------+---------------+-----------
+ t        | t          | t           |           -1 | ********    |               | 
+(1 row)
+
+SELECT usename = current_user, passwd, valuntil, useconfig FROM pg_user WHERE usesysid = 10;
+ ?column? |  passwd  | valuntil | useconfig 
+----------+----------+----------+-----------
+ t        | ******** |          | 
+(1 row)
+
+SET work_mem = '1GB';
+SET statement_timeout = '1.5min';
+SET lock_timeout = 1500;
+SELECT name, setting, unit, context, boot_val, reset_val, pending_restart FROM pg_settings WHERE name IN ('work_mem', 'statement_timeout',
+  'lock_timeout', 'max_index_keys', 'default_transaction_isolation', 'transaction_isolation', 'is_superuser', 'nothing') ORDER BY name;
+             name              |    setting     | unit | context  |    boot_val    |   reset_val    | pending_restart 
+-------------------------------+----------------+------+----------+----------------+----------------+-----------------
+ default_transaction_isolation | read committed |      | user     | read committed | read committed | f
+ lock_timeout                  | 1500           | ms   | user     | 0              | 0              | f
+ max_index_keys                | 32             |      | internal | 32             | 32             | f
+ statement_timeout             | 90000          | ms   | user     | 0              | 0              | f
+ transaction_isolation         | read committed |      | user     | read committed | read committed | f
+ work_mem                      | 1048576        | kB   | user     | 4096           | 4096           | f
+(6 rows)
+
+RESET ALL;
+SHOW max_index_keys;
+ max_index_keys 
+----------------
+ 32
+(1 row)
+
+CREATE EXTENSION IF NOT EXISTS plpgsql;
+NOTICE:  42710: extension "plpgsql" already exists, skipping
+CREATE EXTENSION plpgsql;
+ERROR:  42710: extension "plpgsql" already exists
+CREATE EXTENSION IF NOT EXISTS "plpgsql" WITH SCHEMA pg_catalog VERSION '1.0' CASCADE;
+NOTICE:  42710: extension "plpgsql" already exists, skipping
+SELECT extname, extversion, nspname, extrelocatable, extconfig, extcondition FROM pg_extension JOIN pg_namespace n ON n.oid = extnamespace WHERE extname = 'plpgsql';
+ extname | extversion |  nspname   | extrelocatable | extconfig | extcondition 
+---------+------------+------------+----------------+-----------+--------------
+ plpgsql | 1.0        | pg_catalog | f              |           | 
+(1 row)
+
+SELECT lanname, lanispl, lanpltrusted, lanacl FROM pg_language ORDER BY oid;
+ lanname  | lanispl | lanpltrusted | lanacl 
+----------+---------+--------------+--------
+ internal | f       | f            | 
+ c        | f       | f            | 
+ sql      | f       | t            | 
+ plpgsql  | t       | t            | 
+(4 rows)
+
+SELECT schemaname, relname, indexrelname FROM pg_stat_user_indexes ORDER BY 2, 3;
+ schemaname |  relname   |    indexrelname    
+------------+------------+--------------------
+ public     | Order Item | Order Item_pkey
+ public     | counted    | counted_pkey
+ public     | customer   | customer_email_key
+ public     | customer   | customer_name_idx
+ public     | customer   | customer_pkey
+(5 rows)
+
+SELECT schemaname, relname FROM pg_statio_all_tables WHERE schemaname = 'public' AND relid = 'customer'::regclass;
+ schemaname | relname  
+------------+----------
+ public     | customer
+(1 row)
+
+SELECT * FROM pg_cursors;
+ name | statement | is_holdable | is_binary | is_scrollable | creation_time 
+------+-----------+-------------+-----------+---------------+---------------
+(0 rows)
+
+-- What the user may do, which is everything. So these only say what isn't there.
+SELECT has_table_privilege('customer', 'select, INSERT with grant option'), has_table_privilege(current_user, 'customer', 'SELECT'),
+  has_table_privilege('customer'::regclass, 'TRUNCATE'), has_table_privilege(1, 'SELECT'), has_table_privilege('customer', NULL);
+ has_table_privilege | has_table_privilege | has_table_privilege | has_table_privilege | has_table_privilege 
+---------------------+---------------------+---------------------+---------------------+---------------------
+ t                   | t                   | t                   |                     | 
+(1 row)
+
+SELECT has_schema_privilege('public', 'USAGE, CREATE'), count(*), count(has_schema_privilege(oid, 'USAGE')) FROM pg_namespace
+  WHERE nspname IN ('public', 'pg_catalog', 'information_schema');
+ has_schema_privilege | count | count 
+----------------------+-------+-------
+ t                    |     3 |     3
+(1 row)
+
+SELECT has_column_privilege('customer', 'name', 'SELECT'), has_column_privilege('customer'::regclass, 1::smallint, 'UPDATE'),
+  has_column_privilege('customer', 99::smallint, 'SELECT'), has_any_column_privilege('customer', 'UPDATE'), has_sequence_privilege('ticket', 'USAGE');
+ has_column_privilege | has_column_privilege | has_column_privilege | has_any_column_privilege | has_sequence_privilege 
+----------------------+----------------------+----------------------+--------------------------+------------------------
+ t                    | t                    |                      | t                        | t
+(1 row)
+
+SELECT has_table_privilege('nope', 'SELECT');
+ERROR:  42P01: relation "nope" does not exist
+SELECT has_table_privilege('customer', 'EAT');
+ERROR:  22023: unrecognized privilege type: "EAT"
+SELECT has_schema_privilege('nope', 'USAGE');
+ERROR:  3F000: schema "nope" does not exist
+SELECT has_schema_privilege('public', 'SELECT');
+ERROR:  22023: unrecognized privilege type: "SELECT"
+SELECT has_column_privilege('customer', 'nope', 'SELECT');
+ERROR:  42703: column "nope" of relation "customer" does not exist
+SELECT has_table_privilege('nobody', 'customer', 'SELECT');
+ERROR:  42704: role "nobody" does not exist
+SELECT pg_get_partkeydef('customer'::regclass), pg_get_triggerdef(0), pg_get_functiondef(0), pg_is_other_temp_schema(2200),
+  row_security_active('customer'::regclass), pg_collation_is_visible(100), pg_collation_is_visible(1), pg_type_is_visible(1);
+ pg_get_partkeydef | pg_get_triggerdef | pg_get_functiondef | pg_is_other_temp_schema | row_security_active | pg_collation_is_visible | pg_collation_is_visible | pg_type_is_visible 
+-------------------+-------------------+--------------------+-------------------------+---------------------+-------------------------+-------------------------+--------------------
+                   |                   |                    | f                       | f                   | t                       |                         | 
+(1 row)
+
+SELECT pg_encoding_to_char(6), pg_encoding_to_char(0), pg_encoding_to_char(99) = '', oidvectortypes('23 1043 1009'), oidvectortypes('') = '';
+ pg_encoding_to_char | pg_encoding_to_char | ?column? |           oidvectortypes           | ?column? 
+---------------------+---------------------+----------+------------------------------------+----------
+ UTF8                | SQL_ASCII           | t        | integer, character varying, text[] | t
+(1 row)
+

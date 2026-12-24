@@ -471,7 +471,9 @@ impl<'a> Parser<'a> {
         if !self.eat(".") {
             return Ok(name);
         }
-        if schemas.split('|').all(|schema| schema != name.text) {
+        // The only function there that programs call
+        let is_expanding = name.text == "information_schema" && self.is("_pg_expandarray");
+        if schemas.split('|').all(|schema| schema != name.text) && !is_expanding {
             return stop(Error::unsupported("a schema other than public").at(at));
         }
         Ok(self.take_name(Class::Reserved)?.of(name))
@@ -693,11 +695,12 @@ impl Parser<'_> {
     fn distance(&mut self) -> Parsed<String> {
         let at = self.at();
         let text = self.setting()?;
-        if self.eat("hour") {
-            self.eat("to minute");
-        }
+        let fields = if self.eat("hour") { 1 + usize::from(self.eat("to minute")) } else { 3 };
+        // A number alone counts the last field, which is mostly not the hour, and what is smaller than that is left out.
+        let parts = text.split(':').count();
+        let is_clear = parts == fields || (parts, fields) == (2, 3);
         let unknown = || Error::unsupported(format!("the time zone INTERVAL '{text}'")).at(at);
-        Ok(Zone::ahead_by(&text).ok_or_else(unknown)?)
+        Ok(Zone::ahead_by(&text).filter(|_| is_clear).ok_or_else(unknown)?)
     }
 
     /// The name of a setting, such as `work_mem` or `shop.customer`. Some have other words here, which `renamed` lists.
@@ -855,6 +858,9 @@ impl Parser<'_> {
         if self.eat("schema") {
             return self.create_schema();
         }
+        if self.eat("extension") {
+            return self.create_extension();
+        }
         self.without(OBJECTS).and(Err(self.unexpected()))
     }
 
@@ -881,6 +887,16 @@ impl Parser<'_> {
             return self.refuse("CREATE SCHEMA with more than a name");
         }
         Ok(Statement::CreateSchema(if_not_exists))
+    }
+
+    fn create_extension(&mut self) -> Parsed<Statement> {
+        let (if_not_exists, name) = (self.eat("if not exists"), self.name()?);
+        if name.text != "plpgsql" {
+            return stop(Error::unsupported(format!("the extension \"{}\"", name.text)).at(name.at));
+        }
+        self.eat("with");
+        while self.eat("cascade") || self.eat("schema|version") && self.setting().map(|_| true)? {}
+        Ok(Statement::CreateExtension(if_not_exists))
     }
 
     /// The options of a database have no commas between them.
@@ -2355,10 +2371,15 @@ impl Parser<'_> {
             });
             self.expect("]")?;
         }
-        if self.is(".") {
-            return self.refuse("a field of a value");
+        let value = if all.is_empty() { array } else { self.node(array.at, Node::At(Box::new(array), all))? };
+        if !self.eat(".") {
+            return Ok(value);
         }
-        if all.is_empty() { Ok(array) } else { self.node(array.at, Node::At(Box::new(array), all)) }
+        if self.is("*") {
+            return self.refuse("all fields of a value");
+        }
+        let name = self.take_name(Class::Reserved)?;
+        self.node(value.at, Node::Field(Box::new(value), name))
     }
 
     /// `ARRAY[1, 2]`, or `ARRAY(SELECT ...)`

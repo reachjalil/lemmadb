@@ -20,6 +20,10 @@ ROLLBACK;
 -- PostgreSQL reads some forms of times and intervals that nobody writes, and LemmaDB refuses them.
 SELECT '2024-02-29 12::45'::timestamp;
 SELECT 'P1-2'::interval;
+SELECT '1-1.2'::interval;
+SET TIME ZONE INTERVAL '2' HOUR TO MINUTE;
+SET TIME ZONE INTERVAL '2:30' HOUR;
+RESET TimeZone;
 
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);

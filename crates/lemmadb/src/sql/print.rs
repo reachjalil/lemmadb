@@ -121,6 +121,9 @@ impl Display for Statement {
             Statement::CreateSchema(lenient) => {
                 write!(out, "CREATE SCHEMA {}public", when(*lenient, "IF NOT EXISTS "))
             }
+            Statement::CreateExtension(lenient) => {
+                write!(out, "CREATE EXTENSION {}plpgsql", when(*lenient, "IF NOT EXISTS "))
+            }
             Statement::Truncate(names, restarts) => {
                 write!(out, "TRUNCATE {}{}", list(names), when(*restarts, " RESTART IDENTITY"))
             }
@@ -570,6 +573,7 @@ impl Display for Expr {
                 }
                 all.iter().try_for_each(|it| it.fmt(out))
             }
+            Node::Field(inner, name) => write!(out, "({inner}).{name}"),
             _ => self.test(out),
         }
     }

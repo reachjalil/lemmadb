@@ -99,6 +99,8 @@ pub enum Type {
     Unknown,
     /// What a function gives that has nothing to say, such as `pg_advisory_lock`. It prints as an empty text.
     Void,
+    /// A whole row, as its text
+    Record,
 }
 
 /// The type of an array's entries: its place in the table of types, and its [`Type::modifier`]
@@ -119,7 +121,9 @@ pub const TIMESTAMPTZ: Type = Type::Timestamptz(None);
 /// number 0, and only its text is another one.
 const VECTOR: i32 = -2;
 /// The two vectors with their numbers and names
-const VECTORS: [(Type, u32, &str); 2] = [(list(21, VECTOR), 22, "int2vector"), (list(26, VECTOR), 30, "oidvector")];
+const VECTORS: [(Type, u32, &str); 2] = [(list(21, VECTOR), 22, "int2vector"), (OIDS, 30, "oidvector")];
+/// `oidvector`
+pub const OIDS: Type = list(26, VECTOR);
 /// An array of names
 pub const NAMES: Type = list(19, -1);
 
@@ -134,7 +138,7 @@ const fn list(oid: u32, modifier: i32) -> Type {
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 29] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 30] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
     (Type::Letter, 18, 1002, 1, &["\"char\""]),
@@ -160,6 +164,7 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 29] = [
     (NUMERIC, 1700, 1231, -1, &["numeric", "decimal", "dec"]),
     (Type::Regclass, 2205, 2210, 4, &["regclass"]),
     (Type::Regtype, 2206, 2211, 4, &["regtype"]),
+    (Type::Record, 2249, 2287, -1, &["record"]),
     (Type::Void, 2278, 2278, 4, &["void"]),
     (Type::Uuid, 2950, 2951, 16, &["uuid"]),
     (Type::Jsonb, 3802, 3807, -1, &["jsonb"]),
@@ -182,7 +187,7 @@ impl Type {
         }
         let (kind, ..) = TYPES.iter().find(|(.., names)| names.contains(&name))?;
         // Nobody may ask for these. A literal has the first until its place settles what it is.
-        Some(*kind).filter(|kind| !matches!(kind, Type::Unknown | Type::Void))
+        Some(*kind).filter(|kind| !matches!(kind, Type::Unknown | Type::Void | Type::Record))
     }
 
     /// The type of arrays with such entries. For an array it is the same type, since that has any number of dimensions.
@@ -357,9 +362,14 @@ impl Type {
             _ if self.is_reg() => Value::Text(text.into()),
             Type::Numeric(_) => self.keep(numeric::parse(text).ok_or_else(invalid)??)?,
             Type::Float4 | Type::Float8 => Value::Int(from_float(self.parse_float(text)?)),
-            Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Letter | Type::Unknown | Type::Void => {
-                self.fits(Value::Text(text.into()))?
-            }
+            Type::Text
+            | Type::Varchar(_)
+            | Type::Char(_)
+            | Type::Name
+            | Type::Letter
+            | Type::Unknown
+            | Type::Void
+            | Type::Record => self.fits(Value::Text(text.into()))?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Json => json::check(text).map(|()| Value::Text(text.into()))?,
@@ -533,7 +543,7 @@ impl Type {
                 let detail = "Identifier must be less than 64 characters.";
                 return Err(Error::new("42622", "identifier too long").detail(detail));
             }
-            Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Unknown | Type::Void => {
+            Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Unknown | Type::Void | Type::Record => {
                 Value::Text(check_text(bytes)?.into())
             }
             _ => Array::receive(self.each(), bytes)?.keep(self.each()),

@@ -14,11 +14,11 @@ use super::print::quoted_name;
 use super::run::Work;
 use super::select::{self, Query};
 use super::sequence::{Ask, Phase};
-use super::subquery::{Args, Asks, Scope, from_outside};
-use super::system::Fact;
+use super::subquery::{Args, Asks, Scope, failed, from_outside};
+use super::system::{self, Fact};
 use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{
-    Math, NAMES, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number,
+    Math, NAMES, NUMERIC, OIDS, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number,
 };
 use super::view::Views;
 use super::with::WithQuery;
@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::{iter, mem};
 
 pub mod on_json;
+pub mod rows;
 
 pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
@@ -52,6 +53,9 @@ pub struct Login {
     pub seat: Option<Arc<Seat>>,
     /// Which session of the database it is
     pub session: u64,
+    /// The number of the session in the whole server, by which a client can cancel its statement. The library has no
+    /// server, so each session there has the same one.
+    pub pid: i32,
 }
 
 impl Login {
@@ -59,7 +63,7 @@ impl Login {
     pub fn new(user: &str, database: Option<&str>) -> Login {
         let database = database.filter(|name| !name.is_empty()).unwrap_or(user);
         let (user, database) = (clip(user, LONGEST).to_string(), clip(database, LONGEST).to_string());
-        Login { user, database, seat: None, session: 0 }
+        Login { user, database, seat: None, session: 0, pid: 1 }
     }
 
     /// Has to come before the session uses a table, or `closes` one for all others. The first use can give the database
@@ -273,7 +277,7 @@ pub enum Total {
 type Function = (&'static str, &'static [Type], Type, Op);
 
 /// The types of a function's arguments, the type of its result, and what it does
-type Way = (Vec<Type>, Type, Op);
+pub type Way = (Vec<Type>, Type, Op);
 
 /// Name, types of the arguments, type of the result. All but `generate_series` give one value for one row.
 ///
@@ -385,6 +389,7 @@ const FUNCTIONS: &[Function] = &[
     ("overlay", &[Text, Text, Int4, Int4], Text, Op::Overlay),
     ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Overlay)),
+    ("oidvectortypes", &[OIDS], Text, Op::System(Fact::Types)),
     ("pg_advisory_lock", &[Int8], Void, Op::Lock(Hold::Take(true))),
     ("pg_advisory_lock", &[Int4, Int4], Void, Op::Missing),
     ("pg_advisory_unlock", &[Int8], Bool, Op::Lock(Hold::Leave)),
@@ -398,19 +403,28 @@ const FUNCTIONS: &[Function] = &[
     ("pg_get_viewdef", &[Oid, Bool], Text, Op::System(Fact::View)),
     ("pg_get_viewdef", &[Text], Text, Op::System(Fact::View)),
     ("pg_get_viewdef", &[Text, Bool], Text, Op::System(Fact::View)),
+    ("pg_backend_pid", &[], Int4, Op::Known),
+    ("pg_collation_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_collation"))),
+    ("pg_encoding_to_char", &[Int4], Type::Name, Op::System(Fact::Encoding)),
     ("pg_get_expr", &[Text, Oid], Text, Op::System(Fact::Itself)),
     ("pg_get_expr", &[Text, Oid, Bool], Text, Op::System(Fact::Itself)),
+    ("pg_get_functiondef", &[Oid], Text, Op::System(Fact::Function)),
     ("pg_get_indexdef", &[Oid], Text, Op::System(Fact::Index)),
     ("pg_get_indexdef", &[Oid, Int4, Bool], Text, Op::System(Fact::Index)),
-    ("pg_get_serial_sequence", &[Text, Text], Text, Op::Count(Ask::Behind)),
+    ("pg_get_partkeydef", &[Oid], Text, Op::System(Fact::Nothing)),
+    ("pg_get_serial_sequence", &[Text, Text], Text, Op::System(Fact::Sequence)),
+    ("pg_get_triggerdef", &[Oid], Text, Op::System(Fact::Nothing)),
+    ("pg_get_triggerdef", &[Oid, Bool], Text, Op::System(Fact::Nothing)),
     ("pg_get_userbyid", &[Oid], Type::Name, Op::System(Fact::User)),
     ("pg_is_in_recovery", &[], Bool, Op::Known),
-    ("pg_table_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Regclass))),
+    ("pg_is_other_temp_schema", &[Oid], Bool, Op::System(Fact::Never)),
+    ("pg_sequence_last_value", &[Oid], Int8, Op::System(Fact::Last)),
+    ("pg_table_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_class"))),
     ("pg_try_advisory_lock", &[Int8], Bool, Op::Lock(Hold::Try(true))),
     ("pg_try_advisory_lock", &[Int4, Int4], Bool, Op::Missing),
     ("pg_try_advisory_xact_lock", &[Int8], Bool, Op::Lock(Hold::Try(false))),
     ("pg_try_advisory_xact_lock", &[Int4, Int4], Bool, Op::Missing),
-    ("pg_type_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Type::Regtype))),
+    ("pg_type_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_type"))),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Bytes(&Op::Find)),
@@ -426,6 +440,7 @@ const FUNCTIONS: &[Function] = &[
     ("right", &[Text, Int4], Text, Op::Right),
     ("round", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Round, NUMERIC)),
     ("rpad", &[Text, Int4], Text, Op::Pad(false)),
+    ("row_security_active", &[Oid], Bool, Op::System(Fact::Never)),
     ("rpad", &[Text, Int4, Text], Text, Op::Pad(false)),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
@@ -605,6 +620,7 @@ fn is_missing(name: &str) -> bool {
         && !OTHERS.contains(&name)
         && !on_json::is_maker(name)
         && on_json::ways(name, 1).is_empty()
+        && system::ways(name, 3).is_empty()
         && !is_on_arrays(name)
         && !is_aggregate(name)
         && is_function(name)
@@ -916,6 +932,8 @@ pub struct Binder<'a, 'w> {
     pub places: Vec<(usize, usize)>,
     /// What no aggregate can be in, as PostgreSQL's message says it. Empty where one can be.
     pub place: &'static str,
+    /// The functions found so far that give rows, or the place where none can be
+    pub calls: Result<rows::Calls, &'static str>,
     /// When this is worked out, which decides whether a sequence can count there
     pub phase: Phase,
     /// The name of the column of each subquery that is a value, by its place in the text
@@ -924,6 +942,9 @@ pub struct Binder<'a, 'w> {
 
 /// The place inside of an aggregate
 const INSIDE: &str = "aggregate functions";
+
+/// The place inside of a function in FROM
+pub const FROM: &str = "functions in FROM";
 
 /// The place where no column can be either
 pub const DEFAULTS: &str = "DEFAULT expressions";
@@ -941,7 +962,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
         let (aggregates, places, names) = (Vec::new(), Vec::new(), Vec::new());
         let phase = if place == DEFAULTS { Phase::Writes } else { Phase::Before };
-        Binder { sources, hidden: 0, work, aggregates, places, place, phase, names }
+        Binder { sources, hidden: 0, work, aggregates, places, place, calls: Err(place), phase, names }
     }
 
     /// A condition as EXPLAIN shows it, which nobody needs otherwise
@@ -983,6 +1004,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             let message = format!("argument of {what} must be type boolean, not type {}", it.kind.name());
             return Err(Error::new("42804", message).at(it.at));
         }
+        self.check_one(&it, what)?;
         Ok(self.settle(it, Bool)?.exp)
     }
 
@@ -1145,10 +1167,13 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Array(items) => self.array(items, None, at),
             Node::ArrayQuery(select) => self.all_values(select, at),
             Node::At(array, all) => self.part(array, all, at),
-            Node::Case(operand, arms, otherwise) => self.case(operand.as_deref(), arms, otherwise.as_deref(), at),
+            Node::Case(operand, arms, otherwise) => {
+                self.without_rows("CASE", |binder| binder.case(operand.as_deref(), arms, otherwise.as_deref(), at))
+            }
             Node::Cast(inner, kind) => self.cast(inner, *kind, at),
             Node::Collate(inner, _) => self.collate(inner, at),
             Node::Call(call) => self.single(call, at),
+            Node::Field(inner, name) => self.field(inner, name),
             _ => self.test(expr),
         }
     }
@@ -1168,6 +1193,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             Node::IsNull(inner, not) => {
                 let inner = self.expr(inner)?;
+                check_row(inner.kind).map_err(|error| error.at(inner.at))?;
                 unless(*not, Exp::Call(Op::IsNull, vec![self.any(inner)?.exp]))
             }
             Node::IsBool(inner, wanted, not) => {
@@ -1455,7 +1481,12 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// others is compared on its own. So if n is 2, `'01' IN (n, '1')` is false, since what has no type is a text there.
     fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
         let mut first = args.remove(0);
-        let is_column = |part: &Exp| matches!(part, Exp::Column(_));
+        // A function in FROM gets the columns on its left from outside, though they are of the same query.
+        let beside = if self.place == FROM { self.work.context.around.last() } else { None };
+        let is_column = |part: &Exp| match part {
+            Exp::Outer(at) => beside.is_some_and(|scope| !matches!(scope.args[*at].0, Exp::Outer(_))),
+            _ => matches!(part, Exp::Column(_)),
+        };
         let is_in_it = |part: &Exp| match part {
             Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
             _ => is_column(part),
@@ -1820,20 +1851,13 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     // ---- Functions
 
-    /// A call where only one value has a place, and not many rows
-    fn single(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
-        let it = self.call(call, at)?;
-        if let Exp::Call(Op::Series | Op::Steps(_) | Op::Rows, _) = it.exp {
-            return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
-        }
-        Ok(it)
-    }
-
     /// A call in FROM. `unnest(a, b)` is one for each array, with a schema in PostgreSQL's messages.
     pub fn calls(&mut self, call: &Call) -> Result<Vec<Typed>, Error> {
         let (Call { name, args, .. }, at) = (call, call.name.at);
-        let is_plain = !call.distinct && call.order.is_empty() && call.filter.is_none() && call.names.is_empty();
-        if !is_plain || args.len() < 2 || name.shown() != "unnest" {
+        if call.name.is_in("information_schema") {
+            return Ok(self.expanded(call, at)?.into());
+        }
+        if !call.is_plain() || args.len() < 2 || name.shown() != "unnest" {
             let it = self.call(call, at)?;
             return Ok(self.json_columns(it));
         }
@@ -1852,7 +1876,10 @@ impl<'a, 'w> Binder<'a, 'w> {
         let it = if is_there && !is_named && on_json::is_maker(name) {
             self.json_maker(call, at)?
         } else {
-            let mut args = self.arguments(call)?;
+            let mut args = match name {
+                "coalesce" => self.without_rows("COALESCE", |binder| binder.arguments(call))?,
+                _ => self.arguments(call)?,
+            };
             if is_named {
                 args = in_order(call, args, at)?;
             }
@@ -1965,7 +1992,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         let first = args.first().map_or(at, |first| first.at);
         let own = FUNCTIONS.iter().filter(|function| function.0 == name);
         let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
-        let ways = own.chain(numbers).chain(on_json::ways(name, args.len())).collect();
+        let ways =
+            own.chain(numbers).chain(on_json::ways(name, args.len())).chain(system::ways(name, args.len())).collect();
         let (args, (_, kind, op)) = self.choose(ways, shown, args, at)?;
         if let Op::System(_) = op {
             self.work.list();
@@ -1982,6 +2010,11 @@ impl<'a, 'w> Binder<'a, 'w> {
             Op::Count(ask) => {
                 let exp = self.work.ask_sequence(ask, args, self.phase, first);
                 Typed::new(exp.map_err(|error| if error.code == "0A000" { error.at(at) } else { error })?, kind, at)
+            }
+            // It can be the name for `setval`, which has to be known by now.
+            Op::System(Fact::Sequence) if args.iter().all(|arg| matches!(arg, Exp::Const(_))) => {
+                let name = Exp::Call(op, args).eval(&[], self.work);
+                Typed::new(name.map_or_else(failed, Exp::value), kind, at)
             }
             Op::Json(act, _) if act.has_rows() => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
             Op::Lock(_) => {
@@ -2048,6 +2081,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
             "pg_is_in_recovery" => Value::Flag(false),
+            "pg_backend_pid" => Value::Int(login.pid.into()),
             "current_database" | "current_catalog" => Value::Text(login.database.clone().into()),
             _ => Value::Text(login.user.clone().into()),
         }
@@ -2086,7 +2120,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn aggregate(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let outside = (mem::replace(&mut self.place, INSIDE), mem::take(&mut self.phase), self.places.len());
-        let inside = self.inside(call, at);
+        let inside = self.without_rows(INSIDE, |binder| binder.inside(call, at));
         (self.place, self.phase) = (outside.0, outside.1);
         self.places.truncate(outside.2);
         let (aggregate, kind) = inside?;
@@ -2123,7 +2157,9 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn inside(&mut self, call: &Call, at: usize) -> Result<(Aggregate, Type), Error> {
         let given = self.arguments(call)?;
         self.place = "FILTER";
-        let filter = call.filter.as_ref().map(|filter| self.condition(filter, "FILTER")).transpose()?;
+        let filter = call.filter.as_ref();
+        let filter = filter.map(|filter| self.without_rows("FILTER", |binder| binder.condition(filter, "FILTER")));
+        let filter = filter.transpose()?;
         self.place = INSIDE;
         for arg in given.iter().filter(|_| call.distinct) {
             check_compared(arg.kind, EQUALITY).map_err(|error| error.at(arg.at))?;
@@ -2249,6 +2285,7 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
             })?,
         };
     }
+    check_row(kind).map_err(|error| error.at(at))?;
     if matches!(kind, Type::Json | Void) {
         // PostgreSQL makes an array of what stands in a longer list.
         let other = if args.len() > 2 { &Typed::new(Exp::Column(0), kind, at) } else { &args[1] };
@@ -2263,9 +2300,15 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
     })
 }
 
+/// Refuses a row where its fields would count. It is only there as a text.
+fn check_row(kind: Type) -> Result<(), Error> {
+    if kind.each() == Type::Record { Err(Error::unsupported("a row as a value")) } else { Ok(()) }
+}
+
 /// PostgreSQL can't compare values of type `json` or `void`, and so neither sort them nor find equal ones. `what` is an
 /// operator that it looks for.
 pub fn check_compared(kind: Type, what: &str) -> Result<(), Error> {
+    check_row(kind)?;
     if !matches!(kind.each(), Type::Json | Void) {
         return Ok(());
     }
@@ -2366,6 +2409,7 @@ pub fn start(expr: &Expr) -> usize {
         | Node::Any(_, left, ..)
         | Node::Between(left, ..)
         | Node::At(left, _)
+        | Node::Field(left, _)
         | Node::Collate(left, _)
         | Node::Cast(left, _) => expr.at.min(start(left)),
         _ => expr.at,
@@ -2381,6 +2425,7 @@ fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str,
         Node::Exists(_) => return Some(("exists", true)),
         Node::Array(_) | Node::ArrayQuery(_) => return Some(("array", true)),
         Node::At(array, _) => return name_of(array, names),
+        Node::Field(_, name) => return Some((&name.text, true)),
         // A subquery is called like its column.
         Node::Query(_) => return names.iter().find(|(at, _)| *at == expr.at).map(|(_, name)| (&name[..], true)),
         Node::Cast(inner, kind) => (inner, short_name(*kind)),

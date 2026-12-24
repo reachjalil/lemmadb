@@ -7,21 +7,26 @@ from decimal import Decimal
 import psycopg
 from psycopg import errors
 from psycopg.rows import dict_row
+from psycopg.types.json import JsonbBinaryDumper, JsonbDumper
 
 URL = os.environ["DATABASE_URL"]
 ITEM = {
     "name": "lamp", "count": 7, "big": 2**53 + 1, "price": 19.5, "ok": True, "day": datetime.date(2024, 2, 29),
     "made": datetime.datetime(2024, 2, 29, 12, 34, 56, 789000, datetime.timezone.utc), "raw": b"\0\1\xff",
     "tag": uuid.UUID("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), "exact": Decimal("-12345678.90"),
+    "data": {"it's": ['a "café"\n', 2.5, None], "none": {}},
 }
 INSERT = f"INSERT INTO item ({', '.join(ITEM)}) VALUES ({', '.join(f'%({name})s' for name in ITEM)}) RETURNING *"
 
 with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
+    # A dict is a jsonb from here on, in the text and in the binary format.
+    for dumper in (JsonbBinaryDumper, JsonbDumper):
+        connection.adapters.register_dumper(dict, dumper)
     connection.execute("DROP TABLE IF EXISTS item")
     connection.execute("""
         CREATE TABLE item (
             id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, big bigint,
-            price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2)
+            price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2), data jsonb
         )""")
 
     # This driver sends the types of most values, and the smallest integer type that a number fits.
@@ -41,12 +46,15 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
     # A list is an array. This one has the smallest integer type that its numbers fit.
     some = connection.execute("SELECT id FROM item WHERE id = ANY(%s) ORDER BY id", [[2, 99, 1]]).fetchall()
     assert some == [{"id": 1}, {"id": 2}]
-    lists = {"words": ["two words", None, '"\\'], "numbers": [[1, 2**40], [None, 3]], "exact": [Decimal("1.50")]}
+    lists = {"words": ["two words", None, '"\\'], "numbers": [[1, 2**40], [None, 3]], "exact": [Decimal("1.50")],
+             "data": [ITEM["data"], None]}
     for is_binary in (False, True):
         with connection.cursor(binary=is_binary) as cursor:
-            sql = "SELECT %(words)s::text[] AS words, %(numbers)s AS numbers, %(exact)s AS exact"
+            sql = "SELECT %(words)s::text[] AS words, %(numbers)s AS numbers, %(exact)s AS exact, %(data)s AS data"
             assert cursor.execute(sql, lists).fetchone() == lists
             assert cursor.execute("SELECT id FROM item WHERE name = ANY(%s)", [["lamp", "x"]]).fetchall() == [{"id": 1}]
+            found = cursor.execute("SELECT data ->> %s AS text FROM item WHERE data @> %b", ["none", {"none": {}}])
+            assert found.fetchall() == [{"text": "{}"}]
 
     # An error ends the transaction, and nothing of it stays.
     try:

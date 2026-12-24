@@ -62,8 +62,6 @@ pub enum Ask {
     Last,
     /// `setval`
     Set,
-    /// `pg_get_serial_sequence`
-    Behind,
 }
 
 /// When a part of a statement is worked out
@@ -461,26 +459,20 @@ impl Work<'_> {
             let hint = "Such a query can stand in FROM. Then the list around it can count.";
             return Err(Error::unsupported("nextval or setval in this place").detail(places).hint(hint));
         }
-        let names = &args[..args.len().min(if ask == Ask::Behind { 2 } else { 1 })];
-        if names.iter().any(|name| name.has(&|part| matches!(part, Exp::Param(_)))) {
+        let name = match args.first() {
             // The statement is only prepared.
-            return Ok(Exp::Call(Op::Count(ask), args));
-        }
-        if names.contains(&Exp::value(Value::Null)) {
-            return Ok(Exp::value(Value::Null));
-        }
-        let mut texts = Vec::new();
-        for name in names {
-            let Exp::Const(Const(Value::Text(text))) = name else {
-                return Err(Error::unsupported("the name of a sequence that comes from a row").at(at));
-            };
-            texts.push(check_text(text)?);
-        }
-        let name = texts.first().map(|text| relation_name(text, at)).transpose()?;
-        let sequence = match (&name, texts.get(1)) {
-            (Some(table), Some(column)) => return self.behind(table, column).map_err(unplaced),
-            (Some(name), None) => Some(self.sequence(name, takes)?),
-            (None, _) => {
+            Some(name) if name.has(&|part| matches!(part, Exp::Param(_))) => {
+                return Ok(Exp::Call(Op::Count(ask), args));
+            }
+            Some(Exp::Const(Const(Value::Null))) => return Ok(Exp::value(Value::Null)),
+            Some(Exp::Const(Const(Value::Text(text)))) => Some(relation_name(check_text(text)?, at)?),
+            Some(Exp::Failed(error)) => return Err(Error::clone(error)),
+            Some(_) => return Err(Error::unsupported("the name of a sequence that comes from a row").at(at)),
+            None => None,
+        };
+        let sequence = match &name {
+            Some(name) => Some(self.sequence(name, takes)?),
+            None => {
                 // Somebody can have dropped the latest one.
                 let latest = self.known.given.borrow().latest.as_deref().map(Name::known);
                 if latest.is_some_and(|name| self.sequence(&name, false).is_err()) {
@@ -495,16 +487,6 @@ impl Work<'_> {
         }
         args.splice(..args.len().min(1), [Exp::value(place)]);
         Ok(Exp::Call(Op::Count(ask), args))
-    }
-
-    /// The name of the sequence that is dropped with a column, for `pg_get_serial_sequence`
-    fn behind(&mut self, table: &Name, column: &str) -> Result<Exp, Error> {
-        let table = self.table(table)?;
-        let at = column_of(&table, &Name::new(column, 0))?;
-        let own = table.counting(at).map(|sequence| sequence.name);
-        let name = own.or_else(|| self.owned(&table.name, Some(column)).into_iter().next());
-        let shown = name.map(|name| Value::Text(Name::known(&name).to_string().into()));
-        Ok(Exp::value(shown.unwrap_or(Value::Null)))
     }
 
     /// What such a function gives when a row asks for it. The first argument is the place that the sequence has got.
@@ -572,11 +554,11 @@ impl Work<'_> {
     }
 
     /// The row that a query of a sequence gives. PostgreSQL has a number for itself in `log_cnt`, and here that is 0.
-    pub fn row_of(&mut self, sequence: &Sequence) -> Vec<Exp> {
+    pub fn row_of(&self, sequence: &Sequence) -> [Value; 3] {
         self.turn.rest_on(self.turn.end());
         let (next, is_fresh) = self.state(sequence);
         let last = if is_fresh { next } else { next.wrapping_sub(sequence.range.by) };
-        [Value::Int(last), Value::Int(0), Value::Flag(!is_fresh)].map(Exp::value).into()
+        [Value::Int(last), Value::Int(0), Value::Flag(!is_fresh)]
     }
 
     /// Does something that takes numbers, and gives them all back.

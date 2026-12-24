@@ -1,9 +1,10 @@
 //! Intervals: how they are read, printed, and counted with.
 
 use super::date_reader::clock;
+use super::float::{call, whole};
 use super::numeric::{self, Numeric};
 use super::time::{DAY, FIELD, SECOND, SYNTAX, Style, no_unit, print_clock, print_seconds};
-use super::{Math, float::call, to_float, trim};
+use super::{Math, to_float, trim};
 use crate::{Error, Value};
 
 /// How `IntervalStyle` has an interval printed
@@ -172,7 +173,7 @@ impl Sum {
 
     /// Adds years and months such as `1-2`.
     fn add_years(&mut self, (sign, text): Word) -> Result<(), &'static str> {
-        let (years, months) = text.split_once('-').ok_or(SYNTAX)?;
+        let (years, months) = text.split_once('-').filter(|_| !text.contains('.')).ok_or(SYNTAX)?;
         self.add((sign, years), Size::Months(12))?;
         self.add((sign, months), Size::Months(1))?;
         let is_wide = self.months.abs() > 11 || i32::try_from(self.years * 12 + self.months).is_err();
@@ -447,13 +448,12 @@ impl Interval {
     /// `make_interval(years, months, weeks, days, hours, mins, secs)`, where the last ones can be left out
     pub fn made(numbers: &[i64]) -> Result<Interval, Error> {
         let number = |place: usize| numbers.get(place).copied().unwrap_or(0);
-        let micros = call(Math::Times, to_float(number(6)), 1e6)?.round_ties_even();
-        let fits = (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&micros);
+        let seconds = whole(call(Math::Times, to_float(number(6)), 1e6)?);
         let clock = (number(4) * 60 + number(5)) * 60 * SECOND;
         finite(
             i32::try_from(number(0) * 12 + number(1)).ok(),
             i32::try_from(number(2) * 7 + number(3)).ok(),
-            fits.then_some(micros as i64).and_then(|micros| micros.checked_add(clock)),
+            seconds.and_then(|micros| micros.checked_add(clock)),
         )
     }
 
@@ -501,19 +501,18 @@ impl Interval {
             return if is_unclear { Err(out_of_range()) } else { Ok(Interval::endless(sign > 0.0)) };
         }
         let of = |number: f64| if divides { number / by } else { number * by };
-        let whole = |number: f64| (number.trunc().abs() <= 2_147_483_648.0).then_some(number as i64);
+        let cut = |number: f64| (number.trunc().abs() <= 2_147_483_648.0).then_some(number as i64);
         let rounded = |number: f64| (number * 1e6).round_ties_even() / 1e6;
         let (months, days) = (of(self.months.into()), of(self.days.into()));
-        let (whole_months, whole_days) = whole(months).zip(whole(days)).ok_or_else(out_of_range)?;
+        let (whole_months, whole_days) = cut(months).zip(cut(days)).ok_or_else(out_of_range)?;
 
         let more_days = rounded((months - whole_months as f64) * 30.0);
         let mut seconds = rounded((days - whole_days as f64 + more_days - more_days.trunc()) * 86_400.0);
         // Rounding can make a whole day of them, and both rests together can be more than one.
         let days = whole_days + more_days as i64 + (seconds / 86_400.0) as i64;
         seconds %= 86_400.0;
-        let micros = (of(self.micros as f64) + seconds * 1e6).round_ties_even();
-        let fits = (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&micros);
-        finite(i32::try_from(whole_months).ok(), i32::try_from(days).ok(), fits.then_some(micros as i64))
+        let micros = whole(of(self.micros as f64) + seconds * 1e6);
+        finite(i32::try_from(whole_months).ok(), i32::try_from(days).ok(), micros)
     }
 
     /// The same length with whole months of 30 days, or whole days of 24 hours, or both, where all parts go the same way:

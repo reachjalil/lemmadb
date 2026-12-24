@@ -1,6 +1,7 @@
 //! Functions that make JSON out of any values, and out of whole rows.
 
-use super::{Binder, Op, Total, Typed, Way, no_function};
+use super::rows::{EXPAND, FIELDS};
+use super::{Binder, Op, Total, Typed, Way, check_row, no_function};
 use crate::sql::ast::{Call, Name, Node};
 use crate::sql::eval::Exp;
 use crate::sql::json::{Act, Shape};
@@ -85,6 +86,7 @@ pub fn columns(name: &str) -> &'static [&'static str] {
     match ways(name, 1).first() {
         Some((.., Op::Json(Act::Elements(_), _))) => &["value"],
         Some((.., Op::Json(Act::Each(..), _))) => &["key", "value"],
+        _ if name == EXPAND => &FIELDS,
         _ => &[],
     }
 }
@@ -212,6 +214,7 @@ impl Binder<'_, '_> {
 
     /// The text of a value as JSON, or NULL
     fn json_of(&mut self, arg: Typed) -> Result<Exp, Error> {
+        check_row(arg.kind).map_err(|error| error.at(arg.at))?;
         let arg = self.any(arg)?;
         Ok(if arg.kind == Json { arg.exp } else { Exp::Call(Op::ToJson(arg.kind), vec![arg.exp]) })
     }

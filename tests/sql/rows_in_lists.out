@@ -1,0 +1,468 @@
+-- Functions that give rows in the list of a query: they come in step for each row, and NULL fills up the shorter ones.
+CREATE TABLE post (id int PRIMARY KEY, tags text[], n int);
+INSERT INTO post VALUES (1, '{a,b}', 2), (2, '{}', 0), (3, NULL, NULL), (4, '{c,NULL,a}', 3);
+SELECT generate_series(1, 3);
+ generate_series 
+-----------------
+               1
+               2
+               3
+(3 rows)
+
+SELECT generate_series(1, 3) + 1 AS next, generate_series(1, 2), 'x' || 1 AS same;
+ next | generate_series | same 
+------+-----------------+------
+    2 |               1 | x1
+    3 |               2 | x1
+    4 |                 | x1
+(3 rows)
+
+SELECT generate_series(1, 3) AS n, generate_series(1, 3) AS m;
+ n | m 
+---+---
+ 1 | 1
+ 2 | 2
+ 3 | 3
+(3 rows)
+
+SELECT generate_series(1, 0), 5;
+ generate_series | ?column? 
+-----------------+----------
+(0 rows)
+
+SELECT generate_series(timestamp '2026-01-01', timestamp '2026-01-02', interval '12 hours');
+   generate_series   
+---------------------
+ 2026-01-01 00:00:00
+ 2026-01-01 12:00:00
+ 2026-01-02 00:00:00
+(3 rows)
+
+SELECT unnest('{1,2}'::int[]) + 1 AS a, unnest('{1,2}'::int[]) AS b, unnest('{x}'::text[]) AS c;
+ a | b | c 
+---+---+---
+ 2 | 1 | x
+ 3 | 2 | 
+(2 rows)
+
+SELECT *, unnest(tags) AS tag FROM post ORDER BY id;
+ id |    tags    | n | tag 
+----+------------+---+-----
+  1 | {a,b}      | 2 | a
+  1 | {a,b}      | 2 | b
+  4 | {c,NULL,a} | 3 | c
+  4 | {c,NULL,a} | 3 | 
+  4 | {c,NULL,a} | 3 | a
+(5 rows)
+
+SELECT id, unnest(tags) AS tag, generate_subscripts(tags, 1) AS at, generate_series(1, n + 1) FROM post ORDER BY id;
+ id | tag | at | generate_series 
+----+-----+----+-----------------
+  1 | a   |  1 |               1
+  1 | b   |  2 |               2
+  1 |     |    |               3
+  2 |     |    |               1
+  4 | c   |  1 |               1
+  4 |     |  2 |               2
+  4 | a   |  3 |               3
+  4 |     |    |               4
+(8 rows)
+
+SELECT id, upper(unnest(tags)) || '!' AS loud FROM post WHERE id > 1 ORDER BY id;
+ id | loud 
+----+------
+  4 | C!
+  4 | 
+  4 | A!
+(3 rows)
+
+-- Order, limits, equal rows and groups come after them
+SELECT id, unnest(tags) FROM post ORDER BY id DESC;
+ id | unnest 
+----+--------
+  4 | c
+  4 | 
+  4 | a
+  1 | a
+  1 | b
+(5 rows)
+
+SELECT id, unnest(tags) FROM post ORDER BY id DESC LIMIT 2;
+ id | unnest 
+----+--------
+  4 | c
+  4 | 
+(2 rows)
+
+SELECT id, unnest(tags) FROM post ORDER BY id LIMIT 2 OFFSET 1;
+ id | unnest 
+----+--------
+  1 | b
+  4 | c
+(2 rows)
+
+SELECT id, unnest(tags) AS tag FROM post ORDER BY unnest(tags) DESC, id;
+ id | tag 
+----+-----
+  4 | 
+  4 | c
+  1 | b
+  1 | a
+  4 | a
+(5 rows)
+
+SELECT id FROM post ORDER BY unnest(tags), id;
+ id 
+----
+  1
+  4
+  1
+  4
+  4
+(5 rows)
+
+SELECT DISTINCT unnest(tags) AS tag FROM post ORDER BY tag;
+ tag 
+-----
+ a
+ b
+ c
+ 
+(4 rows)
+
+SELECT DISTINCT ON (id) id, unnest(tags) AS tag FROM post ORDER BY id, tag;
+ id | tag 
+----+-----
+  1 | a
+  4 | a
+(2 rows)
+
+SELECT unnest(tags) AS tag, count(*) FROM post GROUP BY tag ORDER BY tag;
+ tag | count 
+-----+-------
+ a   |     2
+ b   |     1
+ c   |     1
+     |     1
+(4 rows)
+
+SELECT concat(unnest(tags), '.'), sum(n) FROM post GROUP BY 1 HAVING count(*) > 0 ORDER BY 2, 1;
+ concat | sum 
+--------+-----
+ b.     |   2
+ .      |   3
+ c.     |   3
+ a.     |   5
+(4 rows)
+
+SELECT unnest(tags), sum(n) FROM post GROUP BY unnest(tags) ORDER BY 1;
+ unnest | sum 
+--------+-----
+ a      |   5
+ b      |   2
+ c      |   3
+        |   3
+(4 rows)
+
+-- In queries inside of others
+SELECT * FROM (SELECT id, unnest(tags) AS tag FROM post) t WHERE tag = 'a' ORDER BY id;
+ id | tag 
+----+-----
+  1 | a
+  4 | a
+(2 rows)
+
+SELECT * FROM (SELECT id, generate_series(1, n) AS i FROM post) t WHERE i > 1 AND id > 1 ORDER BY id, i;
+ id | i 
+----+---
+  4 | 2
+  4 | 3
+(2 rows)
+
+SELECT id, (SELECT count(*) FROM (SELECT unnest(post.tags)) s), ARRAY(SELECT unnest(post.tags) ORDER BY 1) FROM post ORDER BY id;
+ id | count |   array    
+----+-------+------------
+  1 |     2 | {a,b}
+  2 |     0 | {}
+  3 |     0 | {}
+  4 |     3 | {a,c,NULL}
+(4 rows)
+
+SELECT id, s.tag, s.at FROM post LEFT JOIN LATERAL (SELECT unnest(tags) AS tag, generate_subscripts(tags, 1) AS at) s ON true ORDER BY id, at;
+ id | tag | at 
+----+-----+----
+  1 | a   |  1
+  1 | b   |  2
+  2 |     |   
+  3 |     |   
+  4 | c   |  1
+  4 |     |  2
+  4 | a   |  3
+(7 rows)
+
+SELECT a.id, unnest(b.tags) FROM post a LEFT JOIN post b ON a.id = b.id AND b.id = 1 ORDER BY 1;
+ id | unnest 
+----+--------
+  1 | a
+  1 | b
+(2 rows)
+
+SELECT id FROM post WHERE 'a' IN (SELECT unnest(tags)) ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+SELECT id FROM post WHERE EXISTS (SELECT unnest(tags)) ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + generate_series(1, 2) FROM t WHERE n < 4) SELECT * FROM t ORDER BY n;
+ n 
+---
+ 1
+ 2
+ 3
+ 3
+ 4
+ 4
+ 4
+ 5
+ 5
+(9 rows)
+
+SELECT generate_series(1, 2) UNION SELECT generate_series(2, 3) ORDER BY 1;
+ generate_series 
+-----------------
+               1
+               2
+               3
+(3 rows)
+
+CREATE VIEW tagged AS SELECT id, unnest(tags) AS tag FROM post;
+SELECT * FROM tagged WHERE id = 4;
+ id | tag 
+----+-----
+  4 | c
+  4 | 
+  4 | a
+(3 rows)
+
+INSERT INTO post SELECT generate_series(10, 12), '{z}', 1;
+SELECT count(*), sum(id) FROM post;
+ count | sum 
+-------+-----
+     7 |  43
+(1 row)
+
+SELECT jsonb_array_elements('[1, {"a": 2}]'), jsonb_object_keys('{"b": 1}');
+ jsonb_array_elements | jsonb_object_keys 
+----------------------+-------------------
+ 1                    | b
+ {"a": 2}             | 
+(2 rows)
+
+SELECT i.indkey, unnest(i.indkey) AS attnum, generate_subscripts(i.indkey, 1) AS ord FROM pg_index i WHERE i.indexrelid = 'post_pkey'::regclass;
+ indkey | attnum | ord 
+--------+--------+-----
+ 1      |      1 |   0
+(1 row)
+
+-- Where none can be
+SELECT 1 WHERE generate_series(1, 2) = 1;
+ERROR:  0A000: set-returning functions are not allowed in WHERE
+LINE 1: SELECT 1 WHERE generate_series(1, 2) = 1;
+                       ^
+SELECT 1 FROM post HAVING generate_series(1, 2) = 1;
+ERROR:  0A000: set-returning functions are not allowed in HAVING
+LINE 1: SELECT 1 FROM post HAVING generate_series(1, 2) = 1;
+                                  ^
+SELECT 1 LIMIT generate_series(1, 2);
+ERROR:  0A000: set-returning functions are not allowed in LIMIT
+LINE 1: SELECT 1 LIMIT generate_series(1, 2);
+                       ^
+SELECT 1 OFFSET generate_series(1, 2);
+ERROR:  0A000: set-returning functions are not allowed in OFFSET
+LINE 1: SELECT 1 OFFSET generate_series(1, 2);
+                        ^
+SELECT sum(generate_series(1, 2));
+ERROR:  0A000: aggregate function calls cannot contain set-returning function calls
+LINE 1: SELECT sum(generate_series(1, 2));
+                   ^
+HINT:  You might be able to move the set-returning function into a LATERAL FROM item.
+SELECT count(*) FILTER (WHERE generate_series(1, 2) = 1);
+ERROR:  0A000: set-returning functions are not allowed in FILTER
+LINE 1: SELECT count(*) FILTER (WHERE generate_series(1, 2) = 1);
+                                      ^
+SELECT CASE WHEN true THEN generate_series(1, 2) END;
+ERROR:  0A000: set-returning functions are not allowed in CASE
+LINE 1: SELECT CASE WHEN true THEN generate_series(1, 2) END;
+                                   ^
+HINT:  You might be able to move the set-returning function into a LATERAL FROM item.
+SELECT coalesce(generate_series(1, 2), 1);
+ERROR:  0A000: set-returning functions are not allowed in COALESCE
+LINE 1: SELECT coalesce(generate_series(1, 2), 1);
+                        ^
+HINT:  You might be able to move the set-returning function into a LATERAL FROM item.
+SELECT coalesce(sum(generate_series(1, 2)), 1);
+ERROR:  0A000: aggregate function calls cannot contain set-returning function calls
+LINE 1: SELECT coalesce(sum(generate_series(1, 2)), 1);
+                            ^
+HINT:  You might be able to move the set-returning function into a LATERAL FROM item.
+SELECT sum(coalesce(generate_series(1, 2), 1));
+ERROR:  0A000: set-returning functions are not allowed in COALESCE
+LINE 1: SELECT sum(coalesce(generate_series(1, 2), 1));
+                            ^
+HINT:  You might be able to move the set-returning function into a LATERAL FROM item.
+SELECT 1 WHERE sum(generate_series(1, 2)) > 1;
+ERROR:  0A000: set-returning functions are not allowed in WHERE
+LINE 1: SELECT 1 WHERE sum(generate_series(1, 2)) > 1;
+                           ^
+SELECT 1 WHERE coalesce(generate_series(1, 2), 1) > 1;
+ERROR:  0A000: set-returning functions are not allowed in WHERE
+LINE 1: SELECT 1 WHERE coalesce(generate_series(1, 2), 1) > 1;
+                                ^
+SELECT NOT generate_series(1, 2) = 1;
+ERROR:  42804: argument of NOT must not return a set
+LINE 1: SELECT NOT generate_series(1, 2) = 1;
+                   ^
+SELECT generate_series(1, 2) = 1 AND true;
+ERROR:  42804: argument of AND must not return a set
+LINE 1: SELECT generate_series(1, 2) = 1 AND true;
+               ^
+SELECT generate_series(1, 2) = 1 IS TRUE;
+ERROR:  42804: argument of IS TRUE must not return a set
+LINE 1: SELECT generate_series(1, 2) = 1 IS TRUE;
+               ^
+SELECT * FROM generate_series(1, generate_series(1, 2));
+ERROR:  0A000: set-returning functions must appear at top level of FROM
+LINE 1: SELECT * FROM generate_series(1, generate_series(1, 2));
+                                         ^
+SELECT * FROM abs(generate_series(1, 2));
+ERROR:  0A000: set-returning functions must appear at top level of FROM
+LINE 1: SELECT * FROM abs(generate_series(1, 2));
+                          ^
+SELECT * FROM post a JOIN post b ON a.id = generate_series(1, 2);
+ERROR:  0A000: set-returning functions are not allowed in JOIN conditions
+LINE 1: SELECT * FROM post a JOIN post b ON a.id = generate_series(1...
+                                                   ^
+VALUES (generate_series(1, 2)), (5);
+ERROR:  0A000: set-returning functions are not allowed in VALUES
+LINE 1: VALUES (generate_series(1, 2)), (5);
+                ^
+INSERT INTO post VALUES (generate_series(20, 21), '{z}', 1), (30, NULL, 1);
+ERROR:  0A000: set-returning functions are not allowed in VALUES
+LINE 1: INSERT INTO post VALUES (generate_series(20, 21), '{z}', 1),...
+                                 ^
+INSERT INTO post VALUES (22, '{z}', 1) RETURNING generate_series(1, 2);
+ERROR:  0A000: set-returning functions are not allowed in RETURNING
+LINE 1: INSERT INTO post VALUES (22, '{z}', 1) RETURNING generate_se...
+                                                         ^
+UPDATE post SET n = generate_series(1, 2);
+ERROR:  0A000: set-returning functions are not allowed in UPDATE
+LINE 1: UPDATE post SET n = generate_series(1, 2);
+                            ^
+DELETE FROM post WHERE generate_series(1, 2) = 1;
+ERROR:  0A000: set-returning functions are not allowed in WHERE
+LINE 1: DELETE FROM post WHERE generate_series(1, 2) = 1;
+                               ^
+CREATE TABLE counted (n int DEFAULT generate_series(1, 2));
+ERROR:  0A000: set-returning functions are not allowed in DEFAULT expressions
+LINE 1: CREATE TABLE counted (n int DEFAULT generate_series(1, 2));
+                                            ^
+CREATE TABLE counted (n int CHECK (n > generate_series(1, 2)));
+ERROR:  0A000: set-returning functions are not allowed in check constraints
+LINE 1: CREATE TABLE counted (n int CHECK (n > generate_series(1, 2)...
+                                               ^
+PREPARE one (int) AS SELECT $1;
+EXECUTE one (generate_series(1, 2));
+ERROR:  0A000: set-returning functions are not allowed in EXECUTE parameters
+LINE 1: EXECUTE one (generate_series(1, 2));
+                     ^
+-- The entries of an array with their places, as the JDBC driver asks for the columns of a key
+SELECT information_schema._pg_expandarray('{7,NULL,9}'::smallint[]) AS both;
+ both  
+-------
+ (7,1)
+ (,2)
+ (9,3)
+(3 rows)
+
+SELECT (information_schema._pg_expandarray('{a,"b,)"}'::text[])).x, (information_schema._pg_expandarray('{a,b}'::text[])).n AS place;
+  x  | place 
+-----+-------
+ a   |     1
+ b,) |     2
+(2 rows)
+
+SELECT * FROM information_schema._pg_expandarray('{{1,2},{3,4}}'::int[]);
+ x | n 
+---+---
+ 1 | 1
+ 2 | 2
+ 3 | 3
+ 4 | 4
+(4 rows)
+
+SELECT place, x, o FROM information_schema._pg_expandarray('{a,b}'::text[]) WITH ORDINALITY AS e (x, place, o) WHERE place > 1;
+ place | x | o 
+-------+---+---
+     2 | b | 2
+(1 row)
+
+SELECT * FROM information_schema._pg_expandarray(NULL::int[]);
+ x | n 
+---+---
+(0 rows)
+
+SELECT (r.both).x + 1 AS next, (r.both).n, r.both::text, pg_typeof(r.both), pg_typeof((r.both).x)
+  FROM (SELECT information_schema._pg_expandarray('{7,NULL,9}'::smallint[]) AS both) r;
+ next | n | both  | pg_typeof | pg_typeof 
+------+---+-------+-----------+-----------
+    8 | 1 | (7,1) | record    | smallint
+      | 2 | (,2)  | record    | smallint
+   10 | 3 | (9,3) | record    | smallint
+(3 rows)
+
+SELECT r.name, r.place, r.of FROM (SELECT attname AS name, conname AS of, (information_schema._pg_expandarray(conkey)).n AS place,
+    information_schema._pg_expandarray(conkey) AS both, attnum FROM pg_constraint JOIN pg_attribute ON attrelid = conrelid
+    WHERE contype = 'p' AND conrelid = 'post'::regclass) r WHERE r.attnum = (r.both).x;
+ name | place |    of     
+------+-------+-----------
+ id   |     1 | post_pkey
+(1 row)
+
+SELECT e.x, e.n, pg_get_indexdef(i.indexrelid, e.n, false) FROM pg_index i
+  JOIN information_schema._pg_expandarray(i.indkey) e ON 1 = 1 WHERE i.indrelid = 'post'::regclass;
+ x | n | pg_get_indexdef 
+---+---+-----------------
+ 1 | 1 | id
+(1 row)
+
+SELECT (information_schema._pg_expandarray('{1}'::int[])).y;
+ERROR:  42703: could not identify column "y" in record data type
+LINE 1: SELECT (information_schema._pg_expandarray('{1}'::int[])).y;
+                ^
+SELECT (r.both).y FROM (SELECT information_schema._pg_expandarray('{1}'::smallint[]) AS both) r;
+ERROR:  42703: could not identify column "y" in record data type
+LINE 1: SELECT (r.both).y FROM (SELECT information_schema._pg_expand...
+                ^
+SELECT information_schema._pg_expandarray(5);
+ERROR:  42883: function information_schema._pg_expandarray(integer) does not exist
+LINE 1: SELECT information_schema._pg_expandarray(5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM information_schema._pg_expandarray(5);
+ERROR:  42883: function information_schema._pg_expandarray(integer) does not exist
+LINE 1: SELECT * FROM information_schema._pg_expandarray(5);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT _pg_expandarray('{1}'::int[]);
+ERROR:  42883: function _pg_expandarray(integer[]) does not exist
+LINE 1: SELECT _pg_expandarray('{1}'::int[]);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.

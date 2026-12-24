@@ -609,6 +609,16 @@ impl Work<'_> {
         self.tagged("CREATE SCHEMA")
     }
 
+    /// CREATE EXTENSION plpgsql. Every database of PostgreSQL has that one, so what was written down there asks for it.
+    pub fn create_extension(&mut self, if_not_exists: bool) -> Result<Answer, Error> {
+        let there = Error::new("42710", "extension \"plpgsql\" already exists");
+        if !if_not_exists {
+            return Err(there);
+        }
+        self.skipped(there);
+        self.tagged("CREATE EXTENSION")
+    }
+
     /// DROP SCHEMA. Of `public` it drops what is in it, and the schema itself stays.
     pub fn drop_schema(&mut self, drop: &Drop) -> Result<Answer, Error> {
         for name in drop.names.iter().filter(|name| name.text != "public") {

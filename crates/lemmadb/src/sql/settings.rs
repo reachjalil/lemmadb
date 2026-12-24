@@ -20,7 +20,7 @@ use std::time::Duration;
 /// value.
 type Entry<'a> = (&'a str, &'a str, &'a str);
 
-const SETTINGS: [Entry; 39] = [
+const SETTINGS: [Entry; 40] = [
     ("application_name", "", "*"),
     ("bytea_output", "hex", ""),
     ("check_function_bodies", "on", "bool"),
@@ -42,6 +42,7 @@ const SETTINGS: [Entry; 39] = [
     ("lc_monetary", "C", ""),
     ("lock_timeout", "0", "ms"),
     ("max_identifier_length", "63", "!"),
+    ("max_index_keys", "32", "!"),
     ("plan_cache_mode", "auto", "force_generic_plan|force_custom_plan"),
     (ROLE, "none", "user"),
     ("row_security", "on", "bool"),
@@ -80,6 +81,9 @@ const REPORTED: [&str; 14] = [
     "standard_conforming_strings",
     "TimeZone",
 ];
+
+/// What is about the user. As in PostgreSQL, a list of all settings doesn't have it.
+const HIDDEN: [&str; 3] = [USER, ROLE, "is_superuser"];
 
 const USER: &str = "session_authorization";
 const ROLE: &str = "role";
@@ -310,6 +314,13 @@ fn time(name: &str, value: &str) -> Result<String, Error> {
     Ok(if ms == 0.0 { "0".to_string() } else { format!("{}{unit}", ms * 1e3 / size) })
 }
 
+/// A time as a setting keeps it, or `None` for 0, which is no limit
+fn limit(text: &str) -> Option<Duration> {
+    let (number, unit) = text.split_at(text.find(|it: char| it.is_ascii_alphabetic())?);
+    let (_, size) = UNITS.iter().find(|it| it.0 == unit)?;
+    Some(Duration::from_micros((number.parse::<f64>().ok()? * size) as u64))
+}
+
 /// The values of a SET as one text. In a search_path each of them is a name.
 pub fn joined(name: &str, values: &[String]) -> Result<String, Error> {
     let is_path = name.eq_ignore_ascii_case(PATH);
@@ -491,10 +502,7 @@ impl Settings {
 
     /// A time limit, or `None` for 0
     pub fn time(&self, name: &str) -> Option<Duration> {
-        let text = self.now.get(name).filter(|text| *text != "0")?;
-        let (number, unit) = text.split_at(text.find(|it: char| it.is_ascii_alphabetic())?);
-        let (_, size) = UNITS.iter().find(|it| it.0 == unit)?;
-        Some(Duration::from_micros((number.parse::<f64>().ok()? * size) as u64))
+        self.now.get(name).and_then(|text| limit(text))
     }
 
     /// The level that a transaction begins with if it doesn't say one
@@ -544,6 +552,25 @@ impl Settings {
         Some(Ok(names.into_iter().map(|name| column(clip(name, LONGEST), Type::Text)).collect()))
     }
 
+    /// The rows of `pg_settings`, in a transaction of this level: the name, the value, its unit and who can change it, and
+    /// then the values that the program and the session began with
+    pub fn rows(&self, isolation: Isolation) -> impl Iterator<Item = Vec<Value>> {
+        let text = |text: &str| Value::Text(text.into());
+        SETTINGS.iter().filter(|it| !HIDDEN.contains(&it.0)).map(move |it| {
+            let (name, first, others) = *it;
+            // The value itself has no unit there, and is always in this one.
+            let (unit, bare): (Value, fn(&str) -> String) = match others {
+                "ms" => (text(others), |time| limit(time).unwrap_or_default().as_millis().to_string()),
+                "kB" => (text(others), |size| memory(size).unwrap_or_default().to_string()),
+                _ => (Value::Null, str::to_string),
+            };
+            let start = self.start.get(name).map_or(first, |value| value);
+            let who = if others == "!" { "internal" } else { "user" };
+            let [now, first, start] = [&self.value(*it, isolation)[..], first, start].map(|value| text(&bare(value)));
+            vec![text(name), now, unit, text(who), first, start]
+        })
+    }
+
     /// SHOW, in a transaction of this level
     pub fn show(&self, name: &str, isolation: Isolation) -> Result<Answer, Error> {
         let text = |text: &str| Value::Text(text.into());
@@ -551,7 +578,7 @@ impl Settings {
         let columns = self.columns(&Statement::Show(Name::new(name, 0))).transpose()?;
         let rows = if name == "all" {
             // As in PostgreSQL, without what is about the user
-            let all = SETTINGS.iter().filter(|it| ![USER, ROLE, "is_superuser"].contains(&it.0));
+            let all = SETTINGS.iter().filter(|it| !HIDDEN.contains(&it.0));
             all.map(|it| vec![text(it.0), value(*it), text("")]).collect()
         } else {
             vec![vec![value(self.entry(name)?)]]

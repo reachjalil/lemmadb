@@ -646,3 +646,18 @@ SELECT '2024-01-01 00:00:00 EST'::timestamptz, '2024-01-01 00:00:00 PST'::timest
 (1 row)
 
 RESET TimeZone;
+SET TIME ZONE INTERVAL '2' HOUR;
+SELECT '2024-01-01 00:00:00'::timestamptz;
+      timestamptz       
+------------------------
+ 2024-01-01 00:00:00+02
+(1 row)
+
+SET TIME ZONE INTERVAL '1:02:03';
+SHOW TimeZone;
+       TimeZone       
+----------------------
+ <+01:02:03>-01:02:03
+(1 row)
+
+RESET TimeZone;

@@ -40,6 +40,19 @@ ERROR:  22007: invalid input syntax for type interval: "P1-2"
 LINE 1: SELECT 'P1-2'::interval;
                ^
 HINT:  LemmaDB reads ISO 8601 with a letter behind each number, such as P1Y2M3DT4H5M6S.
+SELECT '1-1.2'::interval;
+ERROR:  22007: invalid input syntax for type interval: "1-1.2"
+LINE 1: SELECT '1-1.2'::interval;
+               ^
+SET TIME ZONE INTERVAL '2' HOUR TO MINUTE;
+ERROR:  0A000: the time zone INTERVAL '2' is not supported by LemmaDB yet
+LINE 1: SET TIME ZONE INTERVAL '2' HOUR TO MINUTE;
+                               ^
+SET TIME ZONE INTERVAL '2:30' HOUR;
+ERROR:  0A000: the time zone INTERVAL '2:30' is not supported by LemmaDB yet
+LINE 1: SET TIME ZONE INTERVAL '2:30' HOUR;
+                               ^
+RESET TimeZone;
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
 ERROR:  22008: timestamp out of range

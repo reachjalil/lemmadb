@@ -63,6 +63,10 @@ SELECT jsonb_insert('{"a": 1}', '{b}', '2'), jsonb_insert('{"a": 1}', '{b,c}', '
 SELECT jsonb_insert('{"a": 1}', '{a}', '2');
 SELECT jsonb_insert('{"a": {"b": 1}}', '{a,b}', '2', true);
 SELECT jsonb_insert('1', '{a}', '2');
+-- What stands beside a change keeps its zeros, and so does what comes in.
+SELECT jsonb_set(j, '{b}', '4.0'), jsonb_set(j, '{a,-1}', '[]'), jsonb_insert(j, '{a,0}', '[5.00]'), j #- '{b}', j - 'a', j || '{"b":2.00,"aa":0.0}'
+    FROM (SELECT '{"a":[1.50,{"z":0.10}],"b":2,"c":3.00}'::jsonb) AS t(j);
+SELECT '[1.50,2,3.00]'::jsonb - 1, '[1.50,2,3.00]'::jsonb #- '{-1}', '1.0'::jsonb || '[2.00]', '[1.50,"a",3.00]'::jsonb - 'a';
 UPDATE doc SET body = jsonb_set(body, '{size,w}', to_jsonb(id + 1)) WHERE id = 1 RETURNING body;
 
 -- Rows
