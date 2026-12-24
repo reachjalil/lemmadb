@@ -114,10 +114,12 @@ pub record Told : Type 0 where
   pub len : ℕ
   pub room : ℕ
 
-abbrev pub told : Option code.Plan → Option Told
-told none = none
-told (some it) =
-    some (record { plan = plan_of it.steps; looks = looked_before it.steps; len = it.len; room = it.room })
+abbrev pub told : code.Plan → Told
+told it = record { plan = plan_of it.steps; looks = looked_before it.steps; len = it.len; room = it.room }
+
+abbrev pub told_if : Option code.Plan → Option Told
+told_if none = none
+told_if (some it) = some (told it)
 
 -- If there is nothing to do, no call is made, and the program says that it refuses.
 abbrev pub does : Option Told → Plan
@@ -126,10 +128,6 @@ does (some it) = it.plan
 
 abbrev pub given : (is_given : Bool) → Told → Option Told
 given is_given it = cond is_given (some it) none
-
--- No file is as long as this.
-abbrev pub TOO_LONG : ℕ
-TOO_LONG = 2 ^ 63
 
 -- `enter` gives the plan `enters`, up to where the program looks which files there are. If there is neither a log nor a
 -- `log.first` then, `open` gives none, since the log is lost (`Names`).
@@ -145,16 +143,16 @@ plan_if (some steps) = some (plan_of steps)
 abbrev pub goes_on : (has_head : Bool) (whole room : ℕ) (log rest : List ℕ) → Option Told
 goes_on has_head whole room log rest =
     let end = HEAD + length log + 1 in
-    given (leb whole (length log) && ltb (length log) TOO_LONG) (record {
+    given (leb whole (length log)) (record {
       plan = cuts TODAY has_head whole log rest;
       looks = [ cond has_head (marks (length log)) renames ];
       len = length log;
       room = cond (has_head && eqb (length rest) 0) (max room end) end })
 
 -- Commits can go behind a log of `len` bytes if there is at least one, and its first byte isn't zero, or it would look
--- like room. There may be no more of them than a start writes again.
+-- like room. There may be no more of them than a start writes again. And no log has 2^63 bytes, since no file has.
 abbrev pub can_add : (len : ℕ) (bytes : List ℕ) → Bool
-can_add len bytes = ltb 0 (get_or bytes 0 0) && (leb (length bytes) MOST && ltb len TOO_LONG)
+can_add len bytes = ltb 0 (get_or bytes 0 0) && (leb (length bytes) MOST && ltb len (2 ^ 63))
 
 abbrev pub adds : (len room : ℕ) (bytes : List ℕ) → Option Told
 adds len room bytes =
@@ -162,9 +160,9 @@ adds len room bytes =
     given (can_add len bytes) (record {
       plan = appends len room bytes; looks = []; len = len + length bytes; room = max room (end + zeros_for end room) })
 
-abbrev pub shortens : (log : List ℕ) → Option Told
-shortens log = given (ltb (length log) TOO_LONG) (record {
-  plan = replaces TODAY log; looks = [ renames ]; len = length log; room = HEAD + length log + 1 })
+abbrev pub shortens : (log : List ℕ) → Told
+shortens log =
+    record { plan = replaces TODAY log; looks = [ renames ]; len = length log; room = HEAD + length log + 1 }
 
 -- If the first part of a step has said `Done`, the next part goes on from there.
 abbrev pub onto : (plan next : Plan) → Plan

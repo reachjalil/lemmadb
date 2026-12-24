@@ -44,6 +44,7 @@
 pub mod Form
 pub mod Disk
 pub mod Steps
+pub mod History
 pub mod Contract
 pub mod Lemmas
 

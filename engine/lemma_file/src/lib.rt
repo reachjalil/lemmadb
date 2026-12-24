@@ -35,7 +35,7 @@ const ROOM: u64 = 65_536;
 /// much of the log again.
 pub const MOST: usize = 20 + MAX_PAYLOAD;
 
-/// No file is as long as this, and nothing in memory is.
+/// No file is as long as this.
 const TOO_LONG: u64 = 1 << 63;
 
 /// `LMW1`. The engine starts each commit with these bytes, so a file from before version 0.1 does too.
@@ -138,7 +138,10 @@ fn used(bytes: &[u8]) -> usize
     'room: while end > 0 && bytes[end - 1] == 0 {
         end -= 1;
     }
-    if end > 0 && bytes[end - 1] == MARK { end - 1 } else { end }
+    if end > 0 && bytes[end - 1] == MARK {
+        return end - 1;
+    }
+    end
 }
 
 /// The log in a file with a head. Only what a crash has left of the last write can stand behind it, or damage.
@@ -299,7 +302,6 @@ pub fn open<'a>(has_log: bool, has_first: bool) -> Option<Vec<Step<'a>>>
 
 /// Writes a new log and puts it in the place of the old one.
 fn replaced<'a>(log: &'a [u8]) -> Vec<Step<'a>>
-    requires { length log.now < specs.TOO_LONG }
     ensures calls { specs.plan_of result ≡ specs.replaces specs.TODAY log.now }
     ensures looks { specs.looked_before result ≡ [ specs.renames ] }
 {
@@ -321,7 +323,7 @@ fn replaced<'a>(log: &'a [u8]) -> Vec<Step<'a>>
 /// flush. If the program was killed right then, nobody has taken them away. So a start doesn't believe that what it has
 /// read there is stored, or will be with the next flush.
 fn written_again<'a>(whole: usize, log: &'a [u8], rest: &[u8]) -> Vec<Step<'a>>
-    requires { whole ≤ length log.now × length log.now < specs.TOO_LONG }
+    requires { whole ≤ length log.now }
     ensures calls { specs.plan_of result ≡ specs.written_again specs.MOST whole log.now rest.now }
     ensures looks { specs.looked_before result ≡ [ specs.marks (length log.now) ] }
 {
@@ -362,10 +364,10 @@ fn saved<'a>(rest: &'a [u8]) -> Vec<Step<'a>>
 /// The last part of a start. The engine has said that `log` is good, and `rest` stands behind it in a file of `room`
 /// bytes. `whole` is what the head says, or 0 if there is none. If less than that is good, there is nothing to do.
 pub fn cut<'a>(has_head: bool, whole: u64, room: u64, log: &'a [u8], rest: &'a [u8]) -> Option<Plan<'a>>
-    ensures { specs.told result ≡ specs.goes_on has_head whole room log.now rest.now }
+    ensures { specs.told_if result ≡ specs.goes_on has_head whole room log.now rest.now }
 {
     let len = log.len() as u64;
-    if len < whole || len >= TOO_LONG {
+    if len < whole {
         return None;
     }
     let mut steps = saved(rest);
@@ -401,7 +403,7 @@ fn taken_back<'a>(call: Call<'a>, start: u64) -> Step<'a>
 /// Puts commits behind a log of `len` bytes, in a file of `room` bytes. It takes no more than `MOST`, and nothing that
 /// begins with a zero, which a start would take for room.
 pub fn append<'a>(len: u64, room: u64, bytes: &[u8]) -> Option<Plan<'a>>
-    ensures { specs.told result ≡ specs.adds len room bytes.now }
+    ensures { specs.told_if result ≡ specs.adds len room bytes.now }
 {
     if bytes.is_empty() || bytes[0] == 0 || bytes.len() > MOST || len >= TOO_LONG {
         return None;
@@ -422,12 +424,9 @@ pub fn append<'a>(len: u64, room: u64, bytes: &[u8]) -> Option<Plan<'a>>
 }
 
 /// Puts a shorter log in the place of this one. A crash at any moment leaves one or the other.
-pub fn replace<'a>(log: &'a [u8]) -> Option<Plan<'a>>
+pub fn replace<'a>(log: &'a [u8]) -> Plan<'a>
     ensures { specs.told result ≡ specs.shortens log.now }
 {
     let len = log.len() as u64;
-    if len >= TOO_LONG {
-        return None;
-    }
-    Some(Plan { steps: replaced(log), len, room: HEAD as u64 + len + 1 })
+    Plan { steps: replaced(log), len, room: HEAD as u64 + len + 1 }
 }
