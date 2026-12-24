@@ -9,8 +9,8 @@
 -- nothing keeps that too (`Lemmas.Needed.idle_loses_nothing`).
 --
 -- A start is three functions, one for each of `enters`, `opens` and `cuts`, since it learns on the way whether there is
--- a log, and how much of it is good. `Lemmas.Contracts` puts them together again (`a_start`, `start_in_two`). If the
--- engine can't use a whole commit that is there, the last one mustn't begin (`Steps.unless_unknown`).
+-- a log, and how much of it is good. `Lemmas.Contracts` puts them together again (`start_runs`). If the engine can't use
+-- a whole commit that is there, the last one mustn't begin (`Steps.unless_unknown`).
 --
 -- What no contract says: that the loop does each call as it is told, once, and says truly whether it worked. That a look
 -- (`looked_before`) finds another program that has written to the log. And that the numbers which the program gives are
@@ -21,15 +21,20 @@
 
 from Prim.Native.Nat use max, ℕ, ◌+◌, ◌^◌
 from Rattle.lemma_file.specs.Disk use
-    Act, Beside, Call, Create, Do, Draft, Log, New, Remove, Rename, SetLen, SyncAll, SyncData, SyncFolder, Write
-from Rattle.lemma_file.specs.Form use HEAD, Kind, MARK, MOST, TODAY, head, said_whole, starts_with, zeros_for
-from Rattle.lemma_file.specs.Steps use Done, End, Failed, Plan, Refused, Then, appends, cuts, opens, replaces
+    Act, Beside, Call, Create, Do, Draft, File, Finds, Folder, Log, New, Remove, Rename, SetLen, SyncAll, SyncData,
+    SyncFolder, Write
+from Rattle.lemma_file.specs.Form use HEAD, Kind, MARK, MOST, TODAY, head, new_file, said_whole, starts_with, zeros_for
+from Rattle.lemma_file.specs.History use Enough, Kept, Safe, as_new
+from Rattle.lemma_file.specs.Steps use
+    Done, End, Failed, Outcome, Plan, Refused, Runs, Said, Then, appends, cuts, opens, replaces
 use Rattle.lemma_file.types as code
 from native.Bool use eqb, leb, ltb
 from native.List use get_or, length
-from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 -- ---- What the calls of the code are
 
@@ -170,3 +175,34 @@ onto (End Done) next = next
 onto (End Failed) next = End Failed
 onto (End Refused) next = End Refused
 onto (Then call if_worked if_failed) next = Then call (onto if_worked next) (onto if_failed next)
+
+-- ---- What the disk has then
+
+-- The file `log` has this log, and no crash takes it from there or brings back another file.
+abbrev pub Stored : Kept → Folder → Type 0
+Stored it folder = (file : File) × (folder.log ≡ some file) × Safe it file × (folder.older ≡ [])
+
+-- What `append` promises: if the disk has a log of `len` bytes, it keeps that, however far the program gets and whatever
+-- goes wrong. And once all calls have worked, it has the new commits too.
+abbrev pub Adds : Option code.Plan → (len : ℕ) (bytes : List ℕ) → Type 0
+Adds none _ _ = Unit {0}
+Adds (some plan) len bytes = (whole : ℕ) (log : List ℕ) (before after : Folder) (outcome : Outcome) → length log ≡ len
+    → Stored (TODAY, whole, log) before → Runs (plan_of plan.steps) before outcome after
+    → Stored (TODAY, whole, log) after × (outcome ≡ Said Done → Stored (TODAY, whole, log ++ bytes) after)
+
+-- What `replace` promises: whatever goes wrong, a start finds what it could have found before, or the new log, whole.
+-- Once all calls have worked, the disk has the new one.
+abbrev pub Replaces : code.Plan → (log : List ℕ) → Type 0
+Replaces plan log = (before after : Folder) (outcome : Outcome) → Runs (plan_of plan.steps) before outcome after
+    → ((found : Option (List ℕ)) → Finds after found → Finds before found ⊎ (found ≡ some (new_file TODAY log)))
+      × (outcome ≡ Said Done → Stored (as_new TODAY log) after)
+
+-- What `cut` promises: once all its calls have worked, the disk has this log, also if a flush of the file has failed
+-- before and nobody knows of it. Only what is further from the end than one write can be must be there already
+-- (`History.Enough`). Until then nothing is lost either, but that is about the whole start (`Starting.start_keeps`).
+abbrev pub Cuts : Option code.Plan → (has_head : Bool) (whole : ℕ) (log : List ℕ) → Type 0
+Cuts none _ _ _ = Unit {0}
+Cuts (some plan) has_head whole log = (before after : Folder) (file : File) → before.log ≡ some file
+    → before.older ≡ [] → (has_head ≡ true → Enough (TODAY, whole, log) file)
+    → Runs (plan_of plan.steps) before (Said Done) after
+    → Stored (TODAY, cond has_head whole (length log), log) after

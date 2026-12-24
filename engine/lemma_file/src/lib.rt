@@ -5,8 +5,9 @@
 //! program it gives a list of calls, with what to do if one of them fails. `follow` in crates/lemmadb/src/log.rs does
 //! them one after another.
 //!
-//! The contracts say that these lists are the plans in `specs/Steps.antt`, call for call and byte for byte. What a crash
-//! leaves of the files after any part of such a plan is what the theorems in `specs/Lemmas` are about.
+//! The contracts say that these lists are the plans in `specs/Steps.antt`, call for call and byte for byte (`calls`).
+//! They also say what the disk has once all calls have worked, and what it keeps if one of them doesn't (`disk`). Any
+//! number of steps, one after another, with crashes in between, is what the theorems in `specs/Lemmas` are about.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -364,7 +365,8 @@ fn saved<'a>(rest: &'a [u8]) -> Vec<Step<'a>>
 /// The last part of a start. The engine has said that `log` is good, and `rest` stands behind it in a file of `room`
 /// bytes. `whole` is what the head says, or 0 if there is none. If less than that is good, there is nothing to do.
 pub fn cut<'a>(has_head: bool, whole: u64, room: u64, log: &'a [u8], rest: &'a [u8]) -> Option<Plan<'a>>
-    ensures { specs.told_if result ≡ specs.goes_on has_head whole room log.now rest.now }
+    ensures calls { specs.told_if result ≡ specs.goes_on has_head whole room log.now rest.now }
+    ensures disk { specs.Cuts result has_head whole log.now }
 {
     let len = log.len() as u64;
     if len < whole {
@@ -403,7 +405,8 @@ fn taken_back<'a>(call: Call<'a>, start: u64) -> Step<'a>
 /// Puts commits behind a log of `len` bytes, in a file of `room` bytes. It takes no more than `MOST`, and nothing that
 /// begins with a zero, which a start would take for room.
 pub fn append<'a>(len: u64, room: u64, bytes: &[u8]) -> Option<Plan<'a>>
-    ensures { specs.told_if result ≡ specs.adds len room bytes.now }
+    ensures calls { specs.told_if result ≡ specs.adds len room bytes.now }
+    ensures disk { specs.Adds result len bytes.now }
 {
     if bytes.is_empty() || bytes[0] == 0 || bytes.len() > MOST || len >= TOO_LONG {
         return None;
@@ -425,7 +428,8 @@ pub fn append<'a>(len: u64, room: u64, bytes: &[u8]) -> Option<Plan<'a>>
 
 /// Puts a shorter log in the place of this one. A crash at any moment leaves one or the other.
 pub fn replace<'a>(log: &'a [u8]) -> Plan<'a>
-    ensures { specs.told result ≡ specs.shortens log.now }
+    ensures calls { specs.told result ≡ specs.shortens log.now }
+    ensures disk { specs.Replaces result log.now }
 {
     let len = log.len() as u64;
     Plan { steps: replaced(log), len, room: HEAD as u64 + len + 1 }

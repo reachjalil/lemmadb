@@ -2,23 +2,23 @@
 -- lists together as the specs say.
 
 from Prim.Native.Nat use max, min, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.lemma_file.specs.Contract use adds, can_add, given, good_head, taken_back, told, told_if
+from Rattle.lemma_file.specs.Contract use adds, can_add, given, taken_back, told, told_if
 from Rattle.lemma_file.specs.Form use
     HEAD, MARK, NAME, before, head, head_crc, old_log_in, starts_with, used, without_mark, without_zeros, zeros_for
 from Rattle.lemma_file.specs.Lemmas.Ends use mark_goes, zeros_go
 from Rattle.lemma_file.specs.Lemmas.Heads use starts_with_gives, starts_with_itself
 use Rattle.lemma_file.types as code
 from Rattle.lemma_wal.specs use big_endian, crc32c, recover
-from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.Bool use eqb
 from native.Decide use dec_lt
 from native.List use
     drop, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length, replicate, take, take-add,
     take-append-drop, take-suc, take_left, take_of_length-le
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
-from std.Option use Option, none, some
-from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- ---- A head
 
