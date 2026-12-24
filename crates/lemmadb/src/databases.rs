@@ -246,10 +246,12 @@ impl Databases {
         let folder = self.folder_of(name);
         // One that has lost its log has a lock, and has to go on saying so.
         let was_here = folder.join("lock").try_exists()?;
-        self.make(name).map(|_| ()).inspect_err(|_| {
+        let made = self.make(name);
+        if made.is_err() && !was_here {
             // PostgreSQL leaves nothing of a database that it couldn't make. If this fails too, an empty one is there.
-            let _ = if was_here { Ok(()) } else { unmake(&folder) };
-        })
+            let _ = unmake(&folder);
+        }
+        made.map(|_| ())
     }
 
     /// The folder of a database that `me` can drop, or give the new name, as soon as nobody else is in it
@@ -340,9 +342,10 @@ impl Databases {
         if to.try_exists()? {
             clear(&to)?;
         }
+        // Which database this is, only the folder says. So that comes last, and an error before it has changed nothing.
+        set_name(folder, new)?;
         fs::rename(folder, &to).map_err(about(&to))?;
-        flush(&self.folder.join("databases"))?;
-        set_name(&to, new)
+        flush(&self.folder.join("databases"))
     }
 
     /// Makes an empty database, or one of what a crash has left. It is durable once this returns.
