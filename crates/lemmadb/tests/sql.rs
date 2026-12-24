@@ -2998,3 +2998,38 @@ fn a_json_can_be_deep() {
     run(&mut me, double);
     assert_eq!(error(&mut me, double), "54000 a jsonb can't have more than 64 MiB in LemmaDB");
 }
+
+/// Each step of a path can walk over the whole value, and a short number can have a great many digits.
+#[test]
+fn a_large_json_keeps_to_the_limits() {
+    let db = fresh();
+    let mut me = db.connect();
+    let list = format!("[1{}]", ",1".repeat(1_000_000));
+    let deep = format!("{}{list}{}", "[".repeat(900), "]".repeat(900));
+    run(&mut me, "CREATE TABLE large (deep jsonb, list jsonb, row jsonb, path text[], keys text[])");
+    run(&mut me, "INSERT INTO large (path) VALUES (array_fill('0'::text, ARRAY[901]))");
+    run(&mut me, &format!("UPDATE large SET deep = '{deep}', list = '{list}', row = '{{\"a\": {deep}}}'"));
+    run(&mut me, "UPDATE large SET keys = (SELECT array_agg('x' || i) FROM generate_series(1, 10000) i)");
+    let queries = [
+        "SELECT deep #> path FROM large",
+        "SELECT deep::json #>> path FROM large",
+        "SELECT jsonb_set(deep, path, '2') FROM large",
+        "SELECT deep #- path FROM large",
+        "SELECT list ?| keys FROM large",
+        "SELECT r.a FROM large, jsonb_to_record(row) AS r(a int[])",
+    ];
+    run(&mut me, "SET statement_timeout = 300");
+    for query in queries {
+        let start = Instant::now();
+        assert_eq!(error(&mut me, query), "57014 canceling statement due to statement timeout", "{query}");
+        assert!(start.elapsed().as_secs() < 5, "{query}");
+    }
+    run(&mut me, "RESET statement_timeout");
+    let too_large = "54000 a jsonb can't have more than 64 MiB in LemmaDB";
+    let numbers = |count: usize| format!("('[' || repeat('1e131071,', {count}) || '1]')::jsonb");
+    assert_eq!(error(&mut me, &format!("SELECT {}", numbers(512))), too_large);
+    assert_eq!(error(&mut me, &format!("SELECT x || x FROM (SELECT {}) AS t(x)", numbers(300))), too_large);
+    assert_eq!(rows(&mut me, &format!("SELECT length({}::text)", numbers(20))), "2621483");
+    let pretty = error(&mut me, "SELECT jsonb_pretty(deep) FROM large");
+    assert_eq!(pretty, "54000 an expression can't make a text of more than 64 MiB in LemmaDB");
+}

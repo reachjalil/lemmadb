@@ -548,7 +548,7 @@ SELECT name, (SELECT json_agg(x ORDER BY x.people)
 
 A row that an outer join lacks is `NULL`. LemmaDB knows it by the primary key, so on that side of the join it refuses the whole row of something that has none.
 
-A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger is an error (`54001`, `54000`). An index can't hold a `jsonb`, and doesn't help with these operators.
+A value can be 1,000 levels deep. A `jsonb` can have 64 MiB, and its numbers 67 million digits together. What is larger is an error (`54001`, `54000`). An index can't hold a `jsonb`, and doesn't help with these operators.
 
 ## Functions
 
