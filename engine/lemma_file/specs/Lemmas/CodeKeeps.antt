@@ -1,0 +1,129 @@
+-- `StoreKeeps.acknowledged_rows` for a program that has all its plans from the code in src/lib.rt. It does the calls of
+-- each list one after another, and stops where one fails.
+--
+-- Everything else a program does is as in `Store`. So whatever is proved of these steps holds for such a program too
+-- (`in_model`), and this says it of the one theorem that all others are for.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.lemma_core.specs.Sound use Reach
+from Rattle.lemma_core.types use Db
+from Rattle.lemma_file.specs.Contract use adds, does, done, goes_on, opens_if, plan_if, plan_of, shortens, told, told_if
+from Rattle.lemma_file.specs.Disk use Folder
+from Rattle.lemma_file.specs.Form use Headed, Old, TODAY, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.History use Begins
+from Rattle.lemma_file.specs.Lemmas.Contracts use
+    Both, append_runs, give_up_runs, new_start_runs, old_start_runs, replace_runs, start_runs
+from Rattle.lemma_file.specs.Lemmas.StoreKeeps use acknowledged_rows as rows_are_kept
+from Rattle.lemma_file.specs.Steps use End, Outcome, Plan, Refused, Runs, appends, enters, gives_up, replaces, starts
+from Rattle.lemma_file.specs.Store use
+    Another, Calls, Creates, Ends, Enters, Exchanges, Extends, First, First_by, Flushes, Forgets, GivesUp, GoesOn,
+    Kept_at, Later, Later_by, Moment, Nothing, Older, OneRun, Open, PowerCuts, Program, Raises, Shortens, Shut, Starts,
+    StartsWithout, Step, Step_by, and_step, durable_to, no_step
+use Rattle.lemma_file.types as code
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.List use List, []
+from std.Option use Option, none, some
+from std.Path use subst, ◌≡◌
+
+-- How such a program goes through a plan. Each equation is the contract of the function that has given the list.
+pub data By_code : Plan → (before : Folder) → Outcome → (after : Folder) → Type 0 where
+  -- `enter` comes first in every start.
+  Entered : {has_lock : Bool} {steps : List code.Step} {before after : Folder} {outcome : Outcome}
+      → plan_of steps ≡ enters has_lock done → Runs (plan_of steps) before outcome after
+      → By_code (enters has_lock done) before outcome after
+
+  -- Then come `open` and `cut`, for a file with a head,
+  Started : {has_first : Bool} {whole good room : ℕ} {seen : List ℕ} {opening : List code.Step}
+      {cutting : Option code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Headed whole
+      → plan_if (some opening) ≡ opens_if true has_first
+      → told_if cutting ≡ goes_on true whole room (take good (log_in seen)) (drop good (log_in seen))
+      → Both (plan_of opening) (does (told_if cutting)) before outcome after
+      → By_code (starts TODAY (some seen) good) before outcome after
+
+  -- for one from before version 0.1,
+  Started_old : {has_first : Bool} {good room : ℕ} {seen : List ℕ} {opening : List code.Step}
+      {cutting : Option code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Old
+      → plan_if (some opening) ≡ opens_if true has_first
+      → told_if cutting ≡ goes_on false 0 room (take good (old_log_in seen)) (drop good (old_log_in seen))
+      → Both (plan_of opening) (does (told_if cutting)) before outcome after
+      → By_code (starts TODAY (some seen) good) before outcome after
+
+  -- and without any.
+  Started_new : {has_first : Bool} {room : ℕ} {opening : List code.Step} {cutting : Option code.Plan}
+      {before after : Folder} {outcome : Outcome} → plan_if (some opening) ≡ opens_if false has_first
+      → told_if cutting ≡ goes_on true 0 room [] []
+      → Both (plan_of opening) (does (told_if cutting)) before outcome after
+      → By_code (starts TODAY none 0) before outcome after
+
+  -- If the engine can't use one of the commits, nothing comes after `open`.
+  Gave_up : {has_first : Bool} {opening : List code.Step} {before after : Folder} {outcome : Outcome}
+      → plan_if (some opening) ≡ opens_if true has_first → Both (plan_of opening) (End Refused) before outcome after
+      → By_code (gives_up TODAY) before outcome after
+
+  Appended : {len room : ℕ} {bytes : List ℕ} {plan : code.Plan} {before after : Folder} {outcome : Outcome}
+      → told_if (some plan) ≡ adds len room bytes → Runs (plan_of plan.steps) before outcome after
+      → By_code (appends len room bytes) before outcome after
+
+  Replaced : {log : List ℕ} {plan : code.Plan} {before after : Folder} {outcome : Outcome} → told plan ≡ shortens log
+      → Runs (plan_of plan.steps) before outcome after → By_code (replaces TODAY log) before outcome after
+
+-- That is what the plan says.
+pub goes : {plan : Plan} {before after : Folder} {outcome : Outcome} → By_code plan before outcome after
+    → Runs plan before outcome after
+goes (Entered {before} {after} {outcome} contract runs) = subst (λ plan. Runs plan before outcome after) contract runs
+goes (Started {has_first} {good = good} {room} {seen} is opening cutting both) =
+    start_runs {has_first = has_first} {good = good} {room = room} {seen = seen} is opening cutting both
+goes (Started_old {has_first} {good} {room} {seen} is opening cutting both) =
+    old_start_runs {has_first = has_first} {good = good} {room = room} {seen = seen} is opening cutting both
+goes (Started_new opening cutting both) = new_start_runs {good = 0} opening cutting both
+goes (Gave_up {has_first} opening both) = give_up_runs {has_first = has_first} opening both
+goes (Appended contract runs) = (append_runs contract runs).1
+goes (Replaced contract runs) = replace_runs contract runs
+
+-- So each step of the program is one of the model's,
+pub step_in_model : {Same : (old new : Db) → Type 0} {now next : Moment} → Step_by By_code Same now next → Step Same now next
+step_in_model (Calls call goes_on) = Calls call goes_on
+step_in_model (Extends reach more) = Extends reach more
+step_in_model (Flushes is more whole few does_it) = Flushes is more whole few (goes does_it)
+step_in_model (Shortens reach same short does_it) = Shortens reach same short (goes does_it)
+step_in_model (GoesOn does_it there none_) = GoesOn (goes does_it) there none_
+step_in_model (Exchanges reach same is) = Exchanges reach same is
+step_in_model Ends = Ends
+step_in_model Forgets = Forgets
+step_in_model (PowerCuts left) = PowerCuts left
+step_in_model (Enters has_lock does_it) = Enters has_lock (goes does_it)
+step_in_model (GivesUp {own} does_it) = GivesUp {own = own} (goes does_it)
+step_in_model (Creates is none_ does_it) = Creates is none_ (goes does_it)
+step_in_model (Starts there shown is read enough does_it) = Starts there shown is read enough (goes does_it)
+step_in_model (StartsWithout there shown is read reach split index few enough does_it) =
+    StartsWithout there shown is read reach split index few enough (goes does_it)
+step_in_model (Raises own there shown is on short does_it) = Raises own there shown is on short (goes does_it)
+
+-- and so is every history.
+pub in_model : {Same : (old new : Db) → Type 0} {first now : Moment} → Later_by By_code Same first now → Later Same first now
+in_model no_step = no_step
+in_model (and_step before step) = and_step (in_model before) (step_in_model step)
+
+pub first_in_model : {now : Moment} → First_by By_code now → First now
+first_in_model Nothing = Nothing
+first_in_model (Older is anew on short does_it) = Older is anew on short (goes does_it)
+first_in_model (Another is there shown short few whole safe read enough does_it) =
+    Another is there shown short few whole safe read enough (goes does_it)
+
+one_run : {Same : (old new : Db) → Type 0} {first now : Moment} (steps : Later_by By_code Same first now) → OneRun steps
+    → OneRun (in_model steps)
+unfolding in_model
+one_run no_step _ = tt
+one_run (and_step {next = Open _ _} before _) one = one_run before one
+one_run (and_step {next = Shut _ _} _ _) one = one
+
+-- `StoreKeeps.acknowledged_rows`, word for word, for this program
+pub acknowledged_rows : {Same : (old new : Db) → Type 0} {first later : Moment} {then now : Program}
+    {at folder : Folder} {was : Db} → First_by By_code first
+    → Later_by By_code Same first (Open then at) → (since : Later_by By_code Same (Open then at) (Open now folder))
+    → OneRun since → Reach was → Begins was.log then.db.log → then.base + length was.log ≤ durable_to now
+    → Later_by By_code Same (Open now folder) later → Kept_at Same was later
+acknowledged_rows begin before since one reach begins far after =
+    rows_are_kept (first_in_model begin) (in_model before) (in_model since) (one_run since one) reach begins far
+      (in_model after)

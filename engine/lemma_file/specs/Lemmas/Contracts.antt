@@ -1,14 +1,17 @@
 -- The contracts in src/lib.rt say what the code gives, by the definitions of `Contract`. If the program does that, one
 -- call after another, and stops where one fails, it does what `Steps` and `Names` say, for which everything else is
--- proved. So each of its steps on the file is one of `Store.Step`, and `StoreKeeps.acknowledged_rows` is about them:
+-- proved. These are the steps of `Store` that it does so:
 --
 --     append    append_runs                   Flushes (and `StoreCan.takes_commits`: it takes every commit)
 --     replace   replace_runs                  Shortens, GoesOn
 --     enter     entered                       Enters
+--     open      give_up_runs                  GivesUp
 --     open and then cut
 --               start_runs                    Starts, StartsWithout, First.Another
 --               old_start_runs                First.Older
 --               new_start_runs                Creates
+--
+-- `CodeKeeps` puts them together.
 
 from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.lemma_file.specs.Contract use
@@ -27,7 +30,7 @@ from Rattle.lemma_file.specs.Lemmas.Starting use saves_worked
 from Rattle.lemma_file.specs.Names use FirstMade, Goes, Listing, LockMade, Names, and_then as then_changed, looks_lost, named, shown
 from Rattle.lemma_file.specs.Steps use
     Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Runs_on, Said, Stops, Works, appends, cuts, enters,
-    opens, replaces, saves, starts, starts_with, written_again
+    gives_up, opens, replaces, saves, starts, starts_with, written_again
 use Rattle.lemma_file.types as code
 from native.Bool use leb, ltb
 from native.List use drop, length, take
@@ -35,7 +38,7 @@ from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- A step in two parts
 
@@ -163,31 +166,37 @@ given_is true is = (refl, some_inj is)
     some_inj e = cc
 given_is false is = absurd (cc only is)
 
-opened_and_cut : (has_log has_first has_head : Bool) (whole room : ℕ) (log rest : List ℕ) {opening : List code.Step}
-    {cutting : code.Plan} {before after : Folder} {outcome : Outcome}
-    → plan_if (some opening) ≡ opens_if has_log has_first → told_if (some cutting) ≡ goes_on has_head whole room log rest
-    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
-    → Runs (opens TODAY has_log (cuts TODAY has_head whole log rest)) before outcome after
-opened_and_cut has_log has_first has_head whole room log rest {cutting} {before} {after} {outcome} is_open is_cut both =
+-- After `open` comes `next`.
+opened_then : (has_log has_first : Bool) {next : Plan} {opening : List code.Step} {before after : Folder}
+    {outcome : Outcome} → plan_if (some opening) ≡ opens_if has_log has_first → Both (plan_of opening) next before outcome after
+    → Runs (opens TODAY has_log next) before outcome after
+opened_then has_log has_first {next} {before} {after} {outcome} contract both =
     subst (λ plan. Runs plan before outcome after)
-      (ap₂ onto (opened (has_log || has_first) is_open) cut ∙ opens_onto has_log (cuts TODAY has_head whole log rest))
-      (both_run both)
+      (ap (λ plan. onto plan next) (opened (has_log || has_first) contract) ∙ opens_onto has_log) (both_run both)
   where
     opened : (enough : Bool) {it was : Plan} → some was ≡ cond enough (some it) none → was ≡ it
     opened true is = cc
     opened false is = absurd (cc only is)
-    cut : plan_of cutting.steps ≡ cuts TODAY has_head whole log rest
-    cut = ap (λ (it : Told). it.plan) (given_is (leb whole (length log)) is_cut).1
-    opens_onto : (has_log : Bool) (next : Plan) → onto (opens TODAY has_log done) next ≡ opens TODAY has_log next
-    opens_onto true next = refl
-    opens_onto false next = refl
+    opens_onto : (has_log : Bool) → onto (opens TODAY has_log done) next ≡ opens TODAY has_log next
+    opens_onto true = refl
+    opens_onto false = refl
+
+-- That is what `cut` gives. If it gives nothing, the program refuses the file.
+opened_and_cut : (has_log has_first has_head : Bool) (whole room : ℕ) (log rest : List ℕ) {opening : List code.Step}
+    {cutting : Option code.Plan} {before after : Folder} {outcome : Outcome}
+    → plan_if (some opening) ≡ opens_if has_log has_first → told_if cutting ≡ goes_on has_head whole room log rest
+    → Both (plan_of opening) (does (told_if cutting)) before outcome after
+    → Runs (opens TODAY has_log (cuts TODAY has_head whole log rest)) before outcome after
+opened_and_cut has_log has_first has_head whole room log rest {before} {after} {outcome} opening cutting both =
+    subst (λ next. Runs (opens TODAY has_log next) before outcome after) (ap does cutting ∙ cut_is has_head whole room log rest)
+      (opened_then has_log has_first opening both)
 
 -- A start, for a file with today's head,
 pub start_runs : {has_first : Bool} {whole good room : ℕ} {seen : List ℕ} {opening : List code.Step}
-    {cutting : code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Headed whole
+    {cutting : Option code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Headed whole
     → plan_if (some opening) ≡ opens_if true has_first
-    → told_if (some cutting) ≡ goes_on true whole room (take good (log_in seen)) (drop good (log_in seen))
-    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
+    → told_if cutting ≡ goes_on true whole room (take good (log_in seen)) (drop good (log_in seen))
+    → Both (plan_of opening) (does (told_if cutting)) before outcome after
     → Runs (starts TODAY (some seen) good) before outcome after
 start_runs {has_first} {whole} {good} {room} {seen} {before} {after} {outcome} is opening cutting both =
     subst (λ k. Runs (starts_with TODAY k seen good) before outcome after) (sym is)
@@ -195,25 +204,31 @@ start_runs {has_first} {whole} {good} {room} {seen} {before} {after} {outcome} i
 
 -- for one without a head,
 pub old_start_runs : {has_first : Bool} {good room : ℕ} {seen : List ℕ} {opening : List code.Step}
-    {cutting : code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Old
+    {cutting : Option code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Old
     → plan_if (some opening) ≡ opens_if true has_first
-    → told_if (some cutting) ≡ goes_on false 0 room (take good (old_log_in seen)) (drop good (old_log_in seen))
-    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
+    → told_if cutting ≡ goes_on false 0 room (take good (old_log_in seen)) (drop good (old_log_in seen))
+    → Both (plan_of opening) (does (told_if cutting)) before outcome after
     → Runs (starts TODAY (some seen) good) before outcome after
 old_start_runs {has_first} {good} {room} {seen} {before} {after} {outcome} is opening cutting both =
     subst (λ k. Runs (starts_with TODAY k seen good) before outcome after) (sym is)
       (opened_and_cut true has_first false 0 room (take good (old_log_in seen)) (drop good (old_log_in seen)) opening cutting
         both)
 
--- and if there is no log. (No file has a smaller number than today's, since that is the first of all. So the code has
--- nothing for `Lower`.)
-pub new_start_runs : {has_first : Bool} {good room : ℕ} {opening : List code.Step} {cutting : code.Plan}
+-- if there is no log,
+pub new_start_runs : {has_first : Bool} {good room : ℕ} {opening : List code.Step} {cutting : Option code.Plan}
     {before after : Folder} {outcome : Outcome} → plan_if (some opening) ≡ opens_if false has_first
-    → told_if (some cutting) ≡ goes_on true 0 room [] []
-    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
+    → told_if cutting ≡ goes_on true 0 room [] []
+    → Both (plan_of opening) (does (told_if cutting)) before outcome after
     → Runs (starts TODAY none good) before outcome after
 new_start_runs {has_first} {room} opening cutting both = opened_and_cut false has_first true 0 room [] [] opening cutting both
 
+-- and if the engine can't use one of the commits. Then `cut` isn't asked, and nothing comes after `open`.
+pub give_up_runs : {has_first : Bool} {opening : List code.Step} {before after : Folder} {outcome : Outcome}
+    → plan_if (some opening) ≡ opens_if true has_first → Both (plan_of opening) (End Refused) before outcome after
+    → Runs (gives_up TODAY) before outcome after
+give_up_runs {has_first} opening both = opened_then true has_first opening both
+
+-- No file has a smaller number than today's, since that is the first of all. So the code has nothing for `Lower`.
 pub none_is_lower : (seen : List ℕ) (whole : ℕ) → kind TODAY seen ≢ Lower whole
 none_is_lower seen whole is =
     let (_, _, first_, less, _, _) = lower_is TODAY seen whole is in omega only (first_, less)

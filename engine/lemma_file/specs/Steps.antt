@@ -1,9 +1,9 @@
--- What the program does with its files, call for call and byte for byte: the calls of crates/lemmadb/src/log.rs, in
--- their order, and what it does if one of them fails.
+-- What the program does with its files, call for call and byte for byte, and what it does if one of them fails.
 --
--- The Rust that does this is tested, and nothing here proves that it does the same. In between it also looks at the
--- files, to see whether another program writes to them, and stops if one does. For the disk that is as if it had been
--- killed there.
+-- The code in src/lib.rt gives these calls, and its contracts say that they are these (`Contract`). The Rust that does
+-- them is `follow` in crates/lemmadb/src/log.rs. That is tested, and nothing here proves it. In between it also looks
+-- at the files, to see whether another program writes to them, and stops if one does. For the disk that is as if it
+-- had been killed there.
 --
 -- One thing comes before all of this and isn't in here. If the folder is new, a power cut could take it as a whole. So
 -- the program makes it, and any missing ones above it, and flushes the name of each before it puts anything into it

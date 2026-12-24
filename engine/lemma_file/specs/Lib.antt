@@ -3,10 +3,12 @@
 -- `Form` has the bytes of the file, `Disk` what a system and its disk do with it, `Steps` what the program does call
 -- for call, and `History` what can happen one after another. For these four a log is a list of bytes. `Names` has only
 -- the names of the files, which tell a start whether a log is missing. `Store` puts the engine to the logs, with all
--- that the program around it does, and `Readers` has what it does for statements that only read. The theorems are in
--- `Lemmas`. Two of them are about the whole program, and the others about its parts:
+-- that the program around it does, and `Readers` has what it does for statements that only read. `Contract` says in
+-- these words what the code of this crate gives. The theorems are in `Lemmas`. The first ones are about the whole
+-- program, and the others about its parts:
 --
--- - `StoreKeeps.acknowledged_rows`: no commit is lost that somebody was told of
+-- - `StoreKeeps.acknowledged_rows`: no commit is lost that somebody was told of. `CodeKeeps.acknowledged_rows` says it
+--   for a program that does with its files what the code gives, one call after another
 -- - `ReadersSee.reads_what_is_kept` and `told_is_shown`: a statement that only reads tables waits for nothing, shows
 --   only what no crash takes back, and shows all that anybody was told of before. `from_one_moment` is about the
 --   others: all that somebody is told who keeps a snapshot is from one moment, which no crash takes back
@@ -39,8 +41,9 @@
 -- does less than `Disk` says. `StoreCan` has a history with every step of `Store` in it, so none of them asks for what
 -- can't be.
 --
--- All of this is about these definitions. The Rust that does the calls is tested, and nothing here proves that it does
--- the same. `Contract` says what has to be proved of the code that is to take its place.
+-- All of this is about these definitions, and the contracts in src/lib.rt say that the code gives just these calls. The
+-- Rust that does them (`follow` in crates/lemmadb/src/log.rs), and the program around it, is tested. Nothing here proves
+-- that it does as it is told.
 pub mod Form
 pub mod Disk
 pub mod Steps

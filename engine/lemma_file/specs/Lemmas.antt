@@ -23,4 +23,5 @@ pub mod StoreLetsGo
 pub mod ReadersSee
 pub mod ReadersNeeded
 pub mod Contracts
+pub mod CodeKeeps
 pub mod Code
