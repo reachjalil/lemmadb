@@ -2,7 +2,7 @@
 
 ONLY=1        leaves out no flush, so only the histories are played
 ROUNDS=N      plays the histories so many times
-KINDS=name:mkfs:mount,...    other file systems, with + for a blank
+KINDS=name:mkfs:mount,...    other file systems, with + for a blank and / for a comma
 OTHERS=1      somebody else has the file system stored now and then
 SHOW=N        so many wrong disks of each history at the end
 """
@@ -20,7 +20,16 @@ def put(old, new):
     source = source.replace(old, new)
 
 
+put("partial(start, disk, program, history)", "partial(or_unmounted, disk, program, history)")
 put("def play(disk,", """TOLD = {}
+
+
+def or_unmounted(*about):
+    # A file system that breaks its own promise can be so damaged that Linux doesn't mount it
+    try:
+        return start(*about)
+    except subprocess.CalledProcessError as error:
+        return {}, f"no mount: {error}", []
 
 
 def told(history, before, n, event, bad):
@@ -71,6 +80,7 @@ def others_flush(folder, leave_out):
 def notes(name):''')
 if "KINDS" in os.environ:
     kinds = [it.split(":") for it in os.environ["KINDS"].replace("+", " ").split(",")]
+    kinds = [[word.replace("/", ",") for word in it] for it in kinds]
     put("NUMBERS = count(1)\n", f"KINDS = { {name: (make, mount) for name, make, mount in kinds}!r}\nNUMBERS = count(1)\n")
 new = path.with_name("blocks_changed.py")
 new.write_text(source)

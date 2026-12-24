@@ -347,7 +347,7 @@ def play(disk, program, history, leave_out=0):
                 wrong.append(f"event {n} in {sql}: {bad}")
             elif n <= goes_on and not seen.get("names"):
                 sectors, found = on_it, seen
-    return tried, wrong, flushes, events[first][1] and events[first][1].sql, is_told
+    return tried, wrong, flushes, events[first][1], is_told
 
 
 def file_system(program, number, kind):
@@ -363,8 +363,8 @@ def file_system(program, number, kind):
         for n, (call, path, _) in enumerate(flushes, 1):
             if path == home:
                 continue  # The first start also flushes the folder around the disk, which isn't on it.
-            tried, wrong, _, sql, is_told = play(disk, program, history, n)
-            flush = f"{kind}, without {call} of {path.removeprefix(str(disk.folder)) or '/'} in {sql}"
+            tried, wrong, _, before, is_told = play(disk, program, history, n)
+            flush = f"{kind}, without {call} of {path.removeprefix(str(disk.folder)) or '/'} in {before.sql}"
             print(f"{flush}: {len(wrong)} of {tried} disks are wrong", flush=True)
             if call == "fdatasync" and not wrong and is_told:
                 failed.append(f"{flush}: a client was told of this commit next, and no disk shows that it can be lost")
