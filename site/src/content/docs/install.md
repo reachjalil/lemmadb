@@ -5,7 +5,7 @@ part: Start
 order: 1
 ---
 
-LemmaDB is one file of about 3 MB that needs nothing beside it. It runs on Linux and on a Mac, and on Windows only inside WSL.
+LemmaDB is one file of less than 4 MB that needs nothing beside it. It runs on Linux and on a Mac, and on Windows only inside WSL.
 
 ## Get the file
 
@@ -69,4 +69,4 @@ log
 
 The folder `first` is the database, and `log` in it has the data. To get rid of a database, stop the program that has it open, and delete the folder.
 
-A later version of LemmaDB [opens the folder of an earlier one](/docs/crash#a-log-from-an-older-version). An earlier version can also go on with the folder of a later one, but [it refuses what it doesn't know](/docs/crash#a-log-from-a-newer-version), which can be one table or the whole log, and leaves that as it is. All of this is a research preview, so copy the folder before you change the version, and keep a way to make your data again.
+A later version of LemmaDB [opens the folder of an earlier one](/docs/crash#a-log-from-an-older-version). An earlier version can also go on with the folder of a later one, but [it refuses what it doesn't know](/docs/crash#a-log-from-a-newer-version), which can be one table or the whole log, and leaves that as it is. There is one exception: 0.1.0 and 0.2.0 say nothing about [several databases](/docs/connect#several-databases) in one folder, and give the first one to every name. All of this is a research preview, so copy the folder before you change the version, and keep a way to make your data again.

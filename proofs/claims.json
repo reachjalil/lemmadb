@@ -882,7 +882,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.",
-      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates are read in the ISO form, with slashes, with the English name of a month in front, or as epoch or infinity, and in no other, intervals in all forms but those of ISO 8601 without letters, time zones have the rules of the system's files, and text sorts by its bytes.",
+      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates and times are read in the forms of PostgreSQL's manual, and what it also takes, such as 12::45, is refused, intervals in all forms but those of ISO 8601 without letters, time zones have the rules of the system's files, and text sorts by its bytes.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
     },
@@ -1038,7 +1038,7 @@
       "id": "sql-schemas",
       "area": "sql",
       "label": "missing",
-      "says": "There are no foreign keys, views, triggers, functions of your own, schemas besides public, users or permissions.",
+      "says": "There are no foreign keys, triggers, functions of your own, schemas besides public, users or permissions.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
@@ -1121,36 +1121,46 @@
       "id": "sql-times",
       "area": "sql",
       "label": "tested",
-      "says": "Counting with dates, timestamps, intervals and time zones gives what PostgreSQL 18 gives.",
+      "says": "Counting with dates, times, timestamps, intervals and time zones gives what PostgreSQL 18 gives.",
       "means": "For the tests' cases and random ones: sums, differences, products, ages, parts and beginnings, at the ends of the ranges and on days when clocks are changed. An interval can't be in a key or an index, and is refused there by name. The rules of the zones are those of the system's files, and nothing here says that these are right.",
       "theorems": [],
-      "tests": ["tests/sql/intervals.sql", "tests/sql/zones.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
+      "tests": ["tests/sql/intervals.sql", "tests/sql/times.sql", "tests/sql/make_times.sql", "tests/sql/zones.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
     },
     {
       "id": "sql-more-types",
       "area": "sql",
       "label": "missing",
-      "says": "There is no bit(n), time, json or enum.",
+      "says": "There is no bit(n), enum or time with a time zone.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken for another type.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
     {
+      "id": "sql-json",
+      "area": "sql",
+      "label": "tested",
+      "says": "A json or jsonb value is made, read, printed, compared and taken apart as PostgreSQL 18 does it, with the same errors.",
+      "means": "For the values, operators and functions in the tests' scripts, and for random ones. A value can be at most 1,000 levels deep, which is less than in PostgreSQL. An index on a jsonb, the path language and SQL's own JSON functions such as JSON_TABLE are refused by name.",
+      "theorems": [],
+      "tests": ["tests/sql/json.sql", "tests/sql/json_operators.sql", "tests/sql/json_functions.sql", "tests/sql/json_parts.sql", "tests/sql/json_records.sql", "sql-scripts", "sql-random",
+                "crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/tests/missing.rs"]
+    },
+    {
       "id": "sql-definitions",
       "area": "sql",
       "label": "tested",
-      "says": "What makes, changes or drops a table, an index or a sequence is undone with the transaction that did it.",
-      "means": "For CREATE, ALTER, DROP and TRUNCATE TABLE, for CREATE and DROP INDEX and for CREATE, ALTER and DROP SEQUENCE, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
+      "says": "What makes, changes or drops a table, an index, a sequence or a view is undone with the transaction that did it.",
+      "means": "For CREATE, ALTER, DROP and TRUNCATE TABLE, for CREATE and DROP INDEX, and for CREATE, ALTER and DROP of a SEQUENCE or a VIEW, step by step as in PostgreSQL, also if other sessions work on the table, and after a crash at any byte of such a statement. No number of a serial or identity column comes twice through it. What has to write all rows of a table again is refused if that is more than 64 MiB.",
       "theorems": [],
-      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "tests/sql/sequences.sql", "tests/sql/identity.sql", "crates/lemmadb/tests/sql.rs",
-                "crates/lemmadb/tests/crash.rs", "sql-scripts", "sql-random"]
+      "tests": ["tests/sql/definitions.sql", "tests/sql/alter_table.sql", "tests/sql/truncate.sql", "tests/sql/sequences.sql", "tests/sql/identity.sql", "tests/sql/views.sql",
+                "crates/lemmadb/tests/sql.rs", "crates/lemmadb/tests/crash.rs", "sql-scripts", "sql-random"]
     },
     {
       "id": "sql-dumps",
       "area": "sql",
       "label": "tested",
       "says": "psql loads what pg_dump --inserts writes about tables that have only what LemmaDB has.",
-      "means": "For five tables of a PostgreSQL 18 with each type that LemmaDB has, keys, indexes, checks, defaults, serial and identity columns, renamed ones and sequences of their own, by three ways to call pg_dump, all of a file in one transaction. Afterwards both databases give the same rows, errors and next numbers. Not about foreign keys, views, types or functions that LemmaDB refuses.",
+      "means": "For five tables and five views of a PostgreSQL 18 with each type that LemmaDB has, keys, indexes, checks, defaults, serial and identity columns, renamed ones and sequences of their own, by three ways to call pg_dump, all of a file in one transaction. Afterwards both databases give the same rows, errors and next numbers. Not about foreign keys, types or functions that LemmaDB refuses.",
       "theorems": [],
       "tests": ["tests/dumps.py"]
     },
@@ -1198,6 +1208,15 @@
       "means": "For one session at a time with some forty statements in all, where the program is killed once, and starts once on a damaged log and once on one of an older form. A test notes what the program asks Linux for. After each write, flush, new name and answer it makes disks that have all that was flushed, and by chance any part of the rest: sectors of 512 bytes, new lengths and new names. The program opens each of these disks, finds the acknowledged rows and at most that of the statement under way, and goes on from there. No real power was cut, and a real disk can do worse.",
       "theorems": [],
       "tests": ["tests/power.py"]
+    },
+    {
+      "id": "storage-power-blocks",
+      "area": "storage",
+      "label": "tested",
+      "says": "On ext4, XFS and Btrfs, a simulated power cut takes no commit and no database that a client was told of.",
+      "means": "On Linux 7.0 on GitHub's machines, and on ext4 also with data=writeback. Linux has the file system on a disk in the test's memory, which notes each write and each flush. After each of these, and after each answer to a client, the test makes disks that have all that was flushed, and by chance any part of the rest: sectors of 512 bytes, or of 4096 in the first MiB, since ext4 and Btrfs can't mount a disk with half a superblock. Linux mounts some 17,000 of these. On each of them the program finds all that clients were told, and besides that at most what was under way. In one history four sessions write rows of up to 300 KB, in another a fifth one makes and drops an index and shortens the log meanwhile, in a third a log of 66 MB is shortened by itself, and in the last one databases are made, renamed and dropped. In each the program is killed, and in all but the third it goes on from what a cut has left. In the last one each flush of the program is then left out once, and that of every commit that a client was told of next is noticed on each of these file systems. Nothing here is about a disk that confirms a flush too early, about a Mac's file system or about real hardware.",
+      "theorems": [],
+      "tests": ["power-blocks", "tests/power_blocks.py"]
     },
     {
       "id": "storage-statements",
@@ -1288,6 +1307,22 @@
       "means": "From a transaction's first statement that writes to the table until its end, as in PostgreSQL 18, also with a rollback, a deadlock, a cancel or a time limit in between. A transaction that only reads the table waits for none of them and holds none up, which PostgreSQL does otherwise.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/tables.rs", "crates/lemmadb/tests/sql.rs", "sql-random"]
+    },
+    {
+      "id": "advisory-locks",
+      "area": "waiting",
+      "label": "tested",
+      "says": "An advisory lock belongs to one session at a time, and those who wait for it get it in the order in which they came.",
+      "means": "For pg_advisory_lock and the functions like it with one bigint, as in PostgreSQL 18, in a script and in random histories of up to three sessions that also change rows, go back to savepoints and meet errors. If sessions wait for each other in a circle, also through rows and tables, one of them fails. Shared locks and those with two integers are refused.",
+      "theorems": [],
+      "tests": [
+        "tests/sql/locks.sql",
+        "crates/lemmadb/src/tables.rs",
+        "crates/lemmadb/tests/sql.rs",
+        "crates/lemmadb/tests/waiting.rs",
+        "sql-scripts",
+        "sql-random"
+      ]
     }
   ],
   "gaps": [

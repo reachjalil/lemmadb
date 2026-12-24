@@ -29,6 +29,7 @@ fn commits() -> Commits {
         "BEGIN; CREATE TABLE d (x int UNIQUE); INSERT INTO d VALUES (1); CREATE INDEX d_x ON d (x); COMMIT",
         "DROP TABLE d; CREATE TABLE d (y text PRIMARY KEY)",
         "CREATE SEQUENCE e MAXVALUE 5 CYCLE OWNED BY c.y; SELECT setval('e', 4)",
+        "CREATE VIEW f AS SELECT id, s FROM a WHERE n > 1; CREATE VIEW g AS SELECT count(id) FROM f",
     ] {
         me.run(sql).unwrap();
     }
@@ -115,6 +116,8 @@ fn a_catalog_that_does_not_fit_is_refused() {
         ("a sequence that counts for a table", Box::new(move |all| entry(all, "e")[3] = number(2))),
         ("a sequence that stands still", Box::new(|all| entry(all, "e")[4] = text("CREATE SEQUENCE e INCREMENT 0"))),
         ("another sequence", Box::new(|all| entry(all, "e")[4] = text("CREATE SEQUENCE f"))),
+        ("a view that has a table's rows", Box::new(move |all| entry(all, "f")[3] = number(2))),
+        ("another view", Box::new(|all| entry(all, "f")[4] = text("CREATE VIEW h AS SELECT 1 AS a"))),
     ];
     // Another name and other types that fit the same table are no reason.
     let mut fine = commits();
@@ -124,6 +127,31 @@ fn a_catalog_that_does_not_fit_is_refused() {
         let mut all = commits();
         change(&mut all);
         assert_eq!(open(&all).err().expect(what).code, "XX001", "{what}");
+    }
+}
+
+/// Nobody looks into a view at a start. If what it reads isn't as it says, only those who ask it are told so.
+#[test]
+fn a_view_that_does_not_fit_is_an_error_for_its_readers() {
+    for (sql, code) in [
+        ("CREATE VIEW f AS SELECT id FROM public.f AS f (id)", "42P17"),
+        ("CREATE VIEW f AS SELECT id FROM public.g AS g (id)", "42P17"),
+        ("CREATE VIEW f AS SELECT id FROM public.nobody AS a (id)", "42P01"),
+        ("CREATE VIEW f AS SELECT id FROM public.a AS a (id, n, s, m)", "42P10"),
+        ("CREATE VIEW f AS SELECT 'x'::int AS id", "22P02"),
+        ("CREATE VIEW f AS SELECT id FROM public.c_x AS a (id)", "42P01"),
+    ] {
+        let mut all = commits();
+        entry(&mut all, "f")[4] = text(sql);
+        let db = open(&all).unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let mut me = db.connect();
+        assert_eq!(me.run("SELECT * FROM f").err().map(|error| error.code), Some(code), "{sql}");
+        assert_eq!(me.run("SELECT * FROM g").err().map(|error| error.code), Some(code), "{sql}");
+        assert!(me.run("DELETE FROM f").is_err(), "{sql}");
+        let listed = me.run("SELECT relname FROM pg_class WHERE relname IN ('f', 'g')");
+        assert_eq!(listed.map_or(0, |answers| answers[0].rows.len()), if code == "22P02" { 0 } else { 2 }, "{sql}");
+        me.run("INSERT INTO a (n, s) VALUES (4, 'four')").unwrap();
+        me.run("DROP VIEW f CASCADE").unwrap();
     }
 }
 
@@ -235,8 +263,10 @@ impl Random {
     }
 }
 
-const USES: [&str; 16] = [
+const USES: [&str; 18] = [
     "SELECT * FROM a ORDER BY s, id",
+    "SELECT * FROM g, f",
+    "CREATE OR REPLACE VIEW f AS SELECT id, s, n FROM a",
     "SELECT * FROM c WHERE x = 2",
     "SELECT * FROM lemma_schema",
     "SELECT * FROM a JOIN c ON c.x = a.n",
@@ -249,7 +279,7 @@ const USES: [&str; 16] = [
     "DELETE FROM a WHERE id = 1",
     "DROP INDEX a_s",
     "VACUUM",
-    "DROP TABLE a",
+    "DROP TABLE a CASCADE",
     "CREATE TABLE a (n int UNIQUE)",
     "INSERT INTO a VALUES (1)",
 ];

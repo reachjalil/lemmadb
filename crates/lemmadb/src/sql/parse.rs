@@ -4,11 +4,12 @@
 
 use super::ast::*;
 use super::bind::short_name;
+use super::json::Act;
 pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::sequence::check_counts;
 use super::types::interval::Interval;
-use super::types::{Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
+use super::types::{Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
 use crate::Error;
 use std::mem;
 
@@ -42,7 +43,7 @@ pub(super) const COLLATE: u8 = 12;
 pub(super) const SIGN: u8 = 13;
 pub(super) const CAST: u8 = 14;
 
-static OPERATORS: [(&str, Binary, u8); 28] = [
+static OPERATORS: [(&str, Binary, u8); 40] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -60,11 +61,23 @@ static OPERATORS: [(&str, Binary, u8); 28] = [
     ("!~", Binary::Match(true, false), OTHER),
     ("~*", Binary::Match(false, true), OTHER),
     ("!~*", Binary::Match(true, true), OTHER),
+    ("~~", Binary::Like(false, false), OTHER),
+    ("!~~", Binary::Like(true, false), OTHER),
+    ("~~*", Binary::Like(false, true), OTHER),
+    ("!~~*", Binary::Like(true, true), OTHER),
     ("&", Binary::Math(Math::And), OTHER),
     ("|", Binary::Math(Math::Or), OTHER),
     ("#", Binary::Math(Math::Xor), OTHER),
     ("<<", Binary::Math(Math::Left), OTHER),
     (">>", Binary::Math(Math::Right), OTHER),
+    ("->", Binary::Json(Act::Get(false)), OTHER),
+    ("->>", Binary::Json(Act::Get(true)), OTHER),
+    ("#>", Binary::Json(Act::Follow(false)), OTHER),
+    ("#>>", Binary::Json(Act::Follow(true)), OTHER),
+    ("?", Binary::Json(Act::Has), OTHER),
+    ("?|", Binary::Json(Act::HasSome(false)), OTHER),
+    ("?&", Binary::Json(Act::HasSome(true)), OTHER),
+    ("#-", Binary::Json(Act::RemoveAt), OTHER),
     ("+", Binary::Math(Math::Plus), ADD),
     ("-", Binary::Math(Math::Minus), ADD),
     ("*", Binary::Math(Math::Times), MULTIPLY),
@@ -111,7 +124,7 @@ const OBJECTS: &str = "access method|aggregate|cast|collation|constraint trigger
     default conversion|domain|event trigger|extension|foreign|function|global temp|global temporary|group|language|\
     local temp|local temporary|materialized view|operator|or replace|owned|policy|procedural language|procedure|\
     publication|recursive view|role|routine|rule|server|statistics|subscription|temp|temporary|\
-    text search|transform|trigger|trusted|type|user|view";
+    text search|transform|trigger|trusted|type|user";
 
 /// What a sequence can be told
 const COUNTING: &str = "as|cache|cycle|increment by|increment|maxvalue|minvalue|no cycle|no maxvalue|no minvalue|\
@@ -127,22 +140,22 @@ const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
     with (|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json_array (|\
+const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
-    json_value (|localtime|merge_action (|normalize (|operator (|row (|some (|\
+    json_value (|merge_action (|normalize (|operator (|row (|some (|\
     system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
     xmlserialize (";
 
 /// Functions without brackets. `current_schema` takes both.
 pub(super) const BARE: &str =
-    "current_date|current_timestamp|localtimestamp|current_catalog|current_schema|current_user|session_user";
+    "current_date|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_user|session_user";
 
 const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
-    inet|int4multirange|int4range|int8multirange|int8range|json|jsonb|jsonpath|line|lseg|\
+    inet|int4multirange|int4range|int8multirange|int8range|jsonpath|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|numrange|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
-    regprocedure|tid|time|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
-    tsvector|txid_snapshot|varbit|xid|xid8|xml";
+    regprocedure|tid|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
+    tsvector|txid_snapshot|varbit|void|xid|xid8|xml";
 
 /// The fields that an interval can have
 const SPANS: &str = "year to month|day to hour|day to minute|day to second|hour to minute|hour to second|\
@@ -243,6 +256,11 @@ pub fn asks_sequence(function: &str) -> bool {
     matches!(function, "currval" | "nextval" | "setval")
 }
 
+/// Whether a function takes advisory locks or gives them back
+pub fn asks_lock(function: &str) -> bool {
+    function.contains("_advisory_")
+}
+
 /// The name of a relation in another text, as in `nextval('public."Numbers"')`, which stands at this place
 pub fn relation_name(text: &str, at: usize) -> Result<Name, Error> {
     match &names_in(text).ok_or_else(|| Error::new("42602", "invalid name syntax").at(at))?[..] {
@@ -288,13 +306,15 @@ struct Parser<'a> {
     height: usize,
     /// Whether a sequence counts for the query that was read last
     counts: bool,
+    /// Whether that has to do with advisory locks
+    locks: bool,
 }
 
 /// Words and names
 impl<'a> Parser<'a> {
     fn new(sql: &'a str) -> Parser<'a> {
         let (words, bad) = words(sql);
-        Parser { sql, database: "", words, bad, next: 0, depth: 0, height: 0, counts: false }
+        Parser { sql, database: "", words, bad, next: 0, depth: 0, height: 0, counts: false, locks: false }
     }
 
     /// The word that far ahead, which is the end for whoever looks too far
@@ -508,8 +528,8 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
-            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter database|\
-            truncate",
+            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|\
+            alter database|truncate",
         );
         match first {
             Some("with") => {
@@ -533,7 +553,9 @@ impl Parser<'_> {
             }
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
-            Some("alter table" | "alter index" | "alter sequence") => self.alter().map(Statement::AlterTable),
+            Some("alter table" | "alter index" | "alter sequence" | "alter view") => {
+                self.alter().map(Statement::AlterTable)
+            }
             Some("alter database") => self.alter_database(),
             Some("truncate") => self.truncate(),
             Some("set") => self.set(),
@@ -760,9 +782,9 @@ impl Parser<'_> {
     }
 
     fn whole_query_with(&mut self, with: With, at: usize) -> Parsed<Box<Select>> {
-        self.counts = false;
+        (self.counts, self.locks) = (false, false);
         let select = self.select_with(with, at)?;
-        Ok(Box::new(Select { counts: self.counts, ..select }))
+        Ok(Box::new(Select { counts: self.counts, locks: self.locks, ..select }))
     }
 
     /// What can stand behind EXPLAIN and PREPARE
@@ -813,6 +835,10 @@ impl Parser<'_> {
             let (name, options) = (self.table()?, self.counting(Vec::new())?);
             return Ok(Statement::CreateSequence(CreateSequence { name, if_not_exists, options }));
         }
+        let replaces = self.eat("or replace view");
+        if replaces || self.eat("view") {
+            return self.create_view(replaces).map(Statement::CreateView);
+        }
         let unique = self.eat("unique");
         if self.eat("index") {
             return self.create_index(unique).map(Statement::CreateIndex);
@@ -821,6 +847,18 @@ impl Parser<'_> {
             return self.create_schema();
         }
         self.without(OBJECTS).and(Err(self.unexpected()))
+    }
+
+    fn create_view(&mut self, replaces: bool) -> Parsed<CreateView> {
+        let name = self.table()?;
+        let columns = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
+        if self.is("with") {
+            return self.refuse("CREATE VIEW with an option");
+        }
+        self.expect("as")?;
+        let select = self.whole_query()?;
+        self.without("with cascaded check option|with check option|with local check option")?;
+        Ok(CreateView { name, replaces, columns, select })
     }
 
     fn create_schema(&mut self) -> Parsed<Statement> {
@@ -881,7 +919,7 @@ impl Parser<'_> {
         if self.eat("database") {
             return self.drop_database();
         }
-        let Some(what) = self.phrase("table|index|schema|sequence") else {
+        let Some(what) = self.phrase("table|index|schema|sequence|view") else {
             return self.without(OBJECTS).and(Err(self.unexpected()));
         };
         self.eat(what);
@@ -1061,15 +1099,19 @@ impl Parser<'_> {
 
     fn alter(&mut self) -> Parsed<AlterTable> {
         self.expect("alter")?;
-        let what = self.phrase("table|index|sequence").ok_or_else(|| self.unexpected())?;
+        let what = self.phrase("table|index|sequence|view").ok_or_else(|| self.unexpected())?;
         self.eat(what);
         let if_exists = self.eat("if exists");
         let name = self.only_table()?;
         let actions = match what {
-            "table" if self.eat("rename") => vec![self.rename()?],
+            "table" | "view" if self.eat("rename") => vec![self.rename()?],
             _ if self.eat("rename to") => vec![Action::Rename(self.name()?)],
             "index" => return self.refuse("ALTER INDEX with anything but RENAME TO"),
-            "sequence" if self.is("owner") => vec![self.new_owner()?],
+            "sequence" | "view" if self.is("owner") => vec![self.new_owner()?],
+            "view" if self.is("alter|reset|set") => {
+                return self.refuse("ALTER VIEW with anything but RENAME and OWNER TO");
+            }
+            "view" => return Err(self.unexpected()),
             "sequence" => match self.counting(Vec::new())? {
                 options if options.is_empty() => return self.without(ACTIONS).and(Err(self.unexpected())),
                 options => vec![Action::Count(options)],
@@ -1139,11 +1181,8 @@ impl Parser<'_> {
             self.eat("column");
             let if_exists = self.eat("if exists");
             let (name, cascades) = (self.name()?, self.cascades());
-            // Nothing outside of a table can depend on a constraint yet.
-            return Ok(match is_constraint {
-                true => Action::DropConstraint(name, if_exists),
-                false => Action::DropColumn(name, if_exists, cascades),
-            });
+            let action = if is_constraint { Action::DropConstraint } else { Action::DropColumn };
+            return Ok(action(name, if_exists, cascades));
         }
         if self.is("owner") {
             return self.new_owner();
@@ -1346,8 +1385,8 @@ impl Parser<'_> {
             }
             return stop(Error::new("42704", format!("type \"{shown}\" does not exist")).at(at));
         };
-        if is_word && name == "timestamp" {
-            return self.timestamp();
+        if is_word && (name == "time" || name == "timestamp") {
+            return self.time(kind);
         }
         if kind == Type::Interval && (self.is("(") || self.is(SPANS)) {
             return self.refuse("an interval type with fields or digits");
@@ -1355,7 +1394,7 @@ impl Parser<'_> {
         if !self.is("(") {
             return Ok(if kind == Type::Char(None) && name != "bpchar" { Type::Char(Some(1)) } else { kind });
         }
-        if kind == TIMESTAMP || kind == TIMESTAMPTZ {
+        if [TIME, TIMESTAMP, TIMESTAMPTZ].contains(&kind) {
             return Ok(kind.keeping(self.places()?));
         }
         if kind == NUMERIC {
@@ -1368,7 +1407,7 @@ impl Parser<'_> {
         if kind != of(None) {
             return match name {
                 // These are words of PostgreSQL's grammar, which has no place for one behind them.
-                "bigint" | "boolean" | "int" | "integer" | "real" | "smallint" => Err(self.unexpected()),
+                "bigint" | "boolean" | "int" | "integer" | "json" | "real" | "smallint" => Err(self.unexpected()),
                 long if long.contains(' ') => Err(self.unexpected()),
                 _ => stop(Error::new("42601", format!("type modifier is not allowed for type \"{name}\"")).at(at)),
             };
@@ -1388,14 +1427,17 @@ impl Parser<'_> {
         stop(Error::new("22023", format!("length for type {what} {wrong}")).at(at))
     }
 
-    /// What can stand behind the word `timestamp`
-    fn timestamp(&mut self) -> Parsed<Type> {
+    /// What can stand behind the words `time` and `timestamp`
+    fn time(&mut self, mut kind: Type) -> Parsed<Type> {
         let places = if self.is("(") { Some(self.places()?) } else { None };
+        if kind == TIME && self.is("with time zone") {
+            return self.refuse("a time with a time zone");
+        }
         if self.eat("with time zone") {
-            return Ok(Type::Timestamptz(places));
+            kind = TIMESTAMPTZ;
         }
         self.eat("without time zone");
-        Ok(Type::Timestamp(places))
+        Ok(places.map_or(kind, |places| kind.keeping(places)))
     }
 
     /// `(3)`, for a time that keeps so many digits of a second
@@ -1710,22 +1752,44 @@ impl Parser<'_> {
     /// Something in FROM with its alias
     fn named_source(&mut self, from: From) -> Parsed<Source> {
         self.without("tablesample")?;
-        if matches!(from, From::Call(..)) && self.is("as (") {
-            return self.refuse("a list of columns with types");
+        if let From::Call(call, is_counted) = from {
+            return self.named_call(call, is_counted);
         }
         let alias = self.alias()?;
-        let (is_call, is_list) = (matches!(from, From::Call(..)), alias.is_some() && self.is("("));
-        let one = |parser: &mut Self| {
-            let name = parser.name()?;
-            if is_call && !parser.is(",|)") { parser.refuse("a list of columns with types") } else { Ok(name) }
-        };
-        let columns = if is_list { self.tuple(one)? } else { Vec::new() };
+        let columns = if alias.is_some() && self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
         Ok(Source { from, alias, columns })
+    }
+
+    /// The same behind a call, where the columns can have types: `AS t (a, b)`, `AS t (a int, b text)`, `AS (a int)`
+    fn named_call(&mut self, call: Box<Call>, is_counted: bool) -> Parsed<Source> {
+        let has_types = self.is("as (") && self.eat("as");
+        let alias = if has_types { None } else { self.alias()? };
+        let (mut columns, mut kinds, mut is_first) = (Vec::new(), Vec::new(), true);
+        if self.is("(") && (alias.is_some() || has_types) {
+            columns = self.tuple(|parser| {
+                let name = parser.name()?;
+                // The first column says whether they have types.
+                if has_types || !kinds.is_empty() || mem::take(&mut is_first) && !parser.is(",|)") {
+                    kinds.push(parser.kind()?);
+                }
+                Ok(name)
+            })?;
+        }
+        if kinds.is_empty() {
+            return Ok(Source { from: From::Call(call, is_counted), alias, columns });
+        }
+        if is_counted {
+            let message = "WITH ORDINALITY cannot be used with a column definition list";
+            let hint = "Put the column definition list inside ROWS FROM().";
+            return Err(Error::new("42601", message).hint(hint).at(columns[0].at).into());
+        }
+        let from = From::Record(call, columns.into_iter().zip(kinds).collect());
+        Ok(Source { from, alias, columns: Vec::new() })
     }
 
     /// A call in FROM. An expression that only begins like one can't stand there.
     fn called(&mut self) -> Parsed<Box<Call>> {
-        if self.is("cast (|current_timestamp (|localtimestamp (") {
+        if self.is("cast (|current_timestamp (|localtime (|localtimestamp (") {
             return self.refuse("CAST in FROM");
         }
         let start = self.next;
@@ -1955,8 +2019,7 @@ impl Parser<'_> {
                 return Err(self.unexpected());
             }
             left = self.operator(left, level)?;
-            let open =
-                matches!(left.node, Node::Binary(..) | Node::Between(..) | Node::Like(..) | Node::IsDistinct(..));
+            let open = matches!(left.node, Node::Binary(..) | Node::Between(..) | Node::IsDistinct(..));
             once = if open && (IS..=MATCH).contains(&level) { level } else { 0 };
         }
     }
@@ -1969,28 +2032,25 @@ impl Parser<'_> {
     }
 
     fn next_operator(&self) -> Option<&'static (&'static str, Binary, u8)> {
-        let word = self.sign().0;
-        OPERATORS.iter().find(|entry| entry.0 == word.text && word.kind != Kind::Quoted)
+        let (word, size) = self.sign();
+        // A text or a name in quotes is none, whatever stands in it, and only signs have a long form.
+        let is_one = word.kind == Kind::Sign || word.kind == Kind::Word && size == 1;
+        OPERATORS.iter().find(|entry| is_one && entry.0 == word.text)
     }
 
     /// How tightly the operator that comes next binds, or 0 if there is none
     fn level(&self) -> Parsed<u8> {
-        let (word, size) = self.sign();
-        let is_like = word.kind == Kind::Sign && matches!(&word.text[..], "~~" | "~~*" | "!~~" | "!~~*");
-        match self.next_operator() {
+        if let Some(entry) = self.next_operator() {
             // In the long form, all of them bind alike.
-            Some(entry) if size == 1 => return Ok(entry.2),
-            None if !is_like => {}
-            _ => return Ok(OTHER),
+            return Ok(if self.sign().1 == 1 { entry.2 } else { OTHER });
         }
         self.without("operator (|overlaps|similar to|not similar to")?;
-        let others = "::|collate|at time zone|at local|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|\
+        let others = "::|collate|at time zone|at local|is|isnull|notnull|between|in|like|ilike|\
             not between|not in|not like|not ilike";
         Ok(match self.phrase(others) {
             Some("::") => CAST,
             Some("collate") => COLLATE,
             Some("at time zone" | "at local") => ZONE,
-            Some("~~" | "~~*" | "!~~" | "!~~*") => OTHER,
             Some("is" | "isnull" | "notnull") => IS,
             Some(_) => MATCH,
             None => 0,
@@ -2006,7 +2066,6 @@ impl Parser<'_> {
             CAST => self.cast_behind(left),
             ZONE => self.zone_behind(left),
             COLLATE => self.collate(left),
-            OTHER if self.next_operator().is_none() => self.like_sign(left),
             _ => self.binary(left, level),
         }
     }
@@ -2151,16 +2210,7 @@ impl Parser<'_> {
             let args = vec![pattern, self.operators(MATCH + 1)?];
             pattern = self.function(Name::special("like_escape", at), args)?;
         }
-        Ok(Node::Like(left, Box::new(pattern), not, any_case))
-    }
-
-    /// `a ~~ b`, which is `a LIKE b` as a dump has it. With a `!` it is NOT LIKE, and with a `*` it is ILIKE.
-    fn like_sign(&mut self, left: Expr) -> Parsed<Expr> {
-        let (at, (word, size)) = (self.at(), self.sign());
-        let (not, any_case) = (word.text.starts_with('!'), word.text.ends_with('*'));
-        self.next += size;
-        let pattern = Box::new(self.operators(OTHER + 1)?);
-        self.node(at, Node::Like(Box::new(left), pattern, not, any_case))
+        Ok(Node::Binary(Binary::Like(not, any_case), left, Box::new(pattern)))
     }
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.
@@ -2449,6 +2499,7 @@ impl Parser<'_> {
         let name = self.take_name(Class::Reserved)?;
         let kind = match &name.text[..] {
             "current_timestamp" if self.is("(") => TIMESTAMPTZ,
+            "localtime" if self.is("(") => TIME,
             "localtimestamp" if self.is("(") => TIMESTAMP,
             _ => return self.function(name, Vec::new()),
         };
@@ -2557,6 +2608,23 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// The name in front of an argument, if there is one. Then all that follow have one.
+    fn argument_name(&mut self, names: &mut Vec<Name>) -> Parsed<()> {
+        let at = self.at();
+        if self.is_sign(1, "=>") || self.is_sign(1, ":=") {
+            let name = self.name()?;
+            self.next += 1;
+            if names.iter().any(|other| other.text == name.text) {
+                let message = format!("argument name \"{}\" used more than once", name.text);
+                return stop(Error::new("42601", message).at(at));
+            }
+            names.push(name);
+        } else if !names.is_empty() {
+            return stop(Error::new("42601", "positional argument cannot follow named argument").at(at));
+        }
+        Ok(())
+    }
+
     fn call(&mut self, name: Name) -> Parsed<Expr> {
         let at = name.at;
         let mut call = Box::new(Call::new(name, Vec::new()));
@@ -2568,7 +2636,7 @@ impl Parser<'_> {
             if !call.distinct {
                 self.eat("all");
             }
-            call.args = self.list(Self::expr)?;
+            call.args = self.list(|parser| parser.argument_name(&mut call.names).and_then(|()| parser.expr()))?;
             if call.args.len() == 1 && call.name.schema.is_none() && self.is("for|from|placing") {
                 match &call.name.text[..] {
                     "substring" => self.span(&mut call.args)?,
@@ -2591,6 +2659,7 @@ impl Parser<'_> {
         }
         self.without("over")?;
         self.counts |= matches!(&call.name.text[..], "nextval" | "setval");
+        self.locks |= asks_lock(&call.name.text);
         self.node(at, Node::Call(call))
     }
 }

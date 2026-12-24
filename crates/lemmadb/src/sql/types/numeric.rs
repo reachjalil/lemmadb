@@ -64,6 +64,17 @@ pub fn bare(kept: &[u8]) -> &[u8] {
     &kept[..kept.len().saturating_sub(2)]
 }
 
+/// How many bytes belong to the number at the front of these, which has to be a finite one. Other things can follow it.
+pub fn size(bytes: &[u8]) -> Option<usize> {
+    // The lowest bit of a group says whether another one follows, and below 0 it is turned round.
+    let last = match bytes.first()? {
+        2 => return Some(1),
+        sign => u8::from(*sign == 1),
+    };
+    let groups: &[[u8; 2]] = bytes.get(3..)?.as_chunks().0;
+    Some(5 + 2 * groups.iter().position(|group| group[1] % 2 == last)?)
+}
+
 /// The number that is kept as these bytes. A `numeric(p, s)` says how many digits it shows behind the point.
 pub fn read(kept: &[u8], places: Option<i32>) -> Numeric {
     let (key, end) = kept.split_at(if places.is_some() { kept.len() } else { bare(kept).len() });

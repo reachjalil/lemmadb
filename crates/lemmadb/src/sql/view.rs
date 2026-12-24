@@ -1,0 +1,379 @@
+//! Views: queries with a name, which FROM reads like tables.
+//!
+//! PostgreSQL settles what the names in a view mean when it is made, whatever becomes of the tables later. Here the
+//! catalog keeps its text, and each statement settles the names again. So the text says of each relation which columns it
+//! had, as in `FROM public.city AS city (id, name)`, and nobody sees the others there. With that a `*` goes on to mean the
+//! same after a table has got a new column, and so does `name` after that column is called `title`.
+
+use super::ast::{CreateView, Expr, From, Item, Join, Name, Node, Part, Select, Source};
+use super::bind::{self, is_aggregate};
+use super::catalog::{SCHEMA, Table, number_at, row_named, sort_of};
+use super::define::{self, Entries, is_not, named_columns, put_literal, unplaced};
+use super::eval::internal;
+use super::parse::{asks_lock, asks_sequence};
+use super::run::{Work, failure};
+use super::select::{Query, bind};
+use crate::{Answer, Column, Error};
+use lemmadb_core::lemma_core::Outcome;
+use std::cell::Cell;
+use std::mem;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// How many views a statement can read. If each one joins the one before with itself, there are soon too many.
+const MOST: usize = 10_000;
+
+/// What is known while views are read or made
+#[derive(Default)]
+pub struct Views {
+    /// Those that are being read, each of which reads the next one
+    open: Vec<String>,
+    /// How many have been read so far
+    count: usize,
+    /// While a new one is read, each relation in it: where its name stands, and what the text has to say there instead
+    entries: Option<Vec<(usize, Source)>>,
+    watch: Option<Watch>,
+}
+
+impl Views {
+    /// Whether the text that is being read is that of a view
+    pub fn is_reading(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    /// Whether it is that of a new view
+    pub fn is_making(&self) -> bool {
+        self.entries.is_some()
+    }
+
+    /// Whether a new view reads a relation under this name
+    pub fn has_met(&self, name: &str) -> bool {
+        let mut names = self.entries.iter().flatten().filter_map(|(_, source)| source.alias.as_ref());
+        names.any(|alias| alias.text == name)
+    }
+}
+
+/// Something that a view may use, and whether it does
+struct Watch {
+    relation: String,
+    part: Used,
+    is_used: Rc<Cell<bool>>,
+}
+
+/// What a view can use of a relation
+#[derive(Clone, Copy, PartialEq)]
+pub enum Used {
+    /// Anything, or nothing but its rows
+    Any,
+    /// The column at this place
+    Column(usize),
+    /// The primary key, on which the other columns depend if the view groups by it
+    Key,
+}
+
+/// Why nobody can write to a view with this query, in PostgreSQL's words. A simple view has no reason.
+fn unwritable(select: &Select) -> Option<String> {
+    let mut is_total = false;
+    for item in select.items.clone().iter_mut() {
+        let Item::Expr(expr, _) = item else { continue };
+        expr.each(&mut |part| is_total |= matches!(&part.node, Node::Call(call) if is_aggregate(&call.name.text)));
+    }
+    let is_simple = matches!(&select.from[..], [Join { source: Source { from: From::Table(_), .. }, .. }]);
+    let reasons = [
+        (select.distinct || !select.distinct_on.is_empty(), "containing DISTINCT"),
+        (!select.group.is_empty(), "containing GROUP BY"),
+        (select.having.is_some(), "containing HAVING"),
+        (select.is_set(), "containing UNION, INTERSECT, or EXCEPT"),
+        (!select.with.queries.is_empty(), "containing WITH"),
+        (select.limit.is_some() || select.offset.is_some(), "containing LIMIT or OFFSET"),
+        (is_total, "that return aggregate functions"),
+        (!is_simple, "that do not select from a single table or view"),
+    ];
+    let found = reasons.iter().find(|(is_so, _)| *is_so);
+    found.map(|(_, what)| format!("Views {what} are not automatically updatable."))
+}
+
+/// Whether a view has this relation in FROM
+fn reads(view: &Table, relation: &str) -> bool {
+    let mut found = false;
+    let mut show = |part: Part| {
+        if let Part::Source(Source { from: From::Table(name), .. }) = part {
+            found |= name.is_in("public") && name.text == relation;
+        }
+    };
+    view.view.clone().iter_mut().for_each(|select| select.each(&mut show));
+    found
+}
+
+/// CREATE OR REPLACE can only add columns at the end.
+fn check_columns(old: &[Column], new: &[Column]) -> Result<(), Error> {
+    let wrong = |message: String| Err(Error::new("42P16", message));
+    if new.len() < old.len() {
+        return wrong("cannot drop columns from view".to_string());
+    }
+    for (old, new) in old.iter().zip(new) {
+        if old.name != new.name {
+            let what = format!("cannot change name of view column \"{}\" to \"{}\"", old.name, new.name);
+            let hint = "Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.";
+            return wrong(what).map_err(|error: Error| error.hint(hint));
+        }
+        if old.kind != new.kind {
+            let kinds = format!("from {} to {}", old.kind, new.kind);
+            return wrong(format!("cannot change data type of view column \"{}\" {kinds}", old.name));
+        }
+    }
+    Ok(())
+}
+
+/// Views that are read
+impl Work<'_> {
+    /// The query of a view. It knows nothing of the statement that reads it.
+    pub fn open(&mut self, view: &Table) -> Result<Query, Error> {
+        let context = &mut self.context;
+        let around = (mem::take(&mut context.around), mem::take(&mut context.with), context.outside, context.barred);
+        (context.outside, context.barred) = (0, (0, ""));
+        let making = (context.rewritten.take(), context.views.entries.take(), context.views.watch.take());
+        let query = self.read_view(view);
+        let context = &mut self.context;
+        (context.around, context.with, context.outside, context.barred) = around;
+        (context.rewritten, context.views.entries, context.views.watch) = making;
+        query
+    }
+
+    fn read_view(&mut self, view: &Table) -> Result<Query, Error> {
+        self.limits.check()?;
+        self.check_stack()?;
+        let views = &mut self.context.views;
+        let select = view.view.as_ref().ok_or_else(|| internal("a view has no query"))?;
+        if views.open.contains(&view.name) {
+            let message = format!("infinite recursion detected in rules for relation \"{}\"", view.name);
+            return Err(Error::new("42P17", message));
+        }
+        views.count += 1;
+        if views.count > MOST {
+            return Err(Error::unsupported(format!("a statement that reads more than {MOST} views")));
+        }
+        views.open.push(view.name.clone());
+        let query = bind(self, select, false);
+        self.context.views.open.pop();
+        let mut query = query.map_err(unplaced)?.0;
+        query.columns.iter_mut().zip(&view.columns).for_each(|(column, own)| column.name.clone_from(&own.name.text));
+        Ok(query)
+    }
+
+    /// Does what views need with a relation in FROM, whose columns have so many names in the text. Nobody changes those of a
+    /// table in PostgreSQL's catalog, so there are none.
+    pub fn meet_views(&mut self, name: &Name, schema: &str, source: &mut bind::Source, names: usize) {
+        let (views, is_public) = (&mut self.context.views, schema == "public");
+        if views.is_reading() && is_public {
+            source.columns.truncate(names);
+        }
+        if let Some(entries) = &mut views.entries {
+            let columns =
+                source.columns.iter().filter(|_| is_public).map(|column| Name::new(&column.name, 0)).collect();
+            let alias = Some(Name::new(&source.name, 0));
+            let from = From::Table(Name { schema: Some(schema.to_string()), ..name.clone() });
+            entries.push((name.at, Source { from, alias, columns }));
+        }
+        let Some(watch) = views.watch.as_ref().filter(|it| is_public && it.relation == name.text) else { return };
+        match watch.part {
+            Used::Column(at) if at < source.columns.len() => {
+                source.columns[at].is_used = Some(watch.is_used.clone());
+            }
+            Used::Key => source.key.clear(),
+            _ => {}
+        }
+    }
+
+    /// Gives the columns of a view their types, which only its query knows.
+    pub fn settle_view(&mut self, view: &mut Arc<Table>) -> Result<(), Error> {
+        if view.view.is_some() {
+            // Another one may be open, and even the same.
+            let views = mem::take(&mut self.context.views);
+            let query = self.only_named(|work| work.open(view));
+            self.context.views = views;
+            let columns = &mut Arc::make_mut(view).columns;
+            columns.iter_mut().zip(query?.columns).for_each(|(column, known)| column.kind = known.kind);
+        }
+        Ok(())
+    }
+
+    /// The error for a statement that writes to a view. PostgreSQL does it for a simple one.
+    pub fn cannot_write(&mut self, name: &Name, view: &Arc<Table>, what: &str) -> Error {
+        let mut view = view.clone();
+        for _ in 0..MOST {
+            let Some(select) = &view.view else { break };
+            if let Some(reason) = unwritable(select) {
+                return Error::new("55000", format!("cannot {what} view \"{}\"", view.name)).detail(reason);
+            }
+            let [Join { source: Source { from: From::Table(inner), .. }, .. }] = &select.from[..] else { break };
+            match self.table(inner) {
+                Ok(inner) => view = inner,
+                Err(error) => return unplaced(error),
+            }
+        }
+        let hint = format!("The view reads \"{}\". Write to that table.", view.name);
+        Error::unsupported("INSERT, UPDATE or DELETE on a view").hint(hint).at(name.at)
+    }
+}
+
+/// Views that are made, changed and dropped
+impl Work<'_> {
+    /// Settles names without running a subquery, as for a statement that is only prepared.
+    fn only_named<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let values = self.context.values.take();
+        let found = read(self);
+        self.context.values = values;
+        found
+    }
+
+    pub fn create_view(&mut self, create: &CreateView) -> Result<Answer, Error> {
+        let (mut select, mut relations, mut refused) = (create.select.clone(), Vec::new(), None);
+        select.each(&mut |part| match part {
+            Part::Source(Source { from: From::Table(name), .. }) => relations.push(name.clone()),
+            Part::Expr(Expr { node: Node::Param(number), at }) => {
+                refused = Some(Error::new("42P02", format!("there is no parameter ${number}")).at(*at));
+            }
+            Part::Expr(Expr { node: Node::Call(call), at })
+                if asks_sequence(&call.name.text) || asks_lock(&call.name.text) =>
+            {
+                refused = Some(Error::unsupported(format!("{} in a view", call.name.text)).at(*at));
+            }
+            _ => {}
+        });
+        refused.map_or(Ok(()), Err)?;
+        // Until this transaction ends, nobody can change what it reads.
+        relations.iter().try_for_each(|name| self.claim(self.sought(name), false).map(|_| ()))?;
+        let mut columns = Vec::new();
+        self.context.views.entries = Some(Vec::new());
+        let read = |work: &mut Self| bind(work, &create.select, false).map(|(query, _)| columns = query.columns);
+        let rewritten = self.only_named(|work| work.rewritten(read));
+        let entries = self.context.views.entries.take().unwrap_or_default();
+        let rewritten = rewritten?;
+        select.each(&mut |part| match part {
+            Part::Expr(expr) => put_literal(expr, &rewritten),
+            Part::Source(source) => {
+                let From::Table(name) = &source.from else { return };
+                if let Some((_, entry)) = entries.iter().find(|(at, _)| *at == name.at) {
+                    *source = entry.clone();
+                }
+            }
+        });
+        let too_many = "CREATE VIEW specifies more column names than columns";
+        let (name, named) = (create.name.text.clone(), named_columns(&create.columns, &columns, too_many)?);
+        let mut view = Table { name, columns: named, view: Some(select), ..Table::default() };
+        define::check_columns(&view)?;
+        columns.iter_mut().zip(&view.columns).for_each(|(column, own)| column.name.clone_from(&own.name.text));
+        let old = if create.replaces { self.close(self.sought(&create.name))? } else { None };
+        let entries = match old {
+            Some((old, _)) if old.view.is_none() => {
+                return Err(Error { hint: None, ..is_not(&create.name.text, "view", "") });
+            }
+            Some((old, entries)) => {
+                check_columns(&self.only_named(|work| work.open(&old))?.columns, &columns)?;
+                view.number = old.number;
+                entries
+            }
+            None => {
+                self.is_there(&create.name, false)?;
+                self.make(&mut view)?;
+                Vec::new()
+            }
+        };
+        self.write_view(entries, &view, &columns)?;
+        self.tagged("CREATE VIEW")
+    }
+
+    /// Writes the definition of a view, which has to give these columns when it is read again.
+    fn write_view(&mut self, entries: Entries, view: &Table, columns: &[Column]) -> Result<(), Error> {
+        self.write_definition(entries, view)?;
+        let again = self.table(&Name::known(&view.name))?;
+        if self.only_named(|work| work.open(&again))?.columns == columns {
+            return Ok(());
+        }
+        Err(internal("a view would have other columns when it is read again"))
+    }
+
+    /// The views that read this relation themselves, the oldest first
+    fn readers(&mut self, relation: &str) -> Result<Vec<Arc<Table>>, Error> {
+        let mut views = self.relations("CREATE VIEW");
+        if self.transaction.repeatable {
+            // The relation may be all that a view reads which this transaction can't see.
+            let now = self.look(|db, xid| db.scan(xid, SCHEMA).unwrap_or_default());
+            let is_known =
+                |number| views.iter().any(|view| view.number == number) || self.transaction.made.contains(&number);
+            if now.iter().any(|(_, row)| sort_of(row) == "view" && !is_known(number_at(row, 3))) {
+                return Err(failure(Outcome::Conflict));
+            }
+        }
+        views.retain(|view| reads(view, relation));
+        views.sort_unstable_by_key(|view| view.number);
+        Ok(views)
+    }
+
+    fn uses(&mut self, view: &Table, relation: &str, part: Used) -> Result<bool, Error> {
+        if part == Used::Any {
+            return Ok(true);
+        }
+        let is_used = Rc::new(Cell::new(false));
+        self.context.views.watch = Some(Watch { relation: relation.to_string(), part, is_used: is_used.clone() });
+        let read = self.only_named(|work| work.read_view(view));
+        self.context.views.watch = None;
+        if part == Used::Key { Ok(read.is_err()) } else { read.map(|_| is_used.get()) }
+    }
+
+    /// Drops all views that rest on this part of a relation, which messages call `what`. Gives each with what it rests on.
+    pub fn drop_readers(&mut self, relation: &str, part: Used, what: &str) -> Result<Vec<(String, String)>, Error> {
+        self.check_stack()?;
+        let mut dropped = Vec::new();
+        for view in self.readers(relation)? {
+            // One that reads two of them can be gone by now.
+            let is_there = row_named(self.turn.view(), self.transaction.xid, &view.name).is_some();
+            if !is_there || !self.uses(&view, relation, part)? {
+                continue;
+            }
+            let Some((_, entries)) = self.close(&view.name)? else { continue };
+            self.transaction.made.push(view.number);
+            entries.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
+            let own = format!("view {}", self.described(&view.name));
+            dropped.push((own.clone(), what.to_string()));
+            dropped.extend(self.drop_readers(&view.name, Used::Any, &own)?);
+        }
+        Ok(dropped)
+    }
+
+    /// Refuses another type for a column that a view uses.
+    pub fn check_unread(&mut self, relation: &str, column: usize, name: &str) -> Result<(), Error> {
+        for view in self.readers(relation)? {
+            if self.uses(&view, relation, Used::Column(column))? {
+                let rule = format!("rule _RETURN on view {}", self.described(&view.name));
+                let error = Error::new("0A000", "cannot alter type of a column used by a view or rule");
+                return Err(error.detail(format!("{rule} depends on column \"{name}\"")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets the views that read a relation go on to read it, once it has another name or has lost the columns at these
+    /// places, which none of them uses.
+    pub fn keep_readers(&mut self, old: &str, new: &str, gone: &[usize]) -> Result<(), Error> {
+        for view in self.readers(old)? {
+            let Some((view, entries)) = self.close(&view.name)? else { continue };
+            let mut view = Table::clone(&view);
+            view.view.iter_mut().for_each(|select| {
+                select.each(&mut |part| {
+                    let Part::Source(source) = part else { return };
+                    match &mut source.from {
+                        From::Table(name) if name.is_in("public") && name.text == old => name.text = new.to_string(),
+                        _ => return,
+                    }
+                    let mut places = 0..;
+                    source.columns.retain(|_| places.next().is_none_or(|place| !gone.contains(&place)));
+                });
+            });
+            self.write_definition(entries, &view)?;
+        }
+        // Whatever this has forgotten, no view stops working without a word.
+        self.readers(new)?.iter().try_for_each(|view| self.only_named(|work| work.open(view)).map(|_| ()))
+    }
+}

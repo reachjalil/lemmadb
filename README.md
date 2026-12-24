@@ -33,7 +33,7 @@ SELECT * FROM account ORDER BY name;
 ```
 
 Ada has 70 and Bo has 30. If you stop before `COMMIT` on a fresh database, the balances stay at 100 and 0.
-LemmaDB runs on Linux and Mac as one file of about 3 MB, without a single dependency.
+LemmaDB runs on Linux and Mac as one file of less than 4 MB, without a single dependency.
 
 [![The engine writes four commits to its log. The log is cut at each byte in turn, and after every cut the two balances add up to what was committed.](docs/crash.gif)](https://lemmadb.com)
 
@@ -64,11 +64,11 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 
 | | |
 |---|---|
-| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, unique and multi-column indexes, primary keys, `CHECK`, identity columns, sequences, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
-| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `timestamp`, `timestamptz` |
+| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, advisory locks, unique and multi-column indexes, primary keys, `CHECK`, identity columns, sequences, views, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
+| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, and arrays of each of them |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
-| **Not yet** | Foreign keys, window functions, `json`, `SERIALIZABLE`, `information_schema` and parts of `pg_catalog` (so `\d` in `psql` and some ORMs' schema tools), passwords and TLS |
+| **Not yet** | Foreign keys, window functions, `SERIALIZABLE`, `information_schema` and parts of `pg_catalog` (so `\d city` in `psql` and some ORMs' schema tools), passwords and TLS |
 
 Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
@@ -137,7 +137,7 @@ Run `python3 site/scripts/parts.py --check` to check these numbers against the s
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 340 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 20,200 lines, and no proof covers those.
+about 23,300 lines, and no proof covers those.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets the same ones, except for
@@ -232,8 +232,8 @@ flowchart LR
 
 ## What comes next
 
-[ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of it that an agent can start on
-today. First come these three:
+[ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of work that an agent can start
+on today. First come these three:
 
 1. More of PostgreSQL's SQL.
 2. A proof about our own code that nobody hears of a commit before it is flushed to the disk. There is one about a

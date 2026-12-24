@@ -6,19 +6,22 @@
 use super::arrays::Act;
 use super::ast::Binary;
 use super::bind::now;
+use super::json;
+use super::locks::Hold;
 use super::print::quoted_name;
 use super::run::Work;
 use super::sequence::Ask;
 use super::settings::plain_encoding;
 use super::subquery::Sub;
-use super::sums::{md5, sha};
+use super::sums::{hash, md5, sha};
 use super::system::Fact;
 use super::text::{at_place, encoding, formatted, like_escape, quoted_text, simple_pattern, translate};
 use super::types::array::Array;
 use super::types::interval::Interval;
+use super::types::json::{Kept, Node, Part, write};
 use super::types::{
-    Math, NUMERIC, Style, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment, number_in,
-    numeric, to_float,
+    Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment,
+    number_in, numeric, since_epoch, to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -127,6 +130,14 @@ pub enum Op {
     Listed,
     /// On arrays with entries of this type
     Array(Act, Type),
+    /// On a JSON of this type
+    Json(json::Act, Type),
+    /// A value of this type as JSON
+    ToJson(Type),
+    /// What stands at a key of a JSON of the first type, as a value of the second one
+    OfJson(Type, Type),
+    /// What is put together from such texts, for one of the two types
+    Made(json::Shape, Type),
     Concat,
     Not,
     Compare(Binary),
@@ -155,6 +166,10 @@ pub enum Op {
     Age(Type),
     /// `justify_days`, `justify_hours`, or both
     Justify(bool, bool),
+    /// `make_date` and the others, which put a value of this type together from numbers
+    Make(Type),
+    /// `to_timestamp`, for so many seconds since 1970 began
+    Since,
     Join,
     Ascii,
     Chr,
@@ -219,10 +234,16 @@ pub enum Op {
     Count(Ask),
     /// What the catalog says about something
     System(Fact),
+    /// A function on an advisory lock
+    Lock(Hold),
+    /// `hashtext`
+    Hash,
     /// It gives the same for the whole statement, so `bind` puts the value in its place.
     Known,
     /// It gives many rows, so `select` reads them as it reads a table.
     Series,
+    /// So does this, with a time of this type in each and an interval between them.
+    Steps(Type),
     /// So does this, with a row for each entry of an array.
     Rows,
     /// PostgreSQL has it and LemmaDB doesn't yet. `bind` refuses it.
@@ -249,7 +270,8 @@ pub fn is_outer(part: &Exp) -> bool {
 
 /// Whether it gives another value each time, or changes something
 pub fn is_random(part: &Exp) -> bool {
-    matches!(part, Exp::Call(Op::Random | Op::RandomUuid | Op::Clock | Op::Configure | Op::Count(_), _))
+    use Op::{Clock, Configure, Count, Lock, Random, RandomUuid};
+    matches!(part, Exp::Call(Random | RandomUuid | Clock | Configure | Count(_) | Lock(_), _))
         || matches!(part, Exp::Sub(sub, _) if sub.is_random)
 }
 
@@ -298,8 +320,9 @@ impl Exp {
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
         // What these give goes by the settings that the session has when the statement runs, or by its definitions.
         let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval);
+        let has_now = |kind: Type| kind.is_time() || kind.plain() == TIME;
         let has_style = match op {
-            Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && to.each().is_time(),
+            Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
             Op::Moment(kind) | Op::Array(Act::Text, kind) => is_moment(kind),
             Op::System(_) => true,
             _ => false,
@@ -408,6 +431,7 @@ impl Op {
         }
         let value = match self {
             Op::Count(ask) => room.work.count(ask, values)?,
+            Op::Lock(hold) => room.work.hold(hold, values)?,
             Op::System(fact) => room.work.asked(fact, values)?,
             Op::Cast(from, to, _) if to.each().is_reg() => room.work.looked_up(&values[0], from, to)?,
             _ => self.apply(values, &room.work.limits, room.work.context.style.get())?,
@@ -430,7 +454,11 @@ impl Op {
             (Op::Format, [Text(format), values @ ..]) => Text(formatted(check_text(format)?, values)?.into()),
             (Op::Entry(how), [it, array]) if !is_null(array) => Set::new(Array::of(array).entries).has(how, it),
             (Op::Array(act, kind), _) => act.call(kind, args, style)?,
+            (Op::Made(shape, kind), _) => shape.call(kind, args)?,
             _ if args.iter().any(is_null) => Null,
+            (Op::Json(act, kind), _) => act.call(kind, args, limits)?,
+            (Op::ToJson(kind), [it]) => Text(write(kind, it, style).into()),
+            (Op::OfJson(kind, to), [Text(it), Text(key)]) => json::field(Part::of(kind, it)?, key, to, style)?,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,
@@ -450,9 +478,7 @@ impl Op {
                 let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
                 kind.fits(Int(from_float(float::call(math, to_float(*a), other)?)))?
             }
-            (Op::Math(math, kind), [a, more @ ..])
-                if kind == Type::Interval || kind.is_time() && kind != Type::Date =>
-            {
+            (Op::Math(math, kind @ (Type::Interval | TIME | TIMESTAMP | TIMESTAMPTZ)), [a, more @ ..]) => {
                 kind.on_times(math, a, more.first().unwrap_or(&Null), style.zone)?
             }
             (Op::Age(kind), [Int(from)]) => {
@@ -461,6 +487,16 @@ impl Op {
             }
             (Op::Age(kind), [Int(to), Int(from)]) => kind.age(*to, *from, style.zone)?.keep(),
             (Op::Justify(days, hours), [it]) => Interval::of(it).justified(days, hours)?.keep(),
+            (Op::Make(kind), _) => {
+                let number = |it: &Value| if let Int(number) = it { *number } else { 0 };
+                let numbers: Vec<i64> = args.iter().map(number).collect();
+                if kind == Type::Interval {
+                    Interval::made(&numbers)?.keep()
+                } else {
+                    kind.fits(Int(kind.made(&numbers, style.zone)?))?
+                }
+            }
+            (Op::Since, [Int(seconds)]) => Int(since_epoch(to_float(*seconds))?),
             (Op::Math(math, kind), [Int(a), more @ ..]) => {
                 on_integers(math, kind, *a, if let [Int(b)] = more { *b } else { 0 })?
             }
@@ -519,6 +555,7 @@ impl Op {
             (Op::Hex(Type::Int4), [Int(it)]) => Text(format!("{:x}", *it as i32).into()),
             (Op::Hex(_), [Int(it)]) => Text(format!("{it:x}").into()),
             (Op::Md5, [Text(bytes)]) => Text(hex(&md5(bytes)).into()),
+            (Op::Hash, [Text(bytes)]) => Int(hash(bytes).into()),
             (Op::Sha(bits), [Text(bytes)]) => Text(sha(bits, bytes)),
             (Op::Encode, [Text(bytes), Text(name)]) => Text(encoding(check_text(name)?)?.1(bytes)?.into()),
             (Op::Convert, [Text(bytes), Text(name)]) => {
@@ -818,6 +855,8 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         // The blanks at the end of a char(n) only stay in another one, and where something else is read from it.
         (Value::Text(_), ..) if from.is_text() && to.is_text() && to != Type::Char(None) => text(from.bare(value)),
         _ if to.is_text() => text(Value::Text(from.print_in(value, style).unwrap_or_default().into())),
+        (_, Type::Json, _) | (_, _, Type::Json) => to.parse(&from.print(value).unwrap_or_default()),
+        (Value::Text(kept), Type::Jsonb, _) => from_json(kept, to, asked, style),
         (Value::Text(_), ..) if from.is_text() => to.parse_in(&from.print(value).unwrap_or_default(), style),
         (Value::Text(kept), ..) if from.is_reg() => cast(&Value::Int(number_in(kept).into()), Oid, to, asked, style),
         // These two have the same bits, so a negative integer is another name of a large oid.
@@ -837,10 +876,27 @@ fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Resul
         }
         (Value::Int(it), _, Float4) => Ok(Value::Int(from_float((*it as f32).into()))),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
+        _ if from.plain() != to.plain() && [from.plain(), to.plain()].contains(&TIME) => {
+            to.fits(from.turn_clock(to, value, style.zone)?)
+        }
         (Value::Int(it), ..) if from.is_time() => to.fits(Value::Int(from.turn(to, *it, style.zone)?)),
         (Value::Int(it), ..) => to.fits(Value::Int(*it)),
         _ => Err(internal("a value can't be cast")),
     }
+}
+
+/// A `jsonb` that is a number, true or false as a value of another type. A null in it is a NULL.
+fn from_json(kept: &[u8], to: Type, asked: bool, style: Style) -> Result<Value, Error> {
+    let sort = match (Kept::of(kept).step(), to) {
+        (Some(Node::Null) | None, _) => return Ok(Value::Null),
+        (Some(Node::Bool(is)), Type::Bool) => return Ok(Value::Flag(is)),
+        (Some(Node::Number(key, places)), _) if to != Type::Bool => {
+            return cast(&numeric::read(key, Some(places)).keep(), NUMERIC, to, asked, style);
+        }
+        (Some(Node::Number(..)), _) => "numeric",
+        (Some(node), _) => node.sort(),
+    };
+    Err(Error::new("22023", format!("cannot cast jsonb {sort} to type {}", to.name())))
 }
 
 /// The nearest integer, and the even one if two are as near. `None` if 64 bits have no room for it.

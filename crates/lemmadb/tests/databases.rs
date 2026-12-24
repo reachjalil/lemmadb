@@ -278,7 +278,12 @@ fn every_use_counts() {
 /// Whatever has a name of its own can be the first thing in a new folder.
 #[test]
 fn whatever_is_made_first_gives_a_database_its_name() {
-    for sql in ["CREATE TABLE a (id int)", "CREATE TABLE a AS SELECT 1 AS id", "CREATE SEQUENCE a"] {
+    for sql in [
+        "CREATE TABLE a (id int)",
+        "CREATE TABLE a AS SELECT 1 AS id",
+        "CREATE SEQUENCE a",
+        "CREATE VIEW a AS SELECT 1 AS id",
+    ] {
         let folder = place("first thing");
         let server = Server::start(&folder);
         let (mut shop, mut test) = (server.connect("shop"), server.connect("test"));
@@ -294,7 +299,7 @@ fn whatever_is_made_first_gives_a_database_its_name() {
 #[test]
 fn an_older_database_is_not_taken_apart_under_its_first_name() {
     let folder = place("older");
-    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket";
+    let others = "CREATE INDEX item_name ON item (name); CREATE SEQUENCE ticket; CREATE VIEW one AS SELECT 1 AS id";
     shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp'); {others}"));
     let server = Server::start(&folder);
     let mut test = server.connect("shop_test");
@@ -309,6 +314,9 @@ fn an_older_database_is_not_taken_apart_under_its_first_name() {
         "CREATE INDEX ON item (id)",
         "ALTER SEQUENCE ticket RESTART",
         "DROP SEQUENCE ticket",
+        "ALTER VIEW one RENAME TO two",
+        "CREATE OR REPLACE VIEW one AS SELECT 2 AS id",
+        "DROP VIEW one",
     ] {
         let said = test.ask(sql);
         assert!(said.ends_with(&unclear("shop_test")), "{sql}: {said}");
@@ -395,10 +403,10 @@ fn options_that_are_not_true_are_refused() {
     assert_eq!(boss.ask("CREATE DATABASE other OWNER me ENCODING 'UTF8'"), "CREATE DATABASE");
 }
 
-/// A crash can leave a folder without a log, and somebody can delete one. Neither is a database, and nobody gets into
-/// another one by its name.
+/// A crash can leave a folder without a log, which is no database yet. If somebody has deleted the log of one, whoever
+/// wants it hears of that. Neither name leads into another database.
 #[test]
-fn a_folder_without_a_log_is_no_database() {
+fn a_lost_log_is_no_new_database() {
     let folder = place("left");
     for name in ["shop", "early"] {
         fs::create_dir_all(folder.join("databases").join(name)).unwrap();
@@ -414,11 +422,22 @@ fn a_folder_without_a_log_is_no_database() {
     let lost = "a database was in this folder, so its log is lost";
     fs::remove_file(folder.join("databases/shop/log")).unwrap();
     let server = Server::start(&folder);
-    assert_eq!(server.refusal("shop"), no("shop"));
-    assert_eq!(server.connect("first").ask(TABLE), "CREATE TABLE");
-    assert_eq!([server.refusal("shop"), server.refusal("early")], [no("shop"), no("early")]);
+    assert!(server.refusal("shop").contains(lost), "{}", server.refusal("shop"));
+    let mut first = server.connect("first");
+    assert_eq!(first.ask(TABLE), "CREATE TABLE");
+    assert!(server.refusal("shop").contains(lost), "{}", server.refusal("shop"));
+    assert_eq!(server.refusal("early"), no("early"));
     assert_eq!(server.connect("postgres").ask(TABLE), "CREATE TABLE");
-    assert!(server.connect("first").ask("CREATE DATABASE shop").contains(lost));
+    // Its name stays taken until somebody drops what is left of it.
+    let list = "SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname";
+    assert_eq!(first.ask(list), "first\npostgres\nshop\nSELECT 3");
+    for sql in ["CREATE DATABASE shop", "ALTER DATABASE postgres RENAME TO shop"] {
+        assert_eq!(first.ask(sql), "ERROR 42P04 database \"shop\" already exists");
+    }
+    assert_eq!(first.ask("DROP DATABASE shop"), "DROP DATABASE");
+    assert_eq!(server.refusal("shop"), no("shop"));
+    assert_eq!(first.ask("CREATE DATABASE shop"), "CREATE DATABASE");
+    assert_eq!(server.connect("shop").ask(TABLE), "CREATE TABLE");
     drop(server);
     fs::remove_file(folder.join("databases/postgres/log")).unwrap();
     let server = Server::start(&folder);
@@ -426,7 +445,7 @@ fn a_folder_without_a_log_is_no_database() {
     drop(server);
     fs::remove_file(folder.join("log")).unwrap();
     let path = folder.to_str().unwrap();
-    for args in [&["serve", path, "--listen", "127.0.0.1:0"][..], &[path], &[&format!("{path}/databases/shop")]] {
+    for args in [&["serve", path, "--listen", "127.0.0.1:0"][..], &[path], &[&format!("{path}/databases/postgres")]] {
         let said = run(args);
         assert!(said.contains(lost), "{said}");
     }
@@ -455,7 +474,7 @@ fn one_that_cannot_be_opened_harms_no_other() {
     // Once the shell is gone, the server gets it.
     assert_eq!(server.connect("used").ask("SELECT * FROM in_the_shell"), "SELECT 0");
     fs::remove_file(folder.join("databases/bad/log")).unwrap();
-    assert_eq!(server.refusal("bad"), no("bad"));
+    assert!(server.refusal("bad").contains("its log is lost"), "{}", server.refusal("bad"));
     assert!(!folder.join("databases/bad/log").exists(), "it came back empty");
     assert_eq!(boss.ask("SELECT 1"), "1\nSELECT 1");
 }
@@ -605,8 +624,11 @@ fn tools_leave_the_database_of_the_program_alone() {
 /// first to come, it stops before it does any harm.
 #[test]
 fn a_test_run_cannot_take_an_older_database() {
-    let laravel = ("Laravel, with a database that nobody has made", "shop_test> DROP TABLE item CASCADE");
-    for (tool, lines) in TOOLS.into_iter().chain([laravel]) {
+    let others = [
+        ("Laravel, with a database that nobody has made", "shop_test> DROP TABLE item CASCADE"),
+        ("Prisma, in the same way", "shop_test> DROP SCHEMA public CASCADE; CREATE SCHEMA public"),
+    ];
+    for (tool, lines) in TOOLS.into_iter().chain(others) {
         let folder = place(&format!("tools/older {tool}"));
         shell(&folder, &format!("{TABLE}; INSERT INTO item VALUES (1, 'lamp')"));
         let server = Server::start(&folder);

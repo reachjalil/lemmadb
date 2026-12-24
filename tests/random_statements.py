@@ -34,6 +34,8 @@ VALUES = {
     "uuid": ["00000000-0000-0000-0000-000000000000", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
              "ffffffff-ffff-ffff-ffff-ffffffffffff"],
     "date": ["2024-02-29", "2000-01-01", "1999-12-31", "0001-01-01", "9999-12-31"],
+    "time": ["00:00:00", "10:00:00", "12:34:56.789", "23:59:59.999999", "24:00:00"],
+    "time(1)": ["00:00:00", "12:34:56.789", "12:34:56.8", "23:59:59.950000"],
     "timestamp": ["2024-02-29 12:34:56.789", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999999",
                   "2024-03-10 02:30:00"],
     "timestamp(3)": ["2024-02-29 12:34:56.789500", "2000-01-01 00:00:00", "1999-12-31 23:59:59.999500"],
@@ -42,6 +44,9 @@ VALUES = {
     "timestamptz(0)": ["2024-02-29 12:34:56.500000+00", "2000-01-01 00:00:00+00", "1999-12-31 23:59:59.500000+00"],
     "interval": ["1 day", "24:00:00", "-1 mon", "00:00:00", "30 days", "1 mon", "1 year 2 mons 3 days 04:05:06.789",
                  "-1 2:03:04.000001"],
+    # No number in these has a zero at its end, so equal ones look the same.
+    "jsonb": ["{}", '{"a": 1}', "null", '{"a": {"b": [1, null, "x"]}, "c": "a"}', "[]", '["a", "b", {"a": -2.5}]', "1.5",
+              '"a"', "true", '[[1, 2], [], {"b": "\\u00e9\\n"}]', '"1"', '{"": false, "é": 10000000000000000000000}'],
     "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
     "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
     "numeric[]": ["{}", "{1.5}", "{1.50,2}", "{NULL}", "{1.5,2.0}", "{NaN,-0.25}"],
@@ -53,8 +58,11 @@ NUMBERS = WHOLE + EXACT + FLOATS
 PADDED = ["character(4)", "bpchar"]
 TEXTS = ["text", "varchar(4)", "name"] + PADDED
 TIMES = ["date", "timestamp", "timestamp(3)", "timestamptz", "timestamptz(0)"]
+CLOCKS = ["time", "time(1)"]
 # Their equal values can differ in what is shown, and so no index holds them.
-LOOSE = ["numeric", "bpchar", "interval", "numeric[]"]
+LOOSE = ["numeric", "bpchar", "interval", "numeric[]", "jsonb"]
+# There is no min or max of these.
+UNORDERED = ["boolean", "uuid", "jsonb"]
 ARRAYS = ["integer[]", "text[]", "numeric[]"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
@@ -83,8 +91,11 @@ SETTINGS = {
 }
 # Questions about all tables, as tools ask them
 CATALOG = [
-    """SELECT c.relname, c.relkind, c.relchecks, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
-    a.atthasdef, a.attidentity, a.attlen, a.attbyval, a.attalign, a.attstorage, a.attcollation, a.attndims
+    # PostgreSQL keeps the old name of a column in the rows of its indexes, and has no number of dimensions, `attndims`, for an
+    # array that CREATE TABLE AS makes.
+    """SELECT c.relname, c.relkind, c.relchecks, CASE WHEN c.relkind = 'i' THEN a.attnum::text ELSE a.attname END,
+    format_type(a.atttypid, a.atttypmod), a.attnotnull,
+    a.atthasdef, a.attidentity, a.attlen, a.attbyval, a.attalign, a.attstorage, a.attcollation
     FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
     WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
     AND (c.relkind <> 'i' OR a.atttypid NOT IN ('name'::regtype, 2275))""",
@@ -104,6 +115,7 @@ CATALOG = [
     WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_constraint'::regclass AND conrelid >= 16384""",
     "SELECT * FROM pg_indexes WHERE schemaname = 'public'",
     "SELECT schemaname, tablename, tableowner, rowsecurity FROM pg_tables WHERE schemaname NOT LIKE '%\\_%'",
+    "SELECT schemaname, viewname, viewowner, definition IS NULL FROM pg_views WHERE schemaname = 'public'",
 ]
 # What a column can become whatever depends on it. A check that has a date in it may fit no timestamp.
 WIDER = {"smallint": ["integer", "bigint"], "integer": ["bigint"], "varchar(4)": ["text"]}
@@ -143,6 +155,8 @@ class Writer:
         self.rng = rng
         self.tables = []
         self.queries = []  # Those of the WITH before a statement, which it can read like tables
+        self.views = []  # Those that are there, which every query can read like tables
+        self.viewed = 0  # How many there have been, since each has a name of its own
         self.sequences = []  # Every name that one has had. Some are gone, and then both databases say so.
         self.indexes = 0
         self.renames = 0
@@ -180,6 +194,7 @@ class Writer:
             # Without a point it would be an integer.
             value = value if kind == "integer" or "." in value else f"{value}."
             return value if value[0] != "-" else f"({value})"
+        value = said(self.rng, value) if kind in TIMES + CLOCKS and self.some(0.3) else value
         quoted = "'" + value.replace("'", "''") + "'"
         return quoted if settled and self.some(0.6) else f"{quoted}::{kind}"
 
@@ -208,11 +223,11 @@ class Writer:
 
     def readable(self):
         """A table for FROM"""
-        return self.rng.choice(self.queries if self.queries and self.some(0.6) else self.tables)
+        return self.rng.choice(self.queries if self.queries and self.some(0.6) else self.tables + self.views)
 
     def subquery(self, kinds, one=False):
         """The values of a column with one of these types, or the first of them. Some depend on the columns around it."""
-        tables = self.tables + self.queries
+        tables = self.tables + self.views + self.queries
         found = [(table, name, kind) for table in tables for name, kind in table.columns if kind in kinds]
         if not found:
             return f"(SELECT {self.literal(self.rng.choice(kinds))})"
@@ -237,16 +252,19 @@ class Writer:
         """A subquery whose own columns have an i before their names, or one more than those around it"""
         outer, rng = self.scope, self.rng
         own = "i" * (1 + max(len(known) - len(known.lstrip("i")) for known, _ in outer))
-        here = [(own + column, kind) for column, kind in table.columns]
+        text, columns = self.derived(table) if self.some(0.3) else (table.name, table.columns)
+        if name not in dict(columns):
+            text, columns = table.name, table.columns
+        here = [(own + column, kind) for column, kind in columns]
         name = self.even(kind, own + name) if one else own + name
         self.scope = outer + here
-        words = f" FROM {table.name} {own} ({', '.join(column for column, _ in here)}) WHERE {self.pair(outer, here)}"
+        words = f" FROM {text} {own} ({', '.join(column for column, _ in here)}) WHERE {self.pair(outer, here)}"
         self.scope = outer
         if one and kind == "bigint" and self.some(0.7):
             return f"(SELECT count({rng.choice(['*', name])}){words})"
         if one and kind == "text" and self.some(0.4):
             return f"(SELECT {self.texts(name)}{words})"
-        if one and kind not in ("boolean", "uuid") and self.some(0.4):
+        if one and kind not in UNORDERED and self.some(0.4):
             return f"(SELECT {rng.choice(['min', 'max'])}({name}){words})"
         order = f" ORDER BY {name}{rng.choice(['', ' DESC'])} LIMIT 1" if one else ""
         return f"(SELECT {name if one or self.some(0.8) else 'DISTINCT ' + name}{words}{order})"
@@ -282,11 +300,14 @@ class Writer:
             lambda: f"{rng.choice(['greatest', 'least'])}({some()}, {some()})",
         ]
         more = {
-            "boolean": [lambda: f"({self.condition(depth)})"],
+            "boolean": [lambda: f"({self.condition(depth)})",
+                        lambda: f"({self.safe('jsonb', depth - 1)} ? '{rng.choice('abc')}')",
+                        lambda: f"({self.safe('jsonb', depth - 1)} {rng.choice(['?|', '?&'])} {self.safe('text[]', depth - 1)})"],
             "integer": [lambda: f"({some()} / 2)", lambda: f"({some()} % 7)", lambda: f"mod({some()}, 3)",
+                        lambda: f"jsonb_array_length('[]' || {self.safe('jsonb', depth - 1)})",
                         lambda: f"length({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"{rng.choice(['octet', 'bit'])}_length({self.safe(rng.choice(['bytea', *TEXTS]), depth - 1)})",
-                        lambda: f"ascii({self.safe(rng.choice(TEXTS), depth - 1)})",
+                        lambda: f"{rng.choice(['ascii', 'hashtext'])}({self.safe(rng.choice(TEXTS), depth - 1)})",
                         lambda: f"strpos({self.safe('text', depth - 1)}, {self.atom('text')})",
                         lambda: f"position({self.atom('bytea')} IN {self.safe('bytea', depth - 1)})",
                         lambda: f"get_byte({self.safe('bytea', depth - 1)} || '\\x41', 0)",
@@ -317,11 +338,28 @@ class Writer:
                                  lambda: f"({self.atom(rng.choice(WHOLE))} ^ {rng.randint(0, 2)})",
                                  lambda: f"date_part('{rng.choice([*PARTS, *FINER, 'epoch'])}', {self.time(depth - 1)})",
                                  lambda: f"date_part('{rng.choice(OF_ZONE)}', {self.safe('timestamptz', depth - 1)})",
+                                 lambda: f"date_part('{rng.choice([*FINER, 'epoch'])}', {self.clock(depth - 1)})",
                                  lambda: f"date_part('{rng.choice([*UNITS, *FINER, 'epoch'])}', {self.safe('interval', depth - 1)})"],
+            "jsonb": [lambda: f"({some()} {self.step()})", lambda: f"({some()} || {some()})",
+                      lambda: f"({some()})[{rng.choice([0, -1, 1])}]", lambda: f"({some()})['{rng.choice('abc')}']",
+                      lambda: f"('[]' || {some()}) - {self.safe(rng.choice(['text', 'text[]', 'smallint']), depth - 1)}",
+                      lambda: f"('[]' || {some()}) - {rng.randint(-2, 3)}", lambda: f"{some()}::json::jsonb",
+                      lambda: f"('[0]' || {some()}) #- '{{{rng.randint(-3, 3)}}}'", lambda: f"to_jsonb({any_kind()}::{other})",
+                      lambda: f"jsonb_build_array({any_kind()}, {any_kind()})",
+                      lambda: f"jsonb_build_object('a', {any_kind()}, coalesce({self.safe('text', depth - 1)}, ''), {some()})",
+                      lambda: f"{rng.choice(['jsonb_set', 'jsonb_insert'])}('[]' || {some()}, '{{{rng.randint(-3, 3)}}}', {some()}{self.flag()})",
+                      lambda: f"jsonb_set(jsonb_build_object('a', {some()}), '{{{rng.choice('ab')}}}', {some()}{self.flag()})",
+                      lambda: f"jsonb_strip_nulls({some()}{self.flag()})", lambda: f"json_strip_nulls({some()}::json{self.flag()})::jsonb",
+                      lambda: f"jsonb_extract_path({some()}, '{rng.choice('ab')}', '{rng.choice('01a')}')"],
             "text": [lambda: f"({some()} || {self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
+                     lambda: f"({self.safe('jsonb', depth - 1)}{rng.choice(['', '::json'])} {self.step('>')})",
                      lambda: f"{rng.choice(['upper', 'lower', 'initcap', 'reverse'])}"
                              f"({self.safe(rng.choice(['text', *PADDED]), depth - 1)})",
                      lambda: f"{any_kind()}::text", lambda: f"({some()} || {self.atom('integer')})",
+                     lambda: f"to_json({any_kind()}::{other})::text", lambda: f"jsonb_pretty({self.safe('jsonb', depth - 1)})",
+                     lambda: f"jsonb_typeof({self.safe('jsonb', depth - 1)})",
+                     lambda: f"json_extract_path_text({self.safe('jsonb', depth - 1)}::json, '{rng.choice('ab')}')",
+                     lambda: f"json_build_object(coalesce({some()}, ''), {any_kind()}, 1, json_build_array({any_kind()}))::text",
                      lambda: f"concat({any_kind()}, {some()}, {any_kind()})",
                      lambda: f"concat_ws({self.atom(kind)}, {any_kind()}, {some()}, {any_kind()})",
                      lambda: f"{rng.choice(['left', 'right', 'lpad', 'rpad', 'repeat'])}({some()}, {rng.randint(-2, 3)})",
@@ -359,7 +397,12 @@ class Writer:
                                f"{self.safe(rng.choice(['varchar(4)', *PADDED]), depth - 1)})"],
             "date": [lambda: f"({self.atom(kind)} + {rng.randrange(-9, 9)})",
                      lambda: f"{self.atom('timestamp')}::date"],
+            "time": [lambda: f"{self.safe(rng.choice([*TIMES[1:], 'interval']), depth - 1)}::time",
+                     lambda: f"({some()} {rng.choice('+-')} {self.safe('interval', depth - 1)})",
+                     lambda: f"({self.safe('interval', depth - 1)} + {some()})"],
+            "time(1)": [lambda: f"{self.clock(depth - 1)}::{kind}"],
             "timestamp": [lambda: f"{self.atom('date')}::timestamp",
+                          lambda: f"({self.atom('date')} {rng.choice('+-')} {self.clock(depth - 1)})",
                           lambda: f"({self.safe(rng.choice(TIMES[3:]), depth - 1)} AT TIME ZONE '{rng.choice(ZONES)}')",
                           lambda: f"date_trunc('{rng.choice(UNITS + FINER)}', {some()})",
                           lambda: f"({self.atom(rng.choice(['date', kind]))} {rng.choice('+-')} {self.safe('interval', depth - 1)})"],
@@ -373,7 +416,10 @@ class Writer:
                          lambda: f"justify_{rng.choice(['days', 'hours', 'interval'])}({some()})",
                          lambda: f"date_trunc('{rng.choice(['year', 'quarter', 'month', 'day', *FINER])}', {some()})",
                          lambda: f"({self.time(depth - 1)} - {self.safe(rng.choice(TIMES[1:]), depth - 1)})",
-                         lambda: f"age({self.time(depth - 1)}, {self.time(depth - 1)})"],
+                         lambda: f"({self.clock(depth - 1)} - {self.clock(depth - 1)})",
+                         lambda: f"({self.clock(depth - 1)} {rng.choice(['* 0.5', '/ 3'])})",
+                         lambda: f"age({self.time(depth - 1)}, {self.time(depth - 1)})",
+                         lambda: f"make_interval({rng.choice(['days => ', 'months => ', '1, 2, '])}{self.atom('smallint')})"],
             "timestamp(3)": [lambda: f"{self.time(depth - 1)}::{kind}"],
             "timestamptz(0)": [lambda: f"{self.time(depth - 1)}::{kind}"],
         }
@@ -385,6 +431,16 @@ class Writer:
             ways += [lambda: f"({some()} {rng.choice('&|#')} {some()})", lambda: f"(~{some()})",
                      lambda: f"({some()} {rng.choice(['<<', '>>'])} {self.safe(rng.choice(WHOLE[:2]), depth - 1)})"]
         return rng.choice(ways + 2 * more.get(kind, []))()
+
+    def step(self, more=""):
+        """What takes a part out of a JSON, as a text if there is another > behind the operator"""
+        ways = [f"-> '{self.rng.choice('abc')}'", f"-> {self.rng.randint(-2, 2)}",
+                f"#> '{{{self.rng.choice(['a', 'a,b', 'a,b,0', '0', '-1,a', '0,1', '', 'NULL'])}}}'"]
+        return self.rng.choice(ways).replace(">", f">{more}", 1)
+
+    def flag(self):
+        """The last argument of functions that work without it too"""
+        return self.rng.choice(["", ", true", ", false"])
 
     def place(self):
         """One value for format, which has three of them and gets two of these"""
@@ -433,6 +489,9 @@ class Writer:
     def time(self, depth):
         return self.safe(self.rng.choice(TIMES), depth)
 
+    def clock(self, depth):
+        return self.safe(self.rng.choice(CLOCKS), depth)
+
     def comparison(self, depth):
         rng = self.rng
         kind = rng.choice([kind for _, kind in self.scope] or list(VALUES))
@@ -440,7 +499,7 @@ class Writer:
         left = name if name and self.some(0.7) else self.safe(kind, depth)
         # A bare literal takes its type from a column beside it.
         right = self.literal(kind, 0.05, settled=left == name) if self.some(0.6) else self.safe(kind, depth)
-        family = next((kinds for kinds in (NUMBERS, TEXTS, TIMES) if kind in kinds), [kind])
+        family = next((kinds for kinds in (NUMBERS, TEXTS, TIMES, CLOCKS) if kind in kinds), [kind])
         if self.some(0.2):
             right = self.safe(rng.choice(family), depth)
         ways = [
@@ -465,6 +524,8 @@ class Writer:
             ways += lists if self.params is None else 4 * lists
         if kind == "boolean":
             ways += [lambda: left, lambda: f"{left} IS {rng.choice(['', 'NOT '])}{rng.choice(['TRUE', 'FALSE'])}"]
+        if kind == "jsonb":
+            ways += 3 * [lambda: f"{left} {rng.choice(['@>', '<@'])} {right}"]
         if kind in ARRAYS:
             ways += 2 * [lambda: f"{self.atom(kind[:-2])} {rng.choice(COMPARED)} {rng.choice(['ANY', 'ALL'])} ({left})",
                          lambda: f"{left} {rng.choice(['@>', '<@', '&&'])} {right}"]
@@ -510,7 +571,8 @@ class Writer:
         other = self.column([kind]) if self.some(0.4) else self.rng.choice(["0", "2", self.literal(kind, 0)])
         flat = f"{name} {rng.choice('+-*/%')} {other} {rng.choice('+-*')} {name}"
         ways = [f"{name} {rng.choice('+-*/%')} {other}", f"{name} {rng.choice('/%')} {other}", flat, f"-{name}",
-                f"abs({name})", f"- {name} - {other}", f"CASE WHEN {other} <> 0 THEN {name} / {other} END"]
+                f"abs({name})", f"- {name} - {other}", f"CASE WHEN {other} <> 0 THEN {name} / {other} END",
+                f"date_part('doy', make_timestamp({name}::integer, 2, {rng.randint(1, 29)}, 23, 59, 59.9999995))"]
         text = self.column(["text", "varchar(4)", *PADDED])
         if text and self.some(0.15):
             return rng.choice([f"{text}::integer", f"length(decode({text}, '{rng.choice(ENCODINGS)}'))",
@@ -520,7 +582,8 @@ class Writer:
         if broken and self.some(0.3):
             bounds = rng.choice(["-2, 3", "3, -2", "-2.25, 1.5", "0, 100"])
             return rng.choice([f"{broken}::bigint", f"round({rng.choice([*CURVES, 'asin', 'acos'])}({broken}) * 1000)::text",
-                               f"width_bucket({broken}, {bounds}, {rng.randint(1, 9)})"])
+                               f"width_bucket({broken}, {bounds}, {rng.randint(1, 9)})",
+                               f"date_part('month', to_timestamp({broken}))"])
         exact = self.column(EXACT)
         if exact and self.some(0.3):
             other = self.column(EXACT) if self.some(0.4) else rng.choice([self.literal("numeric", 0), self.decimal()])
@@ -534,6 +597,12 @@ class Writer:
                 return f"array_position({array}, {name}::integer)"
             return rng.choice([f"({' || '.join(both)})", f"(ARRAY[{', '.join(both)}])[1]", f"({name} || {array})",
                                f"(array_remove({array}, {name}))", f"(array_append({array}, {name}))"]) + "[1]"
+        document = self.column(["jsonb"])
+        if document and self.some(0.4):
+            path = rng.choice(["{a,b,0}", "{0,a}", "{a}", "{1}"])
+            less = rng.choice([f"- {rng.randint(-2, 3)}", f"- '{rng.choice('abc')}'", f"#- '{path}'"])
+            new = f"jsonb_{rng.choice(['set', 'insert'])}({document}, '{path}', '[1.50]'{self.flag()})"
+            return rng.choice([f"length(({document} {less})::text)", f"length({new}::text)", f"jsonb_array_length({document})"])
         if self.some(0.1):
             return f"{name}::smallint"
         return rng.choice(ways)
@@ -643,6 +712,8 @@ class Writer:
         for _ in range(rng.choice([1, 1, 2, 3])):
             before, is_undone = self.tables[place], self.some(0.4)
             steps += [Step("SAVEPOINT s")] * is_undone + self.other_table(place)
+            if self.views and not cascades(steps):
+                steps.append(self.everything(rng.choice(self.views)))
             if is_undone:
                 self.tables[place] = before
                 steps += [Step("ROLLBACK TO s"), self.everything(before)]
@@ -678,13 +749,13 @@ class Writer:
     def start_anew(self):
         """Drops everything with its schema and makes other tables, as tools do. A ROLLBACK or a crash gives all of it
         back."""
-        before, self.tables, self.sequences = (self.tables, self.sequences), [], []
+        before, self.tables, self.sequences, self.views = (self.tables, self.sequences, self.views), [], [], []
         steps = [Step("BEGIN"), Step("DROP SCHEMA public CASCADE"), Step("CREATE SCHEMA public")]
         steps += [self.create_table() for _ in range(self.rng.randint(1, 3))]
         end = self.rng.choice([Step("COMMIT"), Step("COMMIT"), Step("ROLLBACK"), Step("", crash=True)])
         rows = [self.insert(table) for table in self.tables for _ in range(4)] if end.sql == "COMMIT" else []
         if end.sql != "COMMIT":
-            self.tables, self.sequences = before
+            self.tables, self.sequences, self.views = before
         return [*steps, end, *rows, *(self.everything(table) for table in self.tables)]
 
     def create_bare(self, table):
@@ -750,18 +821,19 @@ class Writer:
         self.scope = []
         if self.some(0.3) and name not in table.counted:
             return f"ALTER {name} {rng.choice(['DROP DEFAULT', f'SET DEFAULT {self.safe(kind, 1)}'])}"
-        if wider and name not in table.counted and self.some(0.5):
+        # No column gets another type while a view reads it.
+        if wider and name not in table.counted and not self.views and self.some(0.5):
             table.columns[place] = (name, rng.choice(wider))
             return f"ALTER COLUMN {name} TYPE {table.columns[place][1]}"
-        if self.some(0.5) and name not in table.counted | table.checked and not is_in(table.keys):
+        if self.some(0.5) and name not in table.counted | table.checked and not is_in(table.keys) and not self.views:
             kind = rng.choice([kind for kind in KINDS if kind not in LOOSE or not is_in(table.indexes)])
             table.columns[place], self.scope = (name, kind), before
             words = ["DROP DEFAULT", "DROP NOT NULL", f"SET DATA TYPE {kind} USING {self.safe(kind, 1)}"]
             return ", ".join(f"ALTER {name} {word}" for word in words)
         del table.columns[place]
         table.keys, table.indexes = ([key for key in keys if name not in key] for keys in (table.keys, table.indexes))
-        # Another table can have a default with the sequence of this column.
-        ends = [" CASCADE"] if name in table.counted else ["", " CASCADE", " RESTRICT"]
+        # Another table can have a default with the sequence of this column, and a view can read it.
+        ends = [" CASCADE"] if name in table.counted or self.views else ["", " CASCADE", " RESTRICT"]
         table.counted.discard(name)
         return f"DROP {rng.choice(['', 'COLUMN ', 'COLUMN IF EXISTS '])}{name}{rng.choice(ends)}"
 
@@ -802,6 +874,60 @@ class Writer:
         table.keys += [key] * any("UNIQUE" in action or "PRIMARY" in action for action in actions)
         loose = any(ways.get(action) for action in actions) or not table.in_order
         return Step(f"ALTER TABLE {table.name} {', '.join(actions)}", loose=loose)
+
+    # ---- Views
+
+    def rows_of_view(self):
+        """A query for a view, and the columns that it has. A join has only some rows, since others can join the view."""
+        rng = self.rng
+        self.can_ask = True
+        if self.some(0.3):
+            table = self.readable()
+            self.scope, columns = self.named(table), table.columns
+            text = f"SELECT * FROM {table.name}{self.filter(table)}"
+        else:
+            columns = [("a", "integer")] + [(name, rng.choice(KINDS)) for name in "bcd"[: rng.randint(0, 3)]]
+            kinds = [kind for _, kind in columns]
+            if self.some(0.5):
+                text = "".join(rng.choice(SETS) * (n > 0) + self.rows(kinds) for n in range(rng.choice([1, 1, 2])))
+            else:
+                self.free = list("tuvwxyz") + [table.full for table in self.tables]
+                text, self.scope, _ = self.joined(rng.choices(self.tables, k=2), [])
+                items, numbers = ", ".join(self.exact(kind) for kind in kinds), range(1, len(kinds) + 1)
+                text = f"SELECT {items} FROM {text} ORDER BY {', '.join(map(str, numbers))} LIMIT {rng.randint(3, 20)}"
+        self.can_ask = False
+        return text, columns
+
+    def create_view(self):
+        """Makes a view, or gives one another query with the same columns and maybe one more."""
+        rng = self.rng
+        if self.views and self.some(0.3):
+            # The new query doesn't read a view, since that could read this one.
+            view, others, self.views = rng.choice(self.views), self.views, []
+            view.columns = view.columns + [(self.new_name(view), rng.choice(KINDS))] * self.some(0.4)
+            text, self.views = self.rows([kind for _, kind in view.columns]), others
+            how = "OR REPLACE VIEW"
+        else:
+            self.viewed += 1
+            view, how = Table(f"v{self.viewed}"), "VIEW"
+            text, view.columns = self.rows_of_view()
+            view.in_order = False
+            self.views.append(view)
+        return Step(f"CREATE {how} {view.name} ({', '.join(name for name, _ in view.columns)}) AS {text}")
+
+    def beside_views(self, change):
+        """Changes a table that views may read. They go before that, or they stay. Then only those can go that lose a
+        column, and who that is, only the databases know."""
+        names = ", ".join(view.name for view in self.views)
+        if self.views and self.some(0.4):
+            self.views = []
+            return [Step(f"DROP VIEW {names} CASCADE"), *change()]
+        steps = change()
+        steps += [self.everything(view) for view in self.views]
+        if self.views and cascades(steps):
+            self.views = []
+            steps.append(Step(f"DROP VIEW IF EXISTS {names} CASCADE"))
+        return steps
 
     # ---- Sequences. An earlier release refuses each of these, so that upgrade.py can put them aside.
 
@@ -909,9 +1035,15 @@ class Writer:
             return str(self.rng.randint(1, 15))
         if self.some(0.05):
             return "DEFAULT"
+        if self.some(0.01):
+            return self.broken(kind)
         if kind in WHOLE and self.sequences and self.some(0.05):
             return self.next()
         return self.literal(kind, 0.15, settled=True) if self.some(0.8) else self.safe(kind, 1)
+
+    def broken(self, kind):
+        """A value that fails without any row. Then nothing else is wrong yet, and no sequence has counted."""
+        return f"(1 / 0)::text::{kind}"
 
     def conflict(self, table):
         rng = self.rng
@@ -922,7 +1054,9 @@ class Writer:
             return " ON CONFLICT DO NOTHING" if self.some(0.5) else f" ON CONFLICT ({', '.join(key)}) DO NOTHING"
         name, kind = rng.choice(table.columns)
         value = f"excluded.{name}" if self.some(0.6) else self.literal(kind, settled=True)
-        if self.some(0.2):
+        if self.some(0.03):
+            value = self.broken(kind)
+        elif self.some(0.2):
             outer, sides = self.scope, (table.name, table.full, "excluded")
             self.scope = [(f"{side}.{column}", kind) for side in sides for column, kind in table.columns]
             value, self.scope = self.safe(kind, 1), outer
@@ -980,10 +1114,12 @@ class Writer:
         name, kind = rng.choice(table.columns)
         where = self.filter(table)
         unique = any(name in key for key in table.keys)
-        if unique and not table.in_order and " WHERE a = " not in where:
+        if unique and not table.in_order and not re.fullmatch(r" WHERE a = \d+", where):
             value = self.literal(kind, settled=True)  # The same for every row, so the order of the rows doesn't matter
         elif kind in WHOLE and self.some(0.4):
             value = self.risky()
+        elif self.some(0.03):
+            value = self.broken(kind)
         else:
             value = "DEFAULT" if self.some(0.1) and name not in table.counted else self.safe(kind, 1)
         free = [c for c in table.columns if c[0] != name and not any(c[0] in key for key in table.keys)]
@@ -1021,8 +1157,9 @@ class Writer:
         kinds = [rng.choice(table.columns)[1] for _ in range(rng.randint(1, 3))]
         items = [self.even(kind, self.safe(kind, rng.randint(0, 2))) for kind in kinds]
         where, order, keys, limit = self.filter(table), "", (), ""
-        # PostgreSQL works out some values of a WITH while it plans, and then they fail also if there is no row.
-        special = rng.choice(["", "limit"] if table in self.queries else ["", "limit", "limit", "item", "item", "where"])
+        # PostgreSQL works out some values of a WITH or a view while it plans, and then they fail also if there is no row.
+        is_query = table in self.queries + self.views
+        special = rng.choice(["", "limit"] if is_query else ["", "limit", "limit", "item", "item", "where"])
         if special == "item":
             items.append(self.risky())
         if special == "where":
@@ -1054,7 +1191,9 @@ class Writer:
                     f" ORDER BY {', '.join(words)}{limit}", keys=tuple(range(len(columns))))
 
     def everything(self, table):
-        return Step(f"SELECT * FROM {table.name}")
+        """All rows, now and then as JSON"""
+        maker = self.rng.choice(["to_json", "to_jsonb", "row_to_json"])
+        return Step(f"SELECT {f'{maker}({table.name})' if self.some(0.15) else '*'} FROM {table.name}")
 
     def aggregate(self):
         rng = self.rng
@@ -1063,8 +1202,10 @@ class Writer:
         some = f" FILTER (WHERE {self.condition(1)})" if self.some(0.3) else ""
         if self.some(0.25):
             return self.texts(f"{name}::text") + some
+        if self.some(0.2):
+            return self.document(self.even(kind, name)) + some
         ways = [f"count(*){some}", f"count({name}){some}", f"count(DISTINCT {name}){some}"]
-        if kind not in ("boolean", "uuid"):
+        if kind not in UNORDERED:
             ways += [self.even(kind, f"min({name}){some}"), self.even(kind, f"max({name}){some}")]
         if kind == "boolean":
             ways += [f"bool_and({name}){some}", f"bool_or({name}){some}"]
@@ -1076,6 +1217,8 @@ class Writer:
             ways += [f"{rng.choice(['bit_and', 'bit_or', 'bit_xor'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind in [*TEXTS, "bytea"]:
             ways += [f"string_agg(DISTINCT {name}, ',')" + some]  # To find equal ones, they are sorted.
+        if kind in CLOCKS:
+            ways += [f"{rng.choice(['sum', 'avg'])}({rng.choice(['', 'DISTINCT '])}{name}){some}"]
         if kind == "interval":
             ways += [f"sum({name}){some}", f"avg({name}){some}", self.even(kind, f"sum(DISTINCT {name}){some}"),
                      f"{rng.choice(['min', 'max'])}({name} ORDER BY {name}{self.end()}, {name}::text){some}"]
@@ -1104,6 +1247,16 @@ class Writer:
         keys = [f"{self.safe(kind, rng.choice([0, 0, 1]))}{self.end()}" for kind in kinds]
         return f"string_agg({text}, {between} ORDER BY {', '.join([*keys, text + self.end(), between])})"
 
+    def document(self, value):
+        """All values of a group in one JSON, in an order in which only equal ones can tie"""
+        rng = self.rng
+        order = f" ORDER BY {value}{self.end()}"
+        if self.some(0.3):
+            return f"json{rng.choice(['', 'b'])}_object_agg(coalesce({value}::text, ''), {value}{order})"
+        entry = rng.choice([value, value, f"json_build_array({value}, {value})", f"json_build_object('a', {value})"])
+        distinct = [f"DISTINCT {value}", f"DISTINCT {value}{order}"]
+        return f"json{rng.choice(['', 'b'])}_agg({rng.choice([entry + order, entry + order, *distinct])})"
+
     def select_groups(self):
         rng = self.rng
         table = self.readable()
@@ -1116,7 +1269,7 @@ class Writer:
             kind, name = rng.choice(loose)
             groups, by = [self.even(kind, name), *groups], [name, *(str(n + 2) for n in range(len(groups)))]
         items = groups + [self.aggregate() for _ in range(rng.randint(1, 3))]
-        ends = [name for name, kind in self.indexed(table) if kind not in ("boolean", "uuid", "bpchar")]
+        ends = [name for name, kind in self.indexed(table) if kind not in [*UNORDERED, "bpchar"]]
         if ends and not groups and self.some(0.5):  # An index may have these at its ends.
             items = [f"{rng.choice(['min', 'max'])}({rng.choice(ends)})" for _ in items]
         order, keys = self.order(len(items), everything=True) if self.some(0.5) else ("", ())
@@ -1223,11 +1376,19 @@ class Writer:
         text = f"coalesce({self.safe(kinds[0], 1)}, {self.literal(kinds[0])})"
         if self.some(0.4):
             text, kinds = f"generate_series({rng.randint(0, 2)}, {self.atom('integer')} % 5)", ["integer"]
+        elif self.some(0.2):
+            # It has no end if the first one is infinite.
+            kinds = [rng.choice(TIMES[1:3])]
+            first = rng.choice([value for value in VALUES[kinds[0]] if "infinity" not in value])
+            first, step = f"'{first}'::{kinds[0]}", f"interval '{rng.choice(['1 day', '1 mon', '-1 year', '90 min'])}'"
+            text = f"generate_series({first}, {first} + {rng.randint(-1, 3)} * {step}, {step})"
         elif self.some(0.6):
             arrays = rng.choices(ARRAYS, k=rng.choice([1, 1, 2]))
             text, kinds = f"unnest({', '.join(self.safe(array, 1) for array in arrays)})", [kind[:-2] for kind in arrays]
         elif self.some(0.3):
             text, kinds = f"generate_subscripts({self.safe(rng.choice(ARRAYS), 1)}, {rng.randint(1, 2)})", ["integer"]
+        elif self.some(0.4):
+            return self.parts(alias)
         columns = [(alias, kinds[0])]
         if len(kinds) > 1 or self.some(0.3):
             columns = list(zip("vw", kinds))
@@ -1237,23 +1398,62 @@ class Writer:
             columns.append(("ordinality", "bigint"))
         return f"{text} {alias}", columns
 
+    def parts(self, alias):
+        """The entries of a JSON in FROM"""
+        value = self.safe("jsonb", 1)
+        kind, ending, given = self.rng.choice([("json", "_text", "text"), ("jsonb", "_text", "text"), ("jsonb", "", "jsonb")])
+        if self.some(0.4):
+            return f"{kind}_array_elements{ending}(('[]' || {value})::{kind}) {alias}", [("value", given)]
+        if self.some(0.4):
+            return self.records(alias)
+        # Only one that is an object, or else a NULL
+        value = f"CASE jsonb_typeof({value}) WHEN 'object' THEN {value} END::{kind}"
+        if self.some(0.3):
+            return f"{kind}_object_keys({value}) {alias}", [(alias, "text")]
+        return f"{kind}_each{ending}({value}) {alias}", [("key", "text"), ("value", given)]
+
+    def records(self, alias):
+        """The rows of a JSON whose columns have types. All values of a column are of that type already."""
+        kind, kinds = self.rng.choice(["json", "jsonb"]), self.rng.choices([*NUMBERS, "text", "date", "boolean", "jsonb", *ARRAYS], k=2)
+        rows = [f"{kind}_build_object('v', {self.safe(kinds[0], 1)}, '{self.rng.choice('wx')}', {self.safe(kinds[1], 1)})"
+                for _ in range(self.rng.randint(1, 3))]
+        columns = list(zip("vw", kinds))
+        names = ", ".join(f"{name} {given}" for name, given in columns)
+        if self.some(0.3):
+            return f"{kind}_to_record({rows[0]}) AS {alias} ({names})", columns
+        return f"{kind}_to_recordset({kind}_build_array({', '.join(rows)})) AS {alias} ({names})", columns
+
     def source(self, table, alias):
         """A table, a subquery that gives some of its rows, or other rows of its kind. Its columns may get new names."""
-        names, text, renamed = [name for name, _ in table.columns], table.name, 0
-        kinds = [kind for _, kind in table.columns]
+        columns, text, renamed = table.columns, table.name, 0
         if self.some(0.1):
-            text, renamed = f"({self.values(kinds, lambda kind: self.safe(kind, 1))})", len(names)
-        elif self.some(0.2):
-            outer, self.scope = self.scope, self.named(table)
-            text = f"SELECT * FROM {table.name}{self.filter(table)}"
-            if self.some(0.4):
-                text += f"{self.rng.choice(SETS)}SELECT * FROM {table.name}{self.filter(table)}"
-            self.scope, text = outer, f"({text})"
+            text = f"({self.values([kind for _, kind in columns], lambda kind: self.safe(kind, 1))})"
+            renamed = len(columns)
+        elif self.some(0.3):
+            text, columns = self.derived(table)
+        names, kinds = [name for name, _ in columns], [kind for _, kind in columns]
         if self.some(0.15):
             renamed = max(renamed, self.rng.randint(1, len(names)))
         names[:renamed] = [f"{name}{name}" for name in names[:renamed]]
         words = f" ({', '.join(names[:renamed])})" if renamed else ""
         return f"{text} {alias}{words}", list(zip(names, kinds))
+
+    def derived(self, table):
+        """A subquery in FROM: all columns of a table, or some that may be worked out, of all rows or of the first ones"""
+        outer, self.scope = self.scope, self.named(table)
+        columns, items = table.columns, "*"
+        if self.some(0.5):
+            columns = self.rng.sample(columns, self.rng.randint(1, len(columns)))
+            item = lambda name, kind: name if self.some(0.7) else f"{self.safe(kind, 1)} AS {name}"
+            items = ", ".join(item(name, kind) for name, kind in columns)
+        text = f"SELECT {items} FROM {table.name}{self.filter(table)}"
+        if self.some(0.3):
+            text += f"{self.rng.choice(SETS)}SELECT {items} FROM {table.name}{self.filter(table)}"
+        if self.some(0.4) and not any(kind in LOOSE for _, kind in columns):
+            text += self.order(len(columns), everything=True)[0]
+            text += f" LIMIT {self.rng.randint(1, 5)}" if self.some(0.5) else ""
+        self.scope = outer
+        return f"({text})", columns
 
     def select_sets(self):
         """What UNION and the like make of some queries. Their columns can have types that have to become one."""
@@ -1279,7 +1479,7 @@ class Writer:
     def beside(self, kind):
         """An expression that can stand in the same column as one of this type."""
         kind = "character(4)" if kind == "bpchar" else kind  # So that equal values have the same width
-        for alike in (WHOLE + FLOATS, TIMES, ["text", "varchar(4)"]):
+        for alike in (WHOLE + FLOATS, TIMES, CLOCKS, ["text", "varchar(4)"]):
             if kind in alike and self.some(0.3):
                 kind = self.rng.choice(alike)
         name = self.column([kind])
@@ -1288,7 +1488,7 @@ class Writer:
     def pair(self, before, here, is_full=False):
         """A condition between two sides of a join, most often that two columns are equal. A FULL JOIN needs that, and
         in PostgreSQL a date and a timestamp aren't enough for it."""
-        families = (NUMBERS, TEXTS) if is_full else (NUMBERS, TEXTS, TIMES)
+        families = (NUMBERS, TEXTS, CLOCKS) if is_full else (NUMBERS, TEXTS, CLOCKS, TIMES)
         alike = lambda a, b: a == b or any(a in kinds and b in kinds for kinds in families)
         pairs = [(left, right) for left, a in before for right, b in here if alike(a, b)]
         if is_full and not pairs:
@@ -1389,10 +1589,10 @@ class Writer:
 
     def hidden(self):
         """A statement while a table is only found if its schema is in front of its name"""
-        for table in self.tables:
+        for table in self.tables + self.views:
             table.name = table.full if self.some(0.8) else table.name
         steps = [Step("SET search_path TO ''"), *self.statement(), Step("RESET search_path")]
-        for table in self.tables:
+        for table in self.tables + self.views:
             table.name = table.name.removeprefix("public.")
         return steps
 
@@ -1486,9 +1686,9 @@ class Writer:
                 # A statement that was prepared for a table can't be used for another one.
                 ways = [self.redefine, self.redefine, self.redefine, self.start_anew, self.drop_index]
                 way = self.rng.choice(ways)
-                steps += [self.drop_index()] if way == self.drop_index else [self.forget(), *way()]
+                steps += [self.drop_index()] if way == self.drop_index else [self.forget(), *self.beside_views(way)]
             elif choice < 0.15 and not is_open:
-                steps += [self.forget(), *self.alter()]
+                steps += [self.forget(), *self.beside_views(self.alter)]
             elif choice < 0.17 and not (is_open and level):
                 # Under REPEATABLE READ LemmaDB refuses another definition of what the transaction has changed.
                 steps += [self.forget(), *([self.define_sequence()] if self.some(0.6) else self.identify())]
@@ -1498,7 +1698,7 @@ class Writer:
                     table.in_order = False  # New rows can now take the places of dead ones
             elif choice < 0.21:
                 steps += self.crash(is_open)
-                steps += [self.everything(table) for table in self.tables]
+                steps += [self.everything(table) for table in self.tables + self.views]
                 is_open, self.prepared = False, []
             elif choice < 0.22 and self.prepared:
                 steps.append(self.execute_again())
@@ -1508,13 +1708,20 @@ class Writer:
                 steps += self.hidden()
             elif choice < 0.25:
                 steps.append(self.catalog())
+            elif choice < 0.27 and not is_open:
+                steps.append(self.create_view())
             else:
                 steps += self.statement()
-        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables] + [self.catalog()]
+        steps += [Step("COMMIT")] * is_open + [self.everything(table) for table in self.tables + self.views]
+        steps.append(self.catalog())
         for step in steps:
             if step.params is None and self.some(0.3):
                 step.params = []
         return steps
+
+
+def cascades(steps):
+    return any("CASCADE" in step.sql for step in steps)
 
 
 def saving(rng, names):
@@ -1529,6 +1736,18 @@ def saving(rng, names):
         return f"ROLLBACK TO {name}"
     names.pop()
     return f"RELEASE {name}"
+
+
+def said(rng, value):
+    """The same date or time of day in another form, which no DateStyle reads otherwise"""
+    if value[2] == ":":
+        compact = value.replace(":", "")
+        return rng.choice([compact, f"T{compact}", f"{value}+02", f"{value} UTC", f"2024-02-29 {value} europe/dublin"])
+    year, month, day, clock = value[:4], value[5:7], value[8:10], value[10:]
+    name = "January February March April May June July August September October November December".split()[int(month) - 1]
+    compact = f"{year}{month}{day}{clock.replace(' ', rng.choice(['T', ' ']))}"
+    named = [f"{day} {name[:3]} {year}{clock}", f"{name} {day}, {year}{clock}", f"{year}-{name[:3]}-{day}{clock}"]
+    return rng.choice([compact, *named])
 
 
 def binary(kind, value):
@@ -1547,10 +1766,15 @@ def binary(kind, value):
         return bytes.fromhex(value[2:])
     if kind == "uuid":
         return bytes.fromhex(value.replace("-", ""))
+    if kind == "jsonb":
+        return b"\1" + value.encode()
     if kind == "date":
         return struct.pack("!i", (datetime.date.fromisoformat(value) - datetime.date(2000, 1, 1)).days)
     if kind == "interval" or kind.endswith("[]"):
         return value  # As a text. The tests of the types send these in binary.
+    if kind in CLOCKS:
+        hours, minutes, seconds = value.split(":")
+        return struct.pack("!q", (int(hours) * 60 + int(minutes)) * 60_000_000 + round(float(seconds) * 1_000_000))
     if kind in TIMES:
         since = datetime.datetime.fromisoformat(value.removesuffix("+00")) - datetime.datetime(2000, 1, 1)
         return struct.pack("!q", since // datetime.timedelta(microseconds=1))

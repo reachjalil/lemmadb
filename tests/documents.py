@@ -7,7 +7,7 @@ It reads every Markdown file but the web site's. A link has to lead to a file, a
 A path in `code` has to be there too, and may leave out its first folders, as sql/parse.rs does. A name in
 `code` with an underscore or :: in it has to occur in the source, and after ./check comes one of its modes.
 So no document can outlive what it tells about. Blocks between ``` are left out, since they may show what
-isn't there yet.
+isn't there yet. Only the tasks in PROMPTS.md are read too: `code` in them is what an agent has to find.
 """
 import re
 import subprocess
@@ -35,6 +35,8 @@ def files():
 
 def prose(document):
     """The text without its ``` blocks, with every line still at its number."""
+    if document == ROOT / "PROMPTS.md":
+        return document.read_text()
     return re.sub(r"(?ms)^ *```.*?^ *```", lambda block: "\n" * block[0].count("\n"), document.read_text())
 
 

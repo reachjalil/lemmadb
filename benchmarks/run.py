@@ -2,13 +2,14 @@
 """Measure LemmaDB beside PostgreSQL 18 and SQLite, each as durable as LemmaDB always is.
 
 usage: run.py [--rounds N] [--seconds N] [--rows N] [--only DATABASE] [--machine NAME] [--out FILE]
-              [--bin FOLDER] [--program PATH]
+              [--bin FOLDER] [--program PATH] [--also NAME=PATH]
 
 The databases take turns, so that no two of them work at the same time. All results go to one file in
 benchmarks/results. README.md says what each number means, and what can't be compared.
 
 It needs Rust, a C compiler for SQLite, and PostgreSQL 18 with pgbench. --bin names the folder of
-PostgreSQL's programs. Without --program it builds LemmaDB first.
+PostgreSQL's programs. Without --program it builds LemmaDB first. --also names another build of LemmaDB, whose
+server does the same work in the same rounds.
 """
 import argparse
 import collections
@@ -94,10 +95,10 @@ class Served:
     """A database with a server. pgbench works with it over the protocol, and TCP on this machine."""
     through = "server"
 
-    def __init__(self, make, args):
+    def __init__(self, make, args, name=None):
         self.make, self.args = make, args
         self.server = make()
-        self.name = self.server.name
+        self.name = name or self.server.name
         self.pgbench = postgres_program("pgbench", args.bin)
 
     def __enter__(self):
@@ -310,7 +311,7 @@ def versions(program, args):
 
 
 def print_tables(report):
-    """The results as Markdown."""
+    """The results as Markdown, for the three databases or for other builds of LemmaDB."""
     print("\n| Work | Clients | Through | Database | Per second | Median | 95 % within | 99 % within |")
     print("|---|--:|---|---|--:|--:|--:|--:|")
     for one in report["speed"]:
@@ -325,7 +326,7 @@ def print_tables(report):
         sizes = [f"{one[key] / 2**20:,.1f} MiB" for key in ("memory_new_bytes", "memory_filled_bytes")]
         print("|", " | ".join([one["through"], one["database"], *times, *sizes]), "|")
     print()
-    for what, found in report["sizes"].items():
+    for what, found in report.get("sizes", {}).items():
         print(f"{what}:", ", ".join(f"{name} {size:,}" for name, size in found.items()))
 
 
@@ -367,6 +368,7 @@ def main():
     parser.add_argument("--machine", default=f"{sys.platform}-{os.uname().machine}", help="a name for the file")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--program", help="the lemmadb program, which is built if this is left out")
+    parser.add_argument("--also", action="append", default=[], metavar="NAME=PATH", help="another build of lemmadb")
     parser.add_argument("--bin", help="the folder of PostgreSQL's programs")
     args = parser.parse_args()
     now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -378,6 +380,8 @@ def main():
         Linked("LemmaDB", library / "with-lemmadb", args), Linked("SQLite", library / "with-sqlite", args),
     ]
     databases = [one for one in databases if not args.only or one.name in args.only]
+    builds = dict(also.split("=", 1) for also in args.also)
+    databases += [Served(lambda path=Path(path).resolve(): LemmaDB(path), args, name) for name, path in builds.items()]
     if before[0] > os.cpu_count() / 4:
         print("This machine is busy with other work, so these results are only a rehearsal.", file=sys.stderr)
     report = {
@@ -393,14 +397,21 @@ def main():
         "flush_us": flush_times(length=0),
         "flush_within_us": flush_times(length=1 << 20),
     }
-    report["once"], report["speed"] = measure(databases, args)
+    for what, found in zip(("once", "speed"), measure(databases, args)):
+        report[what] = [one for one in found if one["database"] not in builds]
+        if builds:
+            report.setdefault("other_builds", {})[what] = [one for one in found if one["database"] in builds]
     report["sizes"] = sizes(program, library, args)
+    if builds:
+        report["other_builds"]["sizes"] = {"server_bytes": {name: machine.program_size(path) for name, path in builds.items()}}
     report["ended"] = now()
     report["load"] = {"before": before, "after": os.getloadavg()}
     out = args.out or HERE / "results" / f"{report['started'][:10]}-{args.machine}.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(report) + "\n")
     print_tables(report)
+    if builds:
+        print_tables(report["other_builds"])
     print(f"\nwrote {out}")
 
 

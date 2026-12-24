@@ -1,6 +1,6 @@
 ---
 name: add-a-type
-description: Add an SQL type to LemmaDB, such as time or json. Covers how its values are kept, read, printed, cast and tested against PostgreSQL.
+description: Add an SQL type to LemmaDB, such as macaddr or bit. Covers how its values are kept, read, printed, cast and tested against PostgreSQL.
 ---
 
 # Add a type
@@ -16,51 +16,64 @@ comparison. Only a key and an index are refused. If no image does any of that, k
 2. **Name the type** there, in `Type` and in `TYPES`. Messages use the first of its names. PostgreSQL knows the rest:
 
 ```sql
-SELECT oid, typarray, typlen, format_type(oid, NULL) FROM pg_type WHERE typname = 'time';
+SELECT oid, typarray, typlen, format_type(oid, NULL) FROM pg_type WHERE typname = 'macaddr';
 ```
 
-   Its array, `time[]`, is there with that line, and needs nothing else. Then add `| 1083` and `| 1183` to `pg_type` in
+   Its array, `macaddr[]`, is there with that line, and needs nothing else. Then add `| 829` and `| 1040` to `pg_type` in
    `sql/system.txt`, and the number of its `btree` operator class to `pg_opclass`. `python3 tests/system.py` fills in the
    rest, and queries of PostgreSQL's catalog find the type.
 
-3. **Fill in** `parse`, `print`, `receive`, `send`, `range` and `out_of_range`. The compiler asks only for `parse`
-   and `receive`, since the others end with an arm for all other types.
-4. **Let the parser take it**: remove it from `TYPES` in `sql/parse.rs`, which are refused by name. A name of several
-   words, such as `time without time zone`, goes into `LONG_TYPES`. Then `crates/lemmadb/tests/missing.rs` fails, so
-   take the type out of that list and out of its claim in `proofs/claims.json`.
+3. **Fill in** `parse_in`, `print_in`, `receive`, `send`, `range` and `out_of_range`. The compiler asks for none of
+   them, since each ends with an arm for all other types. In `parse_in` and `receive` that one is for arrays, so
+   `malformed array literal` says that yours is missing there.
+4. **Let the parser take it**: remove it from `TYPES` in `sql/parse.rs`, which are refused by name. If it is one of those
+   in `crates/lemmadb/tests/missing.rs`, that test fails now, so take the type out there and out of its claim in
+   `proofs/claims.json`.
 5. **Settle its casts and operators** in `sql/bind.rs` (`widens`, `can_store`, `can_cast`, `short_name` for headings)
    and `sql/eval.rs` (`cast`). `grep -n Timestamptz crates/lemmadb/src/sql/*.rs` shows every place of another type.
    What PostgreSQL has and you leave out is refused as not supported, and never as something that doesn't exist.
+   Nothing says so if you forget one of these:
+   - `check_values` in `sql/mod.rs` refuses parameters. One that is kept as bytes needs an arm there. Without it all is
+     well in SQL, and no driver can send a value of the type.
+   - `total` in `sql/bind.rs` gives every type a `min` and a `max`. PostgreSQL has none for `boolean`, `uuid` and
+     `macaddr`.
+   - `known` in `sql/eval.rs` casts a constant only once, and in UTC. If the text goes by a setting of the session, as
+     that of a timestamptz does, `has_style` there has to say so.
 6. **Test it against PostgreSQL**, with the texts that are most likely to go wrong:
    - `sql/types/postgres.txt` has a line for each text: the type, the text, and what PostgreSQL prints and sends, or its
-     error. The line begins with `!` if LemmaDB refuses what PostgreSQL takes.
+     error.
    - `sql/types/tests.rs`: `check` takes values with their image, and tries text, bytes and order on random pairs.
+     `arrays_sort_by_their_entries` needs a few texts of the type.
    - `tests/sql/types.sql` for casts, operators, columns and indexes. Then ask PostgreSQL, and compare:
 
 ```sh
-python3 tests/compare.py types --postgres      # writes types.out. Read what is new in it
-python3 tests/compare.py types
+python3 tests/compare.py types --postgres                         # writes types.out. Read what is new in it
+python3 tests/compare.py types --program target/debug/lemmadb     # shows where the last `cargo build` differs
 ./check && ./check postgres
 ```
 
-7. Add the type to `tests/random_statements.py`, so that random questions use it, and to `CHANGELOG.md`.
+7. **Tell others**: add it to `VALUES` and `binary` in `tests/random_statements.py`, so that random questions use it and
+   send it as drivers do, to the table of types in `site/src/content/docs/sql.md`, and to `CHANGELOG.md`.
 
-## Example: time
+## Example: macaddr
 
-The time of day isn't there yet. Its image is the microseconds since midnight. Most of the work is there already:
+The address of a network card has six bytes, and PostgreSQL compares them one after the other. So they are the image:
 
 ```rust
-(Type::Time, 1083, 1183, 8, &["time without time zone", "time"]),            // TYPES
-Type::Time => Value::Int(self.parse_clock(text)?),                           // parse, with read_clock in types/time.rs
-(Type::Time, Value::Int(number)) => time::print_clock(*number as u64, 2),    // print
-Type::Time => 0..=DAY,                                                       // range
+(Type::Macaddr, 829, 1040, 6, &["macaddr"]),                                 // TYPES
+Type::Macaddr => Value::Text(self.parse_mac(text)?),                         // parse_in. It has seven ways to write one
+(Type::Macaddr, Value::Text(bytes)) => print_mac(bytes),                     // print_in
+Type::Macaddr => Value::Text(exactly::<6>(bytes)?.to_vec()),                 // receive. `send` has nothing to do
+Value::Text(bytes) => .. || *kind == Type::Macaddr && bytes.len() == 6,      // check_values
 ```
 
-Some of its lines in `postgres.txt` follow. Without the arm in `print`, the first one fails with `45000000000`. This
-leaves `timestamp::time`, `date + time` and `time - time` open, so they have to be refused:
+Without the arm in `print_in` the six bytes go to the client as they are. PostgreSQL shows both forms of a value with
+`SELECT x, macaddr_send(x) FROM (SELECT '08002b:010203'::macaddr) AS t(x)`, and then these are lines of `postgres.txt`:
 
 ```text
-time | 12:30 | 12:30:00 | \x0000000a7a358200
-time | 24:00 | 24:00:00 | \x000000141dd76000
-!time | 12:30 PM | 12:30:00 | \x0000000a7a358200
+macaddr | 08002b:010203 | 08:00:2b:01:02:03 | \x08002b010203
+macaddr | 08:00:2b:01:02 | 22P02 invalid input syntax for type macaddr: "08:00:2b:01:02"
+macaddr | 08:00:2b:01:02:100 | 22003 invalid octet value in "macaddr" value: "08:00:2b:01:02:100"
 ```
+
+This leaves `trunc(macaddr)`, `~`, `&` and `|` open. PostgreSQL has them, so they have to be refused by name.

@@ -10,6 +10,7 @@
 //! | `bind` | Names and types: which column is meant, and which operation of which type |
 //! | `eval` | What an expression gives for a row |
 //! | `from` | FROM: which names there are, and what is read for them in which order |
+//! | `json` | Operators and functions on JSON |
 //! | `text` | Functions that write a value in another way, such as `format` and `encode` |
 //! | `sums` | md5 and SHA-2 |
 //! | `select` | Queries: joins, groups, order, and which index helps |
@@ -19,6 +20,8 @@
 //! | `catalog` | What tables and indexes there are |
 //! | `define` | CREATE, ALTER, DROP and TRUNCATE |
 //! | `sequence` | What counts for `nextval`, `serial` and identities |
+//! | `locks` | Advisory locks, as `pg_advisory_lock` takes them |
+//! | `view` | Queries with a name, and what becomes of them when a table changes |
 //! | `check` | Whether the catalog fits the engine's tables |
 //! | `compact` | A shorter log, with only what is still there |
 //! | `savepoint` | SAVEPOINT, ROLLBACK TO and RELEASE |
@@ -34,7 +37,9 @@ mod compact;
 mod define;
 mod eval;
 mod from;
+mod json;
 mod lex;
+mod locks;
 pub mod parse;
 mod print;
 mod run;
@@ -47,6 +52,7 @@ mod sums;
 mod system;
 mod text;
 pub mod types;
+mod view;
 mod with;
 
 use crate::databases;
@@ -60,14 +66,15 @@ use catalog::Known;
 pub(crate) use check::half_an_index;
 use lemmadb_core::lemma_core::Outcome;
 use lemmadb_core::lemma_row::{compare, copy_value};
+use locks::Locks;
 use run::{Transaction, Work};
 use savepoint::Savepoints;
 pub(crate) use settings::Settings;
 use std::collections::HashMap;
-use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use std::{iter, mem};
 use types::{NUMERIC, Style, Type};
 
 /// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.
@@ -112,6 +119,10 @@ pub struct Connection {
     /// The engine's transaction, if the next statement needs the same one
     transaction: Option<Transaction>,
     pub(crate) savepoints: Savepoints,
+    /// How many advisory locks the transaction has asked for
+    locks: u64,
+    /// Whether the session has ever asked for one
+    has_locks: bool,
     /// The tables that it has looked up
     known: Known,
     settings: Arc<Settings>,
@@ -128,6 +139,8 @@ pub struct Connection {
 pub(crate) struct PreparedText {
     /// What the protocol has sent, and nothing for a PREPARE
     pub text: String,
+    /// How many bytes the statement has in SQL, also for a PREPARE
+    pub size: usize,
     /// `None` if there is no statement in the text
     pub prepared: Option<Prepared>,
     /// The parameters that the client has named for one without a statement
@@ -148,8 +161,12 @@ impl PreparedText {
     }
 }
 
-/// How many prepared statements or portals a connection can keep
+/// How many prepared statements or portals with a name a connection can keep
 const KEPT: usize = 1000;
+/// How many bytes of them a connection can keep before it takes no other large one
+const MOST_KEPT: usize = 64 << 20;
+/// One with less than this is always kept, since a connection can only have so many.
+const LITTLE: usize = 64 << 10;
 
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
@@ -193,6 +210,7 @@ struct Call<'a> {
 
 impl Connection {
     pub(crate) fn new(store: Arc<Store>, login: Login) -> Connection {
+        let login = Login { session: store.next_session(), ..login };
         Connection {
             store,
             known: Known::default(),
@@ -205,6 +223,8 @@ impl Connection {
             has_begun: false,
             transaction: None,
             savepoints: Savepoints::default(),
+            locks: 0,
+            has_locks: false,
             before: Arc::default(),
             limits: Limits::default(),
             statements: HashMap::new(),
@@ -359,9 +379,21 @@ impl Connection {
         if !name.is_empty() && self.statements.contains_key(name) {
             return Err(Error::new("42P05", format!("prepared statement \"{name}\" already exists")));
         }
-        check_room(self.statements.len(), "prepared statements")?;
+        check_room(&self.statements, name, "prepared statements")?;
+        self.check_kept(statement.size, iter::empty())?;
         self.statements.insert(name.to_string(), Arc::new(statement));
         Ok(())
+    }
+
+    /// Refuses a large statement or portal if the connection keeps a lot already: its statements, and portals of these
+    /// sizes.
+    pub(crate) fn check_kept(&self, size: usize, portals: impl Iterator<Item = usize>) -> Result<(), Error> {
+        let kept = self.statements.values().map(|statement| statement.size).chain(portals);
+        if size < LITTLE || kept.sum::<usize>() <= MOST_KEPT {
+            return Ok(());
+        }
+        let hint = "This connection keeps more than 64 MiB of them. Close some.";
+        Err(Error::new("53400", "too many prepared statements and portals").hint(hint))
     }
 
     /// Runs a prepared statement. If no transaction is open it starts one, which `sync` commits.
@@ -521,7 +553,9 @@ impl Connection {
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
             Statement::Prepare(name, kinds, statement) => {
                 let prepared = Some(self.describe((**statement).clone(), kinds)?);
-                self.add_statement(&name.text, PreparedText { text: String::new(), prepared, unused: Vec::new() })?;
+                let size = statement.to_string().len();
+                let kept = PreparedText { text: String::new(), size, prepared, unused: Vec::new() };
+                self.add_statement(&name.text, kept)?;
                 tagged("PREPARE", None)
             }
             Statement::Execute(name, args) => self.execute_named(name, args, call)?,
@@ -546,6 +580,7 @@ impl Connection {
                 Arc::make_mut(&mut self.settings).reset(true);
                 self.known.given.take();
                 self.deallocate(None)?;
+                self.unlock_session()?;
                 // An error in the next statement of a pipeline doesn't take this back.
                 self.commit()?;
                 tagged("DISCARD ALL", None)
@@ -556,7 +591,8 @@ impl Connection {
                 self.tell(looked.notices);
                 vacuum(&self.store, &self.limits)?
             }
-            Statement::Drop(drop) if drop.what == "index" && is_alone && is_last => {
+            // Whoever waits for a lock of this session can have a transaction open, and this would wait for all of them.
+            Statement::Drop(drop) if drop.what == "index" && is_alone && is_last && !self.has_locks => {
                 let is_open = self.settings.is_open();
                 let notices = compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)?;
                 Answer { notices, ..tagged("DROP INDEX", None) }
@@ -691,7 +727,7 @@ impl Connection {
     fn commit(&mut self) -> Result<(), Error> {
         self.state = State::Idle;
         self.savepoints.end();
-        let Some(transaction) = self.transaction.take() else { return Ok(()) };
+        let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let turn = store.enter()?;
         self.close(&store, turn, transaction)
@@ -707,6 +743,7 @@ impl Connection {
         }
         turn.rest_on(transaction.numbers);
         turn.answer()?;
+        self.unlock(0)?;
         if outcome != Outcome::Done {
             self.settings = self.before.clone();
             return Err(run::too_large());
@@ -729,7 +766,7 @@ impl Connection {
         }
         self.state = State::Idle;
         self.savepoints.end();
-        let Some(transaction) = self.transaction.take() else { return Ok(()) };
+        let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
         let store = self.store.clone();
         let mut turn = store.enter()?;
         turn.abort(transaction.xid, transaction.written);
@@ -737,6 +774,7 @@ impl Connection {
         turn.rest_on(transaction.numbers);
         let is_due = compact::is_due(&store, &turn);
         turn.answer()?;
+        self.unlock(0)?;
         self.shorten(is_due);
         Ok(())
     }
@@ -785,6 +823,9 @@ impl Connection {
         turn.pass(&self.limits, &mut None)?;
         let repeatable = self.isolation == Isolation::RepeatableRead;
         let transaction = Transaction::begin(turn, repeatable);
+        if self.has_locks {
+            turn.joins(self.login.session, transaction.xid);
+        }
         self.savepoints.begin(&transaction, turn);
         Ok(transaction)
     }
@@ -827,8 +868,10 @@ impl Connection {
         let mut context = self.context(call.params.to_vec(), values);
         context.literals = call.literals.unwrap_or(context.literals);
         let is_alone = call.is_alone && call.is_last;
+        let xid = (!is_lent).then_some(transaction.xid);
         let known = mem::take(&mut self.known);
         let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), is_alone);
+        work.locks = Locks::new(self.locks, xid);
         // It may have waited for its turn, and for longer than it has.
         let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
             if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {
@@ -836,8 +879,11 @@ impl Connection {
             }
             work.run(&ready)
         });
-        let Work { mut turn, transaction, known, context, notices, .. } = work;
+        let Work { mut turn, transaction, known, context, mut notices, locks, .. } = work;
         self.known = known;
+        (self.locks, self.has_locks) = (locks.count.get(), self.has_locks || locks.at.is_some());
+        notices.extend(locks.notices());
+        let wanted = locks.wanted.into_inner();
         // EXPLAIN runs a query too, but only to say how.
         if answer.is_ok() && !matches!(statement, Statement::Explain(_)) {
             self.settings = context.settings.into_inner();
@@ -847,7 +893,7 @@ impl Connection {
         if is_lent {
             // All that it has seen was durable before, except for what a plan rests on.
             turn.answer()?;
-        } else if answer.is_ok() && call.is_last && self.state == State::Implicit {
+        } else if answer.is_ok() && call.is_last && self.state == State::Implicit && wanted.is_empty() {
             self.state = State::Idle;
             turn.leave_others()?;
             self.close(&store, turn, transaction)?;
@@ -855,19 +901,21 @@ impl Connection {
             if answer.is_err() {
                 turn.rest_on_all();
             }
-            self.keep(&mut turn, transaction, is_whole_after(statement, &answer))?;
+            // An error waits for the locks before it, and only then its transaction gives up what it has.
+            self.keep(&mut turn, transaction, is_whole_after(statement, &answer) || !wanted.is_empty())?;
             // A shorter log has to wait until no transaction is open, and this one can be behind a savepoint.
             let is_due = answer.is_err() && self.transaction.is_none() && compact::is_due(&store, &turn);
             turn.answer()?;
             self.shorten(is_due);
         }
+        self.lock(wanted)?;
         answer
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let _ = self.rollback();
+        let _ = self.rollback().and_then(|()| self.unlock_session());
     }
 }
 
@@ -878,8 +926,10 @@ fn other_columns() -> Error {
     Error::new("0A000", OTHER_COLUMNS)
 }
 
-pub(crate) fn check_room(count: usize, what: &str) -> Result<(), Error> {
-    if count < KEPT {
+/// Refuses one more by a name if a connection has all that it can keep. The one without a name always has its place,
+/// since drivers send most queries as that one.
+pub(crate) fn check_room<T>(kept: &HashMap<String, T>, name: &str, what: &str) -> Result<(), Error> {
+    if name.is_empty() || kept.len() - usize::from(kept.contains_key("")) < KEPT {
         return Ok(());
     }
     Err(Error::new("53400", format!("too many {what}")).hint(format!("A connection can keep {KEPT}. Close some.")))
@@ -935,7 +985,7 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             Value::Flag(_) => *kind == Type::Bool,
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
             // Only one string of bytes stands for each of these, and that is what its text gives.
-            Value::Text(_) if matches!(*kind, NUMERIC | Type::Interval | Type::Array(_)) => {
+            Value::Text(_) if matches!(*kind, NUMERIC | Type::Interval | Type::Array(_) | Type::Json | Type::Jsonb) => {
                 kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
             }
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,

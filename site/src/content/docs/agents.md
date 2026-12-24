@@ -35,7 +35,7 @@ You read the change, and what its tests and theorems say
 
 Compare these two:
 
-> Add support for JSON.
+> Add support for XML.
 
 > Add `factorial(number)`. It takes a `bigint` and gives the product of all whole numbers from 1 to it as a `numeric`, and 1 for 0. A number below 0, and one whose product is too long for a `numeric`, are errors with PostgreSQL's code and words. `NULL` gives `NULL`. The engine stays as it is. You are done when `./check` and `./check postgres` pass.
 
@@ -48,7 +48,7 @@ The first one hides a hundred decisions, and the agent will make them without yo
 
 ## Tasks that are ready
 
-These come from [`PROMPTS.md`](https://github.com/reachjalil/lemmadb/blob/main/PROMPTS.md) in the repository. Each is something that LemmaDB really lacks, cut to a size that an agent can finish. Each also says what is hard about it, because an agent that doesn't know gives an answer that looks right.
+These come from [`PROMPTS.md`](https://github.com/reachjalil/lemmadb/blob/main/PROMPTS.md) in the repository. Nine of them are gaps of LemmaDB, each cut to a size that an agent can finish. The tenth is a search for wrong answers that nobody knows yet, and needs the least from you. Each says what is hard about it, because an agent that doesn't know gives an answer that looks right.
 
 First see that the checks pass on your machine before anything has changed:
 

@@ -1,0 +1,564 @@
+-- Rows with columns of any types out of JSON: json_to_record and json_to_recordset
+\pset null '(null)'
+SELECT * FROM json_to_record('{"a": 1, "b": "x", "c": [1, 2], "d": {"k": 1.50}}') AS t(a int, b text, c int[], d jsonb);
+ a | b |   c   |      d      
+---+---+-------+-------------
+ 1 | x | {1,2} | {"k": 1.50}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"a": 1, "b": "x", "c": [1, 2], "d": {"k": 1.50}}') AS t(a int, b text, c int[], d jsonb);
+ a | b |   c   |      d      
+---+---+-------+-------------
+ 1 | x | {1,2} | {"k": 1.50}
+(1 row)
+
+SELECT * FROM json_to_recordset('[{"a": 1, "b": "x"}, {"b": null}, {"a": "7", "z": 1}]') AS t(a int, b text);
+   a    |   b    
+--------+--------
+      1 | x
+ (null) | (null)
+      7 | (null)
+(3 rows)
+
+SELECT * FROM jsonb_to_recordset('[{"a": 1, "b": "x"}, {"b": null}, {"a": "7", "z": 1}]') AS t(a int, b text);
+   a    |   b    
+--------+--------
+      1 | x
+ (null) | (null)
+      7 | (null)
+(3 rows)
+
+SELECT * FROM jsonb_to_recordset('[{"a": 1.5}]') AS t(a int);
+ERROR:  22P02: invalid input syntax for type integer: "1.5"
+SELECT * FROM jsonb_to_recordset('[{"a": "x"}]') AS t(a int);
+ERROR:  22P02: invalid input syntax for type integer: "x"
+SELECT * FROM json_to_recordset('[{"a": 1.5}]') AS t(a int);
+ERROR:  22P02: invalid input syntax for type integer: "1.5"
+SELECT * FROM jsonb_to_recordset('[{"a": true, "b": 1, "c": "2026-12-23", "d": 12.345, "e": "t"}]') AS t(a text, b text, c date, d numeric(5,1), e bool);
+  a   | b |     c      |  d   | e 
+------+---+------------+------+---
+ true | 1 | 2026-12-23 | 12.3 | t
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": "abcdef"}]') AS t(a varchar(3));
+ERROR:  22001: value too long for type character varying(3)
+SELECT * FROM jsonb_to_recordset('[{"a": "abcdef"}]') AS t(a char(8));
+    a     
+----------
+ abcdef  
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": "ab"}]') AS t(a varchar(3));
+ a  
+----
+ ab
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": {"b":  1}, "b": [1,  2]}]') AS t(a text, b text);
+    a     |   b    
+----------+--------
+ {"b": 1} | [1, 2]
+(1 row)
+
+SELECT * FROM json_to_recordset('[{"a": {"b":  1}, "b": [1,  2]}]') AS t(a text, b text);
+     a     |    b    
+-----------+---------
+ {"b":  1} | [1,  2]
+(1 row)
+
+SELECT * FROM json_to_recordset('[{"a": {"b":  1}, "b": [1,  2]}]') AS t(a json, b jsonb);
+     a     |   b    
+-----------+--------
+ {"b":  1} | [1, 2]
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": null}]') AS t(a jsonb);
+   a    
+--------
+ (null)
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": "x"}]') AS t(a jsonb);
+  a  
+-----
+ "x"
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"c": [1, null, "3"]}, {"c": "{4,5}"}, {"c": [[1, 2], [3, 4]]}, {"c": []}, {"c": null}]') AS t(c int[]);
+       c       
+---------------
+ {1,NULL,3}
+ {4,5}
+ {{1,2},{3,4}}
+ {}
+ (null)
+(5 rows)
+
+SELECT * FROM jsonb_to_recordset('[{"c": [[1, 2], [3]]}]') AS t(c int[]);
+ERROR:  22P02: malformed JSON array
+DETAIL:  Multidimensional arrays must have sub-arrays with matching dimensions.
+SELECT * FROM jsonb_to_recordset('[{"c": [1, "x"]}]') AS t(c int[]);
+ERROR:  22P02: invalid input syntax for type integer: "x"
+SELECT * FROM jsonb_to_recordset('[{"c": {"a": 1}}]') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the value of key "c".
+SELECT * FROM jsonb_to_recordset('[{"c": 1}]') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the value of key "c".
+SELECT * FROM jsonb_to_recordset('[{"c": ["a b", null, "c"]}]') AS t(c text[]);
+       c        
+----------------
+ {"a b",NULL,c}
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('{"a": 1}') AS t(a int);
+ERROR:  22023: cannot call jsonb_to_recordset on a non-array
+SELECT * FROM json_to_recordset('{"a": 1}') AS t(a int);
+ERROR:  22023: cannot call json_to_recordset on an object
+SELECT * FROM jsonb_to_recordset('1') AS t(a int);
+ERROR:  22023: cannot call jsonb_to_recordset on a non-array
+SELECT * FROM json_to_recordset('1') AS t(a int);
+ERROR:  22023: cannot call json_to_recordset on a scalar
+SELECT * FROM jsonb_to_recordset('[1]') AS t(a int);
+ERROR:  22023: argument of jsonb_to_recordset must be an array of objects
+SELECT * FROM json_to_recordset('[1]') AS t(a int);
+ERROR:  22023: argument of json_to_recordset must be an array of objects
+SELECT * FROM json_to_recordset('[[1]]') AS t(a int);
+ERROR:  22023: argument of json_to_recordset must be an array of objects
+SELECT * FROM jsonb_to_recordset('[null]') AS t(a int);
+ERROR:  22023: argument of jsonb_to_recordset must be an array of objects
+SELECT * FROM json_to_recordset('[null]') AS t(a int);
+ERROR:  22023: argument of json_to_recordset must be an array of objects
+SELECT * FROM jsonb_to_record('[1]') AS t(a int);
+ERROR:  22023: cannot call populate_composite on an array
+SELECT * FROM json_to_record('[1]') AS t(a int);
+ERROR:  22023: cannot call populate_composite on an array
+SELECT * FROM jsonb_to_record('1') AS t(a int);
+ERROR:  22023: cannot call populate_composite on a scalar
+SELECT * FROM json_to_record('1') AS t(a int);
+ERROR:  22023: cannot call populate_composite on a scalar
+SELECT * FROM jsonb_to_record('null') AS t(a int);
+ERROR:  22023: cannot call populate_composite on a scalar
+SELECT * FROM json_to_record('null') AS t(a int);
+ERROR:  22023: cannot call populate_composite on a scalar
+SELECT * FROM jsonb_to_record(NULL) AS t(a int);
+   a    
+--------
+ (null)
+(1 row)
+
+SELECT * FROM jsonb_to_recordset(NULL) AS t(a int);
+ a 
+---
+(0 rows)
+
+SELECT * FROM jsonb_to_recordset('[]') AS t(a int);
+ a 
+---
+(0 rows)
+
+SELECT * FROM jsonb_to_record('{}') AS t(a int, b text);
+   a    |   b    
+--------+--------
+ (null) | (null)
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"a": 1}');
+ERROR:  42601: a column definition list is required for functions returning "record"
+LINE 1: SELECT * FROM jsonb_to_record('{"a": 1}');
+                      ^
+SELECT * FROM jsonb_to_record('{"a": 1}') AS t;
+ERROR:  42601: a column definition list is required for functions returning "record"
+LINE 1: SELECT * FROM jsonb_to_record('{"a": 1}') AS t;
+                      ^
+SELECT * FROM jsonb_to_record('{"a": 1}') AS t(a);
+ERROR:  42601: a column definition list is required for functions returning "record"
+LINE 1: SELECT * FROM jsonb_to_record('{"a": 1}') AS t(a);
+                      ^
+SELECT * FROM jsonb_to_record('{"a": 1}') AS (a int);
+ a 
+---
+ 1
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"a": 1}') t(a int);
+ a 
+---
+ 1
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"a": 1}') AS t(a int, a text);
+ERROR:  42701: column name "a" specified more than once
+SELECT t.a, t.b FROM jsonb_to_record('{"a": 1, "b": 2}') WITH ORDINALITY AS t(a int, b int);
+ERROR:  42601: WITH ORDINALITY cannot be used with a column definition list
+LINE 1: ...o_record('{"a": 1, "b": 2}') WITH ORDINALITY AS t(a int, b i...
+                                                             ^
+HINT:  Put the column definition list inside ROWS FROM().
+SELECT * FROM jsonb_to_record('{"A": 1, "a b": 2}') AS t("A" int, "a b" int);
+ A | a b 
+---+-----
+ 1 |   2
+(1 row)
+
+SELECT * FROM jsonb_to_record(1) AS t(a int);
+ERROR:  42883: function jsonb_to_record(integer) does not exist
+LINE 1: SELECT * FROM jsonb_to_record(1) AS t(a int);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM json_to_record('{"a": 1, "a": 2}') AS t(a int);
+ a 
+---
+ 2
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"a": 1}') AS t(a nosuch);
+ERROR:  42704: type "nosuch" does not exist
+LINE 1: SELECT * FROM jsonb_to_record('{"a": 1}') AS t(a nosuch);
+                                                         ^
+SELECT * FROM jsonb_to_record('{"a": 1}') AS t(a serial);
+ERROR:  42704: type "serial" does not exist
+LINE 1: SELECT * FROM jsonb_to_record('{"a": 1}') AS t(a serial);
+                                                         ^
+SELECT * FROM unnest(ARRAY[1]) AS t(a int);
+ERROR:  42601: a column definition list is only allowed for functions returning "record"
+LINE 1: SELECT * FROM unnest(ARRAY[1]) AS t(a int);
+                                            ^
+SELECT * FROM generate_series(1, 2) AS t(a int);
+ERROR:  42601: a column definition list is only allowed for functions returning "record"
+LINE 1: SELECT * FROM generate_series(1, 2) AS t(a int);
+                                                 ^
+SELECT * FROM lower('a') AS t(a int);
+ERROR:  42601: a column definition list is only allowed for functions returning "record"
+LINE 1: SELECT * FROM lower('a') AS t(a int);
+                                      ^
+CREATE TABLE src (id int PRIMARY KEY, body jsonb);
+INSERT INTO src VALUES (1, '[{"n": 1, "s": "a"}, {"n": 2}]'), (2, '[]'), (3, NULL);
+SELECT src.id, r.* FROM src, jsonb_to_recordset(body) AS r(n int, s text) ORDER BY 1, 2;
+ id | n |   s    
+----+---+--------
+  1 | 1 | a
+  1 | 2 | (null)
+(2 rows)
+
+SELECT src.id, r.n FROM src LEFT JOIN LATERAL jsonb_to_recordset(body) AS r(n int, s text) ON true ORDER BY 1, 2;
+ id |   n    
+----+--------
+  1 |      1
+  1 |      2
+  2 | (null)
+  3 | (null)
+(4 rows)
+
+CREATE TABLE dst (n bigint, s varchar(5), at timestamptz DEFAULT '2026-12-23 12:00+00');
+INSERT INTO dst (n, s) SELECT n, s FROM json_to_recordset('[{"n": 1, "s": "a"}, {"n": 2}]') AS r(n bigint, s text) RETURNING n, s;
+ n |   s    
+---+--------
+ 1 | a
+ 2 | (null)
+(2 rows)
+
+SELECT row_to_json(r) FROM jsonb_to_recordset('[{"n": 1, "s": "a"}]') AS r(n int, s text);
+   row_to_json   
+-----------------
+ {"n":1,"s":"a"}
+(1 row)
+
+SELECT * FROM json_to_recordset('[{"a": "\u00e9", "b": "x\ny"}]') AS t(a text, b text);
+ a | b 
+---+---
+ é | x+
+   | y
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": "1 day"}]') AS t(a interval);
+   a   
+-------
+ 1 day
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": 1e2}]') AS t(a int);
+  a  
+-----
+ 100
+(1 row)
+
+SELECT * FROM json_to_recordset('[{"a": 1e2}]') AS t(a int);
+ERROR:  22P02: invalid input syntax for type integer: "1e2"
+SELECT * FROM json_to_recordset('[{"a": " 12 "}]') AS t(a int);
+ a  
+----
+ 12
+(1 row)
+
+SELECT * FROM json_to_recordset('[{"a": ""}]') AS t(a int);
+ERROR:  22P02: invalid input syntax for type integer: ""
+-- Arrays, other types, and what is wrong
+SELECT * FROM jsonb_to_record('{"c": [[1, 2], 3]}') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the array element [1] of key "c".
+SELECT * FROM json_to_record('{"c": [[1, 2], 3]}') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the array element [1] of key "c".
+SELECT * FROM jsonb_to_record('{"c": [1, [2, 3]]}') AS t(c int[]);
+ERROR:  22P02: invalid input syntax for type integer: "[2, 3]"
+SELECT * FROM json_to_record('{"c": [1, [2, 3]]}') AS t(c int[]);
+ERROR:  22P02: invalid input syntax for type integer: "[2, 3]"
+SELECT * FROM jsonb_to_record('{"c": [1, [2, 3]]}') AS t(c text[]);
+      c       
+--------------
+ {1,"[2, 3]"}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": [[], []]}') AS t(c int[]);
+ c  
+----
+ {}
+(1 row)
+
+SELECT * FROM json_to_record('{"c": [[], []]}') AS t(c int[]);
+ c  
+----
+ {}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": [[1], []]}') AS t(c int[]);
+ERROR:  22P02: malformed JSON array
+DETAIL:  Multidimensional arrays must have sub-arrays with matching dimensions.
+SELECT * FROM jsonb_to_record('{"c": [[], [1]]}') AS t(c int[]);
+ERROR:  22P02: malformed JSON array
+DETAIL:  Multidimensional arrays must have sub-arrays with matching dimensions.
+SELECT * FROM jsonb_to_record('{"c": [[[1, 2]], [[3, 4]]]}') AS t(c int[]);
+         c         
+-------------------
+ {{{1,2}},{{3,4}}}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": [null, [1]]}') AS t(c int[]);
+ERROR:  22P02: invalid input syntax for type integer: "[1]"
+SELECT * FROM jsonb_to_record('{"c": [[1], null]}') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the array element [1] of key "c".
+SELECT * FROM json_to_record('{"c": [[1], null]}') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the array element [1] of key "c".
+SELECT * FROM jsonb_to_record('{"c": [{"a": 1}]}') AS t(c text[]);
+       c        
+----------------
+ {"{\"a\": 1}"}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": [{"a": 1}]}') AS t(c jsonb[]);
+       c        
+----------------
+ {"{\"a\": 1}"}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": [{"a": 1}, null, [1]]}') AS t(c jsonb[]);
+            c            
+-------------------------
+ {"{\"a\": 1}",NULL,[1]}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": [[1], [2]]}') AS t(c jsonb[]);
+     c     
+-----------
+ {{1},{2}}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": ["abcd"]}') AS t(c varchar(3)[]);
+ERROR:  22001: value too long for type character varying(3)
+SELECT * FROM jsonb_to_record('{"c": [1.26]}') AS t(c numeric(3,1)[]);
+   c   
+-------
+ {1.3}
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"c": [[1, 2], [3, [4]]]}') AS t(c int[]);
+ERROR:  22P02: invalid input syntax for type integer: "[4]"
+SELECT * FROM jsonb_to_record('{"c": [[[[[[[1]]]]]]]}') AS t(c int[]);
+ERROR:  54000: number of array dimensions (7) exceeds the maximum allowed (6)
+SELECT * FROM jsonb_to_record('{"c": "x"}') AS t(c int[]);
+ERROR:  22P02: malformed array literal: "x"
+DETAIL:  Array value must start with "{" or dimension information.
+SELECT * FROM jsonb_to_record('{"c": {}}') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the value of key "c".
+SELECT * FROM jsonb_to_record('{"c": true}') AS t(c int[]);
+ERROR:  22P02: expected JSON array
+HINT:  See the value of key "c".
+SELECT * FROM jsonb_to_record('{"c": [[1, 2], [3, 4], [5]]}') AS t(c int[]);
+ERROR:  22P02: malformed JSON array
+DETAIL:  Multidimensional arrays must have sub-arrays with matching dimensions.
+SELECT * FROM jsonb_to_record('{"a": "2026-12-23 12:00", "b": "23.12.2026"}') AS t(a timestamptz, b date);
+ERROR:  22008: date/time field value out of range: "23.12.2026"
+HINT:  Perhaps you need a different "DateStyle" setting.
+SELECT * FROM jsonb_to_record('{"a": "x"}') AS t(a jsonb, b json);
+  a  |   b    
+-----+--------
+ "x" | (null)
+(1 row)
+
+SELECT * FROM jsonb_to_record('{"a": "x", "b": {"k": [1]}}') AS t(a json, b json);
+  a  |     b      
+-----+------------
+ "x" | {"k": [1]}
+(1 row)
+
+SELECT * FROM json_to_record('{"a": "x\u00e9", "b": {"k":  [1]}}') AS t(a jsonb, b jsonb);
+  a   |     b      
+------+------------
+ "xé" | {"k": [1]}
+(1 row)
+
+SELECT * FROM json_to_record('{"a": "x\u00e9", "b": {"k":  [1]}}') AS t(a json, b json);
+  a   |      b      
+------+-------------
+ "xé" | {"k":  [1]}
+(1 row)
+
+SELECT * FROM json_to_record('{"a": "x\ud800"}') AS t(a json);
+ERROR:  22P02: invalid input syntax for type json
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: {"a": "x\ud800"...
+SELECT * FROM json_to_record('{"a": "x\ud800", "b": 1}') AS t(b int);
+ERROR:  22P02: invalid input syntax for type json
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: {"a": "x\ud800"...
+SELECT * FROM json_to_recordset('[{"a": 1}, {"a": "\ud800"}]') AS t(b int);
+ERROR:  22P02: invalid input syntax for type json
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: [{"a": 1}, {"a": "\ud800"...
+SELECT * FROM jsonb_to_record('{"b": "x", "a": "y"}') AS t(a int, b int);
+ERROR:  22P02: invalid input syntax for type integer: "y"
+SELECT b FROM jsonb_to_record('{"b": 1, "a": "y"}') AS t(a int, b int);
+ERROR:  22P02: invalid input syntax for type integer: "y"
+SELECT 1 FROM jsonb_to_record('{"b": 1, "a": "y"}') AS t(a int, b int);
+ERROR:  22P02: invalid input syntax for type integer: "y"
+SELECT * FROM jsonb_to_recordset('[{"a": 1}, {"a": "y"}]') AS t(a int) LIMIT 1;
+ERROR:  22P02: invalid input syntax for type integer: "y"
+SELECT * FROM jsonb_to_recordset('[{"a": 1}, 2]') AS t(a int) LIMIT 1;
+ERROR:  22023: argument of jsonb_to_recordset must be an array of objects
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a int, "A" int, "tableoid" int);
+ a |   A    | tableoid 
+---+--------+----------
+ 1 | (null) |   (null)
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a varchar, b char, c "char", d name, e oid, f real, g float8, h uuid, i bytea);
+ a |   b    |   c    |   d    |   e    |   f    |   g    |   h    |   i    
+---+--------+--------+--------+--------+--------+--------+--------+--------
+ 1 | (null) | (null) | (null) | (null) | (null) | (null) | (null) | (null)
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": "q", "b": "x", "c": "y", "d": "z", "e": 5, "f": 1.5, "g": 1e3, "h": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "i": "\\x01"}]') AS t(a varchar, b char, c "char", d name, e oid, f real, g float8, h uuid, i bytea);
+ a | b | c | d | e |  f  |  g   |                  h                   |  i   
+---+---+---+---+---+-----+------+--------------------------------------+------
+ q | x | y | z | 5 | 1.5 | 1000 | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | \x01
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"b": "xy"}]') AS t(b char);
+ERROR:  22001: value too long for type character(1)
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a) ;
+ERROR:  42601: a column definition list is required for functions returning "record"
+LINE 1: SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a) ;
+                      ^
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a int, b);
+ERROR:  42601: syntax error at or near ")"
+LINE 1: ...LECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a int, b);
+                                                                     ^
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a, b int);
+ERROR:  42601: syntax error at or near "int"
+LINE 1: ...LECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a, b int);
+                                                                  ^
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS (a);
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS (a);
+                                                            ^
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') (a int);
+ERROR:  42601: syntax error at or near "("
+LINE 1: SELECT * FROM jsonb_to_recordset('[{"a": 1}]') (a int);
+                                                       ^
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t();
+ERROR:  42601: syntax error at or near ")"
+LINE 1: SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t();
+                                                            ^
+SELECT jsonb_to_recordset.a FROM jsonb_to_recordset('[{"a": 1}]') AS (a int);
+ a 
+---
+ 1
+(1 row)
+
+SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a int), json_to_recordset('[{"a": 1}]') AS u(a int) WHERE t.a = u.a;
+ a | a 
+---+---
+ 1 | 1
+(1 row)
+
+SELECT * FROM (VALUES (1)) AS t(a int);
+ERROR:  42601: syntax error at or near "int"
+LINE 1: SELECT * FROM (VALUES (1)) AS t(a int);
+                                          ^
+SELECT * FROM (SELECT 1) AS t(a int);
+ERROR:  42601: syntax error at or near "int"
+LINE 1: SELECT * FROM (SELECT 1) AS t(a int);
+                                        ^
+SELECT * FROM pg_class AS t(a int);
+ERROR:  42601: syntax error at or near "int"
+LINE 1: SELECT * FROM pg_class AS t(a int);
+                                      ^
+SELECT * FROM json_to_record('{"a": 1}', true) AS t(a int);
+ERROR:  42883: function json_to_record(unknown, boolean) does not exist
+LINE 1: SELECT * FROM json_to_record('{"a": 1}', true) AS t(a int);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT * FROM nosuch('{"a": 1}') AS t(a int);
+ERROR:  42883: function nosuch(unknown) does not exist
+LINE 1: SELECT * FROM nosuch('{"a": 1}') AS t(a int);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+EXPLAIN (COSTS OFF) SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a int) WHERE a > 1;
+              QUERY PLAN               
+---------------------------------------
+ Function Scan on jsonb_to_recordset t
+   Filter: (a > 1)
+(2 rows)
+
+EXPLAIN (COSTS OFF) SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS (a int);
+             QUERY PLAN              
+-------------------------------------
+ Function Scan on jsonb_to_recordset
+(1 row)
+
+-- In a view, which goes on to read a column that gets another name
+CREATE TABLE place (id int PRIMARY KEY, facts jsonb);
+INSERT INTO place VALUES (1, '{"size": 3, "tags": ["a", "b"]}'), (2, '{"size": 4}'), (3, NULL);
+CREATE VIEW typed AS SELECT p.id, r.size, r.tags FROM place p, jsonb_to_record(p.facts) AS r(size int, tags text[]);
+CREATE VIEW tags AS SELECT p.id, value AS tag FROM place p, jsonb_array_elements_text(p.facts -> 'tags');
+ALTER TABLE place RENAME COLUMN facts TO what;
+SELECT * FROM typed ORDER BY id;
+ id |  size  |  tags  
+----+--------+--------
+  1 |      3 | {a,b}
+  2 |      4 | (null)
+  3 | (null) | (null)
+(3 rows)
+
+SELECT row_to_json(typed) FROM typed ORDER BY id;
+            row_to_json             
+------------------------------------
+ {"id":1,"size":3,"tags":["a","b"]}
+ {"id":2,"size":4,"tags":null}
+ {"id":3,"size":null,"tags":null}
+(3 rows)
+
+SELECT * FROM tags ORDER BY id, tag;
+ id | tag 
+----+-----
+  1 | a
+  1 | b
+(2 rows)
+
+DROP TABLE place CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to view typed
+drop cascades to view tags

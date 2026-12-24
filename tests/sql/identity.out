@@ -476,6 +476,19 @@ ALTER TABLE lot ALTER id ADD GENERATED ALWAYS AS IDENTITY;
 ERROR:  55000: column "id" of relation "lot" already has a default value
 ALTER TABLE lot ALTER n ADD GENERATED ALWAYS AS IDENTITY;
 ERROR:  55000: column "n" of relation "lot" already has a default value
+-- The sequence is made first, so what is wrong with it is named before what is wrong with the column.
+ALTER TABLE lot ALTER id ADD GENERATED ALWAYS AS IDENTITY (INCREMENT -1 RESTART 7);
+ERROR:  22023: RESTART value (7) cannot be greater than MAXVALUE (-1)
+ALTER TABLE lot ALTER n ADD GENERATED ALWAYS AS IDENTITY (INCREMENT 0);
+ERROR:  22023: INCREMENT must not be zero
+ALTER TABLE lot ALTER n ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME lot);
+ERROR:  42P07: relation "lot" already exists
+ALTER TABLE seat ALTER n ADD GENERATED ALWAYS AS IDENTITY (MINVALUE 7 MAXVALUE 3);
+ERROR:  22023: MINVALUE (7) must be less than MAXVALUE (3)
+SELECT nextval('lot_n_seq');
+ERROR:  42P01: relation "lot_n_seq" does not exist
+LINE 1: SELECT nextval('lot_n_seq');
+                       ^
 ALTER TABLE lot ALTER id DROP DEFAULT;
 INSERT INTO lot DEFAULT VALUES;
 ERROR:  23502: null value in column "id" of relation "lot" violates not-null constraint

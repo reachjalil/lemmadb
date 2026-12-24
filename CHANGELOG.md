@@ -11,9 +11,10 @@ of those before it, from 0.1.0 on.
   they tell of something that isn't there yet.
 - **Queries**: `WITH`, also `RECURSIVE`, before a query and before a statement that writes. `RIGHT JOIN`, `FULL JOIN`,
   `NATURAL JOIN` and `USING`, and joins in parentheses, also with a name of their own. `LATERAL`, for a query in FROM
-  that uses the columns on its left. `DISTINCT ON`, for the first row of each group. Any function can stand in FROM, as
-  in `FROM current_schema()`. It can use the columns on its left without that word, and `WITH ORDINALITY` numbers its
-  rows.
+  that uses the columns on its left. `DISTINCT ON`, for the first row of each group. A condition about a query in FROM
+  or about a view works as if it stood in there, so an index helps with it, and a value that it rules out can't fail any
+  more. Any function can stand in FROM, as in `FROM current_schema()`. It can use the columns on its left without that
+  word, and `WITH ORDINALITY` numbers its rows.
 - **Arrays** of every type, such as `text[]`, `numeric(10, 2)[]` and `int ARRAY`: as columns, as parameters in the text
   and the binary format, in casts and comparisons, and in keys and indexes. `= ANY (array)`, `<> ALL (array)` and the
   other comparisons with each entry. A list in a parameter is looked up in an index, as one behind `IN` is.
@@ -22,6 +23,13 @@ of those before it, from 0.1.0 on.
   `array_to_string` and `string_to_array`. In FROM, `unnest` makes rows of one array or of several side by side, so an
   INSERT can add any number of rows with a few parameters, and `generate_subscripts` gives the numbers of the entries.
   `array_agg` makes an array of the values in a group, also with `DISTINCT`, `ORDER BY` and `FILTER`.
+- **JSON**: the types `jsonb` and `json`, as columns, as parameters in the text and the binary format, and in casts. `->`,
+  `->>`, `#>` and `#>>` take a value out of both. A `jsonb` can be compared and sorted too, and has `@>`, `<@`, `?`, `?|`,
+  `?&`, `||`, `-`, `#-` and subscripts such as `data['tags'][0]`. `to_jsonb`, `jsonb_build_object` and
+  `jsonb_build_array` make a value out of others, also out of a whole row by the name of its table, and `jsonb_agg` and
+  `jsonb_object_agg` out of many rows. `jsonb_typeof`, `jsonb_array_length`, `jsonb_extract_path` and
+  `jsonb_strip_nulls` look into a value, and `jsonb_array_elements`, `jsonb_each`, `jsonb_object_keys` and
+  `jsonb_to_recordset` make rows of it in `FROM`. All of these are there for `json` too. `jsonb_set`, `jsonb_insert` and `jsonb_pretty` are for `jsonb`.
 - **Aggregates**: `ORDER BY` inside of each, as in `string_agg(name, ', ' ORDER BY id DESC)`, and `FILTER (WHERE ..)`
   behind it.
 - **Parameters** in a list have the type of the column in front of `IN`, as in PostgreSQL. Beside a `varchar` they were
@@ -34,6 +42,9 @@ of those before it, from 0.1.0 on.
 - **Files of `pg_dump`**: `psql` loads what `pg_dump --inserts` writes, with its keys, checks, defaults and next numbers.
   [Connect](https://lemmadb.com/docs/connect#tables-from-postgresql) shows how. `ALTER TABLE … OWNER TO` is there for that,
   and changes nothing.
+- **Views**: `CREATE VIEW`, also with `OR REPLACE`, `ALTER VIEW … RENAME` and `DROP VIEW`. A view goes on to read its
+  tables if these get other columns or other names. What it uses only goes with `CASCADE`, which drops the view too.
+  Nobody can write to a view. 0.1.0 and 0.2.0 open a folder with views, and refuse only those.
 - **Savepoints**: `SAVEPOINT`, `ROLLBACK TO` and `RELEASE`, so that a part of a transaction can be taken back, also
   after an error. Drivers and ORMs use them for a transaction inside of another one, and so does `psql` for
   `ON_ERROR_ROLLBACK`. Rows, tables, indexes and settings are as they were, and whoever waited for them goes on at once.
@@ -43,10 +54,14 @@ of those before it, from 0.1.0 on.
   `pg_get_constraintdef` and `pg_get_indexdef`. So the Tab key completes names in `psql`. If LemmaDB refuses a query of
   the rest, an open transaction stays open, however the query is written. `information_schema` isn't there yet.
 - **`pg_typeof`** gives a `regtype`, as in PostgreSQL, and no longer a `text`. The types `oid`, `name` and `"char"`.
+- **Advisory locks**: `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_unlock` and `pg_advisory_unlock_all`, and
+  `pg_advisory_xact_lock` and `pg_try_advisory_xact_lock` for a transaction, each with one `bigint`. Most tools that
+  change a schema take one first, so that two of them never do it at once. `hashtext` makes the same number of a text as
+  in PostgreSQL. `pg_advisory_unlock_all()` was there before, and did nothing.
 - **Schemas**: `CREATE SCHEMA IF NOT EXISTS public` and `DROP SCHEMA IF EXISTS` of one that isn't there give a notice, as
   in PostgreSQL. Tools that keep a history of their changes begin with the first. The name of the database can stand in
   front of a schema, as in `shop.public.city`. `DROP SCHEMA public CASCADE` and then `CREATE SCHEMA public`, with which
-  tools start anew, drop all tables and sequences.
+  tools start anew, drop all tables, sequences and views.
 - **Functions** for texts and bytes: `format`, `quote_ident`, `quote_literal`, `quote_nullable`, `translate`, `overlay`,
   `to_hex`, `bit_length`, `encode`, `decode`, `md5`, `sha224`, `sha256`, `sha384` and `sha512`. For bytes alone
   `get_byte`, `set_byte`, `get_bit`, `set_bit`, `convert_to` and `convert_from`. `substring`, `position`, `overlay`,
@@ -54,6 +69,9 @@ of those before it, from 0.1.0 on.
 - **Operators**: `LIKE` and `ILIKE` take `ESCAPE`, with another character than the backslash or with none, and can be
   written as `~~` and `~~*`, which is what `pg_dump` does. An operator can stand in `OPERATOR(pg_catalog.=)`, and
   `COLLATE "C"` asks for the order that every text has. `~` takes the simple patterns that tools send, such as `^pg_`.
+- **Times of day**: `time` and `time(p)`, from `00:00` to `24:00`, as columns, in keys and indexes, as parameters, and with
+  dates and intervals, as in `date '2026-12-23' + time '10:15'` and `time '23:30' + interval '1 hour'`. `localtime`, and the
+  time of a timestamp with `at::time`. `timetz`, which has a time zone too, is refused by name.
 - **Types**: `timestamp(p)` and `timestamptz(p)` keep `p` digits of a second, from 0 to 6, and a driver hears how many a
   column has. `current_timestamp(p)` and `localtimestamp` work too, also as defaults.
 - **Time zones**: a session has the zone that its client asks for, or that `SET TIME ZONE 'Europe/Oslo'` names. 0.2.0
@@ -65,13 +83,23 @@ of those before it, from 0.1.0 on.
   `now() - interval '1 day'`, the difference of two timestamps, an interval times a number, `sum` and `avg`, `age`,
   `justify_days`, `justify_hours` and `justify_interval`. A month after 31 January is the last day of February, and a day
   later is the same time on the next day in the session's zone, also if the clocks are changed in between.
-- **Times**: `statement_timestamp()`, `clock_timestamp()`, and casts such as `date(added)`. `extract`, `date_part` and
+  `generate_series` gives a row for each day, hour or month between two times, and `make_interval(days => 10)` makes an
+  interval of numbers.
+- **Dates and times in texts**: `20261223`, `20261223T101500Z`, `23 Dec 2026`, `2026-12-23Z`, `23.12.2026`,
+  `Wed, 23 Dec 2026 10:15:00 GMT`, `+0100` for a zone, and the words `now`, `today`, `yesterday` and `tomorrow`. They are
+  read as PostgreSQL reads them, also in arrays, parameters and defaults.
+- **Times**: `statement_timestamp()`, `clock_timestamp()`, `to_timestamp` for the seconds since 1970, `make_date`,
+  `make_time`, `make_timestamp` and `make_timestamptz`, and casts such as `date(added)`. `extract`, `date_part` and
   `date_trunc` know `decade`, `century` and `millennium`, and short names of units such as `mins`.
+- **Errors** about a literal with its type, such as `date '2026-12-23'`, point to the literal. The detail of a key that is
+  there already has quotes around a name such as `"time"`, as in PostgreSQL.
 - **Defaults and checks** can have dates with slashes in them. Such a date, and a time without a zone, stays what it was
   for the session that wrote it.
 - **The Rust library**: `Type::Timestamp` and `Type::Timestamptz` have in them how many digits of a second there may be.
-  A program that names them has to be changed. `Type::Interval` is new. `Connection::fail` gives a `Result`, which says
-  if the disk has failed.
+  A program that names them has to be changed. `Type::Time`, `Type::Interval`, `Type::Json` and
+  `Type::Jsonb` are new.
+  `Connection::fail` gives a `Result`, which says if the disk has failed. `Error` also has a `context`, and its `hint`
+  is an `Option<Box<str>>` as that is.
 - **Settings**: `current_setting` and `set_config` read and change settings in a query. `search_path` can also be empty,
   as in the files that pg_dump writes, and then only a name such as `public.city` finds a table. The settings with
   which such a file begins are there, and so are `jit`, `plan_cache_mode`, and `SET ROLE` and
@@ -83,7 +111,7 @@ of those before it, from 0.1.0 on.
   is always there. `pg_database` lists them, for tools that look for a name before they make it. A database of 0.1.0 or
   0.2.0 gets its name from the first client that reads or writes a table there. So after the update, let your program
   connect before its tests. If another name came first, whoever is alone in that database can rename it. Both versions
-  still open the folder.
+  still open the folder, but there every name leads to its first database again.
 - **A parameter for two types**, as in `SET price = $1, priority = $1` with a double precision and an integer, is an
   error, as in PostgreSQL. 0.2.0 gave it the type of the first column, and could write a rounded value into the second.
 - **Drivers**: an empty statement keeps the parameters that the client names for it. In a transaction that has failed,
@@ -94,18 +122,26 @@ of those before it, from 0.1.0 on.
 - **Hints**: if a column isn't there and another one is called nearly so, the error names it, as in `Perhaps you meant to
   reference the column "city.name".` An error in the value of a parameter says which of them it is, such as
   `unnamed portal parameter $2`, and never what stands in it.
+- **A thousand prepared statements**: a connection that keeps them can still send other queries with parameters. Until
+  now each of those got the error "too many prepared statements".
 - **Nothing to join**: if there are no rows on the left of a join, or in the first query of an `INTERSECT` or `EXCEPT`,
   nobody reads the other side any more. An error in it no longer ends the statement either, as in PostgreSQL.
+- **Values that don't fit** in an `INSERT` or `UPDATE` are found before the first row is written, as in PostgreSQL. So
+  that is the error even if another row has a key that is taken, and a `serial` hasn't used up a number for it.
 - **Time limits**: an `UPDATE` or `INSERT` that asks a subquery for each of many rows ends once its `statement_timeout`
   is over or somebody cancels it. Until now it went through all of the rows first, while everybody else waited.
+- **A text in the place of an operator**, as in `SELECT true 'and' false`, is an error, as in PostgreSQL. Until now such
+  an `and` or `or` kept a processor core busy without end, and no time limit stopped it.
 - **A disk that fails**: if the disk can't store the numbers that a transaction has got from a `serial` column, any error
   that ends the transaction says so. An error that had nothing to do with it, such as one in the syntax, hid that, and
   after the next start another row could get the same numbers. A server that can't write its log ends at once, also if
   nobody reads what it says. Until now it could wait forever for room in the pipe behind its stderr.
 - **Memory**: the log no longer stays in memory once it is on the disk. The 100,000 accounts of
   [the benchmark](https://lemmadb.com/benchmarks) take 38 MB now, and took 44 MB in 0.2.0. Once the prepared statements
-  and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one. Until now it
-  could keep 1000 with 64 MiB each.
+  and portals of a connection have more than 64 MiB of texts and parameters, it takes no other large one, also not
+  with `PREPARE`. Until now it could keep 1000 with 64 MiB each. An `INSERT`, `UPDATE` or `DELETE` makes no second list
+  of its rows any more. One `INSERT` of ten million rows, which is refused in the end, took 2.1 GB beside the database,
+  and now 0.8 GB. [The limits](https://lemmadb.com/docs/sql#limits) say what a statement needs.
 - **Speed**: a database opens in little more than half the time, with a million rows in 0.8 instead of 1.3 seconds. An
   `INSERT` into a table with two indexes on texts takes a fifth less time, and a `SELECT` by such a key a seventh less.
 - **Long transactions** with `REPEATABLE READ` hold back the old versions of rows. When one of them had ended and another

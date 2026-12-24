@@ -302,6 +302,52 @@ SELECT id FROM tree LIMIT kind;
 ERROR:  42804: argument of LIMIT must be type bigint, not type text
 LINE 1: SELECT id FROM tree LIMIT kind;
                                   ^
+-- An error about a literal with its type points to the literal, however the type is written.
+SELECT coalesce(1, date '2026-12-23');
+ERROR:  42804: COALESCE types integer and date cannot be matched
+LINE 1: SELECT coalesce(1, date '2026-12-23');
+                                ^
+SELECT coalesce(1, CAST('2026-12-23' AS date)), 2;
+ERROR:  42804: COALESCE types integer and date cannot be matched
+LINE 1: SELECT coalesce(1, CAST('2026-12-23' AS date)), 2;
+                                ^
+SELECT coalesce(1, '2026-12-23'::date), 2;
+ERROR:  42804: COALESCE types integer and date cannot be matched
+LINE 1: SELECT coalesce(1, '2026-12-23'::date), 2;
+                           ^
+SELECT ARRAY[1, interval '1' day];
+ERROR:  42804: ARRAY types integer and interval cannot be matched
+LINE 1: SELECT ARRAY[1, interval '1' day];
+                                 ^
+SELECT 1 UNION SELECT CAST(NULL AS uuid);
+ERROR:  42804: UNION types integer and uuid cannot be matched
+LINE 1: SELECT 1 UNION SELECT CAST(NULL AS uuid);
+                                   ^
+SELECT coalesce('x'::text, CAST(1 AS bigint));
+ERROR:  42804: COALESCE types text and bigint cannot be matched
+LINE 1: SELECT coalesce('x'::text, CAST(1 AS bigint));
+                                   ^
+INSERT INTO tree VALUES (4, 'fir', timestamp '2026-12-23 10:00');
+ERROR:  42804: column "height" is of type integer but expression is of type timestamp without time zone
+LINE 1: INSERT INTO tree VALUES (4, 'fir', timestamp '2026-12-23 10:...
+                                                     ^
+HINT:  You will need to rewrite or cast the expression.
+-- A name that PostgreSQL would need quotes for has them in the detail too.
+CREATE TABLE odd ("time" int, "My" int, plain int, PRIMARY KEY ("My", plain), UNIQUE ("time"));
+INSERT INTO odd VALUES (1, 1, 1);
+INSERT INTO odd VALUES (1, 2, 1);
+ERROR:  23505: duplicate key value violates unique constraint "odd_time_key"
+DETAIL:  Key ("time")=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  odd
+CONSTRAINT NAME:  odd_time_key
+INSERT INTO odd VALUES (2, 1, 1);
+ERROR:  23505: duplicate key value violates unique constraint "odd_pkey"
+DETAIL:  Key ("My", plain)=(1, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  odd
+CONSTRAINT NAME:  odd_pkey
+DROP TABLE odd;
 -- A function is looked for before anything else is said of the call.
 SELECT no_such_function(1);
 ERROR:  42883: function no_such_function(integer) does not exist

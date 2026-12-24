@@ -101,6 +101,10 @@ impl Display for Statement {
                 write!(out, "CREATE SEQUENCE {}{}", when(create.if_not_exists, "IF NOT EXISTS "), create.name)?;
                 out.write_str(&told(&create.options))
             }
+            Statement::CreateView(create) => {
+                let (or, columns) = (when(create.replaces, "OR REPLACE "), tuple(&create.columns));
+                write!(out, "CREATE {or}VIEW {}{columns} AS {}", create.name, create.select)
+            }
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::Drop(drop) => drop.fmt(out),
             Statement::CreateSchema(lenient) => {
@@ -202,7 +206,9 @@ impl Display for Action {
             Action::DropColumn(name, if_exists, cascades) => {
                 write!(out, "DROP COLUMN {}{name}{}", exists(*if_exists), when(*cascades, " CASCADE"))
             }
-            Action::DropConstraint(name, if_exists) => write!(out, "DROP CONSTRAINT {}{name}", exists(*if_exists)),
+            Action::DropConstraint(name, if_exists, cascades) => {
+                write!(out, "DROP CONSTRAINT {}{name}{}", exists(*if_exists), when(*cascades, " CASCADE"))
+            }
             Action::Default(name, None) => write!(out, "ALTER COLUMN {name} DROP DEFAULT"),
             Action::Default(name, Some(value)) => write!(out, "ALTER COLUMN {name} SET DEFAULT {value}"),
             Action::NotNull(name, true) => write!(out, "ALTER COLUMN {name} SET NOT NULL"),
@@ -437,6 +443,11 @@ impl Display for Source {
         match &self.from {
             From::Table(name) => name.fmt(out)?,
             From::Call(call, is_counted) => write!(out, "{call}{}", when(*is_counted, " WITH ORDINALITY"))?,
+            From::Record(call, columns) => {
+                let columns: Vec<String> = columns.iter().map(|(name, kind)| format!("{name} {kind}")).collect();
+                let alias = self.alias.as_ref().map_or(String::new(), |alias| format!(" {alias}"));
+                return write!(out, "{call} AS{alias}{}", tuple(&columns));
+            }
             From::Query(select) => write!(out, "({select})")?,
             From::Lateral(select) => write!(out, "LATERAL ({select})")?,
             From::Set(kind, is_all, parts) => {
@@ -479,11 +490,12 @@ impl Display for Operand<'_> {
 
 fn level(expr: &Expr) -> u8 {
     match &expr.node {
+        Node::Binary(Binary::Like(..), ..) => MATCH,
         Node::Binary(operator, ..) | Node::Any(operator, ..) => operator.written().1,
         Node::Prefix(Math::Not, _) => OTHER,
         Node::Not(_) => NOT,
         Node::IsNull(..) | Node::IsBool(..) | Node::IsDistinct(..) => IS,
-        Node::In(..) | Node::InQuery(..) | Node::Between(..) | Node::Like(..) => MATCH,
+        Node::In(..) | Node::InQuery(..) | Node::Between(..) => MATCH,
         Node::Prefix(..) | Node::Int(..0) => SIGN,
         Node::Decimal(number) if number.starts_with('-') => SIGN,
         Node::Collate(..) => COLLATE,
@@ -519,7 +531,7 @@ impl Display for Expr {
             }
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
             Node::Collate(inner, name) => write!(out, "{} COLLATE {name}", Operand(inner, COLLATE)),
-            Node::Binary(operator, left, right) => {
+            Node::Binary(operator, left, right) if !matches!(operator, Binary::Like(..)) => {
                 let (text, level) = operator.written();
                 let (before, behind) = match level {
                     OR | AND if terms(self, *operator).is_some() => (level, level),
@@ -584,7 +596,8 @@ impl Expr {
             Node::Between(inner, low, high, not) => {
                 write!(out, "{} {}BETWEEN {} AND {}", part(inner), or_not(not), part(low), part(high))
             }
-            Node::Like(inner, pattern, not, any_case) => {
+            // Not as a sign, since earlier versions read a check that has one of these words.
+            Node::Binary(Binary::Like(not, any_case), inner, pattern) => {
                 let word = if *any_case { "ILIKE" } else { "LIKE" };
                 write!(out, "{} {}{word} {}", part(inner), or_not(not), part(pattern))
             }
@@ -593,9 +606,18 @@ impl Expr {
     }
 }
 
+impl Call {
+    /// Its arguments, and in front of the last ones their names
+    fn named_args(&self) -> Vec<String> {
+        let first = self.args.len() - self.names.len();
+        let names = (0..first).map(|_| String::new()).chain(self.names.iter().map(|name| format!("{name} => ")));
+        self.args.iter().zip(names).map(|(arg, name)| format!("{name}{arg}")).collect()
+    }
+}
+
 impl Display for Call {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        let mut args = if self.star { "*".to_string() } else { list(&self.args) };
+        let mut args = if self.star { "*".to_string() } else { list(&self.named_args()) };
         args += &clause_of("ORDER BY", &self.order);
         // Behind a schema, no word has a grammar of its own.
         match self.name.schema.as_ref().map_or(&self.name.text[..], |_| "") {

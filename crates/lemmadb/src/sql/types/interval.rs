@@ -1,8 +1,9 @@
 //! Intervals: how they are read, printed, and counted with.
 
+use super::date_reader::clock;
 use super::numeric::{self, Numeric};
-use super::time::{DAY, FIELD, SECOND, SYNTAX, Style, clock, no_unit, print_clock, print_seconds};
-use super::trim;
+use super::time::{DAY, FIELD, SECOND, SYNTAX, Style, no_unit, print_clock, print_seconds};
+use super::{Math, float::call, to_float, trim};
 use crate::{Error, Value};
 
 /// How `IntervalStyle` has an interval printed
@@ -430,6 +431,19 @@ fn finite(months: Option<i32>, days: Option<i32>, micros: Option<i64>) -> Result
 }
 
 impl Interval {
+    /// `make_interval(years, months, weeks, days, hours, mins, secs)`, where the last ones can be left out
+    pub fn made(numbers: &[i64]) -> Result<Interval, Error> {
+        let number = |place: usize| numbers.get(place).copied().unwrap_or(0);
+        let micros = call(Math::Times, to_float(number(6)), 1e6)?.round_ties_even();
+        let fits = (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&micros);
+        let clock = (number(4) * 60 + number(5)) * 60 * SECOND;
+        finite(
+            i32::try_from(number(0) * 12 + number(1)).ok(),
+            i32::try_from(number(2) * 7 + number(3)).ok(),
+            fits.then_some(micros as i64).and_then(|micros| micros.checked_add(clock)),
+        )
+    }
+
     pub fn plus(self, other: Interval) -> Result<Interval, Error> {
         match (self.is_infinite(), other.is_infinite()) {
             (true, true) if self != other => Err(out_of_range()),

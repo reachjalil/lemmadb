@@ -6,7 +6,7 @@
 //! names don't notice any of that: each column knows what it is in a row of all inputs.
 
 use super::ast::{self, Binary, From, Join, JoinKind, Name, On};
-use super::bind::{Binder, Field, Source, Typed, fields, plain};
+use super::bind::{Binder, Field, Source, Typed, fields, on_json, plain};
 use super::eval::{Exp, Op, internal};
 use super::run::Work;
 use super::select::{
@@ -59,9 +59,9 @@ pub fn add(found: Vec<Condition>, least: usize, inputs: &[Input], all: &mut Vec<
     }
 }
 
-/// Finds the use of all conditions, once no input moves any more.
-pub fn use_all(inputs: &[Input], conditions: &mut [Condition]) {
-    for condition in conditions {
+/// Finds the use of all conditions, once no input moves any more. Some go into the queries that they are about.
+pub fn use_all(inputs: &mut [Input], conditions: &mut Vec<Condition>) {
+    for condition in &mut *conditions {
         let Some(input) = inputs.get(condition.level) else { continue };
         condition.what = match &condition.exp {
             _ if condition.what == Use::After && input.is_left => Use::After,
@@ -70,6 +70,7 @@ pub fn use_all(inputs: &[Input], conditions: &mut [Condition]) {
             _ => Use::Pair,
         };
     }
+    inputs.iter_mut().enumerate().for_each(|(level, input)| input.takes(level, conditions));
 }
 
 /// The only column of this name on one side of a join, which from now on only the name of its table leads to
@@ -126,34 +127,59 @@ fn check_full(conditions: &[Condition], first: usize) -> Result<(), Error> {
     Err(Error::new("0A000", "FULL JOIN is only supported with merge-joinable or hash-joinable join conditions"))
 }
 
+/// What a name in FROM reads, and its columns
+fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
+    if let Some(found) = work.named(name)? {
+        return Ok(found);
+    }
+    if let Some(system) = system(name) {
+        work.list()?;
+        return Ok((Reads::System(system), system.columns.clone()));
+    }
+    let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
+    let columns = columns_of(&table);
+    Ok(match &table.sequence {
+        Some(_) if work.context.views.is_making() => {
+            return Err(Error::unsupported("a view of a sequence").at(name.at));
+        }
+        Some(sequence) => (Reads::Values(vec![work.row_of(sequence)]), columns),
+        None if table.view.is_some() => {
+            let query = work.open(&table)?;
+            let columns = query.columns.clone();
+            (Reads::Query(Box::new(query)), columns)
+        }
+        None => (Reads::Table(table), columns),
+    })
+}
+
 /// What an entry of FROM reads, with its own name and its columns
 fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&'f str, Reads, Vec<Column>), Error> {
     Ok(match from {
-        From::Table(name) => match (work.named(name)?, system(name)) {
-            (Some((from, columns)), _) => (&name.text, from, columns),
-            (None, Some(system)) => {
-                work.list()?;
-                (&name.text, Reads::System(system), system.columns.clone())
-            }
-            (None, None) => {
-                let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
-                let columns = columns_of(&table);
-                let from = match &table.sequence {
-                    Some(sequence) => Reads::Values(vec![work.row_of(sequence)]),
-                    None => Reads::Table(table),
-                };
-                (&name.text, from, columns)
-            }
-        },
+        From::Table(name) => {
+            let (from, columns) = named(work, name)?;
+            (&name.text, from, columns)
+        }
         From::Call(call, is_counted) => {
+            if on_json::record(&call.name).is_some() {
+                let message = "a column definition list is required for functions returning \"record\"";
+                return Err(Error::new("42601", message).at(call.name.at));
+            }
             let mut calls = Binder::new(&[], work, "functions in FROM").calls(call)?;
-            // If there is only one column, an alias names it too.
+            // If there is only one column, an alias names it too, unless the function has a name for it.
             let name = &alias.filter(|_| calls.len() == 1).unwrap_or(&call.name).text;
-            let mut columns: Vec<Column> = calls.iter().map(|it| column(name, it.kind)).collect();
+            let own = on_json::columns(&call.name.text);
+            let name_of = |at: usize| own.get(at).copied().unwrap_or(name);
+            let mut columns: Vec<Column> = (0..).zip(&calls).map(|(at, it)| column(name_of(at), it.kind)).collect();
             columns.extend(is_counted.then(|| column("ordinality", Type::Int8)));
             calls.iter_mut().for_each(|it| plain(&mut it.exp));
             let calls = calls.into_iter().map(|it| it.exp).collect();
             (&call.name.text, Reads::Call(calls, *is_counted), columns)
+        }
+        From::Record(call, columns) => {
+            let (mut value, fields) = Binder::new(&[], work, "functions in FROM").records(call, columns)?;
+            plain(&mut value);
+            let columns = columns.iter().map(|(name, kind)| column(&name.text, *kind)).collect();
+            (&call.name.text, Reads::Records(value, fields), columns)
         }
         From::Query(select) | From::Lateral(select) => {
             let query = bind(work, select, false)?.0;
@@ -204,6 +230,7 @@ impl Tables {
             let (side, at) = (self.sources.len(), self.inputs.len());
             let reason = is_filled.then_some("within an outer join");
             work.within(reason, |work| self.source(work, &join.source))?;
+            self.sources[side..].iter_mut().for_each(|source| source.is_filled |= is_filled);
             check_names(&self.sources[..side], &self.sources[side..])?;
             if matches!(join.kind, JoinKind::Right | JoinKind::Full) {
                 self.check_lateral(start, at)?;
@@ -296,7 +323,7 @@ impl Tables {
             } else {
                 both.swap_remove(is_right.into())
             };
-            columns.push(Field { name: name.clone(), kind: common, exp, is_merged: false });
+            columns.push(Field::new(name.clone(), common, exp));
         }
         let merged =
             Source { name: alias.map_or(String::new(), |alias| alias.text.clone()), columns, ..Source::default() };
@@ -334,7 +361,7 @@ impl Tables {
             inside(&mut condition.exp, 0);
             condition.level -= start;
         }
-        use_all(&inputs, &mut own);
+        use_all(&mut inputs, &mut own);
         let kinds: Vec<Type> = inputs.iter().flat_map(|input| &input.kinds).copied().collect();
         let query = Query::of(inputs, own, &kinds);
         let mut nest = Input::new(Reads::Query(Box::new(query)), String::new(), first, kinds, args);
@@ -402,30 +429,38 @@ impl Tables {
             return alias.as_ref().map_or(Ok(()), |alias| self.hide(start, alias, names));
         }
         // It has a scope of its own, which knows what it uses of the sources before it and of the queries around.
-        let is_open = matches!(from, From::Lateral(_) | From::Call(..));
+        let is_open = matches!(from, From::Lateral(_) | From::Call(..) | From::Record(..));
         let (mut scope, before) = (Scope::default(), mem::take(&mut self.sources));
         *if is_open { &mut scope.sources } else { &mut scope.barred } = before;
         let ((own, from, mut columns), scope) = work.scoped(scope, |work| reads(work, from, alias.as_ref()))?;
         self.sources = if is_open { scope.sources } else { scope.barred };
-        let (name, hidden) = match (alias, &from) {
-            (Some(alias), Reads::Table(_) | Reads::System(_) | Reads::With(..)) => {
-                (&alias.text[..], Some(own.to_string()))
-            }
-            (Some(alias), _) => (&alias.text[..], None),
-            (None, Reads::Query(_)) => ("", Some(own.to_string())),
-            (None, _) => (own, None),
+        let relation = match &source.from {
+            From::Table(name) => Some(name),
+            _ => None,
+        };
+        let (name, hidden) = match alias {
+            Some(alias) => (&alias.text[..], relation.map(|name| name.text.clone())),
+            None if relation.is_none() && matches!(from, Reads::Query(_)) => ("", Some(own.to_string())),
+            None => (own, None),
         };
         rename(columns.iter_mut().map(|column| &mut column.name), names, || format!("table \"{name}\""))?;
-        let schema = match &from {
-            Reads::Table(_) if alias.is_none() => "public",
-            Reads::System(system) if alias.is_none() => system.names().0,
-            _ => "",
-        };
         let key = if let Reads::Table(table) = &from { table.key().to_vec() } else { Vec::new() };
         let (first, kinds) = (self.width(), kinds_of(&columns));
-        let source = Source { name: name.to_string(), hidden, schema, key, columns: fields(columns, first) };
+        let columns = fields(columns, first);
+        let is_value = matches!(&from, Reads::Call(calls, false) if calls.len() == 1);
+        let mut source =
+            Source { name: name.to_string(), hidden, schema: "", is_filled: false, is_value, key, columns };
+        if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
+            let schema = if let Reads::System(system) = &from { system.names().0 } else { "public" };
+            if alias.is_none() || work.context.views.is_reading() {
+                source.schema = schema;
+            }
+            work.meet_views(relation, schema, &mut source, names.len());
+        }
         let label = match from {
-            Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) => labelled(own, name),
+            Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) | Reads::Records(..) => {
+                labelled(own, name)
+            }
             _ => source.shown().to_string(),
         };
         self.inputs.push(Input::new(from, label, first, kinds, scope.args));

@@ -68,11 +68,11 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 - To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. The values can come from a subquery, if they have no more than 1 MiB together. `LIKE` doesn't use an index.
 - To begin with the first rows of an order. The query has to read one table, with a small `LIMIT` and `ORDER BY` with one column. That has to be the last column of the index, and the `WHERE` has to give each column before it a value with `=`. `min` and `max` of a column are found in the same way, in a query with no `GROUP BY` and no other aggregates.
-- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows. With a `RIGHT JOIN`, that is the one on its right, and a `FULL JOIN` uses no index. For a subquery that uses columns of the query around it, the same goes for the first 1000 times that it runs.
+- To join. The join has to give the first columns of the index a value with `=`. Tables are joined in the order in which you write them, and only an index of the next one can help. It does so for up to 1000 rows of the tables before it. For more, LemmaDB reads the whole next table. So begin with the table that gives few rows. With a `RIGHT JOIN`, that is the one on its right, and a `FULL JOIN` uses no index. If joins in parentheses or a query in `FROM` stand in place of the next table, an index of the first table in there helps. For a subquery that uses columns of the query around it, the same goes for the first 1000 times that it runs.
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
-To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index and each sequence, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
+To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index, each sequence and each view, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
 ## Changing tables
 
@@ -200,7 +200,7 @@ SELECT country.name, seen.name AS city, visits
   ORDER BY 1, 2;
 ```
 
-Behind a `LEFT JOIN` or a `FULL JOIN`, what is in parentheses is joined first by itself, and so is what stands before a `RIGHT JOIN`. So no index finds its rows for the other side.
+Behind a `LEFT JOIN` or a `FULL JOIN`, what is in parentheses is joined by itself, and so is what stands before a `RIGHT JOIN`. So write the table first there that has [an index](#tables-and-indexes) for the condition behind `ON`.
 
 All tables are in the schema `public`. Its name can stand in front of a table's, and there in front of a column too, as many tools write it:
 
@@ -210,7 +210,7 @@ SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 
 In front of `public` the name of the database can stand, as in `shop.public.city`. One statement can't reach another database.
 
-Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made. `DROP SCHEMA public CASCADE` drops all tables and sequences, and after it `CREATE SCHEMA public` works. That is how some tools start anew.
+Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made. `DROP SCHEMA public CASCADE` drops all tables, sequences and views, and after it `CREATE SCHEMA public` works. That is how some tools start anew.
 
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, behind `ARRAY`, and in `FROM`:
 
@@ -241,7 +241,7 @@ SELECT co.name, big.name AS city
   ORDER BY 1;
 ```
 
-Put conditions inside of a query in `FROM` and not behind it, since only there an index helps. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
+A condition about a query in `FROM` works as if it stood in there, so an index can help with it. If the query has `GROUP BY`, `DISTINCT`, `LIMIT` or `UNION`, or if it comes from a `WITH`, put the condition inside yourself. For `NOT IN`, leave out what is `NULL` with a `WHERE`, since nothing is `NOT IN` a list with a `NULL`.
 
 `UNION` gives the rows of several queries, `INTERSECT` those that are in both of two, and `EXCEPT` those of the first that aren't in the second:
 
@@ -271,6 +271,7 @@ SELECT code, n, letter
   FROM country, generate_series(1, length(code)) AS n, substr(code, n, 1) AS letter
   WHERE name = 'Italy';
 SELECT * FROM generate_series(10, 30, 10) WITH ORDINALITY AS g (value, place);
+SELECT day::date FROM generate_series(date '2026-02-27', '2026-03-01', '1 day') AS day;
 ```
 
 `unnest` gives a row for each entry of an array. Several arrays stand side by side, and `NULL` fills up the shorter ones:
@@ -292,6 +293,29 @@ WITH RECURSIVE powers (n, two) AS (
 ```
 
 Each of these queries runs once, when its rows are first needed, and everybody gets the same ones, also from `gen_random_uuid()`. All of its rows stay in memory until the statement ends. So put a condition inside of it and not behind it, as for a query in `FROM`. `MATERIALIZED` and `NOT MATERIALIZED` change nothing about that. A recursion without an end goes on until the rows are enough for a `LIMIT`, or until `statement_timeout` or the limit for memory stops it. With `UNION` instead of `UNION ALL`, a row that is there already isn't new, and that ends one that goes in a circle.
+
+## Views
+
+A view is a query with a name. Other queries read it like a table, and it shows what its own query gives at that moment:
+
+```sql run
+CREATE VIEW large AS SELECT name, people FROM city WHERE people > 1000000;
+SELECT name FROM large ORDER BY people DESC;
+CREATE OR REPLACE VIEW large AS
+  SELECT name, people, country FROM city WHERE people > 1000000;
+CREATE VIEW per_country (code, cities) AS
+  SELECT country, count(*) FROM large GROUP BY country;
+SELECT * FROM per_country ORDER BY code;
+DROP VIEW large, per_country;
+```
+
+A view keeps its columns. A `*` in it means those that the table had then, also after the table has got another one. The view goes on to read its tables if they or their columns are called otherwise later. `CREATE OR REPLACE` gives a view another query, which has the same columns with the same types, and maybe more behind them. `ALTER VIEW` has `RENAME TO` and `RENAME COLUMN`.
+
+What a view uses can't be dropped, and the error names the view. With `CASCADE`, the views go too. So `DROP TABLE city CASCADE` drops all views that read the table, and `ALTER TABLE city DROP COLUMN people CASCADE` those that use the column. A column that a view uses can't get another type. Drop the view first, and make it again in the same transaction.
+
+A condition about a view works as if it stood in there, as it does for a query in `FROM`, so an index of the table helps with it. A view with `GROUP BY`, `DISTINCT`, `LIMIT` or `UNION` runs to its end first. So put the condition into such a view if its table is large.
+
+Nobody can write to a view, and `INSERT`, `UPDATE` and `DELETE` are errors. In PostgreSQL, those for a simple view change the rows of its table. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
 ## Transactions
 
@@ -333,6 +357,27 @@ That goes for rows, tables, indexes and settings, and whoever waited for one of 
 
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
+## Advisory locks
+
+An advisory lock is only a number. What it stands for is up to the programs that use it, so two of them can agree not to do the same thing at once. Most tools that change a schema take one before they begin.
+
+```sql run
+SELECT pg_try_advisory_lock(42) AS got_it;
+SELECT pg_advisory_unlock(42) AS had_it;
+```
+
+| Function | What it does |
+|---|---|
+| `pg_advisory_lock(42)` | Takes the lock, and waits as long as another session has it |
+| `pg_try_advisory_lock(42)` | Takes it if no other session has it, and says whether it did |
+| `pg_advisory_unlock(42)` | Gives it back. A session that doesn't have it gets `false` and a warning |
+| `pg_advisory_unlock_all()` | Gives back all that the session has |
+| `pg_advisory_xact_lock(42)`, `pg_try_advisory_xact_lock(42)` | The same as the first two for the transaction, whose end gives it back. So does a `ROLLBACK TO` a savepoint from before |
+
+A session has a lock until it has given it back as often as it took it, or until its connection ends. `COMMIT`, `ROLLBACK` and errors change nothing about that. Those who wait for one get it in the order in which they came. `lock_timeout`, `statement_timeout` and a cancel end the wait, and if two sessions wait for each other, one of them fails with `40P01`.
+
+The number is a `bigint`. `hashtext('schema')` makes one of a text, the same as in PostgreSQL.
+
 ## Prepared statements
 
 `PREPARE` gives a query or a change a name, and `EXECUTE` runs it with values for its parameters:
@@ -364,9 +409,12 @@ The list of types can be left out, and then each parameter takes its type from w
 | `bytea` | | Bytes |
 | `uuid` | | 16 bytes |
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
+| `time(p)` | `time(p) without time zone` | A time of day, from `00:00` to `24:00`, with `p` digits of a second as below |
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
 | `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is shown in the [time zone](#time-zones) of the session |
 | `interval` | | [How long something takes](#intervals): months, days and microseconds, and `infinity` of both signs |
+| `jsonb` | | A [JSON](#json) value. It is kept in a form of its own, so the blanks between its parts are gone, its keys come in another order, and of two equal keys in an object the last one counts |
+| `json` | | A JSON text, kept as it came. Two of them can't be compared, sorted or grouped, as in PostgreSQL |
 | `integer[]`, `text[]`, and so on for each type above | `integer ARRAY`, `integer[3]` | An array: any number of values of one type, also with `NULL` among them, and with up to 6 dimensions. A size in the brackets changes nothing, as in PostgreSQL |
 | `smallserial`, `serial`, `bigserial` | `serial2`, `serial4`, `serial8` | A `smallint`, `integer` or `bigint` that is counted for you |
 
@@ -390,11 +438,15 @@ The list of types can be left out, and then each parameter takes its type from w
 | `'2026-12-22T10:00:00.25'::timestamp` | `2026-12-22 10:00:00.25` |
 | `'2026-12-22 10:00:00.25'::timestamp(1)` | `2026-12-22 10:00:00.3` |
 | `timestamp '2026-03-01 10:00' - timestamp '2026-02-27 12:30'` | `1 day 21:30:00` |
+| `date '2026-12-23' + time '10:15'` | `2026-12-23 10:15:00` |
+| `time '23:30' + interval '1 hour'` | `00:30:00` |
 | `'1.5 hours'::interval` | `01:30:00` |
 | `'{sql, "two words", NULL}'::text[]` | `{sql,"two words",NULL}` |
 | `'{1.005, 2}'::numeric(10, 2)[]` | `{1.01,2.00}` |
 | `'{1.4,2.6}'::numeric[]::int[]` | `{1,3}` |
 | `'{1,2}'::int[] < '{1,NULL}'` | `t` |
+| `'{"name": "Oslo", "id": 1, "id": 2.50}'::jsonb` | `{"id": 2.50, "name": "Oslo"}` |
+| `'{"name": "Oslo", "id": 1, "id": 2.50}'::json` | `{"name": "Oslo", "id": 1, "id": 2.50}` |
 
 A number with a point or an exponent is a `numeric`, and so is one that is too large for a `bigint`. Together with a `double precision` it becomes one. So does a `real`, also together with a `numeric` or an integer, and then `1.1::real = 1.1` is false: write `x = '1.1'` for a column of type `real`.
 
@@ -439,6 +491,64 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 `ARRAY[…]` makes an array of some values, and `ARRAY(SELECT …)` one of all that a query gives. `tags[1]` is the first entry of the column `tags`, or `NULL` if there is none, and `tags[2:3]` is a part of it. `||` puts another array or one entry at either end. `@>` asks whether an array has all entries of another, `<@` asks the same the other way round, and `&&` whether both have an entry in common. An index doesn't help with these three.
 
 `&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
+
+## JSON
+
+| Example | Result |
+|---|---|
+| `'{"tags": ["a", "b"]}'::jsonb -> 'tags'` | `["a", "b"]` |
+| `'{"tags": ["a", "b"]}'::jsonb -> 'tags' ->> 0` | `a` |
+| `'{"tags": ["a", "b"]}'::jsonb #>> '{tags,-1}'` | `b` |
+| `('{"tags": ["a", "b"]}'::jsonb)['tags'][1]` | `"b"` |
+| `'{"tags": ["a", "b"]}'::jsonb @> '{"tags": ["b"]}'` | `t` |
+| `'{"tags": ["a", "b"]}'::jsonb ? 'tags'` | `t` |
+| `'{"tags": ["a", "b"]}'::jsonb ?\| '{names,tags}'` | `t` |
+| `'{"id": 1}'::jsonb \|\| '{"name": "Oslo"}'` | `{"id": 1, "name": "Oslo"}` |
+| `'{"id": 1, "name": "Oslo"}'::jsonb - 'id'` | `{"name": "Oslo"}` |
+| `'{"tags": ["a", "b"]}'::jsonb #- '{tags,0}'` | `{"tags": ["b"]}` |
+| `('{"id": 7}'::jsonb -> 'id')::integer + 1` | `8` |
+| `'[1, 2]'::jsonb = '[1.0, 2]'` | `t` |
+| `jsonb_build_object('id', 1, 'tags', ARRAY['a', 'b'])` | `{"id": 1, "tags": ["a", "b"]}` |
+| `jsonb_build_array(1, 'a', NULL)` | `[1, "a", null]` |
+| `to_jsonb(ARRAY[1, 2])` | `[1, 2]` |
+| `jsonb_set('{"id": 1}', '{name}', '"Oslo"')` | `{"id": 1, "name": "Oslo"}` |
+| `jsonb_insert('["a", "b"]', '{0}', '"c"')` | `["c", "a", "b"]` |
+| `jsonb_strip_nulls('{"id": 1, "name": null}')` | `{"id": 1}` |
+| `jsonb_extract_path_text('{"tags": ["a", "b"]}', 'tags', '1')` | `b` |
+| `jsonb_typeof('[1, 2]')` | `array` |
+| `jsonb_array_length('[1, 2]')` | `2` |
+
+`->` gives what is at a key or at a place, and `->>` gives it as a text. `#>` and `#>>` do the same for a path. The first place is 0 and the last one -1, and what isn't there is `NULL`. All four work with both types.
+
+The rest is for `jsonb`. `@>` asks whether a value has all that is in another, and `<@` the same the other way round. `?` asks for one key, `?|` for one of several and `?&` for all of them. `||` puts two values together, `-` takes out a key, several keys or a place, and `#-` what is at a path. A `jsonb` can also be compared and sorted, and `1.0` and `1` are equal in it. `jsonb_set` puts another value at a path, `jsonb_insert` adds one to an array or an object, and `jsonb_pretty` prints a value with a line for each part.
+
+The other functions that take a value apart have a form for each type, such as `json_typeof` and `jsonb_typeof`. In `FROM`, some of them make rows of an array or an object:
+
+```sql run
+SELECT tag, count(*)
+  FROM (VALUES ('{"tags": ["a", "b"]}'::jsonb), ('{"tags": ["b"]}')) AS doc (body),
+       jsonb_array_elements_text(body -> 'tags') AS tag
+  GROUP BY tag ORDER BY tag;
+```
+
+`json_to_recordset` gives the keys of each object as columns with types. So one parameter can bring any number of rows with several columns, as in `INSERT INTO city (name, people) SELECT * FROM json_to_recordset($1) AS new (name text, people integer)`:
+
+```sql run
+SELECT * FROM json_to_recordset('[{"name": "Bergen", "people": 291940}, {"name": "Molde"}]') AS new (name text, people integer);
+```
+
+`to_jsonb` makes a value out of any other one, `jsonb_build_object` out of keys and values in turns, and `jsonb_build_array` out of a list. `jsonb_agg` makes an array out of many rows, and `jsonb_object_agg` an object. All five are there for `json` too, with names such as `json_agg`. For these functions, and for `row_to_json`, the name of a table or a subquery is its whole row, an object with a value for each column:
+
+```sql run
+SELECT to_jsonb(c) FROM country c WHERE code = 'NO';
+SELECT name, (SELECT json_agg(x ORDER BY x.people)
+    FROM (SELECT name, people FROM city WHERE country = c.code) x) AS cities
+  FROM country c;
+```
+
+A row that an outer join lacks is `NULL`. LemmaDB knows it by the primary key, so on that side of the join it refuses the whole row of something that has none.
+
+A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger is an error (`54001`, `54000`). An index can't hold a `jsonb`, and doesn't help with these operators.
 
 ## Functions
 
@@ -502,11 +612,12 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `get_byte`, `get_bit` | `get_byte('Oslo'::bytea, 0)` | `79` |
 | `set_byte`, `set_bit` | `set_byte('\x0000'::bytea, 1, 255)` | `\x00ff` |
 | `md5` | `md5('Oslo')` | `f4830432874f86d2e2a1a5f2dbebbc80` |
+| `hashtext` | `hashtext('Oslo')` | `-1429538855` |
 | `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
-| `localtimestamp` | `localtimestamp = now()::timestamp` | `t` |
-| Either of the two with fewer digits of a second | `current_timestamp(0) = now()::timestamptz(0)` | `t` |
+| `localtimestamp`, `localtime` | `localtime = now()::time` | `t` |
+| Each of the three words with fewer digits of a second | `current_timestamp(0) = now()::timestamptz(0)` | `t` |
 | `statement_timestamp` | `statement_timestamp() = now()` | `t` |
 | `clock_timestamp` | `clock_timestamp() >= now()` | `t` |
 | `current_date` | `current_date > '2026-01-01'` | `t` |
@@ -516,6 +627,9 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 | `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
 | `age` | `age(date '2026-12-22', date '2024-02-29')` | `2 years 9 mons 22 days` |
 | `justify_days`, `justify_hours`, `justify_interval` | `justify_interval('36 hours')` | `1 day 12:00:00` |
+| `make_interval` | `make_interval(days => 10, secs => 1.5)` | `10 days 00:00:01.5` |
+| `make_date`, `make_time`, `make_timestamp`, `make_timestamptz` | `make_date(2026, 12, 23)` | `2026-12-23` |
+| `to_timestamp`, for the seconds since 1970 | `to_timestamp(1766484923)` | `2025-12-23 10:15:23+00` |
 | `AT TIME ZONE`, `timezone` | `'2026-07-01 12:00:00+00'::timestamptz AT TIME ZONE 'Europe/Oslo'` | `2026-07-01 14:00:00` |
 | `cardinality` | `cardinality(ARRAY[[1, 2], [3, 4]])` | `4` |
 | `array_length` | `array_length(ARRAY[[1, 2, 3], [4, 5, 6]], 2)` | `3` |
@@ -546,30 +660,34 @@ An empty array has no dimension, so `array_length(tags, 1)` is `NULL` for `{}`, 
 
 For a client, `current_user` and `current_database()` are the names that it [connected with](/docs/connect#with-psql). In the shell and in the library both are `lemmadb`.
 
-`pg_advisory_unlock_all()` does nothing, since there are no such locks. Connection pools call it. It gives an empty text, where PostgreSQL gives a `void`.
-
-`nextval`, `currval`, `lastval`, `setval` and `pg_get_serial_sequence` are for [sequences](#sequences).
+`nextval`, `currval`, `lastval`, `setval` and `pg_get_serial_sequence` are for [sequences](#sequences), and `pg_advisory_lock` and those like it for [advisory locks](#advisory-locks).
 
 These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside of each, as in `string_agg(name, ', ' ORDER BY people DESC)`. `FILTER` behind one leaves rows out of it, as in `count(*) FILTER (WHERE people > 1000000)`:
 
 | Function | What it gives |
 |---|---|
 | `count(*)`, `count(x)` | How many rows, or how many where `x` isn't `NULL` |
-| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval` |
-| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for an `interval`, and a `numeric` for the others |
+| `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval`. For `time` it is an `interval` |
+| `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for `interval` and `time`, and a `numeric` for the others |
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
-| `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean` and `uuid` |
+| `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean`, `uuid`, `json` and `jsonb` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |
 | `array_agg(x)` | An array of the values, in the same way. It has each `NULL` too. Arrays become the rows of one with a dimension more |
+| `json_agg(x)`, `jsonb_agg(x)` | A [JSON](#json) array of the values, also with each `NULL` |
+| `json_object_agg(key, x)`, `jsonb_object_agg(key, x)` | A JSON object with a value for each key |
 
 These give many rows, and only stand in `FROM`:
 
 | Function | What it gives |
 |---|---|
-| `generate_series(first, last)`, `generate_series(first, last, step)` | Whole numbers |
+| `generate_series(first, last)`, `generate_series(first, last, step)` | Whole numbers, or times with an `interval` as the step |
 | `unnest(array)`, `unnest(array, other)` and so on | The entries of the arrays, with a column for each array |
+| `jsonb_array_elements(j)`, `jsonb_array_elements_text(j)` | The entries of a [JSON](#json) array, as they are or as texts |
+| `jsonb_each(j)`, `jsonb_each_text(j)` | The pairs of a JSON object, in the columns `key` and `value` |
+| `jsonb_object_keys(j)` | The keys of a JSON object |
+| `jsonb_to_recordset(j) AS t (a integer, b text)`, `jsonb_to_record(j) AS …` | A row for each object in a JSON array, or for one object, with a column for each of these keys. These two and the ones above for JSON are there for `json` too, such as `json_each` |
 | `generate_subscripts(array, 1)` | The numbers that the entries of an array have. The second argument is the dimension, and with `true` behind it they come backwards |
 
 ## The catalog
@@ -585,7 +703,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` is empty, although there are functions. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
+These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` is empty, although there are functions. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
 
 `information_schema` is missing, and so are some tables of `pg_catalog`, such as `pg_roles` and `pg_settings`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
 
@@ -594,7 +712,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | Function | Example | Result |
 |---|---|---|
 | `format_type` | `format_type(1043, 24)` | `character varying(20)` |
-| `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef` | `pg_get_indexdef(0)` | `NULL` |
+| `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef`, `pg_get_viewdef` | `pg_get_indexdef(0)` | `NULL` |
 | `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
 | `pg_table_is_visible`, `pg_type_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
 | `pg_get_userbyid` | `pg_get_userbyid(10) = current_user` | `t` |
@@ -620,7 +738,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
 | `role`, `session_authorization` | The name with which you connected, since nobody can be somebody else here. `role` can also be `none` |
 | `check_function_bodies`, `default_table_access_method`, `default_tablespace`, `jit`, `plan_cache_mode`, `row_security`, `synchronize_seqscans`, `transaction_timeout`, `xmloption` | What the files of pg_dump and some drivers set. None of the values changes anything here, and those that would are errors |
-| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, `idle_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, `idle_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done. A statement that has to wait while another one reads or writes hears of its limit, or of a cancel, only when it gets its turn |
 
 ```sql run
 SET default_transaction_isolation = 'repeatable read';
@@ -635,6 +753,26 @@ RESET ALL;
 ```
 
 `current_setting(name)` gives in a query what `SHOW` shows, and `set_config(name, value, false)` does what `SET` does. With `true` behind the name, `current_setting` gives `NULL` for a setting that isn't there.
+
+## Dates and times
+
+A date can be written in the forms that people and programs use. These four are the same day:
+
+```sql run
+SELECT date '2026-12-23' AS iso, date '20261223T101500Z' AS compact, date '23 Dec 2026' AS named, date 'Wed, 23 Dec 2026 10:15:00 GMT' AS http;
+```
+
+| Text | What it means |
+|---|---|
+| `2026-12-23 10:15:30.5`, `2026-12-23T10:15Z` | A date, and then a time behind a blank or a `T`. A [time zone](#time-zones) can follow, as `Z`, `+01`, `+0100`, `+01:00` or a name |
+| `20261223`, `20261223T101530` | The same with nothing between the numbers |
+| `23 Dec 2026`, `December 23, 2026`, `23-Dec-2026` | The month has its English name, or three letters of it. The name of a weekday can stand in front, and isn't checked |
+| `'12/23/2026'`, `'12.23.2026'` | The month comes first, unless `DateStyle` says otherwise. After `SET datestyle = 'ISO, DMY'` it is `'23/12/2026'`. A year with two digits is one from 1970 to 2069 |
+| `10:15 PM`, `10:15:30 pm` | The time on a clock with twelve hours |
+| `now`, `today`, `yesterday`, `tomorrow` | When the transaction began, and the beginning of a day in the session's zone. As a default they mean the moment when the table was made, so write `DEFAULT now()` for the time of each row |
+| `epoch`, `infinity`, `-infinity` | 1970-01-01 in UTC, and what is later or earlier than every other date |
+
+A `timestamp` or a `date` leaves out the zone in a text, and a `date` also the time. A `time` leaves out a date and a zone, if a blank stands between the date and the time. LemmaDB shows dates and times only in the ISO form, whatever `DateStyle` says.
 
 ## Time zones
 
@@ -669,7 +807,7 @@ SELECT timestamptz '2026-03-07 12:00' + interval '1 day' AS a_day, timestamptz '
 RESET TIME ZONE;
 ```
 
-The months count first, then the days. A day that a month doesn't have becomes its last one. The difference of two dates is a number of days, and that of two timestamps an `interval` in days and hours. `age` gives it in years, months and days.
+The months count first, then the days. A day that a month doesn't have becomes its last one. The difference of two dates is a number of days, and that of two timestamps an `interval` in days and hours. `age` gives it in years, months and days. To a `time` only the hours of an `interval` count, and midnight comes after `23:59`.
 
 | Written as | What it means |
 |---|---|
@@ -691,26 +829,46 @@ Each of these is refused by name:
 | `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
 | `SELECT nextval('ticket'), name FROM city ORDER BY name` | `SELECT nextval('ticket'), name FROM (SELECT name FROM city ORDER BY name) AS c`. A query in `FROM` puts the rows in order before they get their numbers |
+| `SELECT id FROM city WHERE pg_try_advisory_lock(id)` | `SELECT id, pg_try_advisory_lock(id) FROM city`, and leave out the rows with an `f` in your program. Such a function can only stand in the list of a query, without `ORDER BY` and `DISTINCT` |
+| `SELECT pg_advisory_lock(1, 2)` | One number for both, as in `pg_advisory_lock(1 * 4294967296 + 2)` |
+| `SELECT pg_advisory_lock_shared(1)` | `pg_advisory_lock(1)`, which only one session can have |
+| `SELECT * FROM city WHERE (country, name) IN (('NO', 'Oslo'))` | `country = 'NO' AND name = 'Oslo'`, with `OR` between several of them. A whole row can't be a value either, as in `SELECT c FROM city AS c` |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
 | `SELECT unnest(ARRAY[1, 2])` | `SELECT * FROM unnest(ARRAY[1, 2])`, and `FROM city, unnest(tags)` for the array in each row. The same goes for `generate_series` |
+| `SELECT * FROM city WHERE name ~ '^[AO]'` | `LIKE`, `ILIKE`, `starts_with` or `strpos`. A regular expression can only have characters that stand for themselves, `.`, `.*`, `^` and `$`. There is no `SIMILAR TO` |
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
-| `UPDATE city SET name = (SELECT gen_random_uuid() WHERE people > 0)` | `CASE WHEN people > 0 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
+| `UPDATE city SET name = (SELECT gen_random_uuid() WHERE id > 1)` | `CASE WHEN id > 1 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
 | `WITH gone AS (DELETE FROM city RETURNING *) SELECT * FROM gone` | The `DELETE` by itself, and then what its `RETURNING` gave as values. The same goes for `INSERT` and `UPDATE` |
 | `SELECT (WITH a AS (SELECT c.people) SELECT * FROM a) FROM city c` | `SELECT (SELECT * FROM (SELECT c.people) AS a) FROM city c`. A query of a `WITH` can't use a column of a query around it |
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
-| `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it |
-| `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)` |
+| `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it. `FOR SHARE`, `FOR NO KEY UPDATE` and `SKIP LOCKED` are missing too |
+| `LOCK TABLE city`, `SELECT pg_advisory_lock(1)` | A table with one row for each such lock, and an `UPDATE` of that row. It is locked until the transaction ends |
+| `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)`. The same goes for `DELETE FROM city USING country` |
+| `UPDATE city SET (name, people) = ('Rome', 1)` | `SET name = 'Rome', people = 1` |
+| `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
+| `SELECT ctid FROM city` | The primary key. `tableoid`, `xmin` and their like are missing too |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY city FROM STDIN` | `INSERT` with many rows |
-| `CREATE VIEW big AS SELECT * FROM city` | Keep the text of the query in your program |
+| `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
+| `INSERT INTO a VALUES (1) ON CONFLICT ON CONSTRAINT b DO NOTHING` | `ON CONFLICT (id)`, with the columns of the key |
+| `CREATE MATERIALIZED VIEW a AS SELECT * FROM city` | `CREATE TABLE a AS SELECT * FROM city`, and the same again after a `DROP TABLE`, in one transaction |
+| `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
+| `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
+| `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
+| `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people)`, which is read in both directions. `INCLUDE`, `WHERE`, `COLLATE`, `USING hash` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
-| `CREATE TABLE a (b jsonb)` | `text` |
+| `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
+| `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |
+| `UPDATE country SET data['id'] = '1'` | `SET data = data \|\| '{"id": 1}'` |
+| `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
+| `CREATE TYPE mood AS ENUM ('good', 'bad')` | `text` with `CHECK (mood IN ('good', 'bad'))` |
+| `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) STORED)` | Work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
@@ -718,7 +876,11 @@ Each of these is refused by name:
 | `BEGIN READ ONLY` | `BEGIN` |
 | `SET LOCAL client_min_messages = warning` | `SET`, and `RESET` at the end |
 | `SELECT set_config('work_mem', '8MB', true)` | `false`, and `RESET` at the end. With `true` it only takes the value that holds already |
+| `SELECT current_role`, `SELECT user` | `SELECT current_user` |
 | `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
+| `CREATE SCHEMA shop` | A part of each table's name, as in `shop_city` |
+| `DO $$ BEGIN END $$` | Send the statements from your program |
+| `COMMENT ON TABLE city IS 'All cities'`, and `SET CONSTRAINTS` or a `COLLATE` in `CREATE TABLE` | Leave it out |
 
 There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
@@ -734,12 +896,12 @@ These run, and do something else than in PostgreSQL:
 | The last digit of `power`, `exp`, `ln`, `log`, `cbrt` and the functions of angles, for a `double precision` | From the C library of its system | From the libraries that LemmaDB was built with |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `-0` in a `real` or a `double precision`, or a `NaN` with bits of its own, which a driver can send and some processors make | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
+| `-0` that an expression gives, such as `round(-0.4::float8)` | Is `-0` | Is `0` |
 | Hexadecimal input such as `'0x1F'` | Accepts hexadecimal integers for `numeric` and floating-point types | Accepts hexadecimal integers up to 128 bits for `real` and `double precision`. Hexadecimal fractions and hexadecimal text for `numeric` are unsupported |
-| A date or a time in a text | Is read in many forms, such as `January 8, 1999` | Accepts ISO dates, slash dates, English month names followed by a day and four-digit year, `epoch` and `infinity`. Times can include AM or PM, and a [time zone](#time-zones). `today` is unsupported |
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |
-| `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table | Works | Fails with `40001`, so the transaction has to start over |
+| `DROP TABLE` in a `REPEATABLE READ` transaction, after somebody has made an index on the table, or a view that reads it | Knows of both | Fails with `40001`, so the transaction has to start over |
 | `ALTER TABLE` or `CREATE INDEX` in a `REPEATABLE READ` transaction, after the table or its rows have changed since the transaction began, also by its own statements | Works | Is refused with `0A000` |
 | An `INSERT`, `UPDATE` or `DELETE` in a `REPEATABLE READ` transaction, if another one has emptied the table with `TRUNCATE` since it began, or has [written all rows of it again](#changing-tables), as a `CREATE INDEX` with other statements in its transaction does | Works, but after a `TRUNCATE`, or if PostgreSQL has written the rows again too, those from before are gone for the transaction | Fails with `40001`, so the transaction has to start over |
 | `ALTER COLUMN … TYPE` for a column with a check that has a value of another type in it, as `day > '2024-01-01'` has a text | Works, and that value keeps the type that it became | Is refused with `0A000`, unless the new type only has more room. The check can be dropped before and added again in the same statement |
@@ -753,17 +915,29 @@ These run, and do something else than in PostgreSQL:
 | An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
-| `CLOSE ALL` or `DISCARD TEMP` as the first statement of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
+| `CLOSE ALL`, or `DISCARD` with `TEMP`, `PLANS` or `SEQUENCES`, at the beginning of a transaction | Begins it as a query does: a `REPEATABLE READ` transaction sees what is committed by then, and the isolation level can't change any more | Doesn't, just as `SET` and `SHOW` don't in either |
 | The number of a table, an index or a constraint in the catalog, its `oid` | Is the next free one, and stays the same after a `RENAME` | Follows from the name. So it is the same after a restart, a `VACUUM` or an `ALTER TABLE`, and also if a table is dropped and made again. A `RENAME` gives another one |
+| A column that was renamed, in the rows of `pg_attribute` for its indexes | Still has the old name there | Has the new one |
+| How many dimensions a column's array has in the catalog, its `attndims` | As many as its definition says, such as 2 for `int[][]`, and 0 in a table that is made with `AS` | Always 1. Neither database lets that decide what the column can keep |
 | A `CHECK` in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric` |
+| The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)` |
+| `CREATE OR REPLACE VIEW` with a query that reads the view itself, also through others | Works, and then every query of the view fails with `42P17` | Fails with `42P17` |
 | Whom a table belongs to, in the catalog | The user who made it | Whoever asks |
 | A `SELECT` from a table of the catalog that LemmaDB lacks, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for some words behind which somebody presses Tab |
 | `INSERT INTO pg_class` and other changes of the catalog | A superuser can make them | Are refused with `42501` |
-| An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it |
+| An expression that fails and has no column in it, such as `1 / 0`, if no row needs it | Is an error, since it is worked out before any row is read | Is no error, since it is worked out for each row that needs it. Only the values of an `INSERT` or an `UPDATE` come first here too, unless a column is in them |
 | An expression that fails next to a constant that settles the result, such as `1 / n + NULL` or `1 / n > 0 AND false` | Is no error, since the constant is looked at first | Is an error, since the parts are worked out from left to right. Only the conditions of a `WHERE` that have no column in them come first here too |
 | An error in a row or a column that the rest of the statement doesn't use, such as one of a query in `FROM` or in a `WITH`, or of a table that is joined with an empty one | Often isn't met, since only what is used is worked out | Ends the statement, unless it is on the right side of a join, an `INTERSECT` or an `EXCEPT` that has no rows on its left |
+| What a driver is told about the column of `coalesce(price, NULL)` or `CASE WHEN true THEN price END`, if `price` is a `numeric(10, 2)` | `numeric(10, 2)` when the query runs, and `numeric` when it is only prepared | `numeric` both times |
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
 | `DROP SCHEMA public CASCADE` | Drops the schema too, so nobody can make a table until somebody has made the schema again | Drops all that is in it. The schema itself stays, and `CREATE SCHEMA public` is an error only if there is something in it |
+| The numbers of the table and of the column in it, which a driver is told for each column of an answer | Are there, if it comes from a table | Are `0`. So JDBC's `isNullable()` doesn't know the answer |
+| The length of `coalesce(n, NULL)` in the answer to a simple query, if `n` is a `varchar(10)` or a `numeric(10, 2)` | Is that of `n` | Is missing. The values are the same |
+| An `INSERT` with a value that doesn't fit its column, such as a text that is too long | Fails, and uses up no number of a `serial` or identity column | Fails, and uses one up |
+| The file, the line and the routine of PostgreSQL's source in an error | Are there | Are missing. Only the error for a prepared statement whose columns have changed names the routine, since some drivers go by it |
+| The context of an error | Says which parameter it was, or which row a statement was waiting for | Only says which parameter it was |
+| The detail and the hint of a deadlock, and the hint that guesses a column behind `ON CONFLICT` | Come | Don't come |
+| `SHOW is_superuser` | Is `on` for a superuser | Is `off`, though everybody may do everything |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
 Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ. So can what follows from it, such as the last digit of a `sum` of `double precision`, or whether `UPDATE t SET id = id + 1` meets a key that is still taken.
@@ -772,7 +946,7 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 
 | What | How much |
 |---|---|
-| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a number, a short text and another number, whose log had 63 MB, took 590 MB at a start and 1.1 GB at a `VACUUM` |
+| All data together | What fits in memory twice, since a [shorter log](/docs/architecture#the-log-gets-shorter) is read back while the old rows are still there. A million rows with a number, a short text and another number, whose log had 63 MB, took 430 MB at a start and 620 MB at a `VACUUM` |
 | Memory that each transaction leaves behind, and also each `SELECT` | One byte, and a few for each new row whose key is taken, until the next start or the next shorter log. With 1000 of them a second that is 86 MB in a day, and `VACUUM` frees it |
 | What one transaction writes | 64 MiB, also for what [writes all rows of a table again](#changing-tables) |
 | A text that an expression makes | 64 MiB |
@@ -780,13 +954,17 @@ Rows come in no certain order unless you write `ORDER BY`. That is so in both, a
 | All texts that an expression needs at once | 256 MiB |
 | Rows that a join or `generate_series` gives | 10 million |
 | Memory for the rows that a query makes, beside those that it reads. What a query in a `UNION`, in an `IN` or in a `WITH` gives counts in any case, and so do the rows that a subquery keeps to run again | 1 GiB |
+| Memory for what a statement reads and writes | No limit of its own. With the million rows from above, a `SELECT` of all took 90 MB beside them, `count(DISTINCT ..)` 150 MB, a `DELETE` of all 180 MB, a `GROUP BY` with a group for each row 300 MB, an `UPDATE` of all 510 MB, and a join of the table with itself 610 MB |
 | Pairs of rows that the equations in the joins and subqueries of a statement leave | 1 billion |
 | Columns of an answer, and entries of `GROUP BY` or `ORDER BY` | 1664, as in PostgreSQL |
 | Columns of a table | 1600, as in PostgreSQL |
 | Keys and checks of a table | 1600 |
 | Columns of an index | 32, as in PostgreSQL |
+| Advisory locks that sessions have or wait for | 10,000 |
 | Letters in a name | 63 bytes. The rest is cut off with a notice, as in PostgreSQL |
 | Expressions inside each other, as `a + b` is inside of `a + b + c` | 200 deep. A subquery counts as 10, and so does a `UNION` |
 | Queries of a `WITH` that each read the one before | Some 200, or fewer if there is much in each |
+| Views that each read the one before | Some 100, or fewer if there is much in each |
+| Views that a statement reads, each one as often as it is read | 10,000 |
 | Outer joins that each wait for a join in parentheses, or for the one before, as in a chain of `RIGHT JOIN` | 100, or fewer if there is much in each |
 | Statements at work at the same time | As many as only read. One that writes works alone, so it waits for the queries under way, and a query that begins after it lets it go first. So while a long query runs, one write can hold up everybody else until that query has ended. Those who wait come in no certain order |

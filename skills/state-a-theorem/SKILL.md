@@ -13,7 +13,7 @@ design, and nothing about the code. That the code follows it is another proof, w
 
 1. **Say it in one sentence** that a user would care about, and find its words in `specs/Lib.antt`.
 2. **Look for it.** `grep -rn "^pub" engine/CRATE/specs/Lemmas` lists what there is to build on.
-3. **Write the statement** in a file under `specs/Lemmas/`, with a hole for the proof. Name a new file in
+3. **Write the statement** in a file under `specs/Lemmas/`, with a hole such as `?here` for the proof. Name a new file in
    `specs/Lemmas.antt`. `engine/tools/lemmas.sh --goals lemma_key` then prints the goal.
 4. **Try to break it** before you prove it. Think of the empty list, NULL and lists of different lengths. A premise
    that nothing can meet makes a theorem that says nothing.

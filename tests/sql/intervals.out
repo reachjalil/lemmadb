@@ -450,7 +450,100 @@ SELECT timestamptz '2024-03-11' - timestamptz '2024-03-10' AS a, age(timestamptz
  23:00:00 | 1 day | 02:00:00
 (1 row)
 
+SELECT d, d::date AS day FROM generate_series('2024-03-09'::timestamptz, '2024-03-12', '1 day') AS d;
+           d            |    day     
+------------------------+------------
+ 2024-03-09 00:00:00-05 | 2024-03-09
+ 2024-03-10 00:00:00-05 | 2024-03-10
+ 2024-03-11 00:00:00-04 | 2024-03-11
+ 2024-03-12 00:00:00-04 | 2024-03-12
+(4 rows)
+
+SELECT d FROM generate_series('2024-11-03'::timestamptz, '2024-11-03 03:00', '1 hour') AS d;
+           d            
+------------------------
+ 2024-11-03 00:00:00-04
+ 2024-11-03 01:00:00-04
+ 2024-11-03 01:00:00-05
+ 2024-11-03 02:00:00-05
+ 2024-11-03 03:00:00-05
+(5 rows)
+
 RESET TimeZone;
+-- generate_series adds the interval to the time before, so a month can end on other days.
+SELECT * FROM generate_series('2024-01-31'::timestamp, '2024-05-01', '1 month') AS d (at);
+         at          
+---------------------
+ 2024-01-31 00:00:00
+ 2024-02-29 00:00:00
+ 2024-03-29 00:00:00
+ 2024-04-29 00:00:00
+(4 rows)
+
+SELECT * FROM generate_series('2024-01-31'::timestamp, '2023-11-01', '-1 month');
+   generate_series   
+---------------------
+ 2024-01-31 00:00:00
+ 2023-12-31 00:00:00
+ 2023-11-30 00:00:00
+(3 rows)
+
+SELECT d::date AS day, count(v.at) FROM generate_series(date '2024-01-30', '2024-02-02', '1 day') AS d
+  LEFT JOIN (VALUES (timestamptz '2024-01-31 10:00+00'), ('2024-01-31 23:59+00'), ('2024-02-02 00:00+00')) AS v (at)
+  ON v.at >= d AND v.at < d + interval '1 day' GROUP BY 1 ORDER BY 1;
+    day     | count 
+------------+-------
+ 2024-01-30 |     0
+ 2024-01-31 |     2
+ 2024-02-01 |     0
+ 2024-02-02 |     1
+(4 rows)
+
+SELECT n, d FROM (VALUES (0), (2)) AS v (n), generate_series(timestamp '2024-01-01', timestamp '2024-01-01' + n * interval '1 day', '18 hours') AS d;
+ n |          d          
+---+---------------------
+ 0 | 2024-01-01 00:00:00
+ 2 | 2024-01-01 00:00:00
+ 2 | 2024-01-01 18:00:00
+ 2 | 2024-01-02 12:00:00
+(4 rows)
+
+SELECT * FROM generate_series('2024-01-01'::timestamp, '2024-01-02', '12 hours') WITH ORDINALITY AS g (at, n);
+         at          | n 
+---------------------+---
+ 2024-01-01 00:00:00 | 1
+ 2024-01-01 12:00:00 | 2
+ 2024-01-02 00:00:00 | 3
+(3 rows)
+
+SELECT count(*) FROM generate_series('2024-01-01'::timestamp, '2024-01-02', '-12 hours');
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM generate_series('2024-01-01'::timestamp, NULL, '0');
+ count 
+-------
+     0
+(1 row)
+
+SELECT * FROM generate_series('2024-01-01'::timestamp, '2024-01-02', '1 month -30 days');
+ERROR:  22023: step size cannot equal zero
+SELECT * FROM generate_series('2024-01-01'::timestamp, '2024-01-02', 'infinity');
+ERROR:  22023: step size cannot be infinite
+SELECT * FROM generate_series('294276-12-30'::timestamp, '294276-12-31', '1 day');
+ERROR:  22008: timestamp out of range
+SELECT * FROM generate_series('2024-01-01', '2024-01-02', '1 day');
+ERROR:  42725: function generate_series(unknown, unknown, unknown) is not unique
+LINE 1: SELECT * FROM generate_series('2024-01-01', '2024-01-02', '1...
+                      ^
+HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+SELECT * FROM generate_series('10:00'::time, '12:00', '1 hour');
+ERROR:  42883: function generate_series(time without time zone, unknown, unknown) does not exist
+LINE 1: SELECT * FROM generate_series('10:00'::time, '12:00', '1 hou...
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 -- In tables
 CREATE TABLE job (id serial PRIMARY KEY, every interval NOT NULL DEFAULT '1 day' CHECK (every > '00:01'), pauses interval[], ends timestamptz);
 INSERT INTO job (pauses, ends) VALUES ('{"1 day 02:00",00:30}', '2024-01-31 12:00+00');

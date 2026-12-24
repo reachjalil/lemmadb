@@ -6,6 +6,8 @@ use lemmadb::sql::ast::*;
 use lemmadb::sql::parse::parse;
 use lemmadb::sql::types::Math;
 use lemmadb::{Database, Error, Type};
+use std::collections::HashSet;
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[track_caller]
@@ -324,6 +326,11 @@ DROP DATABASE IF EXISTS \"Shop\" WITH (FORCE)
 ALTER DATABASE shop RENAME TO \"Shop\"
 ALTER DATABASE shop SET timezone = 'UTC'
 DROP SEQUENCE s CASCADE
+CREATE VIEW v AS SELECT a, b AS c FROM public.t AS t (a, b) WHERE public.t.a > 0
+CREATE OR REPLACE VIEW public.v (\"A\", b) AS VALUES (1, 2)
+DROP VIEW IF EXISTS v, public.\"V\" CASCADE
+ALTER VIEW IF EXISTS v RENAME COLUMN a TO b
+ALTER TABLE t DROP CONSTRAINT IF EXISTS c CASCADE
 CREATE SEQUENCE IF NOT EXISTS s AS smallint INCREMENT BY -2 MINVALUE -9 NO MAXVALUE START WITH -3 CYCLE CACHE 5 OWNED BY t.a
 ALTER SEQUENCE s RESTART NO CYCLE OWNED BY NONE
 CREATE TABLE t (a serial, b bigserial CONSTRAINT s NOT NULL, c integer NOT NULL GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME s START WITH 5))
@@ -335,8 +342,10 @@ INSERT INTO t DEFAULT VALUES
 INSERT INTO t (a, b) VALUES (1, DEFAULT), (-2, NULL) ON CONFLICT DO NOTHING RETURNING *
 INSERT INTO t AS x (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = x.a + 1 RETURNING x.a
 INSERT INTO t SELECT a FROM u ON CONFLICT (a, b) DO UPDATE SET a = excluded.a, b = DEFAULT WHERE t.a < 5 RETURNING a AS \"select\", t.*
+SELECT make_interval(1, mins => a + 2, \"Secs\" => 1.5)
 UPDATE t AS x SET a = a + 1, b = DEFAULT WHERE x.b IS NULL RETURNING a
 DELETE FROM t AS x WHERE a = $1 RETURNING *
+SELECT * FROM json_to_record($1) AS r (a integer, \"B\" character varying(3)[]), f() AS (c numeric(5,1))
 EXPLAIN SELECT DISTINCT a, count(*), sum(DISTINCT b) AS s FROM t AS x JOIN u ON x.a = u.a LEFT JOIN v ON true CROSS JOIN generate_series(1, 3) AS i WHERE a = 1 GROUP BY a, b HAVING count(*) > 1 ORDER BY a DESC NULLS LAST, 2 NULLS FIRST LIMIT 1 OFFSET 2
 SELECT DISTINCT ON (a, b + 1) c FROM t ORDER BY b + 1 DESC, a, c
 SELECT
@@ -386,6 +395,9 @@ fn errors_have_the_text_and_the_place_of_postgresql() {
         ("SELECT (1", 9, "syntax error at end of input"),
         ("SELECT 1 year", 9, "syntax error at or near \"year\""),
         ("SELECT 'a' 'b'", 11, "syntax error at or near \"'b'\""),
+        // A text is no operator, whatever it says.
+        ("SELECT 1 '+' 2", 9, "syntax error at or near \"'+'\""),
+        ("SELECT true 'and' false", 12, "syntax error at or near \"'and'\""),
         ("SELECT a; FOO", 10, "syntax error at or near \"FOO\""),
         ("SELECT 1 LIMIT 1, 2", 9, "LIMIT #,# syntax is not supported"),
         ("(SELECT 1 LIMIT 1) LIMIT 1", 19, "multiple LIMIT clauses not allowed"),
@@ -479,7 +491,9 @@ fn what_is_missing_is_refused_by_its_name() {
         ("WITH RECURSIVE x AS (SELECT 1) SEARCH DEPTH FIRST BY a SET b SELECT 1", 31, "SEARCH"),
         ("WITH RECURSIVE x AS (SELECT 1) CYCLE a SET b USING c SELECT 1", 31, "CYCLE"),
         ("SECURITY LABEL ON TABLE t IS 'x'", 0, "SECURITY LABEL"),
-        ("CREATE VIEW v AS SELECT 1", 7, "VIEW"),
+        ("CREATE MATERIALIZED VIEW v AS SELECT 1", 7, "MATERIALIZED VIEW"),
+        ("CREATE VIEW v AS SELECT 1 WITH LOCAL CHECK OPTION", 26, "WITH LOCAL CHECK OPTION"),
+        ("ALTER VIEW v RESET (security_barrier)", 13, "ALTER VIEW with anything but RENAME and OWNER TO"),
         ("CREATE TABLE t AS EXECUTE s", 18, "CREATE TABLE AS EXECUTE"),
         ("CREATE TABLE t (a) WITH (user_catalog_table) AS SELECT 1", 19, "WITH"),
         ("EXPLAIN CREATE TABLE t AS SELECT 1", 8, "EXPLAIN CREATE"),
@@ -494,7 +508,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("BEGIN READ ONLY", 6, "READ ONLY"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
         ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
-        ("SELECT * FROM f(1) x (a int)", 24, "a list of columns with types"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
@@ -506,7 +519,8 @@ fn what_is_missing_is_refused_by_its_name() {
         ("DELETE FROM t USING u", 14, "USING"),
         ("UPDATE t SET a = 1 FROM u", 19, "FROM"),
         ("CREATE TABLE t (a int REFERENCES u)", 22, "REFERENCES"),
-        ("CREATE TABLE t (a time(3))", 18, "the type time"),
+        ("CREATE TABLE t (a timetz(3))", 18, "the type timetz"),
+        ("CREATE TABLE t (a time(3) with time zone)", 26, "a time with a time zone"),
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
         ("CREATE INDEX i ON t (a DESC)", 23, "DESC"),
         ("CREATE INDEX i ON t (lower(a))", 21, "an index on an expression"),
@@ -711,7 +725,8 @@ impl Random {
                 [Expr { node: Node::Query(query), .. }] => Node::InQuery(one, query.clone(), not),
                 all => Node::In(one, all.to_vec(), not),
             },
-            12 => self.one_of(&[Node::Between(one.clone(), two.clone(), three, not), Node::Like(one, two, not, flag)]),
+            12 if flag => Node::Between(one, two, three, not),
+            12 => Node::Binary(Binary::Like(not, self.flag()), one, two),
             13 => {
                 let arms = self.some(1, |random| Arm { test: random.expr(depth), value: random.expr(depth), at: 0 });
                 Node::Case(flag.then_some(one), arms, not.then_some(two))
@@ -757,7 +772,13 @@ impl Random {
         let order = if args.is_empty() || self.flag() { vec![] } else { self.some(1, |random| random.order(depth)) };
         // It can't stand behind a word like `current_date`, which has no arguments.
         let filter = if args.is_empty() && !not { None } else { self.maybe(|random| random.expr(depth)) };
-        Box::new(Call { name, distinct: !args.is_empty() && not, star: args.is_empty() && not, args, order, filter })
+        // Only the last arguments can have names, and each has its own.
+        let (mut names, mut seen) = (vec![], HashSet::new());
+        for _ in &args {
+            names.extend(self.maybe(Random::name).filter(|name| seen.insert(name.text.clone())));
+        }
+        let (star, distinct) = (args.is_empty() && not, !args.is_empty() && not);
+        Box::new(Call { name, args, names, star, distinct, order, filter })
     }
 
     /// Some of what a sequence is told, each at most once
@@ -841,7 +862,7 @@ impl Random {
     fn action(&mut self) -> Action {
         match self.below(13) {
             0 => Action::DropColumn(self.name(), self.flag(), self.flag()),
-            1 => Action::DropConstraint(self.name(), self.flag()),
+            1 => Action::DropConstraint(self.name(), self.flag(), self.flag()),
             2 => Action::Default(self.name(), self.maybe(|random| random.expr(3))),
             3 => Action::NotNull(self.name(), self.flag()),
             4 => Action::Type(self.name(), self.kind(), self.maybe(|random| random.expr(3))),
@@ -872,8 +893,9 @@ impl Random {
             Action::RenameColumn(self.name(), self.name()),
             Action::RenameConstraint(self.name(), self.name()),
         ];
-        let what = self.one_of(&["table", "table", "index", "sequence"]);
+        let what = self.one_of(&["table", "table", "index", "sequence", "view"]);
         let actions = match (what, self.flag()) {
+            ("view", _) => vec![self.one_of(&[renames[0].clone(), renames[1].clone(), Action::Owner(None)])],
             ("sequence", true) if self.below(4) == 0 => vec![self.new_owner()],
             ("sequence", true) => vec![Action::Count(self.counting(false))],
             ("index" | "sequence", _) => vec![renames[0].clone()],
@@ -924,6 +946,7 @@ impl Random {
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),
             counts: false,
+            locks: false,
         }
     }
 
@@ -952,14 +975,19 @@ impl Random {
 
     fn source(&mut self, depth: usize) -> Source {
         let from = match self.below(12) {
-            0..4 => From::Call(Box::new(Call { filter: None, ..*self.call(1) }), self.flag()),
+            0..3 => From::Call(Box::new(Call { filter: None, ..*self.call(1) }), self.flag()),
+            3 => {
+                let columns = self.some(1, |random| (random.name(), random.kind()));
+                From::Record(Box::new(Call { filter: None, ..*self.call(1) }), columns)
+            }
             4 if self.flag() => From::Lateral(Box::new(self.select())),
             4 => From::Query(Box::new(self.select())),
             5 | 6 if depth > 0 => From::Joined(self.joins(1, depth - 1)),
             _ => From::Table(self.table_name()),
         };
         let alias = self.maybe(Random::name);
-        let columns = if alias.is_some() { self.some(0, Random::name) } else { Vec::new() };
+        let has_names = alias.is_some() && !matches!(from, From::Record(..));
+        let columns = if has_names { self.some(0, Random::name) } else { Vec::new() };
         Source { from, alias, columns }
     }
 
@@ -1036,7 +1064,7 @@ impl Random {
     fn statement(&mut self) -> Statement {
         let levels = [Isolation::ReadUncommitted, Isolation::ReadCommitted, Isolation::RepeatableRead];
         let isolation = self.one_of(&levels);
-        let (what, names) = (self.one_of(&["table", "index", "sequence"]), self.some(1, Random::table_name));
+        let (what, names) = (self.one_of(&["table", "index", "sequence", "view"]), self.some(1, Random::table_name));
         let drop = Drop { what, names, if_exists: self.flag(), cascades: self.flag() };
         let name = self.maybe(Random::name);
         let index = CreateIndex {
@@ -1046,7 +1074,7 @@ impl Random {
             table: self.table_name(),
             columns: self.some(1, Random::name),
         };
-        match self.below(31) {
+        match self.below(32) {
             0 => Statement::Begin(self.one_of(&["BEGIN", "START TRANSACTION"]), self.maybe(|_| isolation)),
             24 => Statement::Deallocate(self.maybe(Random::name)),
             25 => {
@@ -1093,9 +1121,37 @@ impl Random {
                 if_not_exists: self.flag(),
                 options: self.counting(false),
             }),
+            15 => Statement::CreateView(CreateView {
+                name: self.table_name(),
+                replaces: self.flag(),
+                columns: self.some(0, Random::name),
+                select: Box::new(self.select()),
+            }),
             _ => self.change(),
         }
     }
+}
+
+/// Nothing stops a parser that goes round in a circle, no time limit and no client that leaves.
+#[test]
+fn the_parser_ends_whatever_is_in_quotes() {
+    let mut texts = Vec::new();
+    for seed in 0..20 {
+        let mut random = Random(seed);
+        let sql = random.statement().to_string().to_lowercase();
+        let words: Vec<&str> = sql.split(' ').collect();
+        for _ in 0..30 {
+            let (at, quote) = (random.below(words.len()), random.one_of(&["'", "\""]));
+            texts.push([&words[..at], &[&format!("{quote}{}{quote}", words[at])], &words[at + 1..]].concat().join(" "));
+        }
+    }
+    let work = thread::spawn(move || texts.iter().for_each(|sql| drop(parse(sql))));
+    let start = Instant::now();
+    while !work.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        thread::sleep(Duration::from_millis(5));
+    }
+    work.join().unwrap();
 }
 
 #[test]

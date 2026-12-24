@@ -30,13 +30,16 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | How sessions take turns, and when a commit is durable | `crates/lemmadb/src/store.rs` |
 | The files of a database | `crates/lemmadb/src/log.rs` |
 | What `psql` and drivers see | `crates/lemmadb/src/wire.rs` |
+| The program: its words, such as `serve` and `inspect`, and its shell | `crates/lemmadb/src/main.rs` and `shell.rs` |
 | Which database a client gets | `crates/lemmadb/src/databases.rs` |
 | Visibility, locks, indexes, recovery, query plans | `engine/`, and first [engine/DESIGN.md](engine/DESIGN.md) |
 
 ## How to work
 
-1. Read the files that you will change, whole. They are short.
-2. Write the test first, and see it fail.
+1. Read what you will change and whoever calls it. The skills below know the way through the longer files.
+2. Write the test first, and see it fail. Beside `cargo test`,
+   `python3 tests/compare.py NAME --program target/debug/lemmadb` compares the script NAME of `tests/sql` with
+   PostgreSQL's answers, in a second. Without `--program` it first builds the program as it is released.
 3. Make the change, as small as it can be.
 4. Run the checks:
 
@@ -56,6 +59,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | documents, documentation | A page names something that is gone, or shows what no longer comes out. Correct the page. |
 | claims | A claim rests on something that is gone, or its page is old. `python3 proofs/table.py` writes the page. |
 | the power cut, on GitHub | A confirmed commit could be lost, since something isn't flushed, or too late. `tests/power.py` names the step of the program after which that is so, and `tests/power_databases.py` does it for whole databases and their names. Both need Linux and `strace`. |
+| power-blocks, on GitHub and only by hand | The same as `tests/power.py`, but under ext4, XFS or Btrfs, on a disk that notes each write and each flush. The end of the log says for some of the wrong disks what LemmaDB found there and what there should have been. `tests/power_blocks.py` says how it goes. |
 | jepsen, on GitHub and only by hand | Clients got answers that their isolation level rules out. The log names the transactions. `tests/jepsen/README.md` says what has to hold. |
 | corpus, on GitHub | A statement that passed no longer does, or one that LemmaDB doesn't refuse gets another answer from PostgreSQL 18. `python3 tests/corpus.py float8` shows each miss of one file with both answers. If the change is right, say why in `tests/corpus.lost`. |
 | PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |
@@ -64,7 +68,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 
 The results in `proofs/results/` are about certain sources, and `./check` counts those that are about older ones.
 `python3 proofs/record.py` renews them, which takes twenty minutes and isn't needed for each change. The workflow `record`
-does it on GitHub, also for `corpus`, whose number the README has.
+does it on GitHub, also for `corpus`, whose number the README has, and for `power-blocks`, which needs root.
 
 A check that fails is telling you something. Never make it pass by weakening a test, a contract or a theorem,
 or by taking out a planted bug. If one of these is wrong itself, change it and say why in the commit.
@@ -78,9 +82,9 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 - A new behavior comes with a test that fails without it. In the engine it also comes with a planted bug,
   which is an entry in the crate's `faults.json` that a test has to catch.
 - No dependencies, only Rust's `std`. No `unsafe`.
-- Bytes on disk outlive the program. A change to what is written there needs a version that older files
-  don't have. `crates/lemmadb/tests/older.rs` opens the logs that earlier releases have written, and `tests/upgrade.py` lets
-  the program of such a release write more of them. Never change those logs.
+- Bytes on disk outlive the program. What an earlier release wrote opens as before. What it can't read, it has to refuse,
+  so what is new in the log begins with a kind of entry or a word that it doesn't know. `tests/upgrade.py` asks its
+  program. Never change the logs in `crates/lemmadb/tests/logs`.
 - Errors have PostgreSQL's SQLSTATE and its exact message. Ask a real PostgreSQL and don't recall it.
 - What is hard to do right is refused with `Error::unsupported`. An answer that is nearly right is worse.
 - Most functions have 5 to 40 lines, and all have plain names. A comment says why, in one sentence, for a stranger.

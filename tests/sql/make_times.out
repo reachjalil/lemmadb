@@ -1,0 +1,177 @@
+-- Dates, times and intervals that are made of numbers
+SELECT make_date(2026, 12, 23) AS a, make_date(-44, 3, 15) AS b, make_date('2024', 2::smallint, '29') AS c, make_date(2026, NULL, 1) AS d;
+     a      |       b       |     c      | d 
+------------+---------------+------------+---
+ 2026-12-23 | 0044-03-15 BC | 2024-02-29 | 
+(1 row)
+
+SELECT make_date(2026, 2, 29);
+ERROR:  22008: date field value out of range: 2026-02-29
+SELECT make_date(2026, -1, 5);
+ERROR:  22008: date field value out of range: 2026--1-05
+SELECT make_date(0, 1, 1);
+ERROR:  22008: date field value out of range: 0-01-01
+SELECT make_date(6000000, 1, 1);
+ERROR:  22008: date out of range: 6000000-01-01
+SELECT make_date(-4714, 11, 23);
+ERROR:  22008: date out of range: -4713-11-23
+SELECT make_date(1.5, 2, 3);
+ERROR:  42883: function make_date(numeric, integer, integer) does not exist
+LINE 1: SELECT make_date(1.5, 2, 3);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT make_time(8, 15, 23.5) AS a, make_time(24, 0, 0) AS b, make_time(10, 0, 60) AS c, make_time(1, 2, 0.00001234567) AS d;
+     a      |    b     |    c     |        d        
+------------+----------+----------+-----------------
+ 08:15:23.5 | 24:00:00 | 10:01:00 | 01:02:00.000012
+(1 row)
+
+SELECT make_time(25, 0, 0);
+ERROR:  22008: time field value out of range: 25:00:00
+SELECT make_time(10, 60, 0);
+ERROR:  22008: time field value out of range: 10:60:00
+SELECT make_time(24, 0, 0.1);
+ERROR:  22008: time field value out of range: 24:00:0.1
+SELECT make_time(10, 0, 'nan');
+ERROR:  22008: time field value out of range: 10:00:NaN
+SELECT make_time(10, 0, 1234567.89);
+ERROR:  22008: time field value out of range: 10:00:1.23457e+06
+SELECT make_time(10, 0, -0.0000123456789);
+ERROR:  22008: time field value out of range: 10:00:-1.23457e-05
+SELECT make_timestamp(2026, 12, 23, 10, 15, 23.5) AS a, make_timestamp(2026, 12, 23, 24, 0, 0) AS b, make_timestamp(-44, 3, 15, 1, 2, 3) AS c;
+           a           |          b          |           c            
+-----------------------+---------------------+------------------------
+ 2026-12-23 10:15:23.5 | 2026-12-24 00:00:00 | 0044-03-15 01:02:03 BC
+(1 row)
+
+SELECT make_timestamp(2026, 2, 30, 1, 2, 3);
+ERROR:  22008: date field value out of range: 2026-02-30
+SELECT make_timestamp(2026, 2, 3, 25, 2, 3);
+ERROR:  22008: time field value out of range: 25:02:03
+SELECT make_timestamp(294276, 12, 31, 24, 0, 0);
+ERROR:  22008: timestamp out of range: 294276-12-31 24:00:00
+SELECT to_timestamp(0) AS a, to_timestamp(1766484923.123456) AS b, to_timestamp(-1.5) AS c, to_timestamp('-infinity') AS d,
+  to_timestamp(extract(epoch FROM timestamptz '2026-12-23 10:15:23.5+00')) AS e;
+           a            |               b               |            c             |     d     |            e             
+------------------------+-------------------------------+--------------------------+-----------+--------------------------
+ 1970-01-01 00:00:00+00 | 2025-12-23 10:15:23.123456+00 | 1969-12-31 23:59:58.5+00 | -infinity | 2026-12-23 10:15:23.5+00
+(1 row)
+
+SELECT to_timestamp('nan');
+ERROR:  22008: timestamp cannot be NaN
+SELECT to_timestamp(9224318015999) AS a, to_timestamp(-210866803200) AS b;
+                a                |             b             
+---------------------------------+---------------------------
+ 294276-12-31 23:59:58.999552+00 | 4714-11-24 00:00:00+00 BC
+(1 row)
+
+SELECT to_timestamp(9224318016000);
+ERROR:  22008: timestamp out of range: "9.22432e+12"
+SELECT to_timestamp(-210866803201);
+ERROR:  22008: timestamp out of range: "-2.10867e+11"
+-- The clocks of the session's zone show these.
+SET TimeZone = 'America/New_York';
+SELECT to_timestamp(0) AS a, make_timestamptz(2026, 3, 8, 2, 30, 0) AS b, make_timestamptz(2026, 11, 1, 1, 30, 0) AS c;
+           a            |           b            |           c            
+------------------------+------------------------+------------------------
+ 1969-12-31 19:00:00-05 | 2026-03-08 03:30:00-04 | 2026-11-01 01:30:00-05
+(1 row)
+
+RESET TimeZone;
+-- The arguments of make_interval can have names, and those that aren't there are 0.
+SELECT make_interval() AS a, make_interval(1, 2, 3, 4, 5, 6, 7.5) AS b, make_interval(1, 2) AS c;
+    a     |                b                 |       c       
+----------+----------------------------------+---------------
+ 00:00:00 | 1 year 2 mons 25 days 05:06:07.5 | 1 year 2 mons
+(1 row)
+
+SELECT make_interval(days => 10) AS a, make_interval(secs => 1.5, days => '2') AS b, make_interval(1, mins := 90) AS c,
+  make_interval(days => NULL) AS d;
+    a    |         b         |        c        | d 
+---------+-------------------+-----------------+---
+ 10 days | 2 days 00:00:01.5 | 1 year 01:30:00 | 
+(1 row)
+
+SELECT make_interval(days => 2, 1);
+ERROR:  42601: positional argument cannot follow named argument
+LINE 1: SELECT make_interval(days => 2, 1);
+                                        ^
+SELECT make_interval(days => 1, days => 2);
+ERROR:  42601: argument name "days" used more than once
+LINE 1: SELECT make_interval(days => 1, days => 2);
+                                        ^
+SELECT make_interval(1, years => 2);
+ERROR:  42883: function make_interval(integer, years => integer) does not exist
+LINE 1: SELECT make_interval(1, years => 2);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT make_interval(day => 2);
+ERROR:  42883: function make_interval(day => integer) does not exist
+LINE 1: SELECT make_interval(day => 2);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT make_interval(days => 1.5);
+ERROR:  42883: function make_interval(days => numeric) does not exist
+LINE 1: SELECT make_interval(days => 1.5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT make_interval(years => 178956971);
+ERROR:  22008: interval out of range
+SELECT make_interval(secs => 1e13);
+ERROR:  22008: interval out of range
+SELECT make_interval(secs => 1e308);
+ERROR:  22003: value out of range: overflow
+SELECT lower(a => 'B');
+ERROR:  42883: function lower(a => unknown) does not exist
+LINE 1: SELECT lower(a => 'B');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT sum(a => 1);
+ERROR:  42883: function sum(a => integer) does not exist
+LINE 1: SELECT sum(a => 1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT make_interval("Days" => 1), make_interval(DAYS => 1);
+ERROR:  42883: function make_interval(Days => integer) does not exist
+LINE 1: SELECT make_interval("Days" => 1), make_interval(DAYS => 1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT public.make_interval(days => 1);
+ERROR:  42883: function public.make_interval(days => integer) does not exist
+LINE 1: SELECT public.make_interval(days => 1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT make_interval(DISTINCT days => 1);
+ERROR:  42809: DISTINCT specified, but make_interval is not an aggregate function
+LINE 1: SELECT make_interval(DISTINCT days => 1);
+               ^
+CREATE TABLE lent (id int, since date DEFAULT make_date(2026, 1, 2), until interval DEFAULT make_interval(days => 3, hours => 1));
+INSERT INTO lent VALUES (1, DEFAULT, DEFAULT), (2, '2026-01-31', '1 mon') RETURNING *, since + until AS back;
+ id |   since    |      until      |        back         
+----+------------+-----------------+---------------------
+  1 | 2026-01-02 | 3 days 01:00:00 | 2026-01-05 01:00:00
+  2 | 2026-01-31 | 1 mon           | 2026-02-28 00:00:00
+(2 rows)
+
+PREPARE late (int) AS SELECT id FROM lent WHERE since + until < timestamp '2026-02-01' + make_interval(days => $1) ORDER BY id;
+EXECUTE late (0);
+ id 
+----
+  1
+(1 row)
+
+EXECUTE late (30);
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'lent'::regclass ORDER BY adnum;
+             pg_get_expr              
+--------------------------------------
+ make_date(2026, 1, 2)
+ make_interval(days => 3, hours => 1)
+(2 rows)
+
+DROP TABLE lent;

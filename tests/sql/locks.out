@@ -1,0 +1,668 @@
+-- Advisory locks in one session. tests/random_schedules.py has them in several.
+CREATE TABLE t (id int PRIMARY KEY, v int);
+INSERT INTO t SELECT n, n * 10 FROM generate_series(1, 5) n;
+-- What each function gives. Those that have nothing to say give an empty text, which is no NULL.
+SELECT pg_advisory_lock(1);
+ pg_advisory_lock 
+------------------
+ 
+(1 row)
+
+SELECT pg_try_advisory_lock(1);
+ pg_try_advisory_lock 
+----------------------
+ t
+(1 row)
+
+SELECT pg_advisory_unlock(1);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+SELECT pg_advisory_unlock_all();
+ pg_advisory_unlock_all 
+------------------------
+ 
+(1 row)
+
+SELECT pg_advisory_xact_lock(1);
+ pg_advisory_xact_lock 
+-----------------------
+ 
+(1 row)
+
+SELECT pg_try_advisory_xact_lock(1);
+ pg_try_advisory_xact_lock 
+---------------------------
+ t
+(1 row)
+
+SELECT pg_advisory_lock(1) IS NULL, pg_advisory_lock(1) IS NOT NULL, pg_advisory_lock(1)::text = '';
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ f        | t        | t
+(1 row)
+
+SELECT pg_advisory_unlock_all();
+ pg_advisory_unlock_all 
+------------------------
+ 
+(1 row)
+
+-- A lock is held until it is given back as often as it was taken.
+SELECT pg_advisory_lock(7);
+ pg_advisory_lock 
+------------------
+ 
+(1 row)
+
+SELECT pg_try_advisory_lock(7);
+ pg_try_advisory_lock 
+----------------------
+ t
+(1 row)
+
+SELECT pg_advisory_unlock(7);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+SELECT pg_advisory_unlock(7);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+SELECT pg_advisory_unlock(7);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock 
+--------------------
+ f
+(1 row)
+
+SELECT pg_try_advisory_lock(7), pg_try_advisory_lock(8), pg_try_advisory_lock(8);
+ pg_try_advisory_lock | pg_try_advisory_lock | pg_try_advisory_lock 
+----------------------+----------------------+----------------------
+ t                    | t                    | t
+(1 row)
+
+SELECT pg_advisory_unlock_all();
+ pg_advisory_unlock_all 
+------------------------
+ 
+(1 row)
+
+SELECT pg_advisory_unlock(7), pg_advisory_unlock(8);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------
+ f                  | f
+(1 row)
+
+-- A session keeps its own over COMMIT, ROLLBACK and an error, and those of a transaction end with it.
+BEGIN;
+SELECT pg_try_advisory_lock(1), pg_try_advisory_xact_lock(2);
+ pg_try_advisory_lock | pg_try_advisory_xact_lock 
+----------------------+---------------------------
+ t                    | t
+(1 row)
+
+SELECT pg_advisory_unlock(2);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock 
+--------------------
+ f
+(1 row)
+
+COMMIT;
+SELECT pg_advisory_unlock(1), pg_advisory_unlock(2);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------
+ t                  | f
+(1 row)
+
+BEGIN;
+SELECT pg_try_advisory_lock(1);
+ pg_try_advisory_lock 
+----------------------
+ t
+(1 row)
+
+SELECT pg_advisory_lock(2);
+ pg_advisory_lock 
+------------------
+ 
+(1 row)
+
+ROLLBACK;
+SELECT pg_advisory_unlock(1), pg_advisory_unlock(2);
+ pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------
+ t                  | t
+(1 row)
+
+SELECT pg_try_advisory_lock(id), 1 / (3 - id) FROM t;
+ERROR:  22012: division by zero
+SELECT pg_advisory_unlock(1), pg_advisory_unlock(2), pg_advisory_unlock(3), pg_advisory_unlock(4);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock | pg_advisory_unlock | pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------+--------------------+--------------------
+ t                  | t                  | t                  | f
+(1 row)
+
+SELECT pg_advisory_lock(id), 1 / (3 - id) FROM t;
+ERROR:  22012: division by zero
+SELECT pg_advisory_unlock(1), pg_advisory_unlock(2), pg_advisory_unlock(3), pg_advisory_unlock(4);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock | pg_advisory_unlock | pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------+--------------------+--------------------
+ t                  | t                  | t                  | f
+(1 row)
+
+-- Both sorts of the same number are counted apart.
+BEGIN;
+SELECT pg_try_advisory_xact_lock(5), pg_try_advisory_lock(5), pg_try_advisory_xact_lock(5);
+ pg_try_advisory_xact_lock | pg_try_advisory_lock | pg_try_advisory_xact_lock 
+---------------------------+----------------------+---------------------------
+ t                         | t                    | t
+(1 row)
+
+SELECT pg_advisory_unlock(5), pg_advisory_unlock(5);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------
+ t                  | f
+(1 row)
+
+SELECT pg_advisory_unlock_all();
+ pg_advisory_unlock_all 
+------------------------
+ 
+(1 row)
+
+COMMIT;
+-- Beside savepoints
+BEGIN;
+SELECT pg_advisory_xact_lock(1);
+ pg_advisory_xact_lock 
+-----------------------
+ 
+(1 row)
+
+SAVEPOINT a;
+SELECT pg_advisory_xact_lock(1), pg_advisory_xact_lock(2), pg_advisory_lock(3);
+ pg_advisory_xact_lock | pg_advisory_xact_lock | pg_advisory_lock 
+-----------------------+-----------------------+------------------
+                       |                       | 
+(1 row)
+
+ROLLBACK TO a;
+SELECT pg_advisory_unlock(1), pg_advisory_unlock(2), pg_advisory_unlock(3);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock | pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------+--------------------
+ f                  | f                  | t
+(1 row)
+
+SELECT pg_advisory_lock(4), 1 / (id - 1) FROM t;
+ERROR:  22012: division by zero
+ROLLBACK TO a;
+SELECT pg_advisory_unlock(4);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+SELECT pg_try_advisory_lock(5), 1 / (id - 1) FROM t;
+ERROR:  22012: division by zero
+ROLLBACK TO a;
+RELEASE a;
+SELECT pg_advisory_unlock(5);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+COMMIT;
+-- DISCARD ALL gives all back.
+SELECT pg_advisory_lock(1), pg_advisory_lock(2);
+ pg_advisory_lock | pg_advisory_lock 
+------------------+------------------
+                  | 
+(1 row)
+
+RESET ALL;
+DEALLOCATE ALL;
+SELECT pg_advisory_unlock(1);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+DISCARD ALL;
+SELECT pg_advisory_unlock(2);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock 
+--------------------
+ f
+(1 row)
+
+-- Each row has its lock, and a row that isn't in the answer has none.
+SELECT pg_try_advisory_lock(id) FROM t WHERE id > 1 LIMIT 2;
+ pg_try_advisory_lock 
+----------------------
+ t
+ t
+(2 rows)
+
+SELECT id, pg_advisory_unlock(id) FROM t;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | f
+  2 | t
+  3 | t
+  4 | f
+  5 | f
+(5 rows)
+
+SELECT id, pg_advisory_lock(id) FROM t WHERE v < 30;
+ id | pg_advisory_lock 
+----+------------------
+  1 | 
+  2 | 
+(2 rows)
+
+SELECT id, pg_advisory_unlock(id) FROM t;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | t
+  2 | t
+  3 | f
+  4 | f
+  5 | f
+(5 rows)
+
+SELECT pg_advisory_lock(id) FROM (SELECT id FROM t ORDER BY id DESC LIMIT 2) x;
+ pg_advisory_lock 
+------------------
+ 
+ 
+(2 rows)
+
+SELECT id, pg_advisory_unlock(id) FROM t;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | f
+  2 | f
+  3 | f
+  4 | t
+  5 | t
+(5 rows)
+
+SELECT pg_try_advisory_lock(id) FROM t LIMIT 1 OFFSET 1;
+ pg_try_advisory_lock 
+----------------------
+ t
+(1 row)
+
+SELECT id, pg_advisory_unlock(id) FROM t;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | t
+  2 | t
+  3 | f
+  4 | f
+  5 | f
+(5 rows)
+
+SELECT pg_advisory_lock(1) FROM t;
+ pg_advisory_lock 
+------------------
+ 
+ 
+ 
+ 
+ 
+(5 rows)
+
+SELECT pg_advisory_unlock(1) FROM generate_series(1, 6);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock 
+--------------------
+ t
+ t
+ t
+ t
+ t
+ f
+(6 rows)
+
+SELECT pg_try_advisory_lock(count(*)) FROM t;
+ pg_try_advisory_lock 
+----------------------
+ t
+(1 row)
+
+SELECT pg_advisory_unlock(5);
+ pg_advisory_unlock 
+--------------------
+ t
+(1 row)
+
+SELECT pg_advisory_lock(1) FROM t WHERE false;
+ pg_advisory_lock 
+------------------
+(0 rows)
+
+SELECT pg_advisory_unlock(1);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock 
+--------------------
+ f
+(1 row)
+
+-- What isn't worked out takes none.
+SELECT CASE WHEN id = 1 THEN pg_try_advisory_lock(id) END, id = 2 AND pg_try_advisory_lock(id),
+    coalesce(id > 0, pg_try_advisory_lock(id)) FROM t WHERE id < 4;
+ case | ?column? | coalesce 
+------+----------+----------
+ t    | f        | t
+      | t        | t
+      | f        | t
+(3 rows)
+
+SELECT id, pg_advisory_unlock(id) FROM t;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | t
+  2 | t
+  3 | f
+  4 | f
+  5 | f
+(5 rows)
+
+SELECT coalesce(pg_advisory_lock(1), pg_advisory_lock(2)), CASE WHEN true THEN 'a' ELSE pg_advisory_lock(3)::text END;
+ coalesce | pg_advisory_lock 
+----------+------------------
+          | a
+(1 row)
+
+SELECT id, pg_advisory_unlock(id) FROM t;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | t
+  2 | f
+  3 | f
+  4 | f
+  5 | f
+(5 rows)
+
+PREPARE p AS SELECT pg_advisory_lock($1), pg_advisory_lock($2::int);
+SELECT pg_advisory_unlock(1);
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_advisory_unlock 
+--------------------
+ f
+(1 row)
+
+EXECUTE p(1, 2);
+ pg_advisory_lock | pg_advisory_lock 
+------------------+------------------
+                  | 
+(1 row)
+
+EXECUTE p(NULL, 2);
+ pg_advisory_lock | pg_advisory_lock 
+------------------+------------------
+                  | 
+(1 row)
+
+EXECUTE p('x', 2);
+ERROR:  22P02: invalid input syntax for type bigint: "x"
+LINE 1: EXECUTE p('x', 2);
+                  ^
+SELECT id, pg_advisory_unlock(id) FROM t;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | t
+  2 | t
+  3 | f
+  4 | f
+  5 | f
+(5 rows)
+
+SELECT id, pg_advisory_unlock(id) FROM t WHERE id < 4;
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ id | pg_advisory_unlock 
+----+--------------------
+  1 | f
+  2 | t
+  3 | f
+(3 rows)
+
+DEALLOCATE p;
+-- NULL is no number, and takes nothing.
+SELECT pg_advisory_lock(NULL) IS NULL, pg_advisory_xact_lock(NULL) IS NULL;
+ ?column? | ?column? 
+----------+----------
+ t        | t
+(1 row)
+
+SELECT pg_try_advisory_lock(NULL), pg_try_advisory_xact_lock(NULL), pg_advisory_unlock(NULL);
+ pg_try_advisory_lock | pg_try_advisory_xact_lock | pg_advisory_unlock 
+----------------------+---------------------------+--------------------
+                      |                           | 
+(1 row)
+
+-- Arguments
+SELECT pg_advisory_lock('12'), pg_advisory_lock(-1), pg_advisory_lock(3::smallint), pg_advisory_lock(9223372036854775807);
+ pg_advisory_lock | pg_advisory_lock | pg_advisory_lock | pg_advisory_lock 
+------------------+------------------+------------------+------------------
+                  |                  |                  | 
+(1 row)
+
+SELECT pg_advisory_unlock(12), pg_advisory_unlock(-1), pg_advisory_unlock(3), pg_advisory_unlock(9223372036854775807);
+ pg_advisory_unlock | pg_advisory_unlock | pg_advisory_unlock | pg_advisory_unlock 
+--------------------+--------------------+--------------------+--------------------
+ t                  | t                  | t                  | t
+(1 row)
+
+SELECT pg_advisory_lock('x');
+ERROR:  22P02: invalid input syntax for type bigint: "x"
+LINE 1: SELECT pg_advisory_lock('x');
+                                ^
+SELECT pg_advisory_lock(1.5);
+ERROR:  42883: function pg_advisory_lock(numeric) does not exist
+LINE 1: SELECT pg_advisory_lock(1.5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock(true);
+ERROR:  42883: function pg_advisory_lock(boolean) does not exist
+LINE 1: SELECT pg_advisory_lock(true);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock();
+ERROR:  42883: function pg_advisory_lock() does not exist
+LINE 1: SELECT pg_advisory_lock();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock(1, 2, 3);
+ERROR:  42883: function pg_advisory_lock(integer, integer, integer) does not exist
+LINE 1: SELECT pg_advisory_lock(1, 2, 3);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_unlock('12'::text);
+ERROR:  42883: function pg_advisory_unlock(text) does not exist
+LINE 1: SELECT pg_advisory_unlock('12'::text);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_unlock_all(1);
+ERROR:  42883: function pg_advisory_unlock_all(integer) does not exist
+LINE 1: SELECT pg_advisory_unlock_all(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_try_advisory_lock(DATE '2024-01-01');
+ERROR:  42883: function pg_try_advisory_lock(date) does not exist
+LINE 1: SELECT pg_try_advisory_lock(DATE '2024-01-01');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+-- `void` is no type to work with.
+SELECT pg_advisory_lock(1)::text, pg_advisory_lock(1)::varchar(3), pg_advisory_lock(1) || 'x', concat(pg_advisory_lock(1), 'x');
+ pg_advisory_lock | pg_advisory_lock | ?column? | concat 
+------------------+------------------+----------+--------
+                  |                  | x        | x
+(1 row)
+
+SELECT pg_advisory_lock(1)::int;
+ERROR:  42846: cannot cast type void to integer
+LINE 1: SELECT pg_advisory_lock(1)::int;
+                                  ^
+SELECT pg_advisory_lock(1) = pg_advisory_lock(1);
+ERROR:  42883: operator does not exist: void = void
+LINE 1: SELECT pg_advisory_lock(1) = pg_advisory_lock(1);
+                                   ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock(1) = '';
+ERROR:  42883: operator does not exist: void = unknown
+LINE 1: SELECT pg_advisory_lock(1) = '';
+                                   ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock(1) = 1;
+ERROR:  42883: operator does not exist: void = integer
+LINE 1: SELECT pg_advisory_lock(1) = 1;
+                                   ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock(1) IS DISTINCT FROM pg_advisory_lock(1);
+ERROR:  42883: operator does not exist: void = void
+LINE 1: SELECT pg_advisory_lock(1) IS DISTINCT FROM pg_advisory_lock...
+                                   ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock(1) IN (pg_advisory_lock(1));
+ERROR:  42883: operator does not exist: void = void
+LINE 1: SELECT pg_advisory_lock(1) IN (pg_advisory_lock(1));
+                                   ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT pg_advisory_lock(1) LIKE 'x';
+ERROR:  42883: operator does not exist: void ~~ unknown
+LINE 1: SELECT pg_advisory_lock(1) LIKE 'x';
+                                   ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT - pg_advisory_lock(1);
+ERROR:  42883: operator does not exist: - void
+LINE 1: SELECT - pg_advisory_lock(1);
+               ^
+HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+SELECT pg_advisory_lock(1) AND true;
+ERROR:  42804: argument of AND must be type boolean, not type void
+LINE 1: SELECT pg_advisory_lock(1) AND true;
+               ^
+SELECT length(pg_advisory_lock(1));
+ERROR:  42883: function length(void) does not exist
+LINE 1: SELECT length(pg_advisory_lock(1));
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT ARRAY[pg_advisory_lock(1)];
+ERROR:  42704: could not find array type for data type void
+LINE 1: SELECT ARRAY[pg_advisory_lock(1)];
+               ^
+SELECT greatest(pg_advisory_lock(1), pg_advisory_lock(2));
+ERROR:  42883: could not identify a comparison function for type void
+SELECT CASE WHEN true THEN pg_advisory_lock(1) ELSE 1 END;
+ERROR:  42804: CASE types integer and void cannot be matched
+LINE 1: SELECT CASE WHEN true THEN pg_advisory_lock(1) ELSE 1 END;
+                                   ^
+SELECT (pg_advisory_lock(1))[1];
+ERROR:  42804: cannot subscript type void because it does not support subscripting
+LINE 1: SELECT (pg_advisory_lock(1))[1];
+                ^
+SELECT pg_advisory_unlock_all();
+ pg_advisory_unlock_all 
+------------------------
+ 
+(1 row)
+
+-- The numbers of texts, by which many programs name their locks
+SELECT hashtext(''), hashtext('a'), hashtext('abc'), hashtext('é'), hashtext(NULL);
+  hashtext   |  hashtext  |  hashtext  |  hashtext  | hashtext 
+-------------+------------+------------+------------+----------
+ -1477818771 | 1075015857 | -785388649 | -983094517 |         
+(1 row)
+
+SELECT n, hashtext(repeat('ab c', n) || n) FROM generate_series(0, 12) n;
+ n  |  hashtext   
+----+-------------
+  0 | -1970733076
+  1 | -1517748607
+  2 |   -59815046
+  3 | -2048828891
+  4 |  -415955369
+  5 | -1668970799
+  6 | -1721857347
+  7 |  -662855731
+  8 |  -711510779
+  9 |  -590150694
+ 10 |  1123163419
+ 11 | -1675312042
+ 12 |   975607885
+(13 rows)
+
+SELECT hashtext('a'::varchar), hashtext('a'::char(3)), hashtext('a  '::text), hashtext('a'::name), hashtext('schema_migrations');
+  hashtext  |  hashtext  | hashtext  |  hashtext  |  hashtext   
+------------+------------+-----------+------------+-------------
+ 1075015857 | 1075015857 | 744182475 | 1075015857 | -1523741994
+(1 row)
+
+SELECT hashtext(1);
+ERROR:  42883: function hashtext(integer) does not exist
+LINE 1: SELECT hashtext(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT hashtext('a', 'b');
+ERROR:  42883: function hashtext(unknown, unknown) does not exist
+LINE 1: SELECT hashtext('a', 'b');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtext('schema_migrations'));
+ pg_advisory_xact_lock 
+-----------------------
+ 
+(1 row)
+
+SELECT pg_try_advisory_xact_lock(hashtext('schema_migrations')), pg_advisory_unlock(hashtext('schema_migrations'));
+WARNING:  01000: you don't own a lock of type ExclusiveLock
+ pg_try_advisory_xact_lock | pg_advisory_unlock 
+---------------------------+--------------------
+ t                         | f
+(1 row)
+
+COMMIT;
+DROP TABLE t;

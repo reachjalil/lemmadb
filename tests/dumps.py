@@ -30,6 +30,17 @@ CREATE TABLE renamed (id bigserial, n int GENERATED ALWAYS AS IDENTITY);
 ALTER TABLE renamed RENAME id TO number;
 ALTER TABLE renamed RENAME TO again;
 CREATE TABLE bare (n int);
+CREATE VIEW late AS SELECT id, title, year AS "Since", price * 2 AS twice FROM film
+    WHERE (year > 1928 OR year IS NULL) AND title NOT LIKE 'X%' AND added < '2026-01-02 03:04:06+00' IS NOT FALSE;
+CREATE VIEW sold (film, tickets, "The best") AS SELECT f.title, count(t.id), max(t.stars) FROM late RIGHT JOIN film f USING (id)
+    LEFT JOIN (ticket t CROSS JOIN bare b) ON t.film = f.id GROUP BY f.title, "Since" ORDER BY count(*) DESC, f.title LIMIT 5;
+CREATE VIEW places AS SELECT DISTINCT ON (film) film, CASE seat WHEN 'A1' THEN 'front' ELSE 'back' END AS place, day + 1 AS next,
+    coalesce(tags[1], 'none') AS tag, (SELECT string_agg(title, ', ' ORDER BY id) FROM film WHERE film.id >= ticket.film) AS others
+    FROM ticket WHERE seat IN ('A1', 'B2') OR seat IS NULL OR id = ANY ('{5,6}'::int[]) ORDER BY film, id DESC;
+CREATE VIEW grouped AS SELECT film.*, count(ticket.id) AS tickets FROM film LEFT JOIN ticket ON ticket.film = film.id GROUP BY film.id;
+CREATE VIEW both_kinds AS WITH RECURSIVE n (n) AS (VALUES (1) UNION ALL SELECT n.n + 1 FROM n WHERE n.n < 3)
+    SELECT n, 'n'::text AS kind FROM n UNION SELECT number, 'again' FROM again;
+ALTER TABLE film RENAME seen TO watched;
 INSERT INTO film (title, year, added, length) VALUES ('Metropolis', 1927, '2026-01-02 03:04:05+00', '02:33:00.5'),
     ('M', 1931, NULL, NULL), (E'It''s \\ here\n;', NULL, NULL, '1 mon -2 days');
 INSERT INTO ticket (film, seat, sold, day, paid, stars, key, tags, raw, "Order") VALUES
@@ -44,7 +55,12 @@ SELECT * FROM film ORDER BY id;
 SELECT * FROM ticket ORDER BY id;
 SELECT * FROM "Odd one" ORDER BY a;
 SELECT * FROM bare;
-INSERT INTO film (title) VALUES ('Next') RETURNING id, price, seen;
+SELECT * FROM late ORDER BY id;
+SELECT * FROM sold;
+SELECT * FROM places ORDER BY film;
+SELECT * FROM grouped ORDER BY id;
+SELECT * FROM both_kinds ORDER BY kind, n;
+INSERT INTO film (title) VALUES ('Next') RETURNING id, price, watched;
 INSERT INTO film (id, title) VALUES (9, 'By hand');
 INSERT INTO film (title, year) VALUES ('M', 1931);
 INSERT INTO film (title, year) VALUES ('Long ago', 1700);
@@ -59,6 +75,8 @@ SELECT nextval('receipt'), nextval('seat');
 SELECT pg_get_serial_sequence('film', 'id'), pg_get_serial_sequence('ticket', 'id'), pg_get_serial_sequence('"Odd one"', 'b c'),
     pg_get_serial_sequence('again', 'number');
 DROP SEQUENCE receipt;
+DROP VIEW late;
+DROP VIEW places, sold, grouped;
 DROP TABLE ticket;
 SELECT nextval('ticket_id_seq');
 """

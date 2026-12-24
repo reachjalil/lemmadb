@@ -18,6 +18,7 @@ and it keeps the verdict on each crate and on lemma_restart, the program that li
 compiler printed too.
 
 `corpus` fetches SQL statements that somebody else chose, and runs their script. It keeps each miss.
+`power-blocks` mounts file systems as root, on Linux. It keeps what became of each flush of the program that it left out.
 """
 import argparse
 import hashlib
@@ -37,9 +38,10 @@ from typing import Callable, NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "proofs/results"
-# Three need the Rattle compiler, one runs a program that isn't ours, and AnTT's second kernel runs on Linux only. So
-# they run only if they are named.
-ON_REQUEST = ("rattle", "rattle-again", "rattle-faults", "corpus", *(["theorems-again"] if platform.system() != "Linux" else []))
+# Three need the Rattle compiler, one runs a program that isn't ours, one needs root, and AnTT's second kernel runs on Linux
+# only. So they run only if they are named.
+ON_REQUEST = ("rattle", "rattle-again", "rattle-faults", "corpus", "power-blocks",
+              *(["theorems-again"] if platform.system() != "Linux" else []))
 # What a check says if nothing went wrong. One that only counts has nothing to pass.
 FINE = ("passed", "counted")
 CRATES = "lemma_row lemma_key lemma_mvcc lemma_lock lemma_index lemma_wal lemma_exec lemma_core lemma_file"
@@ -237,6 +239,22 @@ def random_sql(out, _):
     }
 
 
+def cuts(out, _):
+    """On how many disks all was there, how many flushes were left out, and for how many of them a disk showed that"""
+    disks = find(r"^[\w-]+, \w+: 0 of (\d+) disks are wrong$", out)
+    wrong = find(r"^[\w-]+, without .*: (\d+) of \d+ disks are wrong$", out)
+    return {"disks": sum(map(int, disks)), "flushes left out": len(wrong), "of them noticed": sum(it != "0" for it in wrong)}
+
+
+def left_out(out, _):
+    """How many disks of each file system were wrong when a flush was left out, once for each time that there was one"""
+    flushes = {}
+    for kind, flush, wrong in find(r"^([\w-]+), without (.*): (\d+ of \d+) disks are wrong$", out):
+        flushes.setdefault(flush, {}).setdefault(kind, []).append(wrong)
+    return {"wrong disks without": {
+        flush: "; ".join(f"{kind}: {', '.join(by_kind[kind])}" for kind in sorted(by_kind)) for flush, by_kind in flushes.items()}}
+
+
 def corpus(_, tmp):
     return json.loads((tmp / "corpus.json").read_text())["counts"]
 
@@ -312,6 +330,10 @@ CHECKS = {
         "Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged?",
         ["env LEMMADB_ROUNDS=250 cargo test --release --package lemmadb --test crash"], tests,
         [*PROGRAM, "crates/lemmadb/tests/crash.rs"], ("rustc",)),
+    "power-blocks": Check(
+        "Is all that a client was told still there after a power cut under ext4, XFS and Btrfs?",
+        ["cargo build --release --package lemmadb", "sudo python3 -B tests/power_blocks.py target/release/lemmadb"], cuts,
+        [*PROGRAM, *SERVERS, "tests/power*.py", "tests/leave_out.c"], ("rustc", "linux", "python"), left_out),
     "sql-scripts": Check(
         "Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL?",
         # First PostgreSQL has to give the answers again that are kept beside the scripts.
@@ -354,6 +376,10 @@ def programs():
 def version(name, env):
     if name == "python":
         return platform.python_version()
+    if name == "linux":
+        if platform.system() != "Linux":
+            raise OSError("this check needs Linux")
+        return platform.release()
     if name == "antt":
         return output(env["ANTT"], "--version")
     if name == "antt-core":  # It doesn't tell its version.
@@ -447,7 +473,7 @@ def run(name, check, env, logs=None):
 
 def needs_newer_python(name, version_info):
     """The fault tally uses Counter.total() and the SQL client uses union types."""
-    return version_info < (3, 10) and name in ("faults", "protocol", "sql-scripts", "sql-random", "corpus")
+    return version_info < (3, 10) and name in ("faults", "protocol", "sql-scripts", "sql-random", "corpus", "power-blocks")
 
 
 def main():

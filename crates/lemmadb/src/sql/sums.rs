@@ -1,35 +1,36 @@
-//! The sums of bytes that SQL can ask for: md5, as RFC 1321 describes it, and SHA-2, as FIPS 180-4 does.
+//! The sums of bytes that SQL can ask for: md5, as RFC 1321 describes it, SHA-2, as FIPS 180-4 does, and the hash behind
+//! `hashtext`.
 
 use std::array;
 
-/// The fractions of the square roots of the first 16 primes, each as 64 bits in two halves
-const SQUARES: [u32; 32] = [
-    0x6a09e667, 0xf3bcc908, 0xbb67ae85, 0x84caa73b, 0x3c6ef372, 0xfe94f82b, 0xa54ff53a, 0x5f1d36f1, 0x510e527f,
-    0xade682d1, 0x9b05688c, 0x2b3e6c1f, 0x1f83d9ab, 0xfb41bd6b, 0x5be0cd19, 0x137e2179, 0xcbbb9d5d, 0xc1059ed8,
-    0x629a292a, 0x367cd507, 0x9159015a, 0x3070dd17, 0x152fecd8, 0xf70e5939, 0x67332667, 0xffc00b31, 0x8eb44a87,
-    0x68581511, 0xdb0c2e0d, 0x64f98fa7, 0x47b5481d, 0xbefa4fa4,
+/// The fractions of the square roots of the first 16 primes, in 64 bits
+#[rustfmt::skip]
+const SQUARES: [u64; 16] = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1,
+    0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179, 0xcbbb9d5dc1059ed8, 0x629a292a367cd507,
+    0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7,
+    0x47b5481dbefa4fa4,
 ];
 
 /// The same of the cube roots of the first 80 primes
-const CUBES: [u32; 160] = [
-    0x428a2f98, 0xd728ae22, 0x71374491, 0x23ef65cd, 0xb5c0fbcf, 0xec4d3b2f, 0xe9b5dba5, 0x8189dbbc, 0x3956c25b,
-    0xf348b538, 0x59f111f1, 0xb605d019, 0x923f82a4, 0xaf194f9b, 0xab1c5ed5, 0xda6d8118, 0xd807aa98, 0xa3030242,
-    0x12835b01, 0x45706fbe, 0x243185be, 0x4ee4b28c, 0x550c7dc3, 0xd5ffb4e2, 0x72be5d74, 0xf27b896f, 0x80deb1fe,
-    0x3b1696b1, 0x9bdc06a7, 0x25c71235, 0xc19bf174, 0xcf692694, 0xe49b69c1, 0x9ef14ad2, 0xefbe4786, 0x384f25e3,
-    0x0fc19dc6, 0x8b8cd5b5, 0x240ca1cc, 0x77ac9c65, 0x2de92c6f, 0x592b0275, 0x4a7484aa, 0x6ea6e483, 0x5cb0a9dc,
-    0xbd41fbd4, 0x76f988da, 0x831153b5, 0x983e5152, 0xee66dfab, 0xa831c66d, 0x2db43210, 0xb00327c8, 0x98fb213f,
-    0xbf597fc7, 0xbeef0ee4, 0xc6e00bf3, 0x3da88fc2, 0xd5a79147, 0x930aa725, 0x06ca6351, 0xe003826f, 0x14292967,
-    0x0a0e6e70, 0x27b70a85, 0x46d22ffc, 0x2e1b2138, 0x5c26c926, 0x4d2c6dfc, 0x5ac42aed, 0x53380d13, 0x9d95b3df,
-    0x650a7354, 0x8baf63de, 0x766a0abb, 0x3c77b2a8, 0x81c2c92e, 0x47edaee6, 0x92722c85, 0x1482353b, 0xa2bfe8a1,
-    0x4cf10364, 0xa81a664b, 0xbc423001, 0xc24b8b70, 0xd0f89791, 0xc76c51a3, 0x0654be30, 0xd192e819, 0xd6ef5218,
-    0xd6990624, 0x5565a910, 0xf40e3585, 0x5771202a, 0x106aa070, 0x32bbd1b8, 0x19a4c116, 0xb8d2d0c8, 0x1e376c08,
-    0x5141ab53, 0x2748774c, 0xdf8eeb99, 0x34b0bcb5, 0xe19b48a8, 0x391c0cb3, 0xc5c95a63, 0x4ed8aa4a, 0xe3418acb,
-    0x5b9cca4f, 0x7763e373, 0x682e6ff3, 0xd6b2b8a3, 0x748f82ee, 0x5defb2fc, 0x78a5636f, 0x43172f60, 0x84c87814,
-    0xa1f0ab72, 0x8cc70208, 0x1a6439ec, 0x90befffa, 0x23631e28, 0xa4506ceb, 0xde82bde9, 0xbef9a3f7, 0xb2c67915,
-    0xc67178f2, 0xe372532b, 0xca273ece, 0xea26619c, 0xd186b8c7, 0x21c0c207, 0xeada7dd6, 0xcde0eb1e, 0xf57d4f7f,
-    0xee6ed178, 0x06f067aa, 0x72176fba, 0x0a637dc5, 0xa2c898a6, 0x113f9804, 0xbef90dae, 0x1b710b35, 0x131c471b,
-    0x28db77f5, 0x23047d84, 0x32caab7b, 0x40c72493, 0x3c9ebe0a, 0x15c9bebc, 0x431d67c4, 0x9c100d4c, 0x4cc5d4be,
-    0xcb3e42b6, 0x597f299c, 0xfc657e2a, 0x5fcb6fab, 0x3ad6faec, 0x6c44198c, 0x4a475817,
+#[rustfmt::skip]
+const CUBES: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc, 0x3956c25bf348b538,
+    0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118, 0xd807aa98a3030242, 0x12835b0145706fbe,
+    0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2, 0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235,
+    0xc19bf174cf692694, 0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5, 0x983e5152ee66dfab,
+    0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4, 0xc6e00bf33da88fc2, 0xd5a79147930aa725,
+    0x06ca6351e003826f, 0x142929670a0e6e70, 0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed,
+    0x53380d139d95b3df, 0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30, 0xd192e819d6ef5218,
+    0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8, 0x19a4c116b8d2d0c8, 0x1e376c085141ab53,
+    0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373,
+    0x682e6ff3d6b2b8a3, 0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b, 0xca273eceea26619c,
+    0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178, 0x06f067aa72176fba, 0x0a637dc5a2c898a6,
+    0x113f9804bef90dae, 0x1b710b35131c471b, 0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc,
+    0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
 ];
 
 /// The bytes, a bit that is set, zeros, and how many bits the bytes have. Together they are blocks of this size.
@@ -62,17 +63,14 @@ pub fn md5(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// SHA-224, SHA-256, SHA-384 or SHA-512, by how many bits the sum has. The first two do the same as the others with
-/// words of 32 bits, so they take one half of a number in the tables: the first, or the second to begin SHA-224.
+/// words of 32 bits, so they take the first half of a number in the tables. Only SHA-224 begins with second halves.
 pub fn sha(bits: usize, bytes: &[u8]) -> Vec<u8> {
     let is_long = bits > 256;
     let (size, rounds, turns) = match is_long {
         true => (8, 80, [[28, 34, 39], [14, 18, 41], [1, 8, 7], [19, 61, 6]]),
         false => (4, 64, [[2, 13, 22], [6, 11, 25], [7, 18, 3], [17, 19, 10]]),
     };
-    let number = |table: &[u32], at: usize| match is_long {
-        true => u64::from(table[2 * at]) << 32 | u64::from(table[2 * at + 1]),
-        false => table[2 * at].into(),
-    };
+    let number = |number: u64| if is_long { number } else { number >> 32 };
     let turn = |word: u64, by| if is_long { word.rotate_right(by) } else { (word as u32).rotate_right(by).into() };
     let mix = |word, [one, two, three]: [u32; 3]| turn(word, one) ^ turn(word, two) ^ turn(word, three);
     let shift = |word, [one, two, three]: [u32; 3]| turn(word, one) ^ turn(word, two) ^ word >> three;
@@ -81,9 +79,9 @@ pub fn sha(bits: usize, bytes: &[u8]) -> Vec<u8> {
         if is_long { all } else { all & 0xffff_ffff }
     };
     let mut state: [u64; 8] = array::from_fn(|at| match bits {
-        224 => SQUARES[2 * at + 17].into(),
-        384 => number(&SQUARES, at + 8),
-        _ => number(&SQUARES, at),
+        224 => SQUARES[at + 8] & 0xffff_ffff,
+        384 => SQUARES[at + 8],
+        _ => number(SQUARES[at]),
     });
     let count = (bytes.len() as u128 * 8).to_be_bytes();
     for block in padded(bytes, 16 * size, &count[16 - 2 * size..]).chunks(16 * size) {
@@ -96,11 +94,37 @@ pub fn sha(bits: usize, bytes: &[u8]) -> Vec<u8> {
                 words.push(sum(&[near, words[at - 7], far, words[at - 16]]));
             }
             let [a, b, c, d, e, f, g, h] = now;
-            let one = sum(&[h, mix(e, turns[1]), e & f ^ !e & g, number(&CUBES, at), words[at]]);
+            let one = sum(&[h, mix(e, turns[1]), e & f ^ !e & g, number(CUBES[at]), words[at]]);
             let two = sum(&[mix(a, turns[0]), a & b ^ a & c ^ b & c]);
             now = [sum(&[one, two]), a, b, c, sum(&[d, one]), e, f, g];
         }
         state = array::from_fn(|at| sum(&[state[at], now[at]]));
     }
     state.iter().flat_map(|word| word.to_be_bytes().into_iter().skip(8 - size)).take(bits / 8).collect()
+}
+
+/// The hash that PostgreSQL has for a text, which is the public one called lookup3. Programs make the number of a lock
+/// from a name with it.
+pub fn hash(bytes: &[u8]) -> i32 {
+    let mut state = [0x9e3779b9_u32.wrapping_add(bytes.len() as u32).wrapping_add(3_923_095); 3];
+    let (blocks, rest) = bytes.as_chunks::<12>();
+    for block in blocks {
+        for (at, byte) in block.iter().enumerate() {
+            state[at / 4] = state[at / 4].wrapping_add(u32::from(*byte) << (8 * (at % 4)));
+        }
+        for (at, turns) in [(0, 4), (1, 6), (2, 8), (0, 16), (1, 19), (2, 4)] {
+            let (next, last) = ((at + 1) % 3, (at + 2) % 3);
+            state[at] = state[at].wrapping_sub(state[last]) ^ state[last].rotate_left(turns);
+            state[last] = state[last].wrapping_add(state[next]);
+        }
+    }
+    for (at, byte) in rest.iter().enumerate() {
+        // The first byte of the last word stays free.
+        state[at / 4] = state[at / 4].wrapping_add(u32::from(*byte) << (8 * (at % 4 + at / 8)));
+    }
+    for (at, turns) in [(2, 14), (0, 11), (1, 25), (2, 16), (0, 4), (1, 14), (2, 24)] {
+        let last = (at + 2) % 3;
+        state[at] = (state[at] ^ state[last]).wrapping_sub(state[last].rotate_left(turns));
+    }
+    state[2] as i32
 }

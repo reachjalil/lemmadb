@@ -92,9 +92,18 @@ pub fn print(number: f64, is_real: bool) -> String {
     if number.is_infinite() {
         return if number > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
     }
-    let text = shortest(number, is_real);
-    let (digits, exponent) = split_float(&text);
-    if !(-4..if is_real { 6 } else { 15 }).contains(&exponent) {
+    written(number, &shortest(number, is_real), if is_real { 6 } else { 15 })
+}
+
+/// With six digits at most, as some of PostgreSQL's errors have a number
+pub fn short(number: f64) -> String {
+    if number.is_finite() { written(number, &rounded(number, 6), 6) } else { print(number, false) }
+}
+
+/// A number with the digits of `text`, and with an exponent if there are more than `most` in front of the point
+fn written(number: f64, text: &str, most: i32) -> String {
+    let (digits, exponent) = split_float(text);
+    if !(-4..most).contains(&exponent) {
         return format!("{digits}e{exponent:+03}");
     }
     let places = (places_of(digits) as i32 - exponent).max(0) as usize;

@@ -1,0 +1,807 @@
+-- Queries with a name: what they show, what becomes of them when a table changes, and what depends on them.
+\pset null NULL
+CREATE TABLE city (id int PRIMARY KEY, name varchar(20) NOT NULL, country char(2), people int, added timestamptz);
+CREATE TABLE country (code char(2) PRIMARY KEY, name text);
+INSERT INTO city VALUES (1, 'Oslo', 'NO', 700, '2026-01-01 00:00:00+00'), (2, 'Rome', 'IT', 2800, NULL),
+  (3, 'Bergen', 'NO', 280, NULL);
+INSERT INTO country VALUES ('NO', 'Norway'), ('IT', 'Italy');
+CREATE VIEW big AS SELECT * FROM city WHERE people > 500;
+SELECT * FROM big ORDER BY id;
+ id | name | country | people |         added          
+----+------+---------+--------+------------------------
+  1 | Oslo | NO      |    700 | 2026-01-01 00:00:00+00
+  2 | Rome | IT      |   2800 | NULL
+(2 rows)
+
+SELECT b.name, big.name, public.big.id FROM big b, big WHERE b.id = big.id ORDER BY 1;
+ name | name | id 
+------+------+----
+ Oslo | Oslo |  1
+ Rome | Rome |  2
+(2 rows)
+
+SELECT name FROM city WHERE id IN (SELECT id FROM big WHERE country = city.country) ORDER BY 1;
+ name 
+------
+ Oslo
+ Rome
+(2 rows)
+
+SELECT id FROM big AS v (a, b);
+ERROR:  42703: column "id" does not exist
+LINE 1: SELECT id FROM big AS v (a, b);
+               ^
+SELECT a, b FROM big AS v (a, b) ORDER BY a;
+ a |  b   
+---+------
+ 1 | Oslo
+ 2 | Rome
+(2 rows)
+
+SELECT big.id FROM big AS v;
+ERROR:  42P01: invalid reference to FROM-clause entry for table "big"
+LINE 1: SELECT big.id FROM big AS v;
+               ^
+HINT:  Perhaps you meant to reference the table alias "v".
+SELECT nothing FROM big;
+ERROR:  42703: column "nothing" does not exist
+LINE 1: SELECT nothing FROM big;
+               ^
+CREATE VIEW big AS SELECT 1;
+ERROR:  42P07: relation "big" already exists
+CREATE VIEW city AS SELECT 1;
+ERROR:  42P07: relation "city" already exists
+CREATE VIEW city_pkey AS SELECT 1;
+ERROR:  42P07: relation "city_pkey" already exists
+CREATE TABLE big (a int);
+ERROR:  42P07: relation "big" already exists
+CREATE TABLE IF NOT EXISTS big (a int);
+NOTICE:  42P07: relation "big" already exists, skipping
+CREATE SEQUENCE big;
+ERROR:  42P07: relation "big" already exists
+CREATE INDEX big ON city (id);
+ERROR:  42P07: relation "big" already exists
+-- Its columns can get names of their own.
+CREATE VIEW names (a, "B c") AS SELECT id, name, country FROM city;
+SELECT "B c", a, country FROM names ORDER BY a;
+  B c   | a | country 
+--------+---+---------
+ Oslo   | 1 | NO
+ Rome   | 2 | IT
+ Bergen | 3 | NO
+(3 rows)
+
+CREATE VIEW wrong (a, b, c) AS SELECT id, name FROM city;
+ERROR:  42601: CREATE VIEW specifies more column names than columns
+CREATE VIEW wrong AS SELECT id, id FROM city;
+ERROR:  42701: column "id" specified more than once
+CREATE VIEW wrong (a, a) AS SELECT id, name FROM city;
+ERROR:  42701: column "a" specified more than once
+CREATE VIEW wrong AS SELECT;
+SELECT * FROM wrong;
+--
+(1 row)
+
+DROP VIEW wrong;
+CREATE VIEW wrong AS SELECT * FROM nothing;
+ERROR:  42P01: relation "nothing" does not exist
+LINE 1: CREATE VIEW wrong AS SELECT * FROM nothing;
+                                           ^
+CREATE VIEW wrong AS SELECT nothing FROM city;
+ERROR:  42703: column "nothing" does not exist
+LINE 1: CREATE VIEW wrong AS SELECT nothing FROM city;
+                                    ^
+CREATE VIEW wrong AS SELECT * FROM city WHERE id = $1;
+ERROR:  42P02: there is no parameter $1
+LINE 1: CREATE VIEW wrong AS SELECT * FROM city WHERE id = $1;
+                                                           ^
+CREATE VIEW kinds AS SELECT 'x' AS a, NULL AS b, 1 AS c, 2.5 AS d, name, 'y'::varchar(3) AS e, '{}'::int[] AS f FROM city;
+SELECT DISTINCT pg_typeof(a), pg_typeof(b), pg_typeof(c), pg_typeof(d), pg_typeof(name), pg_typeof(e), pg_typeof(f) FROM kinds;
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof |     pg_typeof     |     pg_typeof     | pg_typeof 
+-----------+-----------+-----------+-----------+-------------------+-------------------+-----------
+ text      | text      | integer   | numeric   | character varying | character varying | integer[]
+(1 row)
+
+CREATE VIEW nameless AS SELECT 1, 'a';
+ERROR:  42701: column "?column?" specified more than once
+CREATE VIEW nameless AS SELECT 1, count(*), max(name), now() IS NULL AS n FROM city;
+SELECT * FROM nameless;
+ ?column? | count | max  | n 
+----------+-------+------+---
+        1 |     3 | Rome | f
+(1 row)
+
+-- All kinds of queries
+CREATE VIEW joined AS SELECT c.name AS city, country.name AS country FROM city c JOIN country ON country.code = c.country;
+CREATE VIEW per AS SELECT country, count(*) AS n, sum(people) FROM city GROUP BY country HAVING count(*) > 0 ORDER BY 2 DESC, 1;
+CREATE VIEW both AS (SELECT name FROM city UNION SELECT name FROM country ORDER BY 1 LIMIT 4);
+ERROR:  42601: syntax error at or near "both"
+LINE 1: CREATE VIEW both AS (SELECT name FROM city UNION SELECT name...
+                    ^
+CREATE VIEW withs AS WITH x AS (SELECT * FROM city), city AS (SELECT 1 AS one) SELECT x.id, city.one FROM x, city;
+CREATE VIEW vals (n, t) AS VALUES (1, 'a'), (2, 'b');
+CREATE VIEW chain AS WITH RECURSIVE n (i, name) AS (SELECT id, name::text FROM city WHERE id = 1
+  UNION ALL SELECT n.i + 1, city.name FROM n JOIN city ON city.id = n.i + 1) SELECT * FROM n;
+CREATE VIEW deep AS SELECT c.name, ARRAY(SELECT code FROM country WHERE code >= c.country ORDER BY 1) AS after,
+    CASE WHEN c.country IN (SELECT code FROM country WHERE name LIKE 'N%') THEN 'north' ELSE 'south' END AS side
+  FROM city c LEFT JOIN country k ON k.code = c.country AND EXISTS (SELECT FROM city WHERE people > (SELECT min(people) FROM city))
+  GROUP BY c.id, c.name, c.country HAVING count(*) < (SELECT count(*) FROM city)
+  ORDER BY (SELECT name FROM country WHERE code = c.country), c.name LIMIT (SELECT count(*) FROM country) OFFSET 0;
+CREATE VIEW beside AS SELECT c.name, twice.n FROM city c CROSS JOIN LATERAL (SELECT c.people * 2 AS n) twice, generate_series(1, c.id) g WHERE g = 1;
+SELECT * FROM joined ORDER BY city;
+  city  | country 
+--------+---------
+ Bergen | Norway
+ Oslo   | Norway
+ Rome   | Italy
+(3 rows)
+
+SELECT * FROM per;
+ country | n | sum  
+---------+---+------
+ NO      | 2 |  980
+ IT      | 1 | 2800
+(2 rows)
+
+SELECT * FROM both;
+ERROR:  42601: syntax error at or near "both"
+LINE 1: SELECT * FROM both;
+                      ^
+SELECT * FROM withs ORDER BY 1;
+ id | one 
+----+-----
+  1 |   1
+  2 |   1
+  3 |   1
+(3 rows)
+
+SELECT t FROM vals WHERE n = 2;
+ t 
+---
+ b
+(1 row)
+
+SELECT * FROM chain;
+ i |  name  
+---+--------
+ 1 | Oslo
+ 2 | Rome
+ 3 | Bergen
+(3 rows)
+
+SELECT * FROM deep;
+  name  |  after  | side  
+--------+---------+-------
+ Rome   | {IT,NO} | south
+ Bergen | {NO}    | north
+(2 rows)
+
+SELECT * FROM beside ORDER BY name;
+  name  |  n   
+--------+------
+ Bergen |  560
+ Oslo   | 1400
+ Rome   | 5600
+(3 rows)
+
+-- A WITH hides a view, and a view sees no WITH.
+WITH big AS (SELECT 'mine' AS name) SELECT * FROM big;
+ name 
+------
+ mine
+(1 row)
+
+WITH city AS (SELECT 'mine' AS name) SELECT big.name, city.name FROM big, city ORDER BY 1;
+ name | name 
+------+------
+ Oslo | mine
+ Rome | mine
+(2 rows)
+
+WITH RECURSIVE n AS (SELECT 1 AS k UNION ALL SELECT chain.i + 1 FROM chain JOIN n ON chain.i = n.k WHERE k < 3) SELECT * FROM n;
+ k 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+-- A view goes on to show what it did, whatever a table gets, and whatever that and its columns are called.
+CREATE VIEW onbig AS SELECT *, upper(name) AS loud FROM big;
+INSERT INTO city VALUES (4, 'Milan', 'IT', 1300, NULL);
+ALTER TABLE city ADD COLUMN mayor text DEFAULT 'm';
+ALTER TABLE city RENAME COLUMN name TO title;
+ALTER TABLE city RENAME TO "The town";
+ALTER TABLE country RENAME TO land;
+ALTER VIEW big RENAME COLUMN name TO called;
+ALTER VIEW big RENAME TO large;
+SELECT * FROM large ORDER BY id;
+ id | called | country | people |         added          
+----+--------+---------+--------+------------------------
+  1 | Oslo   | NO      |    700 | 2026-01-01 00:00:00+00
+  2 | Rome   | IT      |   2800 | NULL
+  4 | Milan  | IT      |   1300 | NULL
+(3 rows)
+
+SELECT * FROM onbig ORDER BY id;
+ id | name  | country | people |         added          | loud  
+----+-------+---------+--------+------------------------+-------
+  1 | Oslo  | NO      |    700 | 2026-01-01 00:00:00+00 | OSLO
+  2 | Rome  | IT      |   2800 | NULL                   | ROME
+  4 | Milan | IT      |   1300 | NULL                   | MILAN
+(3 rows)
+
+SELECT * FROM joined ORDER BY city;
+  city  | country 
+--------+---------
+ Bergen | Norway
+ Milan  | Italy
+ Oslo   | Norway
+ Rome   | Italy
+(4 rows)
+
+SELECT * FROM deep;
+ name  |  after  | side  
+-------+---------+-------
+ Milan | {IT,NO} | south
+ Rome  | {IT,NO} | south
+(2 rows)
+
+SELECT * FROM withs ORDER BY 1;
+ id | one 
+----+-----
+  1 |   1
+  2 |   1
+  3 |   1
+  4 |   1
+(4 rows)
+
+ALTER TABLE land RENAME TO country;
+ALTER TABLE "The town" RENAME TO city;
+ALTER TABLE city RENAME title TO name;
+ALTER VIEW large RENAME TO big;
+ALTER VIEW big RENAME called TO name;
+ALTER VIEW big RENAME name TO id;
+ERROR:  42701: column "id" of relation "big" already exists
+ALTER VIEW big RENAME nothing TO c;
+ERROR:  42703: column "nothing" does not exist
+ALTER VIEW city RENAME TO town;
+ERROR:  42809: "city" is not a view
+ALTER VIEW nothing RENAME TO town;
+ERROR:  42P01: relation "nothing" does not exist
+ALTER VIEW IF EXISTS nothing RENAME TO town;
+NOTICE:  00000: relation "nothing" does not exist, skipping
+ALTER INDEX big RENAME TO town;
+ALTER SEQUENCE big RESTART;
+ERROR:  42P01: relation "big" does not exist
+ALTER VIEW big OWNER TO postgres;
+ERROR:  42P01: relation "big" does not exist
+-- The same for joins that go by the names of columns
+CREATE TABLE a (id int, x int);
+CREATE TABLE b (id int, y int);
+INSERT INTO a VALUES (1, 1), (2, 2);
+INSERT INTO b VALUES (1, 10), (3, 30);
+CREATE VIEW ab AS SELECT * FROM a NATURAL FULL JOIN b;
+CREATE VIEW using_id AS SELECT id, a.id AS own, y FROM a LEFT JOIN b USING (id);
+CREATE VIEW outer_x AS SELECT id, (SELECT x FROM b WHERE b.id = a.id) AS x FROM a;
+ALTER TABLE a ADD COLUMN y int DEFAULT 5;
+ALTER TABLE b ADD COLUMN x int DEFAULT 6;
+ALTER TABLE a RENAME COLUMN id TO key;
+ALTER TABLE b RENAME TO c;
+SELECT * FROM ab ORDER BY id;
+ id |  x   |  y   
+----+------+------
+  1 |    1 |   10
+  2 |    2 | NULL
+  3 | NULL |   30
+(3 rows)
+
+SELECT * FROM using_id ORDER BY id;
+ id | own |  y   
+----+-----+------
+  1 |   1 |   10
+  2 |   2 | NULL
+(2 rows)
+
+SELECT * FROM outer_x ORDER BY id;
+ id |  x   
+----+------
+  1 |    1
+  2 | NULL
+(2 rows)
+
+ALTER TABLE a DROP COLUMN y;
+ALTER TABLE a DROP COLUMN x;
+ERROR:  2BP01: cannot drop column x of table a because other objects depend on it
+DETAIL:  view ab depends on column x of table a
+view outer_x depends on column x of table a
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE c DROP COLUMN x, DROP COLUMN id;
+ERROR:  2BP01: cannot drop column id of table c because other objects depend on it
+DETAIL:  view ab depends on column id of table c
+view using_id depends on column id of table c
+view outer_x depends on column id of table c
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+SELECT * FROM ab ORDER BY id;
+ id |  x   |  y   
+----+------+------
+  1 |    1 |   10
+  2 |    2 | NULL
+  3 | NULL |   30
+(3 rows)
+
+-- What a view uses can't go away without it.
+ALTER TABLE city DROP COLUMN mayor;
+ALTER TABLE city DROP COLUMN people;
+ERROR:  2BP01: cannot drop column people of table city because other objects depend on it
+DETAIL:  view town depends on column people of table city
+view onbig depends on view town
+view per depends on column people of table city
+view withs depends on column people of table city
+view deep depends on column people of table city
+view beside depends on column people of table city
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE city DROP CONSTRAINT city_pkey;
+DROP TABLE city;
+ERROR:  2BP01: cannot drop table city because other objects depend on it
+DETAIL:  view town depends on table city
+view onbig depends on view town
+view names depends on table city
+view kinds depends on table city
+view nameless depends on table city
+view joined depends on table city
+view per depends on table city
+view withs depends on table city
+view chain depends on table city
+view deep depends on table city
+view beside depends on table city
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE city, country;
+ERROR:  2BP01: cannot drop desired object(s) because other objects depend on them
+DETAIL:  view town depends on table city
+view onbig depends on view town
+view names depends on table city
+view kinds depends on table city
+view nameless depends on table city
+view joined depends on table city
+view per depends on table city
+view withs depends on table city
+view chain depends on table city
+view deep depends on table city
+view beside depends on table city
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE a, c;
+ERROR:  2BP01: cannot drop desired object(s) because other objects depend on them
+DETAIL:  view ab depends on table a
+view using_id depends on table a
+view outer_x depends on table a
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE a, c CASCADE;
+NOTICE:  00000: drop cascades to 3 other objects
+DETAIL:  drop cascades to view ab
+drop cascades to view using_id
+drop cascades to view outer_x
+DROP VIEW big;
+ERROR:  42P01: view "big" does not exist
+DROP VIEW big, onbig;
+ERROR:  42P01: view "big" does not exist
+ALTER TABLE country DROP COLUMN name CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to view joined
+drop cascades to view deep
+SELECT name FROM both;
+ERROR:  42601: syntax error at or near "both"
+LINE 1: SELECT name FROM both;
+                         ^
+CREATE VIEW grouped AS SELECT id, name, count(*) FROM city GROUP BY id;
+ERROR:  42803: column "city.name" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: CREATE VIEW grouped AS SELECT id, name, count(*) FROM city G...
+                                          ^
+ALTER TABLE city ADD PRIMARY KEY (id);
+CREATE VIEW grouped AS SELECT id, name, count(*) FROM city GROUP BY id;
+SELECT * FROM grouped ORDER BY id;
+ id |  name  | count 
+----+--------+-------
+  1 | Oslo   |     1
+  2 | Rome   |     1
+  3 | Bergen |     1
+  4 | Milan  |     1
+(4 rows)
+
+ALTER TABLE city DROP CONSTRAINT city_pkey;
+ERROR:  2BP01: cannot drop constraint city_pkey on table city because other objects depend on it
+DETAIL:  view grouped depends on constraint city_pkey on table city
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE city DROP CONSTRAINT IF EXISTS city_pkey CASCADE;
+NOTICE:  00000: drop cascades to view grouped
+SELECT * FROM grouped;
+ERROR:  42P01: relation "grouped" does not exist
+LINE 1: SELECT * FROM grouped;
+                      ^
+DROP TABLE city CASCADE;
+NOTICE:  00000: drop cascades to 9 other objects
+DETAIL:  drop cascades to view town
+drop cascades to view onbig
+drop cascades to view names
+drop cascades to view kinds
+drop cascades to view nameless
+drop cascades to view per
+drop cascades to view withs
+drop cascades to view chain
+drop cascades to view beside
+SELECT * FROM names;
+ERROR:  42P01: relation "names" does not exist
+LINE 1: SELECT * FROM names;
+                      ^
+DROP TABLE vals;
+ERROR:  42809: "vals" is not a table
+HINT:  Use DROP VIEW to remove a view.
+DROP INDEX vals;
+ERROR:  42809: "vals" is not an index
+HINT:  Use DROP VIEW to remove a view.
+DROP SEQUENCE vals;
+ERROR:  42809: "vals" is not a sequence
+HINT:  Use DROP VIEW to remove a view.
+DROP VIEW country;
+ERROR:  42809: "country" is not a view
+HINT:  Use DROP TABLE to remove a table.
+DROP VIEW nothing;
+ERROR:  42P01: view "nothing" does not exist
+DROP VIEW IF EXISTS nothing, vals;
+NOTICE:  00000: view "nothing" does not exist, skipping
+CREATE TABLE s1 (id serial, a int);
+CREATE TABLE s2 (id int DEFAULT nextval('s1_id_seq'));
+CREATE VIEW on_s1 AS SELECT id FROM s1;
+CREATE VIEW on_both AS SELECT s1.a FROM s1, s2;
+DROP TABLE s1;
+ERROR:  2BP01: cannot drop table s1 because other objects depend on it
+DETAIL:  default value for column id of table s2 depends on sequence s1_id_seq
+view on_s1 depends on table s1
+view on_both depends on table s1
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE s1 DROP COLUMN id;
+ERROR:  2BP01: cannot drop column id of table s1 because other objects depend on it
+DETAIL:  default value for column id of table s2 depends on sequence s1_id_seq
+view on_s1 depends on column id of table s1
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE s1 DROP COLUMN id CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to default value for column id of table s2
+drop cascades to view on_s1
+DROP TABLE s1, s2;
+ERROR:  2BP01: cannot drop desired object(s) because other objects depend on them
+DETAIL:  view on_both depends on table s1
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE s1, s2 CASCADE;
+NOTICE:  00000: drop cascades to view on_both
+-- OR REPLACE can add columns, and changes nothing about the old ones.
+CREATE TABLE t (id int PRIMARY KEY, a int, b text);
+INSERT INTO t VALUES (1, 10, 'x'), (2, 20, 'y');
+CREATE OR REPLACE VIEW low AS SELECT id, a FROM t;
+CREATE VIEW mid AS SELECT * FROM low;
+CREATE VIEW top AS SELECT sum(a) FROM mid;
+CREATE OR REPLACE VIEW low AS SELECT id, a * 2 AS a, b FROM t;
+SELECT * FROM low ORDER BY id;
+ id | a  | b 
+----+----+---
+  1 | 20 | x
+  2 | 40 | y
+(2 rows)
+
+SELECT * FROM mid ORDER BY id;
+ id | a  
+----+----
+  1 | 20
+  2 | 40
+(2 rows)
+
+SELECT * FROM top;
+ sum 
+-----
+  60
+(1 row)
+
+CREATE OR REPLACE VIEW low AS SELECT id, a FROM t;
+ERROR:  42P16: cannot drop columns from view
+CREATE OR REPLACE VIEW low AS SELECT id, a AS c, b FROM t;
+ERROR:  42P16: cannot change name of view column "a" to "c"
+HINT:  Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.
+CREATE OR REPLACE VIEW low AS SELECT id, b AS a, b FROM t;
+ERROR:  42P16: cannot change data type of view column "a" from integer to text
+CREATE OR REPLACE VIEW low (id, a, b, c) AS SELECT *, 5 FROM t;
+CREATE OR REPLACE VIEW t AS SELECT 1;
+ERROR:  42809: "t" is not a view
+CREATE OR REPLACE VIEW t_pkey AS SELECT 1;
+ERROR:  42809: "t_pkey" is not a view
+CREATE TABLE more (a int);
+CREATE VIEW on_more AS SELECT * FROM more;
+ALTER TABLE more ALTER a TYPE bigint;
+ERROR:  0A000: cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on view on_more depends on column "a"
+DROP VIEW on_more;
+ALTER TABLE more ALTER a TYPE bigint, ADD COLUMN b int;
+CREATE VIEW on_more AS SELECT a FROM more;
+ALTER TABLE more ALTER b TYPE bigint, ADD COLUMN c int;
+ALTER TABLE more DROP COLUMN b, DROP COLUMN a CASCADE;
+NOTICE:  00000: drop cascades to view on_more
+-- In transactions, and for statements that are prepared
+PREPARE show (int) AS SELECT a FROM low WHERE id = $1;
+EXECUTE show (2);
+ a  
+----
+ 20
+(1 row)
+
+CREATE OR REPLACE VIEW low AS SELECT id, a * 3 AS a, b, 5 AS c FROM t;
+EXECUTE show (2);
+ a  
+----
+ 60
+(1 row)
+
+ALTER TABLE t RENAME COLUMN a TO z;
+EXECUTE show (2);
+ a  
+----
+ 60
+(1 row)
+
+BEGIN;
+CREATE VIEW mine AS SELECT id FROM low;
+SAVEPOINT s;
+ALTER TABLE t RENAME TO u;
+DROP VIEW top;
+CREATE VIEW top AS SELECT count(*) FROM u, mine;
+SELECT * FROM top;
+ count 
+-------
+     4
+(1 row)
+
+ROLLBACK TO s;
+SELECT * FROM top;
+ sum 
+-----
+  90
+(1 row)
+
+SELECT count(*) FROM mine;
+ count 
+-------
+     2
+(1 row)
+
+DROP TABLE t CASCADE;
+NOTICE:  00000: drop cascades to 4 other objects
+DETAIL:  drop cascades to view low
+drop cascades to view mid
+drop cascades to view top
+drop cascades to view mine
+EXECUTE show (2);
+ERROR:  42P01: relation "low" does not exist
+ROLLBACK;
+SELECT * FROM mine;
+ERROR:  42P01: relation "mine" does not exist
+LINE 1: SELECT * FROM mine;
+                      ^
+SELECT * FROM top;
+ sum 
+-----
+  90
+(1 row)
+
+EXECUTE show (2);
+ a  
+----
+ 60
+(1 row)
+
+DROP VIEW low CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to view mid
+drop cascades to view top
+EXECUTE show (2);
+ERROR:  42P01: relation "low" does not exist
+-- Times mean what they did for whoever made the view.
+SET timezone = 'America/New_York';
+SET datestyle = 'ISO, DMY';
+CREATE TABLE visit (id int, at timestamptz);
+INSERT INTO visit VALUES (1, '02/01/2026'), (2, '03/01/2026 12:00');
+CREATE VIEW late AS SELECT id, at > '02/01/2026' AS later, '04/05/2026'::date AS day, '02/01/2026'::text AS text,
+  (SELECT count(*) FROM visit WHERE at BETWEEN '01/01/2026' AND '02/01/2026') AS n FROM visit;
+SELECT * FROM late ORDER BY id;
+ id | later |    day     |    text    | n 
+----+-------+------------+------------+---
+  1 | f     | 2026-05-04 | 02/01/2026 | 1
+  2 | t     | 2026-05-04 | 02/01/2026 | 1
+(2 rows)
+
+SET timezone = 'UTC';
+SET datestyle = 'ISO, MDY';
+SELECT * FROM late ORDER BY id;
+ id | later |    day     |    text    | n 
+----+-------+------------+------------+---
+  1 | f     | 2026-05-04 | 02/01/2026 | 1
+  2 | t     | 2026-05-04 | 02/01/2026 | 1
+(2 rows)
+
+CREATE VIEW early AS SELECT '04/05/2026'::date AS day, '04/05/2026 12:00'::timestamptz AS at, '-1 2:03'::interval AS ago;
+SET timezone = 'Asia/Tokyo';
+SET datestyle = 'ISO, DMY';
+SET intervalstyle = 'sql_standard';
+SELECT * FROM early;
+    day     |           at           |       ago        
+------------+------------------------+------------------
+ 2026-04-05 | 2026-04-05 21:00:00+09 | +0-0 -1 +2:03:00
+(1 row)
+
+SELECT * FROM late ORDER BY id;
+ id | later |    day     |    text    | n 
+----+-------+------------+------------+---
+  1 | f     | 2026-05-04 | 02/01/2026 | 1
+  2 | t     | 2026-05-04 | 02/01/2026 | 1
+(2 rows)
+
+RESET intervalstyle;
+SET timezone = 'UTC';
+SET datestyle = 'ISO, MDY';
+-- The row of a subquery is one that the view knows.
+CREATE TABLE paper (id int, text text, about jsonb);
+INSERT INTO paper VALUES (1, 'a', '{"by": {"name": "Ada"}, "tags": [1, 2]}'), (2, 'b', NULL);
+CREATE VIEW papers AS SELECT to_jsonb(p) AS row, p.about -> 'by' ->> 'name' AS name, about @> '{"tags": [2]}' AS tagged,
+  json_build_object('id', id, 'first', about #> '{tags,0}') AS made FROM (SELECT * FROM paper) AS p;
+SELECT * FROM papers ORDER BY name;
+                                   row                                    | name | tagged |            made            
+--------------------------------------------------------------------------+------+--------+----------------------------
+ {"id": 1, "text": "a", "about": {"by": {"name": "Ada"}, "tags": [1, 2]}} | Ada  | t      | {"id" : 1, "first" : 1}
+ {"id": 2, "text": "b", "about": null}                                    | NULL | NULL   | {"id" : 2, "first" : null}
+(2 rows)
+
+ALTER TABLE paper RENAME text TO title;
+ALTER TABLE paper ADD more int DEFAULT 1;
+SELECT * FROM papers ORDER BY name;
+                                   row                                    | name | tagged |            made            
+--------------------------------------------------------------------------+------+--------+----------------------------
+ {"id": 1, "text": "a", "about": {"by": {"name": "Ada"}, "tags": [1, 2]}} | Ada  | t      | {"id" : 1, "first" : 1}
+ {"id": 2, "text": "b", "about": null}                                    | NULL | NULL   | {"id" : 2, "first" : null}
+(2 rows)
+
+SELECT to_jsonb(papers) FROM papers ORDER BY name;
+                                                                    to_jsonb                                                                     
+-------------------------------------------------------------------------------------------------------------------------------------------------
+ {"row": {"id": 1, "text": "a", "about": {"by": {"name": "Ada"}, "tags": [1, 2]}}, "made": {"id": 1, "first": 1}, "name": "Ada", "tagged": true}
+ {"row": {"id": 2, "text": "b", "about": null}, "made": {"id": 2, "first": null}, "name": null, "tagged": null}
+(2 rows)
+
+DROP VIEW papers;
+-- Nobody writes to these.
+CREATE VIEW v1 AS SELECT DISTINCT id FROM t;
+CREATE VIEW v2 AS SELECT id, count(*) FROM t GROUP BY id;
+CREATE VIEW v3 AS SELECT count(*) FROM t;
+CREATE VIEW v4 AS SELECT 1 AS one FROM t HAVING count(*) > 0;
+CREATE VIEW v5 AS SELECT id FROM t UNION SELECT id FROM t;
+CREATE VIEW v6 AS SELECT id FROM t LIMIT 1;
+CREATE VIEW v7 AS WITH x AS (SELECT id FROM t) SELECT * FROM x;
+CREATE VIEW v8 AS SELECT t.id FROM t JOIN t AS u USING (id);
+CREATE VIEW v9 AS SELECT * FROM v3;
+\set VERBOSITY terse
+INSERT INTO v1 VALUES (1);
+ERROR:  cannot insert into view "v1"
+UPDATE v2 SET id = 1;
+ERROR:  cannot update view "v2"
+DELETE FROM v3;
+ERROR:  cannot delete from view "v3"
+INSERT INTO v4 VALUES (1);
+ERROR:  cannot insert into view "v4"
+UPDATE v5 SET id = 1;
+ERROR:  cannot update view "v5"
+DELETE FROM v6;
+ERROR:  cannot delete from view "v6"
+INSERT INTO v7 DEFAULT VALUES;
+ERROR:  cannot insert into view "v7"
+WITH x AS (SELECT 1) UPDATE v8 SET id = 1 WHERE id IN (SELECT * FROM x);
+ERROR:  cannot update view "v8"
+DELETE FROM v9 WHERE count = 1 RETURNING *;
+ERROR:  cannot delete from view "v3"
+\set VERBOSITY verbose
+TRUNCATE v1;
+ERROR:  42809: "v1" is not a table
+TRUNCATE t, v1;
+ERROR:  42809: "v1" is not a table
+CREATE INDEX ON v1 (id);
+ERROR:  42809: cannot create index on relation "v1"
+DETAIL:  This operation is not supported for views.
+CREATE SEQUENCE own OWNED BY v1.id;
+SELECT nextval('v1');
+ERROR:  42809: cannot open relation "v1"
+DETAIL:  This operation is not supported for views.
+-- What the catalog says
+CREATE VIEW full_one AS SELECT * FROM visit, LATERAL (SELECT 1.5::numeric(5, 2) AS n, '{a}'::char(3)[] AS c) AS x;
+SELECT relname, relkind, relam, relfilenode = 0 AS fileless, relhasindex, relnatts, relchecks, relreplident FROM pg_class
+WHERE relname IN ('visit', 'late', 'full_one') ORDER BY relname COLLATE "C";
+ relname  | relkind | relam | fileless | relhasindex | relnatts | relchecks | relreplident 
+----------+---------+-------+----------+-------------+----------+-----------+--------------
+ full_one | v       |     0 | t        | f           |        4 |         0 | n
+ late     | v       |     0 | t        | f           |        5 |         0 | n
+ visit    | r       |     2 | f        | f           |        2 |         0 | d
+(3 rows)
+
+SELECT attnum, attname, format_type(atttypid, atttypmod), attndims, attnotnull, atthasdef FROM pg_attribute
+WHERE attrelid = 'full_one'::regclass AND attnum > 0 ORDER BY attnum;
+ attnum | attname |       format_type        | attndims | attnotnull | atthasdef 
+--------+---------+--------------------------+----------+------------+-----------
+      1 | id      | integer                  |        0 | f          | f
+      2 | at      | timestamp with time zone |        0 | f          | f
+      3 | n       | numeric(5,2)             |        0 | f          | f
+      4 | c       | character(3)[]           |        0 | f          | f
+(4 rows)
+
+SELECT schemaname, viewname, viewowner FROM pg_views WHERE viewname IN ('late', 'full_one', 'visit') ORDER BY 2;
+ schemaname | viewname | viewowner 
+------------+----------+-----------
+ public     | full_one | postgres
+ public     | late     | postgres
+(2 rows)
+
+SELECT schemaname FROM pg_views WHERE viewname = 'pg_tables';
+ schemaname 
+------------
+ pg_catalog
+(1 row)
+
+SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1;
+ tablename 
+-----------
+ country
+ more
+ paper
+ t
+ visit
+(5 rows)
+
+SELECT pg_get_viewdef('late'::regclass) IS NULL AS late, pg_get_viewdef('visit'::regclass, true) IS NULL AS visit;
+ late | visit 
+------+-------
+ f    | t
+(1 row)
+
+SELECT pg_get_viewdef('late') IS NULL AS late, pg_get_viewdef('public.visit', true) IS NULL AS visit;
+ late | visit 
+------+-------
+ f    | t
+(1 row)
+
+SELECT pg_get_viewdef('nobody');
+ERROR:  42P01: relation "nobody" does not exist
+CREATE VIEW tables AS SELECT c.relname, pg_class.relkind FROM pg_class c JOIN pg_catalog.pg_class USING (oid)
+WHERE pg_class.relnamespace = 'public'::regnamespace;
+SELECT * FROM tables WHERE relname IN ('tables', 'visit', 't_pkey') ORDER BY 1;
+ relname | relkind 
+---------+---------
+ t_pkey  | i
+ tables  | v
+ visit   | r
+(3 rows)
+
+CREATE VIEW pg_class AS SELECT 1 AS a;
+SELECT a, relname FROM public.pg_class AS mine, pg_class WHERE relname = 'visit';
+ a | relname 
+---+---------
+ 1 | visit
+(1 row)
+
+DROP VIEW public.pg_class;
+DROP TABLE visit, t CASCADE;
+NOTICE:  00000: drop cascades to 11 other objects
+DETAIL:  drop cascades to view v1
+drop cascades to view v2
+drop cascades to view v3
+drop cascades to view v9
+drop cascades to view v4
+drop cascades to view v5
+drop cascades to view v6
+drop cascades to view v7
+drop cascades to view v8
+drop cascades to view late
+drop cascades to view full_one
+DROP TABLE more, country;

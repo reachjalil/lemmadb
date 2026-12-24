@@ -1,19 +1,20 @@
-//! What tables, indexes and sequences there are, as rows of the engine like any others.
+//! What tables, indexes, sequences and views there are, as rows of the engine like any others.
 //!
 //! The text of a definition is the catalog, as in SQLite. The engine's table 0 has a row for each table and
-//! each index. A sequence has one like a table's, so that older versions say that they can't read this one, and read all
-//! the others. A transaction reads it under its own snapshot and writes to it like to any table, so that CREATE TABLE and
-//! DROP TABLE are undone with the transaction that did them.
+//! each index. A sequence or a view has one like a table's, so that older versions say that they can't read this
+//! one, and read all the others. A transaction reads it under its own snapshot and writes to it like to any
+//! table, so that CREATE TABLE and DROP TABLE are undone with the transaction that did them.
 //!
 //! The engine makes tables and indexes at once and can't drop them. So a name that is gone leaves a table
 //! that nobody can find, and the next compaction leaves it out.
 
-use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, Key, Name, Node, Statement};
+use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, CreateView, Key, Name, Node, Select, Statement};
 use super::eval::internal;
 use super::parse::parse;
 use super::run::Row;
 use super::sequence::{Given, Sequence};
 use super::system::Listing;
+use super::types::Type;
 use crate::store::Turn;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
@@ -69,6 +70,8 @@ pub struct Table {
     pub indexes: Vec<Index>,
     /// Set if this is a sequence. Then the columns are those that a query of it has.
     pub sequence: Option<Sequence>,
+    /// The query of a view. Then the columns only have names, since their types are those of what it reads.
+    pub view: Option<Box<Select>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -113,10 +116,11 @@ pub fn row_named(db: &Db, xid: u64, name: &str) -> Option<(u64, Vec<Value>)> {
     db.index_scan(xid, SCHEMA, BY_NAME, &[Value::Text(name.into())])?.pop()
 }
 
-/// Whether a row of the catalog is about a table, an index or a sequence
+/// Whether a row of the catalog is about a table, an index, a sequence or a view
 pub fn sort_of(row: &[Value]) -> &'static str {
     match text_at(row, 0) {
         "table" if text_at(row, 4).starts_with("CREATE SEQUENCE") => "sequence",
+        "table" if text_at(row, 4).starts_with("CREATE VIEW") => "view",
         "table" => "table",
         _ => "index",
     }
@@ -170,19 +174,12 @@ impl Kept {
         if rows.is_empty() { Ok(None) } else { self.read(&rows).map(Some) }
     }
 
-    /// All tables that this transaction sees. `last` says when a definition was changed last, if it sees them as that has
-    /// left them, and then the next one gets the same.
-    pub fn listing(&mut self, db: &Db, xid: u64, last: Option<u64>) -> Result<Arc<Listing>, Error> {
-        if let Some((_, listing)) = self.listing.as_ref().filter(|(at, _)| Some(*at) == last) {
-            return Ok(listing.clone());
-        }
+    /// All tables, sequences and views that this transaction sees, the oldest first
+    pub fn all(&mut self, db: &Db, xid: u64) -> Result<Vec<Arc<Table>>, Error> {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
         rows.retain(|(_, row)| text_at(row, 0) == "table");
         rows.sort_unstable_by_key(|(_, row)| number_at(row, 3));
-        let tables = rows.iter().map(|(_, row)| self.table(db, xid, text_at(row, 1)));
-        let listing = Arc::new(Listing::new(tables.filter_map(Result::transpose).collect::<Result<_, _>>()?));
-        self.listing = last.map(|last| (last, listing.clone()));
-        Ok(listing)
+        rows.iter().filter_map(|(_, row)| self.table(db, xid, text_at(row, 1)).transpose()).collect()
     }
 
     /// The table that these rows of the catalog define, its own first
@@ -216,6 +213,11 @@ impl Table {
             Some(Statement::CreateSequence(create)) if create.name.text == name => {
                 return Sequence::read(&create, number_at(own, 3)).map(Table::of);
             }
+            Some(Statement::CreateView(create)) if create.name.text == name => {
+                let columns = create.columns.into_iter().map(|name| ColumnDef::new(name, Type::Unknown)).collect();
+                let (name, number, view) = (name.to_string(), number_at(own, 3), Some(create.select));
+                return Ok(Table { name, number, columns, view, ..Table::default() });
+            }
             _ => return Err(wrong()),
         };
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
@@ -239,7 +241,7 @@ impl Table {
         let mut checks = create.checks;
         checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
-        Ok(Table { name, number, columns, checks, indexes, sequence: None })
+        Ok(Table { name, number, columns, checks, indexes, ..Table::default() })
     }
 
     /// The rows of the catalog that `read` takes, the table's own first
@@ -250,6 +252,11 @@ impl Table {
             return vec![own(Statement::CreateSequence(sequence.definition()))];
         }
         let named = |text: &str| Name::new(text, 0);
+        if let Some(select) = &self.view {
+            let columns = self.columns.iter().map(|column| column.name.clone()).collect();
+            let (name, select) = (named(&self.name), select.clone());
+            return vec![own(Statement::CreateView(CreateView { name, replaces: false, columns, select }))];
+        }
         let (name, columns, mut checks) = (named(&self.name), self.columns.clone(), self.checks.clone());
         // A table that gets another name keeps its checks, so they don't name it.
         for check in &mut checks {
@@ -279,6 +286,12 @@ impl Table {
 
     pub fn column(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|column| column.name.text == name)
+    }
+
+    /// How many columns the engine's table has. Behind a view there is one without rows, which stays as it is when the
+    /// view gets more columns.
+    pub fn width(&self) -> usize {
+        if self.view.is_some() { 1 } else { self.columns.len() }
     }
 
     /// Whether a key or a check of it has this name

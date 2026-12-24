@@ -1,0 +1,922 @@
+-- What json and jsonb read and show, how jsonb sorts, and what a mistake in a text is called
+SELECT '{"b": 1, "a": [1, 2.50, true, null, "x"], "aa": {}, "b": 2}'::jsonb, '{"b": 1,  "a" :[ ], "b":2}'::json;
+                        jsonb                        |            json            
+-----------------------------------------------------+----------------------------
+ {"a": [1, 2.50, true, null, "x"], "b": 2, "aa": {}} | {"b": 1,  "a" :[ ], "b":2}
+(1 row)
+
+SELECT ' [ ] '::jsonb, '{}'::jsonb, 'null'::jsonb, 'true'::jsonb, 'false'::jsonb, '"a"'::jsonb, '""'::jsonb, '{"": 1}'::jsonb;
+ jsonb | jsonb | jsonb | jsonb | jsonb | jsonb | jsonb |  jsonb  
+-------+-------+-------+-------+-------+-------+-------+---------
+ []    | {}    | null  | true  | false | "a"   | ""    | {"": 1}
+(1 row)
+
+SELECT ' [ ] '::json, ' 1'::json, '1 '::json, 'null'::json, '"\ud800"'::json, '"\u0000"'::json, '1e1000000'::json;
+ json  | json | json | json |   json   |   json   |   json    
+-------+------+------+------+----------+----------+-----------
+  [ ]  |  1   | 1    | null | "\ud800" | "\u0000" | 1e1000000
+(1 row)
+
+-- The keys that are shorter come first, and of two equal ones the last counts.
+SELECT '{"ccc": 1, "bb": 2, "a": 3, "b": 4, "aa": 5, "": 6}'::jsonb;
+                        jsonb                        
+-----------------------------------------------------
+ {"": 6, "a": 3, "b": 4, "aa": 5, "bb": 2, "ccc": 1}
+(1 row)
+
+SELECT '{"a": {"b": 1, "a": {"y": 1, "x": 2}}, "a": {"c": {"z": 1.0, "x": 2.00, "z": 3.000}, "b": 1.5}}'::jsonb;
+                      jsonb                      
+-------------------------------------------------
+ {"a": {"b": 1.5, "c": {"x": 2.00, "z": 3.000}}}
+(1 row)
+
+SELECT '[{"b": 1.10, "a": 2.200}, 3.3000, {"d": {"b": 4.4, "a": 5}, "c": [{"f": 6.60, "e": 7}]}, 8.80]'::jsonb;
+                                             jsonb                                              
+------------------------------------------------------------------------------------------------
+ [{"a": 2.200, "b": 1.10}, 3.3000, {"c": [{"e": 7, "f": 6.60}], "d": {"a": 5, "b": 4.4}}, 8.80]
+(1 row)
+
+SELECT '{"b": {"b": 1.1, "a": 1.10}, "a": {"b": 2.2, "a": 2.20}, "b": {"b": 3.3, "a": 3.30}}'::jsonb;
+                          jsonb                           
+----------------------------------------------------------
+ {"a": {"a": 2.20, "b": 2.2}, "b": {"a": 3.30, "b": 3.3}}
+(1 row)
+
+-- Numbers keep all digits, and those behind the point.
+SELECT '[0, -0, 0.0, -0.0, 1.0, 1.00, -1.50, 1e2, 1E+2, 1.50e1, 1e-3, 1.0e2, 100e-2, 10000, 100000000]'::jsonb;
+                                         jsonb                                          
+----------------------------------------------------------------------------------------
+ [0, 0, 0.0, 0.0, 1.0, 1.00, -1.50, 100, 100, 15.0, 0.001, 100, 1.00, 10000, 100000000]
+(1 row)
+
+SELECT '123456789012345678901234567890.1234567890123456789012345678901234567890'::jsonb, '-9223372036854775809'::jsonb;
+                                  jsonb                                  |        jsonb         
+-------------------------------------------------------------------------+----------------------
+ 123456789012345678901234567890.1234567890123456789012345678901234567890 | -9223372036854775809
+(1 row)
+
+SELECT '1e131072'::jsonb;
+ERROR:  22003: value overflows numeric format
+LINE 1: SELECT '1e131072'::jsonb;
+               ^
+SELECT '1e-16384'::jsonb;
+ERROR:  22003: value overflows numeric format
+LINE 1: SELECT '1e-16384'::jsonb;
+               ^
+-- Escapes, control characters and halves of characters
+SELECT '"\"\\\/\b\f\n\r\t\u0041\u00e9\u20ac\ud83d\ude00"'::jsonb, '"\u0001\u001f\u007f"'::jsonb, '"é€😀/"'::jsonb;
+         jsonb          |       jsonb        |  jsonb  
+------------------------+--------------------+---------
+ "\"\\/\b\f\n\r\tAé€😀" | "\u0001\u001f\x7F" | "é€😀/"
+(1 row)
+
+SELECT '"\"\\\/\b\f\n\r\t\u0041\u00e9\u20ac\ud83d\ude00"'::json;
+                       json                       
+--------------------------------------------------
+ "\"\\\/\b\f\n\r\t\u0041\u00e9\u20ac\ud83d\ude00"
+(1 row)
+
+SELECT '"\ud83d"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\ud83d"'::jsonb;
+               ^
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ud83d"
+SELECT '"\ude00"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\ude00"'::jsonb;
+               ^
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ude00...
+SELECT '"\ud83d\ud83d"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\ud83d\ud83d"'::jsonb;
+               ^
+DETAIL:  Unicode high surrogate must not follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ud83d\ud83d...
+SELECT '"\ud83dx"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\ud83dx"'::jsonb;
+               ^
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ud83dx...
+SELECT '"\ud83dé"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\ud83dé"'::jsonb;
+               ^
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ud83dé...
+SELECT '"\ud83d\n"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\ud83d\n"'::jsonb;
+               ^
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ud83d\n...
+SELECT '"\ud83d\u0041"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\ud83d\u0041"'::jsonb;
+               ^
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ud83d\u0041...
+SELECT '["abc\u0000def"]'::jsonb;
+ERROR:  22P05: unsupported Unicode escape sequence
+LINE 1: SELECT '["abc\u0000def"]'::jsonb;
+               ^
+DETAIL:  \u0000 cannot be converted to text.
+CONTEXT:  JSON data, line 1: ["abc\u0000...
+SELECT '"\u00zz"'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\u00zz"'::json;
+               ^
+DETAIL:  "\u" must be followed by four hexadecimal digits.
+CONTEXT:  JSON data, line 1: "\u00z...
+SELECT '"\u12"'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\u12"'::json;
+               ^
+DETAIL:  "\u" must be followed by four hexadecimal digits.
+CONTEXT:  JSON data, line 1: "\u12"
+SELECT '"\u12é"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\u12é"'::jsonb;
+               ^
+DETAIL:  "\u" must be followed by four hexadecimal digits.
+CONTEXT:  JSON data, line 1: "\u12é...
+SELECT '"\u12'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\u12'::json;
+               ^
+DETAIL:  Token ""\u12" is invalid.
+CONTEXT:  JSON data, line 1: "\u12
+SELECT '"\x"'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\x"'::json;
+               ^
+DETAIL:  Escape sequence "\x" is invalid.
+CONTEXT:  JSON data, line 1: "\x...
+SELECT '"é\é"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"é\é"'::jsonb;
+               ^
+DETAIL:  Escape sequence "\é" is invalid.
+CONTEXT:  JSON data, line 1: "é\é...
+SELECT '"\'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"\'::json;
+               ^
+DETAIL:  Token ""\" is invalid.
+CONTEXT:  JSON data, line 1: "\
+SELECT '"abc'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '"abc'::jsonb;
+               ^
+DETAIL:  Token ""abc" is invalid.
+CONTEXT:  JSON data, line 1: "abc
+SELECT E'"a\nb"'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT E'"a\nb"'::json;
+               ^
+DETAIL:  Character with value 0x0a must be escaped.
+CONTEXT:  JSON data, line 1: "a
+SELECT E'"a\tb"'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT E'"a\tb"'::jsonb;
+               ^
+DETAIL:  Character with value 0x09 must be escaped.
+CONTEXT:  JSON data, line 1: "a...
+-- What isn't JSON
+SELECT ''::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT ''::json;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1: 
+SELECT '  '::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '  '::jsonb;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1:   
+SELECT E'\n\n '::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT E'\n\n '::json;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 3:  
+SELECT 'x'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT 'x'::json;
+               ^
+DETAIL:  Token "x" is invalid.
+CONTEXT:  JSON data, line 1: x
+SELECT 'tru'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT 'tru'::jsonb;
+               ^
+DETAIL:  Token "tru" is invalid.
+CONTEXT:  JSON data, line 1: tru
+SELECT 'truex'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT 'truex'::json;
+               ^
+DETAIL:  Token "truex" is invalid.
+CONTEXT:  JSON data, line 1: truex
+SELECT 'TRUE'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT 'TRUE'::json;
+               ^
+DETAIL:  Token "TRUE" is invalid.
+CONTEXT:  JSON data, line 1: TRUE
+SELECT 'nul l'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT 'nul l'::json;
+               ^
+DETAIL:  Token "nul" is invalid.
+CONTEXT:  JSON data, line 1: nul...
+SELECT 'NaN'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT 'NaN'::jsonb;
+               ^
+DETAIL:  Token "NaN" is invalid.
+CONTEXT:  JSON data, line 1: NaN
+SELECT '01'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '01'::json;
+               ^
+DETAIL:  Token "01" is invalid.
+CONTEXT:  JSON data, line 1: 01
+SELECT '-'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '-'::json;
+               ^
+DETAIL:  Token "-" is invalid.
+CONTEXT:  JSON data, line 1: -
+SELECT '--1'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '--1'::json;
+               ^
+DETAIL:  Token "-" is invalid.
+CONTEXT:  JSON data, line 1: -...
+SELECT '+1'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '+1'::json;
+               ^
+DETAIL:  Token "+" is invalid.
+CONTEXT:  JSON data, line 1: +...
+SELECT '.5'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '.5'::json;
+               ^
+DETAIL:  Token "." is invalid.
+CONTEXT:  JSON data, line 1: ....
+SELECT '-.5'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '-.5'::json;
+               ^
+DETAIL:  Token "-.5" is invalid.
+CONTEXT:  JSON data, line 1: -.5
+SELECT '1.'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '1.'::json;
+               ^
+DETAIL:  Token "1." is invalid.
+CONTEXT:  JSON data, line 1: 1.
+SELECT '1.e+5'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '1.e+5'::json;
+               ^
+DETAIL:  Token "1.e+5" is invalid.
+CONTEXT:  JSON data, line 1: 1.e+5
+SELECT '1e'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '1e'::json;
+               ^
+DETAIL:  Token "1e" is invalid.
+CONTEXT:  JSON data, line 1: 1e
+SELECT '1e5.3'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '1e5.3'::json;
+               ^
+DETAIL:  Token "." is invalid.
+CONTEXT:  JSON data, line 1: 1e5....
+SELECT '1_000'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '1_000'::jsonb;
+               ^
+DETAIL:  Token "1_000" is invalid.
+CONTEXT:  JSON data, line 1: 1_000
+SELECT 'é'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT 'é'::json;
+               ^
+DETAIL:  Token "é" is invalid.
+CONTEXT:  JSON data, line 1: é
+SELECT '{'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{'::json;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1: {
+SELECT '}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '}'::json;
+               ^
+DETAIL:  Expected JSON value, but found "}".
+CONTEXT:  JSON data, line 1: }
+SELECT '['::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '['::jsonb;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1: [
+SELECT '[1'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '[1'::json;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1: [1
+SELECT '[1,]'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '[1,]'::json;
+               ^
+DETAIL:  Expected JSON value, but found "]".
+CONTEXT:  JSON data, line 1: [1,]
+SELECT '[1 2]'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '[1 2]'::json;
+               ^
+DETAIL:  Expected "," or "]", but found "2".
+CONTEXT:  JSON data, line 1: [1 2...
+SELECT '[1:2]'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '[1:2]'::json;
+               ^
+DETAIL:  Expected "," or "]", but found ":".
+CONTEXT:  JSON data, line 1: [1:...
+SELECT '[}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '[}'::json;
+               ^
+DETAIL:  Expected JSON value, but found "}".
+CONTEXT:  JSON data, line 1: [}
+SELECT '{"a"'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a"'::json;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1: {"a"
+SELECT '{"a":'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a":'::json;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1: {"a":
+SELECT '{"a":1,}'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a":1,}'::jsonb;
+               ^
+DETAIL:  Expected string, but found "}".
+CONTEXT:  JSON data, line 1: {"a":1,}
+SELECT '{"a":}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a":}'::json;
+               ^
+DETAIL:  Expected JSON value, but found "}".
+CONTEXT:  JSON data, line 1: {"a":}
+SELECT '{"a" 1}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a" 1}'::json;
+               ^
+DETAIL:  Expected ":", but found "1".
+CONTEXT:  JSON data, line 1: {"a" 1...
+SELECT '{"a":1 "b"}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a":1 "b"}'::json;
+               ^
+DETAIL:  Expected "," or "}", but found ""b"".
+CONTEXT:  JSON data, line 1: {"a":1 "b"...
+SELECT '{"a":1,2:3}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{"a":1,2:3}'::json;
+               ^
+DETAIL:  Expected string, but found "2".
+CONTEXT:  JSON data, line 1: {"a":1,2...
+SELECT '{1:2}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{1:2}'::json;
+               ^
+DETAIL:  Expected string or "}", but found "1".
+CONTEXT:  JSON data, line 1: {1...
+SELECT '{a:1}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{a:1}'::json;
+               ^
+DETAIL:  Token "a" is invalid.
+CONTEXT:  JSON data, line 1: {a...
+SELECT '{,}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '{,}'::json;
+               ^
+DETAIL:  Expected string or "}", but found ",".
+CONTEXT:  JSON data, line 1: {,...
+SELECT '1 2'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '1 2'::jsonb;
+               ^
+DETAIL:  Expected end of input, but found "2".
+CONTEXT:  JSON data, line 1: 1 2
+SELECT '1}'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '1}'::json;
+               ^
+DETAIL:  Expected end of input, but found "}".
+CONTEXT:  JSON data, line 1: 1}
+-- The line of a mistake, and only the end of a long one
+SELECT E'[1,\n2,\n  3 4]'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT E'[1,\n2,\n  3 4]'::json;
+               ^
+DETAIL:  Expected "," or "]", but found "4".
+CONTEXT:  JSON data, line 3:   3 4...
+SELECT E'[1,\r\n2,\r\n  3 4\r\n]'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT E'[1,\r\n2,\r\n  3 4\r\n]'::jsonb;
+               ^
+DETAIL:  Expected "," or "]", but found "4".
+CONTEXT:  JSON data, line 3:   3 4
+SELECT E'[\n'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT E'[\n'::json;
+               ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 2: 
+SELECT '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1 5]'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1 5]...
+               ^
+DETAIL:  Expected "," or "]", but found "5".
+CONTEXT:  JSON data, line 1: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1 5...
+SELECT '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1 5]'::json;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, ...
+               ^
+DETAIL:  Expected "," or "]", but found "5".
+CONTEXT:  JSON data, line 1: ... 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1 5...
+SELECT '["ééééééééééééééééééééééé", "ééééééééé", x, 5]'::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: SELECT '["ééééééééééééééééééééééé", "ééééééééé", x, 5]'::jso...
+               ^
+DETAIL:  Token "x" is invalid.
+CONTEXT:  JSON data, line 1: ...ééééééééééé", "ééééééééé", x...
+-- An empty array comes first, if it isn't inside of something. Then null, strings, numbers, false, true, arrays and objects.
+CREATE TABLE sorted (place int, j jsonb);
+INSERT INTO sorted VALUES
+  (1, '[]'), (2, 'null'), (3, '""'), (4, '"a"'), (5, '"a b"'), (6, '"aa"'), (7, '"b"'), (8, '"é"'), (9, '-1e5'),
+  (10, '-1.5'), (11, '0'), (12, '0.00'), (13, '1'), (14, '1.0'), (15, '1.5'), (16, '10000'), (17, 'false'), (18, 'true'),
+  (19, '[null]'), (20, '["a"]'), (21, '[[]]'), (22, '[{}]'), (23, '[1, 2]'), (24, '[1, 3]'), (25, '[1, 2, 3]'),
+  (26, '{}'), (27, '{"a": 1}'), (28, '{"a": 2}'), (29, '{"aa": 1}'), (30, '{"b": 1}'), (31, '{"b": 1, "d": 1}'),
+  (32, '{"c": 1, "aa": 1}'), (33, NULL);
+SELECT j FROM sorted ORDER BY j, place;
+         j         
+-------------------
+ []
+ null
+ ""
+ "a"
+ "a b"
+ "aa"
+ "b"
+ "é"
+ -100000
+ -1.5
+ 0
+ 0.00
+ 1
+ 1.0
+ 1.5
+ 10000
+ false
+ true
+ [null]
+ ["a"]
+ [[]]
+ [{}]
+ [1, 2]
+ [1, 3]
+ [1, 2, 3]
+ {}
+ {"a": 1}
+ {"a": 2}
+ {"aa": 1}
+ {"b": 1}
+ {"b": 1, "d": 1}
+ {"c": 1, "aa": 1}
+ 
+(33 rows)
+
+SELECT j FROM sorted ORDER BY j DESC, place LIMIT 5;
+         j         
+-------------------
+ 
+ {"c": 1, "aa": 1}
+ {"b": 1, "d": 1}
+ {"b": 1}
+ {"aa": 1}
+(5 rows)
+
+SELECT a.place, b.place FROM sorted a, sorted b WHERE a.j = b.j AND a.place < b.place ORDER BY 1, 2;
+ place | place 
+-------+-------
+    11 |    12
+    13 |    14
+(2 rows)
+
+SELECT count(*), count(DISTINCT j) FROM sorted;
+ count | count 
+-------+-------
+    33 |    30
+(1 row)
+
+SELECT j, count(*) FROM sorted WHERE place > 9 AND place < 16 GROUP BY j ORDER BY j;
+  j   | count 
+------+-------
+ -1.5 |     1
+ 0    |     2
+ 1    |     2
+ 1.5  |     1
+(4 rows)
+
+SELECT j FROM sorted WHERE j = '1.00' OR j <> '1' AND j < '2' AND j > '0' ORDER BY place;
+  j  
+-----
+ 1
+ 1.0
+ 1.5
+(3 rows)
+
+SELECT '1'::jsonb = '1.0', '{"a": 1, "b": 2}'::jsonb = '{"b": 2.0, "a": 1}', '[1, 2]'::jsonb = '[2, 1]', '"1"'::jsonb = '1';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | t        | f        | f
+(1 row)
+
+SELECT greatest('1'::jsonb, '"a"', '[]'), least('1'::jsonb, '"a"', '[]'), nullif('1.0'::jsonb, '1'), nullif('1'::jsonb, '2');
+ greatest | least | nullif | nullif 
+----------+-------+--------+--------
+ 1        | []    |        | 1
+(1 row)
+
+SELECT '1'::jsonb IN ('2', '1.0'), '3'::jsonb IN ('2', '1'), '1'::jsonb BETWEEN '0' AND '2', '1'::jsonb IS DISTINCT FROM '1.0';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | f        | t        | f
+(1 row)
+
+SELECT DISTINCT j FROM sorted WHERE place IN (11, 12, 13) ORDER BY j;
+ j 
+---
+ 0
+ 1
+(2 rows)
+
+SELECT j FROM sorted WHERE place = 12 UNION SELECT '0.0' ORDER BY 1;
+  j   
+------
+ 0.00
+(1 row)
+
+SELECT a.place, b.place FROM sorted a JOIN sorted b USING (j) WHERE a.place = 13 ORDER BY 2;
+ place | place 
+-------+-------
+    13 |    13
+    13 |    14
+(2 rows)
+
+SELECT place FROM sorted WHERE j = ANY ('{1,"\"a\"",[]}'::jsonb[]) ORDER BY place;
+ place 
+-------
+     1
+     4
+    13
+    14
+(4 rows)
+
+-- Casts
+SELECT '1.5'::jsonb::int, '2.5'::jsonb::int, '1.50'::jsonb::numeric, '1.25'::jsonb::numeric(5,1), '1.5'::jsonb::float8, '1.5'::jsonb::real;
+ int4 | int4 | numeric | numeric | float8 | float4 
+------+------+---------+---------+--------+--------
+    2 |    3 |    1.50 |     1.3 |    1.5 |    1.5
+(1 row)
+
+SELECT '7'::jsonb::smallint, '7'::jsonb::bigint, 'true'::jsonb::bool, 'null'::jsonb::int, 'null'::jsonb::bool, NULL::jsonb::int;
+ int2 | int8 | bool | int4 | bool | int4 
+------+------+------+------+------+------
+    7 |    7 | t    |      |      |     
+(1 row)
+
+SELECT '"x"'::jsonb::int;
+ERROR:  22023: cannot cast jsonb string to type integer
+SELECT '[1]'::jsonb::bigint;
+ERROR:  22023: cannot cast jsonb array to type bigint
+SELECT '{}'::jsonb::bool;
+ERROR:  22023: cannot cast jsonb object to type boolean
+SELECT 'true'::jsonb::int;
+ERROR:  22023: cannot cast jsonb boolean to type integer
+SELECT '1'::jsonb::bool;
+ERROR:  22023: cannot cast jsonb numeric to type boolean
+SELECT '300000'::jsonb::int2;
+ERROR:  22003: smallint out of range
+SELECT '1e400'::jsonb::int8;
+ERROR:  22003: bigint out of range
+SELECT ARRAY['1', '2.5']::jsonb[]::int[];
+ array 
+-------
+ {1,3}
+(1 row)
+
+SELECT '{"b":1,"a":2}'::json::jsonb, '{"b":1,"a":2}'::jsonb::json, '{"b":1}'::jsonb::text, '{"b":1}'::json::text, '{"b":1}'::text::json, '"abc"'::jsonb::varchar(3);
+      jsonb       |       json       |   text   |  text   |  json   | varchar 
+------------------+------------------+----------+---------+---------+---------
+ {"a": 2, "b": 1} | {"a": 2, "b": 1} | {"b": 1} | {"b":1} | {"b":1} | "ab
+(1 row)
+
+SELECT '"\ud800"'::json::jsonb;
+ERROR:  22P02: invalid input syntax for type json
+DETAIL:  Unicode low surrogate must follow a high surrogate.
+CONTEXT:  JSON data, line 1: "\ud800"
+SELECT '1'::json::int;
+ERROR:  42846: cannot cast type json to integer
+LINE 1: SELECT '1'::json::int;
+                        ^
+SELECT 1::jsonb;
+ERROR:  42846: cannot cast type integer to jsonb
+LINE 1: SELECT 1::jsonb;
+                ^
+SELECT true::json;
+ERROR:  42846: cannot cast type boolean to json
+LINE 1: SELECT true::json;
+                   ^
+SELECT '[1]'::jsonb::int[];
+ERROR:  42846: cannot cast type jsonb to integer[]
+LINE 1: SELECT '[1]'::jsonb::int[];
+                           ^
+SELECT now()::jsonb;
+ERROR:  42846: cannot cast type timestamp with time zone to jsonb
+LINE 1: SELECT now()::jsonb;
+                    ^
+SELECT json '{"a": 1}', jsonb '{"a":   1}';
+   json   |  jsonb   
+----------+----------
+ {"a": 1} | {"a": 1}
+(1 row)
+
+SELECT '1'::json(3);
+ERROR:  42601: syntax error at or near "("
+LINE 1: SELECT '1'::json(3);
+                        ^
+SELECT '1'::jsonb(3);
+ERROR:  42601: type modifier is not allowed for type "jsonb"
+LINE 1: SELECT '1'::jsonb(3);
+                    ^
+SELECT coalesce('1'::jsonb, '2'::json);
+ERROR:  42846: COALESCE could not convert type json to jsonb
+LINE 1: SELECT coalesce('1'::jsonb, '2'::json);
+                                    ^
+SELECT CASE WHEN true THEN '1'::jsonb ELSE '2'::json END;
+ERROR:  42846: CASE/WHEN could not convert type jsonb to json
+LINE 1: SELECT CASE WHEN true THEN '1'::jsonb ELSE '2'::json END;
+                                   ^
+SELECT CASE WHEN true THEN '1'::text ELSE '2'::jsonb END;
+ERROR:  42804: CASE types jsonb and text cannot be matched
+LINE 1: SELECT CASE WHEN true THEN '1'::text ELSE '2'::jsonb END;
+                                   ^
+SELECT coalesce(NULL::jsonb, '{}'), CASE WHEN true THEN '1'::json ELSE '2' END;
+ coalesce | case 
+----------+------
+ {}       | 1
+(1 row)
+
+-- In a table
+CREATE TABLE kept (id int PRIMARY KEY, j jsonb NOT NULL DEFAULT '{}', t json DEFAULT '[1,  2]', CHECK (j <> '1'));
+INSERT INTO kept (id) VALUES (1);
+INSERT INTO kept VALUES (2, '{"b": 1, "a": 2}', '{"b": 1, "a": 2}'), (3, 'null', 'null'), (4, '"x"', NULL);
+INSERT INTO kept VALUES (5, '1');
+ERROR:  23514: new row for relation "kept" violates check constraint "kept_j_check"
+DETAIL:  Failing row contains (5, 1, [1,  2]).
+SCHEMA NAME:  public
+TABLE NAME:  kept
+CONSTRAINT NAME:  kept_j_check
+INSERT INTO kept VALUES (5, NULL);
+ERROR:  23502: null value in column "j" of relation "kept" violates not-null constraint
+DETAIL:  Failing row contains (5, null, [1,  2]).
+SCHEMA NAME:  public
+TABLE NAME:  kept
+COLUMN NAME:  j
+INSERT INTO kept VALUES (5, '{');
+ERROR:  22P02: invalid input syntax for type json
+LINE 1: INSERT INTO kept VALUES (5, '{');
+                                    ^
+DETAIL:  The input string ended unexpectedly.
+CONTEXT:  JSON data, line 1: {
+INSERT INTO kept VALUES (5, 'x'::text);
+ERROR:  42804: column "j" is of type jsonb but expression is of type text
+LINE 1: INSERT INTO kept VALUES (5, 'x'::text);
+                                    ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO kept VALUES (5, 1);
+ERROR:  42804: column "j" is of type jsonb but expression is of type integer
+LINE 1: INSERT INTO kept VALUES (5, 1);
+                                    ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO kept (id, t) VALUES (5, ARRAY[1]);
+ERROR:  42804: column "t" is of type json but expression is of type integer[]
+LINE 1: INSERT INTO kept (id, t) VALUES (5, ARRAY[1]);
+                                            ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO kept VALUES (5, '{"z":1}'::json, '{"z":1}'::jsonb);
+UPDATE kept SET j = '[1.50]' WHERE id = 1 RETURNING j, t;
+   j    |    t    
+--------+---------
+ [1.50] | [1,  2]
+(1 row)
+
+SELECT * FROM kept ORDER BY id;
+ id |        j         |        t         
+----+------------------+------------------
+  1 | [1.50]           | [1,  2]
+  2 | {"a": 2, "b": 1} | {"b": 1, "a": 2}
+  3 | null             | null
+  4 | "x"              | 
+  5 | {"z": 1}         | {"z": 1}
+(5 rows)
+
+SELECT id FROM kept WHERE j = '{"a": 2, "b": 1}';
+ id 
+----
+  2
+(1 row)
+
+SELECT id, pg_typeof(j), pg_typeof(t), pg_typeof(ARRAY[j]) FROM kept WHERE id = 1;
+ id | pg_typeof | pg_typeof | pg_typeof 
+----+-----------+-----------+-----------
+  1 | jsonb     | json      | jsonb[]
+(1 row)
+
+ALTER TABLE kept ADD more jsonb DEFAULT '[]';
+ALTER TABLE kept ALTER t TYPE jsonb USING t::jsonb;
+SELECT * FROM kept ORDER BY t, id;
+ id |        j         |        t         | more 
+----+------------------+------------------+------
+  3 | null             | null             | []
+  1 | [1.50]           | [1, 2]           | []
+  5 | {"z": 1}         | {"z": 1}         | []
+  2 | {"a": 2, "b": 1} | {"a": 2, "b": 1} | []
+  4 | "x"              |                  | []
+(5 rows)
+
+SELECT '{"{\"a\": 1.0}",NULL,"1.10","[]"}'::jsonb[], ARRAY['1.0'::jsonb] = ARRAY['1'::jsonb], '{"{\"a\":  1}"}'::json[];
+             jsonb             | ?column? |      json       
+-------------------------------+----------+-----------------
+ {"{\"a\": 1.0}",NULL,1.10,[]} | t        | {"{\"a\":  1}"}
+(1 row)
+
+-- A json has no order and no equal.
+SELECT '1'::json = '1'::json;
+ERROR:  42883: operator does not exist: json = json
+LINE 1: SELECT '1'::json = '1'::json;
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::json <> '1';
+ERROR:  42883: operator does not exist: json <> unknown
+LINE 1: SELECT '1'::json <> '1';
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::json < '1'::jsonb;
+ERROR:  42883: operator does not exist: json < jsonb
+LINE 1: SELECT '1'::json < '1'::jsonb;
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::json IN ('1');
+ERROR:  42883: operator does not exist: json = unknown
+LINE 1: SELECT '1'::json IN ('1');
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::json IN ('1', '2');
+ERROR:  42883: operator does not exist: json = json
+LINE 1: SELECT '1'::json IN ('1', '2');
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::json IS DISTINCT FROM '1'::json;
+ERROR:  42883: operator does not exist: json = json
+LINE 1: SELECT '1'::json IS DISTINCT FROM '1'::json;
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT nullif('1'::json, '1'::json);
+ERROR:  42883: operator does not exist: json = json
+LINE 1: SELECT nullif('1'::json, '1'::json);
+               ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::json = ANY (ARRAY['1'::json]);
+ERROR:  42883: operator does not exist: json = json
+LINE 1: SELECT '1'::json = ANY (ARRAY['1'::json]);
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT ARRAY['1'::json] = ARRAY['1'::json];
+ERROR:  42883: could not identify an equality operator for type json
+SELECT '1'::json BETWEEN '1' AND '2';
+ERROR:  42883: operator does not exist: json >= unknown
+LINE 1: SELECT '1'::json BETWEEN '1' AND '2';
+                         ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT CASE '1'::json WHEN '1' THEN 1 END;
+ERROR:  42883: operator does not exist: json = unknown
+LINE 1: SELECT CASE '1'::json WHEN '1' THEN 1 END;
+                              ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT greatest('1'::json, '2');
+ERROR:  42883: could not identify a comparison function for type json
+SELECT max('1'::json);
+ERROR:  42883: function max(json) does not exist
+LINE 1: SELECT max('1'::json);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT max('1'::jsonb);
+ERROR:  42883: function max(jsonb) does not exist
+LINE 1: SELECT max('1'::jsonb);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT DISTINCT '1'::json;
+ERROR:  42883: could not identify an equality operator for type json
+LINE 1: SELECT DISTINCT '1'::json;
+                        ^
+SELECT '1'::json UNION SELECT '1'::json;
+ERROR:  42883: could not identify an equality operator for type json
+LINE 1: SELECT '1'::json UNION SELECT '1'::json;
+               ^
+SELECT '1'::json UNION ALL SELECT '1'::json;
+ json 
+------
+ 1
+ 1
+(2 rows)
+
+SELECT count(DISTINCT '1'::json);
+ERROR:  42883: could not identify an equality operator for type json
+LINE 1: SELECT count(DISTINCT '1'::json);
+                              ^
+SELECT x FROM (VALUES ('1'::json)) v(x) ORDER BY x;
+ERROR:  42883: could not identify an ordering operator for type json
+LINE 1: SELECT x FROM (VALUES ('1'::json)) v(x) ORDER BY x;
+                                                         ^
+HINT:  Use an explicit ordering operator or modify the query.
+SELECT x FROM (VALUES ('1'::json)) v(x) GROUP BY x;
+ERROR:  42883: could not identify an equality operator for type json
+LINE 1: SELECT x FROM (VALUES ('1'::json)) v(x) GROUP BY x;
+                                                         ^
+SELECT array_agg FROM (VALUES (ARRAY['1'::json])) v(array_agg) ORDER BY 1;
+ERROR:  42883: could not identify an ordering operator for type json[]
+LINE 1: ...gg FROM (VALUES (ARRAY['1'::json])) v(array_agg) ORDER BY 1;
+                                                                     ^
+HINT:  Use an explicit ordering operator or modify the query.
+CREATE TABLE n (j json UNIQUE);
+ERROR:  42704: data type json has no default operator class for access method "btree"
+HINT:  You must specify an operator class for the index or define a default operator class for the data type.
+CREATE TABLE n (j json PRIMARY KEY);
+ERROR:  42704: data type json has no default operator class for access method "btree"
+HINT:  You must specify an operator class for the index or define a default operator class for the data type.
+SELECT '1'::jsonb = 1;
+ERROR:  42883: operator does not exist: jsonb = integer
+LINE 1: SELECT '1'::jsonb = 1;
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::jsonb = '1'::text;
+ERROR:  42883: operator does not exist: jsonb = text
+LINE 1: SELECT '1'::jsonb = '1'::text;
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT '1'::jsonb + 1;
+ERROR:  42883: operator does not exist: jsonb + integer
+LINE 1: SELECT '1'::jsonb + 1;
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT - '1'::jsonb;
+ERROR:  42883: operator does not exist: - jsonb
+LINE 1: SELECT - '1'::jsonb;
+               ^
+HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+SELECT '1'::jsonb LIKE '1';
+ERROR:  42883: operator does not exist: jsonb ~~ unknown
+LINE 1: SELECT '1'::jsonb LIKE '1';
+                          ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+SELECT length('1'::json);
+ERROR:  42883: function length(json) does not exist
+LINE 1: SELECT length('1'::json);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT concat('{"b":1}'::jsonb, 1, '{"b":1}'::json), format('%s %L', '{"b":1}'::jsonb, '{"b":1}'::json), quote_literal('"a''b"'::jsonb);
+      concat      |       format       | quote_literal 
+------------------+--------------------+---------------
+ {"b": 1}1{"b":1} | {"b": 1} '{"b":1}' | '"a''b"'
+(1 row)
+

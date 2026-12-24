@@ -2,12 +2,4 @@
 # passed there and don't now, or PostgreSQL 18 gives another answer and didn't there. One line looks like this:
 # types/int4 31  It passed only because the table before it was refused.
 # A new record starts without them, so they have to leave this list with it.
-clients/node_pg 15  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
-clients/psycopg 19  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
-session/pg_catalog 23  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
-session/pg_catalog 24  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
-session/pg_catalog 25  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
-session/pg_catalog 26  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
-session/pg_catalog 27  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
-session/pg_catalog 28  pg_type has the types of LemmaDB, and json and some others that this one asks for aren't there yet.
 clients/psycopg 20  It asks for the columns of a row as a type. LemmaDB has no such types, so there are no rows.

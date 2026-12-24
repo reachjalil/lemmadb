@@ -88,7 +88,7 @@ impl PartialEq for Sub {
     }
 }
 
-fn failed(error: Error) -> Exp {
+pub fn failed(error: Error) -> Exp {
     Exp::Failed(Box::new(error))
 }
 

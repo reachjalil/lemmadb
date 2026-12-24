@@ -6,7 +6,8 @@ way, and a person answers for it. You don't have to know how to write proofs.
 ## Good ways to start
 
 - **Break it.** Make LemmaDB lose a committed row, show a row that nobody committed, or answer unlike
-  PostgreSQL. Open an issue with the shortest SQL that shows it.
+  PostgreSQL. Open an issue with the shortest SQL that shows it. An agent can look for one with
+  [this task](PROMPTS.md#10-find-a-wrong-answer).
 - **Plant a bug that the tests miss.** Each part of the engine has a `faults.json` with small mistakes, each with
   a name. A mistake that no test notices is a hole in our tests, and we want it.
 - **Question a claim.** [proofs/README.md](proofs/README.md) has all of them. Does one say more than its theorem?

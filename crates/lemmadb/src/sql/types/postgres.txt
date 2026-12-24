@@ -463,7 +463,7 @@ date | x | 22007 invalid input syntax for type date: "x"
 date | 2024 | 22007 invalid input syntax for type date: "2024"
 date | 2024-01 | 22007 invalid input syntax for type date: "2024-01"
 date | 2024-01- | 22007 invalid input syntax for type date: "2024-01-"
-!date | -2024-01-05x | 22009 time zone displacement out of range: "-2024-01-05x"
+date | -2024-01-05x | 22009 time zone displacement out of range: "-2024-01-05x"
 date | 2024-01-05x | 22007 invalid input syntax for type date: "2024-01-05x"
 date | 2024-01-05T | 22007 invalid input syntax for type date: "2024-01-05T"
 date | 2024-01-05-06 | 22007 invalid input syntax for type date: "2024-01-05-06"
@@ -473,20 +473,84 @@ date | 2024-01-05 12 | 22007 invalid input syntax for type date: "2024-01-05 12"
 date | 2024-01-05 BC BC | 22007 invalid input syntax for type date: "2024-01-05 BC BC"
 date | 2024-001-05 | 22007 invalid input syntax for type date: "2024-001-05"
 date | 24:00:00 | 22007 invalid input syntax for type date: "24:00:00"
-!date | 99-01-08 | 22008 date/time field value out of range: "99-01-08"
-!date | 999-01-08 | 0999-01-08 | \xfffa6be0
+date | 99-01-08 | 22008 date/time field value out of range: "99-01-08"
+date | 999-01-08 | 0999-01-08 | \xfffa6be0
 date | 01/02/2024 | 2024-01-02 | \x0000223f
 date | 2024/01/05 | 2024-01-05 | \x00002242
-!date | 2024.01.05 | 2024-01-05 | \x00002242
-!date | 20240105 | 2024-01-05 | \x00002242
-!date | 2024-005 | 2024-01-05 | \x00002242
+date | 2024.01.05 | 2024-01-05 | \x00002242
+date | 20240105 | 2024-01-05 | \x00002242
+date | 2024-005 | 2024-01-05 | \x00002242
 date | Jan 5 2024 | 2024-01-05 | \x00002242
-!date | 5 January 2024 | 2024-01-05 | \x00002242
-!date | 2024-Jan-05 | 2024-01-05 | \x00002242
-!date | J2451545 | 2000-01-01 | \x00000000
-!date | 2024-01-05 AD | 2024-01-05 | \x00002242
-!date | 2024-01-05BC | 2024-01-05 BC | \xffe9944a
+date | 5 January 2024 | 2024-01-05 | \x00002242
+date | 2024-Jan-05 | 2024-01-05 | \x00002242
+date | J2451545 | 2000-01-01 | \x00000000
+date | 2024-01-05 AD | 2024-01-05 | \x00002242
+date | 2024-01-05BC | 2024-01-05 BC | \xffe9944a
 !date | - infinity | -infinity | \x80000000
+date | January 8, 1999 | 1999-01-08 | \xfffffe9a
+date | 1/18/1999 | 1999-01-18 | \xfffffea4
+date | 01/02/03 | 2003-01-02 | \x00000449
+date | 1999-Jan-08 | 1999-01-08 | \xfffffe9a
+date | Jan-08-1999 | 1999-01-08 | \xfffffe9a
+date | 08-Jan-1999 | 1999-01-08 | \xfffffe9a
+date | 99-Jan-08 | 22008 date/time field value out of range: "99-Jan-08"
+date | 08-Jan-99 | 1999-01-08 | \xfffffe9a
+date | Jan-08-99 | 1999-01-08 | \xfffffe9a
+date | 990108 | 1999-01-08 | \xfffffe9a
+date | 700101 | 1970-01-01 | \xffffd533
+date | 691231 | 2069-12-31 | \x000063df
+date | 100000101 | 10000-01-01 | \x002c95d4
+date | 1999.008 | 1999-01-08 | \xfffffe9a
+date | 1999-366 | 2000-01-01 | \x00000000
+date | 2000 366 | 2000-12-31 | \x0000016d
+date | 1999-367 | 22007 invalid input syntax for type date: "1999-367"
+date | 2024-02/29 | 22007 invalid input syntax for type date: "2024-02/29"
+date | 2024-02 29 | 22007 invalid input syntax for type date: "2024-02 29"
+date | 2024- 02-29 | 22007 invalid input syntax for type date: "2024- 02-29"
+date | 2024-02-}9 | 22007 invalid input syntax for type date: "2024-02-}9"
+date | 02/29 2024 | 22007 invalid input syntax for type date: "02/29 2024"
+date | 2024-29-Feb | 22007 invalid input syntax for type date: "2024-29-Feb"
+date | Feb-29 2024 | 22007 invalid input syntax for type date: "Feb-29 2024"
+date | Feb- 29-2024 | 22007 invalid input syntax for type date: "Feb- 29-2024"
+date | 2024.Feb-29 | 22007 invalid input syntax for type date: "2024.Feb-29"
+date | 2024 02-29 | 2024-02-29 | \x00002279
+date | Feb/29-2024 | 2024-02-29 | \x00002279
+date | 2024 29/Feb | 2024-02-29 | \x00002279
+!date | 2024-Feb29 | 2024-02-09 | \x00002265
+!date | 2024--02-29 | 2024-02-29 | \x00002279
+date | January 8, 99 BC | 0099-01-08 BC | \xfff44ec0
+date | 8 Jan 0099 BC | 0099-01-08 BC | \xfff44ec0
+date | J2451187 | 1999-01-08 | \xfffffe9a
+date | j 2451187 | 1999-01-08 | \xfffffe9a
+date | 23 Dec 26 | 2026-12-23 | \x0000267d
+date | 26 DECEMBER 23 | 2023-12-26 | \x00002238
+date | 2026 23 dec | 2026-12-23 | \x0000267d
+date | Dec 2026 23 | 2026-12-23 | \x0000267d
+date | 23Dec2026 | 2026-12-23 | \x0000267d
+date | 12.23.2026 | 2026-12-23 | \x0000267d
+date | 23.12.2026 | 22008 date/time field value out of range: "23.12.2026"
+date | 12-23-2026 | 2026-12-23 | \x0000267d
+date | 1 2 2026 | 2026-01-02 | \x0000251a
+date | 20261301 | 22008 date/time field value out of range: "20261301"
+date | 20260229 | 22008 date/time field value out of range: "20260229"
+date | 2026-12-23Z | 2026-12-23 | \x0000267d
+date | 2026-12-23+0200 | 2026-12-23 | \x0000267d
+date | 2026-12-23-02 | 22007 invalid input syntax for type date: "2026-12-23-02"
+date | 2026-12-23 -02 | 2026-12-23 | \x0000267d
+date | 20261223-02 | 22007 invalid input syntax for type date: "20261223-02"
+date | 2026 | 22007 invalid input syntax for type date: "2026"
+date | 2026-12 | 22007 invalid input syntax for type date: "2026-12"
+date | Dec 2026 | 22007 invalid input syntax for type date: "Dec 2026"
+date | Jan Feb 2024 | 22007 invalid input syntax for type date: "Jan Feb 2024"
+date | Sept 5 2026 | 2026-09-05 | \x00002610
+date | Thurs, 24 December 2026 | 2026-12-24 | \x0000267e
+date | (2026-12-23) | 2026-12-23 | \x0000267d
+date | +010000-01-01 | 22009 time zone displacement out of range: "+010000-01-01"
+date | 99999999999-01-01 | 22008 date/time field value out of range: "99999999999-01-01"
+date | 2026-12-23 23 Dec | 22007 invalid input syntax for type date: "2026-12-23 23 Dec"
+date | now 12:30 | 22007 invalid input syntax for type date: "now 12:30"
+date | epoch 12:30 | 22007 invalid input syntax for type date: "epoch 12:30"
+date | infinity 2026 | 22007 invalid input syntax for type date: "infinity 2026"
 timestamp | 2000-01-01 00:00:00 | 2000-01-01 00:00:00 | \x0000000000000000
 timestamp | 1999-12-31 23:59:59.999999 | 1999-12-31 23:59:59.999999 | \xffffffffffffffff
 timestamp | 2024-02-29 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
@@ -555,13 +619,42 @@ timestamp | 2024-02-29 12:30:45Z05 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 2024-02-29 12:30.5 | 2024-02-29 00:12:30.5 | \x0002b578e24818a0
 timestamp | 2024-02-29 12:30 PM | 2024-02-29 12:30:00 | \x0002b5832fc1e200
 timestamp | 2024-02-29 12 | 22007 invalid input syntax for type timestamp: "2024-02-29 12"
-!timestamp | 20240229T123045 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 20240229T123045 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 02/29/2024 12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45 | \x0002b58332708740
-!timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | Thu Feb 29 12:30:45 2024 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 12:30:45 2024-02-29 | 22007 invalid input syntax for type timestamp: "12:30:45 2024-02-29"
-!timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
+timestamp | 2024-02-29␉12:30:45 | 2024-02-29 12:30:45 | \x0002b58332708740
 timestamp | 2024-02-29 +05 | 2024-02-29 00:00:00 | \x0002b578b58c6000
+timestamp | 20260110T120000 | 2026-01-10 12:00:00 | \x0002eb0626667000
+timestamp | 20260110T120000.5Z | 2026-01-10 12:00:00.5 | \x0002eb06266e1120
+timestamp | 20260110 1200 | 2026-01-10 12:00:00 | \x0002eb0626667000
+timestamp | 20260110T12 | 22007 invalid input syntax for type timestamp: "20260110T12"
+timestamp | 20260110120000 | 22008 date/time field value out of range: "20260110120000"
+timestamp | 2026-12-23T1000 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23T10 | 22007 invalid input syntax for type timestamp: "2026-12-23T10"
+timestamp | 2026-12-23 t10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23 T 10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23 at 10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23, 10:00 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 2026-12-23 100000.25 | 2026-12-23 10:00:00.25 | \x00030648ec321890
+timestamp | 2026-12-23 10000 | 22007 invalid input syntax for type timestamp: "2026-12-23 10000"
+timestamp | Wed, 23 Dec 2026 10:00:00 GMT | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | Wed Dec 23 12:30:45 EST 2026 | 2026-12-23 12:30:45 | \x0003064b074e0740
+timestamp | Dec 23 12:30:45.123 2026 | 2026-12-23 12:30:45.123 | \x0003064b074fe7b8
+timestamp | 5 January 2024 10:00 pm | 2024-01-05 22:00:00 | \x0002b138bcf6d800
+timestamp | 10:00 23 Dec 2026 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 10:00 20261223 | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 10:00 2026-12-23 | 22007 invalid input syntax for type timestamp: "10:00 2026-12-23"
+timestamp | 12/23/2026, 10:00:00 AM | 2026-12-23 10:00:00 | \x00030648ec2e4800
+timestamp | 12/23/2026 13:00 PM | 22008 date/time field value out of range: "12/23/2026 13:00 PM"
+timestamp | 2026-12-23 12:00am | 2026-12-23 00:00:00 | \x000306408a69e000
+timestamp | 2026-12-23 am pm | 22007 invalid input syntax for type timestamp: "2026-12-23 am pm"
+timestamp | 2026-12-23 10 PM | 22007 invalid input syntax for type timestamp: "2026-12-23 10 PM"
+timestamp | 2026-12-23 10:00 10:00 | 22007 invalid input syntax for type timestamp: "2026-12-23 10:00 10:00"
+timestamp | 2026-12-23 10:00:00,5 | 22007 invalid input syntax for type timestamp: "2026-12-23 10:00:00,5"
+timestamp | 2026-12-23 0010 BC | 2026-12-23 00:10:00 BC | \xfe3cdaef79a9e600
+timestamp | 2026-12-23 10:00 é | 22007 invalid input syntax for type timestamp: "2026-12-23 10:00 é"
 timestamptz | 2000-01-01 00:00:00+00 | 2000-01-01 00:00:00+00 | \x0000000000000000
 timestamptz | 2024-02-29 12:30:45 | 2024-02-29 12:30:45+00 | \x0002b58332708740
 timestamptz | 2024-02-29T12:30:45Z | 2024-02-29 12:30:45+00 | \x0002b58332708740
@@ -607,21 +700,121 @@ timestamptz |  | 22007 invalid input syntax for type timestamp with time zone: "
 timestamptz | x | 22007 invalid input syntax for type timestamp with time zone: "x"
 timestamptz | 2024-02-29 12:30:45+ | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+"
 timestamptz | 2024-02-29 12:30:45+x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+x"
-!timestamptz | 2024-02-29 12:30:45+01: | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29 12:30:45+01: | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
 timestamptz | 2024-02-29 12:30:45+01:00:00:00 | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01:00:00:00"
 timestamptz | 2024-02-29 12:30:45+01x | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45+01x"
 timestamptz | 2024-02-29 12:30:45 Zulux | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 12:30:45 Zulux"
 timestamptz | 2024-02-29 Europe/Paris day | 22007 invalid input syntax for type timestamp with time zone: "2024-02-29 Europe/Paris day"
-timestamptz | 2024-02-29 Mars/Base day | 22023 time zone "mars/base" not recognized
+timestamptz | 2024-02-29 Mars/Base | 22023 time zone "mars/base" not recognized
 timestamp | 2024-02-29 not time | 22007 invalid input syntax for type timestamp: "2024-02-29 not time"
-!timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
+timestamptz | 2024-02-29 12:30:45+0530 | 2024-02-29 07:00:45+00 | \x0002b57e96448140
 timestamptz | 2024-02-29 12:30:45 UTC | 2024-02-29 12:30:45+00 | \x0002b58332708740
 timestamptz | 2024-02-29 12:30:45 EST | 2024-02-29 17:30:45+00 | \x0002b5876352bb40
 timestamptz | 2024-02-29 12:30:45 Europe/Paris | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
-!timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | \x0002b577def8bc00
-!timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | \x0002b578b58c6000
-!timestamptz | 2024-02-29 12:30:45 + 01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 2024-02-29+01 | 2024-02-28 23:00:00+00 | \x0002b577def8bc00
+timestamptz | 2024-02-29Z | 2024-02-29 00:00:00+00 | \x0002b578b58c6000
+timestamptz | 2024-02-29 12:30:45 + 01 | 2024-02-29 11:30:45+00 | \x0002b5825bdce340
+timestamptz | 20260110T120000Z | 2026-01-10 12:00:00+00 | \x0002eb0626667000
+timestamptz | 2026-12-23 10:00-0800 | 2026-12-23 18:00:00+00 | \x0003064fa0cb6800
+timestamptz | 2026-12-23 10:00+530 | 2026-12-23 04:30:00+00 | \x0003064450024200
+timestamptz | 2026-12-23 10:00+05:30:15 | 2026-12-23 04:29:45+00 | \x000306444f1d6040
+timestamptz | 2026-12-23 10:00+0560 | 22009 time zone displacement out of range: "2026-12-23 10:00+0560"
+timestamptz | 2026-12-23 10:00+053015 | 22009 time zone displacement out of range: "2026-12-23 10:00+053015"
+timestamptz | 2026-12-23 +02 10:00 | 2026-12-23 08:00:00+00 | \x000306473f070000
+timestamptz | 2026-12-23 10:00+02 Z | 22007 invalid input syntax for type timestamp with time zone: "2026-12-23 10:00+02 Z"
+timestamptz | Wed, 23 Dec 2026 10:00:00 +0100 | 2026-12-23 09:00:00+00 | \x00030648159aa400
+timestamptz | Dec 23 12:30:45 2026 PST | 2026-12-23 20:30:45+00 | \x00030651bbeb2740
+timestamptz | 2026-12-23 10:00 PM -05 | 2026-12-24 03:00:00+00 | \x000306572bfc2c00
+timestamptz | Wed Dec 23 2026 10:00:00 GMT+0100 (CET) | 22007 invalid input syntax for type timestamp with time zone: "Wed Dec 23 2026 10:00:00 GMT+0100 (CET)"
 
+time | 00:00 | 00:00:00 | \x0000000000000000
+time | 0:0 | 00:00:00 | \x0000000000000000
+time | 4:5:6 | 04:05:06 | \x000000036c8bc080
+time | 04:05:06.789 | 04:05:06.789 | \x000000036c97ca88
+time | 12:34:56.789123 | 12:34:56.789123 | \x0000000a8be62683
+time | 040506 | 04:05:06 | \x000000036c8bc080
+time | 040506.789 | 04:05:06.789 | \x000000036c97ca88
+time | 0405 | 04:05:00 | \x000000036c303300
+time | T04:05:06 | 04:05:06 | \x000000036c8bc080
+time | T0405 | 04:05:00 | \x000000036c303300
+time | 23:59:59.999999 | 23:59:59.999999 | \x000000141dd75fff
+time | 23:59:59.9999994 | 23:59:59.999999 | \x000000141dd75fff
+time | 23:59:59.9999999 | 24:00:00 | \x000000141dd76000
+time | 23:59:60 | 24:00:00 | \x000000141dd76000
+time | 24:00 | 24:00:00 | \x000000141dd76000
+time | 24:00:00.0000001 | 24:00:00 | \x000000141dd76000
+time | 24:00:01 | 22008 date/time field value out of range: "24:00:01"
+time | 23:59:60.5 | 22008 date/time field value out of range: "23:59:60.5"
+time | 23:59:61 | 22008 date/time field value out of range: "23:59:61"
+time | 25:00 | 22008 date/time field value out of range: "25:00"
+time | 12:60 | 22008 date/time field value out of range: "12:60"
+time | 100:00 | 22008 date/time field value out of range: "100:00"
+time | 010:00 | 10:00:00 | \x0000000861c46800
+time | 04:05.5 | 00:04:05.5 | \x000000000ea20860
+time | 00:00:00.0000005 | 00:00:00 | \x0000000000000000
+time | 00:00:00.0000015 | 00:00:00.000002 | \x0000000000000002
+time | 04:05 AM | 04:05:00 | \x000000036c303300
+time | 04:05 PM | 16:05:00 | \x0000000d7b1be300
+time | 4:05pm | 16:05:00 | \x0000000d7b1be300
+time | 0405 PM | 16:05:00 | \x0000000d7b1be300
+time | 12:00 AM | 00:00:00 | \x0000000000000000
+time | 12:30 AM | 00:30:00 | \x000000006b49d200
+time | 12:00 PM | 12:00:00 | \x0000000a0eebb000
+time | 00:30 PM | 12:30:00 | \x0000000a7a358200
+time | 13:00 PM | 22008 date/time field value out of range: "13:00 PM"
+time | 24:00 PM | 22008 date/time field value out of range: "24:00 PM"
+time | 4 PM | 22007 invalid input syntax for type time: "4 PM"
+time | 04:05:06Z | 04:05:06 | \x000000036c8bc080
+time | 04:05:06 UTC | 04:05:06 | \x000000036c8bc080
+time | 04:05:06+02 | 04:05:06 | \x000000036c8bc080
+time | 04:05-08:00 | 04:05:00 | \x000000036c303300
+time | 040506-08 | 04:05:06 | \x000000036c8bc080
+time | 040506+0730 | 04:05:06 | \x000000036c8bc080
+time | 04:05:06 PST | 04:05:06 | \x000000036c8bc080
+time | 04:05:06+16 | 22009 time zone displacement out of range: "04:05:06+16"
+time | 04:05:06 foo | 22007 invalid input syntax for type time: "04:05:06 foo"
+time | 04:05:06 America/New_York | 22007 invalid input syntax for type time: "04:05:06 America/New_York"
+time | 2026-07-23 04:05:06 America/New_York | 04:05:06 | \x000000036c8bc080
+time | 2026-07-23 04:05:06 Foo/Bar | 22023 time zone "foo/bar" not recognized
+time | 2026-12-23 10:00:00.5+02 | 10:00:00.5 | \x0000000861cc0920
+time | 2026-12-23  10:00 | 10:00:00 | \x0000000861c46800
+time | 12/23/2026 10:00 | 10:00:00 | \x0000000861c46800
+time | 23-Dec-2026 10:00 | 10:00:00 | \x0000000861c46800
+time | 1999-008 10:00 | 10:00:00 | \x0000000861c46800
+time | 2026-12-23 24:00 | 24:00:00 | \x000000141dd76000
+time | 999999999-01-01 10:00 | 10:00:00 | \x0000000861c46800
+time | 2023-02-30 10:00 | 22008 date/time field value out of range: "2023-02-30 10:00"
+time | 13/13/2026 10:00 | 22008 date/time field value out of range: "13/13/2026 10:00"
+time | 2026-12-23 | 22007 invalid input syntax for type time: "2026-12-23"
+time | 2026-12-23 1000 | 22007 invalid input syntax for type time: "2026-12-23 1000"
+time | 2026-12-23T10:00 | 22007 invalid input syntax for type time: "2026-12-23T10:00"
+time | 2026-12-23T10:00:00Z | 22007 invalid input syntax for type time: "2026-12-23T10:00:00Z"
+time | 20261223 10:00 | 22007 invalid input syntax for type time: "20261223 10:00"
+time | 20261223T100000Z | 22007 invalid input syntax for type time: "20261223T100000Z"
+time | 23 Dec 2026 10:00 | 22007 invalid input syntax for type time: "23 Dec 2026 10:00"
+time | 10:00 2026-12-23 | 22007 invalid input syntax for type time: "10:00 2026-12-23"
+time | allballs | 00:00:00 | \x0000000000000000
+time | infinity | 22007 invalid input syntax for type time: "infinity"
+time | epoch | 22007 invalid input syntax for type time: "epoch"
+time | today | 22007 invalid input syntax for type time: "today"
+time | noon | 22007 invalid input syntax for type time: "noon"
+time | now 10:00 | 22007 invalid input syntax for type time: "now 10:00"
+time | 10:00 11:00 | 22007 invalid input syntax for type time: "10:00 11:00"
+time | 10:00 am pm | 22007 invalid input syntax for type time: "10:00 am pm"
+time | Wed 10:00 | 22007 invalid input syntax for type time: "Wed 10:00"
+time | 10 | 22007 invalid input syntax for type time: "10"
+time | 1999 | 22008 date/time field value out of range: "1999"
+time | 261223 | 22008 date/time field value out of range: "261223"
+time | -1:00 | 22007 invalid input syntax for type time: "-1:00"
+time | +10:00 | 22007 invalid input syntax for type time: "+10:00"
+time | 10:00:00:00 | 22007 invalid input syntax for type time: "10:00:00:00"
+time | 10:00,5 | 22007 invalid input syntax for type time: "10:00,5"
+time | 10:00 é | 22007 invalid input syntax for type time: "10:00 é"
+!time | 04::06 | 04:00:06 | \x000000035aaa1d80
+!time | 04:05: | 04:05:00 | \x000000036c303300
+!time | 2026.12.23 10:00 | 10:00:00 | \x0000000861c46800
+!time | 2026-12-23 10:00 BC | 10:00:00 | \x0000000861c46800
+!time | 10:00:00 UTC+2 | 10:00:00 | \x0000000861c46800
 interval | 1 day 02:03:04 | 1 day 02:03:04 | \x00000001b81ee6000000000100000000
 interval | 1 year 2 mons -3 days +04:05:06.789 | 1 year 2 mons -3 days +04:05:06.789 | \x000000036c97ca88fffffffd0000000e
 interval | 1-2 | 1 year 2 mons | \x0000000000000000000000000000000e
@@ -897,6 +1090,128 @@ uuid[] | {a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,NULL} | {a0eebc99-9c0b-4ef8-bb6d-
 uuid[] | {a0eebc99} | 22P02 invalid input syntax for type uuid: "a0eebc99"
 date[] | {2024-02-29,infinity,"0044-03-15 BC"} | {2024-02-29,infinity,"0044-03-15 BC"} | \x00000001000000000000043a00000003000000010000000400002279000000047fffffff00000004fff49d7b
 date[] | {2024-02-30} | 22008 date/time field value out of range: "2024-02-30"
+time[] | {10:00,24:00,NULL,00:00:00.000001} | {10:00:00,24:00:00,NULL,00:00:00.000001} | \x00000001000000010000043b0000000400000001000000080000000861c4680000000008000000141dd76000ffffffff000000080000000000000001
 timestamp[] | {2024-02-29 12:30,"2024-02-29 12:30:01.5"} | {"2024-02-29 12:30:00","2024-02-29 12:30:01.5"} | \x00000001000000000000045a0000000200000001000000080002b5832fc1e200000000080002b5832fd8c560
 timestamptz[] | {2024-02-29 12:30+02} | {"2024-02-29 10:30:00+00"} | \x0000000100000000000004a00000000100000001000000080002b581829a9a00
 float8[] | {1.5,1e100,NaN,-Infinity} | {1.5,1e+100,NaN,-Infinity} | \x0000000100000000000002bd0000000400000001000000083ff80000000000000000000854b249ad2594c37d000000087ff800000000000000000008fff0000000000000
+
+json | null | null | \x6e756c6c
+json | true | true | \x74727565
+json |  false  |  false  | \x2066616c736520
+json | 0 | 0 | \x30
+json | -0 | -0 | \x2d30
+json | -0.0 | -0.0 | \x2d302e30
+json | 1.50 | 1.50 | \x312e3530
+json | 1e3 | 1e3 | \x316533
+json | 1E-3 | 1E-3 | \x31452d33
+json | 1.10e2 | 1.10e2 | \x312e31306532
+json | 123456789012345678901234567890.1234567890 | 123456789012345678901234567890.1234567890 | \x3132333435363738393031323334353637383930313233343536373839302e31323334353637383930
+json | 0.00000001 | 0.00000001 | \x302e3030303030303031
+json | "" | "" | \x2222
+json | "a" | "a" | \x226122
+json | "\"\\\/\b\f\n\r\t" | "\"\\\/\b\f\n\r\t" | \x225c225c5c5c2f5c625c665c6e5c725c7422
+json | "\u00e9\u20ac" | "\u00e9\u20ac" | \x225c75303065395c753230616322
+json | "\ud834\udd1e" | "\ud834\udd1e" | \x225c75643833345c756464316522
+json | "é漢字𝄞" | "é漢字𝄞" | \x22c3a9e6bca2e5ad97f09d849e22
+json | "\u007f\u0001" | "\u007f\u0001" | \x225c75303037665c753030303122
+json | [] | [] | \x5b5d
+json | {} | {} | \x7b7d
+json | ␉[ 1 ,2,␊[ ] , { } ]␍ | ␉[ 1 ,2,␊[ ] , { } ]␍ | \x095b2031202c322c0a5b205d202c207b207d205d0d
+json | {"b":1,"a":2,"aa":3,"b":4} | {"b":1,"a":2,"aa":3,"b":4} | \x7b2262223a312c2261223a322c226161223a332c2262223a347d
+json | {"a\nb":{"c":[1.0,1.00,{"":null}]}} | {"a\nb":{"c":[1.0,1.00,{"":null}]}} | \x7b22615c6e62223a7b2263223a5b312e302c312e30302c7b22223a6e756c6c7d5d7d7d
+json |  | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+json |   | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+json | nul | 22P02 invalid input syntax for type json | Token "nul" is invalid.
+json | True | 22P02 invalid input syntax for type json | Token "True" is invalid.
+json | 'a' | 22P02 invalid input syntax for type json | Token "'" is invalid.
+json | "a | 22P02 invalid input syntax for type json | Token ""a" is invalid.
+json | "a␉b" | 22P02 invalid input syntax for type json | Character with value 0x09 must be escaped.
+json | "\x" | 22P02 invalid input syntax for type json | Escape sequence "\x" is invalid.
+json | "\u12g4" | 22P02 invalid input syntax for type json | "\u" must be followed by four hexadecimal digits.
+json | "\ud834" | "\ud834" | \x225c756438333422
+json | "\udd1e" | "\udd1e" | \x225c756464316522
+json | "\u0000" | "\u0000" | \x225c753030303022
+json | 01 | 22P02 invalid input syntax for type json | Token "01" is invalid.
+json | 1. | 22P02 invalid input syntax for type json | Token "1." is invalid.
+json | 1e | 22P02 invalid input syntax for type json | Token "1e" is invalid.
+json | - | 22P02 invalid input syntax for type json | Token "-" is invalid.
+json | +1 | 22P02 invalid input syntax for type json | Token "+" is invalid.
+json | [1 | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+json | [1,] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+json | [,1] | 22P02 invalid input syntax for type json | Expected JSON value, but found ",".
+json | [1 2] | 22P02 invalid input syntax for type json | Expected "," or "]", but found "2".
+json | {"a"} | 22P02 invalid input syntax for type json | Expected ":", but found "}".
+json | {"a":} | 22P02 invalid input syntax for type json | Expected JSON value, but found "}".
+json | {"a":1,} | 22P02 invalid input syntax for type json | Expected string, but found "}".
+json | {a:1} | 22P02 invalid input syntax for type json | Token "a" is invalid.
+json | {1:1} | 22P02 invalid input syntax for type json | Expected string or "}", but found "1".
+json | {"a":1 "b":2} | 22P02 invalid input syntax for type json | Expected "," or "}", but found ""b"".
+json | 1 2 | 22P02 invalid input syntax for type json | Expected end of input, but found "2".
+json | ] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+json | [1} | 22P02 invalid input syntax for type json | Expected "," or "]", but found "}".
+json | NaN | 22P02 invalid input syntax for type json | Token "NaN" is invalid.
+json | 1/2 | 22P02 invalid input syntax for type json | Token "/" is invalid.
+jsonb | null | null | \x016e756c6c
+jsonb | true | true | \x0174727565
+jsonb |  false  | false | \x0166616c7365
+jsonb | 0 | 0 | \x0130
+jsonb | -0 | 0 | \x0130
+jsonb | -0.0 | 0.0 | \x01302e30
+jsonb | 1.50 | 1.50 | \x01312e3530
+jsonb | 1e3 | 1000 | \x0131303030
+jsonb | 1E-3 | 0.001 | \x01302e303031
+jsonb | 1.10e2 | 110 | \x01313130
+jsonb | 123456789012345678901234567890.1234567890 | 123456789012345678901234567890.1234567890 | \x013132333435363738393031323334353637383930313233343536373839302e31323334353637383930
+jsonb | 0.00000001 | 0.00000001 | \x01302e3030303030303031
+jsonb | "" | "" | \x012222
+jsonb | "a" | "a" | \x01226122
+jsonb | "\"\\\/\b\f\n\r\t" | "\"\\/\b\f\n\r\t" | \x01225c225c5c2f5c625c665c6e5c725c7422
+jsonb | "\u00e9\u20ac" | "é€" | \x0122c3a9e282ac22
+jsonb | "\ud834\udd1e" | "𝄞" | \x0122f09d849e22
+jsonb | "é漢字𝄞" | "é漢字𝄞" | \x0122c3a9e6bca2e5ad97f09d849e22
+jsonb | "\u007f\u0001" | "\u0001" | \x01227f5c753030303122
+jsonb | [] | [] | \x015b5d
+jsonb | {} | {} | \x017b7d
+jsonb | ␉[ 1 ,2,␊[ ] , { } ]␍ | [1, 2, [], {}] | \x015b312c20322c205b5d2c207b7d5d
+jsonb | {"b":1,"a":2,"aa":3,"b":4} | {"a": 2, "b": 4, "aa": 3} | \x017b2261223a20322c202262223a20342c20226161223a20337d
+jsonb | {"a\nb":{"c":[1.0,1.00,{"":null}]}} | {"a\nb": {"c": [1.0, 1.00, {"": null}]}} | \x017b22615c6e62223a207b2263223a205b312e302c20312e30302c207b22223a206e756c6c7d5d7d7d
+jsonb |  | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+jsonb |   | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+jsonb | nul | 22P02 invalid input syntax for type json | Token "nul" is invalid.
+jsonb | True | 22P02 invalid input syntax for type json | Token "True" is invalid.
+jsonb | 'a' | 22P02 invalid input syntax for type json | Token "'" is invalid.
+jsonb | "a | 22P02 invalid input syntax for type json | Token ""a" is invalid.
+jsonb | "a␉b" | 22P02 invalid input syntax for type json | Character with value 0x09 must be escaped.
+jsonb | "\x" | 22P02 invalid input syntax for type json | Escape sequence "\x" is invalid.
+jsonb | "\u12g4" | 22P02 invalid input syntax for type json | "\u" must be followed by four hexadecimal digits.
+jsonb | "\ud834" | 22P02 invalid input syntax for type json | Unicode low surrogate must follow a high surrogate.
+jsonb | "\udd1e" | 22P02 invalid input syntax for type json | Unicode low surrogate must follow a high surrogate.
+jsonb | "\u0000" | 22P05 unsupported Unicode escape sequence | \u0000 cannot be converted to text.
+jsonb | 01 | 22P02 invalid input syntax for type json | Token "01" is invalid.
+jsonb | 1. | 22P02 invalid input syntax for type json | Token "1." is invalid.
+jsonb | 1e | 22P02 invalid input syntax for type json | Token "1e" is invalid.
+jsonb | - | 22P02 invalid input syntax for type json | Token "-" is invalid.
+jsonb | +1 | 22P02 invalid input syntax for type json | Token "+" is invalid.
+jsonb | [1 | 22P02 invalid input syntax for type json | The input string ended unexpectedly.
+jsonb | [1,] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+jsonb | [,1] | 22P02 invalid input syntax for type json | Expected JSON value, but found ",".
+jsonb | [1 2] | 22P02 invalid input syntax for type json | Expected "," or "]", but found "2".
+jsonb | {"a"} | 22P02 invalid input syntax for type json | Expected ":", but found "}".
+jsonb | {"a":} | 22P02 invalid input syntax for type json | Expected JSON value, but found "}".
+jsonb | {"a":1,} | 22P02 invalid input syntax for type json | Expected string, but found "}".
+jsonb | {a:1} | 22P02 invalid input syntax for type json | Token "a" is invalid.
+jsonb | {1:1} | 22P02 invalid input syntax for type json | Expected string or "}", but found "1".
+jsonb | {"a":1 "b":2} | 22P02 invalid input syntax for type json | Expected "," or "}", but found ""b"".
+jsonb | 1 2 | 22P02 invalid input syntax for type json | Expected end of input, but found "2".
+jsonb | ] | 22P02 invalid input syntax for type json | Expected JSON value, but found "]".
+jsonb | [1} | 22P02 invalid input syntax for type json | Expected "," or "]", but found "}".
+jsonb | NaN | 22P02 invalid input syntax for type json | Token "NaN" is invalid.
+jsonb | 1/2 | 22P02 invalid input syntax for type json | Token "/" is invalid.
+json[] | {} | {} | \x000000000000000000000072
+json[] | {1,null,NULL,"[1.0, 2]","{\"a\":1.50}"} | {1,NULL,NULL,"[1.0, 2]","{\"a\":1.50}"} | \x00000001000000010000007200000005000000010000000131ffffffffffffffff000000085b312e302c20325d0000000a7b2261223a312e35307d
+json[] | {"\"a\""} | {"\"a\""} | \x000000010000000000000072000000010000000100000003226122
+json[] | {a} | 22P02 invalid input syntax for type json | Token "a" is invalid.
+jsonb[] | {} | {} | \x000000000000000000000eda
+jsonb[] | {1,null,NULL,"[1.0, 2]","{\"a\":1.50}"} | {1,NULL,NULL,"[1.0, 2]","{\"a\": 1.50}"} | \x000000010000000100000eda0000000500000001000000020131ffffffffffffffff00000009015b312e302c20325d0000000c017b2261223a20312e35307d
+jsonb[] | {"\"a\""} | {"\"a\""} | \x000000010000000000000eda00000001000000010000000401226122
+jsonb[] | {a} | 22P02 invalid input syntax for type json | Token "a" is invalid.

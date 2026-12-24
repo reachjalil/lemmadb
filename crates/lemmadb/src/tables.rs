@@ -6,8 +6,14 @@
 //!
 //! The engine finds transactions that wait for each other in a circle, but it can't see a wait for a table. So
 //! every wait is noted here, also one for a row, and a circle that goes through a table is found here.
+//!
+//! Advisory locks are here too, since a circle can go through one of those as well.
 
+use crate::Error;
 use lemmadb_core::lemma_lock::deadlock;
+
+/// How many advisory locks there can be. Each one is looked for among all of them.
+const MOST_LOCKS: usize = 10_000;
 
 /// A transaction that writes to a table, or closes it for the others that do
 #[derive(Clone, Copy)]
@@ -21,12 +27,35 @@ struct Claim {
     number: u64,
 }
 
+/// An advisory lock, which is only a number. A session has it or waits for it.
+pub struct Lock {
+    pub number: i64,
+    pub session: u64,
+    /// The session's transaction of now, or a number that no transaction has if it has none
+    who: u64,
+    /// Whether the session keeps it until it gives it back. It can have another one that goes with its transaction.
+    stays: bool,
+    holds: bool,
+    /// How often the session has to give it back
+    times: u64,
+    /// How many locks its transaction had asked for before
+    place: u64,
+}
+
+impl Lock {
+    pub fn new(number: i64, stays: bool, session: u64, xid: Option<u64>, place: u64) -> Lock {
+        Lock { number, session, who: xid.unwrap_or(!session), stays, holds: false, times: 1, place }
+    }
+}
+
 #[derive(Default)]
 pub struct Tables {
     /// In the order in which they came, which is the order in which they get their turn
     claims: Vec<Claim>,
     /// How many there have been
     count: u64,
+    /// The advisory locks, in the order in which they get their turn too
+    locks: Vec<Lock>,
     /// Who waits for whom to get a row or a key
     rows: Vec<(u64, u64)>,
     /// Transactions that have given up a claim before their end, each with the table. The engine lets nobody build an
@@ -67,11 +96,72 @@ impl Tables {
 
     /// Whether the transaction has to wait for another one.
     pub fn waits(&self, xid: u64) -> bool {
-        self.rows.iter().any(|wait| wait.0 == xid) || self.claims.iter().any(|claim| claim.xid == xid && !claim.holds)
+        self.rows.iter().any(|wait| wait.0 == xid)
+            || self.claims.iter().any(|claim| claim.xid == xid && !claim.holds)
+            || self.locks.iter().any(|lock| lock.who == xid && !lock.holds)
+    }
+
+    /// Asks for an advisory lock. It is there once `waits` is false for who wants it, and the result is who that is.
+    pub fn lock(&mut self, new: Lock) -> Result<u64, Error> {
+        let who = new.who;
+        let is_same = |own: &&mut Lock| (own.session, own.number, own.stays) == (new.session, new.number, new.stays);
+        if let Some(own) = self.locks.iter_mut().find(is_same) {
+            own.times += 1;
+        } else if self.locks.len() == MOST_LOCKS {
+            let hint = format!("There can be {MOST_LOCKS} of them at once.");
+            return Err(Error::new("53200", "too many advisory locks").hint(hint));
+        } else {
+            self.locks.push(new);
+            self.hand_on();
+        }
+        Ok(who)
+    }
+
+    /// Whether no other session has the lock with this number
+    pub fn is_free(&self, number: i64, session: u64) -> bool {
+        !self.locks.iter().any(|lock| lock.number == number && lock.holds && lock.session != session)
+    }
+
+    /// Gives back a lock that stays, once, and says whether somebody can go on now. `None` if the session doesn't have it.
+    pub fn unlock(&mut self, number: i64, session: u64) -> Option<bool> {
+        let is_it = |lock: &Lock| (lock.number, lock.session, lock.stays) == (number, session, true);
+        let at = self.locks.iter().position(is_it)?;
+        self.locks[at].times -= 1;
+        if self.locks[at].times > 0 {
+            return Some(false);
+        }
+        self.locks.remove(at);
+        Some(self.hand_on())
+    }
+
+    /// Gives back all locks of a session that stay, or those that its transaction has asked for since it had so many. It
+    /// doesn't wait for one any more either. The result is whether somebody can go on now.
+    pub fn unlock_all(&mut self, session: u64, stays: bool, since: u64) -> bool {
+        self.locks.retain(|lock| lock.session != session || lock.holds && (lock.stays != stays || lock.place < since));
+        self.hand_on()
+    }
+
+    /// Lets each session have the lock that it waits for if no other one has that, and says whether there was one.
+    fn hand_on(&mut self) -> bool {
+        let mut any = false;
+        for at in 0..self.locks.len() {
+            let Lock { number, session, holds, .. } = self.locks[at];
+            if !holds && self.is_free(number, session) {
+                self.locks[at].holds = true;
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Says which transaction a session has now. Whoever waits for one of its locks waits for that one.
+    pub fn begin(&mut self, session: u64, xid: u64) {
+        self.locks.iter_mut().filter(|lock| lock.session == session).for_each(|lock| lock.who = xid);
     }
 
     /// Forgets a transaction that has ended, and says whether somebody can go on now.
     pub fn end(&mut self, xid: u64) -> bool {
+        self.locks.iter_mut().filter(|lock| lock.who == xid).for_each(|lock| lock.who = !lock.session);
         self.left.retain(|(other, _)| *other != xid);
         self.free(xid, 0)
     }
@@ -141,7 +231,11 @@ impl Tables {
     fn all_waits(&self) -> Vec<(u64, u64)> {
         let waiting = (0..self.claims.len()).filter(|at| !self.claims[*at].holds);
         let for_tables = waiting.flat_map(|at| self.before(at).map(move |other| (self.claims[at].xid, other)));
-        self.rows.iter().copied().chain(for_tables).collect()
+        let for_locks = self.locks.iter().filter(|lock| !lock.holds).flat_map(|lock| {
+            let holders = self.locks.iter().filter(|other| other.holds && other.number == lock.number);
+            holders.map(|other| (lock.who, other.who))
+        });
+        self.rows.iter().copied().chain(for_tables).chain(for_locks).collect()
     }
 }
 
@@ -223,6 +317,60 @@ mod tests {
         assert!(!tables.end(2));
         assert!(tables.end(1) && !tables.is_left(6));
         assert_eq!(waiting(&tables), []);
+    }
+
+    /// Asks for a lock as a session that has no transaction, and says whether it has to wait.
+    fn waits_for(tables: &mut Tables, session: u64, number: i64, stays: bool, place: u64) -> bool {
+        let who = tables.lock(Lock::new(number, stays, session, None, place)).unwrap();
+        tables.waits(who)
+    }
+
+    #[test]
+    fn an_advisory_lock_goes_to_whoever_came_first() {
+        let mut tables = Tables::default();
+        assert!(!waits_for(&mut tables, 1, 7, true, 0) && !waits_for(&mut tables, 1, 7, true, 1));
+        // The session has it, so it can have it for its transaction too.
+        assert!(!waits_for(&mut tables, 1, 7, false, 2) && !tables.is_free(7, 2) && tables.is_free(7, 1));
+        assert!(waits_for(&mut tables, 2, 7, true, 0) && waits_for(&mut tables, 3, 7, false, 0));
+        // It was taken twice, and the one of the transaction is still there after that.
+        assert_eq!([(); 3].map(|()| tables.unlock(7, 1)), [Some(false), Some(false), None]);
+        assert!(tables.waits(!2) && tables.unlock_all(1, false, 2));
+        assert!(!tables.waits(!2) && tables.waits(!3));
+        // Whoever gives up doesn't stand in the way of the next one.
+        assert!(!tables.unlock_all(3, false, 0));
+        assert!(waits_for(&mut tables, 1, 7, false, 0));
+        assert!(tables.unlock_all(2, true, 0));
+        assert!(!tables.waits(!1) && tables.unlock(7, 1).is_none());
+        tables.unlock_all(1, false, 1);
+        assert!(!tables.is_free(7, 2), "it is from before");
+        tables.unlock_all(1, false, 0);
+        assert!(tables.locks.is_empty());
+    }
+
+    #[test]
+    fn there_is_a_limit_for_advisory_locks() {
+        let mut tables = Tables::default();
+        for number in 0..MOST_LOCKS as i64 {
+            tables.locks.push(Lock::new(number, true, 1, None, 0));
+        }
+        assert_eq!(tables.lock(Lock::new(-1, true, 1, None, 0)).unwrap_err().code, "53200");
+        assert!(tables.lock(Lock::new(0, true, 1, None, 0)).is_ok(), "this one is there already");
+    }
+
+    #[test]
+    fn a_circle_can_go_through_an_advisory_lock() {
+        let mut tables = Tables::default();
+        assert!(!waits_for(&mut tables, 1, 7, true, 0) && !waits_for(&mut tables, 2, 8, true, 0));
+        // The first session has a transaction now, and that one waits for the second.
+        tables.begin(1, 5);
+        tables.wait_for(5, 6);
+        tables.begin(2, 6);
+        assert!(!tables.is_stuck(5));
+        let who = tables.lock(Lock::new(7, false, 2, Some(6), 1)).unwrap();
+        assert!(tables.is_stuck(who) && tables.is_stuck(5) && !tables.let_pass());
+        // A transaction that ends takes none of the locks that stay along.
+        assert!(tables.end(6));
+        assert!(!tables.is_free(8, 1) && !tables.is_stuck(5));
     }
 
     #[test]

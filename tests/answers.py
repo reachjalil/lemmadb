@@ -43,8 +43,9 @@ def same_answer(step, theirs, ours):
 
 
 def is_about_a_row(error):
-    """Also `cannot convert infinity to bigint`, whose code is otherwise for what a database doesn't have"""
-    return error["C"] in ROW_ERRORS or error["M"].startswith("cannot convert ")
+    """Also `cannot convert infinity to bigint`, whose code is otherwise for what a database doesn't have, and what
+    decode says of a text"""
+    return error["C"] in ROW_ERRORS or error["M"].startswith(("cannot convert ", "invalid symbol "))
 
 
 def unsigned(row, columns):

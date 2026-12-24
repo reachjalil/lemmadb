@@ -180,7 +180,7 @@ From the first byte of the frame to its last, they say:
 | `04 07 00 00 00 00 00 00 00` | The first is the whole number 7, |
 | `09 04 6c 61 6d 70` | and the second is a string of 4 bytes, `lamp` |
 
-Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Table 0 is the catalog, which you can read with `SELECT * FROM lemma_schema`. It has a row for each table, each index and each sequence, with the statement that makes it. Only an index of a `PRIMARY KEY` or a `UNIQUE` has none, since the statement of its table makes it too. Table 1 has the counters: one for each sequence, and one for each `serial` and identity column, whose sequence has no row in the catalog.
+Tables 0 and 1 belong to LemmaDB itself, and a new database begins with them. Table 0 is the catalog, which you can read with `SELECT * FROM lemma_schema`. It has a row for each table, each index, each sequence and each view, with the statement that makes it. Only an index of a `PRIMARY KEY` or a `UNIQUE` has none, since the statement of its table makes it too. Table 1 has the counters: one for each sequence, and one for each `serial` and identity column, whose sequence has no row in the catalog. A view has a table of the engine too, which stays empty. For a version of LemmaDB that knows no views, it is a table that it can't read, and it opens all the others.
 
 ## The log gets shorter
 
@@ -203,6 +203,9 @@ The engine knows only true and false, whole numbers and strings of bytes, and it
 | `text`, `varchar`, `name`, `bytea` | Its bytes |
 | `char(n)` | Its bytes without the blanks at the end, which come back where a value is shown. A `bpchar` without a length keeps them, and no comparison looks at them |
 | `uuid` | Its 16 bytes |
+| `jsonb` | Bytes: what kind of value it is, and then the value, or how many entries it has and each of them in the same way. How many digits its numbers have behind the point comes last, and no comparison looks at it |
+| `json` | Its bytes, as they came |
 | `date` | Days since the beginning of 2000 |
+| `time` | Microseconds since midnight |
 | `timestamp`, `timestamptz` | Microseconds since the beginning of 2000 |
 | `interval` | Bytes: how many microseconds it has if a month has 30 days and a day 24 hours, then its months and its days. No comparison looks at these two |

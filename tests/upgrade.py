@@ -29,11 +29,16 @@ from servers import ROOT, LemmaDB, lemmadb_program
 
 LOGS = ROOT / "crates/lemmadb/tests/logs"
 # How the codes begin with which an earlier version refuses what it doesn't know, or reads otherwise: by name, as a mistake
-# in the words, names or types of the statement, as a wrong value of a setting, or as a parameter with too few bytes for
-# its type. The codes for what is wrong with a row aren't here.
-UNKNOWN = ("08P01", "0A", "22023", "25001", "42")
-# This version refuses a parameter that stands for two types, as PostgreSQL does. 0.2.0 took the first one for both.
-REFUSED = "42P08"
+# in the words, names or types of the statement, as a date in a form that it can't read, as a wrong value of a setting, or as
+# a parameter with too few bytes for its type. The codes for what is wrong with a row aren't here.
+UNKNOWN = ("08P01", "0A", "22007", "22023", "25001", "42")
+# What this version refuses, as PostgreSQL does, and 0.2.0 took: a parameter that stands for two types, and a fixed value
+# that can't be worked out, also if no row needs it.
+REFUSED = ("22", "42P08")
+# A statement with one of these words can take a number of a sequence, and keeps it if it fails while it runs. Two versions
+# can find the same mistake before and after that, or only one of them finds any. The next rows have other numbers then.
+COUNTS = ("INSERT", "EXECUTE", "nextval", "DEFAULT")
+WHILE_IT_RUNS = ("0A", "22")
 UNREADABLE = "can't be read by this version of LemmaDB"
 
 
@@ -83,8 +88,12 @@ def without_words(answers):
     return [replace(one, error=one.error and {"C": one.error["C"], "M": ""}) for one in answers]
 
 
+def agree(step, old, new):
+    return same(step, without_words(old), without_words(new))
+
+
 def compare(step, old, new, when):
-    if not same(step, without_words(old), without_words(new)):
+    if not agree(step, old, new):
         said = f"the old one says\n{text(old)}\nthis one says\n{text(new)}"
         sys.exit(f"{when}: {step.sql} {step.params or ''}\n{said}")
 
@@ -110,7 +119,7 @@ def play(seed, old, new):
     """One round, and how many answers were compared in it"""
     # There is one crash here, in the middle. Any other in the script only ends its transaction.
     steps = [Step("ROLLBACK") if step.crash else step for step in Writer(random.Random(seed)).script(80)]
-    half, newer, compared = len(steps) // 2, [], 0
+    half, newer, compared, counted = len(steps) // 2, [], 0, False
     shutil.rmtree(old.data, ignore_errors=True)
     old.kill()
     old.start()
@@ -128,10 +137,13 @@ def play(seed, old, new):
             new.ask(Step("SELECT 1 / 0"))  # If a transaction is open, it has failed in the old one, and has to here too.
         else:
             answers = new.ask(step)
-            if answers[-1].outcome == REFUSED:
+            refused = answers[-1].outcome.startswith(REFUSED) and answers[-1].outcome != one[-1].outcome
+            if refused or counted and not agree(step, one, answers):
                 break  # From here on they can have other rows.
             compare(step, one, answers, f"Seed {seed}, after a start with the old log")
             compared += 1
+        if one[-1].outcome.startswith(WHILE_IT_RUNS) and any(word in step.sql for word in COUNTS):
+            counted = True  # One of them can have counted further than the other.
     content = new.content()
     old.go_on_with(new.files())
     compare_content(old.content(), content, f"Seed {seed}, as the old one opens the folder of this one")

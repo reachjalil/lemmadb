@@ -60,29 +60,33 @@ jobs:
           sudo apt-get install -y postgresql-18
       - run: ./check postgres
 
+  # Here the program is built as release.yml builds the one for people to download.
   program:
     if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$CARGO_BUILD_TARGET"
       - name: Kill it a hundred times
         run: LEMMADB_ROUNDS=100 cargo test --release --package lemmadb --test crash --test databases
       - name: Cut its power, on a simulated disk
         run: |
           command -v strace || sudo apt-get install -y strace
           cargo build --release --package lemmadb
-          python3 tests/power.py target/release/lemmadb
-          python3 tests/power_databases.py target/release/lemmadb
+          python3 tests/power.py "target/$CARGO_BUILD_TARGET/release/lemmadb"
+          python3 tests/power_databases.py "target/$CARGO_BUILD_TARGET/release/lemmadb"
       - name: Use it through real drivers
         run: |
           npm install --no-audit --no-fund --prefix tests/drivers/node-postgres
           python3 -m venv target/python
           target/python/bin/pip install --quiet --requirement tests/drivers/psycopg/requirements.txt
-          target/python/bin/python tests/drivers/run.py
+          env -u CARGO_BUILD_TARGET target/python/bin/python tests/drivers/run.py \
+            --program "target/$CARGO_BUILD_TARGET/release/lemmadb"
 
   # SQL statements that somebody else chose, and their script that asks them. It isn't ours, so nothing secret may ever be
   # here. Many of the statements are missed, and the job fails only if one that passed no longer does, or if one that

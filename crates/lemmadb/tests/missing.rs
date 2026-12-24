@@ -18,12 +18,24 @@ CREATE TABLE n (a regclass)
 CREATE TABLE n (a interval PRIMARY KEY)
 CREATE TABLE n (a interval day to second)
 CREATE TABLE n (a interval(3))
-CREATE TABLE n (a time)
+CREATE TABLE n (a timetz)
+CREATE TABLE n (a time with time zone)
 CREATE TABLE n (a timestamp(7))
 SELECT * FROM current_timestamp(3)
-SELECT * FROM generate_series(date '2026-01-01', date '2026-01-31', '1 day')
-CREATE TABLE n (a json)
-CREATE TABLE n (a jsonb)
+SELECT * FROM generate_series(now(), now(), '1 day', 'UTC')
+SELECT to_timestamp('2026', 'YYYY')
+SELECT make_date(year => 2026, month => 1, day => 2)
+SELECT make_timestamptz(2026, 1, 2, 3, 4, 5, 'UTC')
+CREATE TABLE n (a jsonb PRIMARY KEY)
+CREATE TABLE n (a int, b jsonb, UNIQUE (a, b))
+CREATE INDEX ON docs USING gin (j)
+CREATE INDEX ON docs ((j ->> 'a'))
+SELECT '{}'::jsonb @? '$.a'
+SELECT * FROM docs WHERE j @@ '$.a == 1'
+SELECT '$.a'::jsonpath
+SELECT * FROM json_table('[1]'::jsonb, '$[*]' COLUMNS (a int PATH '$'))
+SELECT j IS JSON FROM docs
+UPDATE docs SET j['a'] = '1'
 CREATE TABLE n (a numeric[] UNIQUE)
 CREATE TYPE mood AS ENUM ('fine')
 BEGIN ISOLATION LEVEL SERIALIZABLE
@@ -65,7 +77,41 @@ UPDATE t SET a = 1 WHERE a = setval('s', 1)
 UPDATE t SET a = nextval('s') WHERE a = currval('s')
 INSERT INTO t VALUES (1) RETURNING nextval('s')
 SELECT nextval(n) FROM (SELECT 's' AS n) AS x
-CREATE VIEW v AS SELECT 1
+SELECT pg_advisory_lock(1, 2)
+SELECT pg_try_advisory_xact_lock(1, 2)
+SELECT a FROM t WHERE pg_try_advisory_lock(a)
+SELECT pg_advisory_lock(a) FROM t ORDER BY a
+SELECT DISTINCT pg_try_advisory_lock(a) FROM t
+SELECT count(pg_try_advisory_lock(a)) FROM t
+SELECT (SELECT pg_try_advisory_lock(1))
+SELECT pg_advisory_unlock(1) UNION SELECT true
+SELECT * FROM pg_advisory_lock(1)
+VALUES (pg_try_advisory_lock(1))
+INSERT INTO t SELECT 1 WHERE pg_try_advisory_lock(1)
+INSERT INTO t SELECT length(pg_advisory_lock(1)::text)
+INSERT INTO t VALUES (1) RETURNING pg_try_advisory_lock(a)
+CREATE TABLE n AS SELECT pg_try_advisory_lock(1)
+SELECT pg_advisory_lock(1), pg_try_advisory_lock(1)
+SELECT pg_advisory_lock(1), clock_timestamp()
+SELECT pg_advisory_lock(1), set_config('lock_timeout', '1s', false)
+SELECT pg_typeof(pg_try_advisory_lock(1))
+CREATE VIEW n AS SELECT pg_try_advisory_lock(1)
+CREATE TEMP VIEW n AS SELECT 1
+CREATE MATERIALIZED VIEW n AS SELECT 1
+CREATE RECURSIVE VIEW n (a) AS SELECT 1
+CREATE VIEW n WITH (security_barrier = true) AS SELECT 1
+CREATE VIEW n AS SELECT a FROM t WITH CHECK OPTION
+CREATE VIEW n AS SELECT last_value FROM s
+CREATE VIEW n AS SELECT nextval('s')
+CREATE VIEW n AS SELECT 't'::regclass
+CREATE VIEW n AS SELECT to_jsonb(t) FROM t
+CREATE VIEW n AS SELECT (SELECT json_agg(x) FROM t AS x)
+ALTER VIEW v SET (security_barrier = true)
+ALTER VIEW v ALTER COLUMN a SET DEFAULT 1
+ALTER TABLE v ADD COLUMN b int
+INSERT INTO v VALUES (1)
+UPDATE v SET a = 1
+DELETE FROM v
 CREATE DATABASE d
 ALTER DATABASE d OWNER TO me
 ALTER DATABASE d SET work_mem = '64MB'
@@ -97,7 +143,6 @@ SELECT (WITH s AS (SELECT t.a) SELECT a FROM s) FROM t
 SELECT row_number() OVER () FROM t
 SELECT count(*) FROM t GROUP BY ()
 SELECT t.ctid FROM t
-SELECT * FROM generate_series(1, 2) AS (a int)
 SELECT generate_series(1, 2)
 SELECT unnest('{1}'::int[]) + 1 FROM t
 SELECT width_bucket(5, '{1,3}'::int[])
@@ -112,6 +157,14 @@ SELECT random(1, 2.5)
 SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END
 SELECT nullif(random(), 1)
 SELECT json_object('a': 1)
+SELECT json('1')
+SELECT json_value(j, '$.a') FROM docs
+SELECT json_arrayagg(a) FROM t
+SELECT json_object_agg(DISTINCT a, a) FROM t
+SELECT json_agg(DISTINCT t) FROM t
+SELECT to_json(t.*) FROM t
+SELECT array_to_json('{1}'::int[], true)
+SELECT to_json(e) FROM t LEFT JOIN exact e ON e.b = t.a
 INSERT INTO u VALUES (1) ON CONFLICT ((a)) DO NOTHING
 INSERT INTO u VALUES (1) ON CONFLICT (a int4_ops) DO NOTHING
 UPDATE t SET a = 1 RETURNING old.a, new.a
@@ -129,7 +182,7 @@ fn what_is_missing_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
     me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY); CREATE TABLE exact (a numeric, b int)")
         .unwrap();
-    me.run("CREATE SEQUENCE s").unwrap();
+    me.run("CREATE SEQUENCE s; CREATE TABLE docs (j jsonb); CREATE VIEW v AS SELECT a FROM t").unwrap();
     for sql in MISSING.trim().lines() {
         let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");
@@ -142,7 +195,8 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn a_missing_function_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
-    for call in ["crc32('a')", "to_char(now(), 'YYYY')", "json_agg(1)", "json_agg(DISTINCT 1)", "factorial(5)"] {
+    let calls = ["crc32('a')", "to_char(now(), 'YYYY')", "any_value(1)", "any_value(DISTINCT 1)", "factorial(5)"];
+    for call in calls.into_iter().chain(["jsonb_path_query('{}', '$.a')", "pg_advisory_lock_shared(1)"]) {
         let error = me.run(&format!("SELECT {call}")).err().unwrap_or_else(|| panic!("{call} is taken now"));
         let name = call.split('(').next().unwrap();
         assert_eq!(error.to_string(), format!("ERROR 0A000: the function {name} is not supported by LemmaDB yet"));

@@ -84,6 +84,22 @@ SELECT height BETWEEN 1 AND 'high' FROM tree;
 SELECT id FROM tree LIMIT height;
 SELECT id FROM tree LIMIT kind;
 
+-- An error about a literal with its type points to the literal, however the type is written.
+SELECT coalesce(1, date '2026-12-23');
+SELECT coalesce(1, CAST('2026-12-23' AS date)), 2;
+SELECT coalesce(1, '2026-12-23'::date), 2;
+SELECT ARRAY[1, interval '1' day];
+SELECT 1 UNION SELECT CAST(NULL AS uuid);
+SELECT coalesce('x'::text, CAST(1 AS bigint));
+INSERT INTO tree VALUES (4, 'fir', timestamp '2026-12-23 10:00');
+
+-- A name that PostgreSQL would need quotes for has them in the detail too.
+CREATE TABLE odd ("time" int, "My" int, plain int, PRIMARY KEY ("My", plain), UNIQUE ("time"));
+INSERT INTO odd VALUES (1, 1, 1);
+INSERT INTO odd VALUES (1, 2, 1);
+INSERT INTO odd VALUES (2, 1, 1);
+DROP TABLE odd;
+
 -- A function is looked for before anything else is said of the call.
 SELECT no_such_function(1);
 SELECT no_such_function(DISTINCT kind) FROM tree;

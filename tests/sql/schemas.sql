@@ -68,6 +68,8 @@ DROP INDEX public.nothing;
 CREATE TABLE public.t (a int);
 INSERT INTO public.t (x) VALUES (1);
 SELECT 1 FROM public.pg_class;
+SELECT 1 FROM pg_catalog.t;
+SELECT id FROM t JOIN information_schema.u USING (id);
 
 -- Types
 SELECT 1::pg_catalog.int4, '1'::"pg_catalog"."varchar"(3), pg_catalog.int8 '1';
@@ -158,6 +160,8 @@ CREATE SEQUENCE s;
 CREATE TABLE "Two words" (id serial, a int DEFAULT nextval('s'), CHECK (a > 0));
 CREATE SEQUENCE owned OWNED BY "Two words".a;
 CREATE INDEX i ON "Two words" (a);
+CREATE VIEW seen AS SELECT a FROM "Two words";
+CREATE VIEW "All seen" AS SELECT count(*) FROM seen;
 INSERT INTO "Two words" DEFAULT VALUES;
 DROP SCHEMA public;
 DROP SCHEMA IF EXISTS nosuch, public RESTRICT;

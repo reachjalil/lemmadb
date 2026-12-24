@@ -509,6 +509,25 @@ fn a_savepoint_waits_for_nothing() {
     later((CHANGE, &behind, "ROLLBACK TO a; SELECT v FROM t WHERE id = 1"), "11");
 }
 
+/// An advisory lock tells nothing of what is in the log. A transaction gives back its own ones once the disk has it.
+#[test]
+fn an_advisory_lock_waits_only_for_whoever_has_it() {
+    at_once((CHANGE, "", "SELECT pg_advisory_lock(7)"), "");
+    at_once((CHANGE, "", "SELECT pg_try_advisory_lock(id) FROM t"), "t t t");
+    at_once((CHANGE, "SELECT pg_advisory_lock(7)", "SELECT pg_advisory_unlock(7)"), "t");
+    at_once((CHANGE, "BEGIN; SELECT pg_advisory_xact_lock(7)", "COMMIT"), "COMMIT");
+    at_once((CHANGE, WROTE, "SELECT pg_advisory_xact_lock(7)"), "");
+    let locked = "SELECT pg_advisory_xact_lock(7); UPDATE t SET v = 11 WHERE id = 1";
+    at_once((locked, "", "SELECT pg_try_advisory_lock(7)"), "f");
+    later((locked, "", "SELECT pg_advisory_lock(7); COMMIT; SELECT v FROM t WHERE id = 1"), "11");
+    let (held, mut me) = beside((CHANGE, "SELECT pg_advisory_lock(7)", ""));
+    let mut other = Session::new(&held.db);
+    let mut asked = other.ask("SELECT pg_advisory_lock(7)");
+    assert!(asked.waits());
+    assert_eq!(me.now("SELECT pg_advisory_unlock(7)"), "t");
+    assert_eq!(other.hear(asked), "");
+}
+
 /// ALTER TABLE and TRUNCATE put a new definition in the place of the old one, and often a new table of the engine.
 #[test]
 fn a_changed_table_is_seen_once_the_change_is_durable() {
@@ -528,6 +547,24 @@ fn a_changed_table_is_seen_once_the_change_is_durable() {
     // So does a name that is free again.
     later(("DROP TABLE numbered", "BEGIN", "CREATE TABLE numbered AS SELECT 1"), "SELECT 1");
     later(("DROP TABLE numbered", "BEGIN", "CREATE TABLE numbered (id int)"), "CREATE TABLE");
+}
+
+/// An error about a table can tell of a view that somebody has just made.
+#[test]
+fn a_view_is_seen_once_it_is_durable() {
+    let (make, wrote) = ("CREATE VIEW o AS SELECT v FROM t WHERE v > 10", "BEGIN; INSERT INTO numbered (v) VALUES (1)");
+    at_once((make, "", "SELECT * FROM o"), "42P01");
+    later((make, wrote, "SELECT * FROM o ORDER BY v"), "20 30");
+    later((make, "BEGIN", "DROP TABLE t"), "2BP01");
+    later((make, "BEGIN", "ALTER TABLE t ALTER v TYPE bigint"), "0A000");
+    let made = format!("BEGIN; {make}; COMMIT");
+    let changed = "CREATE OR REPLACE VIEW o AS SELECT 7 AS v";
+    at_once((changed, &made, "SELECT * FROM o ORDER BY v"), "20 30");
+    later((changed, &format!("{made}; {wrote}"), "SELECT * FROM o"), "7");
+    at_once((CHANGE, &made, "SELECT * FROM o ORDER BY v"), "20 30");
+    later((CHANGE, &format!("{made}; {WROTE}"), "SELECT * FROM o ORDER BY v"), "11 20 31");
+    at_once(("DROP VIEW o", &made, "SELECT * FROM o ORDER BY v"), "20 30");
+    later(("DROP VIEW o", &format!("{made}; BEGIN"), "DROP TABLE t"), "DROP TABLE");
 }
 
 /// A session keeps the definitions that it has looked up. One that it reads while the change is on its way to the disk is

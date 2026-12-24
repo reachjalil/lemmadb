@@ -32,7 +32,7 @@ jobs:
         check: >-
           ${{ fromJSON(inputs.checks || '["theorems", "theorems-again", "sources", "generated", "host", "histories",
           "faults", "agree", "agree-parts", "postgres", "postgres-operators", "postgres-locks", "tests", "crashes",
-          "sql-scripts", "sql-random", "corpus", "protocol"]') }}
+          "power-blocks", "sql-scripts", "sql-random", "corpus", "protocol"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

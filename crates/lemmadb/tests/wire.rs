@@ -906,6 +906,36 @@ fn a_statement_that_waits_can_be_stopped() {
     assert_eq!(client.query("UPDATE held SET n = 2 WHERE n = 1"), ["C UPDATE 1", "Z I"]);
 }
 
+/// Tools that change a schema wait like this for each other. A function that has nothing to say gives a value that is
+/// empty, but no NULL, and has a type of its own.
+#[test]
+fn a_wait_for_an_advisory_lock_ends_with_a_cancel_or_with_the_client_that_has_it() {
+    let address = server();
+    let mut holder = Client::connect(address);
+    let ask = [
+        parse("", "SELECT pg_advisory_lock($1), pg_advisory_xact_lock($2)", &[]),
+        describe(b'S', ""),
+        bind("", "", &[], &[Some(b"7"), Some(b"8")], &[]),
+        execute("", 0),
+        bind("", "", &[], &[Some(b"7"), None], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    let types = ["1", "t 20 20", "T pg_advisory_lock:2278 pg_advisory_xact_lock:2278"];
+    let answers = ["2", "D |", "C SELECT 1", "2", "D |NULL", "C SELECT 1", "Z I"];
+    assert_eq!(holder.ask(&ask), [&types[..], &answers].concat());
+    let (mut client, request) = cancelable(address);
+    client.send(&query("BEGIN; SELECT pg_advisory_xact_lock(8)"));
+    assert_eq!(client.answers()[2..], ["D ", "C SELECT 1", "Z T"], "it was only for the statement");
+    client.send(&[run("SELECT pg_advisory_xact_lock(7)", &[]), sync()].concat());
+    assert_eq!(canceled(&mut client, address, &request), ["1", "2", CANCELED[0], "Z E"]);
+    client.query("ROLLBACK");
+    client.send(&[run("SELECT pg_advisory_lock(7)", &[]), sync()].concat());
+    thread::sleep(Duration::from_millis(50));
+    drop(holder);
+    assert_eq!(client.answers(), ["1", "2", "D ", "C SELECT 1", "Z I"]);
+}
+
 #[test]
 fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
     let address = server();
@@ -1160,11 +1190,11 @@ fn a_timestamp_says_how_many_digits_of_a_second_it_has() {
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C INSERT 0 1", "Z I"]].concat());
 }
 
-/// psycopg sends such a type for a time of day.
+/// psycopg sends such a type for a time of day with a zone.
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
     let mut client = Client::connect(server());
-    for (oid, name) in [(1083, "time"), (3802, "jsonb"), (600, "with OID 600")] {
+    for (oid, name) in [(1266, "timetz"), (600, "with OID 600")] {
         let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
         assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
     }
@@ -1739,13 +1769,15 @@ fn lemmadb_survives_huge_statements() {
 #[test]
 fn lemmadb_limits_what_a_client_keeps() {
     let mut client = Client::connect(server());
-    let statements: Vec<_> = (0..1001).map(|i| parse(&format!("s{i}"), "SELECT 1", &[])).collect();
-    let answers = client.ask(&[statements.concat(), sync()]);
-    assert_eq!(answers.len(), 1002);
-    assert_eq!(answers[1000], "E ERROR 53400 too many prepared statements");
-    let portals: Vec<_> = (0..1001).map(|i| bind(&format!("p{i}"), "s1", &[], &[], &[])).collect();
-    let answers = client.ask(&[portals.concat(), sync()]);
-    assert_eq!(answers[1000], "E ERROR 53400 too many portals");
+    // The one without a name has a place beside them, since drivers send most queries as that one.
+    let mut fill = |one: &dyn Fn(&str) -> Vec<u8>, refused: &str| {
+        let unnamed = || run("SELECT 1", &[]);
+        let named: Vec<_> = (0..1000).map(|i| one(&format!("n{i}"))).collect();
+        let answers = client.ask(&[unnamed(), named.concat(), unnamed(), one("more"), sync()]);
+        assert_eq!(answers[1004..], ["1", "2", "D 1", "C SELECT 1", refused, "Z I"]);
+    };
+    fill(&|name| parse(name, "SELECT 1", &[]), "E ERROR 53400 too many prepared statements");
+    fill(&|name| bind(name, "n1", &[], &[], &[]), "E ERROR 53400 too many portals");
     assert_eq!(client.query("SELECT 1"), ["T ?column?:23", "D 1", "C SELECT 1", "Z I"]);
 
     // The texts of the statements and the parameters of the portals have one limit together.
@@ -1765,6 +1797,21 @@ fn lemmadb_limits_what_a_client_keeps() {
     let closed = [bind("d", "long", &[], &[], &[]), close(b'S', "long")].concat();
     assert_eq!(client.ask(&[closed, again.concat()]), ["2", "3", "2", refused, "Z I"]);
     assert_eq!(client.ask(&again), ["2", "1", "Z I"]);
+
+    // A PREPARE counts with what its statement has in SQL. Two of these fill what the comments leave.
+    let mut client = Client::connect(server());
+    let half = (32 << 20) - small;
+    assert_eq!(client.ask(&[comment("one", half), comment("two", half), sync()]), ["1", "1", "Z I"]);
+    let prepare = |name: &str| query(&format!("PREPARE {name} AS SELECT '{}'", &large[..small]));
+    for (sent, answer) in [
+        (prepare("a"), "C PREPARE"),
+        (prepare("b"), "C PREPARE"),
+        (prepare("c"), refused),
+        (query("DEALLOCATE a"), "C DEALLOCATE"),
+        (prepare("c"), "C PREPARE"),
+    ] {
+        assert_eq!(client.ask(&[sent]), [answer, "Z I"]);
+    }
 }
 
 #[test]

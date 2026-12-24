@@ -7,7 +7,9 @@
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{Counter, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
-use super::eval::{Exp, Op, internal, is_null, is_true};
+use super::eval::{Exp, Op, internal, is_null, is_setting, is_true};
+use super::locks::Locks;
+use super::print::quoted_name;
 use super::select::{self, Condition, Query, columns_of, labelled, outputs, passes, under};
 use super::sequence::{Asked, Phase};
 use super::subquery::{Queries, Stage, Sub};
@@ -20,12 +22,30 @@ use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
 use lemmadb_core::lemma_wal::MAX_PAYLOAD;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Instant;
 
 pub type Row = Vec<Value>;
+
+/// Sorts a list as its own `sort_by` does. The compiler makes that one anew for each type and each order, 5 to 20 kB
+/// every time. Here it sorts places, so that it is there once.
+pub fn sort<T>(list: &mut Vec<T>, order: impl Fn(&T, &T) -> Ordering) {
+    let mut places: Vec<usize> = (0..list.len()).collect();
+    let by_place: &dyn Fn(&usize, &usize) -> Ordering = &|one, other| order(&list[*one], &list[*other]);
+    places.sort_by(by_place);
+    let mut old: Vec<Option<T>> = std::mem::take(list).into_iter().map(Some).collect();
+    list.extend(places.into_iter().filter_map(|place| old[place].take()));
+}
+
+/// Puts values for columns into the order of the table, in which most statements have them already.
+fn in_order(fills: &mut Vec<(usize, Exp)>) {
+    if !fills.is_sorted_by_key(|(column, _)| *column) {
+        sort(fills, |(one, _), (other, _)| one.cmp(other));
+    }
+}
 
 /// A transaction of the engine, and what its session has to know about it.
 #[derive(Clone)]
@@ -148,6 +168,7 @@ pub struct Work<'a> {
     pub notices: Vec<Error>,
     /// The sequences that it uses
     pub asked: Vec<Asked>,
+    pub locks: Locks,
     /// What EXPLAIN shows, if this is for one
     pub plan: RefCell<Option<Vec<String>>>,
     /// Its subqueries, with PostgreSQL's word for each
@@ -179,6 +200,11 @@ type Set = Vec<(usize, Exp)>;
 
 /// The columns of the answer, and what they show of each row
 type Returning = Option<(Vec<Column>, Vec<Exp>)>;
+
+/// A row that is written, if RETURNING asks for it. Otherwise it only counts, and there can be a million of them.
+fn shown(returning: &Returning, row: Row) -> Row {
+    if returning.is_some() { row } else { Row::new() }
+}
 
 pub struct Insert {
     rules: Rules,
@@ -288,7 +314,7 @@ fn only_keys(indexes: &[&Index], row: &[Value]) -> Row {
 
 /// `(a, b)=(1, x)`, for the detail of an error about a key
 pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -> String {
-    let names: Vec<String> = columns.iter().map(|column| table.columns[*column].name.to_string()).collect();
+    let names: Vec<String> = columns.iter().map(|column| quoted_name(&table.columns[*column].name.text)).collect();
     let show = |column: &usize| table.columns[*column].kind.print_in(&row[*column], style).unwrap_or("null".into());
     let values: Vec<String> = columns.iter().map(show).collect();
     format!("({})=({})", names.join(", "), values.join(", "))
@@ -361,6 +387,7 @@ impl<'a> Work<'a> {
             waited: false,
             notices: Vec::new(),
             asked: Vec::new(),
+            locks: Locks::default(),
             plan: RefCell::default(),
             subplans: RefCell::default(),
             queries: Queries::default(),
@@ -376,8 +403,11 @@ impl<'a> Work<'a> {
     /// The name to look for in the catalog. Nothing has the empty one, which stands for a name without a schema if the
     /// search_path leaves out `public`.
     pub fn sought<'n>(&self, name: &'n Name) -> &'n str {
-        let is_open = || self.context.settings.borrow().is_open();
-        if name.schema.is_some() || name.text == SCHEMA_NAME || is_open() { &name.text } else { "" }
+        let is_here = match name.schema.as_deref() {
+            None => name.text == SCHEMA_NAME || self.context.settings.borrow().is_open(),
+            Some(schema) => schema == "public",
+        };
+        if is_here { &name.text } else { "" }
     }
 
     /// How a message shows the name of a relation that something depends on
@@ -411,11 +441,28 @@ impl<'a> Work<'a> {
 
     /// Has to come before anything asks PostgreSQL's catalog.
     pub fn list(&mut self) -> Result<(), Error> {
+        if self.listing.is_some() {
+            return Ok(());
+        }
+        let view = self.transaction.view();
+        self.turn.read_definition(view);
+        let last = self.turn.definitions(view).filter(|_| !self.transaction.defines);
+        let known = self.kept().listing.clone().filter(|(at, _)| Some(*at) == last);
+        self.listing = known.map(|(_, listing)| listing);
         if self.listing.is_none() {
-            let view = self.transaction.view();
-            self.turn.read_definition(view);
-            let last = self.turn.definitions(view).filter(|_| !self.transaction.defines);
-            self.listing = Some(self.kept().listing(self.turn.view(), view.0, last)?);
+            let mut tables = self.kept().all(self.turn.view(), view.0)?;
+            // A view of the catalog asks for this again, and needs no row of it to say what its types are.
+            self.listing = Some(Arc::new(Listing::new(Vec::new())));
+            let settled = tables.iter_mut().try_for_each(|table| match self.settle_view(table) {
+                // An earlier version knows no views, and can have dropped what this one reads. The others are still there.
+                Err(error) if error.code.starts_with("42") => Ok(()),
+                settled => settled,
+            });
+            self.listing = None;
+            settled?;
+            let listing = Arc::new(Listing::new(tables));
+            self.kept().listing = last.map(|last| (last, listing.clone()));
+            self.listing = Some(listing);
         }
         Ok(())
     }
@@ -536,8 +583,8 @@ impl<'a> Work<'a> {
         })
     }
 
-    /// The table that a statement writes to
-    fn target(&mut self, name: &Name) -> Result<Rules, Error> {
+    /// The table that a statement writes to. `what` it does is only for an error.
+    fn target(&mut self, name: &Name, what: &str) -> Result<Rules, Error> {
         if name.text == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
@@ -545,6 +592,9 @@ impl<'a> Work<'a> {
         let table = if rows.is_empty() { self.table(name)? } else { self.kept().read(&rows)? };
         if table.sequence.is_some() {
             return Err(Error::new("42809", format!("cannot change sequence \"{}\"", name.text)));
+        }
+        if table.view.is_some() {
+            return Err(self.cannot_write(name, &table, what));
         }
         if rows.is_empty() {
             return Err(no_relation(name));
@@ -584,7 +634,7 @@ impl<'a> Work<'a> {
     }
 
     fn bind_insert(&mut self, insert: &ast::Insert) -> Result<Insert, Error> {
-        let rules = self.target(&insert.table)?;
+        let rules = self.target(&insert.table, "insert into")?;
         let (table, alias) = (&rules.table, insert.alias.as_ref());
         let mut targets = Vec::new();
         for name in &insert.columns {
@@ -645,21 +695,41 @@ impl<'a> Work<'a> {
         for column in (0..table.columns.len()).filter(|column| !targets.contains(column)) {
             fills.push((column, self.default(table, column)?));
         }
-        fills.sort_by_key(|(column, _)| *column);
+        in_order(&mut fills);
         if let Supply::Values(sets) = &mut rows
             && let [only] = &mut sets[..]
         {
             // Of several rows PostgreSQL makes a list first, which has the order of the text.
             only.append(&mut fills);
-            only.sort_by_key(|(column, _)| *column);
+            in_order(only);
         }
-        let conflict =
+        let mut conflict =
             insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, alias, conflict)).transpose()?;
         let returning = self.bind_returning(table, alias, &insert.returning)?;
         let update = conflict.iter().filter_map(|conflict| conflict.update.as_ref());
         let update = update.flat_map(|(set, filter)| values(set).chain(filter));
         let asks = asks(update.chain(returning.iter().flat_map(|(_, items)| items)))?;
+        self.work_out(&mut fills)?;
+        if let Some(Conflict { update: Some((set, _)), .. }) = &mut conflict {
+            self.work_out(set)?;
+        }
+        if let Supply::Values(sets) = &mut rows {
+            sets.iter_mut().try_for_each(|set| self.work_out(set))?;
+        }
         Ok(Insert { rows, fills, conflict, returning, asks, rules })
+    }
+
+    /// Works out what is the same for each row before there is one, as PostgreSQL does. So if a value doesn't fit, that
+    /// is the error, whatever else is wrong with the rows, and no sequence has counted for it.
+    fn work_out(&self, set: &mut Set) -> Result<(), Error> {
+        self.limits.check()?;
+        let is_known = |exp: &Exp| matches!(exp, Exp::Call(..)) && exp.is_fixed() && !exp.has(&is_setting);
+        // Without values the statement is only prepared.
+        let is_run = self.context.values.is_some();
+        for (_, exp) in set.iter_mut().filter(|(_, exp)| is_run && is_known(exp)) {
+            *exp = Exp::value(exp.eval(&[], self)?);
+        }
+        Ok(())
     }
 
     /// One row of VALUES. `defaults` has those that a row before has asked for.
@@ -749,7 +819,7 @@ impl<'a> Work<'a> {
             };
             all.push((column, fill));
         }
-        all.sort_by_key(|(column, _)| *column);
+        in_order(&mut all);
         Ok(all)
     }
 
@@ -761,7 +831,7 @@ impl<'a> Work<'a> {
         filter: &Option<Expr>,
         returning: &[Item],
     ) -> Result<Change, Error> {
-        let rules = self.target(name)?;
+        let rules = self.target(name, if set.is_some() { "update" } else { "delete from" })?;
         let table = &rules.table;
         let sources = [source(table, alias.as_ref(), 0)];
         let mut binder = Binder::new(&sources, self, "WHERE");
@@ -771,10 +841,11 @@ impl<'a> Work<'a> {
         };
         let returning = self.bind_returning(table, alias.as_ref(), returning)?;
         // PostgreSQL finds a mistake in SET last.
-        let set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
+        let mut set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
         let filters = conditions.iter().map(|it| &it.exp);
         let new = set.iter().flat_map(values).chain(returning.iter().flat_map(|(_, items)| items));
         let asks = asks(filters.chain(new))?;
+        set.iter_mut().try_for_each(|set| self.work_out(set))?;
         let label = labelled(&table.name, &sources[0].name);
         Ok(Change { rules, label, conditions, set, returning, asks })
     }
@@ -793,6 +864,7 @@ impl<'a> Work<'a> {
     // ---- Work
 
     pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
+        self.check_locks(ready)?;
         if matches!(ready, Ready::CreateTableAs(..) | Ready::Other(_)) {
             self.turn.rest_on_all();
         }
@@ -843,6 +915,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
+            Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
             Ready::Other(Statement::CreateSchema(if_not_exists)) => self.create_schema(*if_not_exists),
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
@@ -863,13 +936,13 @@ impl<'a> Work<'a> {
         match ready {
             Ready::Query(query) => self.query(query).map(|_| ()),
             Ready::Change(change) => {
-                self.found(change)?;
+                _ = self.found(change)?;
                 let what = if change.set.is_some() { "Update" } else { "Delete" };
                 self.step(|| vec![format!("{what} on {}", change.label)]);
                 Ok(())
             }
             Ready::Insert(insert) => {
-                self.new_rows(insert)?;
+                _ = self.new_rows(insert)?;
                 match &insert.rows {
                     Supply::Values(rows) if rows.len() > 1 => {
                         self.step(|| vec!["Values Scan on \"*VALUES*\"".to_string()]);
@@ -891,28 +964,29 @@ impl<'a> Work<'a> {
     }
 
     /// The rows that an INSERT is about to write. If it has subqueries that use them, these are asked now.
-    fn new_rows<'i>(&mut self, insert: &'i Insert) -> Result<Vec<New<'i>>, Error> {
+    fn new_rows<'i>(&mut self, insert: &'i Insert) -> Result<Box<dyn Iterator<Item = New<'i>> + 'i>, Error> {
         if insert.conflict.as_ref().is_some_and(|conflict| conflict.is_lost) {
             let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
             return Err(Error::new("42P10", message));
         }
-        let mut rows: Vec<New> = match &insert.rows {
-            Supply::Values(rows) => rows.iter().map(|own| (&own[..], Vec::new(), None)).collect(),
-            Supply::Query(query) => self.query(query)?.into_iter().map(|row| (&[][..], row, None)).collect(),
+        let rows: Box<dyn Iterator<Item = New>> = match &insert.rows {
+            Supply::Values(rows) => Box::new(rows.iter().map(|own| (&own[..], Vec::new(), None))),
+            Supply::Query(query) => Box::new(self.query(query)?.into_iter().map(|row| (&[][..], row, None))),
         };
-        if insert.asks {
-            self.prepare(|work| {
-                for (own, source, ready) in &mut rows {
-                    work.limits.check()?;
-                    let row = work.filled(insert, own, source);
-                    // Another error waits until the turn of its row comes.
-                    _ = row.as_ref().map(|row| work.ask_for_insert(insert, row));
-                    *ready = Some(row);
-                }
-                Ok::<_, Error>(())
-            })?;
+        if !insert.asks {
+            return Ok(rows);
         }
-        Ok(rows)
+        let mut rows: Vec<New> = rows.collect();
+        self.prepare(|work| {
+            for (own, source, ready) in &mut rows {
+                work.limits.check()?;
+                let row = work.filled(insert, own, source);
+                // Another error waits until the turn of its row comes.
+                _ = row.as_ref().map(|row| work.ask_for_insert(insert, row));
+                *ready = Some(row);
+            }
+            Ok(Box::new(rows.into_iter()) as _)
+        })
     }
 
     fn insert(&mut self, insert: &Insert) -> Result<Answer, Error> {
@@ -923,7 +997,7 @@ impl<'a> Work<'a> {
                 Some(row) => self.numbered(own.iter().chain(&insert.fills), row?, &source)?,
                 None => self.filled(insert, own, &source)?,
             };
-            done.extend(self.insert_row(insert, row, &mut touched)?);
+            done.extend(self.insert_row(insert, row, &mut touched)?.map(|row| shown(&insert.returning, row)));
         }
         self.done(format!("INSERT 0 {}", done.len()), &insert.returning, done)
     }
@@ -995,7 +1069,9 @@ impl<'a> Work<'a> {
                 Outcome::Row(id) => {
                     self.wrote(size_in_log(&row))?;
                     self.check_keys(table, &row, None);
-                    touched.insert(id);
+                    if insert.conflict.is_some() {
+                        touched.insert(id);
+                    }
                     return Ok(Some(row));
                 }
                 // The key that ON CONFLICT names comes before all others. The engine may have met another one first, while
@@ -1125,11 +1201,11 @@ impl<'a> Work<'a> {
 
     /// The rows that an UPDATE or a DELETE is about. If it has subqueries that depend on them, these are asked now, and
     /// each row has the new one beside it that they have seen.
-    fn found(&mut self, change: &Change) -> Result<Vec<Found>, Error> {
+    fn found(&mut self, change: &Change) -> Result<Box<dyn Iterator<Item = Found>>, Error> {
         let conditions: Vec<&Condition> = change.conditions.iter().collect();
         let fetch = |work: &Self| work.fetch(&change.rules.table, &change.label, &conditions, 0, usize::MAX);
         if !change.asks {
-            return Ok(fetch(self)?.into_iter().map(|(id, row)| (id, row, None)).collect());
+            return Ok(Box::new(fetch(self)?.into_iter().map(|(id, row)| (id, row, None))));
         }
         let items = change.returning.as_ref().map_or(&[][..], |(_, items)| items);
         self.prepare(|work| {
@@ -1141,7 +1217,7 @@ impl<'a> Work<'a> {
                 _ = new.as_ref().map(|new| work.project(vec![copy_row(new)], items));
                 found.push((id, row, Some(new)));
             }
-            Ok(found)
+            Ok(Box::new(found.into_iter()) as _)
         })
     }
 
@@ -1149,7 +1225,7 @@ impl<'a> Work<'a> {
         let mut done = Vec::new();
         for found in self.found(change)? {
             self.limits.check()?;
-            done.extend(self.change_row(change, found)?);
+            done.extend(self.change_row(change, found)?.map(|row| shown(&change.returning, row)));
         }
         let what = if change.set.is_some() { "UPDATE" } else { "DELETE" };
         self.done(format!("{what} {}", done.len()), &change.returning, done)
@@ -1350,7 +1426,7 @@ pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
     let hidden = alias.map(|_| table.name.clone());
     let schema = if alias.is_none() { "public" } else { "" };
     let (key, columns) = (table.key().to_vec(), fields(columns_of(table), first));
-    Source { name, hidden, schema, key, columns }
+    Source { name, hidden, schema, key, columns, ..Source::default() }
 }
 
 /// The place of a column that a statement writes to

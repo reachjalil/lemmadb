@@ -77,3 +77,26 @@ INSERT INTO label (size, name) SELECT size, 'a' FROM raw;
 INSERT INTO label (size, name) SELECT size, name FROM raw WHERE size = 1 RETURNING *;
 INSERT INTO label (size, name) VALUES (100000, 'long');
 INSERT INTO label (size, name) VALUES (100000, 'long'), (1, 'a');
+
+-- What is the same for each row is worked out before there is one. So a value that doesn't fit is the error, whatever
+-- else is wrong with the rows, and a serial hasn't counted for it.
+INSERT INTO label (size, name) VALUES (2, 'b') RETURNING *;
+INSERT INTO label (size, name) VALUES (2, 'b'), (3, repeat('b', 4));
+INSERT INTO label (size) VALUES (1 / 0);
+INSERT INTO label (size, name) VALUES (2, 'c') RETURNING *;
+INSERT INTO book (id, title) VALUES (1, 'There already'), (8, left('Nana', 1 / 0));
+INSERT INTO book (id, title) VALUES (8, NULL), (8 / 0, 'Nana');
+INSERT INTO book (id, title) VALUES (1, 'There already') ON CONFLICT (id) DO UPDATE SET id = 1 / 0;
+INSERT INTO book (id, title) VALUES (8, 'Nana') ON CONFLICT (id) DO UPDATE SET id = 1 / 0;
+CREATE TABLE broken (id serial, share int DEFAULT 1 / 0, size int);
+INSERT INTO broken DEFAULT VALUES;
+INSERT INTO broken (share) VALUES (DEFAULT), (1);
+INSERT INTO broken (size) VALUES (1), (2);
+INSERT INTO broken (size) SELECT size FROM raw;
+INSERT INTO broken (share) VALUES (1) RETURNING *;
+UPDATE label SET size = 100000 WHERE id = 1000;
+UPDATE label SET size = 1 / 0 WHERE false;
+-- But not what a row before can change.
+INSERT INTO label (name) VALUES (set_config('application_name', 'x', false)), (current_setting('application_name'))
+RETURNING name;
+RESET application_name;

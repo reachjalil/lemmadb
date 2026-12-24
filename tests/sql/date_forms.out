@@ -1,0 +1,165 @@
+-- Dates and times in the forms that people and programs write them in.
+SET timezone = 'America/New_York';
+SELECT '20261223'::date, '23 Dec 2026'::date, 'December 23, 2026'::date, '2026-Dec-23'::date, '2026.12.23'::date;
+    date    |    date    |    date    |    date    |    date    
+------------+------------+------------+------------+------------
+ 2026-12-23 | 2026-12-23 | 2026-12-23 | 2026-12-23 | 2026-12-23
+(1 row)
+
+SELECT '20260110T120000Z'::timestamptz, '2026-01-10 12:00-0800'::timestamptz, '2026-12-23Z'::timestamptz,
+    'Wed, 23 Dec 2026 10:00:00 GMT'::timestamptz, 'Wed Dec 23 10:00:00 2026'::timestamp;
+      timestamptz       |      timestamptz       |      timestamptz       |      timestamptz       |      timestamp      
+------------------------+------------------------+------------------------+------------------------+---------------------
+ 2026-01-10 07:00:00-05 | 2026-01-10 15:00:00-05 | 2026-12-22 19:00:00-05 | 2026-12-23 05:00:00-05 | 2026-12-23 10:00:00
+(1 row)
+
+SELECT '12/23/2026, 9:30:00 PM'::timestamp, '2026-12-23 at 09:30'::timestamp, '2026-357'::date, 'J2451545'::date;
+      timestamp      |      timestamp      |    date    |    date    
+---------------------+---------------------+------------+------------
+ 2026-12-23 21:30:00 | 2026-12-23 09:30:00 | 2026-12-23 | 2000-01-01
+(1 row)
+
+-- The order of short dates is that of DateStyle. A year with four digits in front, and the name of a month, are clear.
+SELECT '01/02/03'::date, '1 2 2003'::date, '1.2.2003'::date, '2003-01-02'::date, '8 Jan 99'::date;
+    date    |    date    |    date    |    date    |    date    
+------------+------------+------------+------------+------------
+ 2003-01-02 | 2003-01-02 | 2003-01-02 | 2003-01-02 | 1999-01-08
+(1 row)
+
+SET datestyle = 'ISO, DMY';
+SELECT '01/02/03'::date, '1 2 2003'::date, '1.2.2003'::date, '2003-01-02'::date, '8 Jan 99'::date;
+    date    |    date    |    date    |    date    |    date    
+------------+------------+------------+------------+------------
+ 2003-02-01 | 2003-02-01 | 2003-02-01 | 2003-01-02 | 1999-01-08
+(1 row)
+
+SET datestyle = 'ISO, YMD';
+SELECT '01/02/03'::date, '2003/01/02'::date, '2003-01-02'::date, '99 Jan 8'::date, '8 Jan 1999'::date;
+    date    |    date    |    date    |    date    |    date    
+------------+------------+------------+------------+------------
+ 2001-02-03 | 2003-01-02 | 2003-01-02 | 1999-01-08 | 1999-01-08
+(1 row)
+
+SELECT '1.2.2003'::date;
+ERROR:  22008: date/time field value out of range: "1.2.2003"
+LINE 1: SELECT '1.2.2003'::date;
+               ^
+HINT:  Perhaps you need a different "DateStyle" setting.
+RESET datestyle;
+-- Words that go by the clock: the day begins at midnight in the session's zone, and now is when the transaction began.
+BEGIN;
+SELECT 'now'::timestamptz = now(), 'now()'::timestamptz = now(), 'NOW'::timestamp = localtimestamp, 'now'::date = current_date,
+    'now'::timestamptz(0) = now()::timestamptz(0);
+ ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------
+ t        | t        | t        | t        | t
+(1 row)
+
+SELECT 'today'::date = current_date, ' Today '::timestamp = date_trunc('day', localtimestamp), 'today'::timestamptz = date_trunc('day', now()),
+    'tomorrow'::date - 'yesterday'::date, 'tomorrow 10:30'::timestamp - current_date, '10:30 today'::timestamp = current_date + interval '10:30',
+    'today 10:30Z'::timestamptz = (current_date + interval '10:30') AT TIME ZONE 'UTC';
+ ?column? | ?column? | ?column? | ?column? |    ?column?    | ?column? | ?column? 
+----------+----------+----------+----------+----------------+----------+----------
+ t        | t        | t        |        2 | 1 day 10:30:00 | t        | t
+(1 row)
+
+SELECT '{today,2026-12-23,"23 Dec 2026"}'::date[] = ARRAY[current_date, '2026-12-23', '2026-12-23'];
+ ?column? 
+----------
+ t
+(1 row)
+
+COMMIT;
+SELECT text::date = current_date FROM (VALUES ('today'), ('now')) AS words (text);
+ ?column? 
+----------
+ t
+ t
+(2 rows)
+
+PREPARE since (timestamptz) AS SELECT $1 <= now() AND $1 > now() - interval '1 hour';
+EXECUTE since ('now');
+ ?column? 
+----------
+ t
+(1 row)
+
+EXECUTE since ('yesterday');
+ ?column? 
+----------
+ f
+(1 row)
+
+-- In a definition they are worked out at once, so each row gets the day on which the table was made.
+CREATE TABLE note (id int, day date DEFAULT 'today', added timestamptz DEFAULT 'now', CHECK (added >= 'yesterday'));
+INSERT INTO note (id) VALUES (1), (2);
+SELECT id, day - current_date BETWEEN -1 AND 0 AS today, added < now() AS before, added > now() - interval '1 hour' AS lately FROM note ORDER BY id;
+ id | today | before | lately 
+----+-------+--------+--------
+  1 | t     | t      | t
+  2 | t     | t      | t
+(2 rows)
+
+SELECT count(DISTINCT added) FROM note;
+ count 
+-------
+     1
+(1 row)
+
+INSERT INTO note VALUES (3, 'tomorrow', '1999-01-08');
+ERROR:  23514: new row for relation "note" violates check constraint "note_added_check"
+DETAIL:  Failing row contains (3, 2026-12-24, 1999-01-08 00:00:00-05).
+SCHEMA NAME:  public
+TABLE NAME:  note
+CONSTRAINT NAME:  note_added_check
+DROP TABLE note;
+-- What no date can be
+SELECT 'today now'::date;
+ERROR:  22007: invalid input syntax for type date: "today now"
+LINE 1: SELECT 'today now'::date;
+               ^
+SELECT 'today 2026-12-23'::date;
+ERROR:  22007: invalid input syntax for type date: "today 2026-12-23"
+LINE 1: SELECT 'today 2026-12-23'::date;
+               ^
+SELECT '23/12/2026'::date;
+ERROR:  22008: date/time field value out of range: "23/12/2026"
+LINE 1: SELECT '23/12/2026'::date;
+               ^
+HINT:  Perhaps you need a different "DateStyle" setting.
+SELECT 'soon'::date;
+ERROR:  22007: invalid input syntax for type date: "soon"
+LINE 1: SELECT 'soon'::date;
+               ^
+SELECT 'tod'::date;
+ERROR:  22007: invalid input syntax for type date: "tod"
+LINE 1: SELECT 'tod'::date;
+               ^
+SELECT 'Janu 8 1999'::date;
+ERROR:  22007: invalid input syntax for type date: "Janu 8 1999"
+LINE 1: SELECT 'Janu 8 1999'::date;
+               ^
+SELECT '2026-12-23T'::timestamp;
+ERROR:  22007: invalid input syntax for type timestamp: "2026-12-23T"
+LINE 1: SELECT '2026-12-23T'::timestamp;
+               ^
+SELECT '2026-12-23T10'::timestamp;
+ERROR:  22007: invalid input syntax for type timestamp: "2026-12-23T10"
+LINE 1: SELECT '2026-12-23T10'::timestamp;
+               ^
+SELECT '20260229'::date;
+ERROR:  22008: date/time field value out of range: "20260229"
+LINE 1: SELECT '20260229'::date;
+               ^
+SELECT '10:00 2026-12-23'::timestamp;
+ERROR:  22007: invalid input syntax for type timestamp: "10:00 2026-12-23"
+LINE 1: SELECT '10:00 2026-12-23'::timestamp;
+               ^
+SELECT '+010000-01-01T00:00:00Z'::timestamptz;
+ERROR:  22009: time zone displacement out of range: "+010000-01-01T00:00:00Z"
+LINE 1: SELECT '+010000-01-01T00:00:00Z'::timestamptz;
+               ^
+SELECT 'Wed Dec 23 2026 10:00:00 GMT+0100 (CET)'::timestamptz;
+ERROR:  22007: invalid input syntax for type timestamp with time zone: "Wed Dec 23 2026 10:00:00 GMT+0100 (CET)"
+LINE 1: SELECT 'Wed Dec 23 2026 10:00:00 GMT+0100 (CET)'::timestampt...
+               ^

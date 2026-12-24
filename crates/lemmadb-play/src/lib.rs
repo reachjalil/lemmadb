@@ -119,14 +119,14 @@ fn answer(it: &Answer) -> String {
 }
 
 fn problem(it: &Error) -> String {
-    let maybe = |text: &Option<String>| text.as_deref().map_or("null".into(), quoted);
+    let maybe = |text: Option<&str>| text.map_or("null".into(), quoted);
     format!(
         "{{\"severity\":\"{}\",\"code\":\"{}\",\"message\":{},\"detail\":{},\"hint\":{},\"at\":{}}}",
         it.severity(),
         it.code,
         quoted(&it.message),
-        maybe(&it.detail),
-        maybe(&it.hint),
+        maybe(it.detail.as_deref()),
+        maybe(it.hint.as_deref()),
         it.at.map_or("null".into(), |at| at.to_string())
     )
 }

@@ -30,16 +30,16 @@ DETAIL:  The engine compares what transactions write and not what they read, so 
 HINT:  Use REPEATABLE READ.
 ROLLBACK;
 WARNING:  25P01: there is no transaction in progress
--- Date errors can give different hints.
-SELECT '2024-13-01'::date;
-ERROR:  22008: date/time field value out of range: "2024-13-01"
-LINE 1: SELECT '2024-13-01'::date;
+-- PostgreSQL reads some forms of times and intervals that nobody writes, and LemmaDB refuses them.
+SELECT '2024-02-29 12::45'::timestamp;
+ERROR:  22007: invalid input syntax for type timestamp: "2024-02-29 12::45"
+LINE 1: SELECT '2024-02-29 12::45'::timestamp;
                ^
-SELECT 'someday'::date;
-ERROR:  22007: invalid input syntax for type date: "someday"
-LINE 1: SELECT 'someday'::date;
+SELECT 'P1-2'::interval;
+ERROR:  22007: invalid input syntax for type interval: "P1-2"
+LINE 1: SELECT 'P1-2'::interval;
                ^
-HINT:  LemmaDB reads the ISO form, such as 2024-02-29 or 2024-02-29 12:30:00+01.
+HINT:  LemmaDB reads ISO 8601 with a letter behind each number, such as P1Y2M3DT4H5M6S.
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
 ERROR:  22008: timestamp out of range
@@ -81,7 +81,6 @@ SELECT CASE WHEN small = 9 THEN 1 / 0 END FROM much;
      
 (3 rows)
 
-UPDATE much SET small = 3000000000 WHERE small = 9;
 -- PostgreSQL's grammar has no BETWEEN, IN or LIKE behind DEFAULT, unless there are parentheses around it.
 CREATE TABLE strict (inside boolean DEFAULT 1 BETWEEN 0 AND 2);
 -- If a constant settles a result, PostgreSQL leaves out what stands next to it. LemmaDB works out the parts from left to
@@ -136,6 +135,44 @@ UPDATE pg_attribute SET attnotnull = true WHERE attname = 'nothing';
 ERROR:  42501: permission denied: "pg_attribute" is a system catalog
 LINE 1: UPDATE pg_attribute SET attnotnull = true WHERE attname = 'n...
                ^
+-- Nobody can write to a view, and the error says to which table to go. PostgreSQL does it, if the view is simple.
+CREATE TABLE pet (id int, name text);
+CREATE VIEW named AS SELECT id, name FROM pet;
+CREATE VIEW first_ones AS SELECT name FROM named WHERE id < 3;
+INSERT INTO named VALUES (1, 'Rex');
+ERROR:  0A000: INSERT, UPDATE or DELETE on a view is not supported by LemmaDB yet
+LINE 1: INSERT INTO named VALUES (1, 'Rex');
+                    ^
+HINT:  The view reads "pet". Write to that table.
+UPDATE first_ones SET name = 'Max';
+ERROR:  0A000: INSERT, UPDATE or DELETE on a view is not supported by LemmaDB yet
+LINE 1: UPDATE first_ones SET name = 'Max';
+               ^
+HINT:  The view reads "pet". Write to that table.
+DELETE FROM pet;
+-- The text of a view says which columns of each table it knows, and it is on one line.
+SELECT pg_get_viewdef('named'::regclass);
+                   pg_get_viewdef                   
+----------------------------------------------------
+ SELECT id, name FROM public.pet AS pet (id, name);
+(1 row)
+
+SELECT definition FROM pg_views WHERE viewname = 'first_ones';
+                           definition                            
+-----------------------------------------------------------------
+ SELECT name FROM public.named AS named (id, name) WHERE id < 3;
+(1 row)
+
+-- A view can't get a query that reads the view itself. In PostgreSQL that can be done, and then nobody can read it.
+CREATE OR REPLACE VIEW named AS SELECT 1 AS id, name FROM first_ones;
+ERROR:  42P17: infinite recursion detected in rules for relation "named"
+SELECT * FROM named;
+ id | name 
+----+------
+(0 rows)
+
+DROP VIEW named CASCADE;
+NOTICE:  00000: drop cascades to view first_ones
 -- EXPLAIN says how a query is done, without guesses of what it costs.
 CREATE INDEX much_small ON much (small);
 EXPLAIN SELECT * FROM much WHERE small = 1;

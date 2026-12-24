@@ -146,6 +146,46 @@ fn deep_joins_are_answered_or_refused() {
     }
 }
 
+/// A view can read another one, and each of them can be deep.
+#[test]
+fn views_of_views_are_answered_or_refused() {
+    let answer = |count: usize, before: &'static str, behind: &'static str| {
+        within_a_minute(move || {
+            let mut session = Database::memory().connect();
+            session.run("CREATE VIEW v0 AS SELECT 1 AS a").unwrap();
+            let make = |n: usize| format!("CREATE VIEW v{n} AS SELECT {before}v{}{behind}", n - 1);
+            // What can still be made can be too deep to be read.
+            let read = format!("SELECT a FROM v{count}");
+            let answers = (1..=count).map(make).chain([read]).try_fold(Vec::new(), |_, sql| session.run(&sql));
+            answers.map_or_else(
+                |error| format!("{} {}", error.code, error.message),
+                |answers| answers[0].text(0, 0).unwrap(),
+            )
+        })
+    };
+    assert_eq!(answer(12, "a + 1 AS a FROM ", ""), "13");
+    assert_eq!(answer(5, "(SELECT max(a) FROM ", " WHERE a > 0) + 1 AS a"), "6");
+    assert_eq!(answer(5000, "a + 1 AS a FROM ", ""), "54001 stack depth limit exceeded");
+    assert_eq!(answer(5000, "(SELECT max(a) FROM ", ") + 1 AS a"), "54001 stack depth limit exceeded");
+    let refused = answer(1000, "x.a FROM (SELECT 1) AS y, v0 AS z, ", " AS x");
+    assert_eq!(refused, "54001 stack depth limit exceeded");
+}
+
+/// Two of the same view in each view make twice as many of the one before, and soon too many.
+#[test]
+fn a_statement_does_not_read_views_without_end() {
+    let refused = within_a_minute(|| {
+        let mut session = Database::memory().connect();
+        session.run("CREATE VIEW v0 AS SELECT 1 AS a").unwrap();
+        (1..).find_map(|n: i32| {
+            let before = n - 1;
+            session.run(&format!("CREATE VIEW v{n} AS SELECT x.a FROM v{before} AS x, v{before} AS y")).err()
+        })
+    });
+    let message = "a statement that reads more than 10000 views is not supported by LemmaDB yet";
+    assert_eq!(refused.map(|error| (error.code, error.message)), Some(("0A000", message.to_string())));
+}
+
 /// Each query of a WITH can need the rows of the one before, and then all of them wait at once.
 #[test]
 fn a_long_with_is_answered_or_refused() {

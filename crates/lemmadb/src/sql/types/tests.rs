@@ -78,7 +78,7 @@ fn as_postgres() {
         let (text, shown) = (plain(text), plain(shown));
         if name.starts_with('!') {
             let error = kind.parse(&text).err().unwrap_or_else(|| panic!("{line}"));
-            assert!(error.code == "22007" && error.hint.is_some(), "{line}");
+            assert!(error.code == "22007" && (error.hint.is_some() || kind != Type::Interval), "{line}");
         } else {
             assert_eq!(show(kind, &text), shown, "{line}");
         }
@@ -87,9 +87,14 @@ fn as_postgres() {
     assert!(lines > 500);
 }
 
+/// All types that a value from a client can have
+fn types() -> impl Iterator<Item = (Type, u32, u32, i16, &'static [&'static str])> {
+    TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Void)
+}
+
 #[test]
 fn names_and_numbers() {
-    for (kind, oid, of_array, _, names) in TYPES {
+    for (kind, oid, of_array, _, names) in types() {
         assert_eq!(Type::from_oid(oid), Some(kind));
         let shown = if kind == Type::Char(None) { "bpchar" } else { names[0] };
         assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], shown.to_string()));
@@ -103,7 +108,7 @@ fn names_and_numbers() {
         assert_eq!((array.oid(), array.size()), (of_array, -1));
         assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
-    for name in ["bit", "json", "jsonb", "time", "", "INT"] {
+    for name in ["bit", "jsonpath", "timetz", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in [
@@ -362,6 +367,8 @@ fn dates_and_timestamps() {
         assert!(same(&exact(TIMESTAMPTZ, &format!("{day} {clock}+00{era}")), &times.last().unwrap().1));
     }
     check(Type::Date, &dates);
+    // The clock alone, whose text has the order of the times
+    check(TIME, &times[2..].iter().map(|((_, clock), _)| (clock.clone(), exact(TIME, clock))).collect::<Vec<_>>());
     check(TIMESTAMP, &times);
     check(TIMESTAMPTZ, &times);
 }
@@ -395,6 +402,8 @@ fn ranges() {
         (Type::Int4, 2147483647, -2147483649, Error::new("22003", "integer out of range")),
         (Type::Date, i32::MAX.into(), 2_145_031_949, Error::new("22008", "date out of range")),
         (Type::Date, i32::MIN.into(), -2_451_546, Error::new("22008", "date out of range")),
+        (TIME, DAY, DAY + 1, Error::new("22008", "time out of range")),
+        (TIME, 0, -1, Error::new("22008", "time out of range")),
         (TIMESTAMP, i64::MAX, i64::MAX - 1, Error::new("22008", "timestamp out of range")),
         (TIMESTAMPTZ, i64::MIN, i64::MIN + 1, Error::new("22008", "timestamp out of range")),
     ] {
@@ -410,7 +419,7 @@ fn ranges() {
 #[test]
 fn any_bytes() {
     let mut dice = Dice(6);
-    for (kind, .., size, _) in TYPES {
+    for (kind, .., size, _) in types() {
         // PostgreSQL gives the size of a name as 64, and sends only as much as it has.
         let size = if kind == Type::Name { -1 } else { size };
         for turn in 0..4000 {
@@ -429,11 +438,14 @@ fn any_bytes() {
                     let number = u32::from_be_bytes(bytes.try_into().unwrap());
                     assert!(same(&value, &Value::Text(number.to_string().into())));
                 }
-                // Two zeros become one, and all NaNs do.
-                Ok(value) if kind == NUMERIC || kind.is_float() => check(kind, &[((), value)]),
+                // Two zeros become one, and all NaNs do. A jsonb goes out without the blanks in it.
+                Ok(value) if kind == NUMERIC || kind.is_float() || kind == Type::Jsonb => check(kind, &[((), value)]),
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
                 Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
                 Err(error) if kind == Type::Letter => assert_eq!((error.code, bytes[0].is_ascii()), ("0A000", false)),
+                Err(error) if [Type::Json, Type::Jsonb].contains(&kind) => {
+                    assert!(["08P01", "22021", "22P02", "XX000"].contains(&error.code), "{kind} {error}");
+                }
                 Err(error) => assert!(["22008", "22021"].contains(&error.code), "{kind} {error}"),
             }
         }
@@ -479,12 +491,13 @@ fn arrays_sort_by_their_entries() {
     let mut dice = Dice(8);
     let texts =
         ["", "a", "b", "ab", "a\u{1}", "\u{1}", "NULL", "null", "{", "}", ",", "\"", "\\", " ", "a b", "é", "\u{ffff}"];
-    for (kind, ..) in TYPES.into_iter().filter(|(kind, ..)| *kind != Type::Unknown && !kind.is_reg()) {
+    for (kind, ..) in types().filter(|(kind, ..)| *kind != Type::Unknown && !kind.is_reg()) {
         let words: &[&str] = match kind {
             Type::Bool => &["f", "t"],
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
             Type::Uuid => &["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-00000000ff00"],
             Type::Date | TIMESTAMP | TIMESTAMPTZ => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
+            TIME => &["00:00", "00:00:00.000001", "00:00:01", "12:00", "24:00"],
             Type::Interval => &["-infinity", "-1 day", "0", "30 days", "1 mon", "24:00", "1 day", "infinity"],
             Type::Int2 | Type::Int4 | Type::Int8 => &["0", "1", "-1", "2", "-32768", "32767", "255", "256"],
             NUMERIC | Type::Float4 | Type::Float8 => {
@@ -493,6 +506,9 @@ fn arrays_sort_by_their_entries() {
             Type::Char(_) => &["", " ", "  ", "a", "a ", "a  ", "b", "a b", "\u{1}"],
             Type::Oid => &["0", "1", "2", "255", "256", "4294967295"],
             Type::Letter => &texts[..14],
+            Type::Json | Type::Jsonb => {
+                &["1", "1.0", "1.00", "null", "\"a\"", "[]", "{}", "[1.50, {\"a\": -2.0}]", "[1.5, {\"a\": -2}]", "[1]"]
+            }
             _ => &texts,
         };
         let values: Vec<Value> = words.iter().map(|word| kind.parse(word).unwrap()).collect();
