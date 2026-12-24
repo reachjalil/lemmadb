@@ -161,7 +161,7 @@ record_free status own (v ∷ rest) columns key w is among same =
       | inr there ↦ record_free status own rest columns key w both.1 there same
     ]
 
-versions_at_is : (id : ℕ) (records : List Record) → versions_at records (find id (ids records)) ≡ versions_of id records
+pub versions_at_is : (id : ℕ) (records : List Record) → versions_at records (find id (ids records)) ≡ versions_of id records
 versions_at_is id records = go (find id (ids records)) refl
   where
     go : (at : Option ℕ) → find id (ids records) ≡ at → versions_at records at ≡ versions_of id records

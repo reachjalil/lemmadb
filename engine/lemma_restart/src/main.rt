@@ -13,7 +13,7 @@ use lemma_core::ops::{Op, encode_ops};
 use lemma_core::quiet::{self, Got, Leaf};
 use lemma_core::{Db, Draft, Growth, plan};
 use lemma_exec::{Pred, count_sum, count_sum_lent, join_eq, min_max, min_max_lent, top_lent};
-use lemma_row::{Value, check_row, compare, compare_rows, push_row};
+use lemma_row::{Value, check_row, compare, compare_rows, copy_row, push_row};
 use lemma_wal::crc32c;
 use std::io;
 
@@ -136,6 +136,29 @@ fn ask_quiet(db: &Db, xid: u64, table: usize, call: &[u8]) {
             }
         }
     }
+    delete_quiet(row(call));
+}
+
+/// Row 1 is only in a leaf, and comes into memory to be deleted. This has a database of its own, since what is proved
+/// about the other one speaks of the rows that its log makes.
+#[total]
+fn delete_quiet(row: Vec<Value>) {
+    let Some(bytes) = encode_ops(&vec![Op::Put(0, 1, copy_row(&row))]) else {
+        return;
+    };
+    let mut db = Db::new();
+    db.create_table(row.len());
+    let first = db.begin(false);
+    db.insert(first, 0, row);
+    db.abort(first);
+    db.vacuum();
+    let leaves = vec![Leaf { first: 1, file: 1, place: 20, size: bytes.len() as u64 }];
+    let xid = db.begin(false);
+    if let Err(place) = quiet::delete(&mut db, &leaves, xid, 0, 1, None) {
+        let leaf = &leaves[place];
+        let _done = quiet::delete(&mut db, &leaves, xid, 0, 1, Some((leaf.file, leaf.place, bytes.as_slice())));
+    }
+    db.commit(xid);
 }
 
 /// What a query does with rows that it has only borrowed: it counts and adds them up, looks for the first ones, and writes

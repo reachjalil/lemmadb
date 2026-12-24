@@ -1,13 +1,13 @@
-//! Reading rows that nobody has used for long. They are in files, in pieces that are called leaves, and the engine
+//! Rows that nobody has used for long. They are in files, in pieces that are called leaves, and the engine
 //! only knows where. It opens no file: if a call needs a leaf, it says which, and the caller asks again with its bytes.
 //!
 //! Every contract here holds for all files that have the rows which the list of leaves says.
 
-use super::Db;
-use super::heap::find;
+use super::heap::{Record, Version, find, position};
 use super::ops::{Op, decode_ops};
+use super::{Db, Outcome, index_row};
 use lemma_mvcc::visible;
-use lemma_row::Value;
+use lemma_row::{Value, check_row};
 
 /// The transaction that has made every quiet row, as it has every row after a start. Its number stands for all before.
 const EARLIER: u64 = 1;
@@ -85,4 +85,58 @@ pub fn get(db: &Db, leaves: &[Leaf], xid: u64, table: usize, id: u64, brought: O
         }
     }
     Got::Need(place)
+}
+
+/// Puts a quiet row into memory, where the calls that change rows look for it, and nobody can tell. It gives the leaf that
+/// it needs first, as `get` does. After `None` the row is in memory if there is one. A row that is there stays as it is,
+/// also one that was deleted and still has its place: what the leaf has is older.
+pub fn warm(db: &mut Db, leaves: &[Leaf], table: usize, id: u64, brought: Option<(u64, u64, &[u8])>) -> Option<usize>
+    ensures same {
+        (files : specs.Files) → specs.Quiet_fit files leaves.now table db.old → specs.Brings files brought
+        → specs.Quiet_fit files leaves.now table db.new
+          × (specs.whole files leaves.now table db.new ≡ specs.whole files leaves.now table db.old)
+          × (result ≡ None → specs.Is_warm files leaves.now table id db.new)
+    }
+    ensures asks_new { specs.Lacks leaves.now brought result }
+{
+    // No leaf has an id that the table hasn't given out.
+    if db.tables.len() <= table || db.tables[table].next_id <= id {
+        return None;
+    }
+    if find(&db.tables[table].records, id).is_some() {
+        return None;
+    }
+    let place = leaf_of(leaves, id)?;
+    let leaf = &leaves[place];
+    let Some((file, start, bytes)) = brought else {
+        return Some(place);
+    };
+    if file != leaf.file || start != leaf.place {
+        return Some(place);
+    }
+    let row = row_in(bytes, id)?;
+    check_row(&row);
+    let into = &mut db.tables[table];
+    index_row(&mut into.indexes, id, &row);
+    let at = position(&into.records, id);
+    let mut versions = Vec::with_capacity(1);
+    versions.push(Version { xmin: EARLIER, xmax: 0, row });
+    into.records.insert(at, Record { id, versions });
+    None
+}
+
+/// `Db::delete` for a row that is in memory or in a leaf. `Err` has the leaf that it needs first, as `warm` gives it.
+pub fn delete(db: &mut Db, leaves: &[Leaf], xid: u64, table: usize, id: u64, brought: Option<(u64, u64, &[u8])>) -> Result<Outcome, usize>
+    ensures same {
+        (files : specs.Files) → specs.Quiet_fit files leaves.now table db.old → specs.Brings files brought
+        → specs.Quiet_fit files leaves.now table db.new
+          × specs.Does (specs.delete xid table id (specs.whole files leaves.now table db.old))
+            (specs.whole files leaves.now table db.old) (specs.whole files leaves.now table db.new) result
+    }
+    ensures asks_new { specs.Lacks leaves.now brought (specs.asked result) }
+{
+    if let Some(place) = warm(db, leaves, table, id, brought) {
+        return Err(place);
+    }
+    Ok(db.delete(xid, table, id))
 }

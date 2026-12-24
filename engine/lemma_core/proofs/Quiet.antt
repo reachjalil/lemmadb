@@ -1,13 +1,27 @@
--- `quiet.rt`: what `get` says is right for all files that fit
+-- `quiet.rt`: what `get` says is right for all files that fit, after `warm` the whole database is the same, and `delete`
+-- does to it what it does if every row is in memory
 from RattleGenerated.Prelude use ThisTarget
 mod Quiet ⦃this_target : ThisTarget⦄ where
 
 use Rattle.lemma_core.crate.needs as needs
-from Rattle.lemma_core.specs use Brings, find, ids, is_some, snapshot_of, table_at
+from Prim.Native.Nat use ◌<◌, ◌≤◌
+from Rattle.lemma_core.crate.proofs.Keeping use keeping, kept
+from Rattle.lemma_core.specs use
+    Brings, alone, find, ids, index_row, insert_at, is_some, position, quiet_rows, row_with, snapshot_of, table_at,
+    with_rows, with_tables
+from Rattle.lemma_core.specs.Lemmas.Hot use deleted_same
+from Rattle.lemma_core.specs.Lemmas.Loops.Ghosts use Keeps, keeps_warm
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_or
-from Rattle.lemma_core.specs.Lemmas.Quiet use got_hot, got_nowhere, got_quiet, got_unseen
+from Rattle.lemma_core.specs.Lemmas.Quiet use got_hot, got_nowhere, got_quiet, got_unseen, in_its_leaf
+from Rattle.lemma_core.specs.Lemmas.Warming use
+    as_high, in_no_leaf, inserted_is, is_hot, is_nothing, never_given, not_in_its_leaf, warmed
+from Rattle.lemma_core.types use Table
 from Rattle.lemma_mvcc.specs use visible
+from Rattle.lemma_row.specs use AreValues
+from native.List use get_elem?, length, set
 from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
 pub quiet-get-returns-then-is_some-clause-right {𝓁} : needs.quiet-get-returns-then-is_some-clause-right-goal {𝓁}
@@ -73,3 +87,124 @@ quiet-get-returns-then-start-place-clause-right known files fits _ =
           ∙ (λ j. visible (known.deref-then-start-place.ensures.value j) (known.snapshot_of.ensures.value j) 1 0) in
     got_unseen files args.leaves.now args.xid args.table args.id db (sym known.in-Some.is ∙ known.reader-at.ensures.value)
       fits gone sees
+
+-- ---- `warm`
+
+pub quiet-warm-returns-then-next_id-id-clause-same {𝓁} : needs.quiet-warm-returns-then-next_id-id-clause-same-goal {𝓁}
+quiet-warm-returns-then-next_id-id-clause-same known files fits _ =
+    let args = known.args in
+    let db = args.db.old in
+    let high : (length db.tables ≤ args.table) ⊎ ((table_at args.table db).next_id ≤ args.id) =
+          elim known.after-if-len-table-2.branch [
+            | inl way ↦ inl (grind only (way.if-len-table.is, known.len.ensures.value))
+            | inr way ↦
+                let here : table_at args.table db ≡ way.element-value.value =
+                      at_or db.tables args.table _ (grind only (way.element-value.is, way.deref.ensures.value)) in
+                inr (subst (λ (its : Table). its.next_id ≤ args.id) (sym here) way.if-next_id-id.is)
+          ] in
+    let left = never_given files args.leaves.now args.table args.id db fits args.db.new known.end-db high in
+    (left.0, left.1, λ _. left.2)
+
+pub quiet-warm-returns-then-is_some-clause-same {𝓁} : needs.quiet-warm-returns-then-is_some-clause-same-goal {𝓁}
+quiet-warm-returns-then-is_some-clause-same known files fits _ =
+    let args = known.args in
+    let db = args.db.old in
+    let here : table_at args.table db ≡ known.element-value-2.value =
+          at_or db.tables args.table _ (grind only (known.element-value-2.is, known.deref-2.ensures.value)) in
+    let found : known.find.result ≡ find args.id (ids (table_at args.table db).records) =
+          grind only (known.find.ensures.value, known.deref-3.ensures.value, here) in
+    let hot : is_some (find args.id (ids (table_at args.table db).records)) ≡ true =
+          sym (sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap is_some found) in
+    let left = is_hot files args.leaves.now args.table args.id db fits args.db.new known.end-db hot in
+    (left.0, left.1, λ _. left.2)
+
+pub quiet-warm-returns-in_err-place-clause-same {𝓁} : needs.quiet-warm-returns-in_err-place-clause-same-goal {𝓁}
+quiet-warm-returns-in_err-place-clause-same known files fits _ =
+    let args = known.args in
+    let left = in_no_leaf files args.leaves.now args.table args.id args.db.old fits args.db.new known.end-db
+          (sym known.in_err-place.is ∙ known.leaf_of-place.ensures.value) in
+    (left.0, left.1, λ _. left.2)
+
+pub quiet-warm-returns-in_err-row-clause-same {𝓁} : needs.quiet-warm-returns-in_err-row-clause-same-goal {𝓁}
+quiet-warm-returns-in_err-row-clause-same known files fits brings =
+    let args = known.args in
+    let it = known.in-Some.field-0 in
+    let read : it.2.now ≡ files it.0 it.1 = subst (Brings files) known.in-Some.is brings in
+    let left = not_in_its_leaf files args.leaves.now args.table args.id args.db.old fits args.db.new known.end-db
+          (in_its_leaf files args.id args.leaves.now fits.0 (sym known.in_ok-place.is ∙ known.leaf_of-place.ensures.value)
+            known.element-leaves.is (read ∙ (λ j. files (known.if-file-file.is j) (known.if-start-place.is j)))
+            (sym known.in_err-row.is ∙ known.row_in-row.ensures.value)) in
+    (left.0, left.1, λ _. left.2)
+
+pub quiet-warm-invariant_of-into {𝓁} : needs.quiet-warm-invariant_of-into-goal {𝓁}
+quiet-warm-invariant_of-into known =
+    let args = known.args in
+    let row = known.in_ok-row.field-0 in
+    let its = known.element-value-3.value in
+    let same : known.element-value-2.value ≡ its =
+          grind only (known.element-value-2.is, known.element-value-3.is, known.deref-2.ensures.value,
+            known.deref_mut-into.ensures.before) in
+    let first : known.element-value.value ≡ its =
+          grind only (known.element-value.is, known.element-value-3.is, known.deref.ensures.value,
+            known.deref_mut-into.ensures.before) in
+    let less : args.id < its.next_id = subst (λ (its : Table). args.id < its.next_id) first known.if-next_id-id.is in
+    let found : known.find.result ≡ find args.id (ids its.records) =
+          grind only (known.find.ensures.value, known.deref-3.ensures.value, same) in
+    let cold : find args.id (ids its.records) ≡ none =
+          is_nothing (find args.id (ids its.records)) (sym (sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap is_some found)) in
+    let after : Table = record { columns = its.columns; next_id = its.next_id; records = known.borrow-insert.new;
+          indexes = known.borrow-index_row.new } in
+    let put : after ≡ with_rows its its.next_id (insert_at (position args.id (ids its.records)) (alone args.id row) its.records)
+              (index_row args.id row its.indexes) =
+          grind only (known.insert.ensures.value, known.push.ensures.value, known.with_capacity-versions.ensures.value,
+            known.index_row.ensures.value, known.deref-5.ensures.value, known.position-at.ensures.value,
+            known.deref-6.ensures.value, inserted_is (position args.id (ids its.records)) (alone args.id row) its.records) in
+    keeping after (keeps_warm its after (subst Keeps same (kept known.invariant_of-value-2)) args.id row
+      (subst AreValues known.deref-4.ensures.value known.check_row.ensures.value) cold
+      (omega only (less, known.ranges-into.into-next_id))
+      (put ∙ ap (λ n. with_rows its n (insert_at (position args.id (ids its.records)) (alone args.id row) its.records)
+        (index_row args.id row its.indexes)) (sym (as_high args.id its less))))
+
+pub quiet-warm-returns-clause-same {𝓁} : needs.quiet-warm-returns-clause-same-goal {𝓁}
+quiet-warm-returns-clause-same known files fits brings =
+    let args = known.args in
+    let db = args.db.old in
+    let row = known.in_ok-row.field-0 in
+    let its = known.element-value-3.value in
+    let there : get_elem? db.tables args.table ≡ some its =
+          grind only (known.element-value-3.is, known.deref_mut-into.ensures.before) in
+    let same : known.element-value-2.value ≡ its =
+          grind only (known.element-value-2.is, there, known.deref-2.ensures.value) in
+    let first : known.element-value.value ≡ its =
+          grind only (known.element-value.is, there, known.deref.ensures.value) in
+    let less : args.id < its.next_id = subst (λ (its : Table). args.id < its.next_id) first known.if-next_id-id.is in
+    let found : known.find.result ≡ find args.id (ids its.records) =
+          grind only (known.find.ensures.value, known.deref-3.ensures.value, same) in
+    let cold : find args.id (ids its.records) ≡ none =
+          is_nothing (find args.id (ids its.records)) (sym (sym known.if-is_some.is ∙ known.is_some.ensures.value ∙ ap is_some found)) in
+    let it = known.in-Some.field-0 in
+    let read : it.2.now ≡ files it.0 it.1 = subst (Brings files) known.in-Some.is brings in
+    let quiet : some row ≡ row_with args.id (quiet_rows files args.leaves.now) =
+          in_its_leaf files args.id args.leaves.now fits.0 (sym known.in_ok-place.is ∙ known.leaf_of-place.ensures.value)
+            known.element-leaves.is (read ∙ (λ j. files (known.if-file-file.is j) (known.if-start-place.is j)))
+            (sym known.in_ok-row.is ∙ known.row_in-row.ensures.value) in
+    let into : known.borrow-into.new
+              ≡ with_rows its its.next_id (insert_at (position args.id (ids its.records)) (alone args.id row) its.records)
+                (index_row args.id row its.indexes) =
+          grind only (known.end-into, known.insert.ensures.value, known.push.ensures.value,
+            known.with_capacity-versions.ensures.value, known.index_row.ensures.value, known.deref-5.ensures.value,
+            known.position-at.ensures.value, known.deref-6.ensures.value,
+            inserted_is (position args.id (ids its.records)) (alone args.id row) its.records) in
+    let tables : known.borrow-deref_mut.new ≡ set db.tables args.table known.borrow-into.new =
+          grind only (known.end-value, known.deref_mut-into.ensures.before, known.deref_mut-into.ensures.after) in
+    let done = warmed files args.leaves.now args.table args.id db fits there (sym cold) args.db.new quiet less
+          (known.end-db ∙ ap (λ tables. with_tables tables db) (tables ∙ ap (set db.tables args.table) into)) in
+    (done.0, done.1, λ _. done.2)
+
+pub quiet-delete-returns-clause-same {𝓁} : needs.quiet-delete-returns-clause-same-goal {𝓁}
+quiet-delete-returns-clause-same known files fits brings =
+    let args = known.args in
+    let mid = known.borrow-warm.new in
+    let warmed = known.warm.ensures.same files fits brings in
+    deleted_same files args.leaves.now args.table args.id args.xid args.db.old mid args.db.new known.delete.result
+      warmed.0 warmed.1 (warmed.2 known.in-None.is) known.delete.ensures.value

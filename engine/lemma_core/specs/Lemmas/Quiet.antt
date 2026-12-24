@@ -7,15 +7,14 @@ from Rattle.lemma_mvcc.specs use visible
 from Rattle.lemma_mvcc.types use Snapshot
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use
-    Rows, get, reader, row_with, seen_row, seen_rows, snapshot_for, snapshot_of, table_at, with_id,
-    with_tables
+    Rows, get, reader, row_with, seen_row, seen_rows, snapshot_for, snapshot_of, table_at, with_id, with_tables
 from Rattle.lemma_core.specs.Heap use AllAbove, AllBelow, find, ids, later, position
 from Rattle.lemma_core.specs.Lemmas.Loops.Calls use reader_ok
 from Rattle.lemma_core.specs.Lemmas.RecoveryTables use length_changed, the_changed
 from Rattle.lemma_core.specs.Plan use is_some
 from Rattle.lemma_core.specs.Quiet use
-    AllFrom, BelowNext, Files, Files_fit, Inside, after_one, beside, beside_row, first_ids, is_among, leaf_of, leaf_rows,
-    quiet_rows, row_ids, rows_at, whole
+    AllFrom, BelowNext, Files, Files_fit, Inside, after_one, beside, beside_row, first_ids, is_among, leaf_of,
+    leaf_rows, quiet_rows, row_ids, rows_at, whole
 from Rattle.lemma_core.specs.Table use alone, changed, insert_at
 from Rattle.lemma_core.types use Active, Db, Table, heap-Record as Record, quiet-Leaf as Leaf
 from native.Bool use eqb, ltb
@@ -49,7 +48,7 @@ below_first id first (it ∷ rows) less from =
     let isnt : eqb it.0 id ≡ false = grind only (less, from.0) in
     rw isnt (below_first id first rows less from.1)
 
-past_all : (id next : ℕ) (rows : Rows) → next ≤ id → AllBelow next (row_ids rows) → row_with id rows ≡ none
+pub past_all : (id next : ℕ) (rows : Rows) → next ≤ id → AllBelow next (row_ids rows) → row_with id rows ≡ none
 past_all _ _ [] _ _ = refl
 past_all id next (it ∷ rows) less below =
     let isnt : eqb it.0 id ≡ false = grind only (less, below.0) in
@@ -107,12 +106,21 @@ leaf_right files id (leaf ∷ rest) fits = by_bool (ltb id leaf.first)
     go none _ again = nothing_after (row_with id (rows_at files leaf)) (row_with id (quiet_rows files rest)) again
     go (some i) is again = rw (past_leaf id rest (rows_at files leaf) i is fits.1.1) (sym again)
 
+-- What is found in the bytes that were brought is what all leaves have.
+pub in_its_leaf : (files : Files) (id : ℕ) (leaves : List Leaf) → Files_fit files leaves
+    → {place : ℕ} {leaf : Leaf} → some place ≡ leaf_of id leaves → get_elem? leaves place ≡ some leaf
+    → {bytes : List ℕ} → bytes ≡ files leaf.file leaf.place → {row : Option (List Value)} → row ≡ row_with id (leaf_rows bytes)
+    → row ≡ row_with id (quiet_rows files leaves)
+in_its_leaf files id leaves fits {place} is_at there brought is =
+    is ∙ ap (λ b. row_with id (leaf_rows b)) brought ∙ sym (at_place files leaves id place there)
+    ∙ ap (in_leaf files leaves id) is_at ∙ leaf_right files id leaves fits
+
 -- ---- A quiet row beside those in memory
 
-same_id : (id : ℕ) → eqb id id ≡ true
+pub same_id : (id : ℕ) → eqb id id ≡ true
 same_id id = grind
 
-among : (id : ℕ) (l : List ℕ) → is_among id l ≡ is_some (find id l)
+pub among : (id : ℕ) (l : List ℕ) → is_among id l ≡ is_some (find id l)
 among _ [] = refl
 among id (other ∷ l) = by_bool (eqb other id)
     (λ here. rw here refl)
@@ -121,6 +129,19 @@ among id (other ∷ l) = by_bool (eqb other id)
     later_too : (at : Option ℕ) → is_some at ≡ is_some (later at)
     later_too none = refl
     later_too (some _) = refl
+
+pub among_inserted : (at id other : ℕ) (row : List Value) (records : List Record)
+    → is_among other (ids (insert_at at (alone id row) records)) ≡ eqb id other || is_among other (ids records)
+among_inserted zero _ _ _ _ = refl
+among_inserted (suc _) _ _ _ [] = refl
+among_inserted (suc at) id other row (it ∷ records) =
+    ap (λ b. eqb it.id other || b) (among_inserted at id other row records)
+    ∙ swap (eqb it.id other) (eqb id other) (is_among other (ids records))
+  where
+    swap : (a b c : Bool) → a || (b || c) ≡ b || (a || c)
+    swap true true _ = refl
+    swap true false _ = refl
+    swap false _ _ = refl
 
 mod _ (status : List ℕ) (snap : Snapshot) where
   abbrev pub seen_with : ℕ → List Record → Option (List Value)
@@ -175,19 +196,6 @@ mod _ (status : List ℕ) (snap : Snapshot) where
 
   nothing_seen : quiet_seen none ≡ none
   nothing_seen = by_bool (visible status snap 1 0) (λ is. rw is refl) λ isnt. rw isnt refl
-
-  among_inserted : (at id other : ℕ) (row : List Value) (records : List Record)
-      → is_among other (ids (insert_at at (alone id row) records)) ≡ eqb id other || is_among other (ids records)
-  among_inserted zero _ _ _ _ = refl
-  among_inserted (suc _) _ _ _ [] = refl
-  among_inserted (suc at) id other row (it ∷ records) =
-      ap (λ b. eqb it.id other || b) (among_inserted at id other row records)
-      ∙ swap (eqb it.id other) (eqb id other) (is_among other (ids records))
-    where
-      swap : (a b c : Bool) → a || (b || c) ≡ b || (a || c)
-      swap true true _ = refl
-      swap true false _ = refl
-      swap false _ _ = refl
 
   -- What is seen of an id, once all quiet rows stand beside those in memory
   abbrev pub either : (id : ℕ) → Rows → Table → Option (List Value)

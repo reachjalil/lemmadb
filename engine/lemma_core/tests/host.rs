@@ -2456,6 +2456,85 @@ fn a_row_in_a_file_is_older_than_every_transaction() {
     assert!(matches!(quiet::get(&db, &leaves, first, 0, 1, None), Got::Answer(None)));
 }
 
+/// Asks for a change of a row, and brings the leaf if the engine wants one. Also gives whether it did.
+fn change_twice(leaves: &[Leaf], files: &[Vec<u8>], mut change: impl FnMut(Option<(u64, u64, &[u8])>) -> Result<Outcome, usize>) -> (Outcome, bool) {
+    let place = match change(None) {
+        Ok(outcome) => return (outcome, false),
+        Err(place) => place,
+    };
+    let leaf = &leaves[place];
+    let elsewhere = Some((leaf.file + 1, leaf.place, &files[place][..]));
+    assert_eq!(change(elsewhere), Err(place), "it takes the bytes of another file");
+    (change(Some((leaf.file, leaf.place, &files[place]))).expect("it has the leaf and wants a leaf"), true)
+}
+
+/// Two databases delete the same rows. One has them all in memory, and the other one fetches them from leaves first.
+#[test]
+fn a_row_in_a_file_is_deleted_as_if_it_was_in_memory() {
+    let (mut fetched, mut deleted, mut undone) = (0, 0, 0);
+    for seed in 0..400 {
+        let mut rng = Rng(seed * 2 + 1);
+        let (mut all, mut hot, mut in_files) = (Vec::new(), vec![(21, int_row(21))], Vec::new());
+        for id in 1..=20 {
+            let row = int_row(id as i64);
+            match rng.below(4) {
+                0 => continue,
+                1 => hot.insert(hot.len() - 1, (id, copy(&row))),
+                _ => in_files.push((id, copy(&row))),
+            }
+            all.push((id, row));
+        }
+        all.push((21, int_row(21)));
+        let (leaves, files) = leaves_of(&in_files, &mut rng);
+        let (mut whole, mut db) = (started(&all), started(&hot));
+        for db in [&mut whole, &mut db] {
+            assert_eq!(db.create_index(0, vec![0], false), Outcome::Done);
+        }
+        let (old, whole_old) = (db.log().len(), whole.log().len());
+        let mut xids: Vec<u64> = Vec::new();
+        for _ in 0..40 {
+            if xids.len() < 3 {
+                let repeatable = rng.below(2) == 0;
+                xids.push(db.begin(repeatable));
+                assert_eq!(whole.begin(repeatable), xids[xids.len() - 1]);
+            }
+            let (at, id) = (rng.below(xids.len() as u64) as usize, rng.below(23));
+            let xid = xids[at];
+            let (one, other) = match rng.below(9) {
+                0 => (db.commit(xids.swap_remove(at)), whole.commit(xid)),
+                1 => (db.abort(xids.swap_remove(at)), whole.abort(xid)),
+                2 => (Outcome::Row(db.vacuum_rows(0, &[id]) as u64), Outcome::Row(whole.vacuum_rows(0, &[id]) as u64)),
+                _ => {
+                    let (outcome, needed) = change_twice(&leaves, &files, |brought| quiet::delete(&mut db, &leaves, xid, 0, id, brought));
+                    fetched += u64::from(needed);
+                    (outcome, whole.delete(xid, 0, id))
+                }
+            };
+            assert_eq!(one, other, "seed {seed}, row {id}");
+            deleted += u64::from(one == Outcome::Done);
+            undone += u64::from(matches!(one, Outcome::Conflict | Outcome::Deadlock | Outcome::Blocked(_)));
+            for id in 0..=22 {
+                let expected = whole.get(xid, 0, id);
+                let row = ask_twice(&db, &leaves, &files, xid, 0, id).0;
+                assert_eq!(row.as_deref().map(shown), expected.as_deref().map(shown), "seed {seed}, row {id}");
+                if db.get(xid, 0, id).is_some() {
+                    assert_eq!(db.index_scan(xid, 0, 0, &int(id as i64)).unwrap().len(), 1, "seed {seed}, row {id}");
+                }
+            }
+            assert_eq!(db.log()[old..], whole.log()[whole_old..], "seed {seed}: the logs differ");
+        }
+        // The next row gets an id that no leaf has.
+        let xid = db.begin(false);
+        assert_eq!((whole.begin(false), db.insert(xid, 0, int_row(22))), (xid, Outcome::Row(22)));
+        assert_eq!(whole.insert(xid, 0, int_row(22)), Outcome::Row(22));
+    }
+    assert!(fetched > 4000 && deleted > 4000 && undone > 1000, "{fetched} rows fetched, {deleted} deleted, {undone} not");
+}
+
+fn int_row(n: i64) -> Row {
+    vec![Value::Int(n), Value::Null]
+}
+
 /// Reads and writes for each second. Run with `--ignored`.
 #[test]
 #[ignore]
