@@ -76,8 +76,9 @@ fn fixed(ahead: i64) -> Zone {
 pub struct Rules {
     /// From which second since 2000 on another kind of time holds, and its place among the `kinds`
     changes: Vec<(i64, usize)>,
-    /// How many seconds a kind of time is ahead of UTC, and its abbreviation. The first one holds before all changes.
-    kinds: Vec<(i64, String)>,
+    /// How many seconds a kind of time is ahead of UTC, its abbreviation, and whether it is one of summer. The first one
+    /// holds before all changes.
+    kinds: Vec<(i64, String, bool)>,
     /// Whether the last 400 years of changes come again and again
     repeats: bool,
 }
@@ -104,6 +105,12 @@ impl Rules {
         kinds.find(is_it).map(|kind| self.kinds[kind].0)
     }
 
+    /// Whether this abbreviation has stood for more than one kind of time
+    fn has_several(&self, name: &str) -> bool {
+        let mut kinds = self.kinds.iter().filter(|kind| kind.1.eq_ignore_ascii_case(name));
+        kinds.next().is_some_and(|first| kinds.any(|kind| (kind.0, kind.2) != (first.0, first.2)))
+    }
+
     /// Reads a file. `None` says that it isn't one of a zone, or a damaged one, or that it counts leap seconds, which SQL
     /// doesn't have.
     pub fn read(file: &[u8]) -> Option<Rules> {
@@ -117,9 +124,9 @@ impl Rules {
         let kinds = take(&mut rest, 6 * kinds)?.as_chunks().0;
         let letters = take(&mut rest, letters)?;
         take(&mut rest, 12 * leaps + standard + utc)?;
-        let kind = |[a, b, c, d, _, name]: &[u8; 6]| {
+        let kind = |[a, b, c, d, summer, name]: &[u8; 6]| {
             let name = letters.get(usize::from(*name)..)?.split(|byte| *byte == 0).next()?;
-            Some((i32::from_be_bytes([*a, *b, *c, *d]).into(), str::from_utf8(name).ok()?.to_string()))
+            Some((i32::from_be_bytes([*a, *b, *c, *d]).into(), str::from_utf8(name).ok()?.to_string(), *summer != 0))
         };
         // Some files begin with a change long before all moments.
         let since = |second: &[u8; 8]| {
@@ -134,7 +141,7 @@ impl Rules {
         let is_whole = leaps == 0 && rules.kinds.len() > places.iter().copied().max().unwrap_or(0).into();
         let (line, _) = str::from_utf8(rest).ok()?.strip_prefix('\n')?.split_once('\n')?;
         rules.go_on(line).filter(|()| is_whole)?;
-        let is_near = rules.kinds.iter().all(|(ahead, _)| ahead.abs() < DAY);
+        let is_near = rules.kinds.iter().all(|(ahead, ..)| ahead.abs() < DAY);
         (is_near && rules.changes.is_sorted_by_key(|it| it.0)).then_some(rules)
     }
 
@@ -158,7 +165,7 @@ impl Rules {
         let mut more: Vec<_> = (year..=year + 401).flat_map(of_year).filter(|(from, _)| *from > last).collect();
         more.sort_unstable();
         self.changes.extend(more);
-        self.kinds.extend([(standard.1, standard.0), (ahead, summer)]);
+        self.kinds.extend([(standard.1, standard.0, false), (ahead, summer, true)]);
         self.repeats = true;
         line.is_empty().then_some(())
     }
@@ -362,6 +369,15 @@ impl Zone {
         let zone = own().or_else(known).map(fixed).or_else(|| is_in(UTC).then_some(fixed(0)));
         let zone = zone.or_else(|| Some(in_file(name)?.1)).or_else(|| posix(name));
         zone.ok_or_else(|| explained(Error::new("22023", format!("time zone \"{name}\" not recognized"))))
+    }
+
+    /// The zone by which `date_trunc` cuts. As in PostgreSQL, an abbreviation that has stood for several kinds of time in
+    /// the zone of the session means all of that zone here, and not one of them.
+    pub fn cutting(self, name: &str, moment: i64) -> Result<Zone, Error> {
+        match self {
+            Zone::Rules(rules) if rules.has_several(name) => Ok(self),
+            _ => self.named(name, moment),
+        }
     }
 
     /// The zone that a setting names, and its name as PostgreSQL shows it. Here a number counts the hours ahead of UTC.
