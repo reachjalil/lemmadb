@@ -202,6 +202,149 @@ const NEWS_OF_0_2: &[(&str, &str)] = &[
     ("UPDATE town SET area = area * 2 WHERE name = 'Kobe' RETURNING area", "0.100"),
 ];
 
+/// What both logs of 0.3.0 have
+const ROWS_OF_0_3: &[(&str, &str)] = &[
+    (
+        "SELECT * FROM event WHERE id < 6 ORDER BY id",
+        "1|-178000000 years -11 mons -2147483648 days -00:00:00.000001|00:00:00|23:59:59.9|-infinity|infinity|null| { \"b\" : 1, \"a\": [ ] , \"b\":2 } \n\
+         2|infinity|24:00:00|24:00:00|294276-12-31 23:59:59.999|4714-11-24 00:00:00+00 BC|{\"a\": [\"x\", null, true, {\"é\": -1000000000000000000000000000000}], \"b\": 2}|\"\\u00e9\"\n\
+         3|NULL|NULL|NULL|NULL|NULL|NULL|NULL\n\
+         4|infinity|12:34:56.789012|12:34:56.8|2026-12-23 12:34:56.79|2026-12-23 03:34:57+00|[[], {}, \"\", 0]|true\n\
+         5|NULL|NULL|NULL|NULL|NULL|{\"after\": true}|NULL",
+    ),
+    (
+        "SELECT * FROM list WHERE id < 5 ORDER BY id",
+        "1|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n\
+         2|[0:1]={\"a, b\",NULL}|[-1:0][5:6]={{1,-2},{NULL,4}}|{1.01,9999.99}|{\"a \",\"é \"}|{infinity,\"0044-03-15 BC\"}|{\"2026-03-29 01:00:00+00\"}|{\"{\\\"a\\\": 1}\",\"\\\"{\\\"\"}|{f}|{NaN,-Infinity,0.1}|{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}|{\"\\\\x00ff\",\"\\\\x\"}|{\"1 mon\",-00:00:01}\n\
+         3|{x,y}|{{1,2},{3,4}}|NULL|NULL|NULL|NULL|NULL|{t,NULL}|NULL|NULL|NULL|NULL\n\
+         4|NULL|{{1,2},{3,4}}|NULL|NULL|NULL|NULL|NULL|{t,NULL}|NULL|NULL|NULL|NULL",
+    ),
+    (
+        "SELECT * FROM visitor WHERE id < 130 ORDER BY id",
+        "10|100|Ada|40\n\
+         5|110|guest 10|41\n\
+         100|120|Bo|42\n\
+         95|127|guest 95|43",
+    ),
+    (
+        "SELECT * FROM rule WHERE id < 2",
+        "1|AFTER|1-'x'|{\"a\": 1, \"b\": [1, 2]}|{a,b}|2026-02-28 12:00:00+00|2026-02-28|09:15:00|0cc175b9c0f1b6a831c399e269772661",
+    ),
+    (
+        "SELECT * FROM place ORDER BY id",
+        "1|Tokyo|Japan|14000000\n\
+         2|Osaka|Japan|2700000\n\
+         3|Oslo|Norway|700000\n\
+         4|Atlantis|NULL|NULL",
+    ),
+    (
+        "SELECT * FROM per_country ORDER BY country",
+        "Japan|{Osaka,Tokyo}|16700000\n\
+         Norway|{Oslo}|700000",
+    ),
+    ("SELECT * FROM new_name", "2|x"),
+    (
+        "SELECT seqstart, seqincrement, seqmin, seqmax, seqcycle FROM pg_sequence WHERE seqrelid IN ('large'::regclass, 'tickets'::regclass) ORDER BY seqstart",
+        "-9223372036854775808|1|-9223372036854775808|9223372036854775807|f\n\
+         10|-5|1|100|t",
+    ),
+    ("SELECT * FROM late", "134"),
+    ("SELECT count(*), sum(n), min(n), max(n) FROM plain", "134|13467|1|200"),
+    ("SELECT n FROM plain WHERE m = '{10,x}'", "10"),
+    ("SELECT id FROM event WHERE starts = '24:00'", "2"),
+    ("SELECT id FROM event WHERE exact = '2026-12-23 12:34:56.79'", "4"),
+    ("SELECT id FROM list WHERE words = '{x,y}'", "3"),
+    (
+        "SELECT id, body -> 'a' -> 3 ->> 'é', said::text FROM event WHERE id = 2",
+        "2|-1000000000000000000000000000000|\"\\u00e9\"",
+    ),
+    (
+        "SELECT pg_get_serial_sequence('visitor', 'name'), pg_get_serial_sequence('visitor', 'id'), pg_get_serial_sequence('list', 'id')",
+        "public.ours|public.visitor_id_seq|public.list_id_seq",
+    ),
+    (
+        "EXPLAIN (COSTS OFF) SELECT 1 FROM plain WHERE m = '{10,x}'",
+        "Index Scan using plain_m on plain\n  Index Cond: (m = '{10,x}')",
+    ),
+    (
+        "EXPLAIN (COSTS OFF) SELECT 1 FROM event WHERE starts = '24:00'",
+        "Index Scan using event_starts_key on event\n  Index Cond: (starts = '24:00')",
+    ),
+];
+
+const NEWS_OF_0_3: &[(&str, &str)] = &[
+    ("INSERT INTO visitor (name) VALUES ('Cy') RETURNING *", "90|134|Cy|44"),
+    ("INSERT INTO visitor (name, number) VALUES ('Di', 200) RETURNING id, other", "141|45"),
+    ("INSERT INTO visitor (id) VALUES (1)", "428C9 cannot insert a non-DEFAULT value into column \"id\""),
+    ("SELECT nextval('tickets'), nextval('tickets'), nextval('ours'), nextval('small')", "85|80|3|46"),
+    (
+        "INSERT INTO rule DEFAULT VALUES RETURNING *",
+        "2|AB|1-'x'|{\"a\": 1, \"b\": [1, 2]}|{a,b}|2026-02-28 12:00:00+00|2026-02-28|09:15:00|0cc175b9c0f1b6a831c399e269772661",
+    ),
+    ("INSERT INTO rule (word) VALUES ('XAB')", "INSERT 0 1"),
+    (
+        "INSERT INTO rule (word) VALUES ('X_AB')",
+        "23514 new row for relation \"rule\" violates check constraint \"rule_word_check\"",
+    ),
+    (
+        "INSERT INTO rule (part) VALUES ('never')",
+        "23514 new row for relation \"rule\" violates check constraint \"rule_part_check\"",
+    ),
+    (
+        r#"INSERT INTO rule (data) VALUES ('{"b": 1}')"#,
+        "23514 new row for relation \"rule\" violates check constraint \"rule_data_check\"",
+    ),
+    (
+        r#"INSERT INTO rule (data) VALUES ('{"a": 10}')"#,
+        "23514 new row for relation \"rule\" violates check constraint \"rule_data_check\"",
+    ),
+    (
+        "INSERT INTO rule (tags) VALUES ('{b}')",
+        "23514 new row for relation \"rule\" violates check constraint \"rule_tags_check\"",
+    ),
+    (
+        "INSERT INTO rule (until) VALUES ('2026-12-31 23:30:00+00')",
+        "23514 new row for relation \"rule\" violates check constraint \"rule_until_check\"",
+    ),
+    (
+        "INSERT INTO rule (due) VALUES ('2026-03-01')",
+        "23514 new row for relation \"rule\" violates check constraint \"rule_due_check\"",
+    ),
+    (
+        "INSERT INTO rule (sum) VALUES ('short')",
+        "23514 new row for relation \"rule\" violates check constraint \"rule_sum_check\"",
+    ),
+    ("INSERT INTO list DEFAULT VALUES RETURNING id, counts, flags", "5|{{1,2},{3,4}}|{t,NULL}"),
+    (
+        "INSERT INTO list (prices) VALUES ('{1,-0.01}')",
+        "23514 new row for relation \"list\" violates check constraint \"list_prices_check\"",
+    ),
+    ("INSERT INTO list (prices) VALUES ('{1,10000}')", "22003 numeric field overflow"),
+    (
+        "INSERT INTO list (words) VALUES ('{x,y}')",
+        "23505 duplicate key value violates unique constraint \"list_words_key\"",
+    ),
+    ("INSERT INTO list (codes) VALUES ('{abc}')", "22001 value too long for type character(2)"),
+    (
+        "INSERT INTO event (id, starts) VALUES (6, '24:00')",
+        "23505 duplicate key value violates unique constraint \"event_starts_key\"",
+    ),
+    (
+        "INSERT INTO event (id, exact) VALUES (6, '2026-12-23 12:34:56.7902')",
+        "23505 duplicate key value violates unique constraint \"event_exact_key\"",
+    ),
+    ("INSERT INTO plain VALUES (10, '{10,x}')", "23505 duplicate key value violates unique constraint \"plain_first\""),
+    ("INSERT INTO town (name, land, people) VALUES ('Bergen', 'no', 300000) RETURNING id", "5"),
+    ("SELECT cities, people FROM per_country WHERE country = 'Norway'", "{Bergen,Oslo}|1000000"),
+    ("DELETE FROM town WHERE name = 'Bergen'", "DELETE 1"),
+    ("DROP TABLE country", "2BP01 cannot drop table country because other objects depend on it"),
+    (
+        "ALTER TABLE town DROP COLUMN people",
+        "2BP01 cannot drop column people of table town because other objects depend on it",
+    ),
+    ("DROP SEQUENCE tickets", "2BP01 cannot drop sequence tickets because other objects depend on it"),
+];
+
 /// Opens both logs of a version, and looks at them before and after this version has added something to them and has
 /// written them anew. `last` asks for what was added.
 fn opens(version: &str, rows: &[(&str, &str)], news: &[(&str, &str)], last: (&str, &str)) {
@@ -235,4 +378,9 @@ fn every_release_can_open_the_logs_of_0_1_0() {
 #[test]
 fn every_release_can_open_the_logs_of_0_2_0() {
     opens("0.2.0", ROWS_OF_0_2, NEWS_OF_0_2, ("SELECT name FROM town WHERE id > 4", "Kobe"));
+}
+
+#[test]
+fn every_release_can_open_the_logs_of_0_3_0() {
+    opens("0.3.0", ROWS_OF_0_3, NEWS_OF_0_3, ("SELECT name FROM visitor WHERE name = 'Cy'", "Cy"));
 }
