@@ -78,7 +78,7 @@ pub fn unit_name(name: &str) -> &str {
 type Word<'t> = (char, &'t str);
 
 /// Names of letters, and numbers with all points, colons and lines in them. A name can stand right behind a number, and
-/// a number only right behind these names, as in `1d2h`.
+/// a number, or a plus, only right behind these names, as in `1d2h`.
 fn words(text: &str) -> Result<Vec<Word<'_>>, &'static str> {
     let is_blank = |it: char| it.is_ascii_whitespace() || matches!(it, '@' | ',' | '\x0b');
     let (mut words, mut rest) = (Vec::new(), text.trim_start_matches(is_blank));
@@ -92,8 +92,9 @@ fn words(text: &str) -> Result<Vec<Word<'_>>, &'static str> {
         let is_inside =
             |it: char| if is_name { it.is_ascii_alphabetic() } else { matches!(it, '0'..='9' | '.' | ':' | '-') };
         let (word, after) = rest.split_at(rest.find(|it| !is_inside(it)).unwrap_or(rest.len()));
-        let is_short = ["y", "mon", "d", "h", "m", "s"].iter().any(|short| word.eq_ignore_ascii_case(short));
-        let is_wrong = is_name && !is_short && after.starts_with(|it: char| it.is_ascii_digit());
+        let is_short = ["y", "mon", "d", "h", "m", "s", "dec"].iter().any(|short| word.eq_ignore_ascii_case(short));
+        let is_wrong = is_name
+            && (after.starts_with(['-', '.']) || !is_short && after.starts_with(|it| matches!(it, '0'..='9' | '+')));
         if word.is_empty() || is_wrong || sign != ' ' && !word.starts_with(|it: char| it.is_ascii_digit()) {
             return Err(SYNTAX);
         }
@@ -115,7 +116,7 @@ struct Sum {
 }
 
 impl Sum {
-    /// Adds a number such as `-1.5` of a unit. What is behind the point goes to the smaller ones.
+    /// Adds a number such as `-1.5` of a unit.
     fn add(&mut self, (sign, number): Word, size: Size) -> Result<(), &'static str> {
         let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
         let is_number = |it: &str| it.bytes().all(|byte| byte.is_ascii_digit());
@@ -125,6 +126,11 @@ impl Sum {
         let sign = if sign == '-' { "-" } else { "" };
         let whole: i64 = format!("{sign}0{whole}").parse().map_err(|_| WIDE_FIELD)?;
         let fraction: f64 = format!("{sign}0.{fraction}").parse().map_err(|_| SYNTAX)?;
+        self.count(whole, fraction, size)
+    }
+
+    /// Adds so many of a unit. What is behind the point goes to the smaller ones.
+    fn count(&mut self, whole: i64, fraction: f64, size: Size) -> Result<(), &'static str> {
         match size {
             Size::Months(1) => {
                 self.months = self.months.saturating_add(whole);
@@ -154,12 +160,12 @@ impl Sum {
         self.micros = self.micros.saturating_add(nearest((days - days.trunc()) * DAY as f64));
     }
 
-    /// Adds a clock such as `02:03:04.5`.
+    /// Takes a clock such as `02:03:04.5`. As in PostgreSQL, nothing stays of the part of a day behind it, as in `1:00 0.5 days`.
     fn add_clock(&mut self, (sign, text): Word) -> Result<(), &'static str> {
         let (hour, rest) = clock(text).map_err(|code| if code == FIELD { WIDE_FIELD } else { code })?;
         let micros = hour.checked_mul(3600 * SECOND).and_then(|micros| micros.checked_add(rest)).ok_or(WIDE_FIELD)?;
-        self.micros = self.micros.checked_add(if sign == '-' { -micros } else { micros }).ok_or(WIDE_FIELD)?;
-        self.see(&["hour", "minute", "second"])
+        self.micros = if sign == '-' { -micros } else { micros };
+        self.see(&["hour", "minute", "second", "milliseconds", "microseconds"])
     }
 
     /// Adds years and months such as `1-2`.
@@ -228,6 +234,10 @@ fn read(text: &str, look: Look) -> Result<Interval, &'static str> {
             let (name, size) = size.take().ok_or(SYNTAX)?;
             sum.add(*word, size)?;
             sum.see(&[name])?;
+            // Seconds with a fraction have these in them.
+            if name == "second" && word.1.split_once('.').is_some_and(|it| it.1.contains(|it| it != '0')) {
+                sum.see(&["milliseconds", "microseconds"])?;
+            }
             is_named = false;
         }
     }
@@ -253,14 +263,15 @@ fn read_iso(text: &str) -> Result<Interval, &'static str> {
             let (number, after) = rest.split_at(rest.find(|it: char| it.is_ascii_alphabetic()).ok_or(SYNTAX)?);
             let letter = &after[..1];
             let (_, size, _) = unit(if letters == "YMWD" && letter == "M" { "mon" } else { letter }).ok_or(SYNTAX)?;
-            let word = match number.strip_prefix('-') {
-                Some(number) => ('-', number),
-                None => (' ', number.strip_prefix('+').unwrap_or(number)),
-            };
-            if !letters.contains(letter) || word.1.is_empty() {
+            if !letters.contains(letter) || number.starts_with('+') {
                 return Err(SYNTAX);
             }
-            sum.add(word, *size)?;
+            // PostgreSQL reads the whole number as a float here, so the rest of 2.9 is a little less than 0.9.
+            let number: f64 = number.parse().map_err(|_| SYNTAX)?;
+            if number.abs() > 1e15 {
+                return Err(WIDE_FIELD);
+            }
+            sum.count(number as i64, number - number.trunc(), *size)?;
             rest = &after[1..];
         }
     }

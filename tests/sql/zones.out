@@ -599,3 +599,32 @@ SELECT * FROM day;
 (2 rows)
 
 RESET TimeZone;
+-- What the session's own zone calls its time goes before what others mean by it.
+SET TIME ZONE 3;
+SHOW TimeZone;
+ TimeZone 
+----------
+ <+03>-03
+(1 row)
+
+SELECT '2024-01-01 00:00:00'::timestamp AT TIME ZONE '+03', '2024-01-01 00:00:00'::timestamp AT TIME ZONE '+3', '2024-01-01 00:00:00 +03'::timestamptz;
+        timezone        |        timezone        |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-01-01 00:00:00+03 | 2024-01-01 06:00:00+03 | 2024-01-01 00:00:00+03
+(1 row)
+
+SET TimeZone TO 'UTC+5';
+SELECT '2024-01-01 00:00:00'::timestamp AT TIME ZONE 'UTC', '2024-01-01 00:00:00 utc'::timestamptz, '2024-01-01 00:00:00Z'::timestamptz;
+        timezone        |      timestamptz       |      timestamptz       
+------------------------+------------------------+------------------------
+ 2024-01-01 00:00:00-05 | 2024-01-01 00:00:00-05 | 2023-12-31 19:00:00-05
+(1 row)
+
+SET TimeZone TO 'EST+3';
+SELECT '2024-01-01 00:00:00 EST'::timestamptz, '2024-01-01 00:00:00 PST'::timestamptz, '2024-01-01 00:00:00'::timestamp AT TIME ZONE 'est';
+      timestamptz       |      timestamptz       |        timezone        
+------------------------+------------------------+------------------------
+ 2024-01-01 00:00:00-03 | 2024-01-01 05:00:00-03 | 2024-01-01 00:00:00-03
+(1 row)
+
+RESET TimeZone;

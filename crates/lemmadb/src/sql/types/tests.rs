@@ -1,10 +1,13 @@
 use super::interval::{Interval, Look};
-use super::time::{SECOND, day_of, midnight};
+use super::time::{MOMENTS, SECOND, day_of, midnight};
+use super::zone::{Rules, Zone, find};
 use super::*;
 use crate::store::Limits;
 use lemmadb_core::lemma_row::compare;
 use std::cmp::Ordering;
+use std::process::{Command, id};
 use std::time::Duration;
+use std::{env, fs, os};
 
 /// Random numbers that are the same each time, so that a failure happens again
 struct Dice(u64);
@@ -610,4 +613,58 @@ fn bytes_that_are_no_array() {
         assert!(kind.print(&value).is_some() && kind.send(&value).is_some());
         assert!(kind.compare(&value, &good[turn % 5]) < 3);
     }
+}
+
+/// The file of a zone with three changes between two kinds of time, which are so many seconds ahead of UTC
+fn zone_file(changes: [i64; 3], ahead: [i32; 2]) -> Vec<u8> {
+    let head = |counts: [u32; 3]| [b"TZif2".as_slice(), &[0; 27], &counts.map(u32::to_be_bytes).concat()].concat();
+    let kind = |ahead: i32, name: u8| [ahead.to_be_bytes().as_slice(), &[0, name]].concat();
+    let changes = [&changes.map(i64::to_be_bytes).concat(), [1, 0, 1].as_slice()].concat();
+    let names = b"ONE\0TWO\0\nONE-1TWO,M3.5.0,M10.5.0/3\n".to_vec();
+    [head([0; 3]), head([3, 2, 8]), changes, kind(ahead[0], 0), kind(ahead[1], 4), names].concat()
+}
+
+/// A damaged file is refused, or gives odd times, but it never ends the program.
+#[test]
+fn damaged_zones() {
+    let is_read = |file: &[u8]| {
+        let Some(rules) = Rules::read(file) else { return false };
+        let zone = Zone::Rules(Box::leak(Box::new(rules)));
+        for moment in [i64::MIN, *MOMENTS.start(), 0, *MOMENTS.end(), i64::MAX] {
+            let _ = (zone.local(moment), zone.moment(moment), zone.named("two", moment));
+        }
+        true
+    };
+    let sound = zone_file([-1 << 59, 0, 1 << 30], [3600, 7200]);
+    assert!(is_read(&sound) && is_read(&zone_file([i64::MIN, 0, i64::MAX], [3600, 7200])));
+    assert!(!is_read(&zone_file([0, 1 << 30, 1], [3600, 7200])), "changes that go back");
+    assert!(!is_read(&zone_file([0, 1, 2], [i32::MIN, 0])) && !is_read(&zone_file([0, 1, 2], [0, i32::MAX])));
+    let mut dice = Dice(9);
+    for _ in 0..2000 {
+        let mut file = sound.clone();
+        for _ in 0..dice.between(1, 3) {
+            let at = dice.between(0, file.len() as i64 - 1) as usize;
+            file[at] = dice.next() as u8;
+        }
+        is_read(&file);
+    }
+}
+
+/// Only a file as large as those of zones is read, and a link in a circle doesn't make names without an end.
+#[test]
+fn files_of_zones() {
+    let folder = env::temp_dir().join(format!("lemmadb-zones-{}", id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("Small"), "TZif").unwrap();
+    fs::File::create(folder.join("Large")).unwrap().set_len(1 << 20).unwrap();
+    assert!(Command::new("mkfifo").arg(folder.join("Pipe")).status().unwrap().success());
+    os::unix::fs::symlink(".", folder.join("Round")).unwrap();
+    let read = |name| find(folder.clone(), name);
+    assert_eq!(read("small"), Some(("Small".to_string(), b"TZif".to_vec())));
+    assert_eq!(read("ROUND/round/round/small").map(|it| it.0).as_deref(), Some("Round/Round/Round/Small"));
+    for name in ["round/round/round/round/small", "large", "pipe", "round", "none", "", "../small", "/small", "small/"]
+    {
+        assert_eq!(read(name), None, "{name}");
+    }
+    fs::remove_dir_all(folder).unwrap();
 }
