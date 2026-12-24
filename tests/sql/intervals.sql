@@ -100,7 +100,25 @@ SELECT timestamptz '2024-03-09 12:00' + interval '1 day' AS a, timestamptz '2024
   timestamptz '2024-03-10 01:30' + interval '1 hour' AS c, timestamptz '2024-10-10 01:30' + interval '1 mon' AS d;
 SELECT timestamptz '2024-03-11' - timestamptz '2024-03-10' AS a, age(timestamptz '2024-03-11', '2024-03-10') AS b,
   date '2024-03-10' + interval '3 hours' - timestamptz '2024-03-10' AS c;
+SELECT d, d::date AS day FROM generate_series('2024-03-09'::timestamptz, '2024-03-12', '1 day') AS d;
+SELECT d FROM generate_series('2024-11-03'::timestamptz, '2024-11-03 03:00', '1 hour') AS d;
 RESET TimeZone;
+
+-- generate_series adds the interval to the time before, so a month can end on other days.
+SELECT * FROM generate_series('2024-01-31'::timestamp, '2024-05-01', '1 month') AS d (at);
+SELECT * FROM generate_series('2024-01-31'::timestamp, '2023-11-01', '-1 month');
+SELECT d::date AS day, count(v.at) FROM generate_series(date '2024-01-30', '2024-02-02', '1 day') AS d
+  LEFT JOIN (VALUES (timestamptz '2024-01-31 10:00+00'), ('2024-01-31 23:59+00'), ('2024-02-02 00:00+00')) AS v (at)
+  ON v.at >= d AND v.at < d + interval '1 day' GROUP BY 1 ORDER BY 1;
+SELECT n, d FROM (VALUES (0), (2)) AS v (n), generate_series(timestamp '2024-01-01', timestamp '2024-01-01' + n * interval '1 day', '18 hours') AS d;
+SELECT * FROM generate_series('2024-01-01'::timestamp, '2024-01-02', '12 hours') WITH ORDINALITY AS g (at, n);
+SELECT count(*) FROM generate_series('2024-01-01'::timestamp, '2024-01-02', '-12 hours');
+SELECT count(*) FROM generate_series('2024-01-01'::timestamp, NULL, '0');
+SELECT * FROM generate_series('2024-01-01'::timestamp, '2024-01-02', '1 month -30 days');
+SELECT * FROM generate_series('2024-01-01'::timestamp, '2024-01-02', 'infinity');
+SELECT * FROM generate_series('294276-12-30'::timestamp, '294276-12-31', '1 day');
+SELECT * FROM generate_series('2024-01-01', '2024-01-02', '1 day');
+SELECT * FROM generate_series('10:00'::time, '12:00', '1 hour');
 
 -- In tables
 CREATE TABLE job (id serial PRIMARY KEY, every interval NOT NULL DEFAULT '1 day' CHECK (every > '00:01'), pauses interval[], ends timestamptz);

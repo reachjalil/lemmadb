@@ -328,8 +328,9 @@ const FUNCTIONS: &[Function] = &[
     ("generate_series", &[Int8, Int8, Int8], Int8, Op::Series),
     ("generate_series", &[NUMERIC, NUMERIC], NUMERIC, Op::Missing),
     ("generate_series", &[NUMERIC, NUMERIC, NUMERIC], NUMERIC, Op::Missing),
-    ("generate_series", &[TIMESTAMP, TIMESTAMP, Interval], TIMESTAMP, Op::Missing),
-    ("generate_series", &[TIMESTAMPTZ, TIMESTAMPTZ, Interval], TIMESTAMPTZ, Op::Missing),
+    ("generate_series", &[TIMESTAMP, TIMESTAMP, Interval], TIMESTAMP, Op::Steps(TIMESTAMP)),
+    ("generate_series", &[TIMESTAMPTZ, TIMESTAMPTZ, Interval], TIMESTAMPTZ, Op::Steps(TIMESTAMPTZ)),
+    ("generate_series", &[TIMESTAMPTZ, TIMESTAMPTZ, Interval, Text], TIMESTAMPTZ, Op::Missing),
     // A text without a type is a bit string for PostgreSQL here.
     ("get_bit", &[Unknown, Int4], Int4, Op::Missing),
     ("get_bit", &[Bytea, Int8], Int4, Op::Place(1)),
@@ -1770,7 +1771,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// A call where only one value has a place, and not many rows
     fn single(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let it = self.call(call, at)?;
-        if let Exp::Call(Op::Series | Op::Rows, _) = it.exp {
+        if let Exp::Call(Op::Series | Op::Steps(_) | Op::Rows, _) = it.exp {
             return Err(Error::unsupported("a function that gives rows, outside of FROM,").at(at));
         }
         Ok(it)
@@ -1876,8 +1877,13 @@ impl<'a, 'w> Binder<'a, 'w> {
             ("width_bucket", 2) if matches!(args[1].kind, Unknown | Type::Array(_)) => {
                 return Err(Error::unsupported("width_bucket with an array").at(at));
             }
-            // PostgreSQL has these for its interval or macaddr too, so without a type it could be more than one thing.
-            ("date_part" | "date_trunc" | "extract", 2) | ("trunc", 1) if args[args.len() - 1].kind == Unknown => {
+            // PostgreSQL has these for an interval, xid or macaddr too, so without a type it could be more than one thing.
+            ("date_part" | "date_trunc" | "extract", 2) | ("age" | "trunc", 1)
+                if args[args.len() - 1].kind == Unknown =>
+            {
+                return Err(unclear_function(shown, &args, at));
+            }
+            ("generate_series", 3) if args.iter().all(|arg| arg.kind == Unknown) => {
                 return Err(unclear_function(shown, &args, at));
             }
             _ => {}

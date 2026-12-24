@@ -271,6 +271,7 @@ SELECT code, n, letter
   FROM country, generate_series(1, length(code)) AS n, substr(code, n, 1) AS letter
   WHERE name = 'Italy';
 SELECT * FROM generate_series(10, 30, 10) WITH ORDINALITY AS g (value, place);
+SELECT day::date FROM generate_series(date '2026-02-27', '2026-03-01', '1 day') AS day;
 ```
 
 `unnest` gives a row for each entry of an array. Several arrays stand side by side, and `NULL` fills up the shorter ones:
@@ -678,7 +679,7 @@ These give many rows, and only stand in `FROM`:
 
 | Function | What it gives |
 |---|---|
-| `generate_series(first, last)`, `generate_series(first, last, step)` | Whole numbers |
+| `generate_series(first, last)`, `generate_series(first, last, step)` | Whole numbers, or times with an `interval` as the step |
 | `unnest(array)`, `unnest(array, other)` and so on | The entries of the arrays, with a column for each array |
 | `jsonb_array_elements(j)`, `jsonb_array_elements_text(j)` | The entries of a [JSON](#json) array, as they are or as texts |
 | `jsonb_each(j)`, `jsonb_each_text(j)` | The pairs of a JSON object, in the columns `key` and `value` |

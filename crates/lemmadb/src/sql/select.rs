@@ -17,7 +17,7 @@ use super::subquery::{Args, Stack};
 use super::system::System;
 use super::types::array::Array;
 use super::types::interval::Interval;
-use super::types::{Type, numeric, to_float};
+use super::types::{Math, Type, numeric, to_float};
 use crate::store::Limits;
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, plan};
@@ -1543,6 +1543,28 @@ fn series(args: &[Exp], work: &Work) -> Result<(i128, i128, i128), Error> {
     if count > MOST_ROWS as i128 { Err(too_many()) } else { Ok((start, step, count)) }
 }
 
+/// The times that `generate_series` gives. Each is a step later than the one before, so months can end on other days.
+fn steps(kind: Type, args: &[Exp], work: &Work) -> Result<Vec<Value>, Error> {
+    let args = args.iter().map(|arg| arg.eval(&[], work)).collect::<Result<Vec<_>, _>>()?;
+    let [Value::Int(first), Value::Int(last), step @ Value::Text(_)] = &args[..] else { return Ok(Vec::new()) };
+    let way = Type::Interval.compare(step, &Interval::default().keep());
+    if way == 1 || Interval::of(step).is_infinite() {
+        let what = if way == 1 { "equal zero" } else { "be infinite" };
+        return Err(Error::new("22023", format!("step size cannot {what}")));
+    }
+    let (mut times, mut time, zone) = (Vec::new(), Value::Int(*first), work.context.style.get().zone);
+    while compare(&time, &Value::Int(*last)) != way {
+        let next = kind.on_times(Math::Plus, &time, step, zone)?;
+        times.push(mem::replace(&mut time, next));
+        work.limits.check()?;
+        if times.len() > MOST_ROWS {
+            return Err(too_many());
+        }
+    }
+    work.makes(times.len() * size_of::<Value>())?;
+    Ok(times)
+}
+
 /// What a function in FROM gives, with one value for each row. Most of them have only one.
 fn each_value(call: &Exp, work: &Work) -> Result<Box<dyn Iterator<Item = Value>>, Error> {
     Ok(match call {
@@ -1550,6 +1572,7 @@ fn each_value(call: &Exp, work: &Work) -> Result<Box<dyn Iterator<Item = Value>>
             let (start, step, count) = series(args, work)?;
             Box::new((0..count).map(move |at| Value::Int((start + at * step) as i64)))
         }
+        Exp::Call(Op::Steps(kind), args) => Box::new(steps(*kind, args, work)?.into_iter()),
         Exp::Call(Op::Rows, args) => {
             let entries = Array::of(&args[0].eval(&[], work)?).entries;
             work.makes(entries.len() * size_of::<Value>())?;

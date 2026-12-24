@@ -238,6 +238,8 @@ pub enum Op {
     Known,
     /// It gives many rows, so `select` reads them as it reads a table.
     Series,
+    /// So does this, with a time of this type in each and an interval between them.
+    Steps(Type),
     /// So does this, with a row for each entry of an array.
     Rows,
     /// PostgreSQL has it and LemmaDB doesn't yet. `bind` refuses it.

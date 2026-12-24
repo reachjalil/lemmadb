@@ -1370,6 +1370,12 @@ class Writer:
         text = f"coalesce({self.safe(kinds[0], 1)}, {self.literal(kinds[0])})"
         if self.some(0.4):
             text, kinds = f"generate_series({rng.randint(0, 2)}, {self.atom('integer')} % 5)", ["integer"]
+        elif self.some(0.2):
+            # It has no end if the first one is infinite.
+            kinds = [rng.choice(TIMES[1:3])]
+            first = rng.choice([value for value in VALUES[kinds[0]] if "infinity" not in value])
+            first, step = f"'{first}'::{kinds[0]}", f"interval '{rng.choice(['1 day', '1 mon', '-1 year', '90 min'])}'"
+            text = f"generate_series({first}, {first} + {rng.randint(-1, 3)} * {step}, {step})"
         elif self.some(0.6):
             arrays = rng.choices(ARRAYS, k=rng.choice([1, 1, 2]))
             text, kinds = f"unnest({', '.join(self.safe(array, 1) for array in arrays)})", [kind[:-2] for kind in arrays]
