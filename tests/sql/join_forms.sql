@@ -120,6 +120,19 @@ SELECT * FROM (a) AS q;
 SELECT * FROM (a, c);
 SELECT * FROM ((a JOIN b USING (id)) AS j);
 
+-- A source without columns has rows all the same, also as a table, on each side of each join.
+CREATE TABLE bare ();
+INSERT INTO bare DEFAULT VALUES;
+SELECT a.id, y FROM a JOIN (b RIGHT JOIN (SELECT) n ON true) ON a.id = b.id ORDER BY 1, 2;
+SELECT a.id, y FROM a JOIN (b NATURAL RIGHT JOIN bare) AS j ON a.id = j.id ORDER BY 1, 2;
+SELECT a.id, y FROM a LEFT JOIN (b RIGHT JOIN bare ON b.y > 100) ON a.id = b.id ORDER BY 1, 2;
+SELECT a.id, y FROM a RIGHT JOIN bare ON a.id = 1 JOIN b ON b.id = a.id ORDER BY 1, 2;
+SELECT a.id, y FROM bare RIGHT JOIN a ON a.id > 1 RIGHT JOIN (SELECT WHERE false) n ON true RIGHT JOIN b ON a.id = b.id ORDER BY 1, 2;
+SELECT a.id, y FROM a FULL JOIN (bare RIGHT JOIN (SELECT) n ON false JOIN b ON true) ON a.id = b.id ORDER BY 1, 2;
+SELECT FROM bare RIGHT JOIN (SELECT UNION ALL SELECT) n ON true;
+INSERT INTO c (z) SELECT a.id FROM a JOIN (b RIGHT JOIN bare ON true) ON a.id = b.id WHERE y = 100 RETURNING z;
+DELETE FROM c WHERE z = 1;
+
 -- An alias hides the names inside.
 SELECT * FROM (a JOIN b ON a.id = b.id) AS j ORDER BY y;
 SELECT j.x, y, j.* FROM (a JOIN b USING (id)) AS j ORDER BY y;
