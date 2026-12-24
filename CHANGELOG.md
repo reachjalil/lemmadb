@@ -15,11 +15,29 @@ of those before it, from 0.1.0 on.
 - **JDBC** gets its answers for `getPrimaryKeys` and `getIndexInfo`, which ask the catalog for the columns of a key, and
   for `getSQLKeywords`, which Hibernate asks as it starts.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
+Programs that read at the same time no longer wait for each other. One server keeps several databases. And there is much
+more of PostgreSQL's SQL: `WITH` and all joins, arrays, `json`, views, savepoints, sequences, intervals and time zones, and
+most of the catalog that drivers and tools ask before they do anything. A file that `pg_dump --inserts` has written loads.
+
+**Let your program connect before its tests do.** Until now every database name reached the same tables. Now the first
+client that reads or writes a table gives your database its name, and every other name is a database of its own.
+
+It opens the databases of 0.1.0 and 0.2.0 as they are. The file keeps its form, so 0.2.0 can also go on with a folder that
+this version has written. But it knows only the folder's first database, and **gives that one to every name**: a program that
+empties `shop_test` there empties `shop`. It refuses a table that uses something new, such as an array or `timestamp(3)`,
+says what it doesn't know and leaves the table as it is, and it can't VACUUM while there is one.
+
+- **Files for Linux**: there are two for each processor now. The new one, with `gnu` in its name, uses the C library of the
+  computer and is faster, above all if many clients ask at once. The one with `musl` runs on every Linux, as before. With
+  that one, and in the container, a statement that a client hasn't prepared takes longer than in 0.2.0: a `SELECT` by key
+  136 instead of 104 microseconds, and an `INSERT` of one row 276 instead of 222.
 - **Many clients**: statements that only read run side by side, each on a processor core of its own. A SELECT outside a
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
-  they tell of something that isn't there yet.
+  they tell of something that isn't there yet. A statement that writes still has the database to itself: it waits for
+  the queries that run by then, and whoever comes after it waits too. So [one long query can hold up all
+  others](https://lemmadb.com/docs/sql#limits), and their `statement_timeout` ends that wait only once their turn comes.
 - **Queries**: `WITH`, also `RECURSIVE`, before a query and before a statement that writes. `RIGHT JOIN`, `FULL JOIN`,
   `NATURAL JOIN` and `USING`, and joins in parentheses, also with a name of their own. `LATERAL`, for a query in FROM
   that uses the columns on its left. `DISTINCT ON`, for the first row of each group. A condition about a query in FROM

@@ -974,8 +974,8 @@
       "id": "storage-older",
       "area": "storage",
       "label": "tested",
-      "says": "A log that version 0.1.0 has written opens, with the same rows, keys, checks, defaults and next numbers.",
-      "means": "For two logs of its released program that have each type, one of them with a part that VACUUM had written anew. They are opened, written to, and written anew. Before a release, its program also writes logs with random statements, and the new one goes on with them.",
+      "says": "A log that version 0.1.0 or 0.2.0 has written opens, with the same rows, keys, checks, defaults and next numbers.",
+      "means": "For two logs of each of these released programs. They have each type that was new in that version, and one of them has a part that VACUUM had written anew. They are opened, written to, and written anew. Before a release, these programs also write logs with random statements, and the new one goes on with them.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/older.rs", "tests/upgrade.py"]
     },
@@ -1320,7 +1320,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Of these statements, all but a few that LemmaDB doesn't refuse get PostgreSQL 18's answer, and the documentation has the reason for each of the few.",
-      "means": "PostgreSQL 18 got the same statements side by side with LemmaDB, without those that LemmaDB refused, so that both had the same tables. Columns with their types, rows, notices, tags and errors were compared, with the details of errors and without hints. The record lists the few as differences: what version() says, settings that LemmaDB doesn't have or can't change, the sign of a zero, and numbers, dates and times in a text that it doesn't read. That each has its reason in the documentation was checked by hand.",
+      "means": "PostgreSQL 18 got the same statements side by side with LemmaDB, without those that LemmaDB refused, so that both had the same tables. Columns with their types, rows, notices, tags and errors were compared, with the details of errors and without hints. The record lists the few as differences: what version() says, three settings that LemmaDB can't change, the sign of a zero, the last digit of a cube root, and the type that PostgreSQL makes for the rows of each table. That each has its reason in the documentation was checked by hand.",
       "theorems": [],
       "tests": ["corpus"]
     },

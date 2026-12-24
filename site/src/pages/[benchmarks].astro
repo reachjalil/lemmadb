@@ -112,10 +112,6 @@ const furthest = apart[apart.length - 1];
 // and the rest is listed without one.
 
 const isRead = ({ mine }: Pair) => mine.work === 'read' || mine.work === 'first-ten';
-const manyReads = slower.filter((one) => isRead(one) && one.mine.clients > 1);
-// Until 1b60fc2 each commit made the file of LemmaDB's log longer. This is the one result from before.
-const grew = it.commit.startsWith('9b5b3bd');
-const oneCommits = slower.filter((one) => grew && !isRead(one) && one.mine.clients === 1);
 const manyCommits = slower.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'PostgreSQL');
 const which = ({ mine }: Pair) => `${work[mine.work][0].toLowerCase()} with ${clients(mine.clients)}`;
 /** Beside whom LemmaDB needs over a tenth more, and how many times as much */
@@ -132,16 +128,18 @@ const fills = moreOnce((one) => one.memory_filled_bytes, 'much');
 const longer = pairs.filter(({ mine, other }) => mine.median_us > near * other.median_us || mine.p99_us > near * other.p99_us)
   .filter((one) => !slower.includes(one));
 const inTurn = longer.filter((one) => !isRead(one) && one.mine.clients > 1 && one.other.database === 'SQLite');
-const took = ({ mine, other }: Pair) =>
-  `the median ${times(mine.median_us / other.median_us)} and p99 ${times(mine.p99_us / other.p99_us)} as long as ${other.database}’s`;
+const took = ({ mine, other }: Pair) => {
+  const parts: [string, number][] = [['the median', mine.median_us / other.median_us], ['p99', mine.p99_us / other.p99_us]];
+  return `${parts.filter(([, n]) => n > near).map(([name, n]) => `${name} ${times(n)}`).join(' and ')} as long as ${other.database}’s`;
+};
 const unexplained = [
-  ...slower.filter((one) => ![manyReads, oneCommits, manyCommits].some((of) => of.includes(one))).map((one) => `${which(one)} (${times(one.ratio)} the speed of ${one.other.database})`),
+  ...slower.filter((one) => !manyCommits.includes(one)).map((one) => `${which(one)} (${times(one.ratio)} the speed of ${one.other.database})`),
   ...longer.filter((one) => !inTurn.includes(one)).map((one) => `${which(one)} (${took(one)})`),
   ...moreOnce((one) => median(one.new_seconds), 'long').map((it) => `the start with nothing (${it})`),
   ...moreOnce((one) => one.memory_new_bytes, 'much').map((it) => `the memory when new (${it})`),
   ...[it.sizes.server_bytes, it.sizes.library_bytes].flatMap((of) => more(systems(of), 'large')).map((it) => `the size of the program (${it})`),
 ];
-const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fills, unexplained].some((it) => it.length > 0);
+const loses = [manyCommits, inTurn, opens, opensLater, fills, unexplained].some((it) => it.length > 0);
 ---
 <Page title={title} description="How fast LemmaDB commits, reads and starts beside PostgreSQL 18 and SQLite, how much memory it takes, where it loses, and how to measure it again.">
   <div class="wrap">
@@ -166,7 +164,8 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         What was run, and with which settings, is <a href="#how">further down</a>.
       </p>
       <p>
-        <b>This is LemmaDB as <code>cargo install</code> builds it on an ordinary Linux.</b> The container and the files
+        <b>This is LemmaDB as <code>cargo install</code> builds it on an ordinary Linux.</b> The files for Linux whose names end
+        in <code>gnu</code> are the same build. The container and the files
         for Linux whose names end in <code>musl</code> are slower, and <a href="#musl">far slower with many clients</a>.
       </p>
 
@@ -185,32 +184,14 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         <>
           <h3 id="loses">Where LemmaDB loses, and why</h3>
           <p>
-            The reasons follow from how each database is made. {within
-              ? <><a href="#commits">Figure 2</a> shows what a log that grows costs on this disk. How much the other reasons matter isn’t measured here.</>
-              : 'How much each of them matters isn’t measured here.'}
+            The reasons follow from how each database is made. How much each of them matters isn’t measured here.
           </p>
           <ul>
-            {manyReads.length > 0 && (
-              <li>
-                <b>Many clients that read.</b> When this was measured, the engine did one statement at a time, so more clients
-                waited in a line. PostgreSQL and SQLite read for several of them at once. LemmaDB now does so too, and that isn’t
-                measured here.
-              </li>
-            )}
-            {oneCommits.length > 0 && (
-              <li>
-                <b>One client that commits.</b> When this was measured, each commit made LemmaDB’s log longer, and the file system
-                had to store the new length too. PostgreSQL writes into files that it made beforehand, and SQLite soon writes over
-                the beginning of its old log. LemmaDB now makes room beforehand as well, and that isn’t measured here.
-              </li>
-            )}
             {manyCommits.length > 0 && (
               <li>
-                <b>Several clients that commit, beside PostgreSQL.</b> {grew && 'A flush of LemmaDB’s had a new length to store here too.'} When
-                this was measured, a statement waited for the commits of others that were still on their way to the disk, since it
-                could have seen them. So each update of a transfer could wait for a flush, and then its <code>COMMIT</code> waited
-                for another. PostgreSQL shows a commit to others only once it is on the disk. LemmaDB now lets an answer wait only
-                for what it depends on, and that isn’t measured here.
+                <b>Several clients that write, beside PostgreSQL.</b> A statement that writes has LemmaDB’s engine to itself, so the
+                others wait for their turn. PostgreSQL has a process for each client, and several of them write at once, each on a
+                core of its own.
               </li>
             )}
             {inTurn.length > 0 && (

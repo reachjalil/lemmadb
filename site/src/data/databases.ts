@@ -164,7 +164,7 @@ export const projects: Project[] = [
     tested: `[3,882 of 3,919 statements](rattledb/docs/compat.md#L3-L17) give the same as in PostgreSQL 17, from
       [a selection of their own](rattledb/README.md#L89), and so do [195 of 195 concurrent schedules](rattledb/README.md#L82-L87). At an earlier
       milestone, [each acknowledged commit survived 100 kills](rattledb/docs/milestones/M2.md#L3-L8).`,
-    ahead: `It is far ahead of LemmaDB in what it can do. Window functions, common table expressions, JSON, savepoints, SERIALIZABLE, passwords and
+    ahead: `It is far ahead of LemmaDB in what it can do. Window functions, SERIALIZABLE, passwords and
       replication [are there on its main branch](rattledb/README.md#L61-L76), and its tables live in
       [pages on disk](rattledb/docs/storage.md#L7-L27). It also publishes
       [a score with the number of misses in each area](rattledb/docs/compat.md#L10-L17). Of the same statements
@@ -197,7 +197,7 @@ export const projects: Project[] = [
       Of 358 reads in a set from Turso, [all give SQLite's rows on the development branch](RattleSQL/docs/dialect.md#L7-L9), three of them in
       another order, and [339 did in version 0.2.0](RattleSQL/docs/release.md#L30-L35).`,
     ahead: `It has proved code, [public builds, downloads with checksums](RattleSQL/docs/release.md#L9-L51), and
-      [kinds of SELECT](RattleSQL/docs/release.md#L19-L22) that LemmaDB refuses, such as common table expressions and window functions. It works on
+      [kinds of SELECT](RattleSQL/docs/release.md#L19-L22) that LemmaDB refuses, such as window functions. It works on
       files that people already have. It suits people with a closed SQLite file that they trust and a question about it.`,
     license: '[MIT](RattleSQL/LICENSE)',
   },

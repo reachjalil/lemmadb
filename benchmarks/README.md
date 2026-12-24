@@ -73,7 +73,8 @@ money came or went, there is no result.
 ## Which build of LemmaDB this is
 
 LemmaDB here uses the C library of the machine, glibc. `cargo install` and `cargo build` on an ordinary Linux make the same
-program. The files for Linux whose names end in `musl`, and the container, have the C library musl in them instead, so that
+program, and so the files for Linux whose names end in `gnu` are built. Those whose names end in `musl`, and the container,
+have the C library musl in them instead, so that
 they need nothing on the computer. Its `malloc` gives memory to one thread at a time, and that costs a lot if many clients
 ask at once. The measurements didn't say so until December 24.
 
@@ -127,8 +128,8 @@ GitHub's workflow measures the build with musl too from now on. Its numbers are 
 
   Up to version 0.2.0 a query had the engine alone as well. There 16 clients of the server read 2.2 times as much as
   one client, and inside one program 16 threads read half as much as one. In the
-  [first result after that version](results/2026-12-23-github-linux-x86-64-after-0.2.0.json) it is 4.1 and 2.7 times.
-  With PostgreSQL it is 4 times in both.
+  [result of 0.3.0](results/2026-12-24-github-linux-x86-64-0.3.0.json) it is 4.1 and 3.0 times. With PostgreSQL it is 4
+  times in both.
 - **Some answers wait for a commit of others that is still on its way to the disk.** A query outside a transaction
   shows what the disk has already, so it waits for nothing. But a transaction that has written sees the newest state.
   If the rows of an answer aren't on the disk yet, the answer waits for that flush, also if the transaction has
