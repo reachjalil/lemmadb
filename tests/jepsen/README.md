@@ -65,28 +65,33 @@ or show why the checker is wrong.
 
 ## Results
 
-GitHub's machines made [these runs](https://github.com/reachjalil/lemmadb/actions/runs/51401196766) on 23 December 2026, from commit
-[`b63b34b`](https://github.com/reachjalil/lemmadb/commit/b63b34bb). Each took three minutes, and every list was read at the end.
+GitHub's machines made [these runs](https://github.com/reachjalil/lemmadb/actions/runs/51493985489) on 24 December 2026 (UTC), from commit
+[`72f1862`](https://github.com/reachjalil/lemmadb/commit/72f18621) on the branch for version 0.3.0. Each took three minutes, and every
+list was read at the end.
 
 | Runs | What the checkers said | Files |
 |---|---|---|
-| LemmaDB | Valid in 4 of 4, with 122,179 committed transactions | [`lemmadb.json`](results/lemmadb.json), and [every answer](results/lemmadb-histories.tar.xz) |
-| PostgreSQL 18.7 | Valid in 3 of 4. No answer for a plain `INSERT` at `READ COMMITTED`, because Elle ran out of time | [`postgresql.json`](results/postgresql.json) |
+| LemmaDB | Valid in 4 of 4, with 124,757 committed transactions | [`lemmadb.json`](results/lemmadb.json), and [every answer](results/lemmadb-histories.tar.xz) |
+| PostgreSQL 18.7 | Valid in 4 of 4 | [`postgresql.json`](results/postgresql.json) |
 | PostgreSQL, write skew forbidden | Found it in 2 of 2, as it has to | [`postgresql-write-skew.json`](results/postgresql-write-skew.json) |
 | Planted: a repeatable read looks again for each statement | Noticed in 2 of 2 | [`mistake-snapshot.json`](results/mistake-snapshot.json) |
 | Planted: a rollback counts as a commit | Noticed in 4 of 4 | [`mistake-rollback.json`](results/mistake-rollback.json) |
 | Planted: the last updater wins | Noticed in 1 of 4, a plain `INSERT` at `REPEATABLE READ` | [`mistake-lost-update.json`](results/mistake-lost-update.json) |
 
-GitHub marks the set as failed because of the run on PostgreSQL without an answer. The counts of transactions don't
-compare the speed of the two databases.
+The counts of transactions don't compare the speed of the two databases. The job with the last planted bug is from a second
+try. In the first one, GitHub's machine couldn't download the test's libraries, so no run had begun.
 
-[A newer set](https://github.com/reachjalil/lemmadb/actions/runs/51426614862) is from commit
-[`7b4ac66`](https://github.com/reachjalil/lemmadb/commit/7b4ac668), the first one here with reads that run side by side.
-Version 0.2.0 doesn't have that. LemmaDB was valid in 4 of 4 again, with 124,707 committed transactions, and every list was
-read at the end. Elle finished only one of the four runs on PostgreSQL, which is valid. The first two planted bugs were
-noticed as above. The third has no result, because GitHub stopped its runs after an hour.
+Two sets before this one read every list at the end too, and LemmaDB was valid in all four runs of each:
 
-Four sets came before the one in the table, and LemmaDB was valid in all four runs of each. **They lack the reads of every
+- [The first](https://github.com/reachjalil/lemmadb/actions/runs/51401196766) is from commit
+  [`b63b34b`](https://github.com/reachjalil/lemmadb/commit/b63b34bb), with 122,179 committed transactions. One of the four runs on
+  PostgreSQL has no answer, because Elle ran out of time.
+- [The second](https://github.com/reachjalil/lemmadb/actions/runs/51426614862) is from commit
+  [`7b4ac66`](https://github.com/reachjalil/lemmadb/commit/7b4ac668), with 124,707. It is the first set in which reads
+  run side by side, which version 0.2.0 doesn't have. Three of the four runs on PostgreSQL have no answer. Neither has the last planted bug, because
+  GitHub stopped its runs after an hour.
+
+Four sets are older still, and LemmaDB was valid in all four runs of each. **They lack the reads of every
 list at the end.** That was a mistake in the test, and we published the fourth set before we noticed. Those runs would have missed an append
 that got lost after the last read of its list. The first three also differ in how long Elle may search, and in its memory.
 

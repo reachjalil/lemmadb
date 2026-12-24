@@ -1,8 +1,8 @@
 {
  "server": "postgres (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg26.04+5)",
- "commit": "b63b34bb5ddf540a06c1e8feb530481875dc7510",
- "date": "2026-12-23T18:08:39Z",
- "run": "https://github.com/reachjalil/lemmadb/actions/runs/51401196766",
+ "commit": "72f18621a121cb9f783695aa65580dcc9153fa68",
+ "date": "2026-12-24T02:52:40Z",
+ "run": "https://github.com/reachjalil/lemmadb/actions/runs/51493985489",
  "machine": {
   "name": "a virtual machine of GitHub Actions",
   "system": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
@@ -41,17 +41,17 @@
    ],
    "elle": false,
    "errors": {
-    "40001": 5787,
-    "40P01": 105
+    "40001": 5344,
+    "40P01": 122
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 16947,
-    "fail": 5892
+    "ok": 15349,
+    "fail": 5466
    },
-   "reads": 25687
+   "reads": 23501
   },
   {
    "isolation": "repeatable-read",
@@ -64,18 +64,18 @@
    ],
    "elle": false,
    "errors": {
-    "40001": 4695,
-    "23505": 1080,
-    "40P01": 170
+    "40001": 4820,
+    "23505": 1195,
+    "40P01": 137
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 17583,
-    "fail": 5945
+    "ok": 18183,
+    "fail": 6152
    },
-   "reads": 26569
+   "reads": 27706
   }
  ]
 }

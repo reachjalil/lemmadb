@@ -1,14 +1,14 @@
 {
- "server": "lemmadb 0.1.0",
- "commit": "b63b34bb5ddf540a06c1e8feb530481875dc7510",
- "date": "2026-12-23T18:09:31Z",
- "run": "https://github.com/reachjalil/lemmadb/actions/runs/51401196766",
+ "server": "lemmadb 0.3.0",
+ "commit": "72f18621a121cb9f783695aa65580dcc9153fa68",
+ "date": "2026-12-24T02:56:05Z",
+ "run": "https://github.com/reachjalil/lemmadb/actions/runs/51493985489",
  "machine": {
   "name": "a virtual machine of GitHub Actions",
   "system": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-  "processor": "AMD EPYC 9V45 96-Core Processor",
+  "processor": "AMD EPYC 7763 64-Core Processor",
   "cores": 4,
-  "memory_bytes": 16759398400
+  "memory_bytes": 16759394304
  },
  "versions": {
   "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
@@ -45,16 +45,16 @@
    ],
    "elle": false,
    "errors": {
-    "40P01": 407
+    "40P01": 409
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 35984,
-    "fail": 407
+    "ok": 35952,
+    "fail": 409
    },
-   "reads": 51866
+   "reads": 52307
   },
   {
    "isolation": "repeatable-read",
@@ -71,17 +71,19 @@
    ],
    "elle": false,
    "errors": {
-    "40P01": 338,
-    "23505": 1060
+    "40P01": 335,
+    "23505": 1001
    },
    "valid": false,
-   "broken": {},
-   "rules": true,
-   "answers": {
-    "ok": 35220,
-    "fail": 1398
+   "broken": {
+    "stale": 1
    },
-   "reads": 51122
+   "rules": false,
+   "answers": {
+    "ok": 34452,
+    "fail": 1336
+   },
+   "reads": 50080
   }
  ]
 }

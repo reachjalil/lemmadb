@@ -7,7 +7,6 @@ order: 4
 ---
 import run from '../../../../tests/jepsen/results/lemmadb.json';
 import postgres from '../../../../tests/jepsen/results/postgresql.json';
-import slower from '../../../../tests/jepsen/results/postgresql-two-minutes.json';
 import skew from '../../../../tests/jepsen/results/postgresql-write-skew.json';
 import snapshot from '../../../../tests/jepsen/results/mistake-snapshot.json';
 import updater from '../../../../tests/jepsen/results/mistake-lost-update.json';
@@ -53,14 +52,11 @@ list once more, so that an append that got lost late shows up too.
 A refused transaction changed nothing, and its client was told so. Most of them had met another client’s write to the same
 row. The others were stopped to end a deadlock. PostgreSQL refuses transactions for the same reasons, and a program has to
 try again. PostgreSQL {postgres.server.match(/\d+\.\d+/)[0]} got
-the same four runs on the same kind of machine. Nothing was found there in three of them. The fourth, a plain `INSERT` at
-`READ COMMITTED`, has no answer, because Elle ran out of its 20 seconds. With two minutes, in
-<a href={slower.run}>an earlier set</a>, it found nothing in any of the four. In another set,
-two of the four needed more than 8 GB of memory within that time, and have no answer either.
+the same four runs on the same kind of machine, and nothing was found there either.
 
 **A correction.** The runs that this page showed first lacked the last read of every list. That was a mistake in our test.
 They would have missed an append that got lost after its list was last read. We corrected the test and ran everything again,
-and the numbers here are from the new runs.
+and the numbers here are from runs with that last read.
 
 ## Can this test fail?
 
@@ -99,14 +95,13 @@ well. Only `SERIALIZABLE` rules it out, and LemmaDB doesn’t have that level ye
 ## Run it yourself
 
 <a href={folder}>This folder</a> has the test, these results and every answer that a client of LemmaDB got. GitHub’s machines
-made <a href={run.run}>the runs</a> from commit <a href={`${repository}/commit/${run.commit}`}>{run.commit.slice(0, 7)}</a>. They
-are marked as failed there, because of the one on PostgreSQL without an answer. With Java 21, Leiningen, Rust and Python you
-can repeat them:
+made <a href={run.run}>the runs</a> from commit <a href={`${repository}/commit/${run.commit}`}>{run.commit.slice(0, 7)}</a> on
+the branch for version 0.3.0. With Java 21, Leiningen, Rust and Python you can repeat them:
 
 ```sh
 python3 tests/jepsen/run.py --seconds 180
 ```
 
-The guide in that folder also tells about four earlier sets of runs, which lack that last read, and about a newer one. In the
-newer one, statements that only read run side by side, which version 0.2.0 doesn’t do yet. LemmaDB’s runs were valid in each
-of the sets. If you find an answer that can’t be true, please tell us.
+The guide in that folder also tells about six earlier sets of runs. Four of them lack that last read. In some of them, runs on
+PostgreSQL or with a planted bug ended without an answer. LemmaDB’s runs were valid in each of the sets. If you find an answer
+that can’t be true, please tell us.
