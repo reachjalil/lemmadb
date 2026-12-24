@@ -284,6 +284,14 @@ SELECT 1 FROM public.pg_class;
 ERROR:  42P01: relation "public.pg_class" does not exist
 LINE 1: SELECT 1 FROM public.pg_class;
                       ^
+SELECT 1 FROM pg_catalog.t;
+ERROR:  42P01: relation "pg_catalog.t" does not exist
+LINE 1: SELECT 1 FROM pg_catalog.t;
+                      ^
+SELECT id FROM t JOIN information_schema.u USING (id);
+ERROR:  42P01: relation "information_schema.u" does not exist
+LINE 1: SELECT id FROM t JOIN information_schema.u USING (id);
+                              ^
 -- Types
 SELECT 1::pg_catalog.int4, '1'::"pg_catalog"."varchar"(3), pg_catalog.int8 '1';
  int4 | varchar | int8 

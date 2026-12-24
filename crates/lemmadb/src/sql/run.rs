@@ -376,8 +376,11 @@ impl<'a> Work<'a> {
     /// The name to look for in the catalog. Nothing has the empty one, which stands for a name without a schema if the
     /// search_path leaves out `public`.
     pub fn sought<'n>(&self, name: &'n Name) -> &'n str {
-        let is_open = || self.context.settings.borrow().is_open();
-        if name.schema.is_some() || name.text == SCHEMA_NAME || is_open() { &name.text } else { "" }
+        let is_here = match name.schema.as_deref() {
+            None => name.text == SCHEMA_NAME || self.context.settings.borrow().is_open(),
+            Some(schema) => schema == "public",
+        };
+        if is_here { &name.text } else { "" }
     }
 
     /// How a message shows the name of a relation that something depends on

@@ -68,6 +68,8 @@ DROP INDEX public.nothing;
 CREATE TABLE public.t (a int);
 INSERT INTO public.t (x) VALUES (1);
 SELECT 1 FROM public.pg_class;
+SELECT 1 FROM pg_catalog.t;
+SELECT id FROM t JOIN information_schema.u USING (id);
 
 -- Types
 SELECT 1::pg_catalog.int4, '1'::"pg_catalog"."varchar"(3), pg_catalog.int8 '1';
