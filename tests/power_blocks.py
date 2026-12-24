@@ -8,8 +8,8 @@ Linux gets a disk in this program's memory, with a file system and a database on
 each flush of the file system, and when each answer leaves LemmaDB. After each of these it makes disks as a power cut
 could leave them: with all that was flushed, and by chance any part of what came later, in whole writes, in pieces of
 4096 bytes or in sectors of 512. Linux mounts them, and LemmaDB has to find all that clients were told, and besides
-only what was under way. Now and then the power is cut again while it starts, or right after that. From one of the
-disks the clients go on to a second cut.
+only what was under way. Now and then the power is cut again during that start or right after it. And the clients go on
+from one of the disks, until a second cut.
 
 Then each flush of LemmaDB is left out once. If a client is told something right after a flush of the log, and no disk
 shows that it was left out, this test sees too little, and fails.
@@ -44,8 +44,7 @@ from servers import ENVIRONMENT, LemmaDB
 # Each file system: what comes after `mkfs.`, and what after `mount -t`
 KINDS = {"ext4": ("ext4 -F", "ext4"), "ext4-writeback": ("ext4 -F", "ext4 -o data=writeback"),
          "xfs": ("xfs -f", "xfs"), "btrfs": ("btrfs -f", "btrfs")}
-NUMBERS = count(1)
-run, now = partial(subprocess.run, check=True), time.monotonic_ns
+run, now, NUMBERS = partial(subprocess.run, check=True), time.monotonic_ns, count(1)
 # What clients say and hear. `can` has the states that there can be next, for each of those who write or for what they
 # change. If somebody `is_told` of a state, those before it can't come back.
 Said = namedtuple("Said", "can sql is_told")
@@ -63,8 +62,7 @@ class Disk:
     def __init__(self, number, kind, folder):
         (self.make, self.mount), self.path, self.folder = KINDS[kind], f"/dev/nbd{number}", folder
         self.sectors, self.events, self.slow, self.device = {}, [], 0, os.open(self.path, os.O_RDWR)
-        # Otherwise udev would read the disk whenever it changes.
-        fcntl.flock(self.device, fcntl.LOCK_EX)
+        fcntl.flock(self.device, fcntl.LOCK_EX)  # Otherwise udev would read the disk whenever it changes.
         self.socket, theirs = socket.socketpair()
         # NBD_SET_BLKSIZE, _SIZE_BLOCKS for 512 MiB, _FLAGS for flushes and for writes with a flush (FUA), and _SOCK
         for what, value in (0xAB01, SECTOR), (0xAB07, 1 << 20), (0xAB0A, 1 | 4 | 8), (0xAB00, theirs.fileno()):
@@ -78,7 +76,7 @@ class Disk:
     def serve(self):
         """Does what Linux asks. A flush is for the writes that had their answer when it was sent, so no write gets one
         as long as there is something to read."""
-        due, answered, zeros = [], [], bytes(SECTOR)
+        due, answered = [], []
         while True:
             data, wait = b"", max(0, due[0][0] - now()) / 1e9 if due else None
             if not select.select([self.socket], [], [], wait)[0]:
@@ -101,7 +99,7 @@ class Disk:
                 if kind:
                     heapq.heappush(due, (now() + random.random() * self.slow, name, written, flushed))
                     continue
-                data = b"".join([self.sectors.get(it, zeros) for it in places])
+                data = b"".join([self.sectors.get(it, bytes(SECTOR)) for it in places])
             else:
                 return
             self.socket.sendall(struct.pack("!II8s", 0x67446698, 0, name) + data)
@@ -115,8 +113,7 @@ class Disk:
             yield self.folder / "data"
         finally:
             run(["umount", self.folder])
-            # BLKFLSBUF, since the next mount can be that of another disk
-            fcntl.ioctl(self.device, 0x1261)
+            fcntl.ioctl(self.device, 0x1261)  # BLKFLSBUF, since the next mount can be that of another disk
 
 
 def disks(sure, events, can, first=0):
@@ -149,8 +146,7 @@ def disks(sure, events, can, first=0):
 
 def notes(name):
     """What tests/leave_out.c wrote down: for each flush its call, its path and its time, and for each answer a port"""
-    lines = map(str.split, Path(ENVIRONMENT[name]).read_text().splitlines())
-    return [(call, about, int(at)) for call, about, at in lines]
+    return [(call, about, int(at)) for call, about, at in map(str.split, open(ENVIRONMENT[name]))]
 
 
 class Server(LemmaDB):
@@ -176,8 +172,7 @@ class Server(LemmaDB):
 
     def tell(self, can, sql, client):
         """A client has an answer. From when that left LemmaDB it has to be true, and not only from when it was read."""
-        port = str(client.socket.getsockname()[1])
-        left = max(at for _, to, at in notes("ANSWERS") if to == port)
+        left = max(at for _, to, at in notes("ANSWERS") if int(to) == client.socket.getsockname()[1])
         self.events.append((left, Said(can, sql, True)))
 
     def read(self, client):
@@ -186,17 +181,15 @@ class Server(LemmaDB):
         return found
 
 
-# A row that isn't as it was written gets a number that nobody knows. The index and the table have one, too.
+# Each row has a number, and so have the table and its index. A row that isn't as it was written, or is there twice,
+# gives one that nobody has.
 ROWS = """SELECT CASE WHEN note = repeat(id || ' ', size) AND is_last = (id % 3 = 0) THEN id ELSE 1000000000 END FROM t
+          UNION ALL SELECT 0 FROM t GROUP BY id HAVING count(*) > 1
           UNION ALL SELECT 12 FROM pg_class WHERE relname = 'i' UNION ALL SELECT 14"""
-TABLE = {7: [{14}]}, "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY, size int, note text, is_last bool)"
 CHANGES = [({6: [{12}]}, "CREATE INDEX IF NOT EXISTS i ON t (size)"), ({6: [{12}]}, "VACUUM"),
            ({6: [set()]}, "DROP INDEX i")]
-
-
-def old(size):
-    """What makes the log so many times 3 bytes longer, and leaves nothing"""
-    return {0: [set()]}, f"INSERT INTO t VALUES (16, {size}, repeat('16 ', {size}), false); DELETE FROM t WHERE id = 16"
+# This makes the log 66 MB longer and leaves nothing, so LemmaDB writes a new one by itself.
+LONG = {0: [set()]}, "INSERT INTO t VALUES (16, 22000000, repeat('16 ', 22000000), false); DELETE FROM t WHERE id = 16"
 
 
 def by_session(rows):
@@ -219,11 +212,10 @@ def write_rows(server, who):
         server.read(client)
 
 
-def rows(server, _, first=(TABLE,), others=()):
+def rows(server, others):
     """Rows from one session, and then from four at once, while a fifth one says the `others`. The program is killed as
     it wants to flush something, and starts again, and all this happens once more."""
-    for can, sql in first:
-        server.say(can, sql)
+    server.say({7: [{14}]}, "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY, size int, note text, is_last bool)")
     for _ in range(2):
         write_rows(server, 1)
         with ThreadPoolExecutor() as pool:
@@ -251,26 +243,23 @@ CIRCLE = [*STEPS, ("postgres", "DROP DATABASE d", None, {}), ("e", ROW.format(5)
 def databases(server, found):
     """One client after the other makes, uses, renames and drops databases, once around from what is there."""
     states = [[name, rows] for *_, name, rows in CIRCLE]
-    at = next(n for n in count(1) if found["databases"] in between(*states[n - 1:n + 1])[:-1])
+    at = next(n for n in count(1) if found in between(*states[n - 1:n + 1])[:-1])
     for n in [*range(at, len(CIRCLE)), *range(1, at)]:
         (database, sql, *_), before, after = CIRCLE[n], *states[n - 1:n + 1]
         # A database that gets a new name can have the old one in its folder for a moment.
         can = {"databases": between(before, after), "names": [[it] for it in after[1].keys() - before[1]] + [[]]}
-        if "(8)" not in sql:
-            server.say(can, sql, database=database)
-            continue
-        # The program is killed between a write and its flush. If the next one shows that row, it has to stay.
-        server.end.touch()
-        with suppress(Lost, OSError):
-            server.say(can, sql, database=database)
-        server.start()
-        server.say(can, "DELETE FROM t WHERE id = 0", database=database)
+        if "(8)" in sql:
+            # The program is killed between a write and its flush. If the next one shows that row, it has to stay.
+            server.end.touch()
+            with suppress(Lost, OSError):
+                server.say(can, sql, database=database)
+            server.start()
+            sql = "DELETE FROM t WHERE id = 0"
+        server.say(can, sql, database=database)
 
 
-# Each history: what happens before each power cut. In the third one most of a long log is old, so it is rewritten.
-HISTORIES = {
-    "rows": [rows] * 2, "rewrites": [partial(rows, others=CHANGES * 3)] * 2,
-    "long": [partial(rows, first=[TABLE, old(22_000_000)], others=[old(700_000)])], "databases": [databases] * 2}
+# Each history: what the fifth session says. The last one is that of `databases`.
+HISTORIES = {"rows": [], "rewrites": CHANGES * 3, "long": [LONG], "databases": None}
 
 
 def start(disk, program, history, sectors, can_be):
@@ -288,20 +277,20 @@ def start(disk, program, history, sectors, can_be):
 
 def play(disk, program, history, leave_out=0):
     """Plays a history, and tries the disks that a power cut could leave: without a flush, those from that statement
-    until soon after the next answer. Gives how many, what is wrong with them, and all flushes. And of the one that was
-    left out, what was said before it, and whether a client was told something before the next one."""
-    look_at, tried, wrong = partial(start, disk, program, history), 0, []
+    until soon after the next answer. Gives how many, what is wrong with them, and all flushes before the first cut. And
+    of the one that was left out, what was said before it, and whether a client was told something before the next."""
+    look_at, tried, wrong, flushes = partial(start, disk, program, history), 0, [], []
     ENVIRONMENT["LEAVE_OUT"], disk.sectors = str(leave_out), {}
     run(f"mkfs.{disk.make} -q {disk.path}".split())
     sectors = {at: data for at, data in disk.sectors.items() if data != bytes(SECTOR)}
     found = {**by_session(None), "databases": [None, {}], "names": []}
-    for part in HISTORIES[history][:1 if leave_out else None]:
+    for _ in range(1 if leave_out or history == "long" else 2):
         can, first, last, is_told = {who: [state] for who, state in found.items()}, 0, None, False
         for name in "FLUSHES", "ANSWERS":
             Path(ENVIRONMENT[name]).write_text("")
         with disk.mounted(sectors, 1e9 / 2000) as folder, Server(program, folder, disk.events) as server:
-            part(server, found)
-        flushes, events = notes("FLUSHES"), sorted(disk.events, key=lambda it: it[0])
+            databases(server, found["databases"]) if history == "databases" else rows(server, HISTORIES[history])
+        flushes, events = flushes or notes("FLUSHES"), sorted(disk.events, key=lambda it: it[0])
         said = [n for n, (_, it) in enumerate(events) if isinstance(it, Said)]
         if leave_out:
             then, *later = [at for *_, at in flushes[leave_out - 1:]]
@@ -310,7 +299,7 @@ def play(disk, program, history, leave_out=0):
             is_told, last = not later or events[last][0] < later[0], last + 12
         goes_on = random.randrange(len(events))
         for n, on_it, can_be in disks(sectors, events[:last], can, first):
-            if history == "long" and random.random() < 0.9:
+            if history == "long" and random.random() < 0.95:
                 continue  # since a start on a long log takes time
             seen, bad, again = look_at(on_it, can_be)
             tried += 1

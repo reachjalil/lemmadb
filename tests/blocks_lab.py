@@ -20,7 +20,7 @@ def put(old, new):
     source = source.replace(old, new)
 
 
-put("partial(start, disk, program, history)", "partial(or_unmounted, disk, program, history)")
+put("= partial(start, disk, program, history)", "= partial(or_unmounted, disk, program, history)")
 put("def play(disk,", """TOLD = {}
 
 
@@ -28,8 +28,8 @@ def or_unmounted(*about):
     # A file system that breaks its own promise can be so damaged that Linux doesn't mount it
     try:
         return start(*about)
-    except subprocess.CalledProcessError as error:
-        return {}, f"no mount: {error}", []
+    except (subprocess.CalledProcessError, OSError) as error:
+        return {}, f"Linux says: {error}", []
 
 
 def told(history, before, n, event, bad):
@@ -55,8 +55,8 @@ if "ONLY" in os.environ:
     put("in enumerate(flushes, 1):", "in enumerate(flushes[:0], 1):")
 put("        for history in HISTORIES:\n", f"        for history in [*HISTORIES] * {os.environ.get('ROUNDS', 1)}:\n")
 if "OTHERS" in os.environ:
-    put("as server:\n            part(server, found)\n",
-        "as server, others_flush(disk.folder, leave_out):\n            part(server, found)\n")
+    put("as server:\n            databases(server",
+        "as server, others_flush(disk.folder, leave_out):\n            databases(server")
     put("def notes(name):", '''@contextmanager
 def others_flush(folder, leave_out):
     """Somebody else has the file system stored now and then, as any program can."""
@@ -81,7 +81,7 @@ def notes(name):''')
 if "KINDS" in os.environ:
     kinds = [it.split(":") for it in os.environ["KINDS"].replace("+", " ").split(",")]
     kinds = [[word.replace("/", ",") for word in it] for it in kinds]
-    put("NUMBERS = count(1)\n", f"KINDS = { {name: (make, mount) for name, make, mount in kinds}!r}\nNUMBERS = count(1)\n")
+    put("\nclass Write(dict):", f"\nKINDS = { {name: (make, mount) for name, make, mount in kinds}!r}\n\n\nclass Write(dict):")
 new = path.with_name("blocks_changed.py")
 new.write_text(source)
 os.execv(sys.executable, [sys.executable, "-B", new, *sys.argv[1:]])

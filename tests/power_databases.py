@@ -22,6 +22,7 @@ from power import CALLS, FLUSHES, Folder, Program, ask, calls
 from servers import LemmaDB
 
 ROW = "CREATE TABLE t (id int); INSERT INTO t VALUES ({})"
+ROWS = "SELECT id * count(*) FROM t GROUP BY id"  # One that is there twice doesn't give its number.
 # Who says what, and what there is then: the name of the first database, and the rows of each one that has a name. It has
 # None in the place of the rows if there is no table.
 STEPS = [
@@ -111,13 +112,13 @@ def look(program, folder):
     found = {}
     for it in [folder, *folder.glob("databases/*")]:
         if (it / "log").exists():
-            found[name if it == folder else it.name] = ask(program, it, "SELECT id FROM t")
+            found[name if it == folder else it.name] = ask(program, it, ROWS)
         elif (it / "name").exists():
             return f"the log of {it.name} is lost"
         elif it.exists():
             with tempfile.TemporaryDirectory() as copy:  # since this makes one
                 shutil.copytree(it, copy, dirs_exist_ok=True)
-                if said := ask(program, copy, "SELECT id FROM t"):
+                if said := ask(program, copy, ROWS):
                     return f"no new database can begin in {it.name}: {said}"
     # Nobody has used a table by the name `postgres`, and all names reach a database without one.
     if any(found.pop(it, None) is not None for it in (None, "postgres")):

@@ -31,6 +31,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: command -v strace || sudo apt-get install -y strace
       - run: |
           # The first word names the planted mistakes, with commas between them. All of them get the same test.
           words=(${{ matrix.words }})
