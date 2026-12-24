@@ -147,37 +147,34 @@ fn changed(entry: Entry, value: Option<&str>) -> Result<Option<String>, Error> {
 
 /// The value as PostgreSQL shows it, if the setting takes it
 fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> {
-    let same = |one: &&str| one.split('=').next().is_some_and(|one| one.eq_ignore_ascii_case(value.trim()));
+    match others {
+        "*" => Ok(value.bytes().map(plain).collect()),
+        "kB" => {
+            let kb = memory(value)?;
+            let (unit, size) = MEMORY.iter().find(|(_, size)| kb % size == 0).expect("whole kB");
+            Ok(format!("{}{unit}", kb / size))
+        }
+        "ms" => time(name, value),
+        "bool" => {
+            let wrong = || Error::new("22023", format!("parameter \"{name}\" requires a Boolean value"));
+            Ok(if parse_bool(value).ok_or_else(wrong)? { "on" } else { "off" }.to_string())
+        }
+        "user" | "own" => Ok(value.to_string()),
+        "encoding" => encoding(value),
+        "zone" => Zone::setting(value).map(|(name, _)| name),
+        "path" => {
+            let other = || Error::unsupported("a schema other than public in search_path");
+            schemas(value).map(|_| value.to_string()).ok_or_else(other)
+        }
+        _ => one_of(name, &[first].into_iter().chain(others.split('|')).collect::<Vec<_>>(), value),
+    }
+}
+
+/// The same for a setting that only takes these values. Each can stand as `what somebody writes=what PostgreSQL shows`.
+fn one_of(name: &str, all: &[&str], value: &str) -> Result<String, Error> {
+    let same = |one: &str| one.split('=').next().is_some_and(|one| one.eq_ignore_ascii_case(value.trim()));
     let shown = |one: &str| one.rsplit('=').next().unwrap_or(one).to_string();
-    if others == "*" {
-        return Ok(value.bytes().map(plain).collect());
-    }
-    if others == "kB" {
-        let kb = memory(value)?;
-        let (unit, size) = MEMORY.iter().find(|(_, size)| kb % size == 0).expect("whole kB");
-        return Ok(format!("{}{unit}", kb / size));
-    }
-    if others == "ms" {
-        return time(name, value);
-    }
-    if others == "bool" {
-        let wrong = || Error::new("22023", format!("parameter \"{name}\" requires a Boolean value"));
-        return Ok(if parse_bool(value).ok_or_else(wrong)? { "on" } else { "off" }.to_string());
-    }
-    if others == "user" || others == "own" {
-        return Ok(value.to_string());
-    }
-    if others == "encoding" {
-        return encoding(value);
-    }
-    if others == "zone" {
-        return Zone::setting(value).map(|(name, _)| name);
-    }
-    if others == "path" {
-        let other = || Error::unsupported("a schema other than public in search_path");
-        return schemas(value).map(|_| value.to_string()).ok_or_else(other);
-    }
-    if let Some(found) = [first].into_iter().chain(others.split('|')).filter(|one| !one.is_empty()).find(same) {
+    if let Some(found) = all.iter().find(|one| !one.is_empty() && same(one)) {
         return Ok(shown(found));
     }
     let is_level = name.ends_with(ISOLATION.0);
@@ -185,7 +182,7 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         return Err(Error::unsupported("the isolation level SERIALIZABLE"));
     }
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
-    let mut all: Vec<String> = [first].into_iter().chain(others.split('|')).map(shown).collect();
+    let mut all: Vec<String> = all.iter().map(|one| shown(one)).collect();
     all.retain(|one| !one.is_empty());
     all.dedup();
     Err(match name {
