@@ -1,14 +1,14 @@
 {
- "server": "lemmadb 0.1.0",
- "commit": "b63b34bb5ddf540a06c1e8feb530481875dc7510",
- "date": "2026-12-23T18:19:00Z",
- "run": "https://github.com/reachjalil/lemmadb/actions/runs/51401196766",
+ "server": "lemmadb 0.3.0",
+ "commit": "72f18621a121cb9f783695aa65580dcc9153fa68",
+ "date": "2026-12-24T03:04:25Z",
+ "run": "https://github.com/reachjalil/lemmadb/actions/runs/51493985489",
  "machine": {
   "name": "a virtual machine of GitHub Actions",
   "system": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-  "processor": "AMD EPYC 9V74 80-Core Processor",
+  "processor": "AMD EPYC 7763 64-Core Processor",
   "cores": 4,
-  "memory_bytes": 16759402496
+  "memory_bytes": 16759398400
  },
  "versions": {
   "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
@@ -42,16 +42,16 @@
    ],
    "elle": false,
    "errors": {
-    "40P01": 487
+    "40P01": 402
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 31502,
-    "fail": 487
+    "ok": 35591,
+    "fail": 402
    },
-   "reads": 45732
+   "reads": 51878
   },
   {
    "isolation": "read-committed",
@@ -65,17 +65,17 @@
    ],
    "elle": false,
    "errors": {
-    "40P01": 367,
-    "23505": 1300
+    "40P01": 361,
+    "23505": 1071
    },
    "valid": false,
    "broken": {},
    "rules": true,
    "answers": {
-    "ok": 32462,
-    "fail": 1667
+    "ok": 34636,
+    "fail": 1432
    },
-   "reads": 47581
+   "reads": 50678
   },
   {
    "isolation": "repeatable-read",
@@ -89,17 +89,19 @@
    ],
    "elle": false,
    "errors": {
-    "40001": 9466,
-    "40P01": 148
+    "40001": 9113,
+    "40P01": 160
    },
    "valid": false,
-   "broken": {},
-   "rules": true,
-   "answers": {
-    "ok": 25220,
-    "fail": 9614
+   "broken": {
+    "stale": 7
    },
-   "reads": 38422
+   "rules": false,
+   "answers": {
+    "ok": 26898,
+    "fail": 9273
+   },
+   "reads": 40507
   },
   {
    "isolation": "repeatable-read",
@@ -113,18 +115,20 @@
    ],
    "elle": false,
    "errors": {
-    "40001": 7323,
-    "23505": 1733,
-    "40P01": 132
+    "40001": 7226,
+    "23505": 1593,
+    "40P01": 121
    },
    "valid": false,
-   "broken": {},
-   "rules": true,
-   "answers": {
-    "ok": 25700,
-    "fail": 9188
+   "broken": {
+    "stale": 1
    },
-   "reads": 38653
+   "rules": false,
+   "answers": {
+    "ok": 27028,
+    "fail": 8940
+   },
+   "reads": 40540
   }
  ]
 }
