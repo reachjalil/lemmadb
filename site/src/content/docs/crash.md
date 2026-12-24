@@ -122,6 +122,8 @@ Each version opens the databases of the versions before it, from 0.1.0 on. The t
 
 A newer LemmaDB can write commits that this one can't use. Such a commit is whole, so it is no damage, and nothing is cut off. LemmaDB refuses to open the database, says why, and leaves the log as it is. The version that wrote it can still open the folder. So you can always go back to an older version and see whether it can read your data.
 
+0.1.0 and 0.2.0 don't know that a folder can have [several databases](/docs/connect#several-databases), and they don't say so either. There, every name leads to the first one. So a test run on `shop_test` empties `shop`, and the others are as if they weren't there. Each of them is a folder in `databases` that these versions can open by itself.
+
 A type or another piece of SQL that only the newer version knows is a smaller matter. The database opens, and only a table that uses it gives an error. `VACUUM` and `DROP INDEX` write all tables anew, so they give the error too, and the log can't get shorter while that table is there.
 
 ## Backups

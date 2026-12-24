@@ -111,7 +111,7 @@ of those before it, from 0.1.0 on.
   is always there. `pg_database` lists them, for tools that look for a name before they make it. A database of 0.1.0 or
   0.2.0 gets its name from the first client that reads or writes a table there. So after the update, let your program
   connect before its tests. If another name came first, whoever is alone in that database can rename it. Both versions
-  still open the folder.
+  still open the folder, but there every name leads to its first database again.
 - **A parameter for two types**, as in `SET price = $1, priority = $1` with a double precision and an integer, is an
   error, as in PostgreSQL. 0.2.0 gave it the type of the first column, and could write a rounded value into the second.
 - **Drivers**: an empty statement keeps the parameters that the client names for it. In a transaction that has failed,
