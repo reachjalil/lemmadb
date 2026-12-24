@@ -349,7 +349,7 @@
         {"name": "query_along", "file": "engine/lemma_core/specs/Lemmas/Filing.antt"},
         {"name": "insert_along", "file": "engine/lemma_core/specs/Lemmas/Filing.antt"},
         {"name": "update_along", "file": "engine/lemma_core/specs/Lemmas/Filing.antt"},
-        {"name": "commit_along", "file": "engine/lemma_core/specs/Lemmas/Filing.antt"},
+        {"name": "commit_along", "file": "engine/lemma_core/specs/Lemmas/Along.antt"},
         {"name": "written_anew", "file": "engine/lemma_core/specs/Lemmas/Compacting.antt"},
         {"name": "carried_over", "file": "engine/lemma_core/specs/Lemmas/Compacting.antt"}
       ],
