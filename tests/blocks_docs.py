@@ -1,29 +1,30 @@
-"""Only on the branch try-blocks: prints what the kernel and the file systems say about flushes, to compare with the test"""
+"""Only on the branch try-blocks: prints what the kernel's own text says about flushes, to compare with the test"""
 import glob
-import gzip
-import html
 import re
 import subprocess
 
 
 def run(words):
-    return subprocess.run(words, shell=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    print(subprocess.run(words, shell=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, errors="replace").stdout)
 
 
-print(run("apt-get update -qq; mkdir -p /tmp/doc && cd /tmp/doc && apt-get download linux-doc nbd-client btrfs-progs e2fsprogs xfsprogs mount "
-          "2>&1 | tail -3; apt-get install -y -qq linux-doc 2>&1 | tail -3; mkdir -p all/kernel; cp -R /usr/share/doc/linux-doc* all/kernel; ls all/kernel; for it in *.deb; do dpkg -x $it all; done; ls all/usr/share/doc | head -20; uname -r"))
-files = [it for it in glob.glob("/tmp/doc/all/**/*", recursive=True) if re.search(
-    r"writeback_cache_control|admin-guide/ext4\.|ext4/journal|xfs-delayed|btrfs\.5|ext4\.5|mount\.8|xfs\.5|/barrier|driver-api/libata|nbd", it)]
-print("\n".join(files)[:3000])
-WORDS = r"flush|FUA|barrier|volatile|write cache|power (fail|loss|cut)|reorder|fsync|async.?commit|torn|atomic"
-for file in files:
-    try:
-        text = (gzip.open if file.endswith(".gz") else open)(file, "rt", errors="replace").read()
-    except OSError:
-        continue
-    text = html.unescape(re.sub(r"<[^>]+>", "", text))
-    parts = [re.sub(r"\s+", " ", it) for it in re.split(r"\n\s*\n|\n\.(?:TP|PP|sp|IP)", text)]
-    found = [it for it in parts if re.search(WORDS, it, re.I) and len(it) > 40]
-    print(f"\n######## {file}: {len(found)}")
-    for it in found[:60 if "writeback" in file else 25]:
-        print("*", it[:900])
+run("apt-get update -qq; apt-get install -y -qq linux-source nbd-server 2>&1 | tail -2; ls -la /usr/src /usr/share/doc/nbd-server; mkdir -p /tmp/src; "
+    "for it in $(find /usr/src/ -name 'linux-source*.tar*'); do tar -xf $it -C /tmp/src --wildcards '*/Documentation/block/*' '*/Documentation/filesystems/*' "
+    "'*/Documentation/admin-guide/ext4*' '*/Documentation/admin-guide/xfs*' '*/fs/jbd2/*' '*/fs/ext4/fsync.c' '*/block/blk-flush.c' '*/drivers/block/nbd.c' "
+    "'*/fs/btrfs/disk-io.c'; done; ls /tmp/src")
+for file in glob.glob("/tmp/src/*/Documentation/block/writeback_cache_control.rst"):
+    print("########", file)
+    print(open(file).read())
+WORDS = r"flush|FUA|barrier|volatile|write cache|power (fail|loss|cut)|reorder|async.?commit|torn"
+for pattern, most in (("admin-guide/ext4.rst", 30), ("filesystems/ext4/journal.rst", 30), ("filesystems/ext4/atomic_writes.rst", 5),
+                      ("filesystems/xfs/xfs-delayed-logging-design.rst", 40), ("block/data-integrity.rst", 5)):
+    for file in glob.glob(f"/tmp/src/*/Documentation/{pattern}"):
+        parts = [re.sub(r"\s+", " ", it) for it in re.split(r"\n\s*\n", open(file).read())]
+        found = [it for it in parts if re.search(WORDS, it, re.I) and len(it) > 40]
+        print(f"\n######## {file}: {len(found)}")
+        for it in found[:most]:
+            print("*", it[:1200])
+run("cd /tmp/src/*/ && grep -n 'BARRIER\\|FLUSH\\|FUA' fs/jbd2/*.c fs/ext4/fsync.c | head -60; sed -n '/^int ext4_sync_file/,/^}/p' fs/ext4/fsync.c; "
+    "sed -n '/^int jbd2_trans_will_send_data_barrier/,/^}/p' fs/jbd2/journal.c; grep -n 'WRITE_CACHE\\|FUA\\|SEND_FLUSH\\|FLUSH' drivers/block/nbd.c | head -30; "
+    "grep -n 'barrier\\|FUA\\|PREFLUSH' fs/btrfs/disk-io.c | head -40")
+run("for it in /usr/share/doc/nbd-server/*proto*; do zgrep -n -i -B2 -A12 'flush' $it | head -150; done")

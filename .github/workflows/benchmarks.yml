@@ -32,17 +32,21 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: |
-          words=(${{ matrix.words }})
-          python3 tests/blocks_plant.py "${words[0]}"
-          git diff
-          cargo build --release --package lemmadb
-      - run: |
+          # The first word names the planted mistakes, with commas between them. All of them get the same test.
           words=(${{ matrix.words }})
           test="${words[1]}"
-          settings=() rest=()
+          settings=() rest=() failed=0
           for word in "${words[@]:2}"; do
             if [[ "$word" == *=* ]]; then settings+=("$word"); else rest+=("$word"); fi
           done
-          time sudo env "${settings[@]}" timeout 1500 python3 -B "tests/$test" target/release/lemmadb "${rest[@]}"
+          for plant in ${words[0]//,/ }; do
+            echo "== planted: $plant"
+            git checkout -q crates
+            python3 tests/blocks_plant.py "$plant"
+            git diff crates
+            cargo build --release --package lemmadb
+            time sudo env "${settings[@]}" timeout 1500 python3 -B "tests/$test" target/release/lemmadb "${rest[@]}" || failed=1
+          done
+          exit "$failed"
       - if: always()
         run: sudo dmesg | tail -n 30
