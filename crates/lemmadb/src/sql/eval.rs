@@ -318,16 +318,17 @@ impl Exp {
         let Exp::Call(op, args) = &self else { return self };
         let value = |arg: &Exp| if let Exp::Const(Const(value)) = arg { Some(copy_value(value)) } else { None };
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
-        // What these give goes by the settings that the session has when the statement runs, or by its definitions.
+        // What these give goes by the settings that the session has when the statement runs, or by its definitions. Or it
+        // can be much larger than the arguments, and then the limits of the statement have to hold.
         let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval);
         let has_now = |kind: Type| kind.is_time() || kind.plain() == TIME;
-        let has_style = match op {
+        let has_to_wait = match op {
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
-            Op::Moment(kind) | Op::Array(Act::Text, kind) => is_moment(kind),
-            Op::System(_) => true,
+            Op::Moment(kind) => is_moment(kind),
+            Op::System(_) | Op::Array(Act::Fill | Act::Replace | Act::Text, _) => true,
             _ => false,
         };
-        if has_style {
+        if has_to_wait {
             return self;
         }
         let result = op.apply(&values, &Limits::default(), Style::default());

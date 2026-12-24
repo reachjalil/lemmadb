@@ -1030,6 +1030,11 @@ fn an_expression_cannot_use_up_the_memory() {
     ] {
         assert_eq!(error(&mut me, &format!("SELECT {large}")), refused, "{large}");
     }
+    // A large array is only made for a row that asks for it, and then the limits of the statement hold.
+    run(&mut me, "SET statement_timeout = '5s'");
+    let many = vec!["cardinality(array_fill(1, ARRAY[2000000]))"; 300].join(", ");
+    assert_eq!(rows(&mut me, &format!("SELECT {many} WHERE false")), "");
+    run(&mut me, "RESET statement_timeout");
     // Each text here is small enough, but all of them are there at once.
     run(
         &mut me,
