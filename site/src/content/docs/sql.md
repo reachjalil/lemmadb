@@ -864,14 +864,13 @@ Each of these is refused by name:
 | `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
-| `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. The same goes for `current_time`, in place of which there is `localtime` |
+| `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |
 | `UPDATE country SET data['id'] = '1'` | `SET data = data \|\| '{"id": 1}'` |
 | `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
 | `CREATE TYPE mood AS ENUM ('good', 'bad')` | `text` with `CHECK (mood IN ('good', 'bad'))` |
 | `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) STORED)` | Work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
-| `SELECT CURRENT_TIME` | `now()`, with the date. The types `time` and `timetz` are missing |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SELECT * FROM information_schema.tables` | `SELECT * FROM pg_tables` |
 | `BEGIN READ ONLY` | `BEGIN` |
