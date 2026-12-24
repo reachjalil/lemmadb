@@ -174,7 +174,7 @@ pub struct Prepared {
     pub params: Vec<Type>,
     /// `None` if it gives no rows
     pub columns: Option<Vec<Column>>,
-    /// When a definition was changed last before all of this was settled
+    /// When a definition was changed last before all of this was settled, or `u64::MAX` if not all can see what this has
     seen: u64,
 }
 
@@ -320,7 +320,7 @@ impl Connection {
     }
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
-        let seen = self.store.defined();
+        let mut seen = self.store.defined();
         self.check_state(Some(&statement))?;
         self.start_clock();
         // As in PostgreSQL, a parameter has no length.
@@ -331,6 +331,7 @@ impl Connection {
             // Nobody keeps what this looks up, so outside of a transaction the snapshot that all share will do.
             let is_whole = self.state == State::Idle;
             let (turn, transaction, is_lent) = self.turn_for(&store, &statement, is_whole)?;
+            seen = transaction.definitions(&turn).unwrap_or(u64::MAX);
             let known = mem::take(&mut self.known);
             let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), false);
             // As before it runs: it may have waited for its turn, and for longer than it has.
@@ -363,7 +364,9 @@ impl Connection {
     /// Settles a prepared statement again if a table has changed since. So a client hears before its first answer that
     /// something is missing by now, or that there are other columns, which is where PostgreSQL says it.
     pub(crate) fn describe_again(&mut self, name: &str, kept: Arc<PreparedText>) -> Result<Arc<PreparedText>, Error> {
-        let is_old = |prepared: &&Prepared| prepared.seen != self.store.defined();
+        // What this transaction itself has changed, nobody else sees yet.
+        let defines = self.transaction.as_ref().is_some_and(|transaction| transaction.defines);
+        let is_old = |prepared: &&Prepared| defines || prepared.seen != self.store.defined();
         let Some(prepared) = kept.prepared.as_ref().filter(is_old) else { return Ok(kept) };
         self.begin_message();
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();

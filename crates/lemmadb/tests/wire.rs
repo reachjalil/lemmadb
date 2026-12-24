@@ -1891,6 +1891,19 @@ fn a_changed_table_never_gives_the_wrong_columns() {
     assert!(is_refused || answers.contains(&"C INSERT 0 1".to_string()), "{answers:?}");
     let names = client.query("SELECT name FROM changing WHERE name <> 'two'");
     assert_eq!(names.contains(&"D 2".to_string()), !is_refused, "{names:?}");
+    // It is the same with what only this transaction has changed, and with what it has taken back.
+    let prepare = || [close(b'S', "all"), parse("all", "SELECT * FROM changing", &[]), sync()].concat();
+    let change = "ALTER TABLE changing ADD late int";
+    client.ask(&[prepare()]);
+    client.query(&format!("BEGIN; {change}"));
+    assert_eq!(client.ask(&[ask()]), ["t", other, "Z E"]);
+    for (before, after, state) in [("BEGIN", "ROLLBACK", "Z I"), ("BEGIN; SAVEPOINT a", "ROLLBACK TO a", "Z E")] {
+        client.query("ROLLBACK");
+        client.query(&format!("{before}; {change}"));
+        client.ask(&[prepare()]);
+        client.query(after);
+        assert_eq!(client.ask(&[ask()]), ["t", other, state], "{after}");
+    }
 }
 
 #[test]

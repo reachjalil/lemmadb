@@ -107,6 +107,11 @@ impl Transaction {
     pub fn view(&self) -> (u64, u64) {
         (self.xid, self.sees)
     }
+
+    /// When a definition was changed last, as a position, if this one sees all of them as that has left them
+    pub fn definitions(&self, turn: &Turn) -> Option<u64> {
+        turn.definitions(self.view()).filter(|_| !self.defines)
+    }
 }
 
 /// A place in a transaction, and what that was then
@@ -424,7 +429,7 @@ impl<'a> Work<'a> {
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         let sought = self.sought(name);
         self.turn.read_definition(self.transaction.view());
-        let last = self.turn.definitions(self.transaction.view()).filter(|_| !self.transaction.defines);
+        let last = self.transaction.definitions(&self.turn);
         if let Some(table) = last.and_then(|last| self.known.since(last).get(sought)) {
             return Ok(table.clone());
         }
@@ -475,7 +480,7 @@ impl<'a> Work<'a> {
 
     /// Whether the transaction sees the definitions as the last change has left them, as everybody else does
     fn is_common(&self) -> bool {
-        !self.transaction.defines && self.turn.definitions(self.transaction.view()).is_some()
+        self.transaction.definitions(&self.turn).is_some()
     }
 
     /// Comes before each use of a table. See [`Seat::settle`](crate::databases::Seat::settle).
