@@ -2368,6 +2368,7 @@ fn what_goes_with_a_table_goes_with_it_under_a_new_name() {
         ("CREATE SEQUENCE more OWNED BY t.n", "DROP TABLE t CASCADE", "DROP TABLE", "c c_k_seq q"),
         ("ALTER SEQUENCE q OWNED BY t.id", "ALTER TABLE t DROP id CASCADE", "ALTER TABLE", "c c_k_seq own t v"),
         ("ALTER TABLE c RENAME TO late", "ALTER SEQUENCE q RENAME TO r", "ALTER SEQUENCE", "c_k_seq late own r t v"),
+        ("ALTER TABLE c RENAME TO late", "DROP SEQUENCE q CASCADE", "DROP SEQUENCE", "c_k_seq late own t v"),
         (
             "ALTER TABLE t ALTER n SET DEFAULT nextval('q')",
             "ALTER SEQUENCE q RENAME TO r",
