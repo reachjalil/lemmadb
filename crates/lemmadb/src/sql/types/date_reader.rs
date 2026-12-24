@@ -102,14 +102,11 @@ impl<'a> Reader<'a> {
             put(&mut self.clock, read_clock(time)?)?;
             return Ok(rest);
         }
-        let is_divided = rest.starts_with(['-', '/', '.']);
-        // PostgreSQL takes `12/23/2026` for the name of a time zone if there is a time or a weekday before it.
-        if is_divided && (self.clock.is_some() || self.has_weekday) {
-            return Err(SYNTAX);
+        if let Some(sign) = rest.chars().next().filter(|it| "-/.".contains(*it)) {
+            return self.divided(text, sign);
         }
-        if is_divided || digits.len() < 6 {
-            self.part(digits)?;
-            return self.behind(rest);
+        if digits.len() < 6 {
+            return self.part(digits).map(|()| rest);
         }
         if !self.numbers.is_empty() || self.month.is_some() {
             return Err(SYNTAX);
@@ -124,17 +121,36 @@ impl<'a> Reader<'a> {
 
     fn part(&mut self, digits: &str) -> Read<()> {
         let number = if digits.len() > 9 { None } else { digits.parse().ok() };
-        self.numbers.push((number.ok_or(FIELD)?, digits.len()));
+        self.numbers.push((number.ok_or(if digits.is_empty() { SYNTAX } else { FIELD })?, digits.len()));
         Ok(())
     }
 
-    /// What comes behind a part of a date, without the sign that divides it from the next one
-    fn behind(&self, rest: &'a str) -> Read<&'a str> {
-        match rest.strip_prefix(['-', '/', '.']) {
-            Some(_) if self.has_date() => Err(SYNTAX),
-            Some(next) => Ok(next),
-            None => Ok(rest),
+    /// `2026-12-23`, `23.Dec.2026` or `2026/357`: the parts of a date with one sign between them, always the same and
+    /// without a blank. Behind them nothing of the date is missing.
+    fn divided(&mut self, text: &'a str, sign: char) -> Read<&'a str> {
+        // PostgreSQL takes `12/23/2026` for the name of a time zone if there is a time or a weekday before it.
+        if self.clock.is_some() || self.has_weekday {
+            return Err(SYNTAX);
         }
+        let mut rest = text;
+        for place in 0..3 {
+            let (word, next) = split(rest, |it| it.is_ascii_alphabetic());
+            let month = named(MONTHS, &word.to_ascii_lowercase()).filter(|_| place == 1);
+            rest = if let Some(month) = month {
+                put(&mut self.month, month + 1)?;
+                next
+            } else {
+                let (digits, next) = split(rest, |it| it.is_ascii_digit());
+                self.part(digits)?;
+                next
+            };
+            match rest.strip_prefix(sign) {
+                Some(next) if !self.has_date() => rest = next,
+                None if self.has_date() => return Ok(rest),
+                _ => return Err(SYNTAX),
+            }
+        }
+        Err(SYNTAX)
     }
 
     /// A year and a day of it, as in `2026-357`
@@ -154,7 +170,10 @@ impl<'a> Reader<'a> {
         let has_digit = rest.trim_start().starts_with(|it: char| it.is_ascii_digit());
         if let Some(month) = named(MONTHS, &word) {
             put(&mut self.month, month + 1)?;
-            return self.behind(rest);
+            // In `Dec-23-2026` and `2026 Dec-23` nothing is missing behind the numbers either.
+            let Some(next) = rest.strip_prefix(['-', '/', '.']) else { return Ok(rest) };
+            let rest = self.number(next)?;
+            return if self.has_date() { Ok(rest) } else { Err(SYNTAX) };
         }
         if rest.starts_with(['-', '/', '.']) {
             return self.name(text);

@@ -504,6 +504,20 @@ date | 1999.008 | 1999-01-08 | \xfffffe9a
 date | 1999-366 | 2000-01-01 | \x00000000
 date | 2000 366 | 2000-12-31 | \x0000016d
 date | 1999-367 | 22007 invalid input syntax for type date: "1999-367"
+date | 2024-02/29 | 22007 invalid input syntax for type date: "2024-02/29"
+date | 2024-02 29 | 22007 invalid input syntax for type date: "2024-02 29"
+date | 2024- 02-29 | 22007 invalid input syntax for type date: "2024- 02-29"
+date | 2024-02-}9 | 22007 invalid input syntax for type date: "2024-02-}9"
+date | 02/29 2024 | 22007 invalid input syntax for type date: "02/29 2024"
+date | 2024-29-Feb | 22007 invalid input syntax for type date: "2024-29-Feb"
+date | Feb-29 2024 | 22007 invalid input syntax for type date: "Feb-29 2024"
+date | Feb- 29-2024 | 22007 invalid input syntax for type date: "Feb- 29-2024"
+date | 2024.Feb-29 | 22007 invalid input syntax for type date: "2024.Feb-29"
+date | 2024 02-29 | 2024-02-29 | \x00002279
+date | Feb/29-2024 | 2024-02-29 | \x00002279
+date | 2024 29/Feb | 2024-02-29 | \x00002279
+!date | 2024-Feb29 | 2024-02-09 | \x00002265
+!date | 2024--02-29 | 2024-02-29 | \x00002279
 date | January 8, 99 BC | 0099-01-08 BC | \xfff44ec0
 date | 8 Jan 0099 BC | 0099-01-08 BC | \xfff44ec0
 date | J2451187 | 1999-01-08 | \xfffffe9a
