@@ -232,8 +232,8 @@ flowchart LR
 
 ## What comes next
 
-[ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of it that an agent can start on
-today. First come these three:
+[ROADMAP.md](ROADMAP.md) has the whole list, and [PROMPTS.md](PROMPTS.md) has ten pieces of work that an agent can start
+on today. First come these three:
 
 1. More of PostgreSQL's SQL.
 2. A proof about our own code that nobody hears of a commit before it is flushed to the disk. There is one about a
