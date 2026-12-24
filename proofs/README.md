@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. This is about the engine's source, and not about what `rustc` makes of it. | 13 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says something about the design, and not that the code follows it. | 56 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 38 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 39 |
 | trusted | Taken as given: Rattle and its checker, rustc and Rust's library, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 9 |
 
