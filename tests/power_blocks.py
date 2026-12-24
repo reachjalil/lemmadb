@@ -11,11 +11,13 @@ could leave them: with all that was flushed, and by chance any part of what came
 only what was under way. Now and then the power is cut again during that start or right after it. And the clients go on
 from one of the disks, until a second cut.
 
-Then each flush of LemmaDB is left out once. If a client is told something right after a flush of the log, and no disk
-shows that it was left out, this test sees too little, and fails.
+Then the history with several databases is played again without each of LemmaDB's flushes in turn. If a client is told
+something right after a flush of the log, and no disk shows that it was left out, this test sees too little, and fails.
 
-tests/power.py does this without a file system. Neither shows what a disk loses that says it has flushed something and
-hasn't, or that harms what lies beside a write. Nothing here is about the file system of a Mac or about real hardware.
+These file systems store names in the order in which they change. Where LemmaDB should flush between two of them and
+doesn't, only tests/power.py and tests/power_databases.py can notice it, which have no file system. None of the three
+shows what a disk loses that says it has flushed something and hasn't, or that harms what lies beside a write. Nothing
+here is about the file system of a Mac or about real hardware.
 """
 import fcntl
 import heapq
