@@ -23,7 +23,9 @@ sudo mkdir -p /usr/local/bin
 sudo install lemmadb-{{version}}-$cpu-$system/lemmadb /usr/local/bin/
 ```
 
-GitHub's machines built it from the source that has the tag `v{{version}}`. [The release](https://github.com/reachjalil/lemmadb/releases/tag/v{{version}}) has the checksums of all files in `SHA256SUMS`.
+**On Linux there is a faster file too**, above all if many clients ask at once: [how much](/benchmarks#musl). The one above runs on every Linux. The other one uses the C library of the computer, glibc, and needs version 2.34 or later. Debian 12, Ubuntu 22.04, Fedora 35 and RHEL 9 have that, and so has all that came after them. To get it, write `gnu` in place of `musl` in the first line.
+
+GitHub's machines built them from the source that has the tag `v{{version}}`. [The release](https://github.com/reachjalil/lemmadb/releases/tag/v{{version}}) has the checksums of all files in `SHA256SUMS`.
 
 ## Or a container
 

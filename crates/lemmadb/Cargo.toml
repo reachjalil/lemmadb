@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-lemmadb-core = { version = "0.2.0", path = "../lemmadb-core" }
+lemmadb-core = { version = "0.3.0", path = "../lemmadb-core" }
 
 [[bin]]
 name = "lemmadb"

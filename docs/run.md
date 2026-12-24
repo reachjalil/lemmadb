@@ -11,7 +11,8 @@ docker run --rm -it --init -v lemmadb:/data ghcr.io/reachjalil/lemmadb
 ```
 
 That gets a container with one program of less than 4 MB, the rules of all time zones, a license and notices, and opens a
-SQL shell:
+SQL shell. With many clients at once [a file for Linux with `gnu` in its name](https://lemmadb.com/docs/install) is faster than the
+container, since it uses the C library of the computer:
 
 ```text
 CREATE TABLE account (name text PRIMARY KEY, balance int NOT NULL CHECK (balance >= 0));

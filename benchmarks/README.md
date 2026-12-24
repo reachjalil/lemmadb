@@ -73,7 +73,8 @@ money came or went, there is no result.
 ## Which build of LemmaDB this is
 
 LemmaDB here uses the C library of the machine, glibc. `cargo install` and `cargo build` on an ordinary Linux make the same
-program. The files for Linux whose names end in `musl`, and the container, have the C library musl in them instead, so that
+program, and so the files for Linux whose names end in `gnu` are built. Those whose names end in `musl`, and the container,
+have the C library musl in them instead, so that
 they need nothing on the computer. Its `malloc` gives memory to one thread at a time, and that costs a lot if many clients
 ask at once. The measurements didn't say so until December 24.
 

@@ -185,7 +185,7 @@ func main() {
 lamp 1950
 ```
 
-The top four in this table are those of our tests, which run with each change. All other drivers, ORMs and programs on this page were run by hand on one day, 23 December 2026, on GitHub's machines, with a PostgreSQL 18 beside them. So the tables say what LemmaDB 0.2.0 does, which came out on that day, and [what has come since](#what-has-come-since) isn't in them. Another version of a tool can do something else. If yours does, [we want to know](/docs/contributing).
+The top four in this table are those of our tests, which run with each change. All other drivers, ORMs and programs on this page were run by hand on one day, 23 December 2026, on GitHub's machines, with a PostgreSQL 18 beside them. So the tables say what LemmaDB 0.2.0 does, which came out on that day. **Version 0.3.0 does much more**, and [what has come since](#what-has-come-since) isn't in them. Another version of a tool can do something else. If yours does, [we want to know](/docs/contributing).
 
 | Driver | Version | What it needs |
 |---|---|---|
@@ -210,7 +210,7 @@ Through none of them can you use `COPY` and `LISTEN`. In 0.2.0 you can't begin a
 
 ## With an ORM or another tool
 
-With LemmaDB 0.2.0, these can't connect or can't begin their work, and no setting that they document helps: Rails, Ecto, TypeORM, Flyway, Liquibase, golang-migrate, dbt, PostgREST, pgAdmin, DBeaver, `pg_dump` and `pg_restore`. With the source, [some of them get further](#what-has-come-since). The others are here, by language: [JavaScript](#javascript-and-typescript), [Python](#python), [Java and .NET](#java-and-net), [Go](#go), [Rust](#rust), [PHP, Ruby and Elixir](#php-ruby-and-elixir), and [other programs](#other-programs).
+With LemmaDB 0.2.0, these can't connect or can't begin their work, and no setting that they document helps: Rails, Ecto, TypeORM, Flyway, Liquibase, golang-migrate, dbt, PostgREST, pgAdmin, DBeaver, `pg_dump` and `pg_restore`. With 0.3.0, [some of them get further](#what-has-come-since). The others are here, by language: [JavaScript](#javascript-and-typescript), [Python](#python), [Java and .NET](#java-and-net), [Go](#go), [Rust](#rust), [PHP, Ruby and Elixir](#php-ruby-and-elixir), and [other programs](#other-programs).
 
 The tables take two things apart. Nearly all of these tools read and write rows, if the tables are there already. "Yes" means that rows were read, added, changed and deleted, also in transactions, with PostgreSQL's answers. Most of the tools did that over ten connections at once. But few of them can make or change tables, since their migrations read PostgreSQL's catalog. Where it says no, make the tables with SQL of your own.
 
@@ -232,7 +232,7 @@ These parts of PostgreSQL are missing in 0.2.0. The one that stopped the most to
 
 ### What has come since
 
-LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
+Version 0.3.0 has this, and 0.2.0 doesn't:
 
 - Most of [the catalog](/docs/sql#the-catalog): `pg_class`, `pg_attribute`, `pg_type` and others of `pg_catalog`, and the views of `information_schema` that most tools read.
 - Arrays: a list as one parameter, as in `= ANY ($1)` and `unnest($1)`, and columns that hold lists.
@@ -253,7 +253,7 @@ LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 - `SET LOCAL`, `current_setting` and `set_config`, also for [settings of your own](/docs/sql#settings) such as `request.jwt.claims`, which some programs set for each request.
 - Any function in `FROM`, and `CREATE SCHEMA IF NOT EXISTS public`.
 
-The tools for JavaScript have run again with it, and [a table of its own](#javascript-with-the-source) says what came of that. Of the others, we have only played back what they sent on that day. On tables without foreign keys, `jsonb` and enum types, only `SELECT … FOR UPDATE` was still in the way of these:
+The tools for JavaScript have run again with it, and [a table of its own](#javascript-with-030) says what came of that. Of the others, we have only played back what they sent on that day. On tables without foreign keys, `jsonb` and enum types, only `SELECT … FOR UPDATE` was still in the way of these:
 
 - Ecto with `migration_lock: false` in the settings of its `Repo`: its migrations, reading and writing, and its sandbox for tests.
 - Rails, as it connects, reads and writes. Make the tables with SQL, since its migrations still stop.
@@ -288,11 +288,11 @@ For 0.2.0, take out the `CREATE SCHEMA` at the top of that file. With Drizzle, u
 
 Sequelize's types don't know `databaseVersion`, so TypeScript needs a cast. TypeORM connects to 0.2.0 if your program sets a field that TypeORM doesn't document, with `Object.assign(source.driver, { searchSchema: "public" })` before `source.initialize()`. Then it reads and writes rows, but `synchronize` and its migrations still don't work.
 
-### JavaScript with the source
+### JavaScript with 0.3.0
 
-Later on the same day, all of these ran again with LemmaDB's source, in the same versions. Each of them connected without any of the settings above, and read and wrote rows as on PostgreSQL 18, also over ten connections. Only Prisma 6 and 7 still need `relationMode = "prisma"`, since there are no foreign keys. A transaction inside of another worked too, except in Prisma 6, which has none.
+Later on the same day, all of these ran again in the same versions, with LemmaDB's source as it was some hours before 0.3.0. Each of them connected without any of the settings above, and read and wrote rows as on PostgreSQL 18, also over ten connections. Only Prisma 6 and 7 still need `relationMode = "prisma"`, since there are no foreign keys. A transaction inside of another worked too, except in Prisma 6, which has none.
 
-| Tool | What else it can do with the source | What is still refused |
+| Tool | What else it can do with 0.3.0 | What is still refused |
 |---|---|---|
 | Prisma 6 and 7 | `migrate deploy`, `migrate status` and `migrate reset`, with migrations that `migrate dev` has written on a PostgreSQL. A `DateTime` doesn't need `@db.Timestamptz` | `migrate dev`, `db push` and `db pull`. A cursor over a key of two columns, and in version 6 `updateMany` with such a key |
 | Prisma 8 | `include()` | `db init`, `db update` and `db migrate` |
@@ -303,7 +303,7 @@ Later on the same day, all of these ran again with LemmaDB's source, in the same
 | Kysely | `with()`, `jsonArrayFrom()` and `jsonObjectFrom()` | `Migrator`, kysely-codegen, and `in` with a `refTuple()` |
 | MikroORM | | Making and changing tables, and a flush that changes several rows whose key has two columns |
 
-Row locks such as `forUpdate()` and read-only transactions are still refused. `postgres.js` 3 works without `fetch_types: false` now. With that setting, a list as a parameter fails on PostgreSQL 18 too.
+Row locks such as `forUpdate()` are still refused. `postgres.js` 3 works without `fetch_types: false` now. With that setting, a list as a parameter fails on PostgreSQL 18 too.
 
 ### Python
 
@@ -458,7 +458,7 @@ LemmaDB 0.2.0 has one time zone, UTC. A client that asks for another one as it c
 
 Then some answers aren't PostgreSQL's. A time without an offset, such as the text `2026-12-23 00:30:00` or Java's `LocalDateTime`, is taken for UTC. From Oslo it is stored an hour too late. And `::date`, `date_trunc`, `extract` and a comparison such as `at >= '2026-12-23'` go by the day in UTC, so other rows come out. With 0.2.0, let your program run in UTC: start Java with `-Duser.timezone=UTC`, and write `TimeZone=UTC` for GORM. With that, the zone made no difference any more. A time that comes with its offset, such as an `OffsetDateTime`, is stored right in any case.
 
-The source follows the zone by now, [as PostgreSQL does](/docs/sql#time-zones).
+Version 0.3.0 follows the zone, [as PostgreSQL does](/docs/sql#time-zones).
 
 ### Pools
 
