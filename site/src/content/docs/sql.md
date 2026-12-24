@@ -829,6 +829,7 @@ RESET TIME ZONE;
 | `'EST'`, `'CEST'` | What this abbreviation means in the zone of the session, or else one of about 40 that are common. PostgreSQL knows more of them, such as `'MSK'` |
 | `SET TIME ZONE -3`, `SET TIME ZONE '5.5'` | So many hours ahead of UTC |
 | `'+05:30'`, `'UTC+3'` | So far **behind** UTC, as POSIX has it. A text with a date and a time is an exception: there `+05:30` is ahead of UTC. So it is everywhere after `SET TIME ZONE '+05:30'`, as in PostgreSQL 18 |
+| `'CET-1CEST,M3.5.0,M10.5.0/3'` | A zone with the rules of its summer time written out. PostgreSQL takes it, and LemmaDB refuses it with `22023` |
 
 The rules of the zones aren't part of LemmaDB. It reads them from the files of the system in `/usr/share/zoneinfo`, or in the folder that the environment variable `TZDIR` names, when somebody asks for a zone for the first time. After an update of these files, start the server again. LemmaDB's container has them. Where they are missing, as in some small containers, UTC, the abbreviations and the numbers work, and each other zone is an error (`22023`), also for a client that asks for it as it connects. The package is mostly called `tzdata`.
 
@@ -946,6 +947,7 @@ These run, and do something else than in PostgreSQL:
 | `DROP TABLE` or `TRUNCATE … RESTART IDENTITY`, if somebody else has taken a number of the table's `serial` column and gone back to a savepoint from before | Waits until that transaction has ended | Doesn't wait |
 | Two transactions that wait for each other, a deadlock | One of them fails after a second | The one that began to wait last fails at once |
 | An `INSERT` or `UPDATE` that waits, because another transaction is adding the same key | Its new row is there already, and others wait for it in turn | Its new row isn't there yet, so one that comes later can go first |
+| The next number of a sequence in a `REPEATABLE READ` transaction, if `ALTER SEQUENCE` has changed the sequence since it began | Comes, by the new rules | Fails with `40001`, so the transaction has to start over |
 | An `UPDATE`, `DELETE` or `INSERT` that has waited for a row, and then asks a subquery about values that the row didn't have before | Asks it about what was committed when the statement began | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO UPDATE` for a row that a `REPEATABLE READ` transaction has added itself, where it still sees an older one that is deleted by now | Changes the new row | Fails with `40001`, so the transaction has to start over |
 | `ON CONFLICT DO NOTHING` in a `REPEATABLE READ` transaction, if somebody has updated the row that is there since its snapshot, but to the same values | Fails with `40001`, so the transaction has to start over | Works, as if nobody had updated the row |
@@ -954,7 +956,7 @@ These run, and do something else than in PostgreSQL:
 | A column that was renamed, in the rows of `pg_attribute` for its indexes | Still has the old name there | Has the new one |
 | The numbers of columns, `attnum` and `ordinal_position`, once one before them was dropped | Leave out the number of the one that is gone | Go on without a gap |
 | How many dimensions a column's array has in the catalog, its `attndims` | As many as its definition says, such as 2 for `int[][]`, and 0 in a table that is made with `AS` | Always 1. Neither database lets that decide what the column can keep |
-| A `CHECK` in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric` |
+| A `CHECK`, or an expression in a `DEFAULT`, in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric`, and `1 + 2 * 3` isn't `1 + (2 * 3)` |
 | The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)`. If somebody runs that text again after the table has got another column, a `*` in it means that one too |
 | `is_updatable` and `is_insertable_into` for a simple view, in `information_schema` | `YES` | `NO`, since nobody can write to a view |
 | `CREATE OR REPLACE VIEW` with a query that reads the view itself, also through others | Works, and then every query of the view fails with `42P17` | Fails with `42P17` |
@@ -968,7 +970,7 @@ These run, and do something else than in PostgreSQL:
 | A few statements whose grammar or types PostgreSQL is stricter about, such as `CREATE TABLE a (b boolean DEFAULT 1 BETWEEN 0 AND 2)` | Are an error | Run |
 | `DROP SCHEMA public CASCADE` | Drops the schema too, so nobody can make a table until somebody has made the schema again | Drops all that is in it. The schema itself stays, and `CREATE SCHEMA public` is an error only if there is something in it |
 | The numbers of the table and of the column in it, which a driver is told for each column of an answer | Are there, if it comes from a table | Are `0`. So JDBC's `isNullable()` doesn't know the answer |
-| The length of `coalesce(n, NULL)` in the answer to a simple query, if `n` is a `varchar(10)` or a `numeric(10, 2)` | Is that of `n` | Is missing. The values are the same |
+| The length of `coalesce(n, NULL)` in the answer to a simple query, if `n` is a `varchar(10)` or a `numeric(10, 2)`, and that of `n` in a query with an `EXCEPT` or `INTERSECT` behind which stands something of another length | Is that of `n` | Is missing. The values are the same |
 | An `INSERT` with a value that doesn't fit its column, such as a text that is too long | Fails, and uses up no number of a `serial` or identity column | Fails, and uses one up |
 | The file, the line and the routine of PostgreSQL's source in an error | Are there | Are missing. Only the error for a prepared statement whose columns have changed names the routine, since some drivers go by it |
 | The context of an error | Says which parameter it was, or which row a statement was waiting for | Only says which parameter it was |

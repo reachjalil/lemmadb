@@ -28,7 +28,8 @@ python3 tests/random_sql.py --program target/debug/lemmadb --seed 71 --rounds 1 
    almost a date, an error in the middle of a transaction, names in quotes, and two things that work alone, used together.
    If you teach these questions something new, run `random_sql.py --self` first. It asks two PostgreSQLs, one of which has
    to plan its queries otherwise. If they differ, the question has several right answers, such as rows without an order.
-3. **Reduce it** by hand if you found it yourself: take away statements, columns and rows as long as it still differs.
+3. **Reduce it** by hand if you found it yourself: take away statements, columns and rows as long as it still differs. The
+   two commands of step 4 ask both, also about a script of a new name there that you throw away in the end.
 4. **Make it a test.** Put the script into the file of `tests/sql/` that it belongs to, with a comment that says what
    is easy to get wrong. PostgreSQL writes the answer, and never you:
 

@@ -134,7 +134,7 @@ impl Sum {
         match size {
             Size::Months(1) => {
                 self.months = self.months.saturating_add(whole);
-                self.add_days(fraction * 30.0);
+                self.add_days(fraction * 30.0)?;
             }
             Size::Months(size) => {
                 self.years = self.years.saturating_add(whole.saturating_mul(size / 12));
@@ -142,7 +142,7 @@ impl Sum {
             }
             Size::Days(size) => {
                 self.days = self.days.saturating_add(whole.saturating_mul(size));
-                self.add_days(fraction * size as f64);
+                self.add_days(fraction * size as f64)?;
             }
             Size::Micros(size) => {
                 let micros = whole.checked_mul(size).and_then(|micros| self.micros.checked_add(micros));
@@ -155,9 +155,11 @@ impl Sum {
         if fits { Ok(()) } else { Err(WIDE_FIELD) }
     }
 
-    fn add_days(&mut self, days: f64) {
-        self.days += days.trunc() as i64;
-        self.micros = self.micros.saturating_add(nearest((days - days.trunc()) * DAY as f64));
+    fn add_days(&mut self, days: f64) -> Result<(), &'static str> {
+        let micros = nearest((days - days.trunc()) * DAY as f64);
+        self.days = self.days.checked_add(days.trunc() as i64).ok_or(WIDE_FIELD)?;
+        self.micros = self.micros.checked_add(micros).ok_or(WIDE_FIELD)?;
+        Ok(())
     }
 
     /// Takes a clock such as `02:03:04.5`. As in PostgreSQL, nothing stays of the part of a day behind it, as in `1:00 0.5 days`.
