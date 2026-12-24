@@ -1469,8 +1469,8 @@
   {
     "name": "a deleted row comes back from its file",
     "file": "src/quiet.rt",
-    "old": "if find(&db.tables[table].records, id).is_some() {",
-    "new": "if db.get(xid, table, id).is_some() {",
+    "old": "    if find(&db.tables[table].records, id).is_some() {\n        return Got::",
+    "new": "    if db.get(xid, table, id).is_some() {\n        return Got::",
     "breaks": "get"
   },
   {
