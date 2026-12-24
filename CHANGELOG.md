@@ -8,7 +8,8 @@ of those before it, from 0.1.0 on.
 
 - **Many clients**: statements that only read run side by side, each on a processor core of its own. A SELECT outside a
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
-  they tell of something that isn't there yet.
+  they tell of something that isn't there yet. A write beside a long query waits until that has read its rows, and no
+  longer until it has grouped and sorted them too.
 - **Queries**: `WITH`, also `RECURSIVE`, before a query and before a statement that writes. `RIGHT JOIN`, `FULL JOIN`,
   `NATURAL JOIN` and `USING`, and joins in parentheses, also with a name of their own. `LATERAL`, for a query in FROM
   that uses the columns on its left. `DISTINCT ON`, for the first row of each group. Any function can stand in FROM, as
