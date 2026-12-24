@@ -70,6 +70,26 @@ library before the clock starts, and with `pgbench` as part of its first piece.
 After each kind of work the program counts the rows and adds up the balances. If an insert is missing, or
 money came or went, there is no result.
 
+## Which build of LemmaDB this is
+
+LemmaDB here uses the C library of the machine, glibc. `cargo install` and `cargo build` on an ordinary Linux make the same
+program. The files for Linux whose names end in `musl`, and the container, have the C library musl in them instead, so that
+they need nothing on the computer. Its `malloc` gives memory to one thread at a time, and that costs a lot if many clients
+ask at once. The measurements didn't say so until December 24.
+
+On that day [three of GitHub's machines](https://github.com/reachjalil/lemmadb/actions/runs/51475392475) ran both builds of
+one commit in turns. This is how much the server built with musl did in a second, as a share of what the other one did:
+
+| Work | 1 client | 16 clients |
+|---|--:|--:|
+| `insert` | 0.91 to 0.98 | 0.56 to 0.85 |
+| `read` | 0.84 to 0.93 | 0.22 to 0.36 |
+| `transfer` | 0.85 to 0.93 | 0.55 to 0.68 |
+| `first-ten` | 0.69 to 0.82 | 0.08 to 0.13 |
+
+GitHub's workflow measures the build with musl too from now on. Its numbers are under `other_builds` in the file of a result.
+`--also NAME=PATH` does that for any other build of the program.
+
 ## The other numbers
 
 | Field | What it means |

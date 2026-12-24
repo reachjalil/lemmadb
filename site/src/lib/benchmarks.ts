@@ -51,6 +51,8 @@ export interface Report {
   once: Once[];
   speed: Speed[];
   sizes: { server_bytes: Record<string, number>; library_bytes: Record<string, number>; code_lines: Record<string, number> };
+  /** Another build of LemmaDB, whose server did the same work in the same rounds. The results of 0.1.0 and 0.2.0 don't have it. */
+  other_builds?: { speed: (Omit<Speed, 'database'> & { database: string })[]; sizes: { server_bytes: Record<string, number> } };
   load: { before: number[] };
 }
 
@@ -97,6 +99,11 @@ export const faster = pairs.filter((one) => one.ratio > near);
 /** Where it was faster, but not in each of its rounds than the other one in any */
 export const unsure = faster.filter(({ mine, other }) => Math.min(...mine.per_second_by_round) <= Math.max(...other.per_second_by_round));
 export const slower = pairs.filter((one) => one.ratio < 1 / near);
+
+/** What the server did in a second if it was built with musl, beside the build that all other numbers are about */
+export const withMusl = (latest?.other_builds?.speed ?? []).filter((one) => /musl/.test(one.database)).flatMap((other) =>
+  (latest?.speed ?? []).filter((one) => one.database === 'LemmaDB' && one.through === 'server' && one.work === other.work && one.clients === other.clients)
+    .map((mine) => ({ work: mine.work, clients: mine.clients, mine: mine.per_second, musl: median(other.per_second_by_round) })));
 
 /** Whether it was a virtual machine in a data center, which shares its hardware. The kernels there have their names in them. */
 export const rented = !!latest && /github|azure|aws|gcp/i.test(`${latest.machine.name} ${latest.machine.system}`);

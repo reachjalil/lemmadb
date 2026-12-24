@@ -5,7 +5,7 @@ import Amounts from '../components/charts/Amounts.astro';
 import Spread from '../components/charts/Spread.astro';
 import Versus from '../components/charts/Versus.astro';
 import Page from '../layouts/Page.astro';
-import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, rented, reports, slower, time, times, unsure, work } from '../lib/benchmarks';
+import { type Once, type Pair, type Speed, type System, type Through, bytes, digits, faster, latest, median, near, pairs, rate, rented, reports, slower, time, times, unsure, withMusl, work } from '../lib/benchmarks';
 import { all, around, count } from '../lib/facts';
 import { commit, day, sample, web } from '../lib/results';
 
@@ -164,6 +164,10 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         {rented && 'It was a virtual machine in a data center, which shares its hardware with others, so a small difference says little.'}
         <a href={web(script)}>One script</a> measured everything, and <a href={web(it.path)}>one file</a> has all the numbers.
         What was run, and with which settings, is <a href="#how">further down</a>.
+      </p>
+      <p>
+        <b>This is LemmaDB as <code>cargo install</code> builds it on an ordinary Linux.</b> The container and the files
+        for Linux whose names end in <code>musl</code> are slower, and <a href="#musl">far slower with many clients</a>.
       </p>
 
       <h2 id="faster">Where it is faster, and where it isn’t</h2>
@@ -328,6 +332,41 @@ const loses = [manyReads, oneCommits, manyCommits, inTurn, opens, opensLater, fi
         Inside one program, it is a small program with the database in it. PostgreSQL also needs libraries and files that aren’t
         counted, and its source isn’t shown, since it doesn’t come with it.
       </Amounts>
+    </div>
+
+    <div class="prose">
+      <h2 id="musl">The build that runs on every Linux</h2>
+      <p>
+        Each program on Linux uses a C library, and LemmaDB asks it for memory. The numbers above are of a build that uses the one
+        of the machine, glibc. The container, and the files whose names end in <code>musl</code>, have another one in them. So
+        they need nothing on the computer, but musl hands out memory to one thread at a time.
+      </p>
+      {withMusl.length > 0
+        ? (
+          <>
+            <p>Here is how much the server did in a second with each of them, in the same rounds:</p>
+            <table>
+              <thead><tr><th scope="col">Work</th><th scope="col">With glibc</th><th scope="col">With musl</th><th scope="col">Share</th></tr></thead>
+              <tbody>
+                {withMusl.map((one) => (
+                  <tr>
+                    <th scope="row">{work[one.work][0]}, {clients(one.clients)}</th>
+                    <td>{rate(one.mine)}</td><td>{rate(one.musl)}</td><td>{times(one.musl / one.mine)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )
+        : (
+          <p>
+            That isn’t in this result, and this page didn’t say it until December 24. On that day
+            {' '}<a href="https://github.com/reachjalil/lemmadb/actions/runs/51475392475">three of GitHub’s machines</a> ran both builds
+            of one commit in turns. With one client the server with musl read between 0.84 and 0.93 times as many rows by key in a
+            second as the other one. With 16 clients it read 0.22 to 0.36 times as many, made 0.55 to 0.68 times as many
+            transfers, and found the first ten in order 0.08 to 0.13 times as often.
+          </p>
+        )}
     </div>
 
     <div class="prose">
