@@ -158,8 +158,8 @@ pub from Rattle.lemma_core.crate.proofs.Plans use
     plan-tries-more-preserved, plan-tries-returns
 pub from Rattle.lemma_core.crate.proofs.Quiet use
     quiet-delete-returns-clause-same, quiet-get-returns-else-leaf_of-clause-right,
-    quiet-get-returns-then-is_some-clause-right,
-    quiet-get-returns-then-start-place-clause-right, quiet-get-returns-then-visible-clause-right,
+    quiet-get-returns-then-is_some-clause-right, quiet-get-returns-then-start-place-clause-right,
+    quiet-get-returns-then-visible-clause-right,
     quiet-warm-invariant_of-into, quiet-warm-returns-clause-same, quiet-warm-returns-in_err-place-clause-same,
     quiet-warm-returns-in_err-row-clause-same, quiet-warm-returns-then-is_some-clause-same,
     quiet-warm-returns-then-next_id-id-clause-same

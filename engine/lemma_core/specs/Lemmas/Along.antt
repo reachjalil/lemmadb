@@ -8,14 +8,16 @@ from Rattle.lemma_lock.specs use blocker, deadlock
 from Rattle.lemma_mvcc.specs use horizon
 from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
 from Rattle.lemma_core.specs.Engine use
-    LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, commit, commit_free, commit_logged, fail,
-    fail_with, hold, hold_with, if_free, if_taken, is_failed, is_held, let_go, live_snapshots, lock_table, logged,
-    mark, mark_with, may_target, no_version, table_at, target, target_at, target_seen, oldest, ops_at, refused, snapshot_for, snapshot_of, wait, waiting, with_log,
-    with_tables, with_waits, without_waiter, writer, writer_at
+    abort, active_at, and_then, append, append_ops, commit, commit_free, commit_logged, fail, fail_with, hold,
+    hold_with, if_free, if_taken, is_failed, is_held, LAST, let_go, live_snapshots, lock_table, logged, mark, mark_with,
+    may_target, no_version, oldest, ops_at, refused, snapshot_for, snapshot_of, Spot, table_at, target, target_at,
+    target_seen, wait, waiting, with_log, with_tables, with_waits, without_waiter, writer, writer_at, WRITING
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Ops use ops_bytes
 from Rattle.lemma_core.specs.Table use no_record
-from Rattle.lemma_core.types use Active, Table, Conflict, Db, Deadlock, Free, Outcome, TooLate, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version
+from Rattle.lemma_core.types use
+    Active, Conflict, Db, Deadlock, Free, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version,
+    Outcome, Table, TooLate, Wait
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, leb
 from native.List use get_elem?, get_or, length

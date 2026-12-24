@@ -9,7 +9,8 @@ from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Ops use ops_of
 from Rattle.lemma_core.specs.Table use add_row, changed
 from RattleOwnership.References use RefValue
-from Rattle.lemma_core.types use Answer, Db, Need, Outcome, Put, Table, ops-Op as Op, quiet-Got as Got, quiet-Leaf as Leaf
+from Rattle.lemma_core.types use
+    Answer, Db, Need, Outcome, Put, Table, ops-Op as Op, quiet-Got as Got, quiet-Leaf as Leaf
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length

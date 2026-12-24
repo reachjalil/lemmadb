@@ -13,10 +13,12 @@ from Rattle.lemma_core.specs.Lemmas.Scanning.Keeping use
     add_sound, delete_sound, empty_sound, index_sound, insert_sound, new_sound, row_sound, shortened_sound, taken_sound,
     update_sound, vacuum_sound
 from Rattle.lemma_core.specs.Lemmas.Valuing use
-    valued_delete, valued_insert, valued_insert_at, valued_not_empty, valued_row, valued_taken, valued_update, valued_vacuum
+    valued_delete, valued_insert, valued_insert_at, valued_not_empty, valued_row, valued_taken, valued_update,
+    valued_vacuum
 from Rattle.lemma_core.specs.Sound use AllSorted, Sound
 from Rattle.lemma_core.specs.Table use
-    Covered, RecordsIn, Tree, Valued, add_row, alone, fill, fill_unique, new_table, shortened, vacuum_records, with_index, with_rows
+    Covered, RecordsIn, Tree, Valued, add_row, alone, fill, fill_unique, new_table, shortened, vacuum_records,
+    with_index, with_rows
 from Rattle.lemma_core.types use Keyed, Table, heap-Record as Record
 from native.List use get_elem?
 from std.Bool use Bool, true

@@ -12,8 +12,8 @@ from Rattle.lemma_core.specs.Engine use
     delete_at_place, did, drop_last_index, end_version, if_taken, in_the_way, insert, insert_at_place, is_failed,
     is_held, lock, lock_at_place, lock_if, lock_taken, locker, locker_at, lock_seen, may_lock, no_version, old_row,
     reached_by, reader, recover, refused, replace, scan, seen_rows, snapshot_of, store, table_at, take_row, target,
-    target_at, target_seen, undo_to, undo_with, update, update_at_place, update_mode, vacuum, vacuum_each,
-    vacuum_rows, with_locks, with_log, with_new_version, with_tables, with_waits, without_waiter, writer
+    target_at, target_seen, undo_to, undo_with, update, update_at_place, update_mode, vacuum, vacuum_each, vacuum_rows,
+    with_locks, with_log, with_new_version, with_tables, with_waits, without_waiter, writer
 from Rattle.lemma_core.specs.Heap use find, ids, may_end, seen_version
 from Rattle.lemma_core.specs.Lemmas.Along use
     abort_along, commit_along, fail_along, hold_along, if_free_along, mark_along, may_target_along, oldest_along,
@@ -23,15 +23,15 @@ from Rattle.lemma_core.specs.Ops use ops_bytes
 from Rattle.lemma_core.specs.Plan use ordered, query
 from Rattle.lemma_core.specs.Sound use
     Abort, Begin, Call, Commit, CreateIndex, CreateTable, Delete, DropEmpty, DropLastIndex, FinishIndex, Hold, Insert,
-    Lock, Mark, Renew, Since, Stands_for, StartIndex, UndoTo, Update, Vacuum, VacuumRows, committed, goes_on,
-    recovered, renews
+    Lock, Mark, Renew, Since, Stands_for, StartIndex, UndoTo, Update, Vacuum, VacuumRows, committed, goes_on, recovered,
+    renews
 from Rattle.lemma_core.specs.Table use
     all_under, changed, fill, fill_unique, new_table, no_record, shortened, unique_allows, vacuum_tables, versions_at,
     with_index
 from Rattle.lemma_core.types use
-    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Done, Draft, DropIndex, Duplicate, Free, Gone,
-    Outcome, Put, TooLate, Update, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version,
-    ops-Op as Op, rowlock-RowMode as RowMode, Table
+    Active, AddIndex, AddTable, BadInput, Blocked, Conflict, Db, Done, Draft, DropIndex, Duplicate, Free, Gone, Outcome,
+    Put, TooLate, Update, Wait, heap-Record as Record, heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op,
+    rowlock-RowMode as RowMode, Table
 from RattleGenerated.Prelude use Result
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length

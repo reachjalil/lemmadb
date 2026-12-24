@@ -3,7 +3,8 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs use before, put, same
-from Rattle.lemma_index.specs.Lemmas.Order use before_not_after, before_not_same, before_self, before_through, before_total, cmp_self
+from Rattle.lemma_index.specs.Lemmas.Order use
+    before_not_after, before_not_same, before_self, before_through, before_total, cmp_self
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
 from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use Rows, row_with, table_at, with_tables
@@ -11,8 +12,10 @@ from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, position
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, at_set, table_set
 from Rattle.lemma_core.specs.Lemmas.Quiet use among, among_inserted, in_leaf, leaf_right, past_all, same_id
 from Rattle.lemma_core.specs.Plan use is_some
-from Rattle.lemma_core.specs.Quiet use Files, Is_warm, Quiet_fit, beside, beside_row, is_among, leaf_of, quiet_rows, row_ids, whole
-from Rattle.lemma_core.specs.Table use Tree, add_row, alone, changed, index_row, insert_at, key_of, new_table, raised, with_rows, with_tree
+from Rattle.lemma_core.specs.Quiet use
+    Files, Is_warm, Quiet_fit, beside, beside_row, is_among, leaf_of, quiet_rows, row_ids, whole
+from Rattle.lemma_core.specs.Table use
+    Tree, add_row, alone, changed, index_row, insert_at, key_of, new_table, raised, with_rows, with_tree
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, quiet-Leaf as Leaf
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, get_or, length, set, take

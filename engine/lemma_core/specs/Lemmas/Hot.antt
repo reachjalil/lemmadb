@@ -17,13 +17,14 @@ from Rattle.lemma_core.specs.Lemmas.RecoveryTables use length_changed, the_chang
 from Rattle.lemma_core.specs.Lemmas.UniqueVersions use versions_at_is
 from Rattle.lemma_core.specs.Lemmas.Warming use alike, is_nothing, twice
 from Rattle.lemma_core.specs.Plan use is_some
-from Rattle.lemma_core.specs.Quiet use Files, Is_warm, Quiet_fit, beside, beside_row, is_among, quiet_rows, row_ids, whole
+from Rattle.lemma_core.specs.Quiet use
+    Files, Is_warm, Quiet_fit, beside, beside_row, is_among, quiet_rows, row_ids, whole
 from Rattle.lemma_core.specs.RowLock use changed_at
 from Rattle.lemma_core.specs.Table use
     alone, changed, index_row, insert_at, new_table, no_record, versions_at, versions_of, with_rows, with_versions
 from Rattle.lemma_core.types use
-    Conflict, Db, Done, Free, Gone, Keyed, Outcome, Table, TooLate, Update, Wait, heap-Record as Record,
-    heap-Verdict as Verdict, heap-Version as Version, ops-Op as Op, quiet-Leaf as Leaf
+    Conflict, Db, Done, Free, Gone, Keyed, Outcome, Table, TooLate, Update, Wait, heap-Record as Record, heap-Verdict as
+    Verdict, heap-Version as Version, ops-Op as Op, quiet-Leaf as Leaf
 from native.Bool use eqb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, true, ◌||◌
