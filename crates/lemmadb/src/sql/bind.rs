@@ -1042,8 +1042,11 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// A value of a type such as `regclass` comes as a text, and here it gets the number that the catalog has for it.
     fn looked_up(&mut self, it: Typed) -> Result<Typed, Error> {
-        let (kind, from) = (it.kind, it.kind.outside());
-        if from == kind { Ok(it) } else { self.recast(Typed { kind: from, ..it }, kind, true) }
+        let (kind, from, at) = (it.kind, it.kind.outside(), it.at);
+        if from == kind {
+            return Ok(it);
+        }
+        self.recast(Typed { kind: from, ..it }, kind, true).map_err(|error| error.at(at))
     }
 
     /// A cast that is known to be possible. One that asks the catalog is done at once if it can be.
@@ -1058,8 +1061,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         self.work.list();
         let it = it.cast(kind, asked);
-        let exp =
-            if is_known { Exp::value(it.exp.eval(&[], self.work).map_err(|error| error.at(at))?) } else { it.exp };
+        let exp = if is_known { Exp::value(it.exp.eval(&[], self.work)?) } else { it.exp };
         Ok(Typed { exp, ..it })
     }
 

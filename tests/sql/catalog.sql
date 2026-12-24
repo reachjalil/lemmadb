@@ -151,3 +151,10 @@ SELECT n, relname, attname FROM (VALUES ('customer'), ('nothing'), ('Order Item'
 SELECT relname FROM pg_class WHERE oid IN ('counted'::regclass, 'pg_class'::regclass, 0) OR relname = 'ticket' ORDER BY 1;
 SELECT conname, conindid::regclass FROM pg_constraint WHERE conindid IN ('customer_pkey'::regclass, 0) AND conrelid = 'customer'::regclass ORDER BY 1;
 SELECT relname FROM pg_class WHERE oid = NULL OR relname IS NULL;
+
+-- A text as an array of names of the catalog, and numbers that are too large for one
+SELECT '{23,text}'::text::regtype[], ' {pg_class,NULL} '::varchar::regclass[], '{}'::text::regtype[], '{-1}'::int[]::regtype[], '{25}'::bigint[]::regtype[];
+SELECT '23'::text::regtype[];
+SELECT 5000000000::bigint::regclass;
+SELECT '{25,-1}'::bigint[]::regtype[];
+SELECT '{25,-1}'::bigint[] || 'text'::regtype;
