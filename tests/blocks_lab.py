@@ -2,11 +2,11 @@
 
 ONLY=1        leaves out no flush, so only the histories are played
 ROUNDS=N      plays the histories so many times
-KINDS=name:mkfs:mount,...    other file systems, with _ for a blank
+KINDS=name:mkfs:mount,...    other file systems, with + for a blank
 OTHERS=1      somebody else has the file system stored now and then
+SHOW=N        so many wrong disks of each history at the end
 """
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -25,7 +25,7 @@ put("def play(disk,", """TOLD = {}
 
 def told(history, before, n, event, bad):
     # Of the commits that a client was told of, how many are missing on the disk with only what was flushed right then
-    if before != n and isinstance(event, Said) and event.is_told and re.search("COMMIT|INSERT|DATABASE", event.sql):
+    if before != n and isinstance(event, Said) and event.is_told and event.sql.startswith(("BEGIN", "INSERT")):
         counts = TOLD.setdefault(history, [0, 0])
         counts[0] += 1
         counts[1] += bool(bad)
@@ -33,14 +33,15 @@ def told(history, before, n, event, bad):
 
 def play(disk,""")
 put("        goes_on = chance.randrange(len(events))\n", "        goes_on, before = chance.randrange(len(events)), None\n")
-put("            seen, bad, again = start(on_it, can_be)\n",
-    "            seen, bad, again = start(on_it, can_be)\n            told(history, before, n, events[n][1], bad)\n            before = n\n")
-put("""disks are wrong", flush=True)
-            failed +=""", """disks are wrong, {len(again)} of them after one more cut. Of {TOLD.pop(history, None)} "
-                  "commits that were told so many were missing right after", flush=True)
-            failed +=""")
-put("            print(f\"{kind}, {history}: {len(wrong)}", "            again = [it for it in wrong if 'one more cut' in it]\n            print(f\"{kind}, {history}: {len(wrong)}")
-put("bad, tried = bad or start(*second)[1], tried + 1", "bad, tried = bad or (it := start(*second)[1]) and f'after one more cut {it}', tried + 1")
+put("            seen, bad, again = look_at(on_it, can_be)\n",
+    "            seen, bad, again = look_at(on_it, can_be)\n            told(history, before, n, events[n][1], bad)\n            before = n\n")
+put("            print(f\"{kind}, {history}: {len(wrong)} of {tried} disks are wrong\", flush=True)\n",
+    "            again = sum('one more cut' in it for it in wrong)\n"
+    "            query = sum(' in a query' in it for it in wrong)\n"
+    "            print(f\"{kind}, {history}: {len(wrong)} of {tried} disks are wrong, {again} of them after one more cut, {query} after a query. \"\n"
+    "                  f\"Of {TOLD.pop(history, None)} commits that were told so many were missing right after\", flush=True)\n")
+put("bad, tried = bad or look_at(*second)[1], tried + 1", "bad, tried = bad or (it := look_at(*second)[1]) and f'after one more cut {it}', tried + 1")
+put("for it in wrong[:5]]", f"for it in wrong[:{os.environ.get('SHOW', 5)}]]")
 if "ONLY" in os.environ:
     put("in enumerate(flushes, 1):", "in enumerate(flushes[:0], 1):")
 put("        for history in HISTORIES:\n", f"        for history in [*HISTORIES] * {os.environ.get('ROUNDS', 1)}:\n")
@@ -68,9 +69,8 @@ def others_flush(folder, leave_out):
 
 
 def notes(name):''')
-put("import random\n", "import random\nimport re\n")
 if "KINDS" in os.environ:
-    kinds = [it.split(":") for it in os.environ["KINDS"].replace("_", " ").split(",")]
+    kinds = [it.split(":") for it in os.environ["KINDS"].replace("+", " ").split(",")]
     put("NUMBERS = count(1)\n", f"KINDS = { {name: (make, mount) for name, make, mount in kinds}!r}\nNUMBERS = count(1)\n")
 new = path.with_name("blocks_changed.py")
 new.write_text(source)

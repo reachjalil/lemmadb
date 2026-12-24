@@ -10,6 +10,7 @@ are, by which names, and all their rows. Of the statement under way it has all o
 import os
 import pickle
 import random
+import shutil
 import signal
 import sys
 import tempfile
@@ -76,9 +77,9 @@ class Served(Program):
 def between(before, after):
     """What there can be while a statement leads from one state to the next one"""
     if (before[0] is None) == (after[0] is None):
-        return [after, before]
+        return [before, after]
     name = before[0] or after[0]
-    return [after, before, [name, {**after[1], name: None}]]
+    return [before, [name, {**after[1], name: None}], after]
 
 
 def disks(steps, root, forgets=None):
@@ -113,8 +114,11 @@ def look(program, folder):
             found[name if it == folder else it.name] = ask(program, it, "SELECT id FROM t")
         elif (it / "name").exists():
             return f"the log of {it.name} is lost"
-        elif said := ask(program, it, "SELECT id FROM t"):
-            return f"no new database can begin in {it.name}: {said}"
+        else:
+            with tempfile.TemporaryDirectory() as copy:  # since this makes one
+                shutil.copytree(it, copy, dirs_exist_ok=True)
+                if said := ask(program, copy, "SELECT id FROM t"):
+                    return f"no new database can begin in {it.name}: {said}"
     # Nobody has used a table by the name `postgres`, and all names reach a database without one.
     if any(found.pop(it, None) is not None for it in (None, "postgres")):
         return "somebody finds a table that isn't theirs"

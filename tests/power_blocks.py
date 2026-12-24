@@ -5,11 +5,11 @@ usage: sudo python3 tests/power_blocks.py PROGRAM [FILE SYSTEM ...]
 It needs Linux, Python 3.10, a C compiler, /dev/nbd0 to /dev/nbd3, mkfs for ext4, XFS and Btrfs, and ten minutes.
 
 Linux gets a disk in this program's memory, with a file system and a database on it. The program notes each write and
-each flush of the file system, and when an answer leaves LemmaDB. After each of these it makes disks as a power cut could
-leave them: with all that was flushed, and by chance any part of what came later, in whole writes, in pieces of 4096 bytes
-or in sectors of 512. Linux mounts them, and LemmaDB has to find all that clients were told, and besides only what was
-under way. On some of them the power is cut again while LemmaDB starts, or after that, and it has to find the same. From
-one of the disks the clients go on.
+each flush of the file system, and when each answer leaves LemmaDB. After each of these it makes disks as a power cut
+could leave them: with all that was flushed, and by chance any part of what came later, in whole writes, in pieces of 4096
+bytes or in sectors of 512. Linux mounts them, and LemmaDB has to find all that clients were told, and besides only what
+was under way. Now and then the power is cut again while it starts, or right after. From one of the disks the clients go
+on to a second cut.
 
 Then each flush of LemmaDB is left out once. If a client is told something right after a flush of the log, and no disk
 shows that it was left out, this test sees too little, and fails.
@@ -34,6 +34,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from functools import partial
 from itertools import chain, count, islice
+from operator import itemgetter
 from pathlib import Path
 
 from client import Lost
@@ -44,7 +45,6 @@ from servers import ENVIRONMENT, LemmaDB
 # Each file system: what comes after `mkfs.`, and what after `mount -t`
 KINDS = {"ext4": ("ext4 -F", "ext4"), "ext4-writeback": ("ext4 -F", "ext4 -o data=writeback"),
          "xfs": ("xfs -f", "xfs"), "btrfs": ("btrfs -f", "btrfs")}
-FILES = "LD_PRELOAD", "FLUSHES", "ANSWERS", "KILL"
 NUMBERS = count(1)
 run, now = partial(subprocess.run, check=True), time.monotonic_ns
 
@@ -120,9 +120,9 @@ class Disk:
             fcntl.ioctl(self.device, 0x1261)
 
 
-# A client says something in SQL, and from then on `who` can have each of these states, too. Or it is told that this is
-# done, and there is the first state for sure.
-Said = namedtuple("Said", "who states sql is_told")
+# What clients say and hear. `can` has the states that there can be next, for each of those who write or for what they
+# change. If somebody `is_told` of a state, those before it can't come back.
+Said = namedtuple("Said", "can sql is_told")
 
 
 def disks(sure, events, can, chance, first=0):
@@ -133,11 +133,13 @@ def disks(sure, events, can, chance, first=0):
         shares = [int(isinstance(event, Write)), chance.choice([0.1, 0.5, 0.9])]
         if isinstance(event, Write):
             late.append(event)
-        elif event and event.is_told:
-            assert event.states[0] in can[event.who], f"without a cut {event.states[0]} in place of {can[event.who]}"
-            can[event.who], shares = event.states[:1], [0, 1, *shares[1:]]
         elif event:
-            can[event.who], shares = [*can.get(event.who, []), *event.states], []
+            for who, states in event.can.items():
+                if not event.is_told:
+                    can[who] = [*can.get(who, []), *states]
+                elif states[0] in can[who]:  # Another answer can have overtaken that of somebody who only reads.
+                    can[who] = can[who][can[who].index(states[0]):]
+            shares *= event.is_told
         while late and late[0].sure <= at:
             sure.update(late.pop(0))
         for share in [] if n < first else shares if late else shares[:1]:
@@ -166,41 +168,50 @@ class Server(LemmaDB):
         for name in "FLUSHES", "ANSWERS":
             Path(ENVIRONMENT[name]).write_text("")
 
-    def note(self, who, states, sql, is_told=False, at=None):
-        self.events.append((at or now(), Said(who, states, sql, is_told)))
-
     def start(self):
         self.kill()
         self.data = self.folder
         self.end.unlink(missing_ok=True)
-        self.note("nobody", [], "a start")
+        self.note({}, "a start")
         super().start()
 
-    def say(self, who, sql, states, client=None, **where):
-        """Somebody says something that leads to the first of these states. On the way there can be the others. It counts
-        as told from the moment on when the answer left the program, which is before the client has it."""
-        self.note(who, states, sql)
+    def note(self, can, sql):
+        self.events.append((now(), Said(can, sql, False)))
+
+    def tell(self, can, sql, client):
+        """Somebody is told of these states. That is so as soon as the answer leaves the program, before it is read."""
+        port = str(client.socket.getsockname()[1])
+        left = max(at for _, to, at in notes("ANSWERS") if to == port)
+        self.events.append((left, Said(can, sql, True)))
+
+    def say(self, can, sql, client=None, **where):
+        """Somebody says something that leads to the last of these states. On the way there can be the others."""
+        self.note(can, sql)
         client = client or self.connect(**where)
         client.rows(sql)
-        port = str(client.socket.getsockname()[1])
-        self.note(who, states, sql, True, max(at for _, to, at in notes("ANSWERS") if to == port))
+        self.tell({who: states[-1:] for who, states in can.items()}, sql, client)
+
+    def read(self, client):
+        found = by_session({int(id) for id, in client.rows(ROWS)})
+        self.tell({who: [state] for who, state in found.items()}, "a query", client)
+        return found
 
 
 # A row that isn't as it was written gets a number that nobody knows. The index and the table have one, too.
 ROWS = """SELECT CASE WHEN note = repeat(id || ' ', size) AND is_last = (id % 3 = 0) THEN id ELSE 1000000000 END FROM t
           UNION ALL SELECT 12 FROM pg_class WHERE relname = 'i' UNION ALL SELECT 14"""
-TABLE = 7, "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY, size int, note text, is_last bool)", {14}
-CHANGES = [(6, "CREATE INDEX IF NOT EXISTS i ON t (size)", {12}), (6, "VACUUM", {12}), (6, "DROP INDEX i", set())] * 3
+TABLE = {7: [{14}]}, "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY, size int, note text, is_last bool)"
+CHANGES = [({6: [{12}]}, "CREATE INDEX IF NOT EXISTS i ON t (size)"), ({6: [{12}]}, "VACUUM"), ({6: [set()]}, "DROP INDEX i")]
+
+
+def old(size):
+    """What makes the log so many times 3 bytes longer, and leaves nothing"""
+    return {0: [set()]}, f"INSERT INTO t VALUES (16, {size}, repeat('16 ', {size}), false); DELETE FROM t WHERE id = 16"
 
 
 def by_session(rows):
     """The rows of each session, or what is wrong"""
     return {who: rows if isinstance(rows, str) else {it for it in rows or () if it // 2 % 8 == who} for who in range(8)}
-
-
-def old(size):
-    """What makes the log so many times 3 bytes longer, and leaves nothing"""
-    return 0, f"INSERT INTO t VALUES (16, {size}, repeat('16 ', {size}), false); DELETE FROM t WHERE id = 16", set()
 
 
 def write_rows(server, who, mine, seed):
@@ -212,29 +223,36 @@ def write_rows(server, who, mine, seed):
         # So the last byte of a commit is 0 or 1, and could be taken for the room behind it or for its end mark.
         new = ", ".join(f"({it}, {size}, repeat('{it} ', {size}), {it % 3 == 0})" for it, size in enumerate(sizes, id))
         mine = mine - {gone} | {id, id + 1}
-        server.say(who, f"BEGIN; DELETE FROM t WHERE id = {gone}; INSERT INTO t VALUES {new}; COMMIT", [mine], client)
+        server.say({who: [mine]}, f"BEGIN; DELETE FROM t WHERE id = {gone}; INSERT INTO t VALUES {new}; COMMIT", client)
+
+
+def read_rows(server):
+    """A session that only reads. What it has seen has to stay, too."""
+    client = server.connect()
+    while not server.end.exists():
+        server.read(client)
+        time.sleep(0.005)
 
 
 def rows(server, found, chance, first=(TABLE,), others=()):
-    """Rows from one session, and then from four at once, while a fifth one says the `others`. The program is killed as it
-    wants to flush something, and starts again, and all this happens once more."""
-    for who, sql, state in first:
-        server.say(who, sql, [state])
+    """Rows from one session, and then from four at once, while others read and say the `others`. The program is killed
+    as it wants to flush something, and starts again, and all this happens once more."""
+    for can, sql in first:
+        server.say(can, sql)
     for _ in range(2):
         write_rows(server, 1, found[1], chance.random())
         with ThreadPoolExecutor() as pool:
             work = [pool.submit(write_rows, server, who, found[who], chance.random()) for who in range(2, 6)]
-            for who, sql, state in others:
-                server.say(who, sql, [state])
+            work.append(pool.submit(read_rows, server))
+            for can, sql in others:
+                server.say(can, sql)
             time.sleep(chance.random() / 20)
             server.end.touch()
         for it in work:
             with suppress(Lost, OSError):
                 it.result()
         server.start()
-        found = by_session({int(id) for id, in server.connect().rows(ROWS)})
-        for who, state in found.items():
-            server.note(who, [state], ROWS, True)
+        found = server.read(server.connect())
     assert (server.data / "log").stat().st_size < 32 << 20, "the long log wasn't rewritten"
 
 
@@ -249,91 +267,93 @@ CIRCLE = [*STEPS, ("postgres", "DROP DATABASE d", None, {}), ("e", ROW.format(5)
 def databases(server, found, _):
     """One client after the other makes, uses, renames and drops databases, once around from what is there."""
     states = [[name, rows] for *_, name, rows in CIRCLE]
-    at = next(n for n in count(1) if found["databases"] in between(*states[n - 1:n + 1])[1:])
+    at = next(n for n in count(1) if found["databases"] in between(*states[n - 1:n + 1])[:-1])
     for n in [*range(at, len(CIRCLE)), *range(1, at)]:
-        (database, sql, *_), can_be = CIRCLE[n], between(*states[n - 1:n + 1])
+        (database, sql, *_), before, after = CIRCLE[n], *states[n - 1:n + 1]
+        # Only one that comes or goes can be without its name for a moment.
+        can = {"databases": between(before, after), "names": [[], *([it] for it in before[1].keys() ^ after[1].keys()), []]}
         if "(8)" in sql:
             # The program is killed between a write and its flush. If the next one shows that row, it has to stay.
             server.end.touch()
             with suppress(Lost, OSError):
-                server.say("databases", sql, can_be, database=database)
+                server.say(can, sql, database=database)
             server.start()
-            server.say("databases", "DELETE FROM t WHERE id = 0", can_be, database=database)
+            server.say(can, "DELETE FROM t WHERE id = 0", database=database)
             server.kill()
             # What a power cut can leave of one more commit: its end, and not its beginning. A start puts that aside.
             with open(server.data / "log", "r+b") as log:
                 log.seek(len(log.read().rstrip(b"\0")) + SECTOR)
                 log.write(REST)
-            server.note("rest", [True], "a torn commit")
+            can = {"rest": [True]}
+            server.note(can, "a torn commit")
             server.start()
-            server.note("rest", [True], "a start", True)
+            server.tell(can, "a start", server.connect())
         else:
-            server.say("databases", sql, can_be, database=database)
+            server.say(can, sql, database=database)
 
 
 # Each history: what happens before each power cut. In the third one most of a long log is old, so it is rewritten.
-HISTORIES = {"rows": [rows] * 2, "rewrites": [partial(rows, others=CHANGES)] * 2,
+HISTORIES = {"rows": [rows] * 2, "rewrites": [partial(rows, others=CHANGES * 3)] * 2,
              "long": [partial(rows, first=[TABLE, old(22_000_000)], others=[old(700_000)])], "databases": [databases] * 2}
 
 
-def find(program, folder, history):
-    """All that somebody finds on a disk"""
-    if history != "databases":
-        return by_session(ask(program, folder, ROWS))
-    return {"databases": look(program, folder), "rest": any(REST in it.read_bytes() for it in folder.glob("log*"))}
+def start(disk, program, history, sectors, can_be):
+    """What LemmaDB finds on this disk, what is wrong with that, and all that happens meanwhile"""
+    with disk.mounted(sectors) as folder:
+        if history == "databases":
+            names = [it.parent for it in folder.glob("databases/*/name") if it.read_text() != it.parent.name + "\n"]
+            found = {"databases": look(program, folder), "names": [it.name for it in names],
+                     "rest": any(REST in it.read_bytes() for it in folder.glob("log*"))}
+        else:
+            found = by_session(ask(program, folder, ROWS))
+        events = [*disk.events, (now(), Said({who: [state] for who, state in found.items()}, "a start", True))]
+    bad = {who: it for who, it in found.items() if it not in can_be.get(who, [])}
+    return found, bad and f"{bad} in place of {[can_be.get(who) for who in bad]}", events
 
 
 def play(disk, program, history, leave_out=0):
     """Plays a history, and tries the disks that a power cut could leave: without a flush, those from that statement
-    until soon after the next answer. Gives how many, what is wrong with them, all flushes, and what was said."""
-    chance, tried, wrong, is_told_next = random.Random(), 0, [], False
+    until soon after the next answer. Gives how many, what is wrong with them, and all flushes. And of the one that was
+    left out, what was said before it, and whether a client was told something before the next one."""
+    look_at, chance, tried, wrong = partial(start, disk, program, history), random.Random(), 0, []
     ENVIRONMENT["LEAVE_OUT"], disk.sectors = str(leave_out), {}
     run(f"mkfs.{disk.make} -q {disk.path}".split())
     sectors = {at: data for at, data in disk.sectors.items() if data != bytes(SECTOR)}
-    found = {**by_session(None), "databases": [None, {}], "rest": False}
-
-    def start(sectors, can_be):
-        """What a start finds on this disk, what is wrong with that, and all that happens meanwhile"""
-        with disk.mounted(sectors) as folder:
-            seen = find(program, folder, history)
-            events = disk.events + [(now(), Said(who, [state], "a look", True)) for who, state in seen.items()]
-        bad = {who: it for who, it in seen.items() if it not in can_be.get(who, [])}
-        return seen, bad and f"{bad} in place of {[can_be.get(who) for who in bad]}", events
-
+    found = {**by_session(None), "databases": [None, {}], "names": [], "rest": False}
     for part in HISTORIES[history][:1 if leave_out else None]:
-        can = {who: [state] for who, state in found.items()}
+        can, first, last, is_told = {who: [state] for who, state in found.items()}, 0, None, False
         with disk.mounted(sectors, 1e9 / 2000) as folder, Server(program, folder, disk.events) as server:
             part(server, found, chance)
-        flushes, events = notes("FLUSHES"), sorted(disk.events, key=lambda it: it[0])
-        said, first, last = [n for n, (_, it) in enumerate(events) if isinstance(it, Said)], 0, None
+        flushes, events = notes("FLUSHES"), sorted(disk.events, key=itemgetter(0))
+        said = [n for n, (_, it) in enumerate(events) if isinstance(it, Said)]
         if leave_out:
             then, *later = [at for *_, at in flushes[leave_out - 1:]]
             first = max(n for n in said if events[n][0] < then)
             last = min(n for n in said if events[n][1].is_told and events[n][0] > then)
-            is_told_next, last = not later or events[last][0] < later[0], last + 12
+            is_told, last = not later or events[last][0] < later[0], last + 12
         goes_on = chance.randrange(len(events))
         for n, on_it, can_be in disks(sectors, events[:last], can, chance, first):
             if history == "long" and chance.random() < 0.9:
                 continue  # since a start on a long log takes time
-            seen, bad, again = start(on_it, can_be)
+            seen, bad, again = look_at(on_it, can_be)
             tried += 1
             if not (bad or leave_out) and chance.random() < 0.2:
-                # The power is cut once more, during this start or after it.
+                # The power is cut once more, while LemmaDB starts or right after that.
                 at = chance.choice([chance.randrange(len(again)), len(again) - 1])
                 for _, *second in islice(disks(on_it, again, can_be, chance, at), 2):
-                    bad, tried = bad or start(*second)[1], tried + 1
+                    bad, tried = bad or look_at(*second)[1], tried + 1
             if bad:
-                sql = next(events[it][1].sql for it in reversed(said) if it <= n)
+                sql = next((events[it][1].sql for it in reversed(said) if it <= n), "the mount")
                 wrong.append(f"event {n} in {sql}: {bad}")
-            elif n <= goes_on:
+            elif n <= goes_on and not seen.get("names"):
                 sectors, found = on_it, seen
-    return tried, wrong, flushes, is_told_next, events[first][1]
+    return tried, wrong, flushes, events[first][1] and events[first][1].sql, is_told
 
 
 def file_system(program, number, kind):
     """Plays all histories on this file system, and the last one without each of its flushes. Gives what is wrong."""
     with tempfile.TemporaryDirectory() as home:
-        ENVIRONMENT.update({name: f"{home}/{name}" for name in FILES})
+        ENVIRONMENT.update({name: f"{home}/{name}" for name in ("LD_PRELOAD", "FLUSHES", "ANSWERS", "KILL")})
         run(["cc", "-shared", "-fPIC", "-o", ENVIRONMENT["LD_PRELOAD"], Path(__file__).parent / "leave_out.c"])
         disk, failed = Disk(number, kind, Path(tempfile.mkdtemp(dir=home))), []
         for history in HISTORIES:
@@ -343,10 +363,10 @@ def file_system(program, number, kind):
         for n, (call, path, _) in enumerate(flushes, 1):
             if path == home:
                 continue  # The first start also flushes the folder around the disk, which isn't on it.
-            tried, wrong, _, is_told_next, said = play(disk, program, history, n)
-            flush = f"{kind}, without {call} of {path.removeprefix(str(disk.folder)) or '/'} in {said.sql}"
+            tried, wrong, _, sql, is_told = play(disk, program, history, n)
+            flush = f"{kind}, without {call} of {path.removeprefix(str(disk.folder)) or '/'} in {sql}"
             print(f"{flush}: {len(wrong)} of {tried} disks are wrong", flush=True)
-            if call == "fdatasync" and not wrong and is_told_next:
+            if call == "fdatasync" and not wrong and is_told:
                 failed.append(f"{flush}: a client was told of this commit next, and no disk shows that it can be lost")
     return failed
 
