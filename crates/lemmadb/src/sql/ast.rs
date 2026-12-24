@@ -76,6 +76,8 @@ pub enum Statement {
     Drop(Drop),
     /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
     CreateSchema(bool),
+    /// `CREATE EXTENSION plpgsql`, with IF NOT EXISTS if the flag is set
+    CreateExtension(bool),
     /// With `RESTART IDENTITY` if the flag is set
     Truncate(Vec<Name>, bool),
     Insert(Insert),

@@ -153,7 +153,7 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         Some(_) if work.context.views.is_making() => {
             return Err(Error::unsupported("a view of a sequence").at(name.at));
         }
-        Some(sequence) => (Reads::Values(vec![work.row_of(sequence)]), columns),
+        Some(sequence) => (Reads::Values(vec![work.row_of(sequence).map(Exp::value).into()]), columns),
         None if table.view.is_some() => {
             let query = work.open(&table)?;
             let kinds = columns.into_iter().zip(&query.columns);

@@ -919,6 +919,9 @@ fn canceled(client: &mut Client, address: SocketAddr, request: &[u8]) -> Vec<Str
 fn a_statement_can_be_canceled() {
     let address = server();
     let (mut client, request) = cancelable(address);
+    // The session knows the number that its client has for it.
+    let number = u32::from_be_bytes(request[8..12].try_into().unwrap());
+    assert_eq!(client.query("SELECT pg_backend_pid()")[1], format!("D {number}"));
     // Too early, so it does nothing
     cancel(address, &request);
     thread::sleep(Duration::from_millis(50));

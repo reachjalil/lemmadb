@@ -284,7 +284,7 @@ impl Client {
         if place.is_full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
-        let sql = hello.connect(connect, &self.input.get_ref().stream)?;
+        let sql = hello.connect(connect, &self.input.get_ref().stream, place.number as i32)?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
         self.welcome(&hello, sql.settings(), listed.key);
@@ -406,9 +406,9 @@ impl Hello {
     }
 
     /// A session with the settings that the client asks for. Any user will do.
-    fn connect(&self, connect: &Connect, socket: &Arc<TcpStream>) -> Result<Connection, Error> {
+    fn connect(&self, connect: &Connect, socket: &Arc<TcpStream>, pid: i32) -> Result<Connection, Error> {
         let last = |wanted| self.settings.iter().rfind(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
-        let mut sql = connect(Login::new(&self.user, last("database")), socket)?;
+        let mut sql = connect(Login { pid, ..Login::new(&self.user, last("database")) }, socket)?;
         // As in PostgreSQL these come first, so a setting with a place of its own goes before them.
         for (name, value) in switches(last("options").unwrap_or_default())? {
             sql.configure(&name, &value)?;

@@ -6,6 +6,12 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
+  `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.
+  `CREATE EXTENSION IF NOT EXISTS plpgsql` gives the notice that it does in PostgreSQL, since files made there ask for it.
+
+## 0.3.0 (unreleased)
+
 - **Many clients**: statements that only read run side by side, each on a processor core of its own. A SELECT outside a
   transaction shows what is on the disk already, so it never waits for it. In a transaction most answers wait only if
   they tell of something that isn't there yet.

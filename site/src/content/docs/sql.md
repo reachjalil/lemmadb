@@ -713,7 +713,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views` and `pg_indexes`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases). `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty.
+These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty. `pg_extension` has one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -725,7 +725,7 @@ ORDER BY ordinal_position;
 
 Its views are `tables`, `columns`, `schemata`, `sequences`, `table_constraints`, `check_constraints`, `referential_constraints`, `key_column_usage`, `constraint_column_usage`, `constraint_table_usage`, `table_privileges`, `column_privileges`, `role_table_grants`, `role_column_grants`, `views`, `triggers`, `routines` and `information_schema_catalog_name`. As in PostgreSQL, they list the catalog's own tables too, so a query should say `table_schema = 'public'`.
 
-Some tables of `pg_catalog` are missing, such as `pg_roles` and `pg_settings`, and some views of `information_schema`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
+Some tables of `pg_catalog` are missing, such as `pg_operator` and `pg_stat_activity`, and some views of `information_schema`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
 
 An answer says for each of its columns which column of which table it is, by the numbers that both have here, so a driver can ask more about it. An expression has none.
 
@@ -736,11 +736,16 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `format_type` | `format_type(1043, 24)` | `character varying(20)` |
 | `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef`, `pg_get_viewdef` | `pg_get_indexdef(0)` | `NULL` |
 | `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
-| `pg_table_is_visible`, `pg_type_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
+| `pg_table_is_visible`, `pg_type_is_visible`, `pg_collation_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
+| `has_table_privilege`, `has_schema_privilege`, `has_sequence_privilege`, `has_column_privilege`, `has_any_column_privilege` | `has_schema_privilege('public', 'CREATE')` | `t` |
 | `pg_get_userbyid` | `pg_get_userbyid(10) = current_user` | `t` |
 | `current_schemas` | `current_schemas(true)` | `{pg_catalog,public}` |
-| `obj_description`, `col_description`, `shobj_description` | `obj_description(1259, 'pg_class')` | `NULL` |
-| `pg_is_in_recovery` | `pg_is_in_recovery()` | `f` |
+| `oidvectortypes` | `oidvectortypes('23 25')` | `integer, text` |
+| `pg_encoding_to_char` | `pg_encoding_to_char(6)` | `UTF8` |
+| `pg_sequence_last_value` | `pg_sequence_last_value(1259)` | `NULL` |
+| `obj_description`, `col_description`, `shobj_description`, `pg_get_functiondef`, `pg_get_partkeydef`, `pg_get_triggerdef` | `obj_description(1259, 'pg_class')` | `NULL` |
+| `pg_is_in_recovery`, `pg_is_other_temp_schema`, `row_security_active` | `pg_is_in_recovery()` | `f` |
+| `pg_backend_pid` | `pg_backend_pid() > 0` | `t` |
 
 ## Settings
 
@@ -909,7 +914,6 @@ Each of these is refused by name:
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
-| `SELECT rolname FROM pg_roles` | `SELECT current_user`, since there is one user |
 | `SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` | `SET LOCAL default_transaction_read_only = on` |
 | `SELECT current_role`, `SELECT user` | `SELECT current_user` |
 | `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
@@ -960,6 +964,8 @@ These run, and do something else than in PostgreSQL:
 | The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)`. If somebody runs that text again after the table has got another column, a `*` in it means that one too |
 | `is_updatable` and `is_insertable_into` for a simple view, in `information_schema` | `YES` | `NO`, since nobody can write to a view |
 | `CREATE OR REPLACE VIEW` with a query that reads the view itself, also through others | Works, and then every query of the view fails with `42P17` | Fails with `42P17` |
+| `xmin`, `ctid`, `tableoid` and the others that every table has beside its own columns | Are there, and `pg_attribute` has them with numbers below 0 | Are missing |
+| What `pg_settings` says about a setting beside its value, its unit and who can change it | Its type, what it takes and a description, for example | Is `NULL` |
 | Whom a table belongs to, in the catalog | The user who made it | Whoever asks |
 | A `SELECT` from a table of the catalog that LemmaDB lacks, in a transaction | Works | Is refused, and the transaction stays open. After any other error it fails, as in PostgreSQL. `psql` sends such a `SELECT` for some words behind which somebody presses Tab |
 | `INSERT INTO pg_class` and other changes of the catalog | A superuser can make them | Are refused with `42501` |

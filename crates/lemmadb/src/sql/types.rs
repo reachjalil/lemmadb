@@ -119,7 +119,9 @@ pub const TIMESTAMPTZ: Type = Type::Timestamptz(None);
 /// number 0, and only its text is another one.
 const VECTOR: i32 = -2;
 /// The two vectors with their numbers and names
-const VECTORS: [(Type, u32, &str); 2] = [(list(21, VECTOR), 22, "int2vector"), (list(26, VECTOR), 30, "oidvector")];
+const VECTORS: [(Type, u32, &str); 2] = [(list(21, VECTOR), 22, "int2vector"), (OIDS, 30, "oidvector")];
+/// `oidvector`
+pub const OIDS: Type = list(26, VECTOR);
 /// An array of names
 pub const NAMES: Type = list(19, -1);
 

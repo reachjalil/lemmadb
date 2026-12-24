@@ -158,3 +158,51 @@ SELECT '23'::text::regtype[];
 SELECT 5000000000::bigint::regclass;
 SELECT '{25,-1}'::bigint[]::regtype[];
 SELECT '{25,-1}'::bigint[] || 'text'::regtype;
+
+-- The sequence of each column, whose names come from rows
+CREATE SEQUENCE own_seq OWNED BY counted."Number";
+SELECT relname, attname, pg_get_serial_sequence(attrelid::regclass::text, attname), pg_get_serial_sequence(relname, 'id')::regclass::oid = seqrelid
+  FROM pg_class c JOIN pg_attribute ON attrelid = c.oid LEFT JOIN pg_sequence ON seqrelid = CASE WHEN attname = 'id'
+  THEN pg_get_serial_sequence(attrelid::regclass::text, attname)::regclass END WHERE relname = 'counted' AND attnum > 0 AND NOT attisdropped ORDER BY attnum;
+SELECT pg_get_serial_sequence('pg_class', 'oid'), pg_get_serial_sequence('nobody', 'id') IS NULL FROM pg_class WHERE false;
+SELECT pg_get_serial_sequence(relname, 'nothing') FROM pg_class WHERE relname = 'counted';
+SELECT pg_get_serial_sequence(relname || 'x', 'id') FROM pg_class WHERE relname = 'counted';
+
+-- What else tools ask of sequences, of the user, of settings and of what a database can have beside tables
+SELECT * FROM pg_sequences ORDER BY sequencename;
+SELECT nextval('ticket'), nextval('ticket'), setval('own_seq', 5, false);
+SELECT sequencename, last_value, pg_sequence_last_value(quote_ident(sequencename)::regclass) FROM pg_sequences ORDER BY 1;
+SELECT rolname = current_user, rolinherit, rolcanlogin, rolconnlimit, rolpassword, rolvaliduntil, rolconfig FROM pg_roles WHERE oid = 10;
+SELECT usename = current_user, passwd, valuntil, useconfig FROM pg_user WHERE usesysid = 10;
+SET work_mem = '1GB';
+SET statement_timeout = '1.5min';
+SET lock_timeout = 1500;
+SELECT name, setting, unit, context, boot_val, reset_val, pending_restart FROM pg_settings WHERE name IN ('work_mem', 'statement_timeout',
+  'lock_timeout', 'max_index_keys', 'default_transaction_isolation', 'transaction_isolation', 'is_superuser', 'nothing') ORDER BY name;
+RESET ALL;
+SHOW max_index_keys;
+CREATE EXTENSION IF NOT EXISTS plpgsql;
+CREATE EXTENSION plpgsql;
+CREATE EXTENSION IF NOT EXISTS "plpgsql" WITH SCHEMA pg_catalog VERSION '1.0' CASCADE;
+SELECT extname, extversion, nspname, extrelocatable, extconfig, extcondition FROM pg_extension JOIN pg_namespace n ON n.oid = extnamespace WHERE extname = 'plpgsql';
+SELECT lanname, lanispl, lanpltrusted, lanacl FROM pg_language ORDER BY oid;
+SELECT schemaname, relname, indexrelname FROM pg_stat_user_indexes ORDER BY 2, 3;
+SELECT schemaname, relname FROM pg_statio_all_tables WHERE schemaname = 'public' AND relid = 'customer'::regclass;
+SELECT * FROM pg_cursors;
+
+-- What the user may do, which is everything. So these only say what isn't there.
+SELECT has_table_privilege('customer', 'select, INSERT with grant option'), has_table_privilege(current_user, 'customer', 'SELECT'),
+  has_table_privilege('customer'::regclass, 'TRUNCATE'), has_table_privilege(1, 'SELECT'), has_table_privilege('customer', NULL);
+SELECT has_schema_privilege('public', 'USAGE, CREATE'), count(*), count(has_schema_privilege(oid, 'USAGE')) FROM pg_namespace
+  WHERE nspname IN ('public', 'pg_catalog', 'information_schema');
+SELECT has_column_privilege('customer', 'name', 'SELECT'), has_column_privilege('customer'::regclass, 1::smallint, 'UPDATE'),
+  has_column_privilege('customer', 99::smallint, 'SELECT'), has_any_column_privilege('customer', 'UPDATE'), has_sequence_privilege('ticket', 'USAGE');
+SELECT has_table_privilege('nope', 'SELECT');
+SELECT has_table_privilege('customer', 'EAT');
+SELECT has_schema_privilege('nope', 'USAGE');
+SELECT has_schema_privilege('public', 'SELECT');
+SELECT has_column_privilege('customer', 'nope', 'SELECT');
+SELECT has_table_privilege('nobody', 'customer', 'SELECT');
+SELECT pg_get_partkeydef('customer'::regclass), pg_get_triggerdef(0), pg_get_functiondef(0), pg_is_other_temp_schema(2200),
+  row_security_active('customer'::regclass), pg_collation_is_visible(100), pg_collation_is_visible(1), pg_type_is_visible(1);
+SELECT pg_encoding_to_char(6), pg_encoding_to_char(0), pg_encoding_to_char(99) = '', oidvectortypes('23 1043 1009'), oidvectortypes('') = '';

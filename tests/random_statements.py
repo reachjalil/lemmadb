@@ -126,6 +126,9 @@ CATALOG = [
     LEFT JOIN information_schema.key_column_usage k ON k.constraint_name = c.constraint_name AND k.table_name = c.table_name
     WHERE c.table_schema = 'public' AND constraint_type <> 'CHECK'""",
     "SELECT * FROM information_schema.sequences WHERE sequence_schema = 'public'",
+    "SELECT * FROM pg_sequences WHERE schemaname = 'public'",
+    """SELECT relname, attname, pg_get_serial_sequence(attrelid::regclass::text, attname) FROM pg_class c JOIN pg_attribute
+    ON attrelid = c.oid WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND attnum > 0 AND NOT attisdropped""",
     "SELECT schemaname, tablename, tableowner, rowsecurity FROM pg_tables WHERE schemaname NOT LIKE '%\\_%'",
     "SELECT schemaname, viewname, viewowner, definition IS NULL FROM pg_views WHERE schemaname = 'public'",
 ]

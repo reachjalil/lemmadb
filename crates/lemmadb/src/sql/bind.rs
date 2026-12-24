@@ -14,11 +14,11 @@ use super::print::quoted_name;
 use super::run::Work;
 use super::select::{self, Query};
 use super::sequence::{Ask, Phase};
-use super::subquery::{Args, Asks, Scope, from_outside};
-use super::system::Fact;
+use super::subquery::{Args, Asks, Scope, failed, from_outside};
+use super::system::{self, Fact};
 use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::{
-    Math, NAMES, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number,
+    Math, NAMES, NUMERIC, OIDS, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number,
 };
 use super::view::Views;
 use super::with::WithQuery;
@@ -52,6 +52,9 @@ pub struct Login {
     pub seat: Option<Arc<Seat>>,
     /// Which session of the database it is
     pub session: u64,
+    /// The number of the session in the whole server, by which a client can cancel its statement. The library has no
+    /// server, so each session there has the same one.
+    pub pid: i32,
 }
 
 impl Login {
@@ -59,7 +62,7 @@ impl Login {
     pub fn new(user: &str, database: Option<&str>) -> Login {
         let database = database.filter(|name| !name.is_empty()).unwrap_or(user);
         let (user, database) = (clip(user, LONGEST).to_string(), clip(database, LONGEST).to_string());
-        Login { user, database, seat: None, session: 0 }
+        Login { user, database, seat: None, session: 0, pid: 1 }
     }
 
     /// Has to come before the session uses a table, or `closes` one for all others. The first use can give the database
@@ -273,7 +276,7 @@ pub enum Total {
 type Function = (&'static str, &'static [Type], Type, Op);
 
 /// The types of a function's arguments, the type of its result, and what it does
-type Way = (Vec<Type>, Type, Op);
+pub type Way = (Vec<Type>, Type, Op);
 
 /// Name, types of the arguments, type of the result. All but `generate_series` give one value for one row.
 ///
@@ -385,6 +388,7 @@ const FUNCTIONS: &[Function] = &[
     ("overlay", &[Text, Text, Int4, Int4], Text, Op::Overlay),
     ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Overlay)),
+    ("oidvectortypes", &[OIDS], Text, Op::System(Fact::Types)),
     ("pg_advisory_lock", &[Int8], Void, Op::Lock(Hold::Take(true))),
     ("pg_advisory_lock", &[Int4, Int4], Void, Op::Missing),
     ("pg_advisory_unlock", &[Int8], Bool, Op::Lock(Hold::Leave)),
@@ -398,19 +402,28 @@ const FUNCTIONS: &[Function] = &[
     ("pg_get_viewdef", &[Oid, Bool], Text, Op::System(Fact::View)),
     ("pg_get_viewdef", &[Text], Text, Op::System(Fact::View)),
     ("pg_get_viewdef", &[Text, Bool], Text, Op::System(Fact::View)),
+    ("pg_backend_pid", &[], Int4, Op::Known),
+    ("pg_collation_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_collation"))),
+    ("pg_encoding_to_char", &[Int4], Type::Name, Op::System(Fact::Encoding)),
     ("pg_get_expr", &[Text, Oid], Text, Op::System(Fact::Itself)),
     ("pg_get_expr", &[Text, Oid, Bool], Text, Op::System(Fact::Itself)),
+    ("pg_get_functiondef", &[Oid], Text, Op::System(Fact::Function)),
     ("pg_get_indexdef", &[Oid], Text, Op::System(Fact::Index)),
     ("pg_get_indexdef", &[Oid, Int4, Bool], Text, Op::System(Fact::Index)),
-    ("pg_get_serial_sequence", &[Text, Text], Text, Op::Count(Ask::Behind)),
+    ("pg_get_partkeydef", &[Oid], Text, Op::System(Fact::Nothing)),
+    ("pg_get_serial_sequence", &[Text, Text], Text, Op::System(Fact::Sequence)),
+    ("pg_get_triggerdef", &[Oid], Text, Op::System(Fact::Nothing)),
+    ("pg_get_triggerdef", &[Oid, Bool], Text, Op::System(Fact::Nothing)),
     ("pg_get_userbyid", &[Oid], Type::Name, Op::System(Fact::User)),
     ("pg_is_in_recovery", &[], Bool, Op::Known),
-    ("pg_table_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Regclass))),
+    ("pg_is_other_temp_schema", &[Oid], Bool, Op::System(Fact::Never)),
+    ("pg_sequence_last_value", &[Oid], Int8, Op::System(Fact::Last)),
+    ("pg_table_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_class"))),
     ("pg_try_advisory_lock", &[Int8], Bool, Op::Lock(Hold::Try(true))),
     ("pg_try_advisory_lock", &[Int4, Int4], Bool, Op::Missing),
     ("pg_try_advisory_xact_lock", &[Int8], Bool, Op::Lock(Hold::Try(false))),
     ("pg_try_advisory_xact_lock", &[Int4, Int4], Bool, Op::Missing),
-    ("pg_type_is_visible", &[Oid], Bool, Op::System(Fact::Visible(Type::Regtype))),
+    ("pg_type_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_type"))),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Bytes(&Op::Find)),
@@ -426,6 +439,7 @@ const FUNCTIONS: &[Function] = &[
     ("right", &[Text, Int4], Text, Op::Right),
     ("round", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Round, NUMERIC)),
     ("rpad", &[Text, Int4], Text, Op::Pad(false)),
+    ("row_security_active", &[Oid], Bool, Op::System(Fact::Never)),
     ("rpad", &[Text, Int4, Text], Text, Op::Pad(false)),
     ("rtrim", &[Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
@@ -605,6 +619,7 @@ fn is_missing(name: &str) -> bool {
         && !OTHERS.contains(&name)
         && !on_json::is_maker(name)
         && on_json::ways(name, 1).is_empty()
+        && system::ways(name, 3).is_empty()
         && !is_on_arrays(name)
         && !is_aggregate(name)
         && is_function(name)
@@ -1965,7 +1980,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         let first = args.first().map_or(at, |first| first.at);
         let own = FUNCTIONS.iter().filter(|function| function.0 == name);
         let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
-        let ways = own.chain(numbers).chain(on_json::ways(name, args.len())).collect();
+        let ways =
+            own.chain(numbers).chain(on_json::ways(name, args.len())).chain(system::ways(name, args.len())).collect();
         let (args, (_, kind, op)) = self.choose(ways, shown, args, at)?;
         if let Op::System(_) = op {
             self.work.list();
@@ -1982,6 +1998,11 @@ impl<'a, 'w> Binder<'a, 'w> {
             Op::Count(ask) => {
                 let exp = self.work.ask_sequence(ask, args, self.phase, first);
                 Typed::new(exp.map_err(|error| if error.code == "0A000" { error.at(at) } else { error })?, kind, at)
+            }
+            // It can be the name for `setval`, which has to be known by now.
+            Op::System(Fact::Sequence) if args.iter().all(|arg| matches!(arg, Exp::Const(_))) => {
+                let name = Exp::Call(op, args).eval(&[], self.work);
+                Typed::new(name.map_or_else(failed, Exp::value), kind, at)
             }
             Op::Json(act, _) if act.has_rows() => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
             Op::Lock(_) => {
@@ -2048,6 +2069,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
             "pg_is_in_recovery" => Value::Flag(false),
+            "pg_backend_pid" => Value::Int(login.pid.into()),
             "current_database" | "current_catalog" => Value::Text(login.database.clone().into()),
             _ => Value::Text(login.user.clone().into()),
         }

@@ -121,6 +121,9 @@ impl Display for Statement {
             Statement::CreateSchema(lenient) => {
                 write!(out, "CREATE SCHEMA {}public", when(*lenient, "IF NOT EXISTS "))
             }
+            Statement::CreateExtension(lenient) => {
+                write!(out, "CREATE EXTENSION {}plpgsql", when(*lenient, "IF NOT EXISTS "))
+            }
             Statement::Truncate(names, restarts) => {
                 write!(out, "TRUNCATE {}{}", list(names), when(*restarts, " RESTART IDENTITY"))
             }

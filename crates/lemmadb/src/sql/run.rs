@@ -978,6 +978,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
             Ready::Other(Statement::CreateSchema(if_not_exists)) => self.create_schema(*if_not_exists),
+            Ready::Other(Statement::CreateExtension(if_not_exists)) => self.create_extension(*if_not_exists),
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
             Ready::Other(Statement::Drop(drop)) if drop.what == "schema" => self.drop_schema(drop),
             Ready::Other(Statement::Drop(drop)) => self.drop_relations(drop),

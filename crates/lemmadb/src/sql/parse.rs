@@ -856,6 +856,9 @@ impl Parser<'_> {
         if self.eat("schema") {
             return self.create_schema();
         }
+        if self.eat("extension") {
+            return self.create_extension();
+        }
         self.without(OBJECTS).and(Err(self.unexpected()))
     }
 
@@ -882,6 +885,16 @@ impl Parser<'_> {
             return self.refuse("CREATE SCHEMA with more than a name");
         }
         Ok(Statement::CreateSchema(if_not_exists))
+    }
+
+    fn create_extension(&mut self) -> Parsed<Statement> {
+        let (if_not_exists, name) = (self.eat("if not exists"), self.name()?);
+        if name.text != "plpgsql" {
+            return stop(Error::unsupported(format!("the extension \"{}\"", name.text)).at(name.at));
+        }
+        self.eat("with");
+        while self.eat("cascade") || self.eat("schema|version") && self.setting().map(|_| true)? {}
+        Ok(Statement::CreateExtension(if_not_exists))
     }
 
     /// The options of a database have no commas between them.
