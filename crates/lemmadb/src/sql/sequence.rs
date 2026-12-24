@@ -15,9 +15,10 @@ use super::define::{Draft, Entries, exists, free_name, no_relation, unplaced};
 use super::eval::{Const, Exp, Op, internal, is_null};
 use super::lex::clip;
 use super::parse::{asks_sequence, relation_name};
-use super::run::{Work, column_of, is_catalog};
+use super::run::{Row, Work, column_of, failure, is_catalog};
 use super::types::{Type, check_text};
 use crate::{Answer, Error, Value};
+use lemmadb_core::lemma_core::Outcome;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -370,9 +371,20 @@ impl Work<'_> {
                 return Ok(sequence);
             }
             // While this waits for whoever changes it, it can become another one.
-            self.claim(&sequence.table, false)?;
+            let now = self.claim(&sequence.table, false)?;
+            if self.transaction.repeatable && sequence.table != sequence.name {
+                self.check_implied(&sequence, &now)?;
+            }
             claimed = sequence.table;
         }
+    }
+
+    /// Refuses a sequence without an entry of its own if its table, which has these rows in the catalog now, doesn't
+    /// count with it any more. A snapshot goes on showing it, but by now its numbers come from another counter.
+    fn check_implied(&self, sequence: &Sequence, now: &[(u64, Row)]) -> Result<(), Error> {
+        let table = if now.is_empty() { None } else { Some(self.kept().read(now)?) };
+        let is_same = table.is_some_and(|table| table.counts_with(&sequence.name).is_some());
+        if is_same { Ok(()) } else { Err(failure(Outcome::Conflict)) }
     }
 
     /// The table with a column that counts with the sequence of this name, if that has no entry of its own
