@@ -1493,5 +1493,33 @@
     "old": "            if visible(&db.status, &db.snapshot_of(at), EARLIER, 0) {",
     "new": "            if at < db.active.len() {",
     "breaks": "get"
+  },
+  {
+    "name": "a deleted row comes back into memory from its file",
+    "file": "src/quiet.rt",
+    "old": "    if db.tables.len() <= table || find(&db.tables[table].records, id).is_some() {\n        return None;\n    }",
+    "new": "    if db.tables.len() <= table {\n        return None;\n    }\n    if let Some(at) = find(&db.tables[table].records, id) {\n        if db.tables[table].records[at].versions.len() > 0 {\n            return None;\n        }\n    }",
+    "breaks": "warm"
+  },
+  {
+    "name": "a row comes into memory from any file, if the place in it is right",
+    "file": "src/quiet.rt",
+    "old": "    if file != leaf.file || start != leaf.place {",
+    "new": "    if start != leaf.place {",
+    "breaks": "warm"
+  },
+  {
+    "name": "no index finds a row that came from a file",
+    "file": "src/quiet.rt",
+    "old": "    index_row(&mut into.indexes, id, &row);\n    let at = position",
+    "new": "    let at = position",
+    "breaks": "warm"
+  },
+  {
+    "name": "a row from a file is new",
+    "file": "src/quiet.rt",
+    "old": "    versions.push(Version { xmin: EARLIER, xmax: 0, row });",
+    "new": "    versions.push(Version { xmin: db.status.len() as u64, xmax: 0, row });",
+    "breaks": "warm"
   }
 ]

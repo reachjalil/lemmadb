@@ -109,10 +109,10 @@ leaf_right files id (leaf ∷ rest) fits = by_bool (ltb id leaf.first)
 
 -- ---- A quiet row beside those in memory
 
-same_id : (id : ℕ) → eqb id id ≡ true
+pub same_id : (id : ℕ) → eqb id id ≡ true
 same_id id = grind
 
-among : (id : ℕ) (l : List ℕ) → is_among id l ≡ is_some (find id l)
+pub among : (id : ℕ) (l : List ℕ) → is_among id l ≡ is_some (find id l)
 among _ [] = refl
 among id (other ∷ l) = by_bool (eqb other id)
     (λ here. rw here refl)
@@ -121,6 +121,19 @@ among id (other ∷ l) = by_bool (eqb other id)
     later_too : (at : Option ℕ) → is_some at ≡ is_some (later at)
     later_too none = refl
     later_too (some _) = refl
+
+pub among_inserted : (at id other : ℕ) (row : List Value) (records : List Record)
+    → is_among other (ids (insert_at at (alone id row) records)) ≡ eqb id other || is_among other (ids records)
+among_inserted zero _ _ _ _ = refl
+among_inserted (suc _) _ _ _ [] = refl
+among_inserted (suc at) id other row (it ∷ records) =
+    ap (λ b. eqb it.id other || b) (among_inserted at id other row records)
+    ∙ swap (eqb it.id other) (eqb id other) (is_among other (ids records))
+  where
+    swap : (a b c : Bool) → a || (b || c) ≡ b || (a || c)
+    swap true true _ = refl
+    swap true false _ = refl
+    swap false _ _ = refl
 
 mod _ (status : List ℕ) (snap : Snapshot) where
   abbrev pub seen_with : ℕ → List Record → Option (List Value)
@@ -175,19 +188,6 @@ mod _ (status : List ℕ) (snap : Snapshot) where
 
   nothing_seen : quiet_seen none ≡ none
   nothing_seen = by_bool (visible status snap 1 0) (λ is. rw is refl) λ isnt. rw isnt refl
-
-  among_inserted : (at id other : ℕ) (row : List Value) (records : List Record)
-      → is_among other (ids (insert_at at (alone id row) records)) ≡ eqb id other || is_among other (ids records)
-  among_inserted zero _ _ _ _ = refl
-  among_inserted (suc _) _ _ _ [] = refl
-  among_inserted (suc at) id other row (it ∷ records) =
-      ap (λ b. eqb it.id other || b) (among_inserted at id other row records)
-      ∙ swap (eqb it.id other) (eqb id other) (is_among other (ids records))
-    where
-      swap : (a b c : Bool) → a || (b || c) ≡ b || (a || c)
-      swap true true _ = refl
-      swap true false _ = refl
-      swap false _ _ = refl
 
   -- What is seen of an id, once all quiet rows stand beside those in memory
   abbrev pub either : (id : ℕ) → Rows → Table → Option (List Value)

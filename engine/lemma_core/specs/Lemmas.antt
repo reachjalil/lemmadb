@@ -73,5 +73,6 @@ pub mod Outlasting
 pub mod Rereading
 pub mod Telling
 pub mod Waiting
+pub mod Warming
 pub mod Writers
 pub mod Quiet

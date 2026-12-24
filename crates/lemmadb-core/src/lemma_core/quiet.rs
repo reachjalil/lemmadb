@@ -1,15 +1,15 @@
 // Generated from engine/lemma_core/src/quiet.rt by engine/tools/generate.py. Change it there.
 
-//! Reading rows that nobody has used for long. They are in files, in pieces that are called leaves, and the engine
+//! Rows that nobody has used for long. They are in files, in pieces that are called leaves, and the engine
 //! only knows where. It opens no file: if a call needs a leaf, it says which, and the caller asks again with its bytes.
 //!
 //! Every contract here holds for all files that have the rows which the list of leaves says.
 
-use super::Db;
-use super::heap::find;
+use super::heap::{Record, Version, find, position};
 use super::ops::{Op, decode_ops};
+use super::{Db, index_row};
 use crate::lemma_mvcc::visible;
-use crate::lemma_row::Value;
+use crate::lemma_row::{Value, check_row};
 
 /// The transaction that has made every quiet row, as it has every row after a start. Its number stands for all before.
 const EARLIER: u64 = 1;
@@ -76,4 +76,34 @@ pub fn get(db: &Db, leaves: &[Leaf], xid: u64, table: usize, id: u64, brought: O
         }
     }
     Got::Need(place)
+}
+
+/// Puts a quiet row into memory, where the calls that change rows look for it, and nobody can tell. It gives the leaf that
+/// it needs first, as `get` does. After `None` the row is in memory if there is one. A row that is there stays as it is,
+/// also one that was deleted and still has its place: what the leaf has is older.
+pub fn warm(db: &mut Db, leaves: &[Leaf], table: usize, id: u64, brought: Option<(u64, u64, &[u8])>) -> Option<usize> {
+    if db.tables.len() <= table || find(&db.tables[table].records, id).is_some() {
+        return None;
+    }
+    let place = leaf_of(leaves, id)?;
+    let leaf = &leaves[place];
+    let Some((file, start, bytes)) = brought else {
+        return Some(place);
+    };
+    if file != leaf.file || start != leaf.place {
+        return Some(place);
+    }
+    let row = row_in(bytes, id)?;
+    let into = &mut db.tables[table];
+    // The leaves of this table have only ids that it has given out. This keeps the promise of `Table` for any others.
+    if into.next_id <= id {
+        return None;
+    }
+    check_row(&row);
+    index_row(&mut into.indexes, id, &row);
+    let at = position(&into.records, id);
+    let mut versions = Vec::with_capacity(1);
+    versions.push(Version { xmin: EARLIER, xmax: 0, row });
+    into.records.insert(at, Record { id, versions });
+    None
 }

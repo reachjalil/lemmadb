@@ -2,9 +2,9 @@
 -- that has each of them beside those in memory (`whole`). The engine reads no file, so what it promises holds for
 -- all files that have the rows that the list of leaves says (`Files_fit`).
 
-from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
 from Rattle.lemma_row.types use Value
-from Rattle.lemma_core.specs.Engine use Rows, with_tables
+from Rattle.lemma_core.specs.Engine use Rows, row_with, table_at, with_tables
 from Rattle.lemma_core.specs.Heap use AllBelow, Ascending, ids
 from Rattle.lemma_core.specs.Ops use ops_of
 from Rattle.lemma_core.specs.Table use add_row, changed
@@ -81,6 +81,16 @@ beside (it ∷ rest) table = beside rest (beside_row it table)
 abbrev pub whole : Files → List Leaf → (table : ℕ) → Db → Db
 whole files leaves table db = with_tables (changed table (beside (quiet_rows files leaves)) db.tables) db
 
+-- A table has given out the id of each row that only a file has, so a new row never gets it.
+abbrev pub Quiet_fit : Files → List Leaf → (table : ℕ) → Db → Type 0
+Quiet_fit files leaves table db =
+    Files_fit files leaves × AllBelow (table_at table db).next_id (row_ids (quiet_rows files leaves))
+
+-- The row is in memory, or in no leaf either.
+abbrev pub Is_warm : Files → List Leaf → (table id : ℕ) → Db → Type 0
+Is_warm files leaves table id db =
+    table < length db.tables → is_among id (ids (table_at table db).records) ≡ false → row_with id (quiet_rows files leaves) ≡ none
+
 -- ---- Asking for a leaf, and getting it
 
 abbrev pub after_one : Option ℕ → ℕ
@@ -111,10 +121,14 @@ abbrev pub Says : Option (List Value) → Got → Type 0
 Says answer (Answer row) = row ≡ answer
 Says _ (Need _) = Unit {0}
 
--- It asks only for a leaf that is there and that the caller didn't bring. So whoever brings what it asks for gets an
--- answer the next time.
-abbrev pub Asks_new : List Leaf → Brought → Got → Type 0
-Asks_new _ _ (Answer _) = Unit {0}
-Asks_new leaves brought (Need place) =
+-- A call asks only for a leaf that is there and that the caller didn't bring. So whoever brings what it asks for gets
+-- an answer the next time.
+abbrev pub Lacks : List Leaf → Brought → Option ℕ → Type 0
+Lacks _ _ none = Unit {0}
+Lacks leaves brought (some place) =
     (suc place ≤ length leaves)
     × ((leaf : Leaf) → get_elem? leaves place ≡ some leaf → brought_from brought ≢ some (leaf.file, leaf.place))
+
+abbrev pub Asks_new : List Leaf → Brought → Got → Type 0
+Asks_new _ _ (Answer _) = Unit {0}
+Asks_new leaves brought (Need place) = Lacks leaves brought (some place)
