@@ -250,16 +250,15 @@ LemmaDB's source has some of this by now, though version 0.2.0 doesn't:
 - `CREATE DATABASE`, `pg_database`, and [tables of its own](#several-databases) for each name.
 - Any function in `FROM`, `current_setting`, `set_config` and `CREATE SCHEMA IF NOT EXISTS public`.
 
-The tools haven't been run again with it. We have only played back what they sent on that day. On tables without foreign keys, `jsonb` and enum types, only `SELECT … FOR UPDATE` was still in the way of these:
+The tools for JavaScript have run again with it, and [a table of its own](#javascript-with-the-source) says what came of that. Of the others, we have only played back what they sent on that day. On tables without foreign keys, `jsonb` and enum types, only `SELECT … FOR UPDATE` was still in the way of these:
 
 - Ecto with `migration_lock: false` in the settings of its `Repo`: its migrations, reading and writing, and its sandbox for tests.
-- Rails and TypeORM, as they connect, read and write. Make the tables with SQL, since their migrations still stop.
+- Rails, as it connects, reads and writes. Make the tables with SQL, since its migrations still stop.
 - Django's `manage.py migrate`. A project with Django's own users still stops, since their tables have foreign keys.
 - Laravel's `php artisan migrate`, `alembic upgrade head`, and `create_all(engine)` of SQLAlchemy and SQLModel, at every start.
-- Without the settings that the tables ask for: SQLAlchemy, Sequelize, MikroORM, `postgres.js` 3, and Django's `bulk_create()`.
+- Without the settings that the tables ask for: SQLAlchemy, and Django's `bulk_create()`.
 - sqlc with a `database:` section, and `sqlx database create`.
 - A transaction inside of another, in each driver and ORM whose tables could be made.
-- Drizzle's `migrate()` and `drizzle-kit migrate`, if their history is in the schema `public`. That is `migrationsSchema: "public"` for the one, and `migrations: { schema: "public" }` for the other.
 - Diesel's `inner_join`, and its `diesel migration` without a `print_schema` in `diesel.toml` and without the migration `diesel_initial_setup`, which `diesel setup` writes.
 
 ### JavaScript and TypeScript
@@ -285,6 +284,23 @@ npx prisma migrate diff --from-empty --to-schema schema.prisma \
 For 0.2.0, take out the `CREATE SCHEMA` at the top of that file. With Drizzle, use `serial()` for a number that counts by itself, since an identity column comes with options that 0.2.0 refuses. MikroORM leaves out the foreign keys with `schemaGenerator: { createForeignKeyConstraints: false }`.
 
 Sequelize's types don't know `databaseVersion`, so TypeScript needs a cast. TypeORM connects to 0.2.0 if your program sets a field that TypeORM doesn't document, with `Object.assign(source.driver, { searchSchema: "public" })` before `source.initialize()`. Then it reads and writes rows, but `synchronize` and its migrations still don't work.
+
+### JavaScript with the source
+
+Later on the same day, all of these ran again with LemmaDB's source, in the same versions. Each of them connected without any of the settings above, and read and wrote rows as on PostgreSQL 18, also over ten connections. Only Prisma 6 and 7 still need `relationMode = "prisma"`, since there are no foreign keys. A transaction inside of another worked too, except in Prisma 6, which has none.
+
+| Tool | What else it can do with the source | What is still refused |
+|---|---|---|
+| Prisma 6 and 7 | A `DateTime` doesn't need `@db.Timestamptz` | `migrate`, `db push` and `db pull`. A cursor over a key of two columns, and in version 6 `updateMany` with such a key |
+| Prisma 8 | `include()` | `db init`, `db update` and `db migrate` |
+| Drizzle | `with:` in `db.query`, `migrate()` with `migrationsSchema: "public"`, and `drizzle-kit migrate` with `migrations: { schema: "public" }` | `push`, `pull`, and `update().from()` |
+| TypeORM | `typeorm schema:drop` | `synchronize` and migrations |
+| Sequelize | | `sync()`, migrations and `findOrCreate` |
+| Knex | | Migrations, `hasTable()`, and `whereIn` with two columns |
+| Kysely | `with()`, `jsonArrayFrom()` and `jsonObjectFrom()` | `Migrator`, kysely-codegen, and `in` with a `refTuple()` |
+| MikroORM | | Making and changing tables, and a flush that changes several rows whose key has two columns |
+
+Row locks such as `forUpdate()` and read-only transactions are still refused. `postgres.js` 3 works without `fetch_types: false` now. With that setting, a list as a parameter fails on PostgreSQL 18 too.
 
 ### Python
 
