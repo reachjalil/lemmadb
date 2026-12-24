@@ -50,7 +50,8 @@ fn one_statement_has_many_spellings() {
         ("SET SESSION a.b = +1, x, 'Y', -2.5", "SET \"a.b\" = '1', 'x', 'Y', '-2.5'"),
         ("SET TIME ZONE LOCAL", "SET timezone = DEFAULT"),
         ("SET TIME ZONE INTERVAL '-00:00' HOUR TO MINUTE", "SET timezone = '<+00>-00'"),
-        ("SET TIME ZONE INTERVAL '-01:30' HOUR", "SET timezone = '<-01:30>+01:30'"),
+        ("SET TIME ZONE INTERVAL '-01:30' HOUR TO MINUTE", "SET timezone = '<-01:30>+01:30'"),
+        ("SET TIME ZONE INTERVAL '-1' HOUR", "SET timezone = '<-01>+01'"),
         (
             "SELECT -a::int AT TIME ZONE b || c AT LOCAL",
             "SELECT pg_catalog.timezone(b, -(a::int)) || pg_catalog.timezone(c)",

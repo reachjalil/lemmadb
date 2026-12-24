@@ -693,11 +693,12 @@ impl Parser<'_> {
     fn distance(&mut self) -> Parsed<String> {
         let at = self.at();
         let text = self.setting()?;
-        if self.eat("hour") {
-            self.eat("to minute");
-        }
+        let fields = if self.eat("hour") { 1 + usize::from(self.eat("to minute")) } else { 3 };
+        // A number alone counts the last field, which is mostly not the hour, and what is smaller than that is left out.
+        let parts = text.split(':').count();
+        let is_clear = parts == fields || (parts, fields) == (2, 3);
         let unknown = || Error::unsupported(format!("the time zone INTERVAL '{text}'")).at(at);
-        Ok(Zone::ahead_by(&text).ok_or_else(unknown)?)
+        Ok(Zone::ahead_by(&text).filter(|_| is_clear).ok_or_else(unknown)?)
     }
 
     /// The name of a setting, such as `work_mem` or `shop.customer`. Some have other words here, which `renamed` lists.

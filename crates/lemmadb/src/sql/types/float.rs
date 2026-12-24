@@ -51,6 +51,12 @@ pub enum Math {
     Atan2,
 }
 
+/// The nearest integer, and the even one if two are as near. `None` if 64 bits have no room for it.
+pub fn whole(number: f64) -> Option<i64> {
+    let number = number.round_ties_even();
+    (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&number).then_some(number as i64)
+}
+
 /// A number whose order among integers is the order of the numbers, as PostgreSQL sorts them: NaN is equal to itself
 /// and greater than all else. -0 becomes 0, since the two are equal and equal values have to be kept alike.
 pub fn from_float(number: f64) -> i64 {
