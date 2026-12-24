@@ -11,7 +11,7 @@ def run(words):
 
 
 print(run("apt-get update -qq; mkdir -p /tmp/doc && cd /tmp/doc && apt-get download linux-doc nbd-client btrfs-progs e2fsprogs xfsprogs mount "
-          "2>&1 | tail -3; for it in *.deb; do dpkg -x $it all; done; ls all/usr/share/doc | head -20; uname -r"))
+          "2>&1 | tail -3; apt-get install -y -qq linux-doc 2>&1 | tail -3; mkdir -p all/kernel; cp -R /usr/share/doc/linux-doc* all/kernel; ls all/kernel; for it in *.deb; do dpkg -x $it all; done; ls all/usr/share/doc | head -20; uname -r"))
 files = [it for it in glob.glob("/tmp/doc/all/**/*", recursive=True) if re.search(
     r"writeback_cache_control|admin-guide/ext4\.|ext4/journal|xfs-delayed|btrfs\.5|ext4\.5|mount\.8|xfs\.5|/barrier|driver-api/libata|nbd", it)]
 print("\n".join(files)[:3000])

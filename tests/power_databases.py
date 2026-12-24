@@ -114,7 +114,7 @@ def look(program, folder):
             found[name if it == folder else it.name] = ask(program, it, "SELECT id FROM t")
         elif (it / "name").exists():
             return f"the log of {it.name} is lost"
-        else:
+        elif it.exists():
             with tempfile.TemporaryDirectory() as copy:  # since this makes one
                 shutil.copytree(it, copy, dirs_exist_ok=True)
                 if said := ask(program, copy, "SELECT id FROM t"):

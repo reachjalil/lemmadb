@@ -51,6 +51,19 @@ MISTAKES = {
     remove(&folder.join("name"))?;
     remove(&folder.join("lock"))?;
     flush(folder)?;"""),
+    "log-goes-first-too": (DATABASES, """    remove(&folder.join("name"))?;
+    remove(&folder.join("lock"))?;
+    flush(folder)?;
+    remove(&folder.join("log"))?;
+    flush(folder)?;""", """    remove(&folder.join("log"))?;
+    remove(&folder.join("name"))?;
+    remove(&folder.join("lock"))?;
+    flush(folder)?;"""),
+    "name-before-log": (DATABASES, """        Folder::open(&folder)?;
+        set_name(&folder, name)?;""", """        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("name"), format!("{name}\\n"))?;
+        Folder::open(&folder)?;
+        set_name(&folder, name)?;"""),
     "name-goes-first": (DATABASES, """        put(folder, &[], || Ok(()))?;
         flush(folder)?;
         remove(&folder.join("name"))?;

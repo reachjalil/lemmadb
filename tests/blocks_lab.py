@@ -41,7 +41,7 @@ def told(history, before, n, event, bad):
 
 
 def play(disk,""")
-put("        goes_on = chance.randrange(len(events))\n", "        goes_on, before = chance.randrange(len(events)), None\n")
+put("        goes_on = random.randrange(len(events))\n", "        goes_on, before = random.randrange(len(events)), None\n")
 put("            seen, bad, again = look_at(on_it, can_be)\n",
     "            seen, bad, again = look_at(on_it, can_be)\n            told(history, before, n, events[n][1], bad)\n            before = n\n")
 put("            print(f\"{kind}, {history}: {len(wrong)} of {tried} disks are wrong\", flush=True)\n",
@@ -55,8 +55,8 @@ if "ONLY" in os.environ:
     put("in enumerate(flushes, 1):", "in enumerate(flushes[:0], 1):")
 put("        for history in HISTORIES:\n", f"        for history in [*HISTORIES] * {os.environ.get('ROUNDS', 1)}:\n")
 if "OTHERS" in os.environ:
-    put("as server:\n            part(server, found, chance)\n",
-        "as server, others_flush(disk.folder, leave_out):\n            part(server, found, chance)\n")
+    put("as server:\n            part(server, found)\n",
+        "as server, others_flush(disk.folder, leave_out):\n            part(server, found)\n")
     put("def notes(name):", '''@contextmanager
 def others_flush(folder, leave_out):
     """Somebody else has the file system stored now and then, as any program can."""
