@@ -222,3 +222,10 @@ SELECT pg_get_function_result(1), pg_get_function_arguments(1), pg_get_function_
   pg_function_is_visible(42), pg_get_statisticsobjdef_columns(1);
 SELECT * FROM pg_available_extensions WHERE name = 'plpgsql';
 SELECT name, comment FROM pg_available_extensions() WHERE name = 'plpgsql';
+-- Its types beside others
+SELECT max('pg_class'::regclass), pg_typeof(min('int4'::regtype)), max('a'::name), max('a'::"char");
+SELECT coalesce('a'::"char", 'b'), 'a'::"char" || 'b', 'a'::"char" = 'a'::text, '1 2'::int2vector::int[];
+SELECT ARRAY['ab'::text, 'a'::"char"];
+SELECT 'a'::"char" UNION SELECT 'ab'::name;
+SELECT array_append('{a,b}'::text[], 'a'::"char");
+SELECT '{1,2}'::int[]::int2vector;

@@ -719,12 +719,15 @@ fn can_store(from: Type, to: Type) -> bool {
     let is_json = |kind: Type| matches!(kind, Type::Json | Type::Jsonb);
     let is_alike = from.is_number() && to.is_number() || from.is_time() && to.is_time() || is_json(from) && is_json(to);
     let has_clock = matches!(from, Interval | Timestamp(_) | Timestamptz(_)) && to.plain() == TIME;
-    let is_shown = to.is_text() && (to != Letter || from.is_text());
+    let is_shown = to.is_text() && (to != Letter || from.is_text() && from != Type::Name);
     widens(from, to) || is_alike || has_clock || is_shown || is_key(from) && matches!(to, Int4 | Int8)
 }
 
 /// Whether an explicit cast is possible
 fn can_cast(from: Type, to: Type) -> bool {
+    if to.is_vector() && from.element().is_some() {
+        return from == to;
+    }
     let (from, to) = each(from, to);
     let is_scalar = to.is_number() || to == Bool;
     can_store(from, to)
@@ -2255,6 +2258,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let kind = match args[0].kind {
                     Unknown => Text,
                     Char(length) => Char(length),
+                    _ if kind.is_reg() => Oid,
                     _ => *kind,
                 };
                 (if name == "min" { Total::Least } else { Total::Greatest }, kind, kind)
@@ -2345,6 +2349,10 @@ fn same_kind<'t>(args: impl Iterator<Item = &'t Typed>, what: &str) -> Result<Ty
             (Varchar(_) | Char(_), Type::Name) => Type::Name,
             // To PostgreSQL, one is a kind of date and the other a length.
             (one @ TIME, other @ Interval) | (one @ Interval, other @ TIME) => {
+                return Err(no_common_type(one, other, what).at(arg.at));
+            }
+            // A "char" is no kind of text to PostgreSQL.
+            (one, other) if (one == Letter) != (other == Letter) => {
                 return Err(no_common_type(one, other, what).at(arg.at));
             }
             (one, other) if widens(other, one) => one,

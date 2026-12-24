@@ -950,3 +950,32 @@ SELECT name, comment FROM pg_available_extensions() WHERE name = 'plpgsql';
  plpgsql | PL/pgSQL procedural language
 (1 row)
 
+-- Its types beside others
+SELECT max('pg_class'::regclass), pg_typeof(min('int4'::regtype)), max('a'::name), max('a'::"char");
+ max  | pg_typeof | max | max 
+------+-----------+-----+-----
+ 1259 | oid       | a   | a
+(1 row)
+
+SELECT coalesce('a'::"char", 'b'), 'a'::"char" || 'b', 'a'::"char" = 'a'::text, '1 2'::int2vector::int[];
+ERROR:  42725: operator is not unique: "char" || unknown
+LINE 1: SELECT coalesce('a'::"char", 'b'), 'a'::"char" || 'b', 'a'::...
+                                                       ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+SELECT ARRAY['ab'::text, 'a'::"char"];
+ERROR:  42804: ARRAY types text and "char" cannot be matched
+LINE 1: SELECT ARRAY['ab'::text, 'a'::"char"];
+                                 ^
+SELECT 'a'::"char" UNION SELECT 'ab'::name;
+ERROR:  42804: UNION types "char" and name cannot be matched
+LINE 1: SELECT 'a'::"char" UNION SELECT 'ab'::name;
+                                        ^
+SELECT array_append('{a,b}'::text[], 'a'::"char");
+ERROR:  42883: function array_append(text[], "char") does not exist
+LINE 1: SELECT array_append('{a,b}'::text[], 'a'::"char");
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+SELECT '{1,2}'::int[]::int2vector;
+ERROR:  42846: cannot cast type integer[] to int2vector
+LINE 1: SELECT '{1,2}'::int[]::int2vector;
+                             ^
