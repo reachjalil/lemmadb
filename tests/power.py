@@ -212,9 +212,9 @@ def record(program, root):
 def unheard(program, root):
     """What the program says if it takes a flush that has failed for one that hasn't"""
     statements = [sql for sql, _ in workload()[0][0][:4]]
-    # A start flushes the folder, a new log, the folder again and the log. Then each commit has a flush of the other kind,
-    # and the first one makes the program's own tables.
-    failures = [("fsync", which, 0) for which in range(1, 5)]
+    # The start of a new database flushes the folder above, the folder, a new log, the folder again and the log. Then each
+    # commit has a flush of the other kind, and the first one makes the program's own tables.
+    failures = [("fsync", which, 0) for which in range(1, 6)]
     failures += [("fdatasync", which, max(0, which - 2)) for which in range(1, len(statements) + 2)]
     for call, which, answers in failures:
         with tempfile.TemporaryDirectory(dir=root) as folder:
