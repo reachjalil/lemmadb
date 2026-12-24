@@ -15,23 +15,27 @@ starts its own server in a temporary folder and stops it.
    get in each other's way, and kills LemmaDB now and then:
 
 ```sh
-python3 tests/random_sql.py --seconds 60
-python3 tests/random_sql.py --seed 71 --rounds 1        # that round again
+cargo build
+python3 tests/random_sql.py --program target/debug/lemmadb --seconds 60
+python3 tests/random_sql.py --program target/debug/lemmadb --seed 71 --rounds 1        # that round again
 ```
 
-   At the first difference it takes away every statement that isn't needed for it, and prints what is left.
+   At the first difference it takes away every statement that isn't needed for it, and prints what is left. Without
+   `--program` it builds the program as it is released, which takes much longer.
 
 2. **Or look for yourself**, where the random questions don't go. `tests/random_statements.py` shows what they cover.
-   Good places are NULL, empty tables and texts, the ends of each number type, a literal without a type, an error in
-   the middle of a transaction, names in quotes, and two things that work alone, used together.
+   Good places are NULL, empty tables and texts, the ends of each number type, a literal without a type, a text that is
+   almost a date, an error in the middle of a transaction, names in quotes, and two things that work alone, used together.
+   If you teach these questions something new, run `random_sql.py --self` first. It asks two PostgreSQLs, one of which has
+   to plan its queries otherwise. If they differ, the question has several right answers, such as rows without an order.
 3. **Reduce it** by hand if you found it yourself: take away statements, columns and rows as long as it still differs.
 4. **Make it a test.** Put the script into the file of `tests/sql/` that it belongs to, with a comment that says what
    is easy to get wrong. PostgreSQL writes the answer, and never you:
 
 ```sh
-python3 tests/compare.py null --postgres      # writes tests/sql/null.out
-git diff tests/sql/null.out                   # is it what you expected? If not, read PostgreSQL's documentation
-python3 tests/compare.py null                 # shows the difference, until you have settled it
+python3 tests/compare.py null --postgres                         # writes tests/sql/null.out
+git diff tests/sql/null.out                                      # did you expect that? If not, read PostgreSQL's pages
+python3 tests/compare.py null --program target/debug/lemmadb     # shows the difference, until you have settled it
 ```
 
 5. **Settle it.** Find the place with the map in [AGENTS.md](../../AGENTS.md#where-things-are). Correct it there, or

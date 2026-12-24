@@ -30,13 +30,16 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | How sessions take turns, and when a commit is durable | `crates/lemmadb/src/store.rs` |
 | The files of a database | `crates/lemmadb/src/log.rs` |
 | What `psql` and drivers see | `crates/lemmadb/src/wire.rs` |
+| The program: its words, such as `serve` and `inspect`, and its shell | `crates/lemmadb/src/main.rs` and `shell.rs` |
 | Which database a client gets | `crates/lemmadb/src/databases.rs` |
 | Visibility, locks, indexes, recovery, query plans | `engine/`, and first [engine/DESIGN.md](engine/DESIGN.md) |
 
 ## How to work
 
-1. Read the files that you will change, whole. They are short.
-2. Write the test first, and see it fail.
+1. Read what you will change and whoever calls it. The skills below know the way through the longer files.
+2. Write the test first, and see it fail. Beside `cargo test`,
+   `python3 tests/compare.py NAME --program target/debug/lemmadb` compares the script NAME of `tests/sql` with
+   PostgreSQL's answers, in a second. Without `--program` it first builds the program as it is released.
 3. Make the change, as small as it can be.
 4. Run the checks:
 
@@ -79,9 +82,9 @@ or by taking out a planted bug. If one of these is wrong itself, change it and s
 - A new behavior comes with a test that fails without it. In the engine it also comes with a planted bug,
   which is an entry in the crate's `faults.json` that a test has to catch.
 - No dependencies, only Rust's `std`. No `unsafe`.
-- Bytes on disk outlive the program. A change to what is written there needs a version that older files
-  don't have. `crates/lemmadb/tests/older.rs` opens the logs that earlier releases have written, and `tests/upgrade.py` lets
-  the program of such a release write more of them. Never change those logs.
+- Bytes on disk outlive the program. What an earlier release wrote opens as before. What it can't read, it has to refuse,
+  so what is new in the log begins with a kind of entry or a word that it doesn't know. `tests/upgrade.py` asks its
+  program. Never change the logs in `crates/lemmadb/tests/logs`.
 - Errors have PostgreSQL's SQLSTATE and its exact message. Ask a real PostgreSQL and don't recall it.
 - What is hard to do right is refused with `Error::unsupported`. An answer that is nearly right is worse.
 - Most functions have 5 to 40 lines, and all have plain names. A comment says why, in one sentence, for a stranger.
