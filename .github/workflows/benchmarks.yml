@@ -38,8 +38,8 @@ jobs:
           benchmarks/cost/run.sh "$RUNNER_TEMP/out" $VERSIONS
           rm -f "$RUNNER_TEMP"/out/cost-*
         env:
-          VERSIONS: 34e419d7 5f2394bb 5e91893b fe9d3fb1
-          TIMED: 34e419d7 5f2394bb 5e91893b fe9d3fb1
+          VERSIONS: 34e419d7 5f2394bb fe9d3fb1 9648e08c 9b1456ce 9817e7a4 54f52d9c
+          TIMED: 34e419d7 5f2394bb fe9d3fb1 9648e08c 9b1456ce 9817e7a4 54f52d9c
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cost-${{ matrix.machine }}
