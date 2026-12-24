@@ -1,7 +1,8 @@
 //! Tables, transactions, indexes, a log and recovery, composed from the other crates.
 //!
-//! It is one process's engine, called by one thread. A call that has to wait returns the
-//! transaction in its way, and the caller asks again once that one has ended.
+//! It is one process's engine. Whoever changes it has it alone, and calls that only read can
+//! share it. A call that has to wait returns the transaction in its way, and the caller asks
+//! again once that one has ended.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -1308,6 +1309,8 @@ impl Db {
     }
 
     /// How many entries an index has: for each row, one for every key that its stored versions have.
+    /// If it was built in parts and a VACUUM came between two of them, it also has the keys of what went then.
+    /// No answer has a row for such a key, and a new start leaves them out.
     ///
     /// `None` if there is no such table or index.
     pub fn entries_in(&self, table: usize, index: usize) -> Option<usize>

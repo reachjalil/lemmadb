@@ -1604,6 +1604,53 @@ fn rows_with_many_versions_keep_the_keys_that_they_need() {
     }
 }
 
+/// Forty versions of a row stay, each with a key of its own, and ten more go. One of the forty has a key that some of those
+/// ten had too, so it stays, whichever of the forty that is. The other keys of those ten go.
+#[test]
+fn a_key_stays_if_one_of_many_versions_has_it() {
+    let goes = |i: i64| if i % 2 == 0 { 10 } else { 200 + i };
+    let update = |db: &mut Db, xid: u64, key: i64| assert_eq!(db.update(xid, 0, 1, int(key)), Outcome::Done);
+    for place in 0..40 {
+        let stays = |i: i64| if i == place { 10 } else { 100 + i };
+        let check = |db: &Db, what: &str| {
+            assert_eq!((db.stored(), db.entries_in(0, 0)), (40, Some(40)), "{what}, and version {place} has the key");
+        };
+
+        // VACUUM takes ten that nobody sees, and a reader needs all others.
+        let mut db = Db::new();
+        db.create_table(1).unwrap();
+        assert_eq!(db.create_index(0, vec![0], false), Outcome::Done);
+        let first = db.begin(false);
+        assert_eq!((db.insert(first, 0, int(goes(0))), db.commit(first)), (Outcome::Row(1), Outcome::Done));
+        let mut reader = 0;
+        for number in 1..50 {
+            let xid = db.begin(false);
+            update(&mut db, xid, if number < 10 { goes(number) } else { stays(number - 10) });
+            assert_eq!(db.commit(xid), Outcome::Done);
+            if number == 10 {
+                reader = db.begin(true);
+            }
+        }
+        assert_eq!(db.vacuum(), 10);
+        check(&db, "after a VACUUM");
+        let found = |xid: u64, key: i64| db.index_scan(xid, 0, 0, &int(key)).unwrap().len();
+        assert_eq!((found(reader, stays(0)), found(reader, stays(1))), (1, 0));
+
+        // A transaction has made all fifty, and goes back to where it had forty.
+        let mut db = Db::new();
+        db.create_table(1).unwrap();
+        assert_eq!(db.create_index(0, vec![0], false), Outcome::Done);
+        let xid = db.begin(false);
+        assert_eq!(db.insert(xid, 0, int(stays(0))), Outcome::Row(1));
+        (1..40).for_each(|i| update(&mut db, xid, stays(i)));
+        let mark = db.mark(xid).unwrap();
+        (0..10).for_each(|i| update(&mut db, xid, goes(i)));
+        assert_eq!(db.undo_to(xid, mark), Outcome::Done);
+        check(&db, "back at a savepoint");
+        assert_eq!(db.index_scan(xid, 0, 0, &int(stays(39))).unwrap().len(), 1);
+    }
+}
+
 /// An index is known by its number, so it must have the same one after a restart.
 #[test]
 fn a_new_index_takes_the_number_of_the_dropped_one() {

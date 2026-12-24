@@ -7,8 +7,9 @@ from Rattle.lemma_core.specs.Engine use Rows, begin, commit, create_index, creat
 from Rattle.lemma_core.specs.Lemmas.Isolation use Calls, and_call, nothing
 from Rattle.lemma_core.specs.Lemmas.Isolation.Keeping use who
 from Rattle.lemma_core.specs.Lemmas.Isolation.Reaching use caller
-from Rattle.lemma_core.specs.Lemmas.Showing use Ever, From
-from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, names_any, table_of
+from Rattle.lemma_core.specs.Lemmas.Outlasting use reader_fits
+from Rattle.lemma_core.specs.Lemmas.Showing use Ever, From, ever_reach, still_there
+from Rattle.lemma_core.specs.Lemmas.ShowingRows use Leaves, any_calls, later, names_any, table_of
 from Rattle.lemma_core.specs.Lemmas.Telling use
     begun_read_is_safe, commit_is_safe, conflict_is_safe, duplicate_is_safe, insert_is_safe, read_is_safe
 from Rattle.lemma_core.specs.Sound use Begin, Commit, CreateIndex, CreateTable, Delete, Insert, Reach, Update, called, start
@@ -16,7 +17,7 @@ from Rattle.lemma_core.types use Active, Conflict, Db, Duplicate, Row
 from native.List use length, take
 from std.Bool use false, true
 from std.List use [], ◌∷◌
-from std.Logic use inr, ◌≢◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use none, some
 from std.Path use refl, subst, ◌≡◌
 
@@ -121,6 +122,34 @@ pub snapshot_needs_no_more :
     × (left (length first.log - 1) changed_since 0 ≡ []) × (left (length changed_since.log) changed_since 0 ≡ [ (1, [ Flag false ]) ])
 unfolding Rattle.lemma_wal.specs.frame_crc
 snapshot_needs_no_more = (refl, refl, refl, refl)
+
+-- What 3 has told of several tables fits together. If it has only read table 0, a power cut can take table 1 from under it, and
+-- `reader_fits` promises table 0 alone. Once it has told of table 1 as well, the second commit has to be on the disk, and that
+-- is the whole snapshot.
+
+second_reach : Reach second
+second_reach = ever_reach first_reach second_later
+
+since_second : Ever second changed_since
+since_second = later (and_call nothing (Begin true) tt) (any_calls others)
+
+pub one_table_fits : From second (length first.log) changed_since
+    ⊎ (table_of (recover (take (length first.log) changed_since.log)).0 0 ≡ table_of second 0)
+unfolding others before_it since_second
+one_table_fits = elim (reader_fits (length first.log) second changed_since second_reach since_second) [
+  | inl all ↦ inl all
+  | inr each ↦ inr (each 0 first first_reach before_it omega)
+]
+
+both_tables_fit : From second (length second.log) changed_since
+unfolding others since_second
+both_tables_fit = still_there (length second.log) second changed_since second_reach since_second omega
+
+pub other_table_too_early :
+    (scan 3 1 changed_since ≡ some [ (1, [ Flag false ]) ]) × (left (length first.log) changed_since 1 ≡ [])
+    × (left (length second.log) changed_since 1 ≡ [ (1, [ Flag false ]) ])
+unfolding Rattle.lemma_wal.specs.frame_crc
+other_table_too_early = (refl, refl, refl)
 
 -- ---- "Conflict". Transactions 2 and 3 see the row, and 2 changes it and commits. One byte less, and the row is as 3 saw it.
 
