@@ -249,8 +249,9 @@ def databases(server, found):
     at = next(n for n in count(1) if found in between(*states[n - 1:n + 1])[:-1])
     for n in [*range(at, len(CIRCLE)), *range(1, at)]:
         (database, sql, *_), before, after = CIRCLE[n], *states[n - 1:n + 1]
-        # A database that gets a new name can have the old one in its folder for a moment.
-        can = {"databases": between(before, after), "names": [[it] for it in after[1].keys() - before[1]] + [[]]}
+        # The folder of a database that gets a new name says that one already, for a moment before it has the name itself.
+        moved = before[1].keys() - after[1] if "RENAME" in sql else []
+        can = {"databases": between(before, after), "names": [[it] for it in moved] + [[]]}
         if "(8)" in sql:
             # The program is killed between a write and its flush. If the next one shows that row, it has to stay.
             server.end.touch()
