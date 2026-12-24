@@ -24,6 +24,10 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+          # These use the C library of the computer, which hands out memory faster than musl does. They are built on an
+          # old system, since a program can ask for whatever is new in the library that it was built with.
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
           - { target: aarch64-apple-darwin, runner: macos-latest }
           - { target: x86_64-apple-darwin, runner: macos-latest }
     runs-on: ${{ matrix.runner }}
@@ -50,8 +54,15 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
       - run: cargo build --release --locked --package lemmadb --target "$TARGET"
       - name: One file that needs nothing else
-        if: runner.os == 'Linux'
+        if: endsWith(matrix.target, '-musl')
         run: file "target/$TARGET/release/lemmadb" | tee /dev/stderr | grep -E 'static(ally|-pie) linked'
+      - name: No C library newer than 2.34, as the page Install says
+        if: endsWith(matrix.target, '-gnu')
+        run: |
+          newest=$(objdump -T "target/$TARGET/release/lemmadb" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          echo "It asks for $newest."
+          [ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -V | tail -n 1)" = GLIBC_2.34 ]
+          ldd "target/$TARGET/release/lemmadb"
       - name: Less than 4 MB, as the README says
         run: |
           size=$(wc -c < "target/$TARGET/release/lemmadb")
