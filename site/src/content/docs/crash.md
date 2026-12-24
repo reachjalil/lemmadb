@@ -116,7 +116,7 @@ The checksum notices each change of a single byte in a commit's data. That is pr
 
 ## A log from an older version
 
-Each version opens the databases of the versions before it, from 0.1.0 on. The tests have two logs that the program of 0.1.0 wrote. Every change to LemmaDB has to find in them what was stored: each row, the keys and the checks, the defaults, and the next number of each identity column. Before a release, the earlier programs also write databases with random statements, and the new one goes on with them.
+Each version opens the databases of the versions before it, from 0.1.0 on. The tests have two logs of each release, which its own program wrote. Every change to LemmaDB has to find in them what was stored: each row, the keys and the checks, the defaults, and the next number of each identity column. Before a release, the earlier programs also write databases with random statements, and the new one goes on with them.
 
 ## A log from a newer version
 
