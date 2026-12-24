@@ -82,7 +82,11 @@ pub fn get(db: &Db, leaves: &[Leaf], xid: u64, table: usize, id: u64, brought: O
 /// it needs first, as `get` does. After `None` the row is in memory if there is one. A row that is there stays as it is,
 /// also one that was deleted and still has its place: what the leaf has is older.
 pub fn warm(db: &mut Db, leaves: &[Leaf], table: usize, id: u64, brought: Option<(u64, u64, &[u8])>) -> Option<usize> {
-    if db.tables.len() <= table || find(&db.tables[table].records, id).is_some() {
+    // No leaf has an id that the table hasn't given out.
+    if db.tables.len() <= table || db.tables[table].next_id <= id {
+        return None;
+    }
+    if find(&db.tables[table].records, id).is_some() {
         return None;
     }
     let place = leaf_of(leaves, id)?;
@@ -94,12 +98,8 @@ pub fn warm(db: &mut Db, leaves: &[Leaf], table: usize, id: u64, brought: Option
         return Some(place);
     }
     let row = row_in(bytes, id)?;
-    let into = &mut db.tables[table];
-    // The leaves of this table have only ids that it has given out. This keeps the promise of `Table` for any others.
-    if into.next_id <= id {
-        return None;
-    }
     check_row(&row);
+    let into = &mut db.tables[table];
     index_row(&mut into.indexes, id, &row);
     let at = position(&into.records, id);
     let mut versions = Vec::with_capacity(1);

@@ -1,7 +1,7 @@
 -- A quiet row can be put into memory, and nobody notices: the table with all quiet rows beside it stays the same.
 -- That is because the order in which rows come beside a table doesn't matter. `warmed_same` is the claim.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.lemma_index.specs use before, put, same
 from Rattle.lemma_index.specs.Lemmas.Order use before_not_after, before_not_same, before_self, before_through, before_total, cmp_self
 from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
@@ -9,13 +9,13 @@ from Rattle.lemma_row.types use Value
 from Rattle.lemma_core.specs.Engine use Rows, row_with, table_at, with_tables
 from Rattle.lemma_core.specs.Heap use AllBelow, find, ids, position
 from Rattle.lemma_core.specs.Lemmas.Loops.Lists use at_fits, at_or, at_set, table_set
-from Rattle.lemma_core.specs.Lemmas.Quiet use among, among_inserted, same_id
+from Rattle.lemma_core.specs.Lemmas.Quiet use among, among_inserted, in_leaf, leaf_right, past_all, same_id
 from Rattle.lemma_core.specs.Plan use is_some
-from Rattle.lemma_core.specs.Quiet use Files, Is_warm, Quiet_fit, beside, beside_row, is_among, quiet_rows, row_ids, whole
+from Rattle.lemma_core.specs.Quiet use Files, Is_warm, Quiet_fit, beside, beside_row, is_among, leaf_of, quiet_rows, row_ids, whole
 from Rattle.lemma_core.specs.Table use Tree, add_row, alone, changed, index_row, insert_at, key_of, new_table, raised, with_rows, with_tree
 from Rattle.lemma_core.types use Db, Keyed, Table, heap-Record as Record, quiet-Leaf as Leaf
 from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, set
+from native.List use get_elem?, length, set
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -181,6 +181,10 @@ alike zero one other (table ∷ rest) {its} found is =
 alike (suc at) one other (table ∷ rest) found is = ap (λ rest. table ∷ rest) (alike at one other rest found is)
 
 mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) (old : Db) (fits : Quiet_fit files leaves table old) where
+  abbrev pub Warmed : Db → Type 0
+  Warmed now = Quiet_fit files leaves table now × (whole files leaves table now ≡ whole files leaves table old)
+      × Is_warm files leaves table id now
+
   mod _ {its : Table} (there : get_elem? old.tables table ≡ some its) (cold : none ≡ find id (ids its.records)) where
     is_cold : is_among id (ids its.records) ≡ false
     is_cold = among id (ids its.records) ∙ ap is_some (sym cold)
@@ -192,8 +196,7 @@ mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) (old : Db) (fits : Q
     pub warmed : {row : List Value} (now : Db) → some row ≡ row_with id (quiet_rows files leaves) → id < its.next_id
         → now ≡ with_tables (set old.tables table (with_rows its its.next_id
             (insert_at (position id (ids its.records)) (alone id row) its.records) (index_row id row its.indexes))) old
-        → Quiet_fit files leaves table now × (whole files leaves table now ≡ whole files leaves table old)
-          × Is_warm files leaves table id now
+        → Warmed now
     warmed {row} now quiet less is =
         let as_high : raised its.next_id id ≡ its.next_id = (let isnt : leb its.next_id id ≡ false = grind only less in rw isnt refl) in
         let after = add_row id row its in
@@ -218,9 +221,17 @@ mod _ (files : Files) (leaves : List Leaf) (table id : ℕ) (old : Db) (fits : Q
 
   -- What `warm` leaves alone is in memory, or in no leaf.
   mod _ (now : Db) (is : now ≡ old) where
-    stays : Is_warm files leaves table id old
-        → Quiet_fit files leaves table now × (whole files leaves table now ≡ whole files leaves table old)
-          × Is_warm files leaves table id now
-    stays warm = subst (λ now. Quiet_fit files leaves table now
-        × (whole files leaves table now ≡ whole files leaves table old) × Is_warm files leaves table id now) (sym is)
-        (fits, refl, warm)
+    stays : Is_warm files leaves table id old → Warmed now
+    stays warm = subst Warmed (sym is) (fits, refl, warm)
+
+    pub never_given : (length old.tables ≤ table) ⊎ ((table_at table old).next_id ≤ id) → Warmed now
+    never_given high = stays λ inside _. elim high [
+      | inl past ↦ absurd omega
+      | inr past ↦ past_all id (table_at table old).next_id (quiet_rows files leaves) past fits.1
+    ]
+
+    pub is_hot : is_some (find id (ids (table_at table old).records)) ≡ true → Warmed now
+    is_hot found = stays λ _ isnt. absurd (cc only (among id (ids (table_at table old).records), found, isnt))
+
+    pub in_no_leaf : none ≡ in_leaf files leaves id (leaf_of id leaves) → Warmed now
+    in_no_leaf nowhere = stays λ _ _. sym (nowhere ∙ leaf_right files id leaves fits.0)

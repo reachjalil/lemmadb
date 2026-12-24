@@ -49,7 +49,7 @@ below_first id first (it ∷ rows) less from =
     let isnt : eqb it.0 id ≡ false = grind only (less, from.0) in
     rw isnt (below_first id first rows less from.1)
 
-past_all : (id next : ℕ) (rows : Rows) → next ≤ id → AllBelow next (row_ids rows) → row_with id rows ≡ none
+pub past_all : (id next : ℕ) (rows : Rows) → next ≤ id → AllBelow next (row_ids rows) → row_with id rows ≡ none
 past_all _ _ [] _ _ = refl
 past_all id next (it ∷ rows) less below =
     let isnt : eqb it.0 id ≡ false = grind only (less, below.0) in

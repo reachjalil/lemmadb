@@ -1497,8 +1497,8 @@
   {
     "name": "a deleted row comes back into memory from its file",
     "file": "src/quiet.rt",
-    "old": "    if db.tables.len() <= table || find(&db.tables[table].records, id).is_some() {\n        return None;\n    }",
-    "new": "    if db.tables.len() <= table {\n        return None;\n    }\n    if let Some(at) = find(&db.tables[table].records, id) {\n        if db.tables[table].records[at].versions.len() > 0 {\n            return None;\n        }\n    }",
+    "old": "        return None;\n    }\n    if find(&db.tables[table].records, id).is_some() {\n        return None;\n    }",
+    "new": "        return None;\n    }\n    if let Some(at) = find(&db.tables[table].records, id) {\n        if db.tables[table].records[at].versions.len() > 0 {\n            return None;\n        }\n    }",
     "breaks": "warm"
   },
   {

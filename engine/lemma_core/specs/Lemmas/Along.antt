@@ -1,0 +1,153 @@
+-- What a call does to the locks, the transactions and the log doesn't depend on the rows of the tables, nor on what stands
+-- in front of the log. So such a call does the same to a database that has other rows, or more log, than the one that the
+-- code has. `Filing` uses this for a log that was cut, and `Hot` for rows that only a file has.
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.lemma_index.specs.Lemmas.Sorting use by_bool
+from Rattle.lemma_lock.specs use blocker, deadlock
+from Rattle.lemma_mvcc.specs use horizon
+from Rattle.lemma_wal.specs use MAX_PAYLOAD, frame
+from Rattle.lemma_core.specs.Engine use
+    LAST, Spot, WRITING, abort, active_at, and_then, append, append_ops, commit, commit_free, commit_logged, fail,
+    fail_with, hold, hold_with, if_free, if_taken, is_failed, is_held, let_go, live_snapshots, lock_table, logged,
+    mark, mark_with, may_target, oldest, ops_at, refused, snapshot_for, snapshot_of, wait, waiting, with_log,
+    with_tables, with_waits, without_waiter, writer, writer_at
+from Rattle.lemma_core.specs.Ops use ops_bytes
+from Rattle.lemma_core.types use Active, Table, Conflict, Db, Deadlock, Free, Outcome, TooLate, Wait, heap-Verdict as Verdict
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+mod _ (tables : List Table → List Table) (file : List ℕ) where
+  abbrev pub front : Db → Db
+  front db = with_tables (tables db.tables) (with_log (file ++ db.log) db.frames db)
+
+  abbrev pub on : {A : Type 0} → Db × A → Db × A
+  on it = (front it.0, it.1)
+
+  -- ---- The same answer, and the same change
+
+  pub snapshot_along : (at : ℕ) (db : Db) → snapshot_of at (front db) ≡ snapshot_of at db
+  snapshot_along at db = go (get_elem? db.active at)
+    where
+      go : (mine : Option Active) → snapshot_for mine (front db) ≡ snapshot_for mine db
+      go none = refl
+      go (some _) = refl
+
+  pub fail_along : (at : ℕ) (db : Db) → fail at (front db) ≡ front (fail at db)
+  fail_along at db = go (get_elem? db.active at)
+    where
+      go : (mine : Option Active) → fail_with at mine (front db) ≡ front (fail_with at mine db)
+      go none = refl
+      go (some mine) = by_bool mine.marked (λ is. rw is refl) λ is. rw is refl
+
+  pub wait_along : (at xid holder : ℕ) (db : Db) → wait at xid holder (front db) ≡ on (wait at xid holder db)
+  wait_along at xid holder db = by_bool (deadlock (waiting xid holder db).waits xid)
+      (λ is. rw is (ap (λ db. (db, Deadlock)) (fail_along at (waiting xid holder db)))) λ is. rw is refl
+
+  pub then_along : {A : Type 0} (it : Db × Result A Outcome) (next : A → Db → Db × Outcome)
+      → ((a : A) (db : Db) → next a (front db) ≡ on (next a db))
+      → and_then (front it.0, it.1) next ≡ on (and_then it next)
+  then_along (db, Err _) _ _ = refl
+  then_along (db, Ok a) _ along = along a db
+
+  pub if_free_along : (at xid : ℕ) (late : Outcome) (verdict : Verdict) (next : Db → Db × Outcome) (db : Db)
+      → next (front db) ≡ on (next db)
+      → if_free at xid late verdict next (front db) ≡ on (if_free at xid late verdict next db)
+  if_free_along _ _ _ Free _ _ along = along
+  if_free_along at xid _ (Wait holder) _ db _ = wait_along at xid holder db
+  if_free_along at _ late TooLate _ db _ = ap (λ db. (db, late)) (fail_along at db)
+
+  pub hold_along : (xid : ℕ) (up : Bool) (db : Db) → hold xid up (front db) ≡ on (hold xid up db)
+  hold_along xid up db = go (active_at xid db.active) refl
+    where
+      with_it : (at : ℕ) (mine : Option Active) → hold_with at mine up (front db) ≡ on (hold_with at mine up db)
+      with_it _ none = refl
+      with_it at (some mine) = by_bool (mine.failed || mine.stopped) (λ is. rw is refl)
+          λ is. by_bool mine.repeatable (λ kept. rw (is, kept) refl) λ kept. rw (is, kept) refl
+      go : (at : Option ℕ) → active_at xid db.active ≡ at → hold xid up (front db) ≡ on (hold xid up db)
+      go none is = rw is refl
+      go (some at) is = rw is (with_it at (get_elem? db.active at))
+
+  pub mark_along : (xid : ℕ) (db : Db) → mark xid (front db) ≡ on (mark xid db)
+  mark_along xid db = go (active_at xid db.active) refl
+    where
+      with_it : (at : ℕ) (mine : Option Active) → mark_with at mine (front db) ≡ on (mark_with at mine db)
+      with_it _ none = refl
+      with_it at (some mine) = by_bool (mine.failed || mine.stopped) (λ is. rw is refl) λ is. rw is refl
+      go : (at : Option ℕ) → active_at xid db.active ≡ at → mark xid (front db) ≡ on (mark xid db)
+      go none is = rw is refl
+      go (some at) is = rw is (with_it at (get_elem? db.active at))
+
+  pub may_target_along : (at xid : ℕ) (spot : Spot) (verdict : Verdict) (db : Db)
+      → may_target at xid spot verdict (front db) ≡ on (may_target at xid spot verdict db)
+  may_target_along _ _ _ Free _ = refl
+  may_target_along at xid _ (Wait holder) db = ap refused (wait_along at xid holder db)
+  may_target_along at _ _ TooLate db = ap (λ (db : Db). (db, Err Conflict)) (fail_along at db)
+
+  pub taken_along : (at xid : ℕ) (it : Db × Option ℕ) (next : Db → Db × Outcome)
+      → ((db : Db) → next (front db) ≡ on (next db))
+      → if_taken at xid (front it.0, it.1) next ≡ on (if_taken at xid it next)
+  taken_along _ _ (db, none) _ along = along db
+  taken_along at xid (db, some holder) _ _ = wait_along at xid holder db
+
+  pub writer_along : ((l : List Table) → length (tables l) ≡ length l) → (xid table : ℕ) (db : Db) → writer xid table (front db) ≡ on (writer xid table db)
+  writer_along long xid table db = go (active_at xid db.active)
+    where
+      locked : (at : ℕ) (db : Db) → lock_table at xid table (front db) ≡ on (lock_table at xid table db)
+      locked at db = held (blocker xid table WRITING db.locks) refl
+        where
+          held : (holder : Option ℕ) → blocker xid table WRITING db.locks ≡ holder
+              → lock_table at xid table (front db) ≡ on (lock_table at xid table db)
+          held none is = rw is refl
+          held (some holder) is = rw is (ap refused (wait_along at xid holder db))
+      go : (at : Option ℕ) → writer_at at xid table (front db) ≡ on (writer_at at xid table db)
+      go none = refl
+      go (some at) = by_bool (is_failed at db) (λ off. rw off refl)
+          λ off. by_bool (is_held at db || leb (length db.tables) table) (λ bad. rw (off, long db.tables, bad) refl)
+            λ bad. rw (off, long db.tables, bad) (locked at (with_waits (without_waiter xid db.waits) db))
+
+  -- ---- COMMIT and ROLLBACK
+
+  pub append_along : (payload : List ℕ) (db : Db) → append payload (front db) ≡ on (append payload db)
+  append_along payload db = by_bool (not (eqb db.frames LAST) && leb (length payload) MAX_PAYLOAD)
+      (λ is. rw is (ap (λ log. (with_tables (tables db.tables) (with_log log (suc db.frames) db), true)) (append_assoc file db.log (frame (suc db.frames) payload))))
+      λ is. rw is refl
+
+  pub ops_along : (payload : Option (List ℕ)) (db : Db) → append_ops payload (front db) ≡ on (append_ops payload db)
+  ops_along none _ = refl
+  ops_along (some payload) db = append_along payload db
+
+  pub commit_along : (xid : ℕ) (db : Db) → commit xid (front db) ≡ on (commit xid db)
+  commit_along xid db = go (active_at xid db.active) refl
+    where
+      ends : (at : ℕ) (it : Db × Bool) → commit_logged at xid (front it.0, it.1) ≡ on (commit_logged at xid it)
+      ends _ (_, true) = refl
+      ends _ (_, false) = refl
+      logged_along : (at : ℕ) (db : Db) → logged at (front db) ≡ on (logged at db)
+      logged_along at db = by_bool (eqb (length (ops_at at db.active)) 0) (λ is. rw is refl)
+          λ is. rw is (ops_along (ops_bytes (ops_at at db.active)) db)
+      free : (at : ℕ) (db : Db) → commit_free at xid (front db) ≡ on (commit_free at xid db)
+      free at db = by_bool (is_failed at db) (λ off. rw off refl)
+          λ off. rw off (ap (commit_logged at xid) (logged_along at db) ∙ ends at (logged at db))
+      go : (at : Option ℕ) → active_at xid db.active ≡ at → commit xid (front db) ≡ on (commit xid db)
+      go none is = rw is refl
+      go (some at) is = rw is (free at (let_go at xid db))
+
+  pub abort_along : (xid : ℕ) (db : Db) → abort xid (front db) ≡ on (abort xid db)
+  abort_along xid db = go (active_at xid db.active) refl
+    where
+      go : (at : Option ℕ) → active_at xid db.active ≡ at → abort xid (front db) ≡ on (abort xid db)
+      go none is = rw is refl
+      go (some _) is = rw is refl
+
+  pub oldest_along : (db : Db) → oldest (front db) ≡ oldest db
+  oldest_along db = ap (λ snapshots. horizon snapshots (length db.status)) (go db.active)
+    where
+      go : (active : List Active) → live_snapshots active (front db) ≡ live_snapshots active db
+      go [] = refl
+      go (mine ∷ rest) = rw (go rest) refl
