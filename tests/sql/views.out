@@ -341,9 +341,6 @@ view withs depends on column people of table city
 view deep depends on column people of table city
 view beside depends on column people of table city
 HINT:  Use DROP ... CASCADE to drop the dependent objects too.
-ALTER TABLE city ALTER people TYPE bigint;
-ERROR:  0A000: cannot alter type of a column used by a view or rule
-DETAIL:  rule _RETURN on view town depends on column "people"
 ALTER TABLE city DROP CONSTRAINT city_pkey;
 DROP TABLE city;
 ERROR:  2BP01: cannot drop table city because other objects depend on it

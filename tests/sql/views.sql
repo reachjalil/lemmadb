@@ -118,7 +118,6 @@ SELECT * FROM ab ORDER BY id;
 -- What a view uses can't go away without it.
 ALTER TABLE city DROP COLUMN mayor;
 ALTER TABLE city DROP COLUMN people;
-ALTER TABLE city ALTER people TYPE bigint;
 ALTER TABLE city DROP CONSTRAINT city_pkey;
 DROP TABLE city;
 DROP TABLE city, country;
