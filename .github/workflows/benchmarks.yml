@@ -18,22 +18,59 @@ env:
   RUSTUP_TOOLCHAIN: 1.98.0
 
 jobs:
-  measure:
+  parts:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      VERSIONS: 34e419d7 69e5a767 fe9d3fb1 9648e08c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: PostgreSQL 18 from apt.postgresql.org, without its own server
+          fetch-depth: 0
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+      - name: What each version is made of
         run: |
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-          sudo systemctl stop postgresql
-      - run: python3 benchmarks/run.py --rounds 5 --bin /usr/lib/postgresql/18/bin --machine github-linux-x86-64
+          mkdir -p "$RUNNER_TEMP/out"
+          for version in $VERSIONS; do
+            git worktree add -q "$RUNNER_TEMP/$version" "$version"
+            (cd "$RUNNER_TEMP/$version" && cargo build --release --locked --quiet --package lemmadb --target "$TARGET" --config 'profile.release.strip=false') &
+          done
+          wait
+          for version in $VERSIONS; do
+            it="$RUNNER_TEMP/$version/target/$TARGET/release/lemmadb"
+            python3 measure/parts.py "$it" > "$RUNNER_TEMP/out/parts-$version.txt"
+            nm -S -C --defined-only "$it" > "$RUNNER_TEMP/out/names-$version.txt"
+            strip "$it" && echo "$version $(wc -c < "$it")" | tee -a "$RUNNER_TEMP/out/sizes.txt"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: results
-          path: benchmarks/results
+          name: parts
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-unknown-linux-musl
+      - run: sudo apt-get update -q && sudo apt-get install -y -q strace time
+      - run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          grep -m1 "model name" /proc/cpuinfo | tee "$RUNNER_TEMP/out/machine.txt"
+          bash measure/transfer.sh "$RUNNER_TEMP/out" 5e91893b 94c75f02 fe9d3fb1 9648e08c
+          rm -f "$RUNNER_TEMP"/out/cost-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: transfer-${{ matrix.machine }}
+          path: ${{ runner.temp }}/out
           if-no-files-found: error
