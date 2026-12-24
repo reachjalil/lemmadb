@@ -1452,7 +1452,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// `x IN (a, b)`. As in PostgreSQL, two or more values without a column get one type and come first, and each of the
     /// others is compared on its own. So if n is 2, `'01' IN (n, '1')` is false, since what has no type is a text there.
     fn one_of(&mut self, mut args: Vec<Typed>, operator: &str, at: usize) -> Result<Exp, Error> {
-        let first = args.remove(0);
+        let mut first = args.remove(0);
         let is_column = |part: &Exp| matches!(part, Exp::Column(_));
         let is_in_it = |part: &Exp| match part {
             Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
@@ -1462,19 +1462,24 @@ impl<'a, 'w> Binder<'a, 'w> {
         let values: Vec<_> = iter::once(&first).chain(args.iter().filter(|arg| !has_column(arg))).collect();
         // PostgreSQL makes an array of the values, and it has none of arrays.
         let is_array = |kind: &Type| values.len() > 2 && kind.element().is_none();
-        let mut groups = vec![];
+        let mut tests = vec![];
         if let Some(kind) = same_kind(values.iter().copied(), "IN").ok().filter(is_array) {
             let (columns, values): (Vec<_>, Vec<_>) = args.into_iter().partition(has_column);
-            let values = values.into_iter().map(|value| self.convert(value, kind));
-            groups.push(values.collect::<Result<_, _>>()?);
+            let mut group = vec![self.copy(&first)?];
+            for value in values {
+                group.push(self.convert(value, kind)?);
+            }
+            tests.push(one_of(self.alike(group, operator, at)?.0));
+            // A parameter goes on with the type that it has got here.
+            if let Exp::Param(number) = first.exp {
+                first.kind = self.work.context.params[number];
+            }
             args = columns;
         }
-        groups.extend(args.into_iter().map(|arg| vec![arg]));
-        let tests = groups.into_iter().map(|mut group| {
-            group.insert(0, self.copy(&first)?);
-            Ok(one_of(self.alike(group, operator, at)?.0))
-        });
-        let mut tests = tests.collect::<Result<Vec<_>, Error>>()?;
+        for arg in args {
+            let pair = vec![self.copy(&first)?, arg];
+            tests.push(one_of(self.alike(pair, operator, at)?.0));
+        }
         Ok(if tests.len() == 1 { tests.remove(0) } else { Exp::Call(Op::Or, tests) })
     }
 

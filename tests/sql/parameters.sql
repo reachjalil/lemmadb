@@ -84,6 +84,9 @@ SELECT id FROM tag WHERE name IN ($1, $2) \bind abcdefg 'b ' \g
 SELECT id FROM tag WHERE id IN ($1, big) ORDER BY id \bind 3 \g
 SELECT id FROM tag WHERE id IN ($1, big) \bind 5000000000 \g
 SELECT id FROM tag WHERE id IN ($1, 5000000000) \bind 5000000000 \g
+-- Two or more values give a parameter in front its type, and then it is compared with the column as that.
+SELECT id FROM tag WHERE $1 IN (1, 2, big) ORDER BY id \bind 4 \g
+SELECT id FROM tag WHERE $1 IN (big, 1) \bind 3 \g
 -- Each array of a list is compared by itself.
 SELECT '{a,b}'::varchar[] IN ($1, $2) \bind '{b}' '{a,b}' \g
 SELECT $1 IN (ARRAY[1, 2], $2) \bind '{1,2}' '{3}' \g
