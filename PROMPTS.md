@@ -145,7 +145,8 @@ two items, and tests/random_statements.py makes such groups. ./check and ./check
 ```text
 Read AGENTS.md and skills/add-a-statement/SKILL.md. Add MERGE INTO .. USING .. ON .. to LemmaDB, with WHEN MATCHED, NOT
 MATCHED and NOT MATCHED BY SOURCE, each with AND and a condition, UPDATE, DELETE, INSERT and DO NOTHING, and with
-RETURNING and merge_action(). Leave it refused inside of a WITH. Writes are in crates/lemmadb/src/sql/run.rs.
+RETURNING and merge_action(). Leave it refused inside of a WITH. Writes are in crates/lemmadb/src/sql/run.rs, where
+`target` finds the table and refuses a view.
 
 What is hard: what happens after a wait. Another session has changed the row, and commits. Under READ COMMITTED
 PostgreSQL then asks ON again with the row as it is now, and tries the WHEN clauses from the first one on. If the row is
@@ -219,10 +220,11 @@ new database if the name has a typo. Read the file once, and open `Memory` in lo
 What is hard: lemma_schema has the SQL of each table, but not as it can run. Most columns that count have a sequence
 without an entry there, and after a RENAME only a label in the SQL has its name: see sql/sequence.rs, and ask
 pg_get_serial_sequence. So write an identity as IDENTITY (SEQUENCE NAME a_id_seq START WITH 100), and a serial as pg_dump
-does, with its sequence before the table and OWNED BY behind it. The next number isn't the highest one plus one, since
-rows go away and transactions roll back. SELECT last_value, is_called FROM a_id_seq says it, and setval sets it. A
-column GENERATED ALWAYS takes its values only with OVERRIDING SYSTEM VALUE. Of two equal UNIQUE a CREATE TABLE makes only
-one, so each key gets an ALTER TABLE of its own.
+does, with its sequence before the table and OWNED BY behind it. SELECT last_value, is_called FROM a_id_seq says the next
+number, which isn't the highest one plus one, and setval sets it. A column GENERATED ALWAYS takes its values only with
+OVERRIDING SYSTEM VALUE. A view comes behind those that it reads, and since CREATE OR REPLACE an older one can read a
+newer one. Its text says which columns of a table it knows, as in public.a AS a (id, name). Run again, it also sees those
+that the table has got since: a * means more then, and a name can be ambiguous.
 
 The text has to mean the same to somebody with other settings: t > '2024-01-01' in a CHECK is another moment in another
 time zone. So first it sets TimeZone, DateStyle, IntervalStyle, search_path, client_encoding and
@@ -233,8 +235,8 @@ of it is no damage. What `inspect` calls damaged, or written by a newer version,
 Done means: the status is 1 after any error, the last line of a whole file says that it is the last, and stderr names
 the databases in FOLDER/databases, which aren't in it. tests/dumps.py goes the other way, with pg_dump. A test beside it
 takes the tables there and random ones of tests/random_statements.py, loads their dump into both databases, and finds all
-rows, keys, checks, defaults, indexes and next numbers again. The dump of what was loaded is the same text. connect.md in
-site/src/content/docs shows the way out beside the way in. ./check and ./check postgres pass.
+rows, keys, checks, defaults, indexes, views and next numbers again. The dump of what was loaded is the same text.
+connect.md in site/src/content/docs shows the way out beside the way in. ./check and ./check postgres pass.
 ```
 
 ## 10. Find a wrong answer
@@ -242,17 +244,17 @@ site/src/content/docs shows the way out beside the way in. ./check and ./check p
 ```text
 Read AGENTS.md and skills/find-a-difference/SKILL.md. Find SQL that LemmaDB answers unlike PostgreSQL 18 without saying
 so. Choose a corner that tests/random_statements.py doesn't reach, write a generator for it, and ask both databases.
-Four to begin with: values drawn at random, since `VALUES` there has about ten for each type; texts that are nearly right
-for one, such as '2024-02/29 12:34'::timestamp; functions with NULL, empty, negative and huge arguments, and those that
-the generator never calls; and what a driver hears of a column beside its name and type, which tests/client.py doesn't
-read. When this was written, each of them gave something within minutes.
+Four to begin with: texts that are nearly right for a type, such as '2024-02/29 12:34'::timestamp; functions with NULL,
+empty, negative and huge arguments, and those that the generator never calls; what pg_get_viewdef shows, run again; and
+what a driver hears of a column beside its name and type, which tests/client.py doesn't read. When this was written, each
+of them gave something within minutes.
 
 What is hard: to know that your generator asks something. Count how many of its statements give rows in both. If few do,
 it only compares errors. Plant a mistake in crates/lemmadb/src and see it found. A question with several right answers
-isn't one: rows without ORDER BY, the last digit of a sum, or which of two errors comes first. `random_sql.py --self`
-asks two PostgreSQL that plan otherwise, and whatever differs there is a mistake of the generator. A refusal with 0A000
-is no wrong answer, and neither is what site/src/content/docs/sql.md lists as a difference. Hundreds of differences often
-have one cause, so make the smallest script of each, and then sort them.
+isn't one: rows without ORDER BY, the last digit of a float, which of two errors comes first, or which of two things one
+names. `random_sql.py --self` asks two PostgreSQL that plan otherwise, and whatever differs there is a mistake of the
+generator. A refusal with 0A000 is no wrong answer, and neither is what site/src/content/docs/sql.md lists as a
+difference. Hundreds of differences often have one cause, so make the smallest script of each, and then sort them.
 
 Done means: each cause has a test in tests/sql with the answer that PostgreSQL wrote, and is repaired, or refused by
 name if that is more than you can do. The generator is a part of tests/random_statements.py and finds nothing more in ten
