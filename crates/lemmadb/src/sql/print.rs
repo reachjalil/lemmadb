@@ -606,9 +606,18 @@ impl Expr {
     }
 }
 
+impl Call {
+    /// Its arguments, and in front of the last ones their names
+    fn named_args(&self) -> Vec<String> {
+        let first = self.args.len() - self.names.len();
+        let names = (0..first).map(|_| String::new()).chain(self.names.iter().map(|name| format!("{name} => ")));
+        self.args.iter().zip(names).map(|(arg, name)| format!("{name}{arg}")).collect()
+    }
+}
+
 impl Display for Call {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        let mut args = if self.star { "*".to_string() } else { list(&self.args) };
+        let mut args = if self.star { "*".to_string() } else { list(&self.named_args()) };
         args += &clause_of("ORDER BY", &self.order);
         // Behind a schema, no word has a grammar of its own.
         match self.name.schema.as_ref().map_or(&self.name.text[..], |_| "") {

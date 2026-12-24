@@ -356,6 +356,19 @@ const FUNCTIONS: &[Function] = &[
     ("ltrim", &[Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Text, Text], Text, Op::Trim(true, false)),
     ("ltrim", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Trim(true, false))),
+    ("make_date", &[Int4; 3], Date, Op::Make(Date)),
+    ("make_interval", &[], Interval, Op::Make(Interval)),
+    ("make_interval", &[Int4], Interval, Op::Make(Interval)),
+    ("make_interval", &[Int4; 2], Interval, Op::Make(Interval)),
+    ("make_interval", &[Int4; 3], Interval, Op::Make(Interval)),
+    ("make_interval", &[Int4; 4], Interval, Op::Make(Interval)),
+    ("make_interval", &[Int4; 5], Interval, Op::Make(Interval)),
+    ("make_interval", &[Int4; 6], Interval, Op::Make(Interval)),
+    ("make_interval", &[Int4, Int4, Int4, Int4, Int4, Int4, Float8], Interval, Op::Make(Interval)),
+    ("make_time", &[Int4, Int4, Float8], TIME, Op::Make(TIME)),
+    ("make_timestamp", &[Int4, Int4, Int4, Int4, Int4, Float8], TIMESTAMP, Op::Make(TIMESTAMP)),
+    ("make_timestamptz", &[Int4, Int4, Int4, Int4, Int4, Float8], TIMESTAMPTZ, Op::Make(TIMESTAMPTZ)),
+    ("make_timestamptz", &[Int4, Int4, Int4, Int4, Int4, Float8, Text], TIMESTAMPTZ, Op::Missing),
     ("md5", &[Text], Text, Op::Md5),
     ("md5", &[Bytea], Text, Op::Md5),
     ("nextval", &[Text], Int8, Op::Count(Ask::Next)),
@@ -458,6 +471,8 @@ const FUNCTIONS: &[Function] = &[
     ("to_regproc", &[Text], Type::Regproc, Op::System(Fact::Number(Type::Regproc))),
     ("to_regrole", &[Text], Type::Regrole, Op::System(Fact::Number(Type::Regrole))),
     ("to_regtype", &[Text], Type::Regtype, Op::System(Fact::Number(Type::Regtype))),
+    ("to_timestamp", &[Float8], TIMESTAMPTZ, Op::Since),
+    ("to_timestamp", &[Text, Text], TIMESTAMPTZ, Op::Missing),
     ("transaction_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("translate", &[Text, Text, Text], Text, Op::Translate),
     ("trunc", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Trunc, NUMERIC)),
@@ -757,6 +772,34 @@ pub fn plain(exp: &mut Exp) {
     }
 }
 
+/// The names that the arguments of `make_interval` have
+const LENGTHS: [&str; 7] = ["years", "months", "weeks", "days", "hours", "mins", "secs"];
+
+/// Puts each argument with a name in its place, and 0 where none is given. Only `make_interval` can have names. They are
+/// refused where PostgreSQL has some too, and that is in few functions.
+fn in_order(call: &Call, args: Vec<Typed>, at: usize) -> Result<Vec<Typed>, Error> {
+    let (name, first, mut shown) = (&call.name.text[..], args.len() - call.names.len(), Vec::new());
+    let is_there = !call.name.is_in("public");
+    let has_names = ["json", "make_", "regexp_"].iter().any(|start| name.starts_with(start));
+    let mut is_known = is_there && name == "make_interval";
+    if is_there && !is_known && (has_names || ["array_sort", "random", "unnest"].contains(&name)) {
+        return Err(Error::unsupported(format!("a name for an argument of {name}")).at(at));
+    }
+    let mut placed: Vec<Typed> = LENGTHS.iter().map(|_| Typed::new(Exp::value(Value::Int(0)), Int4, at)).collect();
+    for (place, arg) in args.into_iter().enumerate() {
+        let own = place.checked_sub(first).map(|named| &call.names[named].text[..]);
+        shown.push(own.map_or(String::new(), |own| format!("{own} => ")) + arg.kind.name());
+        let named = |own| LENGTHS.iter().position(|known| *known == own).filter(|place| *place >= first);
+        let place = own.map_or(Some(place), named).unwrap_or(LENGTHS.len());
+        is_known &= arg.kind == Unknown || widens(arg.kind, if place == 6 { Float8 } else { Int4 });
+        match placed.get_mut(place) {
+            Some(slot) => *slot = arg,
+            None => is_known = false,
+        }
+    }
+    if is_known { Ok(placed) } else { Err(no_call(&format!("{}({})", call.name.shown(), shown.join(", ")), at)) }
+}
+
 fn names(args: &[Typed]) -> String {
     args.iter().map(|arg| arg.kind.name()).collect::<Vec<_>>().join(", ")
 }
@@ -786,7 +829,11 @@ fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
     if let (true, [before, after]) = (is_sign(name), args) {
         return no_operator(Some(before), name, after, at);
     }
-    Error::new("42883", format!("function {name}({}) does not exist", names(args)))
+    no_call(&format!("{name}({})", names(args)), at)
+}
+
+fn no_call(shown: &str, at: usize) -> Error {
+    Error::new("42883", format!("function {shown} does not exist"))
         .hint("No function matches the given name and argument types. You might need to add explicit type casts.")
         .at(at)
 }
@@ -1780,7 +1827,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// A call in FROM. `unnest(a, b)` is one for each array, with a schema in PostgreSQL's messages.
     pub fn calls(&mut self, call: &Call) -> Result<Vec<Typed>, Error> {
         let (Call { name, args, .. }, at) = (call, call.name.at);
-        let is_plain = !call.distinct && call.order.is_empty() && call.filter.is_none();
+        let is_plain = !call.distinct && call.order.is_empty() && call.filter.is_none() && call.names.is_empty();
         if !is_plain || args.len() < 2 || name.shown() != "unnest" {
             let it = self.call(call, at)?;
             return Ok(self.json_columns(it));
@@ -1793,13 +1840,17 @@ impl<'a, 'w> Binder<'a, 'w> {
     pub fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let name = &call.name.text[..];
         let is_there = !call.name.is_in("public");
-        if is_there && is_aggregate(name) {
+        let is_named = !call.names.is_empty();
+        if is_there && !is_named && is_aggregate(name) {
             return self.aggregate(call, at);
         }
-        let it = if is_there && on_json::is_maker(name) {
+        let it = if is_there && !is_named && on_json::is_maker(name) {
             self.json_maker(call, at)?
         } else {
-            let args = self.arguments(call)?;
+            let mut args = self.arguments(call)?;
+            if is_named {
+                args = in_order(call, args, at)?;
+            }
             if !is_there {
                 return Err(no_function(&call.name.shown(), &args, at));
             }

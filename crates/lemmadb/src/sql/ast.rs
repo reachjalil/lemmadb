@@ -717,6 +717,8 @@ impl PartialEq for Arm {
 pub struct Call {
     pub name: Name,
     pub args: Vec<Expr>,
+    /// The names of the last arguments, as in `make_interval(days => 1)`
+    pub names: Vec<Name>,
     /// `count(*)`
     pub star: bool,
     /// `count(DISTINCT x)`
@@ -729,7 +731,7 @@ pub struct Call {
 
 impl Call {
     pub fn new(name: Name, args: Vec<Expr>) -> Call {
-        Call { name, args, star: false, distinct: false, order: Vec::new(), filter: None }
+        Call { name, args, names: Vec::new(), star: false, distinct: false, order: Vec::new(), filter: None }
     }
 }
 

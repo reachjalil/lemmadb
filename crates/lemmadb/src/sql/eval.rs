@@ -21,7 +21,7 @@ use super::types::interval::Interval;
 use super::types::json::{Kept, Node, Part, write};
 use super::types::{
     Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment,
-    number_in, numeric, to_float,
+    number_in, numeric, since_epoch, to_float,
 };
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -166,6 +166,10 @@ pub enum Op {
     Age(Type),
     /// `justify_days`, `justify_hours`, or both
     Justify(bool, bool),
+    /// `make_date` and the others, which put a value of this type together from numbers
+    Make(Type),
+    /// `to_timestamp`, for so many seconds since 1970 began
+    Since,
     Join,
     Ascii,
     Chr,
@@ -483,6 +487,16 @@ impl Op {
             }
             (Op::Age(kind), [Int(to), Int(from)]) => kind.age(*to, *from, style.zone)?.keep(),
             (Op::Justify(days, hours), [it]) => Interval::of(it).justified(days, hours)?.keep(),
+            (Op::Make(kind), _) => {
+                let number = |it: &Value| if let Int(number) = it { *number } else { 0 };
+                let numbers: Vec<i64> = args.iter().map(number).collect();
+                if kind == Type::Interval {
+                    Interval::made(&numbers)?.keep()
+                } else {
+                    kind.fits(Int(kind.made(&numbers, style.zone)?))?
+                }
+            }
+            (Op::Since, [Int(seconds)]) => Int(since_epoch(to_float(*seconds))?),
             (Op::Math(math, kind), [Int(a), more @ ..]) => {
                 on_integers(math, kind, *a, if let [Int(b)] = more { *b } else { 0 })?
             }

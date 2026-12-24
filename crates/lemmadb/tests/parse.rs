@@ -6,6 +6,7 @@ use lemmadb::sql::ast::*;
 use lemmadb::sql::parse::parse;
 use lemmadb::sql::types::Math;
 use lemmadb::{Database, Error, Type};
+use std::collections::HashSet;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -341,6 +342,7 @@ INSERT INTO t DEFAULT VALUES
 INSERT INTO t (a, b) VALUES (1, DEFAULT), (-2, NULL) ON CONFLICT DO NOTHING RETURNING *
 INSERT INTO t AS x (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = x.a + 1 RETURNING x.a
 INSERT INTO t SELECT a FROM u ON CONFLICT (a, b) DO UPDATE SET a = excluded.a, b = DEFAULT WHERE t.a < 5 RETURNING a AS \"select\", t.*
+SELECT make_interval(1, mins => a + 2, \"Secs\" => 1.5)
 UPDATE t AS x SET a = a + 1, b = DEFAULT WHERE x.b IS NULL RETURNING a
 DELETE FROM t AS x WHERE a = $1 RETURNING *
 SELECT * FROM json_to_record($1) AS r (a integer, \"B\" character varying(3)[]), f() AS (c numeric(5,1))
@@ -770,7 +772,13 @@ impl Random {
         let order = if args.is_empty() || self.flag() { vec![] } else { self.some(1, |random| random.order(depth)) };
         // It can't stand behind a word like `current_date`, which has no arguments.
         let filter = if args.is_empty() && !not { None } else { self.maybe(|random| random.expr(depth)) };
-        Box::new(Call { name, distinct: !args.is_empty() && not, star: args.is_empty() && not, args, order, filter })
+        // Only the last arguments can have names, and each has its own.
+        let (mut names, mut seen) = (vec![], HashSet::new());
+        for _ in &args {
+            names.extend(self.maybe(Random::name).filter(|name| seen.insert(name.text.clone())));
+        }
+        let (star, distinct) = (args.is_empty() && not, !args.is_empty() && not);
+        Box::new(Call { name, args, names, star, distinct, order, filter })
     }
 
     /// Some of what a sequence is told, each at most once

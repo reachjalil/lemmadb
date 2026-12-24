@@ -46,7 +46,7 @@ use std::{fmt, mem, str};
 
 pub use float::{Math, from_float, to_float};
 pub use time::{DAY, EPOCH, date_of, days_of, moment};
-pub(crate) use time::{DateOrder, Style};
+pub(crate) use time::{DateOrder, Style, since_epoch};
 pub(crate) use zone::Zone;
 
 /// The types that LemmaDB has. PostgreSQL's other names aren't there, rather than being nearly right.

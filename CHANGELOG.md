@@ -82,11 +82,13 @@ of those before it, from 0.1.0 on.
   `now() - interval '1 day'`, the difference of two timestamps, an interval times a number, `sum` and `avg`, `age`,
   `justify_days`, `justify_hours` and `justify_interval`. A month after 31 January is the last day of February, and a day
   later is the same time on the next day in the session's zone, also if the clocks are changed in between.
-  `generate_series` gives a row for each day, hour or month between two times.
+  `generate_series` gives a row for each day, hour or month between two times, and `make_interval(days => 10)` makes an
+  interval of numbers.
 - **Dates and times in texts**: `20261223`, `20261223T101500Z`, `23 Dec 2026`, `2026-12-23Z`, `23.12.2026`,
   `Wed, 23 Dec 2026 10:15:00 GMT`, `+0100` for a zone, and the words `now`, `today`, `yesterday` and `tomorrow`. They are
   read as PostgreSQL reads them, also in arrays, parameters and defaults.
-- **Times**: `statement_timestamp()`, `clock_timestamp()`, and casts such as `date(added)`. `extract`, `date_part` and
+- **Times**: `statement_timestamp()`, `clock_timestamp()`, `to_timestamp` for the seconds since 1970, `make_date`,
+  `make_time`, `make_timestamp` and `make_timestamptz`, and casts such as `date(added)`. `extract`, `date_part` and
   `date_trunc` know `decade`, `century` and `millennium`, and short names of units such as `mins`.
 - **Errors** about a literal with its type, such as `date '2026-12-23'`, point to the literal. The detail of a key that is
   there already has quotes around a name such as `"time"`, as in PostgreSQL.

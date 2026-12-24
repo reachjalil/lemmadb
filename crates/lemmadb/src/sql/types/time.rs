@@ -4,7 +4,7 @@ use super::date_reader::{Said, read, read_time};
 use super::interval::{Interval, Look, unit_name};
 use super::numeric::{self, Numeric};
 use super::zone::Zone;
-use super::{Math, TIMESTAMPTZ, Type, to_float, trim};
+use super::{Math, TIMESTAMP, TIMESTAMPTZ, Type, float::short, to_float, trim};
 use crate::{Error, Value};
 use std::ops::RangeInclusive;
 
@@ -359,6 +359,59 @@ impl Type {
         // An hour can come twice in a day, and its minutes stay in the one that they are in.
         Ok(if step == DAY { zone.moment(begin) } else { begin - zone.ahead(moment) * SECOND })
     }
+}
+
+/// The day of a year, a month and a day, and how PostgreSQL's errors write it. The year -44 is 44 BC, and none is 0.
+fn day_from(year: i64, month: i64, day: i64) -> Result<(i64, String), Error> {
+    let after = if year < 0 { year + 1 } else { year };
+    let shown = |year: i64| format!("{year}-{month:02}-{day:02}");
+    if year == 0 || !(1..=12).contains(&month) || !(1..=days_in(after, month)).contains(&day) {
+        return Err(Error::new(FIELD, format!("date field value out of range: {}", shown(year))));
+    }
+    let days = days_of(after, month, day);
+    let wrong = || Error::new(FIELD, format!("date out of range: {}", shown(after)));
+    if DATES.contains(&days) { Ok((days, shown(year))) } else { Err(wrong()) }
+}
+
+/// The same for a time of day. The last minute can have 60 seconds.
+fn clock_from(hour: i64, minute: i64, seconds: f64) -> Result<(i64, String), Error> {
+    let shown = format!("{hour}:{minute:02}:{:0>2}", short(seconds));
+    let micros = (seconds * 1e6).round_ties_even();
+    let fits = (0..=24).contains(&hour) && (0..60).contains(&minute) && (0.0..=6e7).contains(&micros);
+    let clock = if fits { (hour * 60 + minute) * 60 * SECOND + micros as i64 } else { -1 };
+    let wrong = || Error::new(FIELD, format!("time field value out of range: {shown}"));
+    if (0..=DAY).contains(&clock) { Ok((clock, shown)) } else { Err(wrong()) }
+}
+
+impl Type {
+    /// `make_date`, `make_time`, `make_timestamp` and `make_timestamptz`, of the numbers that they get
+    pub(crate) fn made(self, numbers: &[i64], session: Zone) -> Result<i64, Error> {
+        Ok(match *numbers {
+            [year, month, day] if self == Type::Date => day_from(year, month, day)?.0,
+            [hour, minute, seconds] => clock_from(hour, minute, to_float(seconds))?.0,
+            [year, month, day, hour, minute, seconds] => {
+                let (days, date) = day_from(year, month, day)?;
+                let (micros, time) = clock_from(hour, minute, to_float(seconds))?;
+                let local = TIMESTAMP.on_day(days, micros, Zone::default());
+                let local = local.map_err(|error| Error::new(FIELD, format!("{}: {date} {time}", error.message)))?;
+                TIMESTAMP.turn(self, local, session)?
+            }
+            _ => return Err(self.out_of_range()),
+        })
+    }
+}
+
+/// `to_timestamp(seconds)`, which counts from the beginning of 1970
+pub(crate) fn since_epoch(seconds: f64) -> Result<i64, Error> {
+    if seconds.is_nan() {
+        return Err(Error::new(FIELD, "timestamp cannot be NaN"));
+    }
+    if seconds.is_infinite() {
+        return Ok(if seconds > 0.0 { i64::MAX } else { i64::MIN });
+    }
+    let micros = ((seconds + (EPOCH * DAY / SECOND) as f64) * 1e6).round_ties_even() as i64;
+    let wrong = || Error::new(FIELD, format!("timestamp out of range: \"{}\"", short(seconds)));
+    if MOMENTS.contains(&micros) { Ok(micros) } else { Err(wrong()) }
 }
 
 /// How long one time of day is after another, or the time that is an interval later or earlier, around midnight and on

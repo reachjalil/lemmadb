@@ -2608,6 +2608,23 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// The name in front of an argument, if there is one. Then all that follow have one.
+    fn argument_name(&mut self, names: &mut Vec<Name>) -> Parsed<()> {
+        let at = self.at();
+        if self.is_sign(1, "=>") || self.is_sign(1, ":=") {
+            let name = self.name()?;
+            self.next += 1;
+            if names.iter().any(|other| other.text == name.text) {
+                let message = format!("argument name \"{}\" used more than once", name.text);
+                return stop(Error::new("42601", message).at(at));
+            }
+            names.push(name);
+        } else if !names.is_empty() {
+            return stop(Error::new("42601", "positional argument cannot follow named argument").at(at));
+        }
+        Ok(())
+    }
+
     fn call(&mut self, name: Name) -> Parsed<Expr> {
         let at = name.at;
         let mut call = Box::new(Call::new(name, Vec::new()));
@@ -2619,7 +2636,7 @@ impl Parser<'_> {
             if !call.distinct {
                 self.eat("all");
             }
-            call.args = self.list(Self::expr)?;
+            call.args = self.list(|parser| parser.argument_name(&mut call.names).and_then(|()| parser.expr()))?;
             if call.args.len() == 1 && call.name.schema.is_none() && self.is("for|from|placing") {
                 match &call.name.text[..] {
                     "substring" => self.span(&mut call.args)?,

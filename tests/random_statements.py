@@ -415,7 +415,8 @@ class Writer:
                          lambda: f"({self.time(depth - 1)} - {self.safe(rng.choice(TIMES[1:]), depth - 1)})",
                          lambda: f"({self.clock(depth - 1)} - {self.clock(depth - 1)})",
                          lambda: f"({self.clock(depth - 1)} {rng.choice(['* 0.5', '/ 3'])})",
-                         lambda: f"age({self.time(depth - 1)}, {self.time(depth - 1)})"],
+                         lambda: f"age({self.time(depth - 1)}, {self.time(depth - 1)})",
+                         lambda: f"make_interval({rng.choice(['days => ', 'months => ', '1, 2, '])}{self.atom('smallint')})"],
             "timestamp(3)": [lambda: f"{self.time(depth - 1)}::{kind}"],
             "timestamptz(0)": [lambda: f"{self.time(depth - 1)}::{kind}"],
         }
@@ -567,7 +568,8 @@ class Writer:
         other = self.column([kind]) if self.some(0.4) else self.rng.choice(["0", "2", self.literal(kind, 0)])
         flat = f"{name} {rng.choice('+-*/%')} {other} {rng.choice('+-*')} {name}"
         ways = [f"{name} {rng.choice('+-*/%')} {other}", f"{name} {rng.choice('/%')} {other}", flat, f"-{name}",
-                f"abs({name})", f"- {name} - {other}", f"CASE WHEN {other} <> 0 THEN {name} / {other} END"]
+                f"abs({name})", f"- {name} - {other}", f"CASE WHEN {other} <> 0 THEN {name} / {other} END",
+                f"date_part('doy', make_timestamp({name}::integer, 2, {rng.randint(1, 29)}, 23, 59, 59.9999995))"]
         text = self.column(["text", "varchar(4)", *PADDED])
         if text and self.some(0.15):
             return rng.choice([f"{text}::integer", f"length(decode({text}, '{rng.choice(ENCODINGS)}'))",
@@ -577,7 +579,8 @@ class Writer:
         if broken and self.some(0.3):
             bounds = rng.choice(["-2, 3", "3, -2", "-2.25, 1.5", "0, 100"])
             return rng.choice([f"{broken}::bigint", f"round({rng.choice([*CURVES, 'asin', 'acos'])}({broken}) * 1000)::text",
-                               f"width_bucket({broken}, {bounds}, {rng.randint(1, 9)})"])
+                               f"width_bucket({broken}, {bounds}, {rng.randint(1, 9)})",
+                               f"date_part('month', to_timestamp({broken}))"])
         exact = self.column(EXACT)
         if exact and self.some(0.3):
             other = self.column(EXACT) if self.some(0.4) else rng.choice([self.literal("numeric", 0), self.decimal()])

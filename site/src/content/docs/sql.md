@@ -627,6 +627,9 @@ A value can be 1,000 levels deep, and a `jsonb` can have 64 MiB. What is larger 
 | `date_trunc` | `date_trunc('month', '2026-12-22 10:20:30.5'::timestamp)` | `2026-12-01 00:00:00` |
 | `age` | `age(date '2026-12-22', date '2024-02-29')` | `2 years 9 mons 22 days` |
 | `justify_days`, `justify_hours`, `justify_interval` | `justify_interval('36 hours')` | `1 day 12:00:00` |
+| `make_interval` | `make_interval(days => 10, secs => 1.5)` | `10 days 00:00:01.5` |
+| `make_date`, `make_time`, `make_timestamp`, `make_timestamptz` | `make_date(2026, 12, 23)` | `2026-12-23` |
+| `to_timestamp`, for the seconds since 1970 | `to_timestamp(1766484923)` | `2025-12-23 10:15:23+00` |
 | `AT TIME ZONE`, `timezone` | `'2026-07-01 12:00:00+00'::timestamptz AT TIME ZONE 'Europe/Oslo'` | `2026-07-01 14:00:00` |
 | `cardinality` | `cardinality(ARRAY[[1, 2], [3, 4]])` | `4` |
 | `array_length` | `array_length(ARRAY[[1, 2, 3], [4, 5, 6]], 2)` | `3` |
