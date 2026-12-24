@@ -16,7 +16,7 @@ use super::compact;
 use super::eval::{Exp, Op, internal, is_null};
 use super::lex::{LONGEST, clip};
 use super::parse::SCHEMAS;
-use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, source};
+use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, sort, source};
 use super::select::Query;
 use super::sequence::{cannot_open, check_counts, not_for};
 use super::types::{Style, Type};
@@ -1122,10 +1122,11 @@ impl Work<'_> {
         let changed = casts.into_iter().map(change).collect::<Result<Vec<_>, _>>()?;
         // PostgreSQL makes the indexes of these columns again. So if a row has two keys that are taken, an error names
         // them last from now on.
-        draft.table.indexes.sort_by_key(|index| {
+        let rank = |index: &Index| {
             let first = changed.iter().position(|at| index.unique && index.columns.contains(at));
             first.map(|first| (!index.is_key, first))
-        });
+        };
+        sort(&mut draft.table.indexes, |one, other| rank(one).cmp(&rank(other)));
         let (mut keys, mut checks) = (Vec::new(), Vec::new());
         for action in actions {
             let Action::Add(part) = action else { continue };

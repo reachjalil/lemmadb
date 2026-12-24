@@ -11,7 +11,7 @@ use super::bind::{
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op, check_size, is_null, is_outer, is_random, is_true, on_integers, size};
 use super::from::{Tables, add, name_of, use_all};
-use super::run::{Row, Work};
+use super::run::{Row, Work, sort};
 use super::sequence::Phase;
 use super::subquery::{Args, Stack};
 use super::system::System;
@@ -1579,7 +1579,7 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
         // is rounded.
         if matches!(aggregate.what, Total::Join | Total::Json | Total::Entries(_)) || aggregate.kind.is_float() {
             let compare = |at: usize, one: &Row, other: &Row| kinds[at].compare(&one[at], &other[at]).cmp(&1);
-            rows.sort_by(|one, other| compare(0, one, other).then_with(|| compare(count - 1, one, other)));
+            sort(&mut rows, |one, other| compare(0, one, other).then_with(|| compare(count - 1, one, other)));
         }
         return total(&Aggregate { distinct: false, ..aggregate.clone() }, &mut rows, 0, limits);
     }

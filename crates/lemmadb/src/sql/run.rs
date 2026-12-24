@@ -20,12 +20,30 @@ use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value};
 use lemmadb_core::lemma_wal::MAX_PAYLOAD;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Instant;
 
 pub type Row = Vec<Value>;
+
+/// Sorts a list as its own `sort_by` does. The compiler makes that one anew for each type and each order, 5 to 20 kB
+/// every time. Here it sorts places, so that it is there once.
+pub fn sort<T>(list: &mut Vec<T>, order: impl Fn(&T, &T) -> Ordering) {
+    let mut places: Vec<usize> = (0..list.len()).collect();
+    let by_place: &dyn Fn(&usize, &usize) -> Ordering = &|one, other| order(&list[*one], &list[*other]);
+    places.sort_by(by_place);
+    let mut old: Vec<Option<T>> = std::mem::take(list).into_iter().map(Some).collect();
+    list.extend(places.into_iter().filter_map(|place| old[place].take()));
+}
+
+/// Puts values for columns into the order of the table, in which most statements have them already.
+fn in_order(fills: &mut Vec<(usize, Exp)>) {
+    if !fills.is_sorted_by_key(|(column, _)| *column) {
+        sort(fills, |(one, _), (other, _)| one.cmp(other));
+    }
+}
 
 /// A transaction of the engine, and what its session has to know about it.
 #[derive(Clone)]
@@ -673,13 +691,13 @@ impl<'a> Work<'a> {
         for column in (0..table.columns.len()).filter(|column| !targets.contains(column)) {
             fills.push((column, self.default(table, column)?));
         }
-        fills.sort_by_key(|(column, _)| *column);
+        in_order(&mut fills);
         if let Supply::Values(sets) = &mut rows
             && let [only] = &mut sets[..]
         {
             // Of several rows PostgreSQL makes a list first, which has the order of the text.
             only.append(&mut fills);
-            only.sort_by_key(|(column, _)| *column);
+            in_order(only);
         }
         let conflict =
             insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, alias, conflict)).transpose()?;
@@ -777,7 +795,7 @@ impl<'a> Work<'a> {
             };
             all.push((column, fill));
         }
-        all.sort_by_key(|(column, _)| *column);
+        in_order(&mut all);
         Ok(all)
     }
 
