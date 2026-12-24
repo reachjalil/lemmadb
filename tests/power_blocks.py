@@ -188,8 +188,9 @@ ROWS = """SELECT CASE WHEN note = repeat(id || ' ', size) AND is_last = (id % 3 
           UNION ALL SELECT 12 FROM pg_class WHERE relname = 'i' UNION ALL SELECT 14"""
 CHANGES = [({6: [{12}]}, "CREATE INDEX IF NOT EXISTS i ON t (size)"), ({6: [{12}]}, "VACUUM"),
            ({6: [set()]}, "DROP INDEX i")]
-# This makes the log 66 MB longer and leaves nothing, so LemmaDB writes a new one by itself.
-LONG = {0: [set()]}, "INSERT INTO t VALUES (16, 22000000, repeat('16 ', 22000000), false); DELETE FROM t WHERE id = 16"
+# These make the log 66 MB longer, and then 2 MB more, and leave nothing. So LemmaDB writes a new one by itself.
+LONG = [({0: [set()]}, f"INSERT INTO t VALUES (16, {size}, repeat('16 ', {size}), false); DELETE FROM t WHERE id = 16")
+        for size in (22_000_000, 700_000)]
 
 
 def by_session(rows):
@@ -259,7 +260,7 @@ def databases(server, found):
 
 
 # Each history: what the fifth session says. The last one is that of `databases`.
-HISTORIES = {"rows": [], "rewrites": CHANGES * 3, "long": [LONG], "databases": None}
+HISTORIES = {"rows": [], "rewrites": CHANGES * 3, "long": LONG, "databases": None}
 
 
 def start(disk, program, history, sectors, can_be):
