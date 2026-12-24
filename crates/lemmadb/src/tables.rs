@@ -34,7 +34,7 @@ pub struct Lock {
     /// The session's transaction of now, or a number that no transaction has if it has none
     who: u64,
     /// Whether the session keeps it until it gives it back. It can have another one that goes with its transaction.
-    stays: bool,
+    pub stays: bool,
     holds: bool,
     /// How often the session has to give it back
     times: u64,
@@ -122,9 +122,10 @@ impl Tables {
         !self.locks.iter().any(|lock| lock.number == number && lock.holds && lock.session != session)
     }
 
-    /// Gives back a lock that stays, once, and says whether somebody can go on now. `None` if the session doesn't have it.
-    pub fn unlock(&mut self, number: i64, session: u64) -> Option<bool> {
-        let is_it = |lock: &Lock| (lock.number, lock.session, lock.stays) == (number, session, true);
+    /// Gives back a lock that a session has or waits for, once, and says whether somebody can go on now. `None` if it
+    /// has none.
+    pub fn unlock(&mut self, number: i64, session: u64, stays: bool) -> Option<bool> {
+        let is_it = |lock: &Lock| (lock.number, lock.session, lock.stays) == (number, session, stays);
         let at = self.locks.iter().position(is_it)?;
         self.locks[at].times -= 1;
         if self.locks[at].times > 0 {
@@ -134,10 +135,10 @@ impl Tables {
         Some(self.hand_on())
     }
 
-    /// Gives back all locks of a session that stay, or those that its transaction has asked for since it had so many. It
-    /// doesn't wait for one any more either. The result is whether somebody can go on now.
+    /// Gives back all locks of a session that stay, or those that its transaction has asked for since it had so many.
+    /// The result is whether somebody can go on now.
     pub fn unlock_all(&mut self, session: u64, stays: bool, since: u64) -> bool {
-        self.locks.retain(|lock| lock.session != session || lock.holds && (lock.stays != stays || lock.place < since));
+        self.locks.retain(|lock| lock.session != session || lock.stays != stays || lock.place < since);
         self.hand_on()
     }
 
@@ -333,14 +334,14 @@ mod tests {
         assert!(!waits_for(&mut tables, 1, 7, false, 2) && !tables.is_free(7, 2) && tables.is_free(7, 1));
         assert!(waits_for(&mut tables, 2, 7, true, 0) && waits_for(&mut tables, 3, 7, false, 0));
         // It was taken twice, and the one of the transaction is still there after that.
-        assert_eq!([(); 3].map(|()| tables.unlock(7, 1)), [Some(false), Some(false), None]);
+        assert_eq!([(); 3].map(|()| tables.unlock(7, 1, true)), [Some(false), Some(false), None]);
         assert!(tables.waits(!2) && tables.unlock_all(1, false, 2));
         assert!(!tables.waits(!2) && tables.waits(!3));
         // Whoever gives up doesn't stand in the way of the next one.
         assert!(!tables.unlock_all(3, false, 0));
         assert!(waits_for(&mut tables, 1, 7, false, 0));
         assert!(tables.unlock_all(2, true, 0));
-        assert!(!tables.waits(!1) && tables.unlock(7, 1).is_none());
+        assert!(!tables.waits(!1) && tables.unlock(7, 1, true).is_none());
         tables.unlock_all(1, false, 1);
         assert!(!tables.is_free(7, 2), "it is from before");
         tables.unlock_all(1, false, 0);

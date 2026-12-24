@@ -99,7 +99,7 @@ impl Work<'_> {
                 Value::Flag(self.turn.try_lock(lock)?)
             }
             Hold::Leave => {
-                let is_held = self.turn.unlock(number, session);
+                let is_held = self.turn.unlock(number, session, true);
                 self.locks.missed.update(|missed| missed + usize::from(!is_held));
                 Value::Flag(is_held)
             }
@@ -121,7 +121,6 @@ impl Connection {
         let (mut turn, xid) = (store.enter()?, self.transaction.as_ref().map(|transaction| transaction.xid));
         for (number, stays) in wanted {
             let lock = Lock::new(number, stays, session, xid, self.locks);
-            // An error takes the transaction back, which then doesn't wait for this one any more either.
             self.locks += 1;
             turn.lock(lock, &self.limits)?;
         }

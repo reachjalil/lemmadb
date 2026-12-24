@@ -904,8 +904,14 @@ impl Turn<'_> {
 
     /// Takes an advisory lock, and waits as long as another session has it.
     pub fn lock(&mut self, lock: Lock, limits: &Limits) -> Result<(), Error> {
+        let (number, session, stays) = (lock.number, lock.session, lock.stays);
         let who = self.tables().lock(lock)?;
-        self.give_way(who, limits, &mut None)
+        let result = self.give_way(who, limits, &mut None);
+        if result.is_err() {
+            // In a later turn it could be there already, and then a lock that stays would stay after an error.
+            self.unlock(number, session, stays);
+        }
+        result
     }
 
     /// Takes an advisory lock if no other session has it, and says whether it did.
@@ -918,9 +924,9 @@ impl Turn<'_> {
         Ok(is_free)
     }
 
-    /// Gives back a lock that a session keeps, once. `false` if it doesn't have it.
-    pub fn unlock(&self, number: i64, session: u64) -> bool {
-        let is_wanted = self.tables().unlock(number, session);
+    /// Gives back a lock once. `false` if the session doesn't have it.
+    pub fn unlock(&self, number: i64, session: u64, stays: bool) -> bool {
+        let is_wanted = self.tables().unlock(number, session, stays);
         self.tell_freed(is_wanted == Some(true));
         is_wanted.is_some()
     }
@@ -2051,6 +2057,22 @@ mod tests {
         assert_eq!(numbers(store.enter().unwrap().db()), [1], "the gate has to stay shut");
         disk.hold(false);
         assert_eq!((soon(&writer), soon(&shorter), soon(&alone), soon(&late)), (Ok(()), Ok(true), Ok(()), Ok(())));
+    }
+
+    /// Also not if whoever has it gives it back before the session's next turn, in which that ends its transaction.
+    #[test]
+    fn a_session_does_not_get_an_advisory_lock_after_its_error() {
+        let store = open(&Shared::default());
+        let mut turn = store.enter().unwrap();
+        let mut limits = Limits::default();
+        limits.start(None, Some(Duration::from_millis(1)));
+        for stays in [true, false] {
+            let lock = |session| Lock::new(7, stays, session, None, 0);
+            assert!(turn.try_lock(lock(1)).unwrap());
+            assert_eq!(turn.lock(lock(2), &limits).unwrap_err().code, "55P03");
+            assert!(turn.unlock(7, 1, stays));
+            assert!(turn.try_lock(lock(3)).unwrap() && turn.unlock(7, 3, stays));
+        }
     }
 
     #[test]
