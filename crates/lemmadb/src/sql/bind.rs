@@ -1597,6 +1597,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             let both = self.convert_all([left, right], kind)?;
             return Ok(Typed::call(Op::Json(json::Act::Contains, kind), both, Bool, at));
         }
+        check_compared(kind.each(), EQUALITY)?;
         let both = vec![self.comparable(left, kind)?, self.comparable(right, kind)?];
         let act = if how == Binary::Overlaps { Act::Overlaps } else { Act::Contains };
         Ok(Typed::act(act, kind.each(), both, Bool, at))
@@ -2025,6 +2026,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         let entry = self.same_type(entries, name).map_err(|_| no_function(shown, &args, at))?.1.plain();
         if entry.element().is_some() {
             return Err(no_array(entry));
+        }
+        if matches!(act, Act::Position | Act::Positions | Act::Remove | Act::Replace) {
+            check_compared(entry, EQUALITY)?;
         }
         let args = args.into_iter().zip(*wanted).map(|(arg, slot)| Ok(self.convert(arg, kind_of(slot, entry))?.exp));
         let made = Typed::act(*act, entry, args.collect::<Result<_, Error>>()?, kind_of(result, entry), at);

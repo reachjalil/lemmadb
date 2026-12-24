@@ -89,3 +89,11 @@ SELECT cardinality, array_length FROM (SELECT 1 AS cardinality, 2 AS array_lengt
 CREATE TABLE sized (tags text[] DEFAULT string_to_array('a,b', ',') CHECK (cardinality(tags) < 3));
 INSERT INTO sized VALUES (DEFAULT) RETURNING tags;
 INSERT INTO sized VALUES ('{a,b,c}');
+
+-- Nothing compares a json.
+SELECT '{1}'::json[] && '{1}'::json[];
+SELECT '{1}'::json[] @> '{1}'::json[];
+SELECT array_position('{1}'::json[], '1'::json);
+SELECT array_positions('{1}'::json[], '1'::json);
+SELECT array_remove('{1}'::json[], '1'::json);
+SELECT array_replace('{1}'::json[], '1'::json, '2'::json);

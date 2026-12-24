@@ -350,3 +350,16 @@ DETAIL:  Failing row contains ({a,b,c}).
 SCHEMA NAME:  public
 TABLE NAME:  sized
 CONSTRAINT NAME:  sized_tags_check
+-- Nothing compares a json.
+SELECT '{1}'::json[] && '{1}'::json[];
+ERROR:  42883: could not identify an equality operator for type json
+SELECT '{1}'::json[] @> '{1}'::json[];
+ERROR:  42883: could not identify an equality operator for type json
+SELECT array_position('{1}'::json[], '1'::json);
+ERROR:  42883: could not identify an equality operator for type json
+SELECT array_positions('{1}'::json[], '1'::json);
+ERROR:  42883: could not identify an equality operator for type json
+SELECT array_remove('{1}'::json[], '1'::json);
+ERROR:  42883: could not identify an equality operator for type json
+SELECT array_replace('{1}'::json[], '1'::json, '2'::json);
+ERROR:  42883: could not identify an equality operator for type json
