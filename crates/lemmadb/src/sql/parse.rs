@@ -43,7 +43,7 @@ pub(super) const COLLATE: u8 = 12;
 pub(super) const SIGN: u8 = 13;
 pub(super) const CAST: u8 = 14;
 
-static OPERATORS: [(&str, Binary, u8); 36] = [
+static OPERATORS: [(&str, Binary, u8); 40] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -61,6 +61,10 @@ static OPERATORS: [(&str, Binary, u8); 36] = [
     ("!~", Binary::Match(true, false), OTHER),
     ("~*", Binary::Match(false, true), OTHER),
     ("!~*", Binary::Match(true, true), OTHER),
+    ("~~", Binary::Like(false, false), OTHER),
+    ("!~~", Binary::Like(true, false), OTHER),
+    ("~~*", Binary::Like(false, true), OTHER),
+    ("!~~*", Binary::Like(true, true), OTHER),
     ("&", Binary::Math(Math::And), OTHER),
     ("|", Binary::Math(Math::Or), OTHER),
     ("#", Binary::Math(Math::Xor), OTHER),
@@ -1986,8 +1990,7 @@ impl Parser<'_> {
                 return Err(self.unexpected());
             }
             left = self.operator(left, level)?;
-            let open =
-                matches!(left.node, Node::Binary(..) | Node::Between(..) | Node::Like(..) | Node::IsDistinct(..));
+            let open = matches!(left.node, Node::Binary(..) | Node::Between(..) | Node::IsDistinct(..));
             once = if open && (IS..=MATCH).contains(&level) { level } else { 0 };
         }
     }
@@ -2008,22 +2011,17 @@ impl Parser<'_> {
 
     /// How tightly the operator that comes next binds, or 0 if there is none
     fn level(&self) -> Parsed<u8> {
-        let (word, size) = self.sign();
-        let is_like = word.kind == Kind::Sign && matches!(&word.text[..], "~~" | "~~*" | "!~~" | "!~~*");
-        match self.next_operator() {
+        if let Some(entry) = self.next_operator() {
             // In the long form, all of them bind alike.
-            Some(entry) if size == 1 => return Ok(entry.2),
-            None if !is_like => {}
-            _ => return Ok(OTHER),
+            return Ok(if self.sign().1 == 1 { entry.2 } else { OTHER });
         }
         self.without("operator (|overlaps|similar to|not similar to")?;
-        let others = "::|collate|at time zone|at local|~~|~~*|!~~|!~~*|is|isnull|notnull|between|in|like|ilike|\
+        let others = "::|collate|at time zone|at local|is|isnull|notnull|between|in|like|ilike|\
             not between|not in|not like|not ilike";
         Ok(match self.phrase(others) {
             Some("::") => CAST,
             Some("collate") => COLLATE,
             Some("at time zone" | "at local") => ZONE,
-            Some("~~" | "~~*" | "!~~" | "!~~*") => OTHER,
             Some("is" | "isnull" | "notnull") => IS,
             Some(_) => MATCH,
             None => 0,
@@ -2039,7 +2037,6 @@ impl Parser<'_> {
             CAST => self.cast_behind(left),
             ZONE => self.zone_behind(left),
             COLLATE => self.collate(left),
-            OTHER if self.next_operator().is_none() => self.like_sign(left),
             _ => self.binary(left, level),
         }
     }
@@ -2184,16 +2181,7 @@ impl Parser<'_> {
             let args = vec![pattern, self.operators(MATCH + 1)?];
             pattern = self.function(Name::special("like_escape", at), args)?;
         }
-        Ok(Node::Like(left, Box::new(pattern), not, any_case))
-    }
-
-    /// `a ~~ b`, which is `a LIKE b` as a dump has it. With a `!` it is NOT LIKE, and with a `*` it is ILIKE.
-    fn like_sign(&mut self, left: Expr) -> Parsed<Expr> {
-        let (at, (word, size)) = (self.at(), self.sign());
-        let (not, any_case) = (word.text.starts_with('!'), word.text.ends_with('*'));
-        self.next += size;
-        let pattern = Box::new(self.operators(OTHER + 1)?);
-        self.node(at, Node::Like(Box::new(left), pattern, not, any_case))
+        Ok(Node::Binary(Binary::Like(not, any_case), left, Box::new(pattern)))
     }
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.

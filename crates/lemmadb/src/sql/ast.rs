@@ -597,7 +597,7 @@ impl Expr {
             Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
             Node::Cast(one, _) | Node::InQuery(one, ..) | Node::Collate(one, _) => vec![one],
             Node::Binary(_, one, two) | Node::IsDistinct(one, two, _) => vec![one, two],
-            Node::Like(one, two, ..) | Node::Any(_, one, two, _) => vec![one, two],
+            Node::Any(_, one, two, _) => vec![one, two],
             Node::Between(one, two, three, _) => vec![one, two, three],
             Node::In(one, list, _) => iter::once(&mut **one).chain(list).collect(),
             Node::Case(operand, arms, otherwise) => {
@@ -663,8 +663,6 @@ pub enum Node {
     In(Box<Expr>, Vec<Expr>, bool),
     /// `x BETWEEN low AND high`, or NOT if the flag is set
     Between(Box<Expr>, Box<Expr>, Box<Expr>, bool),
-    /// `LIKE`, with NOT if the first flag is set, and `ILIKE` if the second is
-    Like(Box<Expr>, Box<Expr>, bool, bool),
     /// `CASE operand WHEN .. THEN .. ELSE .. END`
     Case(Option<Box<Expr>>, Vec<Arm>, Option<Box<Expr>>),
     Cast(Box<Expr>, Type),
@@ -749,6 +747,8 @@ pub enum Binary {
     Overlaps,
     /// `~`, with a `!` in front if the first flag is set, and with a `*` behind it if the second one is
     Match(bool, bool),
+    /// `LIKE`, with NOT if the first flag is set, and `ILIKE` if the second one is. As a sign it is `~~`, like `Match`.
+    Like(bool, bool),
     /// `->` and all others that only JSON has
     Json(json::Act),
     /// `+`, `&` and all others that calculate

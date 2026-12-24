@@ -485,11 +485,12 @@ impl Display for Operand<'_> {
 
 fn level(expr: &Expr) -> u8 {
     match &expr.node {
+        Node::Binary(Binary::Like(..), ..) => MATCH,
         Node::Binary(operator, ..) | Node::Any(operator, ..) => operator.written().1,
         Node::Prefix(Math::Not, _) => OTHER,
         Node::Not(_) => NOT,
         Node::IsNull(..) | Node::IsBool(..) | Node::IsDistinct(..) => IS,
-        Node::In(..) | Node::InQuery(..) | Node::Between(..) | Node::Like(..) => MATCH,
+        Node::In(..) | Node::InQuery(..) | Node::Between(..) => MATCH,
         Node::Prefix(..) | Node::Int(..0) => SIGN,
         Node::Decimal(number) if number.starts_with('-') => SIGN,
         Node::Collate(..) => COLLATE,
@@ -525,7 +526,7 @@ impl Display for Expr {
             }
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
             Node::Collate(inner, name) => write!(out, "{} COLLATE {name}", Operand(inner, COLLATE)),
-            Node::Binary(operator, left, right) => {
+            Node::Binary(operator, left, right) if !matches!(operator, Binary::Like(..)) => {
                 let (text, level) = operator.written();
                 let (before, behind) = match level {
                     OR | AND if terms(self, *operator).is_some() => (level, level),
@@ -590,7 +591,8 @@ impl Expr {
             Node::Between(inner, low, high, not) => {
                 write!(out, "{} {}BETWEEN {} AND {}", part(inner), or_not(not), part(low), part(high))
             }
-            Node::Like(inner, pattern, not, any_case) => {
+            // Not as a sign, since earlier versions read a check that has one of these words.
+            Node::Binary(Binary::Like(not, any_case), inner, pattern) => {
                 let word = if *any_case { "ILIKE" } else { "LIKE" };
                 write!(out, "{} {}{word} {}", part(inner), or_not(not), part(pattern))
             }

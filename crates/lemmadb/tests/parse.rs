@@ -6,6 +6,7 @@ use lemmadb::sql::ast::*;
 use lemmadb::sql::parse::parse;
 use lemmadb::sql::types::Math;
 use lemmadb::{Database, Error, Type};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[track_caller]
@@ -722,7 +723,8 @@ impl Random {
                 [Expr { node: Node::Query(query), .. }] => Node::InQuery(one, query.clone(), not),
                 all => Node::In(one, all.to_vec(), not),
             },
-            12 => self.one_of(&[Node::Between(one.clone(), two.clone(), three, not), Node::Like(one, two, not, flag)]),
+            12 if flag => Node::Between(one, two, three, not),
+            12 => Node::Binary(Binary::Like(not, self.flag()), one, two),
             13 => {
                 let arms = self.some(1, |random| Arm { test: random.expr(depth), value: random.expr(depth), at: 0 });
                 Node::Case(flag.then_some(one), arms, not.then_some(two))
@@ -1114,6 +1116,28 @@ impl Random {
             _ => self.change(),
         }
     }
+}
+
+/// Nothing stops a parser that goes round in a circle, no time limit and no client that leaves.
+#[test]
+fn the_parser_ends_whatever_is_in_quotes() {
+    let mut texts = Vec::new();
+    for seed in 0..20 {
+        let mut random = Random(seed);
+        let sql = random.statement().to_string().to_lowercase();
+        let words: Vec<&str> = sql.split(' ').collect();
+        for _ in 0..30 {
+            let (at, quote) = (random.below(words.len()), random.one_of(&["'", "\""]));
+            texts.push([&words[..at], &[&format!("{quote}{}{quote}", words[at])], &words[at + 1..]].concat().join(" "));
+        }
+    }
+    let work = thread::spawn(move || texts.iter().for_each(|sql| drop(parse(sql))));
+    let start = Instant::now();
+    while !work.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        thread::sleep(Duration::from_millis(5));
+    }
+    work.join().unwrap();
 }
 
 #[test]

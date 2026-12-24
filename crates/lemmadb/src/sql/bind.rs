@@ -1133,9 +1133,6 @@ impl<'a, 'w> Binder<'a, 'w> {
                 truth(self.work.subquery(query.without_items(), args, Asks::Exists, select))
             }
             Node::Between(inner, low, high, not) => truth(self.between([inner, low, high], *not, at)?),
-            Node::Like(inner, pattern, not, any_case) => {
-                unless(*not, self.like([inner, pattern], *not, *any_case, at)?)
-            }
             _ => unreachable!(),
         }
     }
@@ -1166,18 +1163,6 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(Error::new("42804", message).at(at));
         }
         self.settled(it)
-    }
-
-    fn like(&mut self, [text, pattern]: [&Expr; 2], not: bool, any_case: bool, at: usize) -> Result<Exp, Error> {
-        let args = vec![self.expr(text)?, self.expr(pattern)?];
-        let operator = [["~~", "~~*"], ["!~~", "!~~*"]][not as usize][any_case as usize];
-        // The blanks at the end of a char(n) count here, but not those of a pattern.
-        let mut ways = [Text, Char(None)].map(|kind| (vec![kind, Text], Bool, Op::Like(any_case))).to_vec();
-        if !any_case {
-            ways.push((vec![Bytea; 2], Bool, Op::Bytes(&Op::Like(false))));
-        }
-        let (args, (.., op)) = self.choose(ways, operator, args, at)?;
-        Ok(Exp::Call(op, args))
     }
 
     /// Settles the names of a subquery, and says what it gets from the rows here.
@@ -1426,11 +1411,17 @@ impl<'a, 'w> Binder<'a, 'w> {
         let sign = how.written().0;
         match how {
             Binary::Concat => self.join(left, right, at),
-            Binary::Match(not, any_case) => {
-                let ways = [Text, Char(None)].map(|kind| (vec![kind, Text], Bool, Op::Like(any_case)));
-                let (mut args, (.., op)) = self.choose(ways.to_vec(), sign, vec![left, right], at)?;
-                let pattern = args.pop().map(|pattern| Exp::Call(Op::Simple, vec![pattern]).known());
-                args.extend(pattern);
+            Binary::Like(not, any_case) | Binary::Match(not, any_case) => {
+                // The blanks at the end of a char(n) count here, but not those of a pattern.
+                let mut ways = [Text, Char(None)].map(|kind| (vec![kind, Text], Bool, Op::Like(any_case))).to_vec();
+                if how == Binary::Like(not, false) {
+                    ways.push((vec![Bytea; 2], Bool, Op::Bytes(&Op::Like(false))));
+                }
+                let (mut args, (.., op)) = self.choose(ways, sign, vec![left, right], at)?;
+                if let Binary::Match(..) = how {
+                    let pattern = args.pop().map(|pattern| Exp::Call(Op::Simple, vec![pattern]).known());
+                    args.extend(pattern);
+                }
                 let exp = Exp::Call(op, args);
                 Ok(Typed::new(if not { Exp::Call(Op::Not, vec![exp]) } else { exp }, Bool, at))
             }
@@ -2266,7 +2257,6 @@ pub fn start(expr: &Expr) -> usize {
         | Node::InQuery(left, ..)
         | Node::Any(_, left, ..)
         | Node::Between(left, ..)
-        | Node::Like(left, ..)
         | Node::At(left, _)
         | Node::Collate(left, _)
         | Node::Cast(left, _) => expr.at.min(start(left)),
