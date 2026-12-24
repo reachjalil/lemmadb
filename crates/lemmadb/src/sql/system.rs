@@ -183,7 +183,12 @@ fn is_same(name: &Name, own: &str) -> bool {
 
 /// The table of the catalog that a query means
 pub fn system(name: &Name) -> Option<&'static System> {
-    SYSTEMS.0.iter().find(|system| is_same(name, system.name))
+    // Every run of a query asks this about each of its tables, and nearly all of them belong to the user.
+    let is_possible = match name.schema.as_deref() {
+        None | Some("pg_catalog") => name.text.starts_with("pg_"),
+        Some(schema) => schema == "information_schema",
+    };
+    SYSTEMS.0.iter().find(|system| is_possible && is_same(name, system.name))
 }
 
 /// Whether PostgreSQL has this one in its catalog and LemmaDB doesn't
