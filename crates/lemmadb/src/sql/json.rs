@@ -2,13 +2,13 @@
 
 use super::eval::{check_size, internal};
 use super::types::array::Array;
-use super::types::json::{Entries, Kept, Node, Part, find, made, place_in, place_of, quote, without_nulls};
+use super::types::json::{Kept, Node, Part, count, find, made, place_in, place_of, quote, without_nulls};
 use super::types::{Style, Type, check_text};
 use crate::store::Limits;
 use crate::{Error, Value};
-use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::slice;
+use std::{iter, slice};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
@@ -149,7 +149,8 @@ impl Act {
     fn on_whole(self, kind: Type, it: Part, more: &[Value], limits: &Limits) -> Result<Value, Error> {
         Ok(match (self, it) {
             (Act::Sort, _) => Value::Text(it.sort().into()),
-            (Act::Length, _) if it.sort() == "array" => Value::Int(it.count()? as i64),
+            (Act::Length, Part::Text(text)) if it.sort() == "array" => Value::Int(count(text)? as i64),
+            (Act::Length, Part::Kept(mut it)) if it.is_array() => Value::Int(it.enter() as i64),
             (Act::Length, _) if it.sort() == "object" => return Err(wrong("cannot get array length of a non-array")),
             (Act::Length, _) => return Err(wrong("cannot get array length of a scalar")),
             (Act::Strip, Part::Text(text)) => {
@@ -245,24 +246,23 @@ impl Act {
                 limits.check()?;
                 Value::Flag(is_there)
             }
-            (Act::Join, [Value::Text(other)]) => joined(it, Part::of(Type::Jsonb, other)?)?,
+            (Act::Join, [Value::Text(other)]) => joined(kept, Kept::of(other))?,
             (Act::Remove | Act::RemoveSome, _) if is_scalar(it) => return Err(wrong("cannot delete from scalar")),
             (Act::Remove, [Value::Int(_)]) if it.sort() == "object" => {
                 return Err(wrong("cannot delete from object using integer index"));
             }
             (Act::Remove, [Value::Int(place)]) => {
-                let mut entries = it.entries(true)?;
-                place_in(entries.len(), *place).map(|place| entries.remove(place));
-                made(entries, false)?
+                let gone = place_in({ kept }.enter(), *place);
+                made(false, kept.each().enumerate().filter(|(at, _)| Some(*at) != gone).map(|(_, entry)| entry))?
             }
-            (Act::Remove, [Value::Text(key)]) => without(it, slice::from_ref(key))?,
-            (Act::RemoveSome, [keys]) => without(it, &texts(keys))?,
-            (Act::RemoveAt, [path]) => changed(it, path, Change::Remove, limits)?,
+            (Act::Remove, [Value::Text(key)]) => without(kept, slice::from_ref(key))?,
+            (Act::RemoveSome, [keys]) => without(kept, &texts(keys))?,
+            (Act::RemoveAt, [path]) => changed(kept, path, Change::Remove)?,
             (Act::Set, [path, Value::Text(new), flag @ ..]) => {
-                changed(it, path, Change::Set(Kept::of(new), !matches!(flag, [Value::Flag(false)])), limits)?
+                changed(kept, path, Change::Set(Kept::of(new), !matches!(flag, [Value::Flag(false)])))?
             }
             (Act::Insert, [path, Value::Text(new), flag @ ..]) => {
-                changed(it, path, Change::Insert(Kept::of(new), matches!(flag, [Value::Flag(true)])), limits)?
+                changed(kept, path, Change::Insert(Kept::of(new), matches!(flag, [Value::Flag(true)])))?
             }
             _ => return Err(internal("JSON got other arguments")),
         })
@@ -281,129 +281,109 @@ enum Change<'a> {
 
 /// Whether a `jsonb` has this key, or this text among its entries, or is this text
 fn has(it: Kept, key: &[u8]) -> bool {
-    let is_array = it.is_array();
-    it.string() == Some(key)
-        || it.each().any(|(own, entry)| if is_array { entry.string() == Some(key) } else { own == key })
+    let mut rest = it;
+    match rest.step() {
+        Some(Node::Object(count)) => rest.seek_key(key, count),
+        Some(Node::Array(_)) => it.each().any(|(_, entry)| entry.string() == Some(key)),
+        node => node == Some(Node::String(key)),
+    }
 }
 
 /// An object without these keys, or an array without these texts
-fn without(it: Part, keys: &[Vec<u8>]) -> Result<Value, Error> {
-    let is_object = it.sort() == "object";
+fn without(it: Kept, keys: &[Vec<u8>]) -> Result<Value, Error> {
+    let is_object = !it.is_array();
     let keys: HashSet<&[u8]> = keys.iter().map(|key| &key[..]).collect();
-    let mut entries = it.entries(true)?;
-    entries.retain(|(key, value)| {
-        let own = if is_object { Some(&key[..]) } else { value.string() };
+    let stays = |(key, value): &(_, Kept)| {
+        let own = if is_object { Some(*key) } else { value.string() };
         own.is_none_or(|own| !keys.contains(own))
-    });
-    made(entries, is_object)
+    };
+    made(is_object, it.each().filter(stays))
 }
 
-/// The same value with a change at a path. Each level of it can be as large as the whole.
-fn changed(it: Part, path: &Value, change: Change, limits: &Limits) -> Result<Value, Error> {
+/// The same value with a change at a path. No array and no object says how large it is, so only the last one on the path
+/// changes, and all around it stays.
+fn changed(it: Kept, path: &Value, change: Change) -> Result<Value, Error> {
     let path = Array::of(path);
     if path.bounds.len() > 1 {
         return Err(Error::new("2202E", "wrong number of array subscripts"));
     }
-    if is_scalar(it) {
+    if is_scalar(Part::Kept(it)) {
         let what = if matches!(change, Change::Remove) { "delete" } else { "set" };
         return Err(wrong(&format!("cannot {what} path in scalar")));
     }
     let adds = matches!(change, Change::Set(_, true) | Change::Insert(..));
-    if !adds && it.entries(true)?.is_empty() {
+    if !adds && { it }.enter() == 0 {
         return Ok(it.keep());
     }
-    // What the path leads through, and which entry of each one it takes
-    let mut outer = Vec::new();
-    let mut next = it;
+    // What comes from the place on that the path has reached
+    let mut rest = it;
     for (step, level) in path.entries.iter().zip(1..) {
-        limits.check()?;
         let Value::Text(step) = step else {
             return Err(Error::new("22004", format!("path element at position {level} is null")));
         };
-        if is_scalar(next) {
-            break;
+        let outer = rest;
+        let (is_object, count, is_there) = match rest.step() {
+            Some(Node::Object(count)) => (true, count, rest.seek_key(step, count)),
+            Some(Node::Array(count)) => (false, count, rest.seek_place(place_at(step, level)?, count)),
+            _ => break,
+        };
+        let entry = rest;
+        if is_object && is_there {
+            rest.step();
         }
-        let (is_object, entries) = (next.sort() == "object", next.entries(true)?);
-        let found = place_at(&entries, is_object, step, level)?;
         if level < path.entries.len() {
-            let Ok(place) = found else { break };
-            next = entries[place].1;
-            outer.push((entries, is_object, place));
-            continue;
+            if is_there { continue } else { break }
         }
-        let Some(entries) = change.done(entries, is_object, step, found)? else { break };
-        let mut inner = made(entries, is_object)?;
-        while let Some((entries, is_object, place)) = outer.pop() {
-            limits.check()?;
-            let Value::Text(kept) = &inner else { break };
-            let mut entries: Entries = entries;
-            entries[place].1 = Part::Kept(Kept::of(kept));
-            inner = made(entries, is_object)?;
+        let mut behind = rest;
+        if is_there {
+            behind.take();
         }
-        return Ok(inner);
+        let (places, new, count) = match change {
+            Change::Remove if is_there => ([entry, behind], None, count - 1),
+            Change::Set(new, _) if is_there => ([rest, behind], Some(new), count),
+            Change::Insert(..) if is_there && is_object => {
+                let hint = "Try using the function jsonb_set to replace key value.";
+                return Err(wrong("cannot replace existing key").hint(hint));
+            }
+            Change::Insert(new, true) => ([behind; 2], Some(new), count + 1),
+            Change::Insert(new, false) | Change::Set(new, true) => ([entry; 2], Some(new), count + 1),
+            Change::Remove | Change::Set(..) => break,
+        };
+        let key = (is_object && !is_there).then_some(&step[..]);
+        return it.splice(places, key, new, outer, level, count);
     }
     Ok(it.keep())
 }
 
-/// The place that a step of a path names, or as an error the one where something new would go
-fn place_at(entries: &Entries, is_object: bool, step: &[u8], level: usize) -> Result<Result<usize, usize>, Error> {
-    if is_object {
-        return Ok(entries.iter().position(|(key, _)| **key == *step).ok_or(entries.len()));
-    }
+/// The place in an array that a step of a path names
+fn place_at(step: &[u8], level: usize) -> Result<i64, Error> {
     let text = String::from_utf8_lossy(step);
     let message = format!("path element at position {level} is not an integer: \"{text}\"");
-    let place = place_of(step).ok_or_else(|| Error::new("22P02", message))?;
-    Ok(place_in(entries.len(), place).ok_or(if place < 0 { 0 } else { entries.len() }))
-}
-
-impl<'a> Change<'a> {
-    /// The entries after the change, or `None` if there is nothing to do
-    fn done(
-        self,
-        mut entries: Entries<'a>,
-        is_object: bool,
-        step: &'a [u8],
-        found: Result<usize, usize>,
-    ) -> Result<Option<Entries<'a>>, Error> {
-        let key = if is_object { Cow::Borrowed(step) } else { Cow::default() };
-        match (self, found) {
-            (Change::Remove, Ok(place)) => drop(entries.remove(place)),
-            (Change::Set(new, _), Ok(place)) => entries[place].1 = Part::Kept(new),
-            (Change::Insert(..), Ok(_)) if is_object => {
-                let hint = "Try using the function jsonb_set to replace key value.";
-                return Err(wrong("cannot replace existing key").hint(hint));
-            }
-            (Change::Insert(new, is_behind), Ok(place)) => {
-                entries.insert(place + usize::from(is_behind), (key, Part::Kept(new)));
-            }
-            (Change::Set(new, true) | Change::Insert(new, _), Err(place)) => {
-                entries.insert(place, (key, Part::Kept(new)));
-            }
-            (Change::Remove | Change::Set(..), Err(_)) => return Ok(None),
-        }
-        Ok(Some(entries))
-    }
+    place_of(step).ok_or_else(|| Error::new("22P02", message))
 }
 
 /// What stands at a path of keys and of places
 fn follow<'a>(it: Part<'a>, path: &[Value], limits: &Limits) -> Result<Option<Part<'a>>, Error> {
-    let mut it = match it {
+    let mut rest = match it {
         _ if path.iter().any(|step| matches!(step, Value::Null)) => return Ok(None),
         Part::Text(text) => return Ok(find(text, path, limits)?.map(Part::Text)),
         Part::Kept(it) => it,
     };
     for step in path {
-        limits.check()?;
-        let next = match step {
-            Value::Text(place) if it.is_array() => place_of(place).and_then(|place| it.entry(place)),
-            Value::Text(key) => it.each().find(|(own, _)| own == key).map(|(_, value)| value),
-            Value::Int(place) => it.entry(*place),
-            _ => None,
+        let is_there = match (rest.step(), step) {
+            // The value stands behind its key.
+            (Some(Node::Object(count)), Value::Text(key)) => rest.seek_key(key, count) && rest.step().is_some(),
+            (Some(Node::Array(count)), Value::Int(place)) => rest.seek_place(*place, count),
+            (Some(Node::Array(count)), Value::Text(place)) => {
+                place_of(place).is_some_and(|place| rest.seek_place(place, count))
+            }
+            _ => false,
         };
-        let Some(next) = next else { return Ok(None) };
-        it = next;
+        if !is_there {
+            return Ok(None);
+        }
     }
-    Ok(Some(Part::Kept(it)))
+    Ok(rest.take().map(Part::Kept))
 }
 
 /// The value of a column in the row that an object stands for
@@ -526,12 +506,27 @@ fn contains(it: Kept, other: Kept, limits: &Limits) -> bool {
 }
 
 /// `||`: an object with the pairs of both, or an array with the entries of both
-fn joined(one: Part, other: Part) -> Result<Value, Error> {
-    let are_objects = one.sort() == "object" && other.sort() == "object";
-    let mut all = Entries::new();
-    for it in [one, other] {
-        let has_entries = are_objects || it.sort() == "array";
-        all.extend(if has_entries { it.entries(true)? } else { vec![(Cow::default(), it)] });
+fn joined(one: Kept, other: Kept) -> Result<Value, Error> {
+    let is_object = |it| Part::Kept(it).sort() == "object";
+    if !is_object(one) || !is_object(other) {
+        return made(false, listed(one).chain(listed(other)));
     }
-    made(all, are_objects)
+    let (mut one, mut other) = (one.each().peekable(), other.each().peekable());
+    // Both have their keys in order, so the smaller one of the next two comes next. Of two equal keys the second one counts.
+    let next = || {
+        let order = match (one.peek(), other.peek()) {
+            (Some((key, _)), Some((than, _))) => (key.len(), key).cmp(&(than.len(), than)),
+            (Some(_), None) => Ordering::Less,
+            _ => Ordering::Greater,
+        };
+        let pair = if order.is_le() { one.next() } else { None };
+        if order.is_lt() { pair } else { other.next() }
+    };
+    made(true, iter::from_fn(next))
+}
+
+/// The entries of an array, or what isn't one as the only entry
+fn listed<'a>(it: Kept<'a>) -> impl Iterator<Item = (&'a [u8], Kept<'a>)> {
+    let (list, alone) = if it.is_array() { (Some(it), None) } else { (None, Some(it)) };
+    list.into_iter().flat_map(Kept::each).chain(alone.map(|it| (&[][..], it)))
 }

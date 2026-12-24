@@ -3111,6 +3111,11 @@ fn a_json_can_be_deep() {
         let same = "SELECT j = j, j @> j, j::text::json::jsonb = j, j::text::json #>> path, j #>> path, j #- path @> j,
             j #- path <@ j FROM deep";
         assert_eq!(rows(&mut me, same), "t|t|t|1.50|1.50|f|t");
+        let set = |steps: usize, new: String| format!("SELECT jsonb_set(j, path[1:{steps}], '{new}') = j FROM deep");
+        for (steps, levels) in [(1000, 0), (999, 1), (500, 500)] {
+            assert_eq!(rows(&mut me, &set(steps, nest(levels))), "t");
+            assert_eq!(error(&mut me, &set(steps, nest(levels + 1))), too_deep);
+        }
         for kind in ["json", "jsonb"] {
             for text in [nest(1001), open.repeat(10_000_000)] {
                 assert_eq!(error(&mut me, &format!("SELECT '{text}'::{kind}")), too_deep);
@@ -3140,10 +3145,7 @@ fn a_large_json_keeps_to_the_limits() {
     run(&mut me, "UPDATE large SET back = array_fill('-1'::text, ARRAY[901])");
     run(&mut me, "UPDATE large SET keys = (SELECT array_agg('x' || i) FROM generate_series(1, 10000) i)");
     let queries = [
-        "SELECT deep #> path FROM large",
         "SELECT deep::json #>> back FROM large",
-        "SELECT jsonb_set(deep, path, '2') FROM large",
-        "SELECT deep #- path FROM large",
         "SELECT list ?| keys FROM large",
         "SELECT r.a FROM large, jsonb_to_record(row) AS r(a int[])",
     ];
@@ -3154,6 +3156,23 @@ fn a_large_json_keeps_to_the_limits() {
         assert!(start.elapsed().as_secs() < 5, "{query}");
     }
     run(&mut me, "RESET statement_timeout");
+    // These go through the value once, however long the path is.
+    let once = "SELECT deep #> path, deep #> back, deep::json #> path, jsonb_set(deep, path, '1') = deep,
+        length((deep #- path)::text), length(jsonb_insert(deep, back, '2.50', true)::text) FROM large";
+    assert_eq!(rows(&mut me, once), "1|1|1|t|3001800|3001809");
+    // An entry can be a single byte, and a list of them all would take many times the memory of the value.
+    run(&mut me, "CREATE TABLE nulls (j jsonb)");
+    run(&mut me, "INSERT INTO nulls VALUES (('[' || repeat('null,', 2100000) || '1]')::jsonb)");
+    let lengths = "SELECT jsonb_array_length(j || j || '1'), jsonb_array_length(j - 0), jsonb_array_length(j - 'a'), j -> -1, j ? 'a'
+        FROM nulls";
+    assert_eq!(rows(&mut me, lengths), "4200003|2100000|2100001|1|f");
+    for query in ["jsonb_array_elements(j)", "json_array_elements(j::json)", "jsonb_to_record(j || '{}') AS r(a int)"] {
+        let too_many = "54000 array size exceeds the maximum allowed (2000000)";
+        let query = format!("SELECT count(*) FROM nulls, {query}");
+        let expected =
+            if query.contains("record") { "22023 cannot call populate_composite on an array" } else { too_many };
+        assert_eq!(error(&mut me, &query), expected);
+    }
     let too_large = "54000 a jsonb can't have more than 64 MiB in LemmaDB";
     let numbers = |count: usize| format!("('[' || repeat('1e131071,', {count}) || '1]')::jsonb");
     assert_eq!(error(&mut me, &format!("SELECT {}", numbers(512))), too_large);
