@@ -591,6 +591,10 @@ impl<'a> Work<'a> {
                 &delete.returning,
             )?),
             Statement::With(with, inner) => {
+                // If somebody is changing that table, these queries have to read what comes of it, as the rest does.
+                if let Some(name) = inner.target() {
+                    self.claim(self.sought(name), false)?;
+                }
                 self.name_queries(with)?;
                 self.bind(inner)?
             }

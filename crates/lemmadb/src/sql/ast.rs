@@ -117,6 +117,16 @@ impl Statement {
         matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | With(..) | Explain(_) | CreateTableAs(_))
     }
 
+    /// The table to which it writes rows
+    pub fn target(&self) -> Option<&Name> {
+        match self {
+            Statement::Insert(Insert { table, .. })
+            | Statement::Update(Update { table, .. })
+            | Statement::Delete(Delete { table, .. }) => Some(table),
+            _ => None,
+        }
+    }
+
     /// The first words of a statement that changes a definition or a whole table
     pub fn definition(&self) -> Option<String> {
         let (verb, what) = match self {

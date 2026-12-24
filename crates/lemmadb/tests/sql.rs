@@ -1911,6 +1911,18 @@ fn a_writer_waits_for_a_drop() {
     assert_eq!(kind, Ok("text".to_string()));
 }
 
+/// So its queries read the new table too, and not the one that was there when it came.
+#[test]
+fn a_writer_waits_before_its_with() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let anew = "CREATE TABLE account (name text, id int); INSERT INTO account VALUES ('Ada', 7)";
+    run(&mut me, &format!("BEGIN; DROP TABLE account; {anew}"));
+    let copy = "WITH all_of_it AS (SELECT * FROM account) INSERT INTO account SELECT * FROM all_of_it";
+    assert_eq!(waits(&mut other, copy, || drop(run(&mut me, "COMMIT"))), Ok("INSERT 0 1".to_string()));
+    assert_eq!(rows(&mut me, "SELECT * FROM account"), "Ada|7\nAda|7");
+}
+
 /// Whoever makes a view and whoever takes away what it reads wait for each other. Otherwise nobody could read the view.
 #[test]
 fn a_view_and_a_drop_of_its_table_wait_for_each_other() {
