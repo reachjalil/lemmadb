@@ -1062,7 +1062,9 @@ pub fn same(row: &[Value], kinds: &[Type]) -> Option<Vec<u8>> {
 /// The values that expressions give for a row, as a key of a hash table. `None` if one is NULL, which equals nothing
 fn key_of(exps: &[&Exp], row: &[Value], work: &Work) -> Result<Option<Vec<u8>>, Error> {
     let values = exps.iter().map(|exp| exp.eval(row, work)).collect::<Result<Row, _>>()?;
-    Ok(if values.iter().any(is_null) { None } else { encode_row(&values) })
+    let key = if values.iter().any(is_null) { None } else { encode_row(&values) };
+    work.keeps_beside(row, key.as_ref().map_or(0, Vec::len))?;
+    Ok(key)
 }
 
 /// Refuses a join before it begins, by the number of pairs that it would look at. If each of them makes a row, that
@@ -1586,7 +1588,11 @@ impl Work<'_> {
         let mut index = table.indexes.iter().find(begins);
         let mut preds = Vec::new();
         for row in left {
-            let equal = |(column, exp): &(usize, Exp)| Ok(Pred::Compare(*column, 0, exp.eval(row, self)?));
+            let equal = |(column, exp): &(usize, Exp)| {
+                let value = exp.eval(row, self)?;
+                self.keeps_beside(row, bytes(&value))?;
+                Ok(Pred::Compare(*column, 0, value))
+            };
             let all = all_preds(given.iter().map(equal).collect::<Result<_, Error>>()?, true);
             index = self.index(table, &all);
             let (Some(pred), Some(_)) = (all, index) else { return Ok(None) };
@@ -2043,6 +2049,12 @@ impl Work<'_> {
         let made = &self.queries.made;
         made.set(made.get().saturating_add(bytes));
         if made.get().saturating_add(self.queries.kept.get()) > MOST_MEMORY { Err(too_large()) } else { Ok(()) }
+    }
+
+    /// Counts what a join keeps beside a row, such as what its partners have to equal. That can be much longer than the
+    /// row itself, and only then it counts.
+    fn keeps_beside(&self, row: &[Value], bytes: usize) -> Result<(), Error> {
+        self.makes(bytes.saturating_sub(bytes_of(row)))
     }
 
     /// Counts so many bytes that stay until the statement ends.
