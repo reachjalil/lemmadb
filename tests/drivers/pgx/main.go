@@ -17,7 +17,7 @@ import (
 
 const table = `CREATE TABLE item (
 	id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, big bigint,
-	price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2)
+	price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2), data jsonb
 )`
 
 type item struct {
@@ -32,6 +32,7 @@ type item struct {
 	Raw   []byte
 	Tag   *string
 	Exact pgtype.Numeric
+	Data  map[string]any
 }
 
 func must(err error) {
@@ -58,9 +59,10 @@ func main() {
 	// This driver asks the server for the types, and keeps each statement prepared.
 	made := time.Date(2024, 2, 29, 12, 34, 56, 789000000, time.UTC)
 	exact := pgtype.Numeric{Int: big.NewInt(-1234567890), Exp: -2, Valid: true}
-	rows, err := db.Query(ctx, `INSERT INTO item (name, count, big, price, ok, day, made, raw, tag, exact)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`, "lamp", 7, int64(1)<<60, 19.5, true,
-		"2024-02-29", made, []byte{0, 1, 255}, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", exact)
+	data := map[string]any{"it's": []any{"a \"café\"\n", 2.5, nil}, "none": map[string]any{}}
+	rows, err := db.Query(ctx, `INSERT INTO item (name, count, big, price, ok, day, made, raw, tag, exact, data)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`, "lamp", 7, int64(1)<<60, 19.5, true,
+		"2024-02-29", made, []byte{0, 1, 255}, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", exact, data)
 	must(err)
 	lamp, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[item])
 	must(err)
@@ -76,6 +78,7 @@ func main() {
 	cents, err := lamp.Exact.MarshalJSON()
 	must(err)
 	expect("exact", string(cents), "-12345678.90")
+	expect("data", fmt.Sprint(lamp.Data), fmt.Sprint(data))
 
 	// NULL, and several statements that are sent before the first answer is read.
 	batch := &pgx.Batch{}
@@ -96,6 +99,14 @@ func main() {
 	var words []string
 	must(db.QueryRow(ctx, "SELECT $1::text[]", []string{"two words", `"\`}).Scan(&words))
 	expect("words", fmt.Sprintf("%q", words), `["two words" "\"\\"]`)
+
+	// A map is sent as JSON, and what is read is a map again, also in an array.
+	var text string
+	var list []map[string]any
+	must(db.QueryRow(ctx, "SELECT data ->> $1, ARRAY[data] FROM item WHERE data @> $2", "none",
+		map[string]any{"none": map[string]any{}}).Scan(&text, &list))
+	expect("text", text, "{}")
+	expect("list", fmt.Sprint(list), fmt.Sprint([]any{data}))
 
 	// An error ends the transaction, and nothing of it stays.
 	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {

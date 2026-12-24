@@ -9,23 +9,24 @@ await client.query("DROP TABLE IF EXISTS item");
 await client.query(`
   CREATE TABLE item (
     id serial PRIMARY KEY, name text NOT NULL UNIQUE, count int NOT NULL DEFAULT 0, big bigint,
-    price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2)
+    price double precision, ok boolean, day date, made timestamptz, raw bytea, tag uuid, exact numeric(10, 2), data jsonb
   )`);
 
 // This driver sends text without types, so the server has to see from the statement what each value is.
 const made = new Date("2024-02-29T12:34:56.789Z");
 const raw = Buffer.from([0, 1, 255]);
 const tag = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+const data = { "it's": ['a "café"\n', 2.5, null], none: {} };
 const inserted = await client.query(
-  `INSERT INTO item (name, count, big, price, ok, day, made, raw, tag, exact)
-   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-  ["lamp", 7, "9007199254740993", 19.5, true, "2024-02-29", made, raw, tag, "-12345678.9"],
+  `INSERT INTO item (name, count, big, price, ok, day, made, raw, tag, exact, data)
+   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
+  ["lamp", 7, "9007199254740993", 19.5, true, "2024-02-29", made, raw, tag, "-12345678.9", data],
 );
 assert.equal(inserted.command, "INSERT");
 assert.equal(inserted.rowCount, 1);
 assert.deepEqual(inserted.rows, [
   { id: 1, name: "lamp", count: 7, big: "9007199254740993", price: 19.5, ok: true,
-    day: new Date(2024, 1, 29), made, raw, tag, exact: "-12345678.90" },
+    day: new Date(2024, 1, 29), made, raw, tag, exact: "-12345678.90", data },
 ]);
 
 // NULL, and a statement that is prepared once and used twice.
@@ -40,6 +41,13 @@ const some = await client.query("SELECT id FROM item WHERE id = ANY ($1) ORDER B
 assert.deepEqual(some.rows, [{ id: 1 }, { id: 2 }]);
 const words = ["two words", null, '"\\'];
 assert.deepEqual((await client.query("SELECT $1::text[] AS words", [words])).rows, [{ words }]);
+
+// An object is sent as JSON, and what is read is an object again, also in an array.
+const sorts = await client.query(
+  "SELECT data ->> $1 AS text, data::json AS json, ARRAY[data] AS list FROM item WHERE data @> $2",
+  ["none", { none: {} }],
+);
+assert.deepEqual(sorts.rows, [{ text: "{}", json: data, list: [data] }]);
 
 // An error ends the transaction, and ROLLBACK takes back what it did.
 await client.query("BEGIN");
