@@ -1,0 +1,324 @@
+[
+  {
+    "name": "head-counts-one-byte-less",
+    "file": "src/lib.rt",
+    "old": "or_remove(Call::New(Act::Write(0, Bytes::Own(head(log.len() as u64))))),",
+    "new": "or_remove(Call::New(Act::Write(0, Bytes::Own(head(log.len().saturating_sub(1) as u64))))),",
+    "breaks": "replaced ensures calls"
+  },
+  {
+    "name": "checksum-of-the-name-alone",
+    "file": "src/lib.rt",
+    "old": "let crc = crc32c(&bytes);",
+    "new": "let crc = crc32c(&NAME);",
+    "breaks": "head ensures"
+  },
+  {
+    "name": "number-turned-round",
+    "file": "src/lib.rt",
+    "old": "bytes.extend_from_slice(&whole.to_be_bytes());",
+    "new": "bytes.extend_from_slice(&whole.to_le_bytes());",
+    "breaks": "head ensures"
+  },
+  {
+    "name": "checksum-not-looked-at",
+    "file": "src/lib.rt",
+    "old": "if starts_with(&head(whole), file) { Some(whole) } else { None }",
+    "new": "if starts_with(&NAME, file) { Some(whole) } else { None }",
+    "breaks": "good_head ensures"
+  },
+  {
+    "name": "newer-form-taken-for-damage",
+    "file": "src/lib.rt",
+    "old": "form > FORM && form <= 0x39",
+    "new": "form > FORM + 1 && form <= 0x39",
+    "breaks": "kind ensures"
+  },
+  {
+    "name": "empty-file-taken-for-damage",
+    "file": "src/lib.rt",
+    "old": "    if file.is_empty() {\n        return Kind::NoBytes;\n    }\n",
+    "new": "",
+    "breaks": "kind ensures: an empty file begins like a head"
+  },
+  {
+    "name": "one-letter-taken-for-an-old-log",
+    "file": "src/lib.rt",
+    "old": "file.len() > 1 && starts_with(file, &COMMIT)",
+    "new": "starts_with(file, &COMMIT)",
+    "breaks": "kind ensures"
+  },
+  {
+    "name": "only-the-first-byte-has-to-be-zero",
+    "file": "src/lib.rt",
+    "old": "for &byte in bytes {\n        if byte != 0 {\n            return false;\n        }\n    }\n    true",
+    "new": "bytes.is_empty() || bytes[0] == 0",
+    "breaks": "all_zero ensures"
+  },
+  {
+    "name": "room-ends-one-byte-early",
+    "file": "src/lib.rt",
+    "old": "'room: while end > 0 &&",
+    "new": "'room: while end > 1 &&",
+    "breaks": "used ensures"
+  },
+  {
+    "name": "mark-counts-as-log",
+    "file": "src/lib.rt",
+    "old": "    if end > 0 && bytes[end - 1] == MARK {\n        return end - 1;\n    }\n",
+    "new": "",
+    "breaks": "used ensures"
+  },
+  {
+    "name": "old-log-loses-its-zeros",
+    "file": "src/lib.rt",
+    "old": "&file[..good + used(&file[good..])]",
+    "new": "&file[..used(file).max(good.min(0))]",
+    "breaks": "old_log_in ensures"
+  },
+  {
+    "name": "lock-before-the-folder-is-flushed",
+    "file": "src/lib.rt",
+    "old": "        step(Call::Beside(Sign::MakesFirst)),\n        step(Call::SyncFolder),\n",
+    "new": "        step(Call::Beside(Sign::MakesFirst)),\n",
+    "breaks": "enter ensures calls"
+  },
+  {
+    "name": "lock-without-a-first-log",
+    "file": "src/lib.rt",
+    "old": "    if has_lock {\n        return vec![step(Call::Beside(Sign::MakesLock))];\n    }\n",
+    "new": "    if has_lock || !has_lock {\n        return vec![step(Call::Beside(Sign::MakesLock))];\n    }\n",
+    "breaks": "enter ensures calls"
+  },
+  {
+    "name": "lost-log-made-anew",
+    "file": "src/lib.rt",
+    "old": "    if !has_first {\n        return None;\n    }\n",
+    "new": "",
+    "breaks": "open ensures calls"
+  },
+  {
+    "name": "first-log-stays-and-hides-a-loss",
+    "file": "src/lib.rt",
+    "old": "return Some(vec![step(Call::Remove), step(Call::Beside(Sign::DropsFirst)), step(Call::SyncFolder)]);",
+    "new": "return Some(vec![step(Call::Remove), step(Call::SyncFolder)]);",
+    "breaks": "open ensures calls"
+  },
+  {
+    "name": "names-not-flushed-at-a-start",
+    "file": "src/lib.rt",
+    "old": "step(Call::Beside(Sign::DropsFirst)), step(Call::SyncFolder)]);",
+    "new": "step(Call::Beside(Sign::DropsFirst))]);",
+    "breaks": "open ensures calls"
+  },
+  {
+    "name": "first-log-without-a-mark",
+    "file": "src/lib.rt",
+    "old": "    first.push(MARK);\n",
+    "new": "",
+    "breaks": "open ensures calls"
+  },
+  {
+    "name": "first-log-named-before-its-flush",
+    "file": "src/lib.rt",
+    "old": "        step(Call::New(Act::SyncAll)),\n        step(Call::Rename(Name::First)),\n",
+    "new": "        step(Call::Rename(Name::First)),\n        step(Call::New(Act::SyncAll)),\n",
+    "breaks": "open ensures calls"
+  },
+  {
+    "name": "cut-in-spite-of-a-loss",
+    "file": "src/lib.rt",
+    "old": "    if len < whole {\n        return None;\n    }\n",
+    "new": "    if len + 1 < whole {\n        return None;\n    }\n",
+    "breaks": "cut ensures calls"
+  },
+  {
+    "name": "rest-gone-for-good",
+    "file": "src/lib.rt",
+    "old": "let mut steps = saved(rest);",
+    "new": "let mut steps = saved(&rest[..0]);",
+    "breaks": "cut ensures calls"
+  },
+  {
+    "name": "rest-cut-off-before-it-is-named",
+    "file": "src/lib.rt",
+    "old": "        or_remove(Call::New(Act::SyncAll)),\n        step(Call::SyncFolder),\n    ]\n}\n\n/// The last part",
+    "new": "        or_remove(Call::New(Act::SyncAll)),\n    ]\n}\n\n/// The last part",
+    "breaks": "saved ensures calls"
+  },
+  {
+    "name": "nothing-written-again",
+    "file": "src/lib.rt",
+    "old": "let from = log.len().saturating_sub(MOST).max(whole);",
+    "new": "let from = log.len();",
+    "breaks": "written_again ensures calls"
+  },
+  {
+    "name": "written-again-from-the-wrong-place",
+    "file": "src/lib.rt",
+    "old": "let from = log.len().saturating_sub(MOST).max(whole);",
+    "new": "let from = log.len().saturating_sub(MOST - 1).max(whole);",
+    "breaks": "written_again ensures calls"
+  },
+  {
+    "name": "written-again-one-byte-too-far",
+    "file": "src/lib.rt",
+    "old": "step(Call::Log(Act::Write((HEAD + from) as u64, Bytes::Lent(&log[from..])))),",
+    "new": "step(Call::Log(Act::Write((HEAD + from + 1) as u64, Bytes::Lent(&log[from..])))),",
+    "breaks": "written_again ensures calls"
+  },
+  {
+    "name": "mark-without-a-look",
+    "file": "src/lib.rt",
+    "old": "Step { looks: true, call: Call::Log(",
+    "new": "Step { looks: false, call: Call::Log(",
+    "breaks": "written_again ensures looks"
+  },
+  {
+    "name": "shorter-before-the-mark-is-stored",
+    "file": "src/lib.rt",
+    "old": "        steps.push(step(Call::Log(Act::SyncData)));\n",
+    "new": "",
+    "breaks": "written_again ensures calls"
+  },
+  {
+    "name": "rest-stays-behind-the-log",
+    "file": "src/lib.rt",
+    "old": "        steps.push(step(Call::Log(Act::SetLen(end + 1))));\n",
+    "new": "",
+    "breaks": "written_again ensures calls"
+  },
+  {
+    "name": "start-without-a-flush",
+    "file": "src/lib.rt",
+    "old": "    steps.push(step(Call::Log(Act::SyncAll)));\n    steps\n",
+    "new": "    steps\n",
+    "breaks": "written_again ensures calls"
+  },
+  {
+    "name": "old-room-after-a-cut",
+    "file": "src/lib.rt",
+    "old": "room: if rest.is_empty() { room.max(end) } else { end }",
+    "new": "room: room.max(end)",
+    "breaks": "cut ensures calls: the room"
+  },
+  {
+    "name": "new-log-without-a-mark",
+    "file": "src/lib.rt",
+    "old": "        or_remove(Call::New(Act::Write(end, Bytes::Own(vec![MARK])))),\n",
+    "new": "",
+    "breaks": "replaced ensures calls"
+  },
+  {
+    "name": "renamed-before-its-flush",
+    "file": "src/lib.rt",
+    "old": "        or_remove(Call::New(Act::SyncAll)),\n        Step { looks: true, call: Call::Rename(Name::Draft), if_failed: vec![Call::Remove] },\n",
+    "new": "        Step { looks: true, call: Call::Rename(Name::Draft), if_failed: vec![Call::Remove] },\n        step(Call::New(Act::SyncAll)),\n",
+    "breaks": "replaced ensures calls"
+  },
+  {
+    "name": "folder-not-flushed",
+    "file": "src/lib.rt",
+    "old": "if_failed: vec![Call::Remove] },\n        step(Call::SyncFolder),\n",
+    "new": "if_failed: vec![Call::Remove] },\n",
+    "breaks": "replaced ensures calls"
+  },
+  {
+    "name": "renamed-without-a-look",
+    "file": "src/lib.rt",
+    "old": "Step { looks: true, call: Call::Rename(",
+    "new": "Step { looks: false, call: Call::Rename(",
+    "breaks": "replaced ensures looks"
+  },
+  {
+    "name": "room-of-the-old-log",
+    "file": "src/lib.rt",
+    "old": "room: HEAD as u64 + len + 1 }\n}\n",
+    "new": "room: len + 1 }\n}\n",
+    "breaks": "replace ensures calls: the room"
+  },
+  {
+    "name": "commit-without-a-mark",
+    "file": "src/lib.rt",
+    "old": "    all.push(MARK);\n",
+    "new": "",
+    "breaks": "append ensures calls"
+  },
+  {
+    "name": "mark-written-after-the-flush",
+    "file": "src/lib.rt",
+    "old": "    all.push(MARK);\n    all.resize(size, 0);\n    let write = taken_back(Call::Log(Act::Write(start, Bytes::Own(all))), start);\n    let flush = taken_back(Call::Log(Act::SyncData), start);\n    Some(Plan { steps: vec![write, flush],",
+    "new": "    all.resize(size, 0);\n    let write = taken_back(Call::Log(Act::Write(start, Bytes::Own(all))), start);\n    let flush = taken_back(Call::Log(Act::SyncData), start);\n    let mark = taken_back(Call::Log(Act::Write(end - 1, Bytes::Own(vec![MARK]))), start);\n    Some(Plan { steps: vec![write, flush, mark],",
+    "breaks": "append ensures calls"
+  },
+  {
+    "name": "done-before-the-flush",
+    "file": "src/lib.rt",
+    "old": "Some(Plan { steps: vec![write, flush],",
+    "new": "Some(Plan { steps: vec![write],",
+    "breaks": "append ensures disk"
+  },
+  {
+    "name": "done-right-away",
+    "file": "src/lib.rt",
+    "old": "Some(Plan { steps: vec![write, flush],",
+    "new": "Some(Plan { steps: vec![],",
+    "breaks": "append ensures disk"
+  },
+  {
+    "name": "room-left-as-a-hole",
+    "file": "src/lib.rt",
+    "old": "    all.resize(size, 0);\n    let write = taken_back(Call::Log(Act::Write(start, Bytes::Own(all))), start);\n",
+    "new": "    let write = taken_back(Call::Log(Act::Write(start, Bytes::Own(all))), start);\n",
+    "breaks": "append ensures calls"
+  },
+  {
+    "name": "failed-flush-that-counts",
+    "file": "src/lib.rt",
+    "old": "let flush = taken_back(Call::Log(Act::SyncData), start);",
+    "new": "let flush = step(Call::Log(Act::SyncData));",
+    "breaks": "append ensures calls"
+  },
+  {
+    "name": "commit-goes-with-its-first-byte",
+    "file": "src/lib.rt",
+    "old": "Call::Log(Act::SetLen(start + 1)),",
+    "new": "Call::Log(Act::SetLen(start)),",
+    "breaks": "taken_back ensures"
+  },
+  {
+    "name": "commit-over-the-last-byte",
+    "file": "src/lib.rt",
+    "old": "let start = HEAD as u64 + len;",
+    "new": "let start = HEAD as u64 - 1 + len;",
+    "breaks": "append ensures calls"
+  },
+  {
+    "name": "length-without-the-commit",
+    "file": "src/lib.rt",
+    "old": "len: len + bytes.len() as u64, room: room.max(end + zeros) })",
+    "new": "len, room: room.max(end + zeros) })",
+    "breaks": "append ensures calls: the length"
+  },
+  {
+    "name": "room-forgotten",
+    "file": "src/lib.rt",
+    "old": "room: room.max(end + zeros) })",
+    "new": "room: end + zeros })",
+    "breaks": "append ensures calls: the room"
+  },
+  {
+    "name": "more-than-a-start-writes-again",
+    "file": "src/lib.rt",
+    "old": "bytes.len() > MOST || len",
+    "new": "bytes.len() > MOST + 1 || len",
+    "breaks": "append ensures calls"
+  },
+  {
+    "name": "commit-that-looks-like-room",
+    "file": "src/lib.rt",
+    "old": "bytes.is_empty() || bytes[0] == 0 ||",
+    "new": "bytes.is_empty() ||",
+    "breaks": "append ensures calls"
+  }
+]
