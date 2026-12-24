@@ -211,3 +211,14 @@ SELECT catcode, barelabel, catdesc, baredesc, count(*), string_agg(word, ' ') FR
 SELECT count(*), min(word), max(k.word) FROM pg_catalog.pg_get_keywords() AS k WHERE (quote_ident(k.word) = k.word) = (k.catcode = 'U');
 SELECT word, code, pg_typeof(code), pg_typeof(barelabel) FROM pg_get_keywords() AS k (word, code) WHERE word <> ALL ('{abort,absent}'::text[]) LIMIT 2;
 SELECT * FROM "pg_get_keywords()";
+-- What psql asks about a table beside that. No table is a part of another one here, and nobody can publish one.
+SELECT pg_relation_is_publishable('customer') AS own, pg_relation_is_publishable('customer_pkey') AS index,
+  pg_relation_is_publishable('pg_class') AS system, pg_relation_is_publishable(1) AS nothing, pg_partition_root('customer') AS root;
+SELECT count(*) FROM pg_partition_ancestors('customer') AS a WHERE a.relid IS NOT NULL;
+SELECT * FROM pg_partition_ancestors('customer');
+SELECT 1 AS one, pg_partition_ancestors('customer');
+SELECT pg_partition_ancestors('nope');
+SELECT pg_get_function_result(1), pg_get_function_arguments(1), pg_get_function_identity_arguments(1), pg_function_is_visible(1),
+  pg_function_is_visible(42), pg_get_statisticsobjdef_columns(1);
+SELECT * FROM pg_available_extensions WHERE name = 'plpgsql';
+SELECT name, comment FROM pg_available_extensions() WHERE name = 'plpgsql';

@@ -1091,16 +1091,16 @@
       "area": "sql",
       "label": "tested",
       "says": "What pg_catalog and information_schema say about tables, columns, indexes, constraints and types is what PostgreSQL 18 says.",
-      "means": "For the tables of the two that LemmaDB has, with all of their columns, and for the questions in the tests' scripts; the numbers of tables, indexes and constraints are LemmaDB's own, and the text of a check lacks the casts that PostgreSQL adds.",
+      "means": "For the tables of the two that LemmaDB has, with all of their columns, and for the questions in the tests' scripts; the numbers of tables, indexes and constraints are LemmaDB's own, and the text of a check lacks the casts that PostgreSQL adds. So \\d in psql shows a table as it does with PostgreSQL 18.",
       "theorems": [],
-      "tests": ["tests/sql/catalog.sql", "tests/sql/information_schema.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/catalog.sql", "tests/sql/information_schema.sql", "tests/sql/psql.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-catalog",
       "area": "sql",
       "label": "missing",
       "says": "Some tables of pg_catalog and some views of information_schema are missing, so tools that read those don't work.",
-      "means": "That includes \\d in psql; the shell of the lemmadb program shows tables by itself.",
+      "means": "That includes pg_dump, and what \\dt+ in psql says about the size of a table.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

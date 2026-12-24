@@ -110,6 +110,8 @@ pub enum Fact {
     Number(Type),
     /// `current_schemas`
     Path,
+    /// `pg_relation_is_publishable`
+    Published,
     /// `pg_get_serial_sequence`
     Sequence,
     /// `format_type`
@@ -1079,6 +1081,14 @@ impl Work<'_> {
             Fact::Never => return Ok(Value::Flag(false)),
             Fact::Nothing | Fact::Function | Fact::Type => None,
             Fact::Path => return self.path(flag(0)),
+            Fact::Published => {
+                let Value::Text(kept) = &args[0] else { return Err(internal("a table has no name")) };
+                let is_own = |(it, part): (&Listed, &Part)| part.what == What::Table && it.schema == "public";
+                return Ok(self
+                    .listed()?
+                    .part(number_in(kept))
+                    .map_or(Value::Null, |found| Value::Flag(is_own(found))));
+            }
             Fact::Sequence => {
                 let (Value::Text(table), Value::Text(column)) = (&args[0], &args[1]) else {
                     return Err(internal("a name is no text"));
