@@ -9,6 +9,7 @@ from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_e
 from Rattle.lemma_file.specs use HEAD, MARK, NAME, TODAY, can_add, used, without_zeros, zeros_for
 from Rattle.lemma_file.specs.Lemmas.Code use
     added, all_room, begins_if, end_back, from_at_most, head_in_parts, mark_last, no_mark_last, old_in_parts, up_to_at_most
+from Rattle.lemma_file.specs.Lemmas.Contracts use append_adds, cut_stores, replace_exchanges
 from Rattle.lemma_file.specs.Lemmas.Heads use too_short
 from Rattle.lemma_wal.specs use big_endian, crc32c, recover
 from Rattle.lemma_wal.specs.Lemmas.Recovering use good_part
@@ -108,8 +109,35 @@ old_log_in-returns known =
     ∙ old_in_parts file good known.used.result (ap (λ r. r.1) known.recover-good.ensures.value)
       (ap (take known.used.result) (sym behind) ∙ known.used.ensures.value ∙ ap used behind)
 
-pub append-returns {𝓁} : needs.append-returns-goal {𝓁}
-append-returns known =
+-- What `cut` gives, and then what that means for the disk
+pub cut-returns-then-has_head-clause-calls {𝓁} : needs.cut-returns-then-has_head-clause-calls-goal {𝓁}
+cut-returns-then-has_head-clause-calls known = grind (default_tactic)
+
+pub cut-returns-then-has_head-clause-disk {𝓁} : needs.cut-returns-then-has_head-clause-disk-goal {𝓁}
+cut-returns-then-has_head-clause-disk known =
+    let args = known.args in
+    cut_stores _ args.has_head args.whole args.room args.log.now args.rest.now (cut-returns-then-has_head-clause-calls known)
+
+pub cut-returns-clause-calls {𝓁} : needs.cut-returns-clause-calls-goal {𝓁}
+cut-returns-clause-calls known = grind (default_tactic)
+
+pub cut-returns-clause-disk {𝓁} : needs.cut-returns-clause-disk-goal {𝓁}
+cut-returns-clause-disk known =
+    let args = known.args in
+    cut_stores _ args.has_head args.whole args.room args.log.now args.rest.now (cut-returns-clause-calls known)
+
+pub replace-returns-clause-calls {𝓁} : needs.replace-returns-clause-calls-goal {𝓁}
+replace-returns-clause-calls known = grind (default_tactic)
+
+pub replace-returns-clause-disk {𝓁} : needs.replace-returns-clause-disk-goal {𝓁}
+replace-returns-clause-disk known = replace_exchanges _ known.args.log.now (replace-returns-clause-calls known)
+
+pub append-returns-clause-disk {𝓁} : needs.append-returns-clause-disk-goal {𝓁}
+append-returns-clause-disk known =
+    append_adds _ known.args.len known.args.room known.args.bytes.now (append-returns-clause-calls known)
+
+pub append-returns-clause-calls {𝓁} : needs.append-returns-clause-calls-goal {𝓁}
+append-returns-clause-calls known =
     let args = known.args in
     let bytes = args.bytes.now in
     let zeros = known.if-end-room.zeros in

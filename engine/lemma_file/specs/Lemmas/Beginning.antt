@@ -1,0 +1,64 @@
+-- A start that finds no log, and what a new log is sure to have.
+
+from Prim.Native.Nat use ℕ
+from Rattle.lemma_file.specs.Disk use File, Folder, Remove, SyncAll, SyncFolder, acted, worked
+from Rattle.lemma_file.specs.Form use MOST, head, new_file
+from Rattle.lemma_file.specs.History use Safe, as_new
+from Rattle.lemma_file.specs.Lemmas.Confirming use again_confirms, within_one_write, written_again_harmless
+from Rattle.lemma_file.specs.Lemmas.Finishing use first_worked
+from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer, HarmlessPlan, Holds, plan_keeps, then_fewer
+from Rattle.lemma_file.specs.Lemmas.Replacing use
+    Cut_off, OldOrNew, Putting, Same, Taken, Unsure, WillHave, aside_broken, failed_not_done, first_goes,
+    killed_not_done
+from Rattle.lemma_file.specs.Steps use
+    Done, End, Ends, Failed, Fails, Outcome, Plan, Runs, Said, Stops, Then, Works, starts, written_again
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- No crash takes anything from a new log.
+pub new_safe : (own : ℕ) (log : List ℕ) (file : File) → WillHave file (new_file own log)
+    → Safe (as_new own log) (acted SyncAll file)
+new_safe own log file has found is = (1, [], (λ (one : 1 ≡ 0). absurd (omega only one)), has found is)
+
+-- What comes after the first log has its name
+abbrev after_it : Plan
+after_it = Then SyncFolder (written_again MOST 0 [] []) (End Failed)
+
+-- There is still no log, or there is an empty one with this program's number that no crash takes away.
+abbrev pub Nothing_yet : (before after : Folder) (outcome : Outcome) → Type 0
+Nothing_yet before after outcome = Same before after × (outcome ≢ Said Done)
+
+abbrev pub First_log : (own : ℕ) (before after : Folder) (outcome : Outcome) → Type 0
+First_log own before after outcome =
+    Holds (own, 0, []) after × Fewer (before.log ∷ before.older) after.older × (outcome ≡ Said Done → after.older ≡ [])
+
+pub begin_goes : {own : ℕ} {before after : Folder} {outcome : Outcome} → Runs (starts own none 0) before outcome after
+    → Nothing_yet before after outcome ⊎ First_log own before after outcome
+begin_goes (Fails broken Ends) = inl (aside_broken broken tt, failed_not_done)
+begin_goes (Stops broken) = inl (aside_broken broken tt, killed_not_done)
+begin_goes {own} {before} (Works runs) = go (first_goes runs)
+  where
+    harmless : HarmlessPlan (head own 0 ++ []) after_it
+    harmless = (tt, written_again_harmless own MOST 0 [] [] [] (([], refl), λ less. absurd (omega only less)), tt)
+    ended : {between after : Folder} → Holds (own, 0, []) between
+        → Runs (Then SyncFolder (written_again MOST 0 [] []) (End Failed)) between (Said Done) after → after.older ≡ []
+    ended (file, is, safe) runs = (again_confirms {form = own} {most = MOST} {whole = 0} {log = []} {rest = []}
+          (first_worked runs tt) omega is (within_one_write own 0 [] [] file safe ([], refl) omega omega)).1
+    unsure : {after : Folder} {outcome : Outcome} → OldOrNew own [] before after → outcome ≢ Said Done
+        → Nothing_yet before after outcome ⊎ First_log own before after outcome
+    unsure (inl same) never = inl (same, never)
+    unsure (inr (file, is, has, older)) never =
+        inr ((acted SyncAll file, is, new_safe own [] file has), inl older, λ done_. absurd (never done_))
+    go : {after : Folder} {outcome : Outcome}
+        → Putting own [] (Then SyncFolder (written_again MOST 0 [] []) (End Failed)) (End Failed) (worked Remove before)
+            outcome after
+        → Nothing_yet before after outcome ⊎ First_log own before after outcome
+    go {after} {outcome} (Taken between (file, is, has, older) runs) =
+        let holds : Holds (own, 0, []) between = (acted SyncAll file, is, new_safe own [] file has) in
+        let (later, names) = plan_keeps (own, 0, []) runs harmless holds in
+        inr (later, then_fewer (inl older) names,
+          λ done_. ended {between = between} holds (subst (λ o. Runs after_it between o after) done_ runs))
+    go (Unsure between is Ends) = unsure {after = between} is failed_not_done
+    go {after} (Cut_off is killed) = unsure {after = after} is (λ done_. killed_not_done (sym killed ∙ done_))

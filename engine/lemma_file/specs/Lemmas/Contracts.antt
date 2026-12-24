@@ -1,0 +1,296 @@
+-- The contracts in src/lib.rt say what the code gives, by the definitions of `Contract`. If the program does that, one
+-- call after another, and stops where one fails, it does what `Steps` and `Names` say, for which everything else is
+-- proved. So each of its steps on the file is one of `Store.Step`, and `StoreKeeps.acknowledged_rows` is about them:
+--
+--     append    append_runs                   Flushes (and `StoreCan.takes_commits`: it takes every commit)
+--     replace   replace_runs                  Shortens, GoesOn
+--     enter     entered                       Enters
+--     open and then cut
+--               start_runs                    Starts, StartsWithout, First.Another
+--               old_start_runs                First.Older
+--               new_start_runs                Creates
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.lemma_file.specs.Contract use
+    Adds, Cuts, Replaces, Stored, Told, adds, can_add, does, done, given, goes_on, onto, opens_if, plan_if, plan_of,
+    shortens, told, told_if
+from Rattle.lemma_file.specs.Disk use Beside, Call, File, Folder, MakesFirst, MakesLock, SyncAll, SyncFolder, acted
+from Rattle.lemma_file.specs.Form use Headed, Lower, MOST, Old, TODAY, kind, log_in, old_log_in
+from Rattle.lemma_file.specs.History use Enough, as_new
+from Rattle.lemma_file.specs.Lemmas.Beginning use new_safe
+from Rattle.lemma_file.specs.Lemmas.Confirming use again_confirms, append_confirms, append_keeps
+from Rattle.lemma_file.specs.Lemmas.Finishing use leaves_log
+from Rattle.lemma_file.specs.Lemmas.Harmless use Fewer
+from Rattle.lemma_file.specs.Lemmas.Heads use lower_is
+from Rattle.lemma_file.specs.Lemmas.Replacing use New_one, Same, replace_goes, replaced_whole
+from Rattle.lemma_file.specs.Lemmas.Starting use saves_worked
+from Rattle.lemma_file.specs.Names use FirstMade, Goes, Listing, LockMade, Names, and_then as then_changed, looks_lost, named, shown
+from Rattle.lemma_file.specs.Steps use
+    Done, End, Ends, Failed, Fails, Outcome, Plan, Refused, Runs, Runs_on, Said, Stops, Works, appends, cuts, enters,
+    opens, replaces, saves, starts, starts_with, written_again
+use Rattle.lemma_file.types as code
+from native.Bool use leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A step in two parts
+
+-- If the first part has said `Done`, the second one goes on from there.
+pub and_then : {Things : Type 0} {does : Call → Things → Things} {breaks : Call → Things → Things → Type 0}
+    {plan next : Plan} {before between after : Things} {outcome : Outcome}
+    → Runs_on does breaks plan before (Said Done) between → Runs_on does breaks next between outcome after
+    → Runs_on does breaks (onto plan next) before outcome after
+and_then Ends then_ = then_
+and_then (Works more) then_ = Works (and_then more then_)
+and_then (Fails broken more) then_ = Fails broken (and_then more then_)
+
+-- Otherwise that is all.
+pub or_not : {Things : Type 0} {does : Call → Things → Things} {breaks : Call → Things → Things → Type 0}
+    {plan next : Plan} {before after : Things} {outcome : Outcome}
+    → Runs_on does breaks plan before outcome after → outcome ≢ Said Done
+    → Runs_on does breaks (onto plan next) before outcome after
+or_not (Ends {answer = Done}) never = absurd (never refl)
+or_not (Ends {answer = Failed}) _ = Ends
+or_not (Ends {answer = Refused}) _ = Ends
+or_not (Works more) other = Works (or_not more other)
+or_not (Fails broken more) other = Fails broken (or_not more other)
+or_not (Stops broken) _ = Stops broken
+
+-- ---- A start
+
+-- `enter` comes first, and the rest once it has said `Done`.
+pub all_of_a_start : (has_lock : Bool) (next : Plan) → enters has_lock next ≡ onto (enters has_lock done) next
+all_of_a_start true next = refl
+all_of_a_start false next = refl
+
+-- By then there is a `log.first` if there was one, or if there was no `lock`. The program looks for it only then, and
+-- tells `open`. So that one gives nothing if the log is lost, and in no other case.
+pub entered : {before after : Listing} → Goes (enters (shown before).lock done) before (Said Done) after
+    → shown after ≡ record { log = (shown before).log; first = (shown before).first || not (shown before).lock; lock = true }
+entered {before} runs = go (shown before).lock refl runs
+  where
+    now : (first lock : Bool) → Names
+    now first lock = record { log = (shown before).log; first = first; lock = lock }
+    or_false : (b : Bool) → b ≡ (b || false)
+    or_false true = refl
+    or_false false = refl
+    or_true : (b : Bool) → true ≡ (b || true)
+    or_true true = refl
+    or_true false = refl
+    -- A name that is made is there then, whether it was there or not.
+    first_there : (it : Listing) → shown (named (Beside MakesFirst) it) ≡ record (shown it) { first = true }
+    first_there it = by (shown it).first refl
+      where
+        by : (first : Bool) → (shown it).first ≡ first
+            → shown (cond first it (then_changed FirstMade it)) ≡ record (shown it) { first = true }
+        by true is = ap (λ f. record (shown it) { first = f }) is
+        by false _ = refl
+    lock_there : (it : Listing) → shown (named (Beside MakesLock) it) ≡ record (shown it) { lock = true }
+    lock_there it = by (shown it).lock refl
+      where
+        by : (lock : Bool) → (shown it).lock ≡ lock
+            → shown (cond lock it (then_changed LockMade it)) ≡ record (shown it) { lock = true }
+        by true is = ap (λ l. record (shown it) { lock = l }) is
+        by false _ = refl
+    go : {after : Listing} (lock : Bool) → (shown before).lock ≡ lock → Goes (enters lock done) before (Said Done) after
+        → shown after ≡ now ((shown before).first || not lock) true
+    go true is (Fails _ other) = elim other [ ]
+    go false is (Fails _ other) = elim other [ ]
+    go false is (Works (Fails _ other)) = elim other [ ]
+    go false is (Works (Works (Fails _ other))) = elim other [ ]
+    go true is (Works Ends) = lock_there before ∙ ap (λ f. now f true) (or_false (shown before).first)
+    go false is (Works (Works (Works Ends))) =
+        lock_there (named SyncFolder (named (Beside MakesFirst) before))
+        ∙ ap (λ names. record names { lock = true }) (first_there before)
+        ∙ ap (λ f. now f true) (or_true (shown before).first)
+
+pub none_if_lost : (names : Names) → opens_if names.log (names.first || not names.lock)
+    ≡ cond (looks_lost names) none (some (opens TODAY names.log done))
+none_if_lost names = by names.log names.first names.lock
+  where
+    by : (log first lock : Bool) → opens_if log (first || not lock)
+        ≡ cond (cond lock (cond log false (cond first false true)) false) none (some (opens TODAY log done))
+    by true true true = refl
+    by true true false = refl
+    by true false true = refl
+    by true false false = refl
+    by false true true = refl
+    by false true false = refl
+    by false false true = refl
+    by false false false = refl
+
+-- `cut` gives nothing if `cuts` refuses, and otherwise that.
+cut_is : (has_head : Bool) (whole room : ℕ) (log rest : List ℕ)
+    → does (goes_on has_head whole room log rest) ≡ cuts TODAY has_head whole log rest
+cut_is has_head whole room log rest =
+    if_given (leb whole (length log)) _ ∙ too_few (leb whole (length log)) (ltb (length log) whole) (grind only [])
+  where
+    if_given : (enough : Bool) (it : Told) → does (given enough it) ≡ cond enough it.plan (End Refused)
+    if_given true _ = refl
+    if_given false _ = refl
+    too_few : {others : Plan} (enough fewer : Bool) → fewer ≡ not enough
+        → cond enough (cond fewer (End Refused) others) (End Refused) ≡ cond fewer (End Refused) others
+    too_few true _ _ = refl
+    too_few false true _ = refl
+    too_few false false never = absurd (cc only never)
+
+-- What the program does with what `open` and `cut` have given: the second only once the first has said `Done`
+pub data Both (opening cutting : Plan) (before : Folder) : Outcome → (after : Folder) → Type 0 where
+  Goes_on : {between after : Folder} {outcome : Outcome} → Runs opening before (Said Done) between
+      → Runs cutting between outcome after → Both opening cutting before outcome after
+  Stays : {after : Folder} {outcome : Outcome} → Runs opening before outcome after → outcome ≢ Said Done
+      → Both opening cutting before outcome after
+
+both_run : {opening cutting : Plan} {before after : Folder} {outcome : Outcome} → Both opening cutting before outcome after
+    → Runs (onto opening cutting) before outcome after
+both_run (Goes_on first then_) = and_then first then_
+both_run (Stays first other) = or_not first other
+
+-- `open` doesn't touch the log. So the program can read it after that as well as before.
+pub open_leaves : {before after : Folder} {outcome : Outcome} → Runs (opens TODAY true done) before outcome after
+    → after.log ≡ before.log
+open_leaves runs = leaves_log runs (tt, (tt, (tt, tt, tt), tt), tt)
+
+-- What `open` and `cut` give, if they give something
+given_is : (enough : Bool) {it was : Told} → some was ≡ given enough it → (enough ≡ true) × (was ≡ it)
+given_is true is = (refl, some_inj is)
+  where
+    some_inj : {a b : Told} → some a ≡ some b → a ≡ b
+    some_inj e = cc
+given_is false is = absurd (cc only is)
+
+opened_and_cut : (has_log has_first has_head : Bool) (whole room : ℕ) (log rest : List ℕ) {opening : List code.Step}
+    {cutting : code.Plan} {before after : Folder} {outcome : Outcome}
+    → plan_if (some opening) ≡ opens_if has_log has_first → told_if (some cutting) ≡ goes_on has_head whole room log rest
+    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
+    → Runs (opens TODAY has_log (cuts TODAY has_head whole log rest)) before outcome after
+opened_and_cut has_log has_first has_head whole room log rest {cutting} {before} {after} {outcome} is_open is_cut both =
+    subst (λ plan. Runs plan before outcome after)
+      (ap₂ onto (opened (has_log || has_first) is_open) cut ∙ opens_onto has_log (cuts TODAY has_head whole log rest))
+      (both_run both)
+  where
+    opened : (enough : Bool) {it was : Plan} → some was ≡ cond enough (some it) none → was ≡ it
+    opened true is = cc
+    opened false is = absurd (cc only is)
+    cut : plan_of cutting.steps ≡ cuts TODAY has_head whole log rest
+    cut = ap (λ (it : Told). it.plan) (given_is (leb whole (length log)) is_cut).1
+    opens_onto : (has_log : Bool) (next : Plan) → onto (opens TODAY has_log done) next ≡ opens TODAY has_log next
+    opens_onto true next = refl
+    opens_onto false next = refl
+
+-- A start, for a file with today's head,
+pub start_runs : {has_first : Bool} {whole good room : ℕ} {seen : List ℕ} {opening : List code.Step}
+    {cutting : code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Headed whole
+    → plan_if (some opening) ≡ opens_if true has_first
+    → told_if (some cutting) ≡ goes_on true whole room (take good (log_in seen)) (drop good (log_in seen))
+    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
+    → Runs (starts TODAY (some seen) good) before outcome after
+start_runs {has_first} {whole} {good} {room} {seen} {before} {after} {outcome} is opening cutting both =
+    subst (λ k. Runs (starts_with TODAY k seen good) before outcome after) (sym is)
+      (opened_and_cut true has_first true whole room (take good (log_in seen)) (drop good (log_in seen)) opening cutting both)
+
+-- for one without a head,
+pub old_start_runs : {has_first : Bool} {good room : ℕ} {seen : List ℕ} {opening : List code.Step}
+    {cutting : code.Plan} {before after : Folder} {outcome : Outcome} → kind TODAY seen ≡ Old
+    → plan_if (some opening) ≡ opens_if true has_first
+    → told_if (some cutting) ≡ goes_on false 0 room (take good (old_log_in seen)) (drop good (old_log_in seen))
+    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
+    → Runs (starts TODAY (some seen) good) before outcome after
+old_start_runs {has_first} {good} {room} {seen} {before} {after} {outcome} is opening cutting both =
+    subst (λ k. Runs (starts_with TODAY k seen good) before outcome after) (sym is)
+      (opened_and_cut true has_first false 0 room (take good (old_log_in seen)) (drop good (old_log_in seen)) opening cutting
+        both)
+
+-- and if there is no log. (No file has a smaller number than today's, since that is the first of all. So the code has
+-- nothing for `Lower`.)
+pub new_start_runs : {has_first : Bool} {good room : ℕ} {opening : List code.Step} {cutting : code.Plan}
+    {before after : Folder} {outcome : Outcome} → plan_if (some opening) ≡ opens_if false has_first
+    → told_if (some cutting) ≡ goes_on true 0 room [] []
+    → Both (plan_of opening) (plan_of cutting.steps) before outcome after
+    → Runs (starts TODAY none good) before outcome after
+new_start_runs {has_first} {room} opening cutting both = opened_and_cut false has_first true 0 room [] [] opening cutting both
+
+pub none_is_lower : (seen : List ℕ) (whole : ℕ) → kind TODAY seen ≢ Lower whole
+none_is_lower seen whole is =
+    let (_, _, first_, less, _, _) = lower_is TODAY seen whole is in omega only (first_, less)
+
+-- ---- A commit, and a shorter log
+
+-- `append` gives nothing for more bytes than a start writes again.
+pub append_runs : {len room : ℕ} {bytes : List ℕ} {plan : code.Plan} {before after : Folder} {outcome : Outcome}
+    → told_if (some plan) ≡ adds len room bytes → Runs (plan_of plan.steps) before outcome after
+    → (length bytes ≤ MOST) × Runs (appends len room bytes) before outcome after
+append_runs {len} {room} {bytes} {before} {after} {outcome} contract runs =
+    let (can, same) = given_is (can_add len bytes) contract in
+    ((grind only can), subst (λ (it : Told). Runs it.plan before outcome after) same runs)
+
+pub replace_runs : {log : List ℕ} {plan : code.Plan} {before after : Folder} {outcome : Outcome}
+    → told plan ≡ shortens log → Runs (plan_of plan.steps) before outcome after
+    → Runs (replaces TODAY log) before outcome after
+replace_runs {before} {after} {outcome} contract runs =
+    subst (λ (it : Told). Runs it.plan before outcome after) contract runs
+
+-- ---- What that means for the disk
+
+-- `append` keeps what the disk has, and once it has worked, the disk has the new commits too.
+pub append_adds : (given_ : Option code.Plan) (len room : ℕ) (bytes : List ℕ) → told_if given_ ≡ adds len room bytes
+    → Adds given_ len bytes
+append_adds none len room bytes _ = tt
+append_adds (some plan) len room [] is = absurd (cc only is)
+append_adds (some plan) len room (first ∷ bytes) is = λ whole log before after outcome long (file, there, safe, none_) runs.
+    let still : Fewer before.older after.older → after.older ≡ [] = either none_ in
+    let some_ : first ≢ 0 = grind only ((given_is (can_add len (first ∷ bytes)) is).0) in
+    let goes : Runs (appends (length log) room (first ∷ bytes)) before outcome after =
+          subst (λ n. Runs (appends n room (first ∷ bytes)) before outcome after) (sym long)
+            (append_runs {room = room} {bytes = first ∷ bytes} is runs).1 in
+    let ((now, now_there, now_safe), names) = append_keeps {form = TODAY} {whole = whole} some_ goes (file, there, safe) in
+    ((now, now_there, now_safe, still names),
+      λ done_. let ((new, new_there, new_safe), same) = append_confirms {form = TODAY} {whole = whole}
+            (subst (λ o. Runs (appends (length log) room (first ∷ bytes)) before o after) done_ goes) (file, there, safe) in
+        (new, new_there, new_safe, same ∙ none_))
+  where
+    either : {was now : List (Option File)} → was ≡ [] → Fewer was now → now ≡ []
+    either none_ (inl same) = same ∙ none_
+    either _ (inr gone) = gone
+
+-- What the new file has once the exchange has worked
+exchanged : {log : List ℕ} {before after : Folder} {outcome : Outcome} → Runs (replaces TODAY log) before outcome after
+    → outcome ≡ Said Done → Stored (as_new TODAY log) after
+exchanged {log} {before} {after} {outcome} runs done_ = go (replace_goes runs)
+  where
+    go : (Same before after × (outcome ≢ Said Done)) ⊎ New_one TODAY log before after outcome → Stored (as_new TODAY log) after
+    go (inl (_, never)) = absurd (never done_)
+    go (inr (_, _, _, inl (_, never))) = absurd (never done_)
+    go (inr (file, there, has, inr gone)) = (acted SyncAll file, there, new_safe TODAY log file has, gone)
+
+pub replace_exchanges : (plan : code.Plan) (log : List ℕ) → told plan ≡ shortens log → Replaces plan log
+replace_exchanges plan log is before after outcome runs =
+    let goes = replace_runs {log = log} is runs in (replaced_whole goes, exchanged goes)
+
+-- What `cut` gives stores the log, whatever was wrong before.
+stores_again : (has_head : Bool) (whole : ℕ) (log : List ℕ) (between after : Folder) (file : File)
+    → whole ≤ length log → between.log ≡ some file → between.older ≡ [] → (has_head ≡ true → Enough (TODAY, whole, log) file)
+    → {rest : List ℕ} → Runs (cond has_head (written_again MOST whole log rest) (replaces TODAY log)) between (Said Done) after
+    → Stored (TODAY, cond has_head whole (length log), log) after
+stores_again true whole log between after file inside there none_ enough runs =
+    let ((now, now_there, safe), names) = again_confirms {form = TODAY} runs inside there (enough refl) in
+    (now, now_there, safe, names ∙ none_)
+stores_again false whole log between after file _ _ _ _ runs = exchanged runs refl
+
+pub cut_stores : (given_ : Option code.Plan) (has_head : Bool) (whole room : ℕ) (log rest : List ℕ)
+    → told_if given_ ≡ goes_on has_head whole room log rest → Cuts given_ has_head whole log
+cut_stores none has_head whole room log rest _ = tt
+cut_stores (some plan) has_head whole room log rest is = λ before after file there none_ enough runs.
+    let (some_, same) = given_is (leb whole (length log)) is in
+    let inside : whole ≤ length log = grind only some_ in
+    let goes : Runs (saves rest (cond has_head (written_again MOST whole log rest) (replaces TODAY log))) before (Said Done) after =
+          subst (λ few. Runs (cond few (End Refused) (saves rest (cond has_head (written_again MOST whole log rest)
+              (replaces TODAY log)))) before (Said Done) after)
+            (let enough_ : ltb (length log) whole ≡ false = grind only inside in enough_)
+            (subst (λ (it : Told). Runs it.plan before (Said Done) after) same runs) in
+    let (between, still, names, last) = saves_worked rest goes none_ in
+    stores_again has_head whole log between after file inside (still ∙ there) names enough last

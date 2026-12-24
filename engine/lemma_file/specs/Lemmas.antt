@@ -1,3 +1,11 @@
 pub mod Heads
+pub mod Changes
+pub mod Harmless
+pub mod Finishing
+pub mod Confirming
+pub mod Replacing
 pub mod Ends
+pub mod Starting
+pub mod Beginning
+pub mod Contracts
 pub mod Code

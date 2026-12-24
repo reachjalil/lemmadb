@@ -4,6 +4,7 @@ rattle_library(
     name = "lemma_file",
     visibility = ["//visibility:public"],
     deps = [
+        "//engine/lemma_index",
         "//engine/lemma_wal",
         "@rattle//library/std",
     ],
