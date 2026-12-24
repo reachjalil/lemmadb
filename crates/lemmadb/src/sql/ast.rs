@@ -451,11 +451,18 @@ impl Select {
     /// queries in it.
     pub fn each(&mut self, show: &mut dyn FnMut(Part)) {
         self.with.queries.iter_mut().for_each(|it| it.query.each(show));
-        let items = self.items.iter_mut().filter_map(|it| if let Item::Expr(expr, _) = it { Some(expr) } else { None });
+        let mut items = Vec::new();
+        for item in &mut self.items {
+            match item {
+                Item::All(_) => {}
+                Item::AllOf(table) => show(Part::Table(table)),
+                Item::Expr(expr, _) => items.push(expr),
+            }
+        }
         let orders = self.distinct_on.iter_mut().chain(&mut self.order).map(|it| &mut it.expr);
         let clauses = [&mut self.filter, &mut self.having, &mut self.limit, &mut self.offset];
         let clauses = clauses.into_iter().flatten().chain(&mut self.group);
-        items.chain(orders).chain(clauses).for_each(|expr| expr.each_inside(show));
+        items.into_iter().chain(orders).chain(clauses).for_each(|expr| expr.each_inside(show));
         self.from.iter_mut().for_each(|join| join.each(show));
     }
 }
@@ -464,6 +471,8 @@ impl Select {
 pub enum Part<'p> {
     Source(&'p mut Source),
     Expr(&'p mut Expr),
+    /// The name in front of `.*`
+    Table(&'p mut Name),
 }
 
 #[derive(Clone, Debug, PartialEq)]

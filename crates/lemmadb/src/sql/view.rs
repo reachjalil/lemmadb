@@ -93,6 +93,47 @@ fn unwritable(select: &Select) -> Option<String> {
     found.map(|(_, what)| format!("Views {what} are not automatically updatable."))
 }
 
+/// Puts into the query of a new view what its text has to say in place of relations and of literals. There each relation has
+/// an alias, so no query could name its schema before a column. That goes, unless something else had the name then.
+fn settle(select: &mut Select, entries: &[(usize, Source)], rewritten: &[(usize, String)]) -> Result<(), Error> {
+    // What can stand before a column, and the schema that can stand before that
+    let mut names: Vec<(String, Option<String>)> = Vec::new();
+    select.each(&mut |part| {
+        let Part::Source(source) = part else { return };
+        let own = match &source.from {
+            From::Table(name) => Some(name),
+            From::Call(call, _) | From::Record(call, _) => Some(&call.name),
+            _ => None,
+        };
+        let Some(shown) = source.alias.as_ref().or(own) else { return };
+        let entry = entries.iter().find(|(at, _)| own.is_some_and(|own| own.at == *at)).map(|(_, entry)| entry);
+        let schema = match entry {
+            Some(Source { from: From::Table(name), .. }) if source.alias.is_none() => name.schema.clone(),
+            _ => None,
+        };
+        names.push((shown.text.clone(), schema));
+        entry.into_iter().for_each(|entry| source.clone_from(entry));
+    });
+    let mut refused = None;
+    select.each(&mut |part| {
+        let table = match part {
+            Part::Source(_) => return,
+            Part::Table(table) => table,
+            Part::Expr(expr) => {
+                put_literal(expr, rewritten);
+                let Node::Column(Some(table), _) = &mut expr.node else { return };
+                table
+            }
+        };
+        let Some(schema) = table.schema.take() else { return };
+        if names.iter().any(|(name, own)| *name == table.text && own.as_ref() != Some(&schema)) {
+            refused = Some(table.at);
+        }
+    });
+    let what = "a schema before a column of a view, where something else in FROM has the same name,";
+    refused.map_or(Ok(()), |at| Err(Error::unsupported(what).hint("Give one of them another alias.").at(at)))
+}
+
 /// Whether a view has this relation in FROM
 fn reads(view: &Table, relation: &str) -> bool {
     let mut found = false;
@@ -250,15 +291,7 @@ impl Work<'_> {
         let rewritten = self.only_named(|work| work.rewritten(read));
         let entries = self.context.views.entries.take().unwrap_or_default();
         let rewritten = rewritten?;
-        select.each(&mut |part| match part {
-            Part::Expr(expr) => put_literal(expr, &rewritten),
-            Part::Source(source) => {
-                let From::Table(name) = &source.from else { return };
-                if let Some((_, entry)) = entries.iter().find(|(at, _)| *at == name.at) {
-                    *source = entry.clone();
-                }
-            }
-        });
+        settle(&mut select, &entries, &rewritten)?;
         let too_many = "CREATE VIEW specifies more column names than columns";
         let (name, named) = (create.name.text.clone(), named_columns(&create.columns, &columns, too_many)?);
         let mut view = Table { name, columns: named, view: Some(select), ..Table::default() };
