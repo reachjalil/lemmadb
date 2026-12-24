@@ -136,7 +136,10 @@ def play(seed, old, new):
         one = old.ask(step)
         if one[-1].outcome.startswith(UNKNOWN):
             newer.append(step)
-            new.ask(Step("SELECT 1 / 0"))  # If a transaction is open, it has failed in the old one, and has to here too.
+            # A transaction that this has failed in the old one has to fail here too. A query of PostgreSQL's catalog that a
+            # version doesn't know leaves it open.
+            if old.client.status == "E":
+                new.ask(Step("SELECT 1 / 0"))
         else:
             answers = new.ask(step)
             refused = answers[-1].outcome.startswith(REFUSED) and answers[-1].outcome != one[-1].outcome
