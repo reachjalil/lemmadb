@@ -160,3 +160,110 @@ CREATE TABLE bad (p int REFERENCES member ON UPDATE NO ACTION ON UPDATE NO ACTIO
 ERROR:  42601: syntax error at or near "UPDATE"
 LINE 1: ...d (p int REFERENCES member ON UPDATE NO ACTION ON UPDATE NO ...
                                                              ^
+CREATE TABLE pair (tenant int, item int, PRIMARY KEY (tenant, item));
+CREATE TABLE bad (p int REFERENCES pair);
+ERROR:  42830: number of referencing and referenced columns for foreign key disagree
+CREATE TABLE bad (x int, y int, FOREIGN KEY (x,y) REFERENCES pair(item,item));
+ERROR:  42830: foreign key referenced-columns list must not contain duplicates
+CREATE TABLE bad (x int, y int, FOREIGN KEY (x,y) REFERENCES pair(item));
+ERROR:  42830: there is no unique constraint matching given keys for referenced table "pair"
+CREATE TABLE link (x int, y smallint, FOREIGN KEY (x,y) REFERENCES pair(item,tenant) MATCH SIMPLE);
+CREATE TABLE same_order (x int, y int, FOREIGN KEY (x,y) REFERENCES pair);
+SELECT conname, conkey, confkey, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'f' ORDER BY 1;
+       conname       | conkey | confkey |               pg_get_constraintdef               
+---------------------+--------+---------+--------------------------------------------------
+ link_x_y_fkey       | {1,2}  | {2,1}   | FOREIGN KEY (x, y) REFERENCES pair(item, tenant)
+ same_order_x_y_fkey | {1,2}  | {1,2}   | FOREIGN KEY (x, y) REFERENCES pair(tenant, item)
+(2 rows)
+
+SELECT column_name, position_in_unique_constraint FROM information_schema.key_column_usage WHERE table_name='link' ORDER BY 1;
+ column_name | position_in_unique_constraint 
+-------------+-------------------------------
+ x           |                             2
+ y           |                             1
+(2 rows)
+
+INSERT INTO pair VALUES (1,2),(2,3);
+INSERT INTO link VALUES (NULL,4),(4,NULL),(NULL,NULL),(2,1);
+INSERT INTO link VALUES (1,2);
+ERROR:  23503: insert or update on table "link" violates foreign key constraint "link_x_y_fkey"
+DETAIL:  Key (x, y)=(1, 2) is not present in table "pair".
+SCHEMA NAME:  public
+TABLE NAME:  link
+CONSTRAINT NAME:  link_x_y_fkey
+UPDATE link SET y = 1 WHERE y IS NULL;
+ERROR:  23503: insert or update on table "link" violates foreign key constraint "link_x_y_fkey"
+DETAIL:  Key (x, y)=(4, 1) is not present in table "pair".
+SCHEMA NAME:  public
+TABLE NAME:  link
+CONSTRAINT NAME:  link_x_y_fkey
+DELETE FROM pair WHERE tenant = 1;
+ERROR:  23503: update or delete on table "pair" violates foreign key constraint "link_x_y_fkey" on table "link"
+DETAIL:  Key (item, tenant)=(2, 1) is still referenced from table "link".
+SCHEMA NAME:  public
+TABLE NAME:  link
+CONSTRAINT NAME:  link_x_y_fkey
+UPDATE pair SET item = 4 WHERE tenant = 1;
+ERROR:  23503: update or delete on table "pair" violates foreign key constraint "link_x_y_fkey" on table "link"
+DETAIL:  Key (item, tenant)=(2, 1) is still referenced from table "link".
+SCHEMA NAME:  public
+TABLE NAME:  link
+CONSTRAINT NAME:  link_x_y_fkey
+UPDATE link SET x = NULL WHERE x = 2;
+DELETE FROM pair WHERE tenant = 1;
+SELECT * FROM link ORDER BY x,y;
+ x | y 
+---+---
+ 4 |  
+   | 1
+   | 4
+   |  
+(4 rows)
+
+CREATE TABLE tree (id int PRIMARY KEY, parent int REFERENCES tree);
+INSERT INTO tree VALUES (3,2),(2,1),(1,1);
+INSERT INTO tree VALUES (4,5),(5,6);
+ERROR:  23503: insert or update on table "tree" violates foreign key constraint "tree_parent_fkey"
+DETAIL:  Key (parent)=(6) is not present in table "tree".
+SCHEMA NAME:  public
+TABLE NAME:  tree
+CONSTRAINT NAME:  tree_parent_fkey
+UPDATE tree SET id = id + 10, parent = parent + 10;
+DELETE FROM tree WHERE id = 11;
+ERROR:  23503: update or delete on table "tree" violates foreign key constraint "tree_parent_fkey" on table "tree"
+DETAIL:  Key (id)=(11) is still referenced from table "tree".
+SCHEMA NAME:  public
+TABLE NAME:  tree
+CONSTRAINT NAME:  tree_parent_fkey
+SELECT * FROM tree ORDER BY id;
+ id | parent 
+----+--------
+ 11 |     11
+ 12 |     11
+ 13 |     12
+(3 rows)
+
+DELETE FROM tree;
+INSERT INTO tree VALUES (1,NULL),(2,1),(3,2);
+UPDATE tree SET id = CASE id WHEN 1 THEN 4 WHEN 2 THEN 1 ELSE 2 END;
+SELECT * FROM tree ORDER BY id;
+ id | parent 
+----+--------
+  1 |      1
+  2 |      2
+  4 |       
+(3 rows)
+
+TRUNCATE tree;
+INSERT INTO tree VALUES (1,2),(2,1);
+DELETE FROM tree;
+DROP TABLE tree;
+CREATE TABLE nodes (a int, b int, p int, q int, PRIMARY KEY(a,b), FOREIGN KEY (p,q) REFERENCES nodes);
+INSERT INTO nodes VALUES (1,2,2,1), (2,1,1,2);
+DELETE FROM nodes WHERE a=1;
+ERROR:  23503: update or delete on table "nodes" violates foreign key constraint "nodes_p_q_fkey" on table "nodes"
+DETAIL:  Key (a, b)=(1, 2) is still referenced from table "nodes".
+SCHEMA NAME:  public
+TABLE NAME:  nodes
+CONSTRAINT NAME:  nodes_p_q_fkey
+DELETE FROM nodes;

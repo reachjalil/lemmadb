@@ -39,7 +39,12 @@ fn compatible(left: Type, right: Type) -> bool {
 impl ForeignKey {
     pub fn index<'t>(&self, parent: &'t Table) -> Option<&'t Index> {
         let places = columns(parent, &self.referenced).ok()?;
-        parent.indexes.iter().find(|index| index.unique && index.is_key && index.columns == places)
+        parent.indexes.iter().find(|index| {
+            index.unique
+                && index.is_key
+                && index.columns.len() == places.len()
+                && index.columns.iter().all(|at| places.contains(at))
+        })
     }
 
     fn resolve(&mut self, child: &Table, parent: &Table) -> Result<(), Error> {
@@ -52,13 +57,16 @@ impl ForeignKey {
             self.referenced = parent.key().iter().map(|at| parent.columns[*at].name.clone()).collect();
         }
         let remote = columns(parent, &self.referenced)?;
-        if local.len() != remote.len() {
-            return Err(Error::new("42830", "number of referencing and referenced columns for foreign key disagree"));
+        if remote.iter().enumerate().any(|(at, place)| remote[..at].contains(place)) {
+            return Err(Error::new("42830", "foreign key referenced-columns list must not contain duplicates"));
         }
         if self.index(parent).is_none() {
             let msg =
                 format!("there is no unique constraint matching given keys for referenced table \"{}\"", parent.name);
             return Err(Error::new("42830", msg));
+        }
+        if local.len() != remote.len() {
+            return Err(Error::new("42830", "number of referencing and referenced columns for foreign key disagree"));
         }
         for (a, b) in local.into_iter().zip(remote) {
             let (a, b) = (&child.columns[a], &parent.columns[b]);
@@ -81,10 +89,13 @@ impl ForeignKey {
 impl Work<'_> {
     pub fn add_foreign(&mut self, table: &mut Table, mut key: ForeignKey) -> Result<(), Error> {
         let name = self.sought(&key.parent);
-        if name == table.name {
-            return Err(Error::unsupported("a foreign key to the same table"));
-        }
-        let (parent, _) = self.close(name)?.ok_or_else(|| no_relation(&key.parent.shown()))?;
+        let other;
+        let parent = if name == table.name {
+            &*table
+        } else {
+            (other, _) = self.close(name)?.ok_or_else(|| no_relation(&key.parent.shown()))?;
+            &other
+        };
         if parent.name != name || parent.view.is_some() || parent.sequence.is_some() {
             return Err(Error::new("42809", format!("referenced relation \"{name}\" is not a table")));
         }
@@ -95,7 +106,7 @@ impl Work<'_> {
         } else if table.has_constraint(&key.name.text) {
             return Err(has_constraint(table, &key.name.text));
         }
-        key.resolve(table, &parent)?;
+        key.resolve(table, parent)?;
         table.foreign.push(key);
         Ok(())
     }
@@ -125,7 +136,16 @@ impl Work<'_> {
         }
         let parent = self.related(&key.parent.text)?;
         let index = key.index(&parent).ok_or_else(|| internal("the referenced key is gone"))?;
-        let values: Row = local.iter().map(|at| copy_value(&row[*at])).collect();
+        // REFERENCES can list a composite key in a different order than its index.
+        let remote = columns(&parent, &key.referenced)?;
+        let values: Row = index
+            .columns
+            .iter()
+            .map(|at| {
+                let pos = remote.iter().position(|place| place == at).expect("the matching index");
+                copy_value(&row[local[pos]])
+            })
+            .collect();
         loop {
             let rows = self.turn.db().index_scan(self.transaction.xid, parent.number, index.number, &values);
             let Some((id, _)) = rows.and_then(|mut rows| rows.pop()) else {
@@ -142,6 +162,16 @@ impl Work<'_> {
         }
     }
 
+    /// Another row in this statement may now supply the same key.
+    fn replaced(&self, parent: &Table, key: &ForeignKey, old: &Row) -> bool {
+        let Some(index) = key.index(parent) else { return false };
+        let values: Row = index.columns.iter().map(|at| copy_value(&old[*at])).collect();
+        self.turn
+            .view()
+            .index_scan(self.transaction.xid, parent.number, index.number, &values)
+            .is_some_and(|rows| !rows.is_empty())
+    }
+
     fn check_children(
         &mut self,
         parent: &Table,
@@ -152,6 +182,9 @@ impl Work<'_> {
     ) -> Result<(), Error> {
         let remote = columns(parent, &key.referenced)?;
         if remote.iter().any(|at| is_null(&old[*at])) || new.is_some_and(|row| same(&remote, row, &remote, old)) {
+            return Ok(());
+        }
+        if self.replaced(parent, key, old) {
             return Ok(());
         }
         let local = columns(child, &key.columns)?;

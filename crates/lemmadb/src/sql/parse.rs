@@ -1361,7 +1361,8 @@ impl Parser<'_> {
         self.expect("references")?;
         let parent = self.table()?;
         let referenced = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
-        self.without("match full|match partial|match simple")?;
+        self.without("match full|match partial")?;
+        self.eat("match simple");
         let mut seen = [false; 2];
         while self.eat("on") {
             let at = usize::from(self.is("update"));
@@ -1374,9 +1375,6 @@ impl Parser<'_> {
         }
         self.without("deferrable|initially|not valid|not enforced")?;
         self.eat("not deferrable");
-        if columns.len() > 1 || referenced.len() > 1 {
-            return self.refuse("a foreign key with several columns");
-        }
         Ok(ForeignKey { name, columns, parent, referenced })
     }
 

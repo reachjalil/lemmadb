@@ -18,8 +18,8 @@ of those before it, from 0.1.0 on.
   Without an order they cover the whole partition. `FILTER (WHERE ...)` limits which rows contribute.
 - Name a window once with `WINDOW w AS (...)` and reuse it with `OVER w`. A `ROWS` frame counts rows.
   A `RANGE` frame uses the distance between ordering values, such as two days between dates.
-- A column can reference a primary or unique key in another table. LemmaDB checks both sides of the reference,
-  reports the offending key and lists the constraint in the PostgreSQL catalog.
+- Foreign keys can reference one or more columns, including on the same table. LemmaDB checks both sides at
+  the end of each statement. With `MATCH SIMPLE`, any null in the referencing columns exempts that row.
 
 - **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
   `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.

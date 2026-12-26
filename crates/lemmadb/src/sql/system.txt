@@ -76,11 +76,13 @@ information_schema.key_column_usage 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, table_catalog
   sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier, ordinal_position
   cardinal_number, position_in_unique_constraint cardinal_number
-> SELECT current_database(), connamespace::regnamespace, conname, current_database(), relnamespace::regnamespace, relname,
->   attname, place, CASE WHEN contype = 'f' THEN place END
-> FROM pg_constraint JOIN pg_class c ON c.oid = conrelid CROSS JOIN LATERAL unnest(conkey) WITH ORDINALITY k (key, place)
->   JOIN pg_attribute ON attrelid = conrelid AND attnum = key
-> WHERE contype IN ('p', 'u', 'f')
+> SELECT current_database(), f.connamespace::regnamespace, f.conname, current_database(), relnamespace::regnamespace, relname,
+>   attname, place, array_position(u.conkey, f.confkey[place])
+> FROM pg_constraint f JOIN pg_class c ON c.oid = f.conrelid
+>   LEFT JOIN pg_constraint u ON f.contype = 'f' AND u.conindid = f.conindid AND u.contype IN ('p', 'u')
+>   CROSS JOIN LATERAL unnest(f.conkey) WITH ORDINALITY k (key, place)
+>   JOIN pg_attribute ON attrelid = f.conrelid AND attnum = key
+> WHERE f.contype IN ('p', 'u', 'f')
 
 information_schema.referential_constraints 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier,
