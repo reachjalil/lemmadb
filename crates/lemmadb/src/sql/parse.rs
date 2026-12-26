@@ -1363,19 +1363,49 @@ impl Parser<'_> {
         let referenced = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
         self.without("match full|match partial")?;
         self.eat("match simple");
-        let mut seen = [false; 2];
-        while self.eat("on") {
+        let mut actions = [None; 2];
+        let mut delete_columns = Vec::new();
+        while self.is("on") {
+            let start = self.at();
+            self.expect("on")?;
             let at = usize::from(self.is("update"));
-            if seen[at] || !self.eat("delete|update") {
+            if actions[at].is_some() || !self.eat("delete|update") {
                 return Err(self.unexpected());
             }
-            seen[at] = true;
-            self.without("cascade|restrict|set null|set default")?;
-            self.expect("no action")?;
+            let action = self.reference_action()?;
+            if matches!(action, ReferenceAction::SetDefault | ReferenceAction::SetNull) && self.is("(") {
+                delete_columns = self.tuple(Self::name)?;
+                if at == 1 {
+                    let what = if action == ReferenceAction::SetNull { "NULL" } else { "DEFAULT" };
+                    let msg = format!("a column list with SET {what} is only supported for ON DELETE actions");
+                    return stop(Error::new("0A000", msg).at(start));
+                }
+            }
+            actions[at] = Some(action);
         }
         self.without("deferrable|initially|not valid|not enforced")?;
         self.eat("not deferrable");
-        Ok(ForeignKey { name, columns, parent, referenced })
+        let [on_delete, on_update] = actions.map(Option::unwrap_or_default);
+        Ok(ForeignKey { name, columns, parent, referenced, on_delete, on_update, delete_columns })
+    }
+
+    fn reference_action(&mut self) -> Parsed<ReferenceAction> {
+        if self.eat("cascade") {
+            Ok(ReferenceAction::Cascade)
+        } else if self.eat("restrict") {
+            Ok(ReferenceAction::Restrict)
+        } else if self.eat("no action") {
+            Ok(ReferenceAction::NoAction)
+        } else {
+            self.expect("set")?;
+            let action = if self.eat("null") {
+                ReferenceAction::SetNull
+            } else {
+                self.expect("default")?;
+                ReferenceAction::SetDefault
+            };
+            Ok(action)
+        }
     }
 
     fn column(&mut self, table: &mut CreateTable) -> Parsed<()> {

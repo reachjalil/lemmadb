@@ -267,3 +267,230 @@ SCHEMA NAME:  public
 TABLE NAME:  nodes
 CONSTRAINT NAME:  nodes_p_q_fkey
 DELETE FROM nodes;
+CREATE TABLE root (id int PRIMARY KEY);
+CREATE TABLE guard (id int REFERENCES root ON UPDATE RESTRICT ON DELETE RESTRICT);
+INSERT INTO root VALUES (0),(1),(2);
+INSERT INTO guard VALUES (1);
+UPDATE root SET id=11 WHERE id=1;
+ERROR:  23001: update or delete on table "root" violates RESTRICT setting of foreign key constraint "guard_id_fkey" on table "guard"
+DETAIL:  Key (id)=(1) is referenced from table "guard".
+SCHEMA NAME:  public
+TABLE NAME:  guard
+CONSTRAINT NAME:  guard_id_fkey
+DELETE FROM root WHERE id=1;
+ERROR:  23001: update or delete on table "root" violates RESTRICT setting of foreign key constraint "guard_id_fkey" on table "guard"
+DETAIL:  Key (id)=(1) is referenced from table "guard".
+SCHEMA NAME:  public
+TABLE NAME:  guard
+CONSTRAINT NAME:  guard_id_fkey
+DELETE FROM guard;
+CREATE TABLE branch (id int PRIMARY KEY REFERENCES root ON UPDATE CASCADE ON DELETE CASCADE);
+CREATE TABLE leaf (n int, p int REFERENCES branch ON DELETE CASCADE ON UPDATE CASCADE);
+CREATE TABLE optional (p int REFERENCES root ON UPDATE SET NULL ON DELETE SET NULL);
+CREATE TABLE fallback (p int DEFAULT 0 REFERENCES root ON DELETE SET DEFAULT ON UPDATE SET DEFAULT);
+INSERT INTO branch VALUES (1),(2);
+INSERT INTO leaf VALUES (1,1),(2,1),(3,2);
+INSERT INTO optional VALUES (1),(2);
+INSERT INTO fallback VALUES (1),(2);
+SELECT conname, confupdtype, confdeltype, pg_get_constraintdef(oid) FROM pg_constraint WHERE confrelid='root'::regclass ORDER BY 1;
+     conname     | confupdtype | confdeltype |                              pg_get_constraintdef                               
+-----------------+-------------+-------------+---------------------------------------------------------------------------------
+ branch_id_fkey  | c           | c           | FOREIGN KEY (id) REFERENCES root(id) ON UPDATE CASCADE ON DELETE CASCADE
+ fallback_p_fkey | d           | d           | FOREIGN KEY (p) REFERENCES root(id) ON UPDATE SET DEFAULT ON DELETE SET DEFAULT
+ guard_id_fkey   | r           | r           | FOREIGN KEY (id) REFERENCES root(id) ON UPDATE RESTRICT ON DELETE RESTRICT
+ optional_p_fkey | n           | n           | FOREIGN KEY (p) REFERENCES root(id) ON UPDATE SET NULL ON DELETE SET NULL
+(4 rows)
+
+SELECT constraint_name, update_rule, delete_rule FROM information_schema.referential_constraints WHERE unique_constraint_name='root_pkey' ORDER BY 1;
+ constraint_name | update_rule | delete_rule 
+-----------------+-------------+-------------
+ branch_id_fkey  | CASCADE     | CASCADE
+ fallback_p_fkey | SET DEFAULT | SET DEFAULT
+ guard_id_fkey   | RESTRICT    | RESTRICT
+ optional_p_fkey | SET NULL    | SET NULL
+(4 rows)
+
+BEGIN;
+SAVEPOINT s;
+DELETE FROM root WHERE id = 1;
+SELECT * FROM leaf ORDER BY n;
+ n | p 
+---+---
+ 3 | 2
+(1 row)
+
+ROLLBACK TO s;
+UPDATE root SET id=id+10 WHERE id>0 RETURNING id;
+ id 
+----
+ 11
+ 12
+(2 rows)
+
+SELECT * FROM leaf ORDER BY n;
+ n | p  
+---+----
+ 1 | 11
+ 2 | 11
+ 3 | 12
+(3 rows)
+
+SELECT * FROM optional;
+ p 
+---
+  
+  
+(2 rows)
+
+SELECT * FROM fallback;
+ p 
+---
+ 0
+ 0
+(2 rows)
+
+ROLLBACK;
+UPDATE root SET id=11 WHERE id=1;
+DELETE FROM root WHERE id=2;
+SELECT * FROM branch;
+ id 
+----
+ 11
+(1 row)
+
+SELECT * FROM leaf ORDER BY n;
+ n | p  
+---+----
+ 1 | 11
+ 2 | 11
+(2 rows)
+
+SELECT * FROM optional;
+ p 
+---
+  
+  
+(2 rows)
+
+SELECT * FROM fallback;
+ p 
+---
+ 0
+ 0
+(2 rows)
+
+DELETE FROM root WHERE id=0;
+ERROR:  23503: update or delete on table "root" violates foreign key constraint "fallback_p_fkey" on table "fallback"
+DETAIL:  Key (id)=(0) is still referenced from table "fallback".
+SCHEMA NAME:  public
+TABLE NAME:  fallback
+CONSTRAINT NAME:  fallback_p_fkey
+ALTER TABLE fallback ALTER COLUMN p SET DEFAULT 99;
+DELETE FROM root WHERE id=0;
+ERROR:  23503: insert or update on table "fallback" violates foreign key constraint "fallback_p_fkey"
+DETAIL:  Key (p)=(99) is not present in table "root".
+SCHEMA NAME:  public
+TABLE NAME:  fallback
+CONSTRAINT NAME:  fallback_p_fkey
+CREATE TABLE required (p int NOT NULL REFERENCES root ON DELETE SET NULL);
+INSERT INTO required VALUES (11);
+DELETE FROM root WHERE id=11;
+ERROR:  23502: null value in column "p" of relation "required" violates not-null constraint
+DETAIL:  Failing row contains (null).
+SCHEMA NAME:  public
+TABLE NAME:  required
+COLUMN NAME:  p
+SELECT * FROM leaf ORDER BY n;
+ n | p  
+---+----
+ 1 | 11
+ 2 | 11
+(2 rows)
+
+DELETE FROM required;
+CREATE TABLE limited (p int CHECK (p < 20) REFERENCES root ON UPDATE CASCADE);
+INSERT INTO limited VALUES (11);
+UPDATE root SET id=21 WHERE id=11;
+ERROR:  23514: new row for relation "limited" violates check constraint "limited_p_check"
+DETAIL:  Failing row contains (21).
+SCHEMA NAME:  public
+TABLE NAME:  limited
+CONSTRAINT NAME:  limited_p_check
+SELECT * FROM leaf ORDER BY n;
+ n | p  
+---+----
+ 1 | 11
+ 2 | 11
+(2 rows)
+
+CREATE TABLE ring (id int PRIMARY KEY, p int REFERENCES ring ON UPDATE CASCADE ON DELETE CASCADE);
+INSERT INTO ring VALUES (1,2),(2,1),(3,2),(4,4);
+UPDATE ring SET id=id+10;
+SELECT * FROM ring ORDER BY id;
+ id | p  
+----+----
+ 11 | 12
+ 12 | 11
+ 13 | 12
+ 14 | 14
+(4 rows)
+
+DELETE FROM ring WHERE id=11;
+SELECT * FROM ring;
+ id | p  
+----+----
+ 14 | 14
+(1 row)
+
+DELETE FROM ring;
+CREATE TABLE edges (x int, y int, FOREIGN KEY(x,y) REFERENCES pair(item,tenant) ON DELETE SET NULL ON UPDATE CASCADE);
+INSERT INTO edges VALUES (3,2),(3,NULL);
+UPDATE pair SET item=5,tenant=4;
+SELECT * FROM edges ORDER BY x;
+ x | y 
+---+---
+ 3 |  
+ 5 | 4
+(2 rows)
+
+DELETE FROM pair;
+SELECT * FROM edges ORDER BY x;
+ x | y 
+---+---
+ 3 |  
+   |  
+(2 rows)
+
+CREATE TABLE small (x smallint REFERENCES root ON UPDATE CASCADE);
+INSERT INTO small VALUES (11);
+DELETE FROM limited;
+UPDATE root SET id=40000 WHERE id=11;
+ERROR:  22003: smallint out of range
+SELECT * FROM small;
+ x  
+----
+ 11
+(1 row)
+
+CREATE TABLE bad (x int, y int, z int, FOREIGN KEY(x,y) REFERENCES pair ON DELETE SET DEFAULT (z));
+ERROR:  42P10: column "z" referenced in ON DELETE SET action must be part of foreign key
+CREATE TABLE bad (x int, y int, FOREIGN KEY(x,y) REFERENCES pair ON UPDATE SET NULL (y));
+ERROR:  0A000: a column list with SET NULL is only supported for ON DELETE actions
+LINE 1: ...d (x int, y int, FOREIGN KEY(x,y) REFERENCES pair ON UPDATE ...
+                                                             ^
+CREATE TABLE partial_key (x int NOT NULL, y int, FOREIGN KEY(x,y) REFERENCES pair ON DELETE SET NULL (y));
+SELECT confdelsetcols, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='partial_key_x_y_fkey';
+ confdelsetcols |                          pg_get_constraintdef                           
+----------------+-------------------------------------------------------------------------
+ {2}            | FOREIGN KEY (x, y) REFERENCES pair(tenant, item) ON DELETE SET NULL (y)
+(1 row)
+
+INSERT INTO pair VALUES (6,7);
+INSERT INTO partial_key VALUES (6,7);
+DELETE FROM pair;
+SELECT * FROM partial_key;
+ x | y 
+---+---
+ 6 |  
+(1 row)
+

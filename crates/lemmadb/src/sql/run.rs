@@ -1146,7 +1146,7 @@ impl<'a> Work<'a> {
                 Outcome::Row(id) => {
                     self.wrote(size_in_log(&row))?;
                     self.check_keys(table, &row, None);
-                    self.changed(table, None, Some(&row));
+                    self.changed(table, id, None, Some(&row));
                     if insert.conflict.is_some() {
                         touched.insert(id);
                     }
@@ -1254,7 +1254,7 @@ impl<'a> Work<'a> {
             Outcome::Done => {
                 self.wrote(size_in_log(&new))?;
                 self.check_keys(table, &new, Some((id, &old)));
-                self.changed(table, Some(&old), Some(&new));
+                self.changed(table, id, Some(&old), Some(&new));
                 touched.insert(id);
                 Ok(Some(Some(new)))
             }
@@ -1343,7 +1343,7 @@ impl<'a> Work<'a> {
                     if change.set.is_some() {
                         self.check_keys(table, &new, Some((id, &row)));
                     }
-                    self.changed(table, Some(&row), change.set.as_ref().map(|_| &new));
+                    self.changed(table, id, Some(&row), change.set.as_ref().map(|_| &new));
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),
@@ -1384,6 +1384,31 @@ impl<'a> Work<'a> {
         }
         let Some(now) = self.turn.db().get(xid, table.number, id) else { return Ok(None) };
         Ok(passes(conditions, &now, self)?.then_some(now))
+    }
+
+    /// Cascades have no RETURNING rows, but follow the same checks and log accounting as direct writes.
+    pub fn cascade_row(&mut self, table: &Arc<Table>, id: u64, old: &Row, new: Option<&Row>) -> Result<(), Error> {
+        let xid = self.transaction.xid;
+        if let Some(row) = new {
+            let checks = self.bind_checks(table, &table.checks)?;
+            Rules { table: table.clone(), checks }.check(row, self)?;
+        }
+        loop {
+            let mark = self.turn.db().mark(xid);
+            let outcome = match new {
+                Some(row) => self.turn.update(xid, table.number, id, copy_row(row)),
+                None => self.turn.db().delete(xid, table.number, id),
+            };
+            if outcome == Outcome::Done {
+                self.wrote(new.map_or(GONE, |row| size_in_log(row)))?;
+                if let Some(row) = new {
+                    self.check_keys(table, row, Some((id, old)));
+                }
+                self.changed(table, id, Some(old), new);
+                return Ok(());
+            }
+            self.wait_or_fail(outcome, table, new.unwrap_or(old), Some(id), mark)?;
+        }
     }
 
     /// Locks a row until the end of the transaction, also if that then leaves it as it is. `false` means that the row can

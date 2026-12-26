@@ -218,6 +218,19 @@ impl Display for ForeignKey {
         if !self.referenced.is_empty() {
             write!(out, "({})", list(&self.referenced))?;
         }
+        for (when, action) in [("UPDATE", self.on_update), ("DELETE", self.on_delete)] {
+            let words = match action {
+                ReferenceAction::NoAction => continue,
+                ReferenceAction::Restrict => "RESTRICT",
+                ReferenceAction::Cascade => "CASCADE",
+                ReferenceAction::SetNull => "SET NULL",
+                ReferenceAction::SetDefault => "SET DEFAULT",
+            };
+            write!(out, " ON {when} {words}")?;
+            if when == "DELETE" {
+                out.write_str(&tuple(&self.delete_columns))?;
+            }
+        }
         Ok(())
     }
 }

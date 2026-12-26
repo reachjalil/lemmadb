@@ -1,13 +1,13 @@
 //! A foreign key checks a new child row and the old key of a changed parent.
 //! The check takes a share of the key until commit, so a concurrent delete has to wait.
 
-use super::ast::{ForeignKey, Name};
+use super::ast::{ForeignKey, Name, ReferenceAction};
 use super::catalog::{Index, Table};
 use super::define::{free_name, has_constraint, no_relation};
 use super::eval::{internal, is_null};
 use super::run::{Row, Work, failure, key_text};
 use super::types::Type;
-use crate::Error;
+use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Outcome, rowlock::RowMode};
 use lemmadb_core::lemma_row::{compare, copy_row, copy_value};
 use std::sync::Arc;
@@ -68,6 +68,17 @@ impl ForeignKey {
         if local.len() != remote.len() {
             return Err(Error::new("42830", "number of referencing and referenced columns for foreign key disagree"));
         }
+        for at in columns(child, &self.delete_columns)? {
+            if !local.contains(&at) {
+                let name = &child.columns[at].name.text;
+                let msg = format!("column \"{name}\" referenced in ON DELETE SET action must be part of foreign key");
+                return Err(Error::new("42P10", msg));
+            }
+        }
+        self.check_types(child, parent, local, remote)
+    }
+
+    fn check_types(&self, child: &Table, parent: &Table, local: Vec<usize>, remote: Vec<usize>) -> Result<(), Error> {
         for (a, b) in local.into_iter().zip(remote) {
             let (a, b) = (&child.columns[a], &parent.columns[b]);
             if !compatible(a.kind, b.kind) {
@@ -119,9 +130,9 @@ impl Work<'_> {
         self.kept().read(&entries)
     }
 
-    fn share(&mut self, table: &Table, id: u64) -> Result<bool, Error> {
+    fn lock_reference(&mut self, table: &Table, id: u64, mode: RowMode) -> Result<bool, Error> {
         self.turn.rest_on_all();
-        match self.turn.db().lock(self.transaction.xid, table.number, id, RowMode::KeyShare, true) {
+        match self.turn.db().lock(self.transaction.xid, table.number, id, mode, true) {
             Outcome::Done => Ok(true),
             Outcome::Blocked(holder) => self.wait(holder).map(|_| false),
             Outcome::Missing => Ok(false),
@@ -156,7 +167,7 @@ impl Work<'_> {
                 let detail = format!("Key {shown} is not present in table \"{}\".", parent.name);
                 return Err(Error::new("23503", msg).detail(detail).constraint(&child.name, name));
             };
-            if self.share(&parent, id)? {
+            if self.lock_reference(&parent, id, RowMode::KeyShare)? {
                 return Ok(());
             }
         }
@@ -172,45 +183,112 @@ impl Work<'_> {
             .is_some_and(|rows| !rows.is_empty())
     }
 
+    fn matching_children(&mut self, table: &Table, fits: impl Fn(&Row) -> bool) -> Result<Vec<u64>, Error> {
+        self.turn.rest_on_all();
+        let rows = self.turn.db().scan(self.transaction.xid, table.number).unwrap_or_default();
+        if self.transaction.repeatable && !self.transaction.made.contains(&table.number) {
+            let now = self.look(|db, xid| db.scan(xid, table.number).unwrap_or_default());
+            for (id, row) in now {
+                if fits(&row) && !rows.iter().any(|(seen, _)| *seen == id) {
+                    return Err(failure(Outcome::Conflict));
+                }
+            }
+        }
+        Ok(rows.into_iter().filter_map(|(id, row)| fits(&row).then_some(id)).collect())
+    }
+
+    fn locked_child(
+        &mut self,
+        child: &Table,
+        id: u64,
+        mode: RowMode,
+        fits: impl Fn(&Row) -> bool,
+    ) -> Result<Option<Row>, Error> {
+        while let Some(row) = self.turn.view().get(self.transaction.xid, child.number, id) {
+            if !fits(&row) {
+                break;
+            }
+            if self.lock_reference(child, id, mode)? {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
+    }
+
     fn check_children(
         &mut self,
         parent: &Table,
-        child: &Table,
+        child: &Arc<Table>,
         key: &ForeignKey,
         old: &Row,
         new: Option<&Row>,
     ) -> Result<(), Error> {
+        use ReferenceAction::{NoAction, Restrict, SetDefault};
         let remote = columns(parent, &key.referenced)?;
         if remote.iter().any(|at| is_null(&old[*at])) || new.is_some_and(|row| same(&remote, row, &remote, old)) {
             return Ok(());
         }
-        if self.replaced(parent, key, old) {
+        let action = if new.is_some() { key.on_update } else { key.on_delete };
+        if action == NoAction && self.replaced(parent, key, old) {
             return Ok(());
         }
         let local = columns(child, &key.columns)?;
-        loop {
-            let xid = self.transaction.xid;
-            let rows = self.turn.db().scan(xid, child.number).unwrap_or_default();
-            let fits = |(_, row): &(u64, Row)| same(&local, row, &remote, old);
-            if self.transaction.repeatable && !self.transaction.made.contains(&child.number) {
-                let now = self.look(|db, xid| db.scan(xid, child.number).unwrap_or_default());
-                if now.iter().filter(|it| fits(it)).any(|(id, _)| !rows.iter().any(|it| it.0 == *id)) {
-                    return Err(failure(Outcome::Conflict));
-                }
+        let fits = |row: &Row| same(&local, row, &remote, old);
+        let mode = if matches!(action, NoAction | Restrict) { RowMode::KeyShare } else { RowMode::Update };
+        let subset = columns(child, &key.delete_columns)?;
+        let changed = if new.is_none() && !subset.is_empty() { &subset } else { &local };
+        for id in self.matching_children(child, fits)? {
+            self.limits.check()?;
+            let Some(row) = self.locked_child(child, id, mode, fits)? else { continue };
+            let error = |work: &Self| {
+                let shown = key_text(parent, &remote, old, work.context.style.get());
+                blocked(parent, child, key, &shown, action == Restrict)
+            };
+            if matches!(action, NoAction | Restrict) {
+                return Err(error(self));
             }
-            let Some((id, _)) = rows.iter().find(|it| fits(it)) else { return Ok(()) };
-            if self.share(child, *id)? {
-                let name = &key.name.text;
-                let msg = format!(
-                    "update or delete on table \"{}\" violates foreign key constraint \"{name}\" on table \"{}\"",
-                    parent.name, child.name
-                );
-                let shown = key_text(parent, &remote, old, self.context.style.get());
-                let detail = format!("Key {shown} is still referenced from table \"{}\".", child.name);
-                return Err(Error::new("23503", msg).detail(detail).constraint(&child.name, name));
+            let next = self.referencing_row(child, &row, changed, action, new.map(|row| (&remote[..], row)))?;
+            self.cascade_row(child, id, &row, next.as_ref())?;
+            if action == SetDefault && next.as_ref().is_some_and(fits) && !self.replaced(parent, key, old) {
+                return Err(error(self));
             }
         }
+        Ok(())
     }
+
+    fn referencing_row(
+        &mut self,
+        table: &Table,
+        row: &Row,
+        local: &[usize],
+        action: ReferenceAction,
+        parent: Option<(&[usize], &Row)>,
+    ) -> Result<Option<Row>, Error> {
+        let mut next = copy_row(row);
+        for (pos, &at) in local.iter().enumerate() {
+            next[at] = match action {
+                ReferenceAction::SetNull => Value::Null,
+                ReferenceAction::SetDefault => self.default(table, at)?.eval(&[], self)?,
+                ReferenceAction::Cascade => {
+                    let Some((places, values)) = parent else { return Ok(None) };
+                    table.columns[at].kind.fits(copy_value(&values[places[pos]]))?
+                }
+                _ => return Err(internal("a foreign key has no action to apply")),
+            };
+        }
+        Ok(Some(next))
+    }
+}
+
+fn blocked(parent: &Table, child: &Table, key: &ForeignKey, shown: &str, restrict: bool) -> Error {
+    let (code, setting, still) = if restrict { ("23001", "RESTRICT setting of ", "") } else { ("23503", "", "still ") };
+    let name = &key.name.text;
+    let msg = format!(
+        "update or delete on table \"{}\" violates {setting}foreign key constraint \"{name}\" on table \"{}\"",
+        parent.name, child.name
+    );
+    let detail = format!("Key {shown} is {still}referenced from table \"{}\".", child.name);
+    Error::new(code, msg).detail(detail).constraint(&child.name, name)
 }
 
 fn same(left: &[usize], a: &Row, right: &[usize], b: &Row) -> bool {
@@ -220,12 +298,13 @@ fn same(left: &[usize], a: &Row, right: &[usize], b: &Row) -> bool {
 /// The rows of one statement. A failed write leaves no checks for the next statement.
 pub struct Changed {
     table: Arc<Table>,
+    id: u64,
     old: Option<Row>,
     new: Option<Row>,
 }
 
 impl Work<'_> {
-    pub fn changed(&mut self, table: &Arc<Table>, old: Option<&Row>, new: Option<&Row>) {
+    pub fn changed(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) {
         if old.is_some() {
             self.list();
         }
@@ -233,6 +312,7 @@ impl Work<'_> {
             || old.is_some() && self.listing.as_ref().is_some_and(|all| all.references(&table.name).next().is_some())
         {
             self.changes.push(Changed {
+                id,
                 table: table.clone(),
                 old: old.map(|row| copy_row(row)),
                 new: new.map(|row| copy_row(row)),
@@ -240,18 +320,28 @@ impl Work<'_> {
         }
     }
 
+    /// Each wave acts on rows still present, so a cycle of deletes ends when it reaches the first row again.
     pub fn check_foreign(&mut self) -> Result<(), Error> {
-        for Changed { table, old, new } in std::mem::take(&mut self.changes) {
-            self.limits.check()?;
-            if let (Some(old), Some(all)) = (&old, self.listing.clone()) {
-                for name in all.references(&table.name) {
-                    let child = self.related(name)?;
-                    for key in child.foreign.iter().filter(|key| key.parent.text == table.name) {
-                        self.check_children(&table, &child, key, old, new.as_ref())?;
+        let mut pending = Vec::new();
+        while !self.changes.is_empty() {
+            for Changed { table, id, old, new } in std::mem::take(&mut self.changes) {
+                self.limits.check()?;
+                if let (Some(old), Some(all)) = (&old, self.listing.clone()) {
+                    for name in all.references(&table.name) {
+                        let child = self.related(name)?;
+                        for key in child.foreign.iter().filter(|key| key.parent.text == table.name) {
+                            self.check_children(&table, &child, key, old, new.as_ref())?;
+                        }
                     }
                 }
+                if new.is_some() && !table.foreign.is_empty() {
+                    pending.push((table, id));
+                }
             }
-            if let Some(row) = new {
+        }
+        // A later cascade can change a self-reference again or delete the row.
+        for (table, id) in pending {
+            if let Some(row) = self.turn.view().get(self.transaction.xid, table.number, id) {
                 for key in &table.foreign {
                     self.check_parent(&table, key, &row)?;
                 }

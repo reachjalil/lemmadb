@@ -212,6 +212,31 @@ pub struct ForeignKey {
     pub parent: Name,
     /// Empty until the primary key is known.
     pub referenced: Vec<Name>,
+    pub on_delete: ReferenceAction,
+    pub delete_columns: Vec<Name>,
+    pub on_update: ReferenceAction,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReferenceAction {
+    #[default]
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+impl ReferenceAction {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NoAction => "a",
+            Self::Restrict => "r",
+            Self::Cascade => "c",
+            Self::SetNull => "n",
+            Self::SetDefault => "d",
+        }
+    }
 }
 
 /// `CREATE TABLE name (columns) AS` a query

@@ -780,16 +780,21 @@ impl Listed {
             _ => "u",
         };
         let mut index = self.index_of(part).map_or(0, |index| index.number);
-        let (mut parent, mut remote) = (int(0), Value::Null);
+        let (mut parent, mut remote, mut subset) = (int(0), Value::Null, Value::Null);
         let (mut update, mut delete, mut matched) = (" ", " ", " ");
         if part.what == What::Foreign {
             let key = &self.table.foreign[part.at];
             if let Some((other, _)) = listing.named(&key.parent.text) {
                 parent = other.number();
+                if !key.delete_columns.is_empty() {
+                    let at: Vec<_> =
+                        key.delete_columns.iter().filter_map(|name| self.table.column(&name.text)).collect();
+                    subset = Array::list(numbers(&at)).map_or(Value::Null, |array| array.keep(Type::Int2));
+                }
                 let places: Vec<_> = key.referenced.iter().filter_map(|name| other.table.column(&name.text)).collect();
                 remote = Array::list(numbers(&places)).map_or(Value::Null, |array| array.keep(Type::Int2));
                 index = key.index(&other.table).and_then(|it| listing.named(&it.name)).map_or(0, |(_, it)| it.number);
-                (update, delete, matched) = ("a", "a", "s");
+                (update, delete, matched) = (key.on_update.code(), key.on_delete.code(), "s");
             }
         }
         let places = numbers(&self.places(part));
@@ -811,6 +816,7 @@ impl Listed {
             Value::Flag(is_key || part.what == What::Foreign),
             places,
             remote,
+            subset,
             condition.unwrap_or(Value::Null),
         ]
     }

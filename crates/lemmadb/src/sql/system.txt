@@ -89,7 +89,11 @@ information_schema.referential_constraints 0
   unique_constraint_catalog sql_identifier, unique_constraint_schema sql_identifier, unique_constraint_name
   sql_identifier, match_option character_data, update_rule character_data, delete_rule character_data
 > SELECT current_database(), f.connamespace::regnamespace, f.conname, current_database(), u.connamespace::regnamespace,
->   u.conname, 'NONE', 'NO ACTION', 'NO ACTION'
+>   u.conname, 'NONE',
+>   CASE f.confupdtype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
+>     WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END,
+>   CASE f.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
+>     WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END
 > FROM pg_constraint f JOIN pg_constraint u ON u.conindid = f.conindid AND u.contype IN ('p', 'u')
 > WHERE f.contype = 'f'
 
@@ -249,8 +253,7 @@ pg_constraint 2606
   conenforced boolean=t, convalidated boolean=t, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0,
   confrelid oid, confupdtype "char", confdeltype "char", confmatchtype "char", conislocal boolean=t, coninhcount
   smallint=0, connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[], conpfeqop oid[]=NULL,
-  conppeqop oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[]=NULL, conexclop oid[]=NULL, conbin
-  pg_node_tree
+  conppeqop oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[], conexclop oid[]=NULL, conbin pg_node_tree
 
 pg_conversion 2607
   oid oid, conname name, connamespace oid, conowner oid, conforencoding integer, contoencoding integer, conproc
