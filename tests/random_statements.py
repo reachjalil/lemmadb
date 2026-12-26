@@ -1733,6 +1733,27 @@ class Writer:
         self.prepared = []
         return Step(self.rng.choice(["DEALLOCATE ALL", "DISCARD ALL"]))
 
+    def foreign_keys(self):
+        actions = ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"]
+        delete, update = (self.rng.choice(actions) for _ in range(2))
+        default = self.rng.choice(["NULL", "0", "1", "4"])
+        parent = self.rng.choice(["NULL", "0", "1", "2", "3"])
+        return [
+            Step("CREATE TABLE fk_parent (id int PRIMARY KEY)"),
+            Step("CREATE TABLE fk_child (id int PRIMARY KEY, ref int DEFAULT " + default + ")"),
+            Step("INSERT INTO fk_parent VALUES (0), (1), (2)"),
+            Step("INSERT INTO fk_child VALUES (1, 1), (2, 2), (3, NULL)"),
+            Step("ALTER TABLE fk_child ADD CONSTRAINT link FOREIGN KEY (ref) REFERENCES fk_parent "
+                 f"ON UPDATE {update} ON DELETE {delete}"),
+            Step(f"INSERT INTO fk_child VALUES (4, {parent})"),
+            Step("UPDATE fk_parent SET id = 5 WHERE id = 1"),
+            Step("DELETE FROM fk_parent WHERE id = 2"),
+            Step("SELECT * FROM fk_child ORDER BY id"),
+            Step("ALTER TABLE fk_child DROP CONSTRAINT link"),
+            Step("DELETE FROM fk_parent"),
+            Step("SELECT * FROM fk_child ORDER BY id"),
+        ]
+
     def script(self, size):
         steps = [self.create_table() for _ in range(self.rng.randint(1, 3))]
         steps += [self.insert(table) for table in self.tables for _ in range(6)]
@@ -1784,6 +1805,8 @@ class Writer:
         for step in steps:
             if step.params is None and self.some(0.3):
                 step.params = []
+        if self.some(0.25):
+            steps += self.foreign_keys()
         return steps
 
 

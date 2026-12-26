@@ -22,6 +22,8 @@ of those before it, from 0.1.0 on.
   the end of each statement. With `MATCH SIMPLE`, any null in the referencing columns exempts that row.
 - `ON DELETE` and `ON UPDATE` accept `NO ACTION`, `RESTRICT`, `CASCADE`, `SET NULL` and `SET DEFAULT`.
   Cascaded changes roll back with the statement that started them.
+- `ALTER TABLE` can add a foreign key after checking existing rows, or drop it by name.
+  Dumps restore foreign keys after loading the rows so tables can refer to each other.
 
 - **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
   `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.

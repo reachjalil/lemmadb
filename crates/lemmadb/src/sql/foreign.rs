@@ -2,7 +2,7 @@
 //! The check takes a share of the key until commit, so a concurrent delete has to wait.
 
 use super::ast::{ForeignKey, Name, ReferenceAction};
-use super::catalog::{Index, Table};
+use super::catalog::{Index, Kept, Table};
 use super::define::{free_name, has_constraint, no_relation};
 use super::eval::{internal, is_null};
 use super::run::{Row, Work, failure, key_text};
@@ -10,6 +10,7 @@ use super::types::Type;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Outcome, rowlock::RowMode};
 use lemmadb_core::lemma_row::{compare, copy_row, copy_value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 fn columns(table: &Table, names: &[Name]) -> Result<Vec<usize>, Error> {
@@ -122,6 +123,19 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// Read the new definition and rows together, including defaults and any references to the table itself.
+    pub fn validate_foreign(&mut self, name: &str) -> Result<(), Error> {
+        let table = self.related(name)?;
+        let rows = self.turn.view().scan(self.transaction.xid, table.number).unwrap_or_default();
+        for (_, row) in rows {
+            self.limits.check()?;
+            for key in &table.foreign {
+                self.check_parent(&table, key, &row)?;
+            }
+        }
+        Ok(())
+    }
+
     fn related(&mut self, name: &str) -> Result<Arc<Table>, Error> {
         let entries = self.claim(name, false)?;
         if entries.is_empty() {
@@ -183,18 +197,32 @@ impl Work<'_> {
             .is_some_and(|rows| !rows.is_empty())
     }
 
-    fn matching_children(&mut self, table: &Table, fits: impl Fn(&Row) -> bool) -> Result<Vec<u64>, Error> {
+    /// Check the latest committed references even under REPEATABLE READ. A cascade can only write
+    /// rows that its own snapshot can see.
+    fn matching_children(
+        &mut self,
+        table: &Table,
+        fits: impl Fn(&Row) -> bool,
+        mode: RowMode,
+        blocked: impl Fn(&Self) -> Error,
+    ) -> Result<Vec<u64>, Error> {
         self.turn.rest_on_all();
-        let rows = self.turn.db().scan(self.transaction.xid, table.number).unwrap_or_default();
-        if self.transaction.repeatable && !self.transaction.made.contains(&table.number) {
-            let now = self.look(|db, xid| db.scan(xid, table.number).unwrap_or_default());
-            for (id, row) in now {
-                if fits(&row) && !rows.iter().any(|(seen, _)| *seen == id) {
-                    return Err(failure(Outcome::Conflict));
-                }
+        let matching = |rows: Vec<(u64, Row)>| {
+            rows.into_iter().filter_map(|(id, row)| fits(&row).then_some(id)).collect::<Vec<_>>()
+        };
+        let number = table.number;
+        let mut rows = matching(self.turn.db().scan(self.transaction.xid, number).unwrap_or_default());
+        if self.transaction.repeatable && !self.transaction.made.contains(&number) {
+            let now = self.look(|db, xid| matching(db.scan(xid, number).unwrap_or_default()));
+            let own = |id: &u64| self.transaction.own_children.contains(&(number, *id));
+            let seen: HashSet<_> = rows.iter().copied().collect();
+            if now.iter().any(|id| !own(id) && !seen.contains(id)) {
+                return Err(if mode == RowMode::KeyShare { blocked(self) } else { failure(Outcome::Conflict) });
             }
+            let current: HashSet<_> = now.into_iter().collect();
+            rows.retain(|id| own(id) || current.contains(id));
         }
-        Ok(rows.into_iter().filter_map(|(id, row)| fits(&row).then_some(id)).collect())
+        Ok(rows)
     }
 
     fn locked_child(
@@ -237,13 +265,13 @@ impl Work<'_> {
         let mode = if matches!(action, NoAction | Restrict) { RowMode::KeyShare } else { RowMode::Update };
         let subset = columns(child, &key.delete_columns)?;
         let changed = if new.is_none() && !subset.is_empty() { &subset } else { &local };
-        for id in self.matching_children(child, fits)? {
+        let error = |work: &Self| {
+            let shown = key_text(parent, &remote, old, work.context.style.get());
+            blocked(parent, child, key, &shown, action == Restrict)
+        };
+        for id in self.matching_children(child, fits, mode, error)? {
             self.limits.check()?;
             let Some(row) = self.locked_child(child, id, mode, fits)? else { continue };
-            let error = |work: &Self| {
-                let shown = key_text(parent, &remote, old, work.context.style.get());
-                blocked(parent, child, key, &shown, action == Restrict)
-            };
             if matches!(action, NoAction | Restrict) {
                 return Err(error(self));
             }
@@ -305,12 +333,14 @@ pub struct Changed {
 
 impl Work<'_> {
     pub fn changed(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) {
+        if self.transaction.repeatable && !table.foreign.is_empty() {
+            self.transaction.own_children.insert((table.number, id));
+        }
         if old.is_some() {
             self.list();
         }
-        if !table.foreign.is_empty()
-            || old.is_some() && self.listing.as_ref().is_some_and(|all| all.references(&table.name).next().is_some())
-        {
+        let parent = self.listing.as_ref().is_some_and(|all| all.references(&table.name).next().is_some());
+        if !table.foreign.is_empty() || old.is_some() && (parent || self.older_catalog()) {
             self.changes.push(Changed {
                 id,
                 table: table.clone(),
@@ -326,9 +356,9 @@ impl Work<'_> {
         while !self.changes.is_empty() {
             for Changed { table, id, old, new } in std::mem::take(&mut self.changes) {
                 self.limits.check()?;
-                if let (Some(old), Some(all)) = (&old, self.listing.clone()) {
-                    for name in all.references(&table.name) {
-                        let child = self.related(name)?;
+                if let Some(old) = &old {
+                    for name in self.child_names(&table.name) {
+                        let child = self.related(&name)?;
                         for key in child.foreign.iter().filter(|key| key.parent.text == table.name) {
                             self.check_children(&table, &child, key, old, new.as_ref())?;
                         }
@@ -352,16 +382,45 @@ impl Work<'_> {
 }
 
 impl Work<'_> {
-    fn children(&mut self, parent: &str) -> Vec<Arc<Table>> {
-        self.relations("CREATE TABLE")
+    fn older_catalog(&self) -> bool {
+        self.transaction.repeatable && self.turn.definitions(self.transaction.view()).is_none()
+    }
+
+    /// Constraints added after a snapshot still protect their parent. Keep this transaction's own definitions.
+    fn child_names(&mut self, parent: &str) -> Vec<String> {
+        self.list();
+        let Some(all) = self.listing.clone() else { return Vec::new() };
+        if !self.older_catalog() {
+            return all.references(parent).map(|table| table.name.clone()).collect();
+        }
+        let now = self.look(|db, xid| Kept::default().list(db, xid));
+        let own = |table: &&Arc<Table>| self.transaction.made.contains(&table.number);
+        let current = now.references(parent).filter(|table| !own(table));
+        current.chain(all.references(parent).filter(own)).map(|table| table.name.clone()).collect()
+    }
+
+    fn children(&mut self, parent: &str) -> Result<Vec<Arc<Table>>, Error> {
+        let tables: Vec<_> = self
+            .relations("CREATE TABLE")
             .into_iter()
             .filter(|table| table.foreign.iter().any(|key| key.parent.text == parent))
-            .collect()
+            .collect();
+        if self.older_catalog() {
+            let now = self.look(|db, xid| Kept::default().list(db, xid));
+            for table in now.references(parent) {
+                if !self.transaction.made.contains(&table.number)
+                    && !tables.iter().any(|old| old.number == table.number && old.foreign == table.foreign)
+                {
+                    return Err(failure(Outcome::Conflict));
+                }
+            }
+        }
+        Ok(tables)
     }
 
     pub fn drop_references(&mut self, parent: &str, cascade: bool) -> Result<Vec<(String, String)>, Error> {
         let mut lost = Vec::new();
-        for child in self.children(parent) {
+        for child in self.children(parent)? {
             let Some((child, entries)) = self.close(&child.name)? else { continue };
             let mut table = (*child).clone();
             table.foreign.retain(|key| {
@@ -379,6 +438,46 @@ impl Work<'_> {
         Ok(lost)
     }
 
+    pub fn drop_key_references(
+        &mut self,
+        parent: &mut Table,
+        name: &str,
+        cascade: bool,
+    ) -> Result<Vec<(String, String)>, Error> {
+        let mut lost = Vec::new();
+        let target = format!("index {}", self.described(name));
+        let uses = |key: &ForeignKey| {
+            key.parent.text == parent.name && key.index(parent).is_some_and(|index| index.name == name)
+        };
+        for child in self.children(&parent.name)? {
+            if child.name == parent.name {
+                continue;
+            }
+            let Some((child, entries)) = self.close(&child.name)? else { continue };
+            let mut table = (*child).clone();
+            table.foreign.retain(|key| {
+                if !uses(key) {
+                    return true;
+                }
+                let what = format!("constraint {} on table {}", key.name, self.described(&child.name));
+                lost.push((what, target.clone()));
+                false
+            });
+            if cascade && table.foreign.len() != child.foreign.len() {
+                self.write_definition(entries, &table)?;
+            }
+        }
+        // The table being altered has a draft that may already have lost some constraints.
+        let own: Vec<_> = parent.foreign.iter().filter(|key| uses(key)).map(|key| key.name.clone()).collect();
+        for key in own {
+            lost.push((format!("constraint {key} on table {}", self.described(&parent.name)), target.clone()));
+            if cascade {
+                parent.foreign.retain(|other| other.name != key);
+            }
+        }
+        Ok(lost)
+    }
+
     pub fn truncated(&mut self, names: &[Name], cascade: bool) -> Result<Vec<Name>, Error> {
         let mut all = names.to_vec();
         let mut next = 0;
@@ -386,7 +485,7 @@ impl Work<'_> {
             let parent = self.sought(&all[next]).to_string();
             next += 1;
             self.claim(&parent, true)?;
-            for child in self.children(&parent) {
+            for child in self.children(&parent)? {
                 if all.iter().any(|name| self.sought(name) == child.name) {
                     continue;
                 }
@@ -408,19 +507,19 @@ impl Work<'_> {
         use super::ast::Action;
         for action in actions {
             let breaks_link = match action {
-                Action::Rename(_) => !self.children(&table.name).is_empty(),
+                Action::Rename(_) => !self.children(&table.name)?.is_empty(),
                 Action::RenameColumn(name, _) | Action::DropColumn(name, ..) | Action::Type(name, ..) => {
                     table.foreign.iter().any(|key| key.columns.contains(name))
-                        || self.children(&table.name).iter().any(|child| {
+                        || self.children(&table.name)?.iter().any(|child| {
                             child
                                 .foreign
                                 .iter()
                                 .any(|key| key.parent.text == table.name && key.referenced.contains(name))
                         })
                 }
-                Action::RenameConstraint(name, _) | Action::DropConstraint(name, ..) => {
+                Action::RenameConstraint(name, _) => {
                     table.foreign.iter().any(|key| key.name == *name)
-                        || self.children(&table.name).iter().any(|child| {
+                        || self.children(&table.name)?.iter().any(|child| {
                             child.foreign.iter().any(|key| {
                                 key.parent.text == table.name
                                     && key.index(table).is_some_and(|index| index.name == name.text)

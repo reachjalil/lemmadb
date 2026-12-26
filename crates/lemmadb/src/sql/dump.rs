@@ -244,6 +244,7 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
     let mut defaults = Vec::new();
     for table in tables {
         let mut create = table.clone();
+        create.foreign.clear();
         for column in &mut create.columns {
             let mut counts = false;
             if let Some(expr) = &mut column.default {
@@ -283,6 +284,14 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     }
     for table in ordinary() {
         data(out, &db, table)?;
+    }
+    // Cyclic references need all the rows on both sides before either constraint can be added.
+    for table in ordinary() {
+        let name = Name::known(&table.name);
+        for key in &table.foreign {
+            let columns = key.columns.iter().map(Name::to_string).collect::<Vec<_>>().join(", ");
+            writeln!(out, "ALTER TABLE {name} ADD CONSTRAINT {} FOREIGN KEY ({columns}) {key};", key.name)?;
+        }
     }
     counters(out, &db, &all)?;
     views(out, &tables)?;

@@ -61,6 +61,8 @@ pub struct Transaction {
     size: usize,
     /// The engine's numbers of the tables whose definition it has written. Nobody else can change that before it ends.
     pub made: Vec<usize>,
+    /// Child rows this transaction changed, which a separate look at committed rows cannot see.
+    pub own_children: HashSet<(usize, u64)>,
     /// The counters that it has moved to a new table, each with the one before. That one moves along.
     pub moved: Vec<(Counter, Counter)>,
     /// Whether it has claimed a table, so that nobody can drop that before it ends
@@ -84,6 +86,7 @@ impl Transaction {
             written: 0,
             size: 0,
             made,
+            own_children: HashSet::new(),
             moved,
             claims: false,
             sees,

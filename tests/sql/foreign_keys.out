@@ -494,3 +494,123 @@ SELECT * FROM partial_key;
  6 |  
 (1 row)
 
+CREATE TABLE owners (id int PRIMARY KEY, code text UNIQUE);
+CREATE TABLE pets (owner int, tag text);
+INSERT INTO owners VALUES (1,'cat'), (2,'dog');
+INSERT INTO pets VALUES (1,'cat'), (3,'dog'), (NULL,NULL);
+ALTER TABLE pets ADD CONSTRAINT owned FOREIGN KEY (owner) REFERENCES owners;
+ERROR:  23503: insert or update on table "pets" violates foreign key constraint "owned"
+DETAIL:  Key (owner)=(3) is not present in table "owners".
+SCHEMA NAME:  public
+TABLE NAME:  pets
+CONSTRAINT NAME:  owned
+SELECT count(*) FROM pg_constraint WHERE conname='owned';
+ count 
+-------
+     0
+(1 row)
+
+UPDATE pets SET owner=2 WHERE owner=3;
+ALTER TABLE pets ADD CONSTRAINT owned FOREIGN KEY (owner) REFERENCES owners;
+ALTER TABLE pets ADD CONSTRAINT owned FOREIGN KEY (owner) REFERENCES owners;
+ERROR:  42710: constraint "owned" for relation "pets" already exists
+ALTER TABLE pets ADD FOREIGN KEY (tag) REFERENCES owners(code) ON UPDATE CASCADE;
+ALTER TABLE owners DROP CONSTRAINT owners_pkey;
+ERROR:  2BP01: cannot drop constraint owners_pkey on table owners because other objects depend on it
+DETAIL:  constraint owned on table pets depends on index owners_pkey
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE owners DROP CONSTRAINT owners_code_key;
+ERROR:  2BP01: cannot drop constraint owners_code_key on table owners because other objects depend on it
+DETAIL:  constraint pets_tag_fkey on table pets depends on index owners_code_key
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+BEGIN;
+SAVEPOINT before_drop;
+ALTER TABLE pets DROP CONSTRAINT owned;
+INSERT INTO pets VALUES (42,'cat');
+ROLLBACK TO before_drop;
+INSERT INTO pets VALUES (42,'cat');
+ERROR:  23503: insert or update on table "pets" violates foreign key constraint "owned"
+DETAIL:  Key (owner)=(42) is not present in table "owners".
+SCHEMA NAME:  public
+TABLE NAME:  pets
+CONSTRAINT NAME:  owned
+ROLLBACK TO before_drop;
+ALTER TABLE owners DROP CONSTRAINT owners_pkey CASCADE;
+NOTICE:  00000: drop cascades to constraint owned on table pets
+SELECT conname FROM pg_constraint WHERE conrelid='pets'::regclass ORDER BY 1;
+    conname    
+---------------
+ pets_tag_fkey
+(1 row)
+
+ROLLBACK;
+ALTER TABLE pets DROP CONSTRAINT owned;
+ALTER TABLE pets DROP CONSTRAINT owned;
+ERROR:  42704: constraint "owned" of relation "pets" does not exist
+ALTER TABLE pets DROP CONSTRAINT IF EXISTS owned;
+NOTICE:  00000: constraint "owned" of relation "pets" does not exist, skipping
+ALTER TABLE pets ADD COLUMN backup int DEFAULT 9 REFERENCES owners;
+ERROR:  23503: insert or update on table "pets" violates foreign key constraint "pets_backup_fkey"
+DETAIL:  Key (backup)=(9) is not present in table "owners".
+SCHEMA NAME:  public
+TABLE NAME:  pets
+CONSTRAINT NAME:  pets_backup_fkey
+ALTER TABLE pets ADD COLUMN backup int DEFAULT 1 REFERENCES owners;
+UPDATE owners SET code='kitten' WHERE id=1;
+SELECT * FROM pets ORDER BY owner;
+ owner |  tag   | backup 
+-------+--------+--------
+     1 | kitten |      1
+     2 | dog    |      1
+       |        |      1
+(3 rows)
+
+ALTER TABLE pets DROP CONSTRAINT pets_backup_fkey;
+ALTER TABLE pets ADD CONSTRAINT restored FOREIGN KEY (owner) REFERENCES owners;
+DELETE FROM owners WHERE id=1;
+ERROR:  23503: update or delete on table "owners" violates foreign key constraint "pets_tag_fkey" on table "pets"
+DETAIL:  Key (code)=(kitten) is still referenced from table "pets".
+SCHEMA NAME:  public
+TABLE NAME:  pets
+CONSTRAINT NAME:  pets_tag_fkey
+ALTER TABLE pets DROP CONSTRAINT restored, DROP CONSTRAINT pets_tag_fkey;
+DELETE FROM owners WHERE id=1;
+CREATE TABLE left_side (id int PRIMARY KEY);
+CREATE TABLE right_side (id int PRIMARY KEY REFERENCES left_side ON DELETE CASCADE ON UPDATE CASCADE);
+INSERT INTO left_side VALUES(1);
+INSERT INTO right_side VALUES(1);
+ALTER TABLE left_side ADD CONSTRAINT back FOREIGN KEY (id) REFERENCES right_side ON DELETE CASCADE ON UPDATE CASCADE;
+UPDATE left_side SET id=2;
+SELECT * FROM right_side;
+ id 
+----
+  2
+(1 row)
+
+DELETE FROM right_side;
+SELECT * FROM left_side;
+ id 
+----
+(0 rows)
+
+CREATE TABLE hierarchy (id int PRIMARY KEY, p int);
+INSERT INTO hierarchy VALUES (1,2),(2,1);
+ALTER TABLE hierarchy ADD CONSTRAINT cycle FOREIGN KEY (p) REFERENCES hierarchy;
+DELETE FROM hierarchy WHERE id=1;
+ERROR:  23503: update or delete on table "hierarchy" violates foreign key constraint "cycle" on table "hierarchy"
+DETAIL:  Key (id)=(1) is still referenced from table "hierarchy".
+SCHEMA NAME:  public
+TABLE NAME:  hierarchy
+CONSTRAINT NAME:  cycle
+ALTER TABLE hierarchy DROP CONSTRAINT hierarchy_pkey;
+ERROR:  2BP01: cannot drop constraint hierarchy_pkey on table hierarchy because other objects depend on it
+DETAIL:  constraint cycle on table hierarchy depends on index hierarchy_pkey
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE hierarchy DROP CONSTRAINT hierarchy_pkey CASCADE;
+NOTICE:  00000: drop cascades to constraint cycle on table hierarchy
+SELECT count(*) FROM pg_constraint WHERE conrelid='hierarchy'::regclass AND contype='f';
+ count 
+-------
+     0
+(1 row)
+

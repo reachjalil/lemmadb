@@ -10,6 +10,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - SQL for tables, keys, checks, indexes and sequences, joins, `WITH`, grouping, arrays, JSON, dates and intervals, and
   transactions with savepoints, with PostgreSQL's answers and PostgreSQL's errors. The rest of SQL is refused with an
   error that names it.
+- Foreign keys on one or more columns, checked at the end of each statement. They can refer to the same table.
 - A log on disk that holds every commit before anyone hears of it, and recovery after a crash at any byte. Each release
   opens the logs of the ones before it, from 0.1.0 on.
 - PostgreSQL's protocol, so that `psql` can connect, and programs with a driver for PostgreSQL. One server keeps several
@@ -23,7 +24,6 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **A proof that nobody hears of a commit before it is flushed.** That step is plain Rust today, so tests are all that
   stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
   model of both is there already, with a proof that it's enough to wait for the flush.
-- **Foreign keys.** The engine has the row locks they need.
 - **What frameworks and their tools ask for most**: window functions, enums and the rest of the catalog.
   [A record](proofs/results/corpus.json) names many more.
 - **Less work for each statement.** Prepared reads can reuse their column and table bindings. Extend this to statements

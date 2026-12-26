@@ -15,6 +15,8 @@ from servers import LemmaDB, Postgres, lemmadb_program, postgres_program
 EXTRA = """
 CREATE TABLE old (id int PRIMARY KEY, label text);
 INSERT INTO old VALUES (7, 'seven');
+CREATE TABLE child_of_old (id int PRIMARY KEY, parent int REFERENCES old(id) ON UPDATE CASCADE);
+INSERT INTO child_of_old VALUES (1, 7);
 CREATE VIEW earlier AS SELECT * FROM old;
 CREATE VIEW later AS SELECT * FROM old;
 CREATE VIEW by_key AS SELECT old.*, count(*) AS copies FROM old GROUP BY old.id;
@@ -33,6 +35,8 @@ SELECT setval('ids_id_seq', 1234);
 CREATE TABLE ahead (n integer DEFAULT nextval('ids_id_seq'));
 """
 ASK = """
+SELECT * FROM child_of_old;
+SELECT conname, confupdtype FROM pg_constraint WHERE conrelid='child_of_old'::regclass AND contype='f';
 SELECT * FROM earlier;
 SELECT * FROM later;
 SELECT * FROM by_key;

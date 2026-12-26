@@ -132,6 +132,9 @@ def takes_early(sql):
 
 class Schedule:
     def __init__(self, seed):
+        if seed % 12 == 1:
+            self.foreign_keys(seed // 12)
+            return
         rng = random.Random(seed)
         self.count = rng.choice([2, 2, 3])
         hot = rng.randint(1, 3)  # The row that most statements are about, so that they meet
@@ -167,13 +170,47 @@ class Schedule:
                 self.steps.append(Turn(session, reading(rng, k) if reads else writing(rng, k)))
         self.bound = [rng.random() < 0.5 for _ in range(self.count)]  # Who sends its statements as drivers do
 
+    def foreign_keys(self, case):
+        """A child and a parent compete for one key, or a new constraint meets a concurrent write."""
+        self.count, self.locks = 2, False
+        self.bound = [bool(case & 1), bool(case & 2)]
+        end = "ROLLBACK" if case % 2 else "COMMIT"
+        link = "REFERENCES t"
+        cascade = link + " ON DELETE CASCADE ON UPDATE CASCADE"
+        insert = "INSERT INTO s VALUES (1, 1)"
+        other = "INSERT INTO s VALUES (1, 2)"
+        delete = "DELETE FROM t WHERE id = 1"
+        update = "UPDATE t SET id = 3 WHERE id = 1"
+        add = "ALTER TABLE s ADD FOREIGN KEY (parent) REFERENCES t"
+        invalid = "INSERT INTO s VALUES (1, 9)"
+        change = "UPDATE s SET parent = 1"
+        waits = [(link, insert, delete), (link, delete, insert), (link, update, insert), (cascade, insert, delete),
+                 (cascade, insert, update), ("", invalid, add), ("", add, invalid)]
+        snapshots = [(link, "", Turn(1, insert)), (link, other, Turn(1, change)), (link, other, Turn(0, change)),
+                     (cascade, other, Turn(1, change)), ("", insert, Turn(1, add)), (link, insert, Turn(1, "DELETE FROM s")),
+                     (link, insert, Turn(1, "UPDATE s SET parent = 2")), (link, insert, Turn(0, "DELETE FROM s"))]
+        kind = case // 2 % (len(waits) + len(snapshots))
+        initial = ""
+        if kind < len(waits):
+            clause, first, second = waits[kind]
+            self.steps = [Turn(0, "BEGIN"), Turn(0, first), Turn(1, second), Turn(0, end)]
+        else:
+            clause, initial, write = snapshots[kind - len(waits)]
+            self.steps = [Turn(0, "BEGIN ISOLATION LEVEL REPEATABLE READ"), Turn(0, "SELECT * FROM t ORDER BY id"),
+                          write, Turn(0, delete), Turn(0, end)]
+        self.start = ["CREATE TABLE t (id int PRIMARY KEY)", "INSERT INTO t VALUES (1), (2)",
+                      f"CREATE TABLE s (id int PRIMARY KEY, parent int {clause})", "CREATE VIEW o AS SELECT * FROM s"]
+        if initial:
+            self.start.append(initial)
+
     def send(self, sessions, turn):
         client = sessions[turn.session]
         (client.send_bound if self.bound[turn.session] else client.send)(turn.sql)
 
     def shown(self):
         lines = self.start + [f"{'ABC'[turn.session]}: {turn.sql}" for turn in self.steps]
-        lines[3:3] = [f"-- {name} uses the extended protocol" for name, bound in zip("ABC", self.bound) if bound]
+        at = len(self.start)
+        lines[at:at] = [f"-- {name} uses the extended protocol" for name, bound in zip("ABC", self.bound) if bound]
         return "\n".join(f"    {line}" + (";" if line[:2] != "--" else "") for line in lines)
 
     def run(self, theirs, ours, counts=None):

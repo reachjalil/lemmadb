@@ -331,7 +331,8 @@ impl Draft {
             return Err(Error::new("42704", message));
         }
         self.table.checks.retain(|check| !has_name(&check.name.text));
-        self.table.indexes.retain(|index| !has_name(&index.name));
+        self.table.foreign.retain(|key| !has_name(&key.name.text));
+        self.table.indexes.retain(|index| !index.is_key || !has_name(&index.name));
         Ok(())
     }
 }
@@ -482,7 +483,7 @@ impl Work<'_> {
         };
         let (had, has) = (shapes(old), shapes(&draft.table));
         // The engine makes an index at once and for everybody, so this has to be all that the transaction does.
-        let can_add = self.is_alone && self.turn.can_add_index(old.number);
+        let can_add = self.is_alone && draft.table.foreign == old.foreign && self.turn.can_add_index(old.number);
         let is_one_more = can_add && has.len() == had.len() + 1 && has.starts_with(&had);
         if draft.has_same_rows(old) && (has == had || is_one_more) {
             self.put_in_place(old, entries, &draft)
@@ -1093,6 +1094,9 @@ impl Work<'_> {
         }
         let new = draft.table.name.clone();
         self.put(&old, entries, draft)?;
+        if alter.actions.iter().any(|action| matches!(action, Action::Add(part) if !part.foreign.is_empty())) {
+            self.validate_foreign(&new)?;
+        }
         let gone =
             |action: &Action| if let Action::DropColumn(name, ..) = action { old.column(&name.text) } else { None };
         let gone: Vec<usize> = alter.actions.iter().filter_map(gone).collect();
@@ -1149,12 +1153,13 @@ impl Work<'_> {
             first.map(|first| (!index.is_key, first))
         };
         sort(&mut draft.table.indexes, |one, other| rank(one).cmp(&rank(other)));
-        let (mut keys, mut checks) = (Vec::new(), Vec::new());
+        let (mut keys, mut checks, mut foreign) = (Vec::new(), Vec::new(), Vec::new());
         for action in actions {
             let Action::Add(part) = action else { continue };
             if part.columns.is_empty() || self.add_column(draft, &part.columns[0], part.if_not_exists)? {
                 keys.extend(settled(&part.keys));
                 checks.extend(&part.checks);
+                foreign.extend(part.foreign.iter().cloned());
             }
         }
         for action in actions {
@@ -1170,6 +1175,9 @@ impl Work<'_> {
             let is_missing = |error: &Error| error.code == "42703";
             let result = self.add_key(&mut draft.table, key);
             result.map_err(|error| if is_missing(&error) { unplaced(error) } else { error })?;
+        }
+        for key in foreign {
+            self.add_foreign(&mut draft.table, key)?;
         }
         for check in checks {
             add_check(&mut draft.table, check)?;
@@ -1296,9 +1304,11 @@ impl Work<'_> {
                 (found.map(|_| ()), if_exists.then_some("42703"))
             }
             Action::DropConstraint(name, if_exists, cascades) => {
-                if table.indexes.iter().any(|index| index.primary && index.name == name.text) {
+                if let Some(index) = table.indexes.iter().find(|index| index.is_key && index.name == name.text) {
                     let own = format!("constraint {} on table {}", name.text, self.described(&old.name));
-                    let views = self.drop_readers(&old.name, Used::Key, &own)?;
+                    let mut views =
+                        if index.primary { self.drop_readers(&old.name, Used::Key, &own)? } else { Vec::new() };
+                    views.extend(self.drop_key_references(table, &name.text, *cascades)?);
                     let what = format!("{own} because other objects depend on it");
                     self.drop_sequences(&what, &[], views, *cascades, table)?;
                 }

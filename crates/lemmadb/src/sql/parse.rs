@@ -1266,9 +1266,6 @@ impl Parser<'_> {
             } else {
                 self.column_or_constraint(&mut part)?;
             }
-            if !part.foreign.is_empty() {
-                return self.refuse("ALTER TABLE ADD FOREIGN KEY");
-            }
             return Ok(Action::Add(part));
         }
         if self.eat("drop") {

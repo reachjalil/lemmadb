@@ -171,21 +171,28 @@ def foreign_keys(old, new):
     new.client.rows("CREATE TABLE child (id int REFERENCES parent)")
     new.client.rows("INSERT INTO parent VALUES (1)")
     new.client.rows("INSERT INTO child VALUES (1)")
+    new.client.rows("CREATE TABLE pairs (a int, b int, p int, q int, PRIMARY KEY (a, b))")
+    new.client.rows("INSERT INTO pairs VALUES (1, 2, 1, 2)")
+    new.client.rows("ALTER TABLE pairs ADD FOREIGN KEY (p, q) REFERENCES pairs ON UPDATE CASCADE")
     new.client.rows("VACUUM")
     # The server's startup probe opens a second database once the first one has a name.
     new.go_on_with(new.files())
     new.client.rows("SELECT * FROM child")
     files = new.files()
     old.go_on_with(files)
-    answer = old.ask(Step("SELECT * FROM child"))[-1]
-    if answer.outcome != "0A000" or UNREADABLE not in answer.error["M"]:
-        sys.exit(f"The old version did not refuse the foreign key: {answer}")
+    for table in ("child", "pairs"):
+        answer = old.ask(Step(f"SELECT * FROM {table}"))[-1]
+        if answer.outcome != "0A000" or UNREADABLE not in answer.error["M"]:
+            sys.exit(f"The old version did not refuse the foreign key on {table}: {answer}")
     if old.files() != files:
         sys.exit("The old version changed the log with a foreign key")
     new.go_on_with(files)
     if new.ask(Step("DELETE FROM parent"))[-1].outcome != "23503":
         sys.exit("The foreign key was lost after VACUUM or restart")
-    print("The old version refused the foreign key and the new one still enforces it")
+    new.client.rows("UPDATE pairs SET a = 3")
+    if new.client.rows("SELECT p FROM pairs") != [("3",)]:
+        sys.exit("The cascade was lost after VACUUM or restart")
+    print("The old version refused the foreign keys and the new one still enforces them")
 
 
 def keep(old, version):
