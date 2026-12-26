@@ -136,7 +136,7 @@ struct Engine {
     /// Rows that were written since the last VACUUM, and how many versions that one left
     written: usize,
     left: usize,
-    /// How often each row was updated since then, by its table and its number
+    /// Updates since the last full or partial sweep, by table and row number
     updated: HashMap<(usize, u64), usize>,
     /// How many old versions the next VACUUM has to step over, since it takes those of a row one by one
     steps: usize,
@@ -202,7 +202,24 @@ impl Engine {
 
     /// Whether it is time for a VACUUM.
     fn is_due(&self) -> bool {
-        self.written > FEW.max(self.left / 2) || self.steps > STEPS * FEW.max(self.left)
+        self.full_due() || self.steps > STEPS * self.left.clamp(FEW, 4 * FEW)
+    }
+
+    fn full_due(&self) -> bool {
+        self.written > FEW.max(self.left / 2)
+    }
+
+    /// Repeated updates can make one chain expensive long before a scan of all rows pays off.
+    fn sweep_updates(&mut self) {
+        let mut rows = HashMap::<usize, Vec<u64>>::new();
+        for ((table, id), _) in self.updated.drain() {
+            rows.entry(table).or_default().push(id);
+        }
+        for (table, ids) in rows {
+            self.db.vacuum_rows(table, &ids);
+        }
+        // Inserts, deletes and versions held by readers still count towards the next full sweep.
+        self.steps = 0;
     }
 
     /// Puts a new reader in the place of this one. It sees what is there now.
@@ -838,13 +855,27 @@ impl Turn<'_> {
 
     /// Runs a VACUUM if it is time for one.
     pub fn tidy(&mut self) {
-        if self.engine().is_due() {
-            self.vacuum();
+        let engine = self.engine();
+        if engine.is_due() {
+            if engine.full_due() || engine.updated.len() > MANY {
+                self.vacuum();
+            } else {
+                self.refresh_readers();
+                self.engine_mut().sweep_updates();
+            }
         }
     }
 
     /// Frees what nobody can see any more, and gives how many versions that were.
     pub fn vacuum(&mut self) -> usize {
+        self.refresh_readers();
+        let engine = self.engine_mut();
+        let gone = engine.db.vacuum();
+        engine.count_anew();
+        gone
+    }
+
+    fn refresh_readers(&mut self) {
         let progress = self.store.progress();
         let (current, is_flushing) = (progress.current, progress.log.is_none());
         // No statement shows a number, so a reader may see those at the end of the log before they are durable.
@@ -858,11 +889,8 @@ impl Turn<'_> {
                 engine.renew(current);
             }
         }
-        let gone = engine.db.vacuum();
-        engine.count_anew();
-        self.reader = self.engine().readers[current];
+        self.reader = engine.readers[current];
         self.coming = self.coming.filter(|_| is_flushing);
-        gone
     }
 
     /// Says that a transaction writes to a table, or closes it for all others that write. Either holds until it ends or
@@ -2119,6 +2147,41 @@ mod tests {
         assert_eq!(turn.commit(xid, 0), Outcome::Done);
         turn.finish().unwrap();
         store
+    }
+
+    #[test]
+    fn sparse_cleanup_keeps_the_full_vacuum_due_and_survives_a_torn_write() {
+        let disk = Shared::default();
+        let store = open(&disk);
+        insert(&store, 1).unwrap();
+        let mut turn = store.enter().unwrap();
+        turn.db().create_table(1).unwrap();
+        let xid = turn.begin(false);
+        assert_eq!(turn.db().insert(xid, 1, vec![Value::Int(4)]), Outcome::Row(1));
+        assert_eq!(turn.commit(xid, 1), Outcome::Done);
+        turn.finish().unwrap();
+        let mut turn = store.enter().unwrap();
+        turn.vacuum();
+        let xid = turn.begin(false);
+        for table in 0..2 {
+            assert_eq!(turn.update(xid, table, 1, vec![Value::Int(8)]), Outcome::Done);
+        }
+        assert_eq!(turn.commit(xid, 2), Outcome::Done);
+        turn.engine_mut().steps = STEPS * FEW + 1;
+        turn.finish().unwrap();
+        let mut turn = store.enter().unwrap();
+        assert_eq!(turn.view().stored(), 2);
+        assert_eq!(turn.engine().written, 2, "a partial sweep cannot reset the full sweep");
+        assert_eq!(turn.engine().steps, 0);
+        assert_eq!(turn.vacuum(), 0);
+        assert_eq!(turn.engine().written, 0);
+        let xid = turn.begin(false);
+        assert_eq!(turn.update(xid, 0, 1, vec![Value::Int(9)]), Outcome::Done);
+        assert_eq!(turn.commit(xid, 1), Outcome::Done);
+        disk.disk().room = Some(3);
+        assert!(turn.finish().is_err());
+        assert_eq!(disk.disk().after_a_power_cut(), [8]);
+        assert_eq!(durable(&reopen(&disk)), [8]);
     }
 
     /// The most versions that are there while one row changes 5,000 times, with this many others that stay as they are
