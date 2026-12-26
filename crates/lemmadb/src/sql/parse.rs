@@ -525,8 +525,6 @@ impl Parser<'_> {
         if self.is("(|select|values") {
             let mut select = self.whole_query()?;
             if self.eat("for update") {
-                self.without("nowait|skip locked|of")?;
-                self.limits(&mut select)?;
                 self.locking(&mut select)?;
             }
             return Ok(Statement::Select(select));
@@ -794,7 +792,27 @@ impl Parser<'_> {
     }
 
     /// Only a statement can lock rows. A query inside another statement leaves the clause for `unexpected`.
-    fn locking(&self, select: &mut Select) -> Parsed<()> {
+    fn locking(&mut self, select: &mut Select) -> Parsed<()> {
+        let of = if self.eat("of") {
+            let name = self.name()?;
+            if self.is(".") {
+                return stop(Error::new("42601", "FOR UPDATE must specify unqualified relation names").at(name.at));
+            }
+            if self.is(",") {
+                return self.refuse("FOR UPDATE OF several tables");
+            }
+            Some(name)
+        } else {
+            None
+        };
+        let wait = if self.eat("nowait") {
+            LockWait::NoWait
+        } else if self.begins("skip locked")? {
+            LockWait::SkipLocked
+        } else {
+            LockWait::Wait
+        };
+        self.limits(select)?;
         let [join] = &select.from[..] else { return self.refuse("FOR UPDATE without a single table") };
         if !matches!(join.source.from, From::Table(_)) || !select.with.queries.is_empty() {
             return self.refuse("FOR UPDATE without a single table");
@@ -809,7 +827,7 @@ impl Parser<'_> {
         if nested {
             return self.refuse("FOR UPDATE with a subquery");
         }
-        select.for_update = true;
+        select.locking = Some(Locking { of, wait });
         Ok(())
     }
 

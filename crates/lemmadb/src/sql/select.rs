@@ -4,7 +4,7 @@
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::arrays::gather;
-use super::ast::{Binary, Expr, Item, Name, Node, Order, Select, SetKind};
+use super::ast::{Binary, Expr, Item, LockWait, Name, Node, Order, Select, SetKind};
 use super::bind::rows::Calls;
 use super::bind::{
     Aggregate, Binder, EQUALITY, RECURSION, Source, Total, Typed, check_compared, float, plain, sort_keys, start,
@@ -58,7 +58,7 @@ pub const MOST_COLUMNS: usize = 1664;
 #[derive(Default)]
 pub struct Query {
     pub columns: Vec<Column>,
-    pub for_update: bool,
+    pub locking: Option<LockWait>,
     distinct: bool,
     pub inputs: Vec<Input>,
     pub conditions: Vec<Condition>,
@@ -399,7 +399,7 @@ pub fn is_behind(exp: &Exp, first: usize) -> bool {
 /// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
 /// can stay `open`, since it gets its type there.
 pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<Typed>), Error> {
-    if select.for_update {
+    if select.locking.is_some() {
         let super::ast::From::Table(name) = &select.from[0].source.from else {
             return Err(Error::unsupported("FOR UPDATE without a single table"));
         };
@@ -478,7 +478,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         if work.plan.borrow().is_some() { [group_lines(select), sort_lines(&entries)] } else { Default::default() };
     let mut query = Query {
         columns,
-        for_update: select.for_update,
+        locking: select.locking.as_ref().map(|lock| lock.wait),
         distinct: select.distinct,
         items: outputs.into_iter().map(|(_, it)| it.exp).collect(),
         conditions: all,
@@ -500,8 +500,14 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         keys.iter_mut().chain(aggregates.iter_mut().flat_map(|it| &mut it.args)).for_each(plain);
         query.groups = Some(Groups { keys, kinds, aggregates });
     }
-    if select.for_update {
+    if let Some(lock) = &select.locking {
         check_locking(select, &query)?;
+        if let Some(of) = &lock.of
+            && of.text != sources[0].name
+        {
+            let message = format!("relation \"{}\" in FOR UPDATE clause not found in FROM clause", of.text);
+            return Err(Error::new("42P01", message).at(of.at));
+        }
     }
     query.items.iter_mut().chain(&mut query.having).for_each(plain);
     work.context.with.truncate(known);
@@ -2123,7 +2129,7 @@ impl Work<'_> {
     }
 
     /// OFFSET consumes locked rows too, but a row that no longer matches does not count.
-    pub fn locked_rows(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+    pub fn locked_rows(&mut self, query: &Query, wait: LockWait) -> Result<Vec<Row>, Error> {
         let [input] = &query.inputs[..] else { unreachable!() };
         let Reads::Table(table) = &input.from else { unreachable!() };
         let mut offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
@@ -2136,7 +2142,7 @@ impl Work<'_> {
         let found = self.fetch(table, &input.label, &conditions, 0, usize::MAX)?;
         let found = self.lock_order(query, found)?;
         for (id, row) in found {
-            let Some(row) = self.lock_selected(table, id, row, &query.conditions)? else { continue };
+            let Some(row) = self.lock_selected(table, id, row, &query.conditions, wait)? else { continue };
             if offset > 0 {
                 offset -= 1;
                 continue;

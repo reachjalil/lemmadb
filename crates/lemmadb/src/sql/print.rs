@@ -399,8 +399,13 @@ impl Display for Select {
         }
         out.write_str(&clause_of("ORDER BY", &self.order))?;
         write!(out, "{}{}", clause("LIMIT", &self.limit), clause("OFFSET", &self.offset))?;
-        if self.for_update {
-            out.write_str(" FOR UPDATE")?;
+        if let Some(lock) = &self.locking {
+            let wait = match lock.wait {
+                LockWait::Wait => "",
+                LockWait::NoWait => " NOWAIT",
+                LockWait::SkipLocked => " SKIP LOCKED",
+            };
+            write!(out, " FOR UPDATE{}{wait}", clause("OF", &lock.of))?;
         }
         Ok(())
     }

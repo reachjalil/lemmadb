@@ -4,7 +4,7 @@
 //! to know, and only then it writes, so it never sees its own changes. If another transaction is in the way
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
-use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, Name, Rows, Statement};
+use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, LockWait, Name, Rows, Statement};
 use super::bind::rows::ALONE;
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{Counter, Dated, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
@@ -279,7 +279,7 @@ impl Ready<'_> {
             Ready::Insert(_) => Some("INSERT"),
             Ready::Change(change) => Some(if change.set.is_some() { "UPDATE" } else { "DELETE" }),
             Ready::CreateTableAs(..) => Some("CREATE TABLE AS"),
-            Ready::Query(query) if query.for_update => Some("SELECT FOR UPDATE"),
+            Ready::Query(query) if query.locking.is_some() => Some("SELECT FOR UPDATE"),
             Ready::Query(_) | Ready::Explain(..) | Ready::Other(_) => None,
         }
     }
@@ -961,7 +961,8 @@ impl<'a> Work<'a> {
     fn answer_to(&mut self, ready: &Ready) -> Result<Answer, Error> {
         match ready {
             Ready::Query(query) => {
-                let rows = if query.for_update { self.locked_rows(query)? } else { self.query(query)? };
+                let rows =
+                    if let Some(wait) = query.locking { self.locked_rows(query, wait)? } else { self.query(query)? };
                 Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
             }
             Ready::Insert(insert) => self.insert(insert),
@@ -1347,15 +1348,23 @@ impl<'a> Work<'a> {
         id: u64,
         row: Row,
         conditions: &[Condition],
+        wait: LockWait,
     ) -> Result<Option<Row>, Error> {
         let xid = self.transaction.xid;
         self.since = None;
         loop {
             self.limits.check()?;
-            match self.turn.db().lock(xid, table.number, id, RowMode::Update, true) {
+            match self.turn.db().lock(xid, table.number, id, RowMode::Update, wait == LockWait::Wait) {
                 Outcome::Done => break,
                 Outcome::Missing => return Ok(None),
-                Outcome::Blocked(holder) => self.wait(holder)?,
+                Outcome::Blocked(holder) => match wait {
+                    LockWait::Wait => self.wait(holder)?,
+                    LockWait::SkipLocked => return Ok(None),
+                    LockWait::NoWait => {
+                        let message = format!("could not obtain lock on row in relation \"{}\"", table.name);
+                        return Err(Error::new("55P03", message));
+                    }
+                },
                 other => return Err(failure(other)),
             }
         }

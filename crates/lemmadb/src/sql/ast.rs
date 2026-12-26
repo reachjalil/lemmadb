@@ -457,11 +457,24 @@ pub struct Select {
     pub order: Vec<Order>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
-    pub for_update: bool,
+    pub locking: Option<Locking>,
     /// Whether a sequence counts for it, so that it can't only read. This is known of a whole statement.
     pub counts: bool,
     /// Whether it takes advisory locks or gives them back, which is known in the same way
     pub locks: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Locking {
+    pub of: Option<Name>,
+    pub wait: LockWait,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LockWait {
+    Wait,
+    NoWait,
+    SkipLocked,
 }
 
 impl Select {

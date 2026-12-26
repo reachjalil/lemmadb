@@ -3259,3 +3259,20 @@ fn for_update_refuses_a_row_changed_since_the_snapshot() {
         assert_eq!(done, Err("40001 could not serialize access due to concurrent update".to_string()));
     }
 }
+
+#[test]
+fn nowait_names_the_table_and_skipped_rows_do_not_count_toward_the_limit() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; SELECT * FROM account WHERE id = 1 FOR UPDATE");
+    run(&mut other, "SET lock_timeout = '1s'; BEGIN; SAVEPOINT s");
+    let sql = "SELECT id FROM account a ORDER BY id LIMIT 1 FOR UPDATE OF a";
+    let busy = "55P03 could not obtain lock on row in relation \"account\"";
+    assert_eq!(error(&mut other, &format!("{sql} NOWAIT")), busy);
+    run(&mut other, "ROLLBACK TO s");
+    assert_eq!(rows(&mut other, &format!("{sql} SKIP LOCKED")), "2");
+    assert_eq!(rows(&mut me, "SELECT id FROM account ORDER BY id FOR UPDATE SKIP LOCKED"), "1");
+    run(&mut me, "ROLLBACK");
+    assert_eq!(rows(&mut other, &format!("{sql} NOWAIT")), "1");
+    run(&mut other, "COMMIT");
+}

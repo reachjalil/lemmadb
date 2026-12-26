@@ -965,7 +965,7 @@ impl Random {
             order: self.some(0, |random| random.order(2)),
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),
-            for_update: false,
+            locking: None,
             counts: false,
             locks: false,
         }
