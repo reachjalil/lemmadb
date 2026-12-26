@@ -8,7 +8,9 @@
 //! The engine makes tables and indexes at once and can't drop them. So a name that is gone leaves a table
 //! that nobody can find, and the next compaction leaves it out.
 
-use super::ast::{Check, ColumnDef, CreateIndex, CreateTable, CreateView, Key, Name, Node, Select, Statement};
+use super::ast::{
+    Check, ColumnDef, CreateIndex, CreateTable, CreateView, ForeignKey, Key, Name, Node, Select, Statement,
+};
 use super::eval::internal;
 use super::parse::parse;
 use super::run::Row;
@@ -70,6 +72,7 @@ pub struct Table {
     pub columns: Vec<ColumnDef>,
     /// By name, which is the order in which PostgreSQL checks them
     pub checks: Vec<Check>,
+    pub foreign: Vec<ForeignKey>,
     /// In the engine's order
     pub indexes: Vec<Index>,
     /// Set if this is a sequence. Then the columns are those that a query of it has.
@@ -261,7 +264,7 @@ impl Table {
         let mut checks = create.checks;
         checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
-        Ok(Table { name, number, columns, checks, indexes, ..Table::default() })
+        Ok(Table { name, number, columns, checks, foreign: create.foreign, indexes, ..Table::default() })
     }
 
     /// The rows of the catalog that `read` takes, the table's own first
@@ -286,7 +289,14 @@ impl Table {
                 }
             });
         }
-        let mut create = CreateTable { name, if_not_exists: false, columns, keys: Vec::new(), checks };
+        let mut create = CreateTable {
+            name,
+            if_not_exists: false,
+            columns,
+            keys: Vec::new(),
+            checks,
+            foreign: self.foreign.clone(),
+        };
         let mut entries = Vec::new();
         for (at, index) in self.indexes.iter().enumerate() {
             let columns = index.columns.iter().map(|at| self.columns[*at].name.clone()).collect();
@@ -317,7 +327,9 @@ impl Table {
     /// Whether a key or a check of it has this name
     pub fn has_constraint(&self, name: &str) -> bool {
         let is_key = self.indexes.iter().any(|index| index.is_key && index.name == name);
-        is_key || self.checks.iter().any(|check| check.name.text == name)
+        is_key
+            || self.foreign.iter().any(|key| key.name.text == name)
+            || self.checks.iter().any(|check| check.name.text == name)
     }
 
     /// The columns of the primary key, or none

@@ -326,11 +326,12 @@ enum What {
     NotNull,
     /// A primary key or a unique constraint
     Key,
+    Foreign,
     Default,
 }
 
 const RELATIONS: &[What] = &[What::Table, What::View, What::Index, What::Sequence];
-const CONSTRAINTS: &[What] = &[What::Check, What::NotNull, What::Key];
+const CONSTRAINTS: &[What] = &[What::Check, What::NotNull, What::Key, What::Foreign];
 
 struct Part {
     what: What,
@@ -400,6 +401,7 @@ fn parts(table: &Table) -> Vec<Part> {
     add(what, 0, &table.name);
     table.indexes.iter().enumerate().for_each(|(at, index)| add(What::Index, at, &index.name));
     table.checks.iter().enumerate().for_each(|(at, check)| add(What::Check, at, &check.name.text));
+    table.foreign.iter().enumerate().for_each(|(at, key)| add(What::Foreign, at, &key.name.text));
     let mut names = Vec::new();
     for (at, column) in table.columns.iter().enumerate().filter(|(_, column)| column.not_null) {
         let is_taken = |name: &str| table.has_constraint(name) || names.iter().any(|it| it == name);
@@ -478,6 +480,13 @@ impl Listing {
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
         Listing { tables, places, unread, is_settled }
+    }
+
+    pub fn references<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a str> {
+        self.tables
+            .iter()
+            .filter(move |it| it.table.foreign.iter().any(|key| key.parent.text == parent))
+            .map(|it| it.table.name.as_str())
     }
 
     /// Whatever has this number
@@ -565,7 +574,7 @@ impl Listing {
             "pg_depend" => Box::new(parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
             "pg_class" => Box::new(parts(RELATIONS).map(|(it, part)| it.relation(part))),
-            "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part))),
+            "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part, self))),
             "pg_database" => Box::new(databases(login)?.into_iter()),
             "pg_index" => Box::new(parts(index).map(|(it, part)| it.index(part))),
             "pg_indexes" => Box::new(
@@ -646,6 +655,9 @@ impl Listed {
     fn places(&self, part: &Part) -> Vec<usize> {
         match part.what {
             What::Table | What::View => (0..self.table.columns.len()).collect(),
+            What::Foreign => {
+                self.table.foreign[part.at].columns.iter().filter_map(|name| self.table.column(&name.text)).collect()
+            }
             What::Index | What::Key => self.table.indexes[part.at].columns.clone(),
             What::NotNull | What::Default | What::Sequence => vec![part.at],
             What::Check => {
@@ -758,14 +770,28 @@ impl Listed {
         ]
     }
 
-    fn constraint(&self, part: &Part) -> Row {
+    fn constraint(&self, part: &Part, listing: &Listing) -> Row {
         let is_key = part.what == What::Key;
         let letter = match part.what {
+            What::Foreign => "f",
             What::Check => "c",
             What::NotNull => "n",
             _ if self.table.indexes[part.at].primary => "p",
             _ => "u",
         };
+        let mut index = self.index_of(part).map_or(0, |index| index.number);
+        let (mut parent, mut remote) = (int(0), Value::Null);
+        let (mut update, mut delete, mut matched) = (" ", " ", " ");
+        if part.what == What::Foreign {
+            let key = &self.table.foreign[part.at];
+            if let Some((other, _)) = listing.named(&key.parent.text) {
+                parent = other.number();
+                let places: Vec<_> = key.referenced.iter().filter_map(|name| other.table.column(&name.text)).collect();
+                remote = Array::list(numbers(&places)).map_or(Value::Null, |array| array.keep(Type::Int2));
+                index = key.index(&other.table).and_then(|it| listing.named(&it.name)).map_or(0, |(_, it)| it.number);
+                (update, delete, matched) = ("a", "a", "s");
+            }
+        }
         let places = numbers(&self.places(part));
         let places = match Array::list(places) {
             Ok(array) if !array.entries.is_empty() => array.keep(Type::Int2),
@@ -777,9 +803,14 @@ impl Listed {
             text(&part.name),
             text(letter),
             self.number(),
-            int(self.index_of(part).map_or(0, |index| index.number)),
-            Value::Flag(is_key),
+            int(index),
+            parent,
+            text(update),
+            text(delete),
+            text(matched),
+            Value::Flag(is_key || part.what == What::Foreign),
             places,
+            remote,
             condition.unwrap_or(Value::Null),
         ]
     }
@@ -823,6 +854,7 @@ impl Listed {
     fn constraint_text(&self, part: &Part, is_pretty: bool) -> String {
         let names = self.names(&self.places(part));
         match part.what {
+            What::Foreign => format!("FOREIGN KEY ({names}) {}", self.table.foreign[part.at]),
             What::Check if is_pretty => format!("CHECK ({})", self.table.checks[part.at].expr),
             What::Check => format!("CHECK ({})", condition(&self.table.checks[part.at].expr)),
             What::NotNull => format!("NOT NULL {names}"),

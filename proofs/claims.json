@@ -1072,7 +1072,7 @@
       "id": "sql-schemas",
       "area": "sql",
       "label": "missing",
-      "says": "There are no foreign keys, triggers, functions of your own, schemas besides public, users or permissions.",
+      "says": "There are no deferrable foreign keys, triggers, functions of your own, schemas besides public, users or permissions.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]

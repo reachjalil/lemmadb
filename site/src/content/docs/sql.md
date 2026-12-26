@@ -44,6 +44,7 @@ DROP INDEX city_name;
 | Constraint | What works |
 |---|---|
 | `PRIMARY KEY`, `UNIQUE` | On one column or several, with a name or without. `NULL` is no duplicate of another `NULL` |
+| `REFERENCES`, `FOREIGN KEY` | A non-null value must match a primary or unique key in the referenced table. By default, you cannot delete or change that key while another row references it |
 | `NOT NULL` | As in PostgreSQL |
 | `CHECK` | On a column or on the table. The condition can use each column of the row |
 | `DEFAULT` | Any expression without columns |
@@ -939,7 +940,6 @@ Each of these is refused by name:
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
 | `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
-| `CREATE TABLE a (b int REFERENCES city (id))` | Before you add a row, run `UPDATE city SET id = id WHERE id = 1` in the same transaction. It locks the city, and changes no row if there is none. After a `DELETE FROM city`, look for rows in `a` that name the city, and roll back if there are any |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people)`, which is read in both directions. `INCLUDE`, `WHERE`, `COLLATE`, `USING hash` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |

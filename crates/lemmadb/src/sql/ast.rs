@@ -79,8 +79,8 @@ pub enum Statement {
     CreateSchema(bool),
     /// `CREATE EXTENSION plpgsql`, with IF NOT EXISTS if the flag is set
     CreateExtension(bool),
-    /// With `RESTART IDENTITY` if the flag is set
-    Truncate(Vec<Name>, bool),
+    /// Whether to restart identity columns and cascade to referencing tables
+    Truncate(Vec<Name>, bool, bool),
     Insert(Insert),
     Update(Update),
     Delete(Delete),
@@ -202,6 +202,16 @@ pub struct CreateTable {
     pub keys: Vec<Key>,
     /// CHECK, of columns and of the table
     pub checks: Vec<Check>,
+    pub foreign: Vec<ForeignKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForeignKey {
+    pub name: Name,
+    pub columns: Vec<Name>,
+    pub parent: Name,
+    /// Empty until the primary key is known.
+    pub referenced: Vec<Name>,
 }
 
 /// `CREATE TABLE name (columns) AS` a query

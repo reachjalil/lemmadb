@@ -43,7 +43,7 @@ pub fn no_relation(name: &str) -> Error {
     Error::new("42P01", format!("relation \"{name}\" does not exist"))
 }
 
-fn has_constraint(table: &Table, name: &str) -> Error {
+pub fn has_constraint(table: &Table, name: &str) -> Error {
     Error::new("42710", format!("constraint \"{name}\" for relation \"{}\" already exists", table.name))
 }
 
@@ -725,7 +725,8 @@ impl Work<'_> {
         let too_many = "too many column names were specified";
         let columns = named_columns(&create.columns, &query.columns, too_many)?;
         let (name, keys, checks) = (create.name.clone(), Vec::new(), Vec::new());
-        let table = self.checked(&CreateTable { name, if_not_exists: false, columns, keys, checks })?;
+        let table =
+            self.checked(&CreateTable { name, if_not_exists: false, columns, keys, checks, foreign: Vec::new() })?;
         let rows = if create.is_empty { Vec::new() } else { self.query(query)? };
         let count = rows.len();
         self.put_new(table, rows)?;
@@ -765,6 +766,9 @@ impl Work<'_> {
         }
         (0..table.checks.len()).try_for_each(|at| self.new_check(&mut table, at))?;
         keys.iter().try_for_each(|key| self.add_key(&mut table, key))?;
+        for key in &create.foreign {
+            self.add_foreign(&mut table, key.clone())?;
+        }
         Ok(table)
     }
 
@@ -905,6 +909,9 @@ impl Work<'_> {
             }
         }
         for name in gone {
+            if drop.what == "table" {
+                views.push(self.drop_references(name, drop.cascades)?);
+            }
             views.push(self.drop_readers(name, Used::Any, &format!("{} {}", drop.what, self.described(name)))?);
         }
         // PostgreSQL begins with those of the last one.
@@ -918,8 +925,9 @@ impl Work<'_> {
     }
 
     /// TRUNCATE. The engine can't empty a table, so one without rows takes the name.
-    pub fn truncate(&mut self, names: &[Name], restarts: bool) -> Result<Answer, Error> {
-        for (own, name) in self.once(names) {
+    pub fn truncate(&mut self, names: &[Name], restarts: bool, cascades: bool) -> Result<Answer, Error> {
+        let all = self.truncated(names, cascades)?;
+        for (own, name) in self.once(&all) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog(SCHEMA_NAME));
@@ -1048,6 +1056,7 @@ impl Work<'_> {
             self.skipped(Error { code: "00000", ..no_relation(&alter.name.text) });
             return self.tagged(&tag);
         };
+        self.protect_references(&old, &alter.actions)?;
         let mut draft = Draft::of(&old);
         let refused = |sort| Error::unsupported(format!("ALTER TABLE for {sort}, other than RENAME and OWNER TO,"));
         match (&old.sequence, &alter.actions[..]) {

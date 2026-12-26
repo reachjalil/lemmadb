@@ -1140,7 +1140,8 @@ impl Parser<'_> {
             self.fill_factor()?;
             return self.table_as(name, if_not_exists, columns).map(Statement::CreateTableAs);
         }
-        let mut table = CreateTable { name, if_not_exists, columns: vec![], keys: vec![], checks: vec![] };
+        let mut table =
+            CreateTable { name, if_not_exists, columns: vec![], keys: vec![], checks: vec![], foreign: vec![] };
         if !self.eat("( )") {
             self.tuple(|parser| parser.column_or_constraint(&mut table))?;
         }
@@ -1230,9 +1231,7 @@ impl Parser<'_> {
         if !restarts {
             self.begins("continue identity")?;
         }
-        // Nothing can depend on the rows of a table yet, so these do the same.
-        self.eat("cascade|restrict");
-        Ok(Statement::Truncate(names, restarts))
+        Ok(Statement::Truncate(names, restarts, self.cascades()))
     }
 
     fn rename(&mut self) -> Parsed<Action> {
@@ -1254,12 +1253,21 @@ impl Parser<'_> {
         if self.eat("add") {
             let is_column = self.eat("column");
             let if_not_exists = self.eat("if not exists");
-            let mut part =
-                CreateTable { name: table.clone(), if_not_exists, columns: vec![], keys: vec![], checks: vec![] };
+            let mut part = CreateTable {
+                name: table.clone(),
+                if_not_exists,
+                columns: vec![],
+                keys: vec![],
+                checks: vec![],
+                foreign: vec![],
+            };
             if is_column || if_not_exists {
                 self.column(&mut part)?;
             } else {
                 self.column_or_constraint(&mut part)?;
+            }
+            if !part.foreign.is_empty() {
+                return self.refuse("ALTER TABLE ADD FOREIGN KEY");
             }
             return Ok(Action::Add(part));
         }
@@ -1328,6 +1336,12 @@ impl Parser<'_> {
                 None => key.columns = self.tuple(Self::name)?,
             }
             table.keys.push(key);
+        } else if column.is_some() && self.is("references") || column.is_none() && self.eat("foreign key") {
+            let columns = match column {
+                Some(column) => vec![column.name.clone()],
+                None => self.tuple(Self::name)?,
+            };
+            table.foreign.push(self.references(name, columns)?);
         } else if self.eat("check") {
             self.expect("(")?;
             let expr = self.expr()?;
@@ -1337,10 +1351,33 @@ impl Parser<'_> {
         } else {
             return if name.text.is_empty() { Ok(false) } else { Err(self.unexpected()) };
         }
-        if table.keys.len() + table.checks.len() > MOST_CONSTRAINTS {
+        if table.keys.len() + table.checks.len() + table.foreign.len() > MOST_CONSTRAINTS {
             return self.refuse(&format!("a table with more than {MOST_CONSTRAINTS} keys and checks"));
         }
         Ok(true)
+    }
+
+    fn references(&mut self, name: Name, columns: Vec<Name>) -> Parsed<ForeignKey> {
+        self.expect("references")?;
+        let parent = self.table()?;
+        let referenced = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
+        self.without("match full|match partial|match simple")?;
+        let mut seen = [false; 2];
+        while self.eat("on") {
+            let at = usize::from(self.is("update"));
+            if seen[at] || !self.eat("delete|update") {
+                return Err(self.unexpected());
+            }
+            seen[at] = true;
+            self.without("cascade|restrict|set null|set default")?;
+            self.expect("no action")?;
+        }
+        self.without("deferrable|initially|not valid|not enforced")?;
+        self.eat("not deferrable");
+        if columns.len() > 1 || referenced.len() > 1 {
+            return self.refuse("a foreign key with several columns");
+        }
+        Ok(ForeignKey { name, columns, parent, referenced })
     }
 
     fn column(&mut self, table: &mut CreateTable) -> Parsed<()> {

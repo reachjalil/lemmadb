@@ -1,0 +1,162 @@
+CREATE TABLE parent (id int PRIMARY KEY, code text UNIQUE, other int);
+CREATE TABLE bad (a int REFERENCES parent(other));
+ERROR:  42830: there is no unique constraint matching given keys for referenced table "parent"
+CREATE TABLE bad (a text REFERENCES parent(id));
+ERROR:  42804: foreign key constraint "bad_a_fkey" cannot be implemented
+DETAIL:  Key columns "a" of the referencing table and "id" of the referenced table are of incompatible types: text and integer.
+CREATE TABLE bad (a int REFERENCES parent(missing));
+ERROR:  42703: column "missing" referenced in foreign key constraint does not exist
+CREATE TABLE bad (a int, FOREIGN KEY (b) REFERENCES parent);
+ERROR:  42703: column "b" referenced in foreign key constraint does not exist
+CREATE TABLE bad (a int REFERENCES absent);
+ERROR:  42P01: relation "absent" does not exist
+CREATE TABLE no_key (a int);
+CREATE TABLE bad (a int REFERENCES no_key);
+ERROR:  42704: there is no primary key for referenced table "no_key"
+CREATE TABLE child (p bigint REFERENCES parent, c text, CONSTRAINT by_code FOREIGN KEY (c) REFERENCES parent(code) ON DELETE NO ACTION);
+CREATE TABLE twice (p int REFERENCES parent(id) REFERENCES parent(id));
+SELECT conname, contype, conrelid::regclass, confrelid::regclass, conindid::regclass, conkey, confkey,
+       confupdtype, confdeltype, confmatchtype, pg_get_constraintdef(oid)
+FROM pg_constraint WHERE contype = 'f' ORDER BY conname;
+    conname    | contype | conrelid | confrelid |    conindid     | conkey | confkey | confupdtype | confdeltype | confmatchtype |          pg_get_constraintdef           
+---------------+---------+----------+-----------+-----------------+--------+---------+-------------+-------------+---------------+-----------------------------------------
+ by_code       | f       | child    | parent    | parent_code_key | {2}    | {2}     | a           | a           | s             | FOREIGN KEY (c) REFERENCES parent(code)
+ child_p_fkey  | f       | child    | parent    | parent_pkey     | {1}    | {1}     | a           | a           | s             | FOREIGN KEY (p) REFERENCES parent(id)
+ twice_p_fkey  | f       | twice    | parent    | parent_pkey     | {1}    | {1}     | a           | a           | s             | FOREIGN KEY (p) REFERENCES parent(id)
+ twice_p_fkey1 | f       | twice    | parent    | parent_pkey     | {1}    | {1}     | a           | a           | s             | FOREIGN KEY (p) REFERENCES parent(id)
+(4 rows)
+
+SELECT constraint_name, constraint_type FROM information_schema.table_constraints WHERE table_name = 'child' ORDER BY 1;
+ constraint_name | constraint_type 
+-----------------+-----------------
+ by_code         | FOREIGN KEY
+ child_p_fkey    | FOREIGN KEY
+(2 rows)
+
+SELECT constraint_name, column_name, position_in_unique_constraint FROM information_schema.key_column_usage WHERE table_name = 'child' ORDER BY 1;
+ constraint_name | column_name | position_in_unique_constraint 
+-----------------+-------------+-------------------------------
+ by_code         | c           |                             1
+ child_p_fkey    | p           |                             1
+(2 rows)
+
+SELECT constraint_name, unique_constraint_name, match_option, update_rule, delete_rule FROM information_schema.referential_constraints ORDER BY 1;
+ constraint_name | unique_constraint_name | match_option | update_rule | delete_rule 
+-----------------+------------------------+--------------+-------------+-------------
+ by_code         | parent_code_key        | NONE         | NO ACTION   | NO ACTION
+ child_p_fkey    | parent_pkey            | NONE         | NO ACTION   | NO ACTION
+ twice_p_fkey    | parent_pkey            | NONE         | NO ACTION   | NO ACTION
+ twice_p_fkey1   | parent_pkey            | NONE         | NO ACTION   | NO ACTION
+(4 rows)
+
+DROP TABLE twice;
+INSERT INTO child VALUES (NULL, NULL);
+INSERT INTO child VALUES (1, NULL);
+ERROR:  23503: insert or update on table "child" violates foreign key constraint "child_p_fkey"
+DETAIL:  Key (p)=(1) is not present in table "parent".
+SCHEMA NAME:  public
+TABLE NAME:  child
+CONSTRAINT NAME:  child_p_fkey
+INSERT INTO parent VALUES (1, 'a', 9), (2, 'b', 8);
+INSERT INTO child VALUES (1, 'a'), (2, 'z');
+ERROR:  23503: insert or update on table "child" violates foreign key constraint "by_code"
+DETAIL:  Key (c)=(z) is not present in table "parent".
+SCHEMA NAME:  public
+TABLE NAME:  child
+CONSTRAINT NAME:  by_code
+INSERT INTO child VALUES (1, 'a');
+UPDATE child SET p = 3 WHERE p = 1;
+ERROR:  23503: insert or update on table "child" violates foreign key constraint "child_p_fkey"
+DETAIL:  Key (p)=(3) is not present in table "parent".
+SCHEMA NAME:  public
+TABLE NAME:  child
+CONSTRAINT NAME:  child_p_fkey
+UPDATE parent SET id = 3 WHERE id = 1;
+ERROR:  23503: update or delete on table "parent" violates foreign key constraint "child_p_fkey" on table "child"
+DETAIL:  Key (id)=(1) is still referenced from table "child".
+SCHEMA NAME:  public
+TABLE NAME:  child
+CONSTRAINT NAME:  child_p_fkey
+DELETE FROM parent WHERE id = 1;
+ERROR:  23503: update or delete on table "parent" violates foreign key constraint "child_p_fkey" on table "child"
+DETAIL:  Key (id)=(1) is still referenced from table "child".
+SCHEMA NAME:  public
+TABLE NAME:  child
+CONSTRAINT NAME:  child_p_fkey
+UPDATE parent SET code = 'x' WHERE id = 1;
+ERROR:  23503: update or delete on table "parent" violates foreign key constraint "by_code" on table "child"
+DETAIL:  Key (code)=(a) is still referenced from table "child".
+SCHEMA NAME:  public
+TABLE NAME:  child
+CONSTRAINT NAME:  by_code
+UPDATE parent SET other = 7 WHERE id = 1;
+DELETE FROM parent WHERE id = 2;
+TRUNCATE parent;
+ERROR:  0A000: cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "child" references "parent".
+HINT:  Truncate table "child" at the same time, or use TRUNCATE ... CASCADE.
+DROP TABLE parent;
+ERROR:  2BP01: cannot drop table parent because other objects depend on it
+DETAIL:  constraint child_p_fkey on table child depends on table parent
+constraint by_code on table child depends on table parent
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+BEGIN;
+SAVEPOINT s;
+DELETE FROM child;
+DELETE FROM parent;
+ROLLBACK TO s;
+DELETE FROM parent;
+ERROR:  23503: update or delete on table "parent" violates foreign key constraint "child_p_fkey" on table "child"
+DETAIL:  Key (id)=(1) is still referenced from table "child".
+SCHEMA NAME:  public
+TABLE NAME:  child
+CONSTRAINT NAME:  child_p_fkey
+ROLLBACK TO s;
+TRUNCATE parent, child;
+ROLLBACK;
+SELECT * FROM child ORDER BY p;
+ p | c 
+---+---
+ 1 | a
+   | 
+(2 rows)
+
+SELECT * FROM parent;
+ id | code | other 
+----+------+-------
+  1 | a    |     7
+(1 row)
+
+DROP TABLE parent, child;
+CREATE TABLE team (id int PRIMARY KEY);
+CREATE TABLE member (id int PRIMARY KEY, team int REFERENCES team);
+INSERT INTO team VALUES (1);
+INSERT INTO member VALUES (1, 1);
+INSERT INTO member VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET team = excluded.team;
+ERROR:  23503: insert or update on table "member" violates foreign key constraint "member_team_fkey"
+DETAIL:  Key (team)=(2) is not present in table "team".
+SCHEMA NAME:  public
+TABLE NAME:  member
+CONSTRAINT NAME:  member_team_fkey
+BEGIN;
+TRUNCATE team CASCADE;
+NOTICE:  00000: truncate cascades to table "member"
+SELECT count(*) FROM member;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+DROP TABLE team CASCADE;
+NOTICE:  00000: drop cascades to constraint member_team_fkey on table member
+SELECT * FROM member;
+ id | team 
+----+------
+  1 |    1
+(1 row)
+
+CREATE TABLE bad (p int REFERENCES member ON UPDATE NO ACTION ON UPDATE NO ACTION);
+ERROR:  42601: syntax error at or near "UPDATE"
+LINE 1: ...d (p int REFERENCES member ON UPDATE NO ACTION ON UPDATE NO ...
+                                                             ^

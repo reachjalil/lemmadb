@@ -359,6 +359,7 @@ ALTER SEQUENCE s RESTART NO CYCLE OWNED BY NONE
 CREATE TABLE t (a serial, b bigserial CONSTRAINT s NOT NULL, c integer NOT NULL GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME s START WITH 5))
 CREATE TABLE IF NOT EXISTS t (a integer NOT NULL, b character varying(5) DEFAULT 'x', CONSTRAINT t_pkey PRIMARY KEY (a), CONSTRAINT u UNIQUE (b, a), CONSTRAINT c CHECK (a > 0))
 CREATE TABLE \"a \"\"b\" (id bigint NOT NULL GENERATED ALWAYS AS IDENTITY, \"user\" timestamp with time zone DEFAULT now(), c boolean DEFAULT (NOT true))
+CREATE TABLE t (a integer, CONSTRAINT fk FOREIGN KEY (a) REFERENCES u(id))
 CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
 CREATE INDEX ON t (a)
 INSERT INTO t DEFAULT VALUES
@@ -551,7 +552,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT a OPERATOR(mine.=) b", 9, "OPERATOR"),
         ("DELETE FROM t USING u", 14, "USING"),
         ("UPDATE t SET a = 1 FROM u", 19, "FROM"),
-        ("CREATE TABLE t (a int REFERENCES u)", 22, "REFERENCES"),
+        ("CREATE TABLE t (a int REFERENCES u DEFERRABLE)", 35, "DEFERRABLE"),
         ("CREATE TABLE t (a timetz(3))", 18, "the type timetz"),
         ("CREATE TABLE t (a time(3) with time zone)", 26, "a time with a time zone"),
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
@@ -861,7 +862,7 @@ impl Random {
             keys.push(self.key(false, vec![second.name.clone()]));
         }
         let checks = self.names().into_iter().map(|name| Check { name, expr: self.expr(3) }).collect();
-        CreateTable { name: self.name(), if_not_exists: self.flag(), columns, keys, checks }
+        CreateTable { name: self.name(), if_not_exists: self.flag(), columns, keys, checks, foreign: Vec::new() }
     }
 
     fn key(&mut self, primary: bool, columns: Vec<Name>) -> Key {
@@ -1140,7 +1141,7 @@ impl Random {
                 ])
             }
             3 => {
-                let truncate = Statement::Truncate(drop.names.clone(), self.flag());
+                let truncate = Statement::Truncate(drop.names.clone(), self.flag(), self.flag());
                 let schemas = Drop { what: "schema", names: self.names(), ..drop.clone() };
                 let create = Statement::CreateSchema(drop.if_exists);
                 self.one_of(&[Statement::Drop(drop), Statement::Drop(schemas), truncate, create])

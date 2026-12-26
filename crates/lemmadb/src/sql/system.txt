@@ -75,9 +75,9 @@ information_schema.information_schema_catalog_name 0
 information_schema.key_column_usage 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, table_catalog
   sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier, ordinal_position
-  cardinal_number, position_in_unique_constraint cardinal_number=NULL
+  cardinal_number, position_in_unique_constraint cardinal_number
 > SELECT current_database(), connamespace::regnamespace, conname, current_database(), relnamespace::regnamespace, relname,
->   attname, place
+>   attname, place, CASE WHEN contype = 'f' THEN place END
 > FROM pg_constraint JOIN pg_class c ON c.oid = conrelid CROSS JOIN LATERAL unnest(conkey) WITH ORDINALITY k (key, place)
 >   JOIN pg_attribute ON attrelid = conrelid AND attnum = key
 > WHERE contype IN ('p', 'u', 'f')
@@ -86,6 +86,10 @@ information_schema.referential_constraints 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier,
   unique_constraint_catalog sql_identifier, unique_constraint_schema sql_identifier, unique_constraint_name
   sql_identifier, match_option character_data, update_rule character_data, delete_rule character_data
+> SELECT current_database(), f.connamespace::regnamespace, f.conname, current_database(), u.connamespace::regnamespace,
+>   u.conname, 'NONE', 'NO ACTION', 'NO ACTION'
+> FROM pg_constraint f JOIN pg_constraint u ON u.conindid = f.conindid AND u.contype IN ('p', 'u')
+> WHERE f.contype = 'f'
 
 information_schema.role_column_grants 0
   grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
@@ -241,10 +245,10 @@ pg_collation 3456
 pg_constraint 2606
   oid oid, conname name, connamespace oid=2200, contype "char", condeferrable boolean=f, condeferred boolean=f,
   conenforced boolean=t, convalidated boolean=t, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0,
-  confrelid oid=0, confupdtype "char"=' ', confdeltype "char"=' ', confmatchtype "char"=' ', conislocal boolean=t,
-  coninhcount smallint=0, connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[]=NULL,
-  conpfeqop oid[]=NULL, conppeqop oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[]=NULL, conexclop
-  oid[]=NULL, conbin pg_node_tree
+  confrelid oid, confupdtype "char", confdeltype "char", confmatchtype "char", conislocal boolean=t, coninhcount
+  smallint=0, connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[], conpfeqop oid[]=NULL,
+  conppeqop oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[]=NULL, conexclop oid[]=NULL, conbin
+  pg_node_tree
 
 pg_conversion 2607
   oid oid, conname name, connamespace oid, conowner oid, conforencoding integer, contoencoding integer, conproc

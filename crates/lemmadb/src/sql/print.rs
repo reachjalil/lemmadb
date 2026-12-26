@@ -124,8 +124,14 @@ impl Display for Statement {
             Statement::CreateExtension(lenient) => {
                 write!(out, "CREATE EXTENSION {}plpgsql", when(*lenient, "IF NOT EXISTS "))
             }
-            Statement::Truncate(names, restarts) => {
-                write!(out, "TRUNCATE {}{}", list(names), when(*restarts, " RESTART IDENTITY"))
+            Statement::Truncate(names, restarts, cascades) => {
+                write!(
+                    out,
+                    "TRUNCATE {}{}{}",
+                    list(names),
+                    when(*restarts, " RESTART IDENTITY"),
+                    when(*cascades, " CASCADE")
+                )
             }
             Statement::Insert(insert) => insert.fmt(out),
             Statement::Update(update) => update.fmt(out),
@@ -198,7 +204,21 @@ impl CreateTable {
             format!("{}{kind}{of}", named(&key.name))
         });
         let checks = self.checks.iter().map(move |check| format!("{}CHECK ({})", named(&check.name), check.expr));
-        keys.chain(checks)
+        let foreign = self.foreign.iter().map(move |key| {
+            let columns = if of_column { String::new() } else { format!("FOREIGN KEY ({}) ", list(&key.columns)) };
+            format!("{}{columns}{}", named(&key.name), key)
+        });
+        keys.chain(checks).chain(foreign)
+    }
+}
+
+impl Display for ForeignKey {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        write!(out, "REFERENCES {}", self.parent)?;
+        if !self.referenced.is_empty() {
+            write!(out, "({})", list(&self.referenced))?;
+        }
+        Ok(())
     }
 }
 

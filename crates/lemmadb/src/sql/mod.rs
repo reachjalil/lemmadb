@@ -38,6 +38,7 @@ mod define;
 mod dump;
 pub use dump::dump;
 mod eval;
+mod foreign;
 mod from;
 mod json;
 mod lex;

@@ -188,6 +188,7 @@ pub struct Work<'a> {
     pub queries: Queries,
     /// All tables, once a part of the statement has asked for them
     pub listing: Option<Arc<Listing>>,
+    pub changes: Vec<super::foreign::Changed>,
 }
 
 /// A statement whose names and types are settled.
@@ -421,6 +422,7 @@ impl<'a> Work<'a> {
             plan: RefCell::default(),
             subplans: RefCell::default(),
             queries: Queries::default(),
+            changes: Vec::new(),
             listing: None,
         }
     }
@@ -999,7 +1001,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
             Ready::Other(Statement::Drop(drop)) if drop.what == "schema" => self.drop_schema(drop),
             Ready::Other(Statement::Drop(drop)) => self.drop_relations(drop),
-            Ready::Other(Statement::Truncate(names, restarts)) => self.truncate(names, *restarts),
+            Ready::Other(Statement::Truncate(names, restarts, cascades)) => self.truncate(names, *restarts, *cascades),
             Ready::Other(Statement::Vacuum(_)) => Ok(self.answer("VACUUM".to_string(), None, Vec::new())),
             Ready::Other(_) => Err(internal("a statement came to the wrong place")),
         }
@@ -1113,6 +1115,7 @@ impl<'a> Work<'a> {
 
     /// The answer of a statement that has written rows. RETURNING gives them as they are now.
     fn done(&mut self, tag: String, returning: &Returning, rows: Vec<Row>) -> Result<Answer, Error> {
+        self.check_foreign()?;
         Ok(match returning {
             Some((columns, items)) => {
                 let rows = self.project(rows, items)?;
@@ -1143,6 +1146,7 @@ impl<'a> Work<'a> {
                 Outcome::Row(id) => {
                     self.wrote(size_in_log(&row))?;
                     self.check_keys(table, &row, None);
+                    self.changed(table, None, Some(&row));
                     if insert.conflict.is_some() {
                         touched.insert(id);
                     }
@@ -1250,6 +1254,7 @@ impl<'a> Work<'a> {
             Outcome::Done => {
                 self.wrote(size_in_log(&new))?;
                 self.check_keys(table, &new, Some((id, &old)));
+                self.changed(table, Some(&old), Some(&new));
                 touched.insert(id);
                 Ok(Some(Some(new)))
             }
@@ -1338,6 +1343,7 @@ impl<'a> Work<'a> {
                     if change.set.is_some() {
                         self.check_keys(table, &new, Some((id, &row)));
                     }
+                    self.changed(table, Some(&row), change.set.as_ref().map(|_| &new));
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),

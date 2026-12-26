@@ -165,6 +165,29 @@ def play(seed, old, new):
     return compared
 
 
+def foreign_keys(old, new):
+    """An older reader must refuse the child without damaging either table."""
+    new.client.rows("CREATE TABLE parent (id int PRIMARY KEY)")
+    new.client.rows("CREATE TABLE child (id int REFERENCES parent)")
+    new.client.rows("INSERT INTO parent VALUES (1)")
+    new.client.rows("INSERT INTO child VALUES (1)")
+    new.client.rows("VACUUM")
+    # The server's startup probe opens a second database once the first one has a name.
+    new.go_on_with(new.files())
+    new.client.rows("SELECT * FROM child")
+    files = new.files()
+    old.go_on_with(files)
+    answer = old.ask(Step("SELECT * FROM child"))[-1]
+    if answer.outcome != "0A000" or UNREADABLE not in answer.error["M"]:
+        sys.exit(f"The old version did not refuse the foreign key: {answer}")
+    if old.files() != files:
+        sys.exit("The old version changed the log with a foreign key")
+    new.go_on_with(files)
+    if new.ask(Step("DELETE FROM parent"))[-1].outcome != "23503":
+        sys.exit("The foreign key was lost after VACUUM or restart")
+    print("The old version refused the foreign key and the new one still enforces it")
+
+
 def keep(old, version):
     """Writes two logs, one without the script's VACUUM and one with it."""
     script = (LOGS / f"{version}.sql").read_text()
@@ -188,6 +211,7 @@ def main():
         return keep(args.old.resolve(), args.keep)
     until, answers = time.monotonic() + args.seconds, 0
     with Side("the old one", args.old.resolve()) as old, Side("this one", lemmadb_program(args.program)) as new:
+        foreign_keys(old, new)
         for seed in range(args.seed, args.seed + args.rounds):
             if time.monotonic() > until:
                 break
