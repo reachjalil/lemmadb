@@ -1841,6 +1841,10 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
         limits.check()?;
         *rows = sort_by(mem::take(rows), first + key, *descending);
     }
+    summarize(aggregate, rows, first, limits)
+}
+
+pub(super) fn summarize(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> Result<Value, Error> {
     let known = || rows.iter().filter(|row| !is_null(&row[first]));
     Ok(match aggregate.what {
         Total::Rows => Value::Int(rows.len() as i64),

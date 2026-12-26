@@ -1,14 +1,15 @@
 //! Window functions see the rows left by HAVING, before DISTINCT and LIMIT.
 
 use super::ast::{Call, Window};
-use super::bind::{Binder, ORDERING, Typed, check_compared, no_function, sort_keys};
-use super::eval::{Exp, Op, is_random, size};
+use super::bind::{Aggregate, Binder, ORDERING, Total, Typed, check_compared, no_function, sort_keys};
+use super::eval::{Exp, Op, is_null, is_random, is_true, size};
 use super::run::{Row, Work};
 use super::select::{MOST_COLUMNS, bytes_of};
-use super::types::Type;
+use super::types::{Type, numeric};
 use crate::{Error, Value};
-use lemmadb_core::lemma_row::compare;
+use lemmadb_core::lemma_row::{compare, copy_value};
 use std::cmp::Ordering;
+use std::ops::Range;
 
 #[derive(PartialEq)]
 enum What {
@@ -21,12 +22,14 @@ enum What {
     Last,
     Nth,
     Tile,
+    Aggregate(Box<Aggregate>),
 }
 
 #[derive(PartialEq)]
 pub struct Function {
     what: What,
     args: Vec<Exp>,
+    filter: Option<Exp>,
     keys: Vec<(Exp, bool)>,
     partition: usize,
 }
@@ -58,22 +61,43 @@ impl Binder<'_, '_> {
             }
             place => return Err(Error::new("42P20", format!("window functions are not allowed in {place}")).at(at)),
         }
-        if !known(name) {
+        let aggregate = matches!(
+            name,
+            "count" | "sum" | "avg" | "min" | "max" | "bool_and" | "bool_or" | "string_agg" | "array_agg"
+        );
+        if !known(name) && !aggregate {
             if super::bind::is_aggregate(name) || !super::bind::is_function(name) {
                 return Err(Error::unsupported(format!("the window function {name}")).at(at));
             }
             let message = format!("OVER specified, but {name} is not a window function nor an aggregate function");
             return Err(Error::new("42809", message).at(at));
         }
-        if call.filter.is_some() {
+        if call.filter.is_some() && !aggregate {
             return Err(Error::new("0A000", "FILTER is not implemented for non-aggregate window functions").at(at));
         }
         if call.distinct || !call.order.is_empty() {
             let clause = if call.distinct { "DISTINCT" } else { "aggregate ORDER BY" };
             return Err(Error::new("0A000", format!("{clause} is not implemented for window functions")).at(at));
         }
-        let (what, args, kind) = self.without_rows("window functions", |binder| binder.window_args(call, at))?;
-        let window = self.without_rows("window definitions", |binder| binder.definition(spec, what, args))?;
+        let (what, args, kind) = self.without_rows("window functions", |binder| {
+            if !aggregate {
+                return binder.window_args(call, at);
+            }
+            let given = binder.arguments(call)?;
+            if !call.names.is_empty() {
+                return Err(no_function(name, &given, at));
+            }
+            let (what, args, of, kind) = binder.total(call, given, at)?;
+            let total = Aggregate { what, args, kind: of, distinct: false, order: Vec::new() };
+            Ok((What::Aggregate(Box::new(total)), Vec::new(), kind.plain()))
+        })?;
+        let mut window = self.without_rows("window definitions", |binder| binder.definition(spec, what, args))?;
+        if let Some(filter) = &call.filter {
+            self.place = "FILTER";
+            let condition = self.without_rows("FILTER", |binder| binder.condition(filter, "FILTER"));
+            self.place = "";
+            window.filter = Some(condition?);
+        }
         let same = |other: &Function| *other == window && !window.has(&is_random);
         let index = self.windows.iter().position(same).unwrap_or_else(|| {
             self.windows.push(window);
@@ -148,7 +172,7 @@ impl Binder<'_, '_> {
         for entry in &spec.order {
             keys.extend(sort_keys(entry, &self.value(&entry.expr)?)?);
         }
-        Ok(Function { what, args, keys, partition })
+        Ok(Function { what, args, keys, partition, filter: None })
     }
 }
 
@@ -163,11 +187,19 @@ fn same(left: &[Value], right: &[Value]) -> bool {
 
 impl Function {
     pub fn expressions(&mut self) -> impl Iterator<Item = &mut Exp> {
-        self.keys.iter_mut().map(|(exp, _)| exp).chain(&mut self.args)
+        let args = match &mut self.what {
+            What::Aggregate(total) => &mut total.args,
+            _ => &mut self.args,
+        };
+        self.keys.iter_mut().map(|(exp, _)| exp).chain(args).chain(&mut self.filter)
     }
 
     pub fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
-        self.keys.iter().any(|(exp, _)| exp.has(&test)) || self.args.iter().any(|exp| exp.has(&test))
+        let args = match &self.what {
+            What::Aggregate(total) => &total.args,
+            _ => &self.args,
+        };
+        self.keys.iter().any(|(exp, _)| exp.has(&test)) || args.iter().chain(&self.filter).any(|exp| exp.has(&test))
     }
 
     fn compare(&self, left: &Member, right: &Member) -> Ordering {
@@ -205,6 +237,7 @@ impl Function {
     }
 
     fn fill(&self, rows: &mut [Member], work: &Work) -> Result<(), Error> {
+        let mut running = Running::default();
         let (mut first, mut dense, mut tiles) = (0, 0, None);
         while first < rows.len() {
             work.limits.check()?;
@@ -222,6 +255,7 @@ impl Function {
                     What::Dense => Value::Int(dense),
                     What::Tile => self.tile(rows, i, &mut tiles, work)?,
                     What::Lag | What::Lead => self.neighbor(rows, i, work)?,
+                    What::Aggregate(ref total) => running.value(total, self.filter.as_ref(), rows, 0..end, work)?,
                     _ => self.in_frame(rows, i, 0..end, work)?,
                 };
                 work.makes(size(&value))?;
@@ -281,5 +315,100 @@ impl Function {
         let at = i - start;
         let bucket = if at < split { at / (width + 1) } else { large + (at - split) / width };
         Ok(Value::Int(bucket as i64 + 1))
+    }
+}
+
+/// Tied rows share a result. As the frame grows, only new rows need their arguments evaluated.
+#[derive(Default)]
+struct Running {
+    frame: Range<usize>,
+    result: Option<Value>,
+    inputs: Vec<Row>,
+    count: u64,
+    sum: i128,
+}
+
+impl Running {
+    fn value(
+        &mut self,
+        total: &Aggregate,
+        filter: Option<&Exp>,
+        rows: &[Member],
+        frame: Range<usize>,
+        work: &Work,
+    ) -> Result<Value, Error> {
+        if frame == self.frame
+            && let Some(result) = &self.result
+        {
+            return Ok(copy_value(result));
+        }
+        if frame.start != self.frame.start || frame.end < self.frame.end {
+            *self = Self { frame: frame.start..frame.start, ..Self::default() };
+        }
+        for member in &rows[self.frame.end..frame.end] {
+            work.limits.check()?;
+            if let Some(condition) = filter
+                && !is_true(&condition.eval(&member.row, work)?)
+            {
+                continue;
+            }
+            self.include(total, &member.row, work)?;
+        }
+        self.frame = frame;
+        let result = match total.what {
+            Total::Rows | Total::Count => Value::Int(self.count as i64),
+            Total::Least | Total::Greatest => self.result.as_ref().map_or(Value::Null, copy_value),
+            Total::Sum | Total::Average if matches!(total.kind, Type::Int2 | Type::Int4 | Type::Int8) => {
+                if self.count == 0 {
+                    Value::Null
+                } else if total.what == Total::Sum && total.kind != Type::Int8 {
+                    Value::Int(i64::try_from(self.sum).map_err(|_| Type::Int8.out_of_range())?)
+                } else {
+                    numeric::Sum::of(self.count, self.sum).result(total.what == Total::Average)?
+                }
+            }
+            _ => super::select::summarize(total, &self.inputs, 0, &work.limits)?,
+        };
+        self.result = Some(copy_value(&result));
+        Ok(result)
+    }
+
+    fn include(&mut self, total: &Aggregate, row: &Row, work: &Work) -> Result<(), Error> {
+        if total.what == Total::Rows {
+            self.count += 1;
+            return Ok(());
+        }
+        let value = total.args[0].eval(row, work)?;
+        if is_null(&value) && !matches!(total.what, Total::Entries(_)) {
+            return Ok(());
+        }
+        self.count += 1;
+        match (total.what, &value) {
+            (Total::Count, _) => {}
+            (Total::Least | Total::Greatest, _) => {
+                let wins = if total.what == Total::Least { 0 } else { 2 };
+                let better = |best: &Value| {
+                    let order = total.kind.compare(&value, best);
+                    is_null(best) || order == wins || order == 1 && total.kind.has_twins() && !total.kind.is_text()
+                };
+                if self.result.as_ref().is_none_or(better) {
+                    self.result = Some(value);
+                }
+            }
+            (Total::Sum | Total::Average, Value::Int(n))
+                if matches!(total.kind, Type::Int2 | Type::Int4 | Type::Int8) =>
+            {
+                self.sum += i128::from(*n);
+            }
+            _ => {
+                let mut args = vec![value];
+                for arg in &total.args[1..] {
+                    args.push(arg.eval(row, work)?);
+                }
+                work.makes(bytes_of(&args))?;
+                self.inputs.push(args);
+            }
+        }
+        Ok(())
     }
 }

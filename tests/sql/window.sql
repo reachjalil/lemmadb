@@ -51,3 +51,34 @@ BEGIN;
 SELECT lead(id, 1, -1) OVER (ORDER BY id) FROM scores ORDER BY id LIMIT 2;
 SELECT ntile(-1) OVER ();
 ROLLBACK;
+
+SELECT id, count(*) OVER (), count(points) OVER (PARTITION BY team),
+       sum(points) OVER (ORDER BY points), avg(points) OVER (PARTITION BY team ORDER BY id),
+       min(points) OVER (PARTITION BY team), max(points) OVER (ORDER BY id DESC)
+  FROM scores ORDER BY id;
+SELECT id, bool_and(points > 2) OVER (PARTITION BY team ORDER BY id),
+       bool_or(points = 10) OVER (ORDER BY points DESC),
+       string_agg(team, '/') FILTER (WHERE id <> 3) OVER (ORDER BY id),
+       array_agg(points) FILTER (WHERE id > 2) OVER (ORDER BY id)
+  FROM scores ORDER BY id;
+SELECT id, count(*) FILTER (WHERE points > 8) OVER (ORDER BY id),
+       sum(10 / (id - 3)) FILTER (WHERE id <> 3) OVER (ORDER BY id),
+       sum(points) FILTER (WHERE false) OVER (), avg(points) OVER (ORDER BY points)
+  FROM scores ORDER BY id;
+SELECT team, sum(sum(points)) OVER (ORDER BY team), count(*) OVER ()
+  FROM scores GROUP BY team HAVING sum(points) > 2 ORDER BY team;
+SELECT id, sum(points) OVER () FROM scores LIMIT 1;
+SELECT count(DISTINCT points) OVER () FROM scores;
+SELECT array_agg(id ORDER BY points) OVER () FROM scores;
+SELECT sum(row_number() OVER ()) OVER ();
+SELECT sum(1) FILTER (WHERE rank() OVER () = 1) OVER ();
+SELECT sum(1) FILTER (WHERE count(*) > 1) OVER ();
+BEGIN;
+SELECT count(*) OVER (), sum(id) OVER () FROM scores WHERE id = 1;
+ROLLBACK;
+SELECT id, sum(points::numeric) OVER (ORDER BY id), avg(points::float8) OVER (ORDER BY id),
+       max(team) OVER (ORDER BY id), min(points) OVER (ORDER BY id DESC),
+       count(*) FILTER (WHERE team IS NULL) OVER (PARTITION BY team)
+  FROM scores ORDER BY id;
+SELECT id, array_agg(points) FILTER (WHERE false) OVER (), sum(points) OVER (PARTITION BY team)
+  FROM scores WHERE id > 100;

@@ -2235,7 +2235,12 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     /// What to work out of which values, their type, and the type of the result
-    fn total(&mut self, call: &Call, mut args: Vec<Typed>, at: usize) -> Result<(Total, Vec<Exp>, Type, Type), Error> {
+    pub(super) fn total(
+        &mut self,
+        call: &Call,
+        mut args: Vec<Typed>,
+        at: usize,
+    ) -> Result<(Total, Vec<Exp>, Type, Type), Error> {
         let (name, shown) = (&call.name.text[..], &call.name.shown()[..]);
         if on_json::TOTALS.contains(&name) {
             return self.json_total(call, args, at);

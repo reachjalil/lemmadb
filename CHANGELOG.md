@@ -14,6 +14,8 @@ of those before it, from 0.1.0 on.
   `rank() OVER (PARTITION BY team ORDER BY points DESC)` gives tied scores the same rank.
 - `lag()` and `lead()` read earlier and later rows. `first_value()`, `last_value()` and `nth_value()` read
   within the window frame. `ntile()` divides a partition into buckets of nearly equal size.
+- Aggregates such as `sum(points) OVER (ORDER BY day)` include all rows tied on the current day.
+  Without an order they cover the whole partition. `FILTER (WHERE ...)` limits which rows contribute.
 - **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
   `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.
   And `\d city` shows the columns, indexes and checks of a table, word for word as with PostgreSQL 18.
