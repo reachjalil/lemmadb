@@ -1080,11 +1080,11 @@
     {
       "id": "sql-queries",
       "area": "sql",
-      "label": "missing",
-      "says": "There is no window function.",
-      "means": "OVER is refused by its name with SQLSTATE 0A000; subqueries, WITH, UNION, INTERSECT, EXCEPT, VALUES, all kinds of joins, LATERAL, GROUP BY, HAVING, DISTINCT and DISTINCT ON work.",
+      "label": "tested",
+      "says": "Window functions number and rank rows within a partition.",
+      "means": "The queries in window.sql compare row_number, rank and dense_rank with PostgreSQL 18, including ties, nulls and grouped rows.",
       "theorems": [],
-      "tests": ["crates/lemmadb/tests/missing.rs"]
+      "tests": ["tests/sql/window.sql", "crates/lemmadb/tests/missing.rs", "sql-scripts"]
     },
     {
       "id": "sql-catalog-rows",

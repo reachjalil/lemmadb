@@ -185,6 +185,15 @@ SELECT DISTINCT ON (country) country, name FROM city
   ORDER BY country, people DESC NULLS LAST;
 ```
 
+A window function keeps each city in the result. Here the largest city in each country ranks first.
+Tied cities share a rank. After two cities tie for first, `rank()` gives the next city 3 and `dense_rank()` gives it 2.
+`row_number()` gives each row its own number.
+
+```sql run
+SELECT name, rank() OVER (PARTITION BY country ORDER BY people DESC NULLS LAST)
+  FROM city ORDER BY country, id;
+```
+
 Tables are joined with `JOIN`, `LEFT JOIN`, `RIGHT JOIN` or `FULL JOIN` and a condition behind `ON`, with `CROSS JOIN` or with a comma. Join large tables by equations with one of them on each side, such as `c.country = co.code`. LemmaDB takes all of these together, and finds the rows that fit with a hash table. Any other condition is tested for each pair of rows that the equations leave. As in PostgreSQL, a `FULL JOIN` has to have such an equation, or a condition without any column.
 
 `USING (code)` in place of `ON` compares the columns called `code` of both sides, and `NATURAL` in front of a join does so for each name that they share. Such a column is there only once behind the join. After a `FULL JOIN`, it has its value from the side that has one. A join can also stand in parentheses on either side of another one, with a name of its own if you like:
@@ -915,7 +924,6 @@ Each of these is refused by name:
 | `WITH gone AS (DELETE FROM city RETURNING *) SELECT * FROM gone` | The `DELETE` by itself, and then what its `RETURNING` gave as values. The same goes for `INSERT` and `UPDATE` |
 | `SELECT (WITH a AS (SELECT c.people) SELECT * FROM a) FROM city c` | `SELECT (SELECT * FROM (SELECT c.people) AS a) FROM city c`. A query of a `WITH` can't use a column of a query around it |
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
-| `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city JOIN country ON city.country = country.code FOR UPDATE` | Lock rows of [one table](#row-locks) at a time |
 | `LOCK TABLE city` | `SELECT pg_advisory_xact_lock(1)`, at the beginning of each transaction that needs the table for itself. This [lock](#advisory-locks) lasts until the transaction ends, and only stops those that ask for the same number |

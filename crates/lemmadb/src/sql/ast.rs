@@ -685,7 +685,8 @@ impl Expr {
             }
             Node::Call(call) => {
                 let order = call.order.iter_mut().map(|entry| &mut entry.expr);
-                call.args.iter_mut().chain(order).chain(&mut call.filter).collect()
+                let keys = call.over.iter_mut().flat_map(Window::expressions);
+                call.args.iter_mut().chain(order).chain(&mut call.filter).chain(keys).collect()
             }
             Node::Array(all) => all.iter_mut().collect(),
             Node::At(array, all) => {
@@ -789,6 +790,18 @@ impl PartialEq for Arm {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub partition: Vec<Expr>,
+    pub order: Vec<Order>,
+}
+
+impl Window {
+    fn expressions(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.partition.iter_mut().chain(self.order.iter_mut().map(|key| &mut key.expr))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Call {
     pub name: Name,
     pub args: Vec<Expr>,
@@ -802,16 +815,31 @@ pub struct Call {
     pub order: Vec<Order>,
     /// `count(*) FILTER (WHERE x)`
     pub filter: Option<Expr>,
+    pub over: Option<Window>,
 }
 
 impl Call {
     pub fn new(name: Name, args: Vec<Expr>) -> Call {
-        Call { name, args, names: Vec::new(), star: false, distinct: false, order: Vec::new(), filter: None }
+        Call {
+            name,
+            args,
+            names: Vec::new(),
+            star: false,
+            distinct: false,
+            order: Vec::new(),
+            filter: None,
+            over: None,
+        }
     }
 
     /// Whether it has nothing but arguments without names
     pub fn is_plain(&self) -> bool {
-        !self.star && !self.distinct && self.order.is_empty() && self.filter.is_none() && self.names.is_empty()
+        self.over.is_none()
+            && !self.star
+            && !self.distinct
+            && self.order.is_empty()
+            && self.filter.is_none()
+            && self.names.is_empty()
     }
 }
 

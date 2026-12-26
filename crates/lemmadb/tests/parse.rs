@@ -35,6 +35,17 @@ fn error(sql: &str) -> Error {
 }
 
 #[test]
+fn windows_print_as_the_same_query() {
+    for sql in [
+        "SELECT row_number() OVER () + 1",
+        "SELECT rank() OVER (PARTITION BY a, b ORDER BY c DESC NULLS LAST, d ASC NULLS FIRST) FROM t",
+    ] {
+        let statement = one(sql);
+        assert_eq!(statement, one(&statement.to_string()));
+    }
+}
+
+#[test]
 fn one_statement_has_many_spellings() {
     let same = [
         ("BEGIN WORK", "begin"),
@@ -531,7 +542,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
-        ("SELECT sum(a) OVER (ORDER BY b)", 14, "OVER"),
+        ("SELECT sum(a) OVER (ORDER BY b GROUPS CURRENT ROW)", 31, "GROUPS"),
         ("UPDATE t SET a[1] = 1", 14, "an entry of an array as a column"),
         ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
         ("SELECT (a[1]).*", 14, "all fields of a value"),
@@ -798,7 +809,7 @@ impl Random {
             names.extend(self.maybe(Random::name).filter(|name| seen.insert(name.text.clone())));
         }
         let (star, distinct) = (args.is_empty() && not, !args.is_empty() && not);
-        Box::new(Call { name, args, names, star, distinct, order, filter })
+        Box::new(Call { name, args, names, star, distinct, order, filter, over: None })
     }
 
     /// Some of what a sequence is told, each at most once

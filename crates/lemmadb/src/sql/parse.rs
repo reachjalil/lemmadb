@@ -1892,6 +1892,15 @@ impl Parser<'_> {
         if self.is("( )") { self.refuse("GROUP BY ()") } else { self.expr() }
     }
 
+    fn window(&mut self) -> Parsed<Window> {
+        self.expect("(")?;
+        let partition = if self.begins("partition by")? { self.list(Self::expr)? } else { Vec::new() };
+        let order = if self.begins("order by")? { self.list(Self::order)? } else { Vec::new() };
+        self.without("groups|rows|range|exclude")?;
+        self.expect(")")?;
+        Ok(Window { partition, order })
+    }
+
     fn order(&mut self) -> Parsed<Order> {
         let expr = self.expr()?;
         let descending = self.eat("desc");
@@ -2749,7 +2758,12 @@ impl Parser<'_> {
             call.filter = Some(self.expr()?);
             self.expect(")")?;
         }
-        self.without("over")?;
+        if self.eat("over") {
+            if !self.is("(") {
+                return self.refuse("a named window");
+            }
+            call.over = Some(self.window()?);
+        }
         self.counts |= matches!(&call.name.text[..], "nextval" | "setval");
         self.locks |= asks_lock(&call.name.text);
         self.node(at, Node::Call(call))

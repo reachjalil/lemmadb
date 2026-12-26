@@ -651,6 +651,14 @@ impl Display for Call {
             word if is_special(word) => write!(out, "\"{word}\"({}{args})", when(self.distinct, "DISTINCT ")),
             _ => write!(out, "{}({}{args})", self.name, when(self.distinct, "DISTINCT ")),
         }?;
-        self.filter.iter().try_for_each(|filter| write!(out, " FILTER (WHERE {filter})"))
+        self.filter.iter().try_for_each(|filter| write!(out, " FILTER (WHERE {filter})"))?;
+        self.over.iter().try_for_each(|window| write!(out, " OVER {window}"))
+    }
+}
+
+impl Display for Window {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        let clauses = clause_of("PARTITION BY", &self.partition) + &clause_of("ORDER BY", &self.order);
+        write!(out, "({})", clauses.trim_start())
     }
 }

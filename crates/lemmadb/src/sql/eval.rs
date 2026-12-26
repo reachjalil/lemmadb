@@ -44,6 +44,7 @@ pub enum Exp {
     Param(usize),
     /// What an aggregate gave, by its place among those of the query
     Aggregate(usize),
+    Window(usize),
     /// In a subquery, what it got from the queries around it, by its place there
     Outer(usize),
     /// Many values for `Op::In` or `Op::Any`, instead of a long list of arguments
@@ -346,7 +347,9 @@ impl Exp {
 
     /// Whether it gives the same for each row while a query runs
     pub fn is_fixed(&self) -> bool {
-        !self.has(&|part| is_random(part) || matches!(part, Exp::Column(_) | Exp::Param(_) | Exp::Aggregate(_)))
+        !self.has(&|part| {
+            is_random(part) || matches!(part, Exp::Column(_) | Exp::Param(_) | Exp::Aggregate(_) | Exp::Window(_))
+        })
     }
 
     /// The same with other parts in it. `change` is asked about a part before those inside of it.
@@ -374,7 +377,9 @@ impl Exp {
             Exp::Outer(at) => room.work.outer(*at),
             Exp::Failed(error) => Err(*error.clone()),
             Exp::Sub(sub, args) => room.work.answer_of(sub, args, row)?.within(row, room),
-            Exp::Param(_) | Exp::Aggregate(_) | Exp::Set(_) => Err(internal("an expression isn't ready to run")),
+            Exp::Param(_) | Exp::Aggregate(_) | Exp::Window(_) | Exp::Set(_) => {
+                Err(internal("an expression isn't ready to run"))
+            }
             Exp::Call(op, args) => op.call(args, row, room),
         }
     }

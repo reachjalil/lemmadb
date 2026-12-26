@@ -53,6 +53,7 @@ mod system;
 mod text;
 pub mod types;
 mod view;
+mod window;
 mod with;
 
 use crate::databases;

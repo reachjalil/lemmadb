@@ -855,7 +855,7 @@ fn is_sign(name: &str) -> bool {
     name.starts_with(|first| "&|#<>^~!?@-".contains(first))
 }
 
-fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
+pub(super) fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
     if let (true, [before, after]) = (is_sign(name), args) {
         return no_operator(Some(before), name, after, at);
     }
@@ -939,6 +939,7 @@ pub struct Binder<'a, 'w> {
     work: &'a mut Work<'w>,
     /// Those found so far
     pub aggregates: Vec<Aggregate>,
+    pub windows: Vec<super::window::Function>,
     /// Which columns stand where outside of an aggregate, for the error of one that isn't grouped
     pub places: Vec<(usize, usize)>,
     /// What no aggregate can be in, as PostgreSQL's message says it. Empty where one can be.
@@ -973,7 +974,18 @@ impl<'a, 'w> Binder<'a, 'w> {
     pub fn new(sources: &'a [Source], work: &'a mut Work<'w>, place: &'static str) -> Binder<'a, 'w> {
         let (aggregates, places, names) = (Vec::new(), Vec::new(), Vec::new());
         let phase = if place == DEFAULTS { Phase::Writes } else { Phase::Before };
-        Binder { sources, hidden: 0, work, aggregates, places, place, calls: Err(place), phase, names }
+        Binder {
+            windows: Vec::new(),
+            sources,
+            hidden: 0,
+            work,
+            aggregates,
+            places,
+            place,
+            calls: Err(place),
+            phase,
+            names,
+        }
     }
 
     /// A condition as EXPLAIN shows it, which nobody needs otherwise
@@ -1499,6 +1511,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             _ => matches!(part, Exp::Column(_)),
         };
         let is_in_it = |part: &Exp| match part {
+            Exp::Window(_) => true,
             Exp::Aggregate(place) => self.aggregates[*place].args.iter().any(|arg| arg.has(&is_column)),
             _ => is_column(part),
         };
@@ -1881,6 +1894,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         let name = &call.name.text[..];
         let is_there = !call.name.is_in("public");
         let is_named = !call.names.is_empty();
+        if is_there && (call.over.is_some() || super::window::known(name)) {
+            return self.window(call, at);
+        }
         if is_there && !is_named && is_aggregate(name) {
             return self.aggregate(call, at);
         }
@@ -2143,7 +2159,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(Error::unsupported("a subquery with an aggregate of the query around it").at(at));
         }
         let message = match self.place {
-            "" => None,
+            "" | "HAVING" => None,
             INSIDE => Some("aggregate function calls cannot be nested".to_string()),
             place => Some(format!("aggregate functions are not allowed in {place}")),
         };

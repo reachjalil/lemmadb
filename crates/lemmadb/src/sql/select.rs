@@ -63,6 +63,7 @@ pub struct Query {
     pub inputs: Vec<Input>,
     pub conditions: Vec<Condition>,
     groups: Option<Groups>,
+    windows: Vec<super::window::Function>,
     having: Option<Exp>,
     /// The columns of the answer, and behind them what only ORDER BY needs
     pub items: Vec<Exp>,
@@ -93,6 +94,7 @@ impl Query {
         if self.offset.is_none() {
             self.columns.clear();
             self.items.clear();
+            self.windows.clear();
             (self.order, self.compared) = (Vec::new(), 0);
         }
         self
@@ -110,6 +112,7 @@ impl Query {
         let conditions = self.conditions.iter().map(|condition| &condition.exp);
         let limits = self.having.iter().chain(&self.limit).chain(&self.offset);
         self.items.iter().chain(conditions).chain(groups).chain(limits).any(|exp| exp.has(&test))
+            || self.windows.iter().any(|window| window.has(test))
             || self.inputs.iter().any(|input| input.from.has(test))
     }
 
@@ -124,7 +127,7 @@ impl Query {
     /// Whether it only joins, filters and works out its rows one by one
     fn is_plain(&self) -> bool {
         let has_limit = self.limit.is_some() || self.offset.is_some();
-        self.groups.is_none() && !self.distinct && self.compared == 0 && !has_limit
+        self.windows.is_empty() && self.groups.is_none() && !self.distinct && self.compared == 0 && !has_limit
     }
 
     /// Which column of its first source this one of its own is, if it is one of those
@@ -438,9 +441,11 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         binder.place = place;
     }
     use_all(&mut inputs, &mut all);
+    binder.place = "HAVING";
     let having = select.having.as_ref();
     let having = having.map(|having| binder.without_rows("HAVING", |binder| binder.condition(having, "HAVING")));
     let having = having.transpose()?;
+    binder.place = place;
     let shown = outputs.len();
     let (entries, count) = entries(&mut binder, select, &mut outputs)?;
     let mut order = keys_of(&entries[..count], &mut outputs)?;
@@ -467,13 +472,18 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     }
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| shown_as(&sources, name, it)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.of_query(at)).collect();
+    let windows = binder.windows;
     let (mut aggregates, places, calls) = (binder.aggregates, binder.places, binder.calls);
     let has_groups = !keys.is_empty() || !aggregates.is_empty() || having.is_some();
     if let Ok(calls) = calls {
         if has_groups {
             calls.check(&keys, outputs.iter().map(|(_, it)| &it.exp).chain(&having))?;
         }
-        inputs.extend(calls.input());
+        let extra = calls.input();
+        if !windows.is_empty() && extra.is_some() {
+            return Err(Error::unsupported("a function that gives rows beside a window function"));
+        }
+        inputs.extend(extra);
     }
     let texts =
         if work.plan.borrow().is_some() { [group_lines(select), sort_lines(&entries)] } else { Default::default() };
@@ -484,6 +494,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         items: outputs.into_iter().map(|(_, it)| it.exp).collect(),
         conditions: all,
         groups: None,
+        windows,
         having,
         order,
         compared,
@@ -495,7 +506,8 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     };
     if has_groups {
         add_dependent(&sources, &mut keys);
-        for exp in query.items.iter_mut().chain(&mut query.having) {
+        let parts = query.windows.iter_mut().flat_map(|window| window.expressions());
+        for exp in query.items.iter_mut().chain(&mut query.having).chain(parts) {
             *exp = over_groups(exp, &keys, &sources, &places)?;
         }
         keys.iter_mut().chain(aggregates.iter_mut().flat_map(|it| &mut it.args)).for_each(plain);
@@ -509,6 +521,18 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         {
             let message = format!("relation \"{}\" in {clause} clause not found in FROM clause", of.text);
             return Err(Error::new("42P01", message).at(of.at));
+        }
+    }
+    if !query.windows.is_empty() {
+        let width = query.groups.as_ref().map_or_else(
+            || query.inputs.iter().map(|input| input.kinds.len()).sum::<usize>(),
+            |groups| groups.keys.len() + groups.aggregates.len(),
+        );
+        for item in &mut query.items {
+            *item = item.replace(&mut |part| match part {
+                Exp::Window(at) => Some(Exp::Column(width + at)),
+                _ => None,
+            });
         }
     }
     query.items.iter_mut().chain(&mut query.having).for_each(plain);
@@ -525,6 +549,8 @@ fn check_locking(select: &Select, query: &Query, clause: &str) -> Result<(), Err
         "HAVING clause"
     } else if query.groups.is_some() {
         "aggregate functions"
+    } else if !query.windows.is_empty() {
+        "window functions"
     } else {
         if !matches!(&query.inputs[..], [Input { from: Reads::Table(_), .. }]) || query.has(&is_random) {
             let super::ast::From::Table(name) = &select.from[0].source.from else { unreachable!() };
@@ -824,6 +850,9 @@ fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) ->
             Some(place) => outputs[place].1.clone(),
             None => binder.value(expr)?,
         };
+        if key.exp.has(&|part| matches!(part, Exp::Window(_))) {
+            return Err(Error::new("42P20", "window functions are not allowed in GROUP BY").at(key.at));
+        }
         if key.exp.has(&|part| matches!(part, Exp::Aggregate(_))) {
             return Err(Error::new("42803", "aggregate functions are not allowed in GROUP BY").at(key.at));
         }
@@ -2228,7 +2257,12 @@ impl Work<'_> {
     fn by_plan(&self, query: &Query, end: usize) -> Option<Vec<Row>> {
         let [(item, down)] = query.order[..] else { return None };
         let Exp::Column(column) = query.items[item] else { return None };
-        if end == usize::MAX || query.groups.is_some() || query.distinct || query.compared > 0 {
+        if !query.windows.is_empty()
+            || end == usize::MAX
+            || query.groups.is_some()
+            || query.distinct
+            || query.compared > 0
+        {
             return None;
         }
         let (table, pred) = self.question(query, None)?;
@@ -2313,12 +2347,16 @@ impl Work<'_> {
     }
 
     fn by_steps(&self, query: &Query, end: usize) -> Result<Vec<Row>, Error> {
-        let most = if query.order.is_empty() && !query.distinct { end } else { usize::MAX };
+        let most = if query.windows.is_empty() && query.order.is_empty() && !query.distinct { end } else { usize::MAX };
         let mut rows = self.grouped(query, most)?;
         if let Some(having) = &query.having {
             rows = self.kept_rows(rows, |row| row, std::slice::from_ref(having), most)?;
         }
         rows.truncate(most);
+        for window in &query.windows {
+            rows = window.apply(rows, self)?;
+            self.step(|| vec!["WindowAgg".to_string()]);
+        }
         rows = self.project(rows, &query.items)?;
         if query.distinct {
             rows = distinct(rows, &kinds_of(&query.columns), &self.limits)?;
