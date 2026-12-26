@@ -426,7 +426,9 @@ impl Select {
         }
         out.write_str(&clause("WHERE", &self.filter))?;
         out.write_str(&clause_of("GROUP BY", &self.group))?;
-        out.write_str(&clause("HAVING", &self.having))
+        out.write_str(&clause("HAVING", &self.having))?;
+        let windows = self.windows.iter().map(|(name, spec)| format!("{name} AS {spec}")).collect::<Vec<_>>();
+        out.write_str(&clause_of("WINDOW", &windows))
     }
 }
 
@@ -658,7 +660,28 @@ impl Display for Call {
 
 impl Display for Window {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        let clauses = clause_of("PARTITION BY", &self.partition) + &clause_of("ORDER BY", &self.order);
+        let mut clauses = self.base.as_ref().map_or(String::new(), Name::to_string);
+        if self.direct {
+            return out.write_str(&clauses);
+        }
+        clauses += &clause_of("PARTITION BY", &self.partition);
+        clauses += &clause_of("ORDER BY", &self.order);
+        if let Some(frame) = &self.frame {
+            let mode = if frame.rows { "ROWS" } else { "RANGE" };
+            clauses += &format!(" {mode} BETWEEN {} AND {}", frame.start, frame.end);
+        }
         write!(out, "({})", clauses.trim_start())
+    }
+}
+
+impl Display for Bound<Expr> {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        let (offset, side) = match self {
+            Bound::Current => return out.write_str("CURRENT ROW"),
+            Bound::Preceding(n) => (n, "PRECEDING"),
+            Bound::Following(n) => (n, "FOLLOWING"),
+        };
+        let n = offset.as_ref().map_or_else(|| "UNBOUNDED".to_string(), Expr::to_string);
+        write!(out, "{n} {side}")
     }
 }

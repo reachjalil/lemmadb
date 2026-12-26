@@ -38,6 +38,8 @@ fn error(sql: &str) -> Error {
 fn windows_print_as_the_same_query() {
     for sql in [
         "SELECT row_number() OVER () + 1",
+        "SELECT sum(a) FILTER (WHERE a > 0) OVER w FROM t WINDOW w AS (ORDER BY a ROWS 2 PRECEDING)",
+        "SELECT lag(b) OVER (w RANGE BETWEEN CURRENT ROW AND 1 FOLLOWING) FROM t WINDOW w AS (ORDER BY a)",
         "SELECT rank() OVER (PARTITION BY a, b ORDER BY c DESC NULLS LAST, d ASC NULLS FIRST) FROM t",
     ] {
         let statement = one(sql);
@@ -573,7 +575,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn nothing_is_too_deep_for_the_stack() {
     type Nest = fn(usize) -> String;
-    let nests: [(usize, Nest); 31] = [
+    let nests: [(usize, Nest); 33] = [
         (401, |n| "(".repeat(n) + "a" + &")".repeat(n)),
         (199, |n| "NOT ".repeat(n) + "a"),
         (199, |n| "- ".repeat(n) + "a"),
@@ -589,6 +591,8 @@ fn nothing_is_too_deep_for_the_stack() {
         (199, |n| "CASE WHEN a THEN ".repeat(n) + "a" + &" END".repeat(n)),
         (199, |n| "CAST(".repeat(n) + "a" + &" AS int)".repeat(n)),
         (199, |n| "f(".repeat(n) + "a" + &")".repeat(n)),
+        (39, |n| "f() OVER (ORDER BY ".repeat(n) + "a" + &")".repeat(n)),
+        (39, |n| "f() OVER (ROWS ".repeat(n) + "a" + &" PRECEDING)".repeat(n)),
         (199, |n| "ARRAY[".repeat(n) + "a" + &"]".repeat(n)),
         (199, |n| "ARRAY".to_string() + &"[".repeat(n) + "a" + &"]".repeat(n)),
         (199, |n| "a[".repeat(n) + "a" + &"]".repeat(n)),
@@ -973,6 +977,7 @@ impl Random {
             filter: self.maybe(|random| random.expr(5)),
             group: self.some(0, |random| random.expr(2)),
             having: self.maybe(|random| random.expr(2)),
+            windows: Vec::new(),
             order: self.some(0, |random| random.order(2)),
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),

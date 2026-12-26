@@ -430,6 +430,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let has_order = select.distinct || !select.distinct_on.is_empty() || !select.order.is_empty();
     let is_last = (select.counts || select.locks) && !has_order;
     binder.phase = if is_last { Phase::List } else { Phase::Before };
+    binder.define_windows(&select.windows)?;
     let mut outputs = outputs(&mut binder, &select.items)?;
     binder.phase = Phase::Before;
     if let [Input { from: Reads::Set(_, _, parts), .. }] = &inputs[..] {
@@ -474,6 +475,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     }
     let columns: Vec<Column> = outputs[..shown].iter().map(|(name, it)| shown_as(&sources, name, it)).collect();
     let values = outputs[..shown].iter().enumerate().map(|(at, (_, it))| it.of_query(at)).collect();
+    let named_windows = binder.named_windows;
     let windows = binder.windows;
     let (mut aggregates, places, calls) = (binder.aggregates, binder.places, binder.calls);
     let has_groups = !keys.is_empty() || !aggregates.is_empty() || having.is_some();
@@ -508,6 +510,11 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     };
     if has_groups {
         add_dependent(&sources, &mut keys);
+        for (_, definition) in named_windows {
+            for exp in definition.keys() {
+                over_groups(exp, &keys, &sources, &places)?;
+            }
+        }
         let parts = query.windows.iter_mut().flat_map(|window| window.expressions());
         for exp in query.items.iter_mut().chain(&mut query.having).chain(parts) {
             *exp = over_groups(exp, &keys, &sources, &places)?;
@@ -526,13 +533,14 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         }
     }
     if !query.windows.is_empty() {
+        let positions = super::window::arrange(&mut query.windows);
         let width = query.groups.as_ref().map_or_else(
             || query.inputs.iter().map(|input| input.kinds.len()).sum::<usize>(),
             |groups| groups.keys.len() + groups.aggregates.len(),
         );
         for item in &mut query.items {
             *item = item.replace(&mut |part| match part {
-                Exp::Window(at) => Some(Exp::Column(width + at)),
+                Exp::Window(at) => Some(Exp::Column(width + positions[*at])),
                 _ => None,
             });
         }
@@ -2359,8 +2367,8 @@ impl Work<'_> {
             rows = self.kept_rows(rows, |row| row, std::slice::from_ref(having), most)?;
         }
         rows.truncate(most);
-        for window in &query.windows {
-            rows = window.apply(rows, self)?;
+        for ordered in query.windows.chunk_by(super::window::Function::same_order) {
+            rows = ordered[0].apply(ordered, rows, self)?;
             self.step(|| vec!["WindowAgg".to_string()]);
         }
         rows = self.project(rows, &query.items)?;

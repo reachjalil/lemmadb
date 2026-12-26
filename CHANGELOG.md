@@ -16,6 +16,8 @@ of those before it, from 0.1.0 on.
   within the window frame. `ntile()` divides a partition into buckets of nearly equal size.
 - Aggregates such as `sum(points) OVER (ORDER BY day)` include all rows tied on the current day.
   Without an order they cover the whole partition. `FILTER (WHERE ...)` limits which rows contribute.
+- Name a window once with `WINDOW w AS (...)` and reuse it with `OVER w`. A `ROWS` frame counts rows.
+  A `RANGE` frame uses the distance between ordering values, such as two days between dates.
 - **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
   `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.
   And `\d city` shows the columns, indexes and checks of a table, word for word as with PostgreSQL 18.

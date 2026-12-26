@@ -328,3 +328,334 @@ SELECT id, array_agg(points) FILTER (WHERE false) OVER (), sum(points) OVER (PAR
 ----+-----------+-----
 (0 rows)
 
+SELECT id, sum(points) OVER w, first_value(id) OVER w, last_value(id) OVER w, nth_value(id,2) OVER w
+  FROM scores WINDOW w AS (PARTITION BY team ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id;
+ id | sum | first_value | last_value | nth_value 
+----+-----+-------------+------------+-----------
+  1 |   5 |           1 |          1 |          
+  2 |  15 |           2 |          3 |         3
+  3 |  25 |           2 |          4 |         3
+  4 |  15 |           3 |          5 |         4
+  5 |  12 |           4 |          7 |         5
+  6 |   2 |           6 |          6 |          
+  7 |   2 |           5 |          7 |         7
+(7 rows)
+
+SELECT id, count(*) OVER (ORDER BY id ROWS BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING),
+       sum(points) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING),
+       array_agg(id) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+  FROM scores ORDER BY id;
+ id | count | sum |   array_agg   
+----+-------+-----+---------------
+  1 |     5 |     | 
+  2 |     4 |     | {1}
+  3 |     3 |     | {1,2}
+  4 |     2 |     | {1,2,3}
+  5 |     1 |     | {1,2,3,4}
+  6 |     0 |     | {1,2,3,4,5}
+  7 |     0 |     | {1,2,3,4,5,6}
+(7 rows)
+
+SELECT id, sum(points) OVER (w RANGE BETWEEN 3 PRECEDING AND 2 FOLLOWING),
+       count(*) OVER (w RANGE CURRENT ROW), count(*) OVER (w RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)
+  FROM scores WINDOW w AS (ORDER BY points DESC NULLS LAST) ORDER BY id;
+ id | sum | count | count 
+----+-----+-------+-------
+  1 |  10 |     2 |     3
+  2 |  20 |     2 |     5
+  3 |  10 |     2 |     3
+  4 |  20 |     2 |     5
+  5 |     |     1 |     1
+  6 |  14 |     2 |     1
+  7 |  14 |     2 |     1
+(7 rows)
+
+SELECT id, count(*) OVER (ORDER BY points NULLS FIRST RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING),
+       sum(id) OVER (ORDER BY points RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+  FROM scores ORDER BY id;
+ id | count | sum 
+----+-------+-----
+  1 |     2 |  15
+  2 |     2 |  11
+  3 |     2 |  15
+  4 |     2 |  11
+  5 |     1 |   5
+  6 |     4 |  28
+  7 |     4 |  28
+(7 rows)
+
+SELECT id, rank() OVER base, lag(id) OVER ordered, last_value(id) OVER (ordered ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+  FROM scores WINDOW base AS (PARTITION BY team), ordered AS (base ORDER BY id) ORDER BY id;
+ id | rank | lag | last_value 
+----+------+-----+------------
+  1 |    1 |     |          1
+  2 |    1 |     |          7
+  3 |    1 |   2 |          7
+  4 |    1 |   3 |          7
+  5 |    1 |   4 |          7
+  6 |    1 |     |          6
+  7 |    1 |   5 |          7
+(7 rows)
+
+SELECT id, sum(id) OVER (ORDER BY id::numeric RANGE 1.5 PRECEDING),
+       sum(id) OVER (ORDER BY id::float8 RANGE 2 PRECEDING)
+  FROM scores ORDER BY id;
+ id | sum | sum 
+----+-----+-----
+  1 |   1 |   1
+  2 |   3 |   3
+  3 |   5 |   6
+  4 |   7 |   9
+  5 |   9 |  12
+  6 |  11 |  15
+  7 |  13 |  18
+(7 rows)
+
+SELECT id, count(*) OVER (ORDER BY date '2024-01-01' + id RANGE INTERVAL '2 days' PRECEDING) FROM scores ORDER BY id;
+ id | count 
+----+-------
+  1 |     1
+  2 |     2
+  3 |     3
+  4 |     3
+  5 |     3
+  6 |     3
+  7 |     3
+(7 rows)
+
+PREPARE moving(int) AS SELECT id, count(*) OVER (ORDER BY id ROWS $1 PRECEDING) FROM scores ORDER BY id;
+EXECUTE moving(1);
+ id | count 
+----+-------
+  1 |     1
+  2 |     2
+  3 |     2
+  4 |     2
+  5 |     2
+  6 |     2
+  7 |     2
+(7 rows)
+
+EXECUTE moving(3);
+ id | count 
+----+-------
+  1 |     1
+  2 |     2
+  3 |     3
+  4 |     4
+  5 |     4
+  6 |     4
+  7 |     4
+(7 rows)
+
+DEALLOCATE moving;
+SELECT count(*) OVER (ROWS UNBOUNDED FOLLOWING);
+ERROR:  42P20: frame start cannot be UNBOUNDED FOLLOWING
+LINE 1: SELECT count(*) OVER (ROWS UNBOUNDED FOLLOWING);
+                                   ^
+SELECT count(*) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING);
+ERROR:  42P20: frame end cannot be UNBOUNDED PRECEDING
+LINE 1: ...ELECT count(*) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED ...
+                                                             ^
+SELECT count(*) OVER (ROWS BETWEEN CURRENT ROW AND 1 PRECEDING);
+ERROR:  42P20: frame starting from current row cannot have preceding rows
+LINE 1: ...ELECT count(*) OVER (ROWS BETWEEN CURRENT ROW AND 1 PRECEDIN...
+                                                             ^
+SELECT count(*) OVER (RANGE BETWEEN 1 FOLLOWING AND CURRENT ROW);
+ERROR:  42P20: frame starting from following row cannot have preceding rows
+LINE 1: ...LECT count(*) OVER (RANGE BETWEEN 1 FOLLOWING AND CURRENT RO...
+                                                             ^
+SELECT count(*) OVER (ROWS 1 FOLLOWING);
+ERROR:  42P20: frame starting from following row cannot end with current row
+LINE 1: SELECT count(*) OVER (ROWS 1 FOLLOWING);
+                                   ^
+SELECT count(*) OVER (ROWS BETWEEN 2 FOLLOWING AND 1 PRECEDING);
+ERROR:  42P20: frame starting from following row cannot have preceding rows
+LINE 1: ...ELECT count(*) OVER (ROWS BETWEEN 2 FOLLOWING AND 1 PRECEDIN...
+                                                             ^
+SELECT count(*) OVER (ROWS -1 PRECEDING);
+ERROR:  22013: frame starting offset must not be negative
+SELECT count(*) OVER (ORDER BY 1 RANGE -1 PRECEDING);
+ERROR:  22013: invalid preceding or following size in window function
+SELECT count(*) OVER (ROWS NULL PRECEDING);
+ERROR:  22004: frame starting offset must not be null
+SELECT count(*) OVER (ROWS BETWEEN CURRENT ROW AND NULL FOLLOWING);
+ERROR:  22004: frame ending offset must not be null
+SELECT count(*) OVER (ROWS id PRECEDING) FROM scores;
+ERROR:  42P10: argument of ROWS must not contain variables
+LINE 1: SELECT count(*) OVER (ROWS id PRECEDING) FROM scores;
+                                   ^
+SELECT count(*) OVER (ORDER BY id RANGE id PRECEDING) FROM scores;
+ERROR:  42P10: argument of RANGE must not contain variables
+LINE 1: SELECT count(*) OVER (ORDER BY id RANGE id PRECEDING) FROM s...
+                                                ^
+SELECT count(*) OVER (RANGE 1 PRECEDING);
+ERROR:  42P20: RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column
+LINE 1: SELECT count(*) OVER (RANGE 1 PRECEDING);
+                             ^
+SELECT count(*) OVER (ORDER BY id, points RANGE 1 PRECEDING) FROM scores;
+ERROR:  42P20: RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column
+LINE 1: SELECT count(*) OVER (ORDER BY id, points RANGE 1 PRECEDING)...
+                             ^
+SELECT count(*) OVER (ORDER BY team RANGE 1 PRECEDING) FROM scores;
+ERROR:  0A000: RANGE with offset PRECEDING/FOLLOWING is not supported for column type text
+LINE 1: SELECT count(*) OVER (ORDER BY team RANGE 1 PRECEDING) FROM ...
+                                                  ^
+SELECT count(*) OVER (ORDER BY id RANGE 1.5 PRECEDING) FROM scores;
+ERROR:  0A000: RANGE with offset PRECEDING/FOLLOWING is not supported for column type integer and offset type numeric
+LINE 1: SELECT count(*) OVER (ORDER BY id RANGE 1.5 PRECEDING) FROM ...
+                                                ^
+HINT:  Cast the offset value to an appropriate type.
+SELECT count(*) OVER (ROWS sum(id) PRECEDING) FROM scores;
+ERROR:  42803: aggregate functions are not allowed in window ROWS
+LINE 1: SELECT count(*) OVER (ROWS sum(id) PRECEDING) FROM scores;
+                                   ^
+SELECT count(*) OVER (ROWS row_number() OVER () PRECEDING);
+ERROR:  42P20: window functions are not allowed in window definitions
+LINE 1: SELECT count(*) OVER (ROWS row_number() OVER () PRECEDING);
+                                   ^
+SELECT count(*) OVER w;
+ERROR:  42704: window "w" does not exist
+LINE 1: SELECT count(*) OVER w;
+                             ^
+SELECT count(*) OVER (w);
+ERROR:  42704: window "w" does not exist
+LINE 1: SELECT count(*) OVER (w);
+                             ^
+SELECT count(*) OVER w WINDOW w AS (), w AS ();
+ERROR:  42P20: window "w" is already defined
+LINE 1: SELECT count(*) OVER w WINDOW w AS (), w AS ();
+                                                    ^
+SELECT count(*) OVER (w ORDER BY 2) WINDOW w AS (ORDER BY 1);
+ERROR:  42P20: cannot override ORDER BY clause of window "w"
+LINE 1: SELECT count(*) OVER (w ORDER BY 2) WINDOW w AS (ORDER BY 1)...
+                             ^
+SELECT count(*) OVER (w PARTITION BY 2) WINDOW w AS ();
+ERROR:  42P20: cannot override PARTITION BY clause of window "w"
+LINE 1: SELECT count(*) OVER (w PARTITION BY 2) WINDOW w AS ();
+                             ^
+SELECT count(*) OVER (w) WINDOW w AS (ROWS CURRENT ROW);
+ERROR:  42P20: cannot copy window "w" because it has a frame clause
+LINE 1: SELECT count(*) OVER (w) WINDOW w AS (ROWS CURRENT ROW);
+                             ^
+HINT:  Omit the parentheses in this OVER clause.
+SELECT 1 WINDOW w AS (ORDER BY missing);
+ERROR:  42703: column "missing" does not exist
+LINE 1: SELECT 1 WINDOW w AS (ORDER BY missing);
+                                       ^
+BEGIN;
+SELECT count(*) OVER (ROWS CURRENT ROW);
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) OVER (ROWS -2 PRECEDING);
+ERROR:  22013: frame starting offset must not be negative
+ROLLBACK;
+SELECT t, count(*) OVER (ORDER BY t RANGE BETWEEN 1 FOLLOWING AND 2 FOLLOWING)
+  FROM (VALUES (9223372036854775807::bigint),(9223372036854775806)) v(t) ORDER BY t;
+          t          | count 
+---------------------+-------
+ 9223372036854775806 |     1
+ 9223372036854775807 |     0
+(2 rows)
+
+SELECT t, count(*) OVER (ORDER BY t DESC RANGE BETWEEN 1 FOLLOWING AND 2 FOLLOWING)
+  FROM (VALUES ((-9223372036854775808)::bigint),(-9223372036854775807)) v(t) ORDER BY t;
+          t           | count 
+----------------------+-------
+ -9223372036854775808 |     0
+ -9223372036854775807 |     1
+(2 rows)
+
+SELECT row_number() OVER (ROWS NULL PRECEDING), rank() OVER (ROWS -1 PRECEDING), ntile(1) OVER (ROWS -2 PRECEDING);
+ row_number | rank | ntile 
+------------+------+-------
+          1 |    1 |     1
+(1 row)
+
+SELECT count(*) OVER (ROWS BETWEEN CURRENT ROW AND -1 FOLLOWING);
+ERROR:  22013: frame ending offset must not be negative
+SELECT count(*) OVER (ORDER BY 1 RANGE '1 day' PRECEDING);
+ERROR:  22P02: invalid input syntax for type integer: "1 day"
+LINE 1: SELECT count(*) OVER (ORDER BY 1 RANGE '1 day' PRECEDING);
+                                               ^
+SELECT count(*) OVER (ORDER BY 1::numeric RANGE 'NaN' PRECEDING);
+ERROR:  22013: invalid preceding or following size in window function
+SELECT count(*) OVER (ORDER BY 1::float8 RANGE 'NaN' PRECEDING);
+ERROR:  22013: invalid preceding or following size in window function
+SELECT 1 WINDOW w AS (PARTITION BY 1), v AS (w PARTITION BY 2);
+ERROR:  42P20: cannot override PARTITION BY clause of window "w"
+LINE 1: SELECT 1 WINDOW w AS (PARTITION BY 1), v AS (w PARTITION BY ...
+                                                    ^
+SELECT id, count(*) OVER (ORDER BY points RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING),
+       count(*) OVER (ORDER BY points DESC NULLS FIRST RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+  FROM scores ORDER BY id;
+ id | count | count 
+----+-------+-------
+  1 |     2 |     2
+  2 |     2 |     2
+  3 |     2 |     2
+  4 |     2 |     2
+  5 |     1 |     1
+  6 |     2 |     2
+  7 |     2 |     2
+(7 rows)
+
+SELECT id, count(*) OVER (ORDER BY timestamp '2024-01-01' + id * interval '1 hour' RANGE '2 hours' PRECEDING)
+  FROM scores ORDER BY id;
+ id | count 
+----+-------
+  1 |     1
+  2 |     2
+  3 |     3
+  4 |     3
+  5 |     3
+  6 |     3
+  7 |     3
+(7 rows)
+
+SELECT id, sum(points) FILTER (WHERE team = 'a') OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)
+  FROM scores ORDER BY id;
+ id | sum 
+----+-----
+  1 |    
+  2 |    
+  3 |  10
+  4 |  15
+  5 |  15
+  6 |  10
+  7 |    
+(7 rows)
+
+SELECT id, row_number() OVER w, row_number() OVER (ORDER BY id DESC), lag(id) OVER w
+  FROM scores WINDOW w AS () ORDER BY id;
+ id | row_number | row_number | lag 
+----+------------+------------+-----
+  1 |          7 |          7 |   2
+  2 |          6 |          6 |   3
+  3 |          5 |          5 |   4
+  4 |          4 |          4 |   5
+  5 |          3 |          3 |   6
+  6 |          2 |          2 |   7
+  7 |          1 |          1 |    
+(7 rows)
+
+SELECT id, row_number() OVER w, row_number() OVER (ORDER BY points, id DESC), lag(id) OVER w
+  FROM scores WINDOW w AS (ORDER BY points) ORDER BY id;
+ id | row_number | row_number | lag 
+----+------------+------------+-----
+  1 |          4 |          4 |   3
+  2 |          6 |          6 |   4
+  3 |          3 |          3 |   6
+  4 |          5 |          5 |   1
+  5 |          7 |          7 |   2
+  6 |          2 |          2 |   7
+  7 |          1 |          1 |    
+(7 rows)
+
+SELECT 1 FROM scores GROUP BY 1 WINDOW w AS (ORDER BY id);
+ERROR:  42803: column "scores.id" must appear in the GROUP BY clause or be used in an aggregate function
+LINE 1: SELECT 1 FROM scores GROUP BY 1 WINDOW w AS (ORDER BY id);
+                                                              ^

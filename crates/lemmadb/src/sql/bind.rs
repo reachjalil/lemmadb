@@ -940,6 +940,7 @@ pub struct Binder<'a, 'w> {
     /// Those found so far
     pub aggregates: Vec<Aggregate>,
     pub windows: Vec<super::window::Function>,
+    pub named_windows: Vec<(String, super::window::Definition)>,
     /// Which columns stand where outside of an aggregate, for the error of one that isn't grouped
     pub places: Vec<(usize, usize)>,
     /// What no aggregate can be in, as PostgreSQL's message says it. Empty where one can be.
@@ -976,6 +977,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let phase = if place == DEFAULTS { Phase::Writes } else { Phase::Before };
         Binder {
             windows: Vec::new(),
+            named_windows: Vec::new(),
             sources,
             hidden: 0,
             work,

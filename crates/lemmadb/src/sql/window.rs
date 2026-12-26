@@ -1,13 +1,14 @@
 //! Window functions see the rows left by HAVING, before DISTINCT and LIMIT.
 
-use super::ast::{Call, Window};
-use super::bind::{Aggregate, Binder, ORDERING, Total, Typed, check_compared, no_function, sort_keys};
+use super::ast::{Bound, Call, Expr, Frame, Name, Window};
+use super::bind::{Aggregate, Binder, ORDERING, Total, Typed, check_compared, no_function};
 use super::eval::{Exp, Op, is_null, is_random, is_true, size};
 use super::run::{Row, Work};
 use super::select::{MOST_COLUMNS, bytes_of};
-use super::types::{Type, numeric};
+use super::types::interval::Interval;
+use super::types::{Math, NUMERIC, TIME, TIMESTAMP, Type, from_float, numeric, to_float};
 use crate::{Error, Value};
-use lemmadb_core::lemma_row::{compare, copy_value};
+use lemmadb_core::lemma_row::copy_value;
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -30,8 +31,22 @@ pub struct Function {
     what: What,
     args: Vec<Exp>,
     filter: Option<Exp>,
-    keys: Vec<(Exp, bool)>,
+    spec: Definition,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Definition {
+    keys: Vec<Key>,
     partition: usize,
+    frame: Option<Box<Frame<Exp>>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Key {
+    exp: Exp,
+    kind: Type,
+    down: bool,
+    nulls_first: bool,
 }
 
 pub fn known(name: &str) -> bool {
@@ -51,7 +66,9 @@ impl Binder<'_, '_> {
             Err("window functions") if self.place.is_empty() => {
                 return Err(Error::new("42P20", "window function calls cannot be nested").at(at));
             }
-            Err("window definitions") if self.place.is_empty() => "window definitions",
+            Err("window definitions") if matches!(self.place, "" | "window ROWS" | "window RANGE") => {
+                "window definitions"
+            }
             _ => self.place,
         };
         match place {
@@ -91,7 +108,8 @@ impl Binder<'_, '_> {
             let total = Aggregate { what, args, kind: of, distinct: false, order: Vec::new() };
             Ok((What::Aggregate(Box::new(total)), Vec::new(), kind.plain()))
         })?;
-        let mut window = self.without_rows("window definitions", |binder| binder.definition(spec, what, args))?;
+        let spec = self.without_rows("window definitions", |binder| binder.definition(spec))?;
+        let mut window = Function { what, args, spec, filter: None };
         if let Some(filter) = &call.filter {
             self.place = "FILTER";
             let condition = self.without_rows("FILTER", |binder| binder.condition(filter, "FILTER"));
@@ -160,19 +178,137 @@ impl Binder<'_, '_> {
         Ok((what, inputs, value.kind.plain()))
     }
 
-    fn definition(&mut self, spec: &Window, what: What, args: Vec<Exp>) -> Result<Function, Error> {
-        let mut keys = Vec::new();
+    pub fn define_windows(&mut self, windows: &[(Name, Window)]) -> Result<(), Error> {
+        for (name, spec) in windows {
+            if self.named_windows.iter().any(|(other, _)| *other == name.text) {
+                return Err(Error::new("42P20", format!("window \"{}\" is already defined", name.text)).at(spec.at));
+            }
+            let def = self.without_rows("window definitions", |binder| binder.definition(spec))?;
+            self.named_windows.push((name.text.clone(), def));
+        }
+        Ok(())
+    }
+
+    fn definition(&mut self, spec: &Window) -> Result<Definition, Error> {
+        let mut def = Definition::default();
+        if let Some(base) = &spec.base {
+            let name = &base.text;
+            let Some((_, old)) = self.named_windows.iter().find(|(other, _)| other == name) else {
+                return Err(Error::new("42704", format!("window \"{name}\" does not exist")).at(spec.at));
+            };
+            if !spec.direct {
+                old.check_copy(spec, name)?;
+            }
+            def = old.clone();
+        }
         for expr in &spec.partition {
-            let it = self.value(expr)?;
-            check_compared(it.kind, ORDERING).map_err(|error| error.at(it.at))?;
-            let key = if it.kind.has_twins() { Exp::Call(Op::Bare(it.kind), vec![it.exp]) } else { it.exp };
-            keys.push((key, false));
+            def.keys.push(self.window_key(expr, false, false)?);
+            def.partition += 1;
         }
-        let partition = keys.len();
         for entry in &spec.order {
-            keys.extend(sort_keys(entry, &self.value(&entry.expr)?)?);
+            let first = entry.nulls_first.unwrap_or(entry.descending);
+            def.keys.push(self.window_key(&entry.expr, entry.descending, first)?);
         }
-        Ok(Function { what, args, keys, partition, filter: None })
+        if let Some(frame) = &spec.frame {
+            let order = &def.keys[def.partition..];
+            let offset = |binder: &mut Self, expr: &Expr| binder.offset(expr, frame.rows, order, spec.at);
+            let bound = frame.map(|expr| offset(self, expr))?;
+            if !frame.rows && frame.has_offset() {
+                let key = &mut def.keys[def.partition];
+                if key.kind == Type::Date {
+                    key.exp = Exp::Call(Op::Cast(Type::Date, TIMESTAMP, false), vec![key.exp.clone()]);
+                    key.kind = TIMESTAMP;
+                }
+            }
+            def.frame = Some(Box::new(bound));
+        }
+        Ok(def)
+    }
+
+    fn window_key(&mut self, expr: &Expr, down: bool, nulls_first: bool) -> Result<Key, Error> {
+        let it = self.value(expr)?;
+        check_compared(it.kind, ORDERING).map_err(|error| error.at(it.at))?;
+        Ok(Key { exp: it.exp, kind: it.kind, down, nulls_first })
+    }
+
+    fn offset(&mut self, expr: &Expr, rows: bool, order: &[Key], at: usize) -> Result<Exp, Error> {
+        let outside = self.place;
+        self.place = if rows { "window ROWS" } else { "window RANGE" };
+        let result = if rows {
+            self.count(expr, "ROWS")
+        } else if let [key] = order {
+            self.range_offset(expr, key.kind)
+        } else {
+            let message = "RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column";
+            Err(Error::new("42P20", message).at(at))
+        };
+        self.place = outside;
+        result
+    }
+
+    fn range_offset(&mut self, expr: &Expr, kind: Type) -> Result<Exp, Error> {
+        use Type::{Int2, Int4, Int8, Unknown};
+        let it = self.expr(expr)?;
+        let message = format!("RANGE with offset PRECEDING/FOLLOWING is not supported for column type {}", kind.name());
+        let wanted = match kind.plain() {
+            Int2 | Int4 | Int8 if it.kind == Unknown => kind,
+            Int2 | Int4 | Int8 => Int8,
+            NUMERIC => NUMERIC,
+            Type::Float4 | Type::Float8 => Type::Float8,
+            k if k.is_time() || matches!(k, TIME | Type::Interval) => Type::Interval,
+            _ => return Err(Error::new("0A000", message).at(it.at)),
+        };
+        let fits = match wanted {
+            Int8 => matches!(it.kind, Int2 | Int4 | Int8),
+            NUMERIC => it.kind.is_number() && !it.kind.is_float(),
+            Type::Float8 => it.kind.is_number(),
+            _ => it.kind == Type::Interval,
+        };
+        if it.kind != Unknown && !fits {
+            return Err(Error::new("0A000", format!("{message} and offset type {}", it.kind.name()))
+                .hint("Cast the offset value to an appropriate type.")
+                .at(it.at));
+        }
+        if let Some((_, inside)) = it.exp.needs(&[]) {
+            let at = inside.or(self.places.last().map(|(_, at)| *at)).unwrap_or(it.at);
+            return Err(Error::new("42P10", "argument of RANGE must not contain variables").at(at));
+        }
+        Ok(self.convert(it, wanted)?.exp)
+    }
+}
+
+impl Definition {
+    pub fn keys(&self) -> impl Iterator<Item = &Exp> {
+        self.keys.iter().map(|key| &key.exp)
+    }
+
+    fn check_copy(&self, spec: &Window, name: &str) -> Result<(), Error> {
+        let clause = if !spec.partition.is_empty() {
+            "PARTITION BY"
+        } else if !spec.order.is_empty() && self.partition < self.keys.len() {
+            "ORDER BY"
+        } else if self.frame.is_some() {
+            let message = format!("cannot copy window \"{name}\" because it has a frame clause");
+            let mut error = Error::new("42P20", message).at(spec.at);
+            if spec.order.is_empty() && spec.frame.is_none() {
+                error = error.hint("Omit the parentheses in this OVER clause.");
+            }
+            return Err(error);
+        } else {
+            return Ok(());
+        };
+        Err(Error::new("42P20", format!("cannot override {clause} clause of window \"{name}\"")).at(spec.at))
+    }
+}
+
+impl Key {
+    fn order(&self, a: &Value, b: &Value) -> Ordering {
+        if is_null(a) || is_null(b) {
+            let cmp = is_null(a).cmp(&is_null(b));
+            return if self.nulls_first { cmp.reverse() } else { cmp };
+        }
+        let cmp = self.kind.compare(a, b).cmp(&1);
+        if self.down { cmp.reverse() } else { cmp }
     }
 }
 
@@ -181,17 +317,36 @@ struct Member {
     row: Row,
 }
 
-fn same(left: &[Value], right: &[Value]) -> bool {
-    left.iter().zip(right).all(|(a, b)| compare(a, b) == 1)
+// A longer ordering breaks ties for its prefixes. Calls with the same keys share one sort.
+pub fn arrange(windows: &mut Vec<Function>) -> Vec<usize> {
+    let mut positions = vec![0; windows.len()];
+    let mut groups: Vec<Vec<(usize, Function)>> = Vec::new();
+    for (index, window) in windows.drain(..).enumerate() {
+        if let Some(group) = groups.iter_mut().find(|group| group[0].1.same_order(&window)) {
+            group.push((index, window));
+        } else {
+            groups.push(vec![(index, window)]);
+        }
+    }
+    groups.sort_by_key(|group| std::cmp::Reverse(group[0].1.spec.keys.len()));
+    for (index, window) in groups.into_iter().flatten() {
+        positions[index] = windows.len();
+        windows.push(window);
+    }
+    positions
 }
 
 impl Function {
+    pub fn same_order(&self, other: &Self) -> bool {
+        self.spec.partition == other.spec.partition && self.spec.keys == other.spec.keys
+    }
+
     pub fn expressions(&mut self) -> impl Iterator<Item = &mut Exp> {
         let args = match &mut self.what {
             What::Aggregate(total) => &mut total.args,
             _ => &mut self.args,
         };
-        self.keys.iter_mut().map(|(exp, _)| exp).chain(args).chain(&mut self.filter)
+        self.spec.keys.iter_mut().map(|key| &mut key.exp).chain(args).chain(&mut self.filter)
     }
 
     pub fn has(&self, test: &dyn Fn(&Exp) -> bool) -> bool {
@@ -199,25 +354,34 @@ impl Function {
             What::Aggregate(total) => &total.args,
             _ => &self.args,
         };
-        self.keys.iter().any(|(exp, _)| exp.has(&test)) || args.iter().chain(&self.filter).any(|exp| exp.has(&test))
+        self.spec.keys.iter().any(|key| key.exp.has(&test))
+            || self.spec.frame.iter().any(|frame| frame.offsets().any(|exp| exp.has(&test)))
+            || args.iter().chain(&self.filter).any(|exp| exp.has(&test))
     }
 
     fn compare(&self, left: &Member, right: &Member) -> Ordering {
-        for ((a, b), (_, down)) in left.key.iter().zip(&right.key).zip(&self.keys) {
-            let order = compare(a, b).cmp(&1);
+        for ((a, b), key) in left.key.iter().zip(&right.key).zip(&self.spec.keys) {
+            let order = key.order(a, b);
             if order != Ordering::Equal {
-                return if *down { order.reverse() } else { order };
+                return order;
             }
         }
         Ordering::Equal
     }
 
-    pub fn apply(&self, rows: Vec<Row>, work: &Work) -> Result<Vec<Row>, Error> {
+    pub fn apply(&self, ordered: &[Self], rows: Vec<Row>, work: &Work) -> Result<Vec<Row>, Error> {
+        let frames = ordered
+            .iter()
+            .map(|window| match window.what {
+                What::Number | What::Rank | What::Dense | What::Tile => Ok(None),
+                _ => window.spec.bounds(work),
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
         let mut members = Vec::with_capacity(rows.len());
         for row in rows {
             work.limits.check()?;
-            let key = self.keys.iter().map(|(exp, _)| exp.eval(&row, work)).collect::<Result<Row, _>>()?;
-            work.makes(bytes_of(&key) + size_of::<Value>())?;
+            let key = self.spec.keys.iter().map(|key| key.exp.eval(&row, work)).collect::<Result<Row, _>>()?;
+            work.makes(bytes_of(&key) + size_of::<Value>() * ordered.len())?;
             members.push(Member { key, row });
         }
         members.sort_by(|a, b| self.compare(a, b));
@@ -225,38 +389,49 @@ impl Function {
         while !rest.is_empty() {
             work.limits.check()?;
             let mut end = 1;
-            while end < rest.len() && same(&rest[0].key[..self.partition], &rest[end].key[..self.partition]) {
+            while end < rest.len()
+                && self.spec.keys[..self.spec.partition]
+                    .iter()
+                    .enumerate()
+                    .all(|(at, key)| key.order(&rest[0].key[at], &rest[end].key[at]).is_eq())
+            {
                 work.limits.check()?;
                 end += 1;
             }
             let (partition, tail) = rest.split_at_mut(end);
-            self.fill(partition, work)?;
+            for (window, frame) in ordered.iter().zip(&frames) {
+                window.fill(partition, frame.as_ref(), work)?;
+            }
             rest = tail;
         }
         Ok(members.into_iter().map(|member| member.row).collect())
     }
 
-    fn fill(&self, rows: &mut [Member], work: &Work) -> Result<(), Error> {
+    fn fill(&self, rows: &mut [Member], bounds: Option<&Frame<Value>>, work: &Work) -> Result<(), Error> {
         let mut running = Running::default();
         let (mut first, mut dense, mut tiles) = (0, 0, None);
         while first < rows.len() {
             work.limits.check()?;
             let mut end = first + 1;
-            while end < rows.len() && same(&rows[first].key, &rows[end].key) {
+            while end < rows.len() && self.compare(&rows[first], &rows[end]).is_eq() {
                 work.limits.check()?;
                 end += 1;
             }
             dense += 1;
             for i in first..end {
                 work.limits.check()?;
+                let frame = match bounds {
+                    Some(bounds) => self.spec.frame_for(bounds, rows, first..end, i, work)?,
+                    None => 0..end,
+                };
                 let value = match self.what {
                     What::Number => Value::Int(i as i64 + 1),
                     What::Rank => Value::Int(first as i64 + 1),
                     What::Dense => Value::Int(dense),
                     What::Tile => self.tile(rows, i, &mut tiles, work)?,
                     What::Lag | What::Lead => self.neighbor(rows, i, work)?,
-                    What::Aggregate(ref total) => running.value(total, self.filter.as_ref(), rows, 0..end, work)?,
-                    _ => self.in_frame(rows, i, 0..end, work)?,
+                    What::Aggregate(ref total) => running.value(total, self.filter.as_ref(), rows, frame, work)?,
+                    _ => self.in_frame(rows, i, frame, work)?,
                 };
                 work.makes(size(&value))?;
                 rows[i].row.push(value);
@@ -410,5 +585,179 @@ impl Running {
             }
         }
         Ok(())
+    }
+}
+
+pub fn check_bounds(frame: &Frame<Expr>, at: usize, end: usize, between: bool) -> Result<(), Error> {
+    use Bound::*;
+    let (message, place) = match (&frame.start, &frame.end) {
+        (Following(None), _) => ("frame start cannot be UNBOUNDED FOLLOWING", at),
+        (_, Preceding(None)) => ("frame end cannot be UNBOUNDED PRECEDING", end),
+        (Current, Preceding(_)) => ("frame starting from current row cannot have preceding rows", end),
+        (Following(_), Current) if !between => ("frame starting from following row cannot end with current row", at),
+        (Following(_), Preceding(_) | Current) => ("frame starting from following row cannot have preceding rows", end),
+        _ => return Ok(()),
+    };
+    Err(Error::new("42P20", message).at(place))
+}
+
+impl<T> Bound<T> {
+    fn amount(&self) -> Option<&T> {
+        match self {
+            Self::Preceding(n) | Self::Following(n) => n.as_ref(),
+            Self::Current => None,
+        }
+    }
+
+    fn map<U>(&self, convert: impl FnOnce(&T) -> Result<U, Error>) -> Result<Bound<U>, Error> {
+        Ok(match self {
+            Self::Preceding(n) => Bound::Preceding(n.as_ref().map(convert).transpose()?),
+            Self::Following(n) => Bound::Following(n.as_ref().map(convert).transpose()?),
+            Self::Current => Bound::Current,
+        })
+    }
+}
+
+impl<T> Frame<T> {
+    fn offsets(&self) -> impl Iterator<Item = &T> {
+        self.start.amount().into_iter().chain(self.end.amount())
+    }
+
+    fn has_offset(&self) -> bool {
+        self.offsets().next().is_some()
+    }
+
+    fn map<U>(&self, mut convert: impl FnMut(&T) -> Result<U, Error>) -> Result<Frame<U>, Error> {
+        Ok(Frame { rows: self.rows, start: self.start.map(&mut convert)?, end: self.end.map(convert)? })
+    }
+}
+
+impl Definition {
+    fn bounds(&self, work: &Work) -> Result<Option<Frame<Value>>, Error> {
+        let Some(frame) = &self.frame else { return Ok(None) };
+        let offset = |exp: &Exp, side: &str| {
+            let value = exp.eval(&[], work)?;
+            if is_null(&value) {
+                return Err(Error::new("22004", format!("frame {side} offset must not be null")));
+            }
+            if frame.rows && matches!(value,Value::Int(n) if n < 0) {
+                return Err(Error::new("22013", format!("frame {side} offset must not be negative")));
+            }
+            Ok(value)
+        };
+        let start = frame.start.map(|exp| offset(exp, "starting"))?;
+        let end = frame.end.map(|exp| offset(exp, "ending"))?;
+        Ok(Some(Frame { rows: frame.rows, start, end }))
+    }
+
+    fn frame_for(
+        &self,
+        frame: &Frame<Value>,
+        rows: &[Member],
+        peers: Range<usize>,
+        i: usize,
+        work: &Work,
+    ) -> Result<Range<usize>, Error> {
+        let position = |bound: &Bound<Value>, end: bool| {
+            let here = i + usize::from(end);
+            match bound {
+                Bound::Preceding(None) => Ok(0),
+                Bound::Following(None) => Ok(rows.len()),
+                Bound::Current if frame.rows => Ok(here),
+                Bound::Current => Ok(if end { peers.end } else { peers.start }),
+                Bound::Preceding(Some(Value::Int(n))) if frame.rows => {
+                    Ok(here.saturating_sub(usize::try_from(*n).unwrap_or(usize::MAX)))
+                }
+                Bound::Following(Some(Value::Int(n))) if frame.rows => {
+                    Ok(here.saturating_add(usize::try_from(*n).unwrap_or(usize::MAX)).min(rows.len()))
+                }
+                _ => self.range_position(rows, i, bound, end, work),
+            }
+        };
+        let start = position(&frame.start, false)?;
+        let end = position(&frame.end, true)?;
+        Ok(start..end.max(start))
+    }
+
+    /// Find the first key on or after the lower boundary, or strictly past the upper one.
+    fn range_position(
+        &self,
+        rows: &[Member],
+        i: usize,
+        bound: &Bound<Value>,
+        end: bool,
+        work: &Work,
+    ) -> Result<usize, Error> {
+        let key = &self.keys[self.partition];
+        let current = &rows[i].key[self.partition];
+        let subtract = matches!(bound, Bound::Preceding(_)) != key.down;
+        let Some(offset) = bound.amount() else { unreachable!() };
+        let target = key.shift(current, offset, subtract, work)?;
+        // A bound beyond bigint includes the last representable key only on the inner side.
+        let end = match (key.kind, current, offset) {
+            (Type::Int8, Value::Int(a), Value::Int(n)) if a.checked_add(if subtract { -*n } else { *n }).is_none() => {
+                matches!(bound, Bound::Following(_))
+            }
+            _ => end,
+        };
+        let (mut low, mut high) = (0, rows.len());
+        while low < high {
+            work.limits.check()?;
+            let mid = (low + high) / 2;
+            let order = key.order(&rows[mid].key[self.partition], &target);
+            if order.is_lt() || end && order.is_eq() {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(low)
+    }
+}
+
+impl Key {
+    fn shift(&self, value: &Value, offset: &Value, subtract: bool, work: &Work) -> Result<Value, Error> {
+        if is_null(value) {
+            return Ok(Value::Null);
+        }
+        let kind = self.kind.plain();
+        let invalid = || Error::new("22013", "invalid preceding or following size in window function");
+        let math = if subtract { Math::Minus } else { Math::Plus };
+        match (kind, value, offset) {
+            (Type::Int2 | Type::Int4 | Type::Int8, Value::Int(a), Value::Int(n)) => {
+                if *n < 0 {
+                    return Err(invalid());
+                }
+                Ok(Value::Int(if subtract { a.saturating_sub(*n) } else { a.saturating_add(*n) }))
+            }
+            (Type::Float4 | Type::Float8, Value::Int(a), Value::Int(n)) => {
+                let (a, n) = (to_float(*a), to_float(*n));
+                if n < 0.0 || n.is_nan() {
+                    return Err(invalid());
+                }
+                let limit = if subtract { a - n } else { a + n };
+                Ok(Value::Int(from_float(limit)))
+            }
+            (NUMERIC, _, _) => {
+                let n = NUMERIC.number(offset);
+                if matches!(n,numeric::Numeric::Other(x) if x.is_nan())
+                    || NUMERIC.compare(offset, &numeric::of_units(0, 0).keep()) == 0
+                {
+                    return Err(invalid());
+                }
+                Ok(numeric::call(math, NUMERIC.number(value), n, &work.limits)?.keep())
+            }
+            _ => {
+                if Type::Interval.compare(offset, &Interval::default().keep()) == 0 {
+                    return Err(invalid());
+                }
+                if let (TIME, Value::Int(t)) = (kind, value) {
+                    let n = Interval::of(offset).micros;
+                    return Ok(Value::Int(if subtract { t.saturating_sub(n) } else { t.saturating_add(n) }));
+                }
+                let args = vec![Exp::value(copy_value(value)), Exp::value(copy_value(offset))];
+                Exp::Call(Op::Math(math, kind), args).eval(&[], work)
+            }
+        }
     }
 }

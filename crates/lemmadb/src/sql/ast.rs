@@ -455,6 +455,7 @@ pub struct Select {
     pub filter: Option<Expr>,
     pub group: Vec<Expr>,
     pub having: Option<Expr>,
+    pub windows: Vec<(Name, Window)>,
     pub order: Vec<Order>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
@@ -526,7 +527,8 @@ impl Select {
         let orders = self.distinct_on.iter_mut().chain(&mut self.order).map(|it| &mut it.expr);
         let clauses = [&mut self.filter, &mut self.having, &mut self.limit, &mut self.offset];
         let clauses = clauses.into_iter().flatten().chain(&mut self.group);
-        items.into_iter().chain(orders).chain(clauses).for_each(|expr| expr.each_inside(show));
+        let windows = self.windows.iter_mut().flat_map(|(_, spec)| spec.expressions());
+        items.into_iter().chain(orders).chain(clauses).chain(windows).for_each(|expr| expr.each_inside(show));
         self.from.iter_mut().for_each(|join| join.each(show));
     }
 }
@@ -685,7 +687,7 @@ impl Expr {
             }
             Node::Call(call) => {
                 let order = call.order.iter_mut().map(|entry| &mut entry.expr);
-                let keys = call.over.iter_mut().flat_map(Window::expressions);
+                let keys = call.over.as_deref_mut().into_iter().flat_map(Window::expressions);
                 call.args.iter_mut().chain(order).chain(&mut call.filter).chain(keys).collect()
             }
             Node::Array(all) => all.iter_mut().collect(),
@@ -789,15 +791,54 @@ impl PartialEq for Arm {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Window {
+    pub at: usize,
+    pub base: Option<Name>,
+    /// OVER w takes the frame too, whereas OVER (w) makes a copy.
+    pub direct: bool,
     pub partition: Vec<Expr>,
     pub order: Vec<Order>,
+    pub frame: Option<Box<Frame<Expr>>>,
+}
+
+impl PartialEq for Window {
+    fn eq(&self, other: &Self) -> bool {
+        self.base == other.base
+            && self.direct == other.direct
+            && self.partition == other.partition
+            && self.order == other.order
+            && self.frame == other.frame
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame<T> {
+    pub rows: bool,
+    pub start: Bound<T>,
+    pub end: Bound<T>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Bound<T> {
+    Preceding(Option<T>),
+    Current,
+    Following(Option<T>),
+}
+
+impl<T> Bound<T> {
+    pub fn offset(&mut self) -> Option<&mut T> {
+        match self {
+            Self::Preceding(n) | Self::Following(n) => n.as_mut(),
+            Self::Current => None,
+        }
+    }
 }
 
 impl Window {
     fn expressions(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.partition.iter_mut().chain(self.order.iter_mut().map(|key| &mut key.expr))
+        let bounds = self.frame.iter_mut().flat_map(|f| [f.start.offset(), f.end.offset()]).flatten();
+        self.partition.iter_mut().chain(self.order.iter_mut().map(|key| &mut key.expr)).chain(bounds)
     }
 }
 
@@ -815,7 +856,7 @@ pub struct Call {
     pub order: Vec<Order>,
     /// `count(*) FILTER (WHERE x)`
     pub filter: Option<Expr>,
-    pub over: Option<Window>,
+    pub over: Option<Box<Window>>,
 }
 
 impl Call {

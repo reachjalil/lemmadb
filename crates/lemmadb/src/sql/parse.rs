@@ -1713,8 +1713,17 @@ impl Parser<'_> {
         let filter = self.optional("where")?;
         let group = if self.begins("group by")? { self.list(Self::group)? } else { Vec::new() };
         let having = self.optional("having")?;
+        let windows = if self.eat("window") {
+            self.list(|parser| {
+                let name = parser.name()?;
+                parser.expect("as")?;
+                Ok((name, parser.window()?))
+            })?
+        } else {
+            Vec::new()
+        };
         let distinct = is_distinct && distinct_on.is_empty();
-        Ok(Select { distinct, distinct_on, items, from, filter, group, having, ..Select::default() })
+        Ok(Select { distinct, distinct_on, items, from, filter, group, having, windows, ..Select::default() })
     }
 
     fn item(&mut self) -> Parsed<Item> {
@@ -1892,13 +1901,60 @@ impl Parser<'_> {
         if self.is("( )") { self.refuse("GROUP BY ()") } else { self.expr() }
     }
 
+    fn over(&mut self) -> Parsed<Box<Window>> {
+        let spec = if self.is("(") {
+            self.nested(4, Self::window)?
+        } else {
+            Window { at: self.at(), base: Some(self.name()?), direct: true, ..Window::default() }
+        };
+        Ok(Box::new(spec))
+    }
+
     fn window(&mut self) -> Parsed<Window> {
+        let at = self.at();
         self.expect("(")?;
+        let base = if self.is_name(Class::Name) && !self.is("partition|order|rows|range|groups|exclude") {
+            Some(self.name()?)
+        } else {
+            None
+        };
         let partition = if self.begins("partition by")? { self.list(Self::expr)? } else { Vec::new() };
         let order = if self.begins("order by")? { self.list(Self::order)? } else { Vec::new() };
-        self.without("groups|rows|range|exclude")?;
+        self.without("groups")?;
+        let frame = if self.is("rows|range") { Some(Box::new(self.frame()?)) } else { None };
+        self.without("exclude")?;
         self.expect(")")?;
-        Ok(Window { partition, order })
+        Ok(Window { at, base, direct: false, partition, order, frame })
+    }
+
+    fn frame(&mut self) -> Parsed<Frame<Expr>> {
+        let rows = self.eat("rows");
+        if !rows {
+            self.expect("range")?;
+        }
+        let between = self.eat("between");
+        let at = self.at();
+        let start = self.bound()?;
+        if between {
+            self.expect("and")?;
+        }
+        let end_at = if between { self.at() } else { at };
+        let end = if between { self.bound()? } else { Bound::Current };
+        let frame = Frame { rows, start, end };
+        super::window::check_bounds(&frame, at, end_at, between)?;
+        Ok(frame)
+    }
+
+    fn bound(&mut self) -> Parsed<Bound<Expr>> {
+        if self.eat("current row") {
+            return Ok(Bound::Current);
+        }
+        let n = if self.eat("unbounded") { None } else { Some(self.expr()?) };
+        if self.eat("preceding") {
+            return Ok(Bound::Preceding(n));
+        }
+        self.expect("following")?;
+        Ok(Bound::Following(n))
     }
 
     fn order(&mut self) -> Parsed<Order> {
@@ -2759,10 +2815,7 @@ impl Parser<'_> {
             self.expect(")")?;
         }
         if self.eat("over") {
-            if !self.is("(") {
-                return self.refuse("a named window");
-            }
-            call.over = Some(self.window()?);
+            call.over = Some(self.over()?);
         }
         self.counts |= matches!(&call.name.text[..], "nextval" | "setval");
         self.locks |= asks_lock(&call.name.text);

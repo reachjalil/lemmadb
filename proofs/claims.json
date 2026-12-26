@@ -1081,8 +1081,8 @@
       "id": "sql-queries",
       "area": "sql",
       "label": "tested",
-      "says": "Window functions number and rank rows within a partition.",
-      "means": "The queries in window.sql compare row_number, rank and dense_rank with PostgreSQL 18, including ties, nulls and grouped rows.",
+      "says": "Window functions rank rows, read values and aggregate over frames.",
+      "means": "The queries in window.sql compare ranking, offsets, bucket sizes, values and filtered aggregates with PostgreSQL 18, including ties, nulls, grouping, named windows and ROWS and RANGE bounds. GROUPS and EXCLUDE are refused.",
       "theorems": [],
       "tests": ["tests/sql/window.sql", "crates/lemmadb/tests/missing.rs", "sql-scripts"]
     },

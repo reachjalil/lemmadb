@@ -1196,6 +1196,23 @@ class Writer:
         return Step(f"SELECT {distinct}{', '.join(items)} FROM {table.name}{where}{order}{limit}", keys=keys,
                     loose=not table.in_order)
 
+    def select_window(self):
+        """Ties share a RANGE frame. A unique order keeps ROWS and offsets deterministic."""
+        rng = self.rng
+        rows = [f"({i}, {rng.choice(['NULL', '0', '1', '1', '3', '7'])}::int)" for i in range(rng.randint(2, 12))]
+        source = f"(VALUES {', '.join(rows)}) AS scores(id, points)"
+        mode = rng.choice(["ROWS", "RANGE"])
+        key = "id" if mode == "ROWS" else "points"
+        order = rng.choice(["ASC", "DESC"]) + rng.choice([" NULLS FIRST", " NULLS LAST"])
+        partition = rng.choice(["", "PARTITION BY id % 2 "])
+        start = rng.choice(["UNBOUNDED PRECEDING", "CURRENT ROW", f"{rng.randrange(4)} PRECEDING"])
+        end = rng.choice(["UNBOUNDED FOLLOWING", "CURRENT ROW", f"{rng.randrange(4)} FOLLOWING"])
+        spec = f"{partition}ORDER BY {key} {order} {mode} BETWEEN {start} AND {end}"
+        value = rng.choice(["sum(points)", "rank()", "last_value(points)", "count(*) FILTER (WHERE points > 0)"])
+        if mode == "ROWS" and self.some(0.5):
+            value = rng.choice(["row_number()", "lag(points, 2, -1)", "lead(id)", "ntile(3)", "nth_value(id, 2)"])
+        return Step(f"SELECT id, {value} OVER w FROM {source} WINDOW w AS ({spec}) ORDER BY id", keys=(0,))
+
     def select_range(self):
         """Columns as they are, between bounds and in an order that an index can give."""
         rng = self.rng
@@ -1648,7 +1665,7 @@ class Writer:
     def statement(self):
         ways = [self.insert] * 6 + [self.insert_select] + [self.update] * 4 + [self.delete] + [self.select] * 6
         ways += [self.select_groups] * 4 + [self.select_join] * 3 + [self.select_range] * 3 + [self.select_sets] * 2
-        ways += [self.calculate, self.select_listed] + [self.count] * 3 * bool(self.sequences)
+        ways += [self.calculate, self.select_listed, self.select_window] + [self.count] * 3 * bool(self.sequences)
         extended = self.some(0.35)
         self.params = [] if extended else None
         self.can_ask = True
