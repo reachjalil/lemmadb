@@ -106,7 +106,8 @@ SELECT count(DISTINCT added) FROM note;
      1
 (1 row)
 
-INSERT INTO note VALUES (3, 'tomorrow', '1999-01-08');
+-- Keep tomorrow's distance from today in the failing row so its error reads the same every day.
+INSERT INTO note VALUES (3, date '2026-12-23' + ('tomorrow'::date - current_date), '1999-01-08');
 ERROR:  23514: new row for relation "note" violates check constraint "note_added_check"
 DETAIL:  Failing row contains (3, 2026-12-24, 1999-01-08 00:00:00-05).
 SCHEMA NAME:  public

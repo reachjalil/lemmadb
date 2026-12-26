@@ -34,7 +34,8 @@ CREATE TABLE note (id int, day date DEFAULT 'today', added timestamptz DEFAULT '
 INSERT INTO note (id) VALUES (1), (2);
 SELECT id, day - current_date BETWEEN -1 AND 0 AS today, added < now() AS before, added > now() - interval '1 hour' AS lately FROM note ORDER BY id;
 SELECT count(DISTINCT added) FROM note;
-INSERT INTO note VALUES (3, 'tomorrow', '1999-01-08');
+-- Keep tomorrow's distance from today in the failing row so its error reads the same every day.
+INSERT INTO note VALUES (3, date '2026-12-23' + ('tomorrow'::date - current_date), '1999-01-08');
 DROP TABLE note;
 
 -- What no date can be
