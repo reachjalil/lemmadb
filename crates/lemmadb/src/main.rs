@@ -40,7 +40,8 @@ says more about the server.
 ";
 
 const SERVE_HELP: &str = "\
-  lemmadb serve FOLDER [--listen 127.0.0.1:5432 [--anyone]]
+  lemmadb serve FOLDER [--listen 127.0.0.1:5432] [--password-file PATH]
+  lemmadb serve FOLDER --listen ADDRESS --anyone
 
 Serves the database in this folder over PostgreSQL's protocol, up to 100 clients at once:
 
@@ -51,11 +52,15 @@ every name reaches it, and from then on all other names are other databases. CRE
 DATABASE makes one, in FOLDER/databases, and DROP DATABASE deletes one. `postgres` is
 always there.
 
-There are no passwords and no TLS yet, so it only listens on a loopback address, which
-only this machine can reach. Any user name will do.
+By default any user name will do. With --password-file PATH the server reads one
+user:password per line at startup. Use printable ASCII passwords and keep the file
+private. SCRAM-SHA-256 checks the password before the client can open a database.
+Every authenticated user can read and change everything. There is no TLS, so queries
+and results travel in plain text. With passwords only loopback addresses are allowed.
 
-With --anyone it listens on any address, and whoever reaches that can read and change
-everything. That is for a container whose port is only open to this machine.
+Without a password file, --anyone lets the server listen on any address. Anyone who
+can connect can read and change everything. Use this only for a container whose port
+is open to this machine alone.
 
 There is no shutdown procedure. Ctrl-C, SIGTERM and even SIGKILL are safe at any moment:
 a commit is on the disk before its client hears of it, and the next start reads the log.
@@ -72,9 +77,18 @@ fn main() -> ExitCode {
         [] | ["--help" | "-h"] => print(HELP),
         ["--version" | "-V"] => print(&format!("lemmadb {VERSION}\n")),
         ["serve"] | ["serve", "--help" | "-h"] => print(SERVE_HELP),
-        ["serve", folder] if is_folder(folder) => serve(folder, "127.0.0.1:5432", false),
-        ["serve", folder, "--listen", address] if is_folder(folder) => serve(folder, address, false),
-        ["serve", folder, "--listen", address, "--anyone"] if is_folder(folder) => serve(folder, address, true),
+        ["serve", folder] if is_folder(folder) => serve(folder, "127.0.0.1:5432", false, None),
+        ["serve", folder, "--listen", address] if is_folder(folder) => serve(folder, address, false, None),
+        ["serve", folder, "--listen", address, "--anyone"] if is_folder(folder) => serve(folder, address, true, None),
+        ["serve", folder, "--password-file", path] if is_folder(folder) => {
+            serve(folder, "127.0.0.1:5432", false, Some(path))
+        }
+        ["serve", folder, "--listen", address, "--password-file", path]
+        | ["serve", folder, "--password-file", path, "--listen", address]
+            if is_folder(folder) =>
+        {
+            serve(folder, address, false, Some(path))
+        }
         ["dump", folder] if is_folder(folder) => dump(Path::new(folder)),
         ["inspect", folder] if is_folder(folder) => inspect(folder),
         [folder] if is_folder(folder) => start_shell(folder, None),
@@ -166,15 +180,19 @@ fn start_shell(folder: &str, sql: Option<&str>) -> io::Result<bool> {
     }
 }
 
-fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
+fn serve(folder: &str, address: &str, for_anyone: bool, file: Option<&str>) -> io::Result<bool> {
     let wrong = |error| io::Error::other(format!("{address}: {error}"));
     let addresses: Vec<SocketAddr> = address.to_socket_addrs().map_err(wrong)?.collect();
     if !for_anyone && addresses.iter().any(|address| !address.ip().is_loopback()) {
+        if file.is_some() {
+            return Err(io::Error::other(format!("won't listen on {address} without TLS. Use 127.0.0.1 or [::1].")));
+        }
         return Err(io::Error::other(format!(
             "won't listen on {address}, since other machines could reach it and there are no passwords and no TLS \
-             yet. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container."
+             in this mode. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container."
         )));
     }
+    let passwords = file.map(|path| lemmadb::wire::Passwords::read(Path::new(path))).transpose()?;
     let db = open(folder, true)?;
     // Only now, so that nobody connects and waits in silence while the log is read.
     let listener = TcpListener::bind(&addresses[..]).map_err(|error| match error.kind() {
@@ -186,7 +204,7 @@ fn serve(folder: &str, address: &str, for_anyone: bool) -> io::Result<bool> {
     print(&format!("LemmaDB {VERSION} listens on {}. It is safe to stop it at any moment.\n", listener.local_addr()?))?;
     end_with(&db);
     let databases = Databases::new(folder, db, open_another).map_err(|error| io::Error::other(error.message))?;
-    databases.serve(listener)?;
+    databases.serve_with_passwords(listener, passwords)?;
     Ok(true)
 }
 

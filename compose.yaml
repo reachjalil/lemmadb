@@ -12,7 +12,7 @@ services:
   server:
     build: .
     command: serve /data --listen 0.0.0.0:5432 --anyone
-    # There are no passwords yet, so only this machine may reach it.
+    # This container runs without passwords, so only this machine may reach it.
     ports: ["127.0.0.1:${LEMMADB_PORT:-5432}:5432"]
     volumes: ["data:/data"]
     init: true

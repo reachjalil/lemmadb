@@ -14,7 +14,7 @@ fn connect(db: &Database, patience: Duration) -> (UnixStream, thread::JoinHandle
     client.set_write_timeout(Some(PATIENCE)).unwrap();
     let (db, server) = (db.clone(), TcpStream::from(OwnedFd::from(server)));
     let thread = thread::Builder::new().stack_size(STACK);
-    let place = Place { number: 1, is_full: false, tokens: Tokens::default(), patience };
+    let place = Place { passwords: None, number: 1, is_full: false, tokens: Tokens::default(), patience };
     (client, thread.spawn(move || talk(&move |login, _| Ok(db.connect_as(login)), server, place)).unwrap())
 }
 
@@ -161,6 +161,28 @@ fn a_slow_client_has_to_go() {
     while client.write_all(&[0]).is_ok() {
         thread::sleep(Duration::from_millis(20));
     }
+    let error = server.join().unwrap().unwrap_err();
+    assert!(matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{error}");
+}
+
+#[test]
+fn the_deadline_includes_the_password_exchange() {
+    let passwords = Passwords::read(std::path::Path::new("/dev/null")).unwrap();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let place = Place {
+        passwords: Some(Arc::new(passwords)),
+        number: 1,
+        is_full: false,
+        tokens: Tokens::default(),
+        patience: Duration::from_millis(150),
+    };
+    let stream = TcpStream::from(OwnedFd::from(server));
+    client.write_all(&startup()).unwrap();
+    let server = thread::spawn(move || talk(&|_, _| panic!("opened a database before login"), stream, place));
+    let mut answer = Vec::new();
+    client.read_to_end(&mut answer).unwrap();
+    assert_eq!(answer, sent(b'R', &[&10i32.to_be_bytes(), b"SCRAM-SHA-256\0\0"]));
     let error = server.join().unwrap().unwrap_err();
     assert!(matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{error}");
 }

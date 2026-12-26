@@ -5,8 +5,10 @@
 //! buffer. The buffer goes out in one write when the client waits for it. Nothing that a client
 //! says is trusted: a length is only a claim until the bytes are there.
 //!
-//! There are no passwords and no TLS yet. Whoever can reach the listener can do anything, so it
-//! should be on a loopback address, which only this machine can reach.
+//! SCRAM checks passwords when configured. Connections have no encryption, so use a loopback address.
+
+mod scram;
+pub use scram::Passwords;
 
 use crate::sql::types::{Style, check_text};
 use crate::sql::{Connection, Login, OTHER_COLUMNS, PreparedText, Settings, Status, check_room, no_statement};
@@ -83,10 +85,11 @@ pub(crate) type Connect = dyn Fn(Login, &Arc<TcpStream>) -> Result<Connection, E
 /// it by any name. [`Databases`](crate::databases::Databases) can have several.
 pub fn serve(db: &Database, listener: TcpListener) -> io::Result<()> {
     let db = db.clone();
-    serve_with(Arc::new(move |login, _| Ok(db.connect_as(login))), listener)
+    serve_with(Arc::new(move |login, _| Ok(db.connect_as(login))), listener, None)
 }
 
-pub(crate) fn serve_with(connect: Arc<Connect>, listener: TcpListener) -> io::Result<()> {
+pub(crate) fn serve_with(connect: Arc<Connect>, listener: TcpListener, passwords: Option<Passwords>) -> io::Result<()> {
+    let passwords = passwords.map(Arc::new);
     // Each thread holds a clone, so the clones count the clients.
     let seats = Arc::new(());
     let tokens = Tokens::default();
@@ -107,13 +110,14 @@ pub(crate) fn serve_with(connect: Arc<Connect>, listener: TcpListener) -> io::Re
         if clients > 2 * CLIENTS {
             continue;
         }
+        let passwords = passwords.clone();
         let (connect, tokens) = (connect.clone(), tokens.clone());
         // If the system has no thread to give, this client's connection closes and the others go on.
         let thread = thread::Builder::new().name("lemmadb client".to_string()).stack_size(STACK);
         let _ = thread.spawn(move || {
             let _seat = seat;
             // An error here means that the client went away.
-            let place = Place { number, is_full: clients > CLIENTS, tokens, patience: PATIENCE };
+            let place = Place { number, is_full: clients > CLIENTS, tokens, passwords, patience: PATIENCE };
             let _ = stream.set_nodelay(true).and_then(|()| talk(&*connect, stream, place));
         });
     }
@@ -128,6 +132,7 @@ fn is_gone(error: &io::Error) -> bool {
 
 /// What a client finds as it comes in
 struct Place {
+    passwords: Option<Arc<Passwords>>,
     number: u32,
     /// Whether there is no room for it
     is_full: bool,
@@ -284,11 +289,44 @@ impl Client {
         if place.is_full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
+        // Connecting can open a database or tell a stranger the names of the others.
+        if let Some(passwords) = &place.passwords {
+            self.authenticate(&hello.user, passwords)?;
+        }
         let sql = hello.connect(connect, &self.input.get_ref().stream, place.number as i32)?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
         self.welcome(&hello, sql.settings(), listed.key);
         Ok(Some((sql, listed)))
+    }
+
+    fn sasl(&mut self, code: i32, body: &[u8]) -> io::Result<()> {
+        message(&mut self.out, b'R', |out| {
+            put_int32(out, code);
+            out.extend_from_slice(body);
+        });
+        self.flush()
+    }
+
+    /// Both replies share the startup deadline and its short message limit.
+    fn password(&mut self) -> io::Result<Vec<u8>> {
+        let mut kind = [0];
+        self.input.read_exact(&mut kind)?;
+        let length = self.length()?;
+        if kind[0] != b'p' || !(4..=LARGEST_FIRST).contains(&length) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.bytes(length - 4)
+    }
+
+    fn authenticate(&mut self, user: &str, passwords: &Passwords) -> Result<(), Stop> {
+        let failed = || Error::new("28P01", format!("password authentication failed for user \"{user}\""));
+        self.sasl(10, b"SCRAM-SHA-256\0\0")?;
+        let exchange = passwords.begin(user, &self.password()?)?.ok_or_else(failed)?;
+        self.sasl(11, exchange.challenge.as_bytes())?;
+        let signature = exchange.finish(&self.password()?).ok_or_else(failed)?;
+        self.sasl(12, signature.as_bytes())?;
+        Ok(())
     }
 
     fn hello(&mut self, tokens: &Tokens) -> Result<Option<Hello>, Stop> {
@@ -405,7 +443,7 @@ impl Hello {
         Ok(hello)
     }
 
-    /// A session with the settings that the client asks for. Any user will do.
+    /// A session with the settings that the client asks for.
     fn connect(&self, connect: &Connect, socket: &Arc<TcpStream>, pid: i32) -> Result<Connection, Error> {
         let last = |wanted| self.settings.iter().rfind(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
         let mut sql = connect(Login { pid, ..Login::new(&self.user, last("database")) }, socket)?;

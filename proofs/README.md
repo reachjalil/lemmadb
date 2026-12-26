@@ -11,7 +11,7 @@ sentence, the exact condition for it, and what it rests on.
 |---|---|---|
 | proved-code | The Rattle compiler accepted the function against its contract, with no goal left open. So for every input that the contract allows it ends, doesn't panic and gives what the contract says, unless memory or stack runs out. This is about the engine's source, and not about what `rustc` makes of it. | 13 |
 | proved-design | Rattle's proof checker, AnTT, accepted a theorem about the definitions that the contracts name. It says something about the design, and not that the code follows it. | 56 |
-| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 43 |
+| tested | Compared with PostgreSQL, random tests, planted bugs or crash tests. | 44 |
 | trusted | Taken as given: Rattle and its checker, rustc and Rust's library, the Rust around the engine, the operating system, the processor and the disk. | 2 |
 | missing | Not supported yet. | 8 |
 
@@ -255,7 +255,8 @@ AnTT has a second kernel, in a program of its own. That has read each finished p
 
 | Claim, and what exactly it means | | Rests on |
 |---|---|---|
-| **There are no passwords and no TLS.**<br>So the server listens only on an address that nobody but this machine can reach, unless it is started with --anyone, and then whoever reaches it can read and change everything. | missing |  |
+| **There is no TLS.**<br>Queries and answers travel in plain text. Only a server without a password file can use --anyone to listen beyond this machine. | missing |  |
+| **With a password file the server checks SCRAM-SHA-256 before opening a database.**<br>For printable ASCII passwords, the example in RFC 7677 and the logins in the tests. An unknown name and a wrong password both get 28P01. All users who sign in have the same access. | tested | Tests: [login.py](../tests/login.py), [scram.rs](../crates/lemmadb/src/wire/scram.rs) |
 | **There is no COPY, LISTEN or replication.**<br>Each of them is refused by its name. | missing | Tests: [missing.rs](../crates/lemmadb/tests/missing.rs) |
 | **The server speaks version 3 of PostgreSQL's protocol, with simple and with prepared statements.**<br>For what the tests send byte by byte, most of which PostgreSQL 18 has answered in the same way: parameters as text and in binary, rows fetched in parts, pipelines, and what is skipped after an error. It isn't said of every message that a driver could send. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs), [protocol](results/protocol.json) |
 | **A client can stop its statement, or give it a time limit.**<br>For a query that reads and for a change that waits for another transaction, where PostgreSQL 18 gave the same answers. A statement stops between two rows and while it works on a long text, but reading the rows of one table is a single step, and so is a sort. Such a step is finished first, and so is another session's statement that has its turn. Nothing stops a commit, and nothing stops VACUUM, CREATE INDEX or DROP INDEX once they have begun their work. | tested | Tests: [wire.rs](../crates/lemmadb/tests/wire.rs), [protocol](results/protocol.json) |

@@ -30,8 +30,9 @@ docker run -d --name lemmadb -p 127.0.0.1:5432:5432 -v lemmadb:/data ghcr.io/rea
 psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
 
-The first line starts a server, and the second connects to it, as any program on your computer can. There are no passwords
-yet. So `127.0.0.1:` before the port leaves out everybody else, and only behind that is `--anyone` safe.
+The first line starts a server, and the second connects to it, as any program on your computer can. Keep `127.0.0.1:`
+before the port to leave out other machines. For [passwords](../SECURITY.md#local-passwords), run the server on
+a loopback address with `--password-file users`.
 
 The first client that uses a table gives the database its name, here `lemmadb`. From then on
 [each other name is another database](https://lemmadb.com/docs/connect#several-databases).

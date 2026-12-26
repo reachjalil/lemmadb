@@ -77,6 +77,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{iter, mem};
+pub(crate) use sums::sha;
+pub(crate) use text::{base64, from_base64};
 use types::{NUMERIC, Style, Type};
 
 /// Says what time it is, in microseconds since 1970, where Rust can't ask. That is so in a web page.

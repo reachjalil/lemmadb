@@ -194,6 +194,7 @@ postgres() {
   step "databases" python3 tests/databases.py
   step "files of pg_dump" python3 tests/dumps.py
   step "SQL dump round trip" python3 tests/dump.py
+  step "passwords with psql" python3 tests/login.py
   step "engine: transactions" engine_beside_postgres
   step "engine: queries" python3 engine/lemma_exec/tests/postgres_ops.py
   step "engine: lock modes" engine/lemma_lock/tests/postgres_locks.sh

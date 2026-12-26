@@ -19,14 +19,16 @@ It serves the database in the folder `shop`, and [others beside it](#several-dat
 
 ## Only from this machine
 
-There are no passwords yet and no TLS. Whoever can reach the server can read and change everything. That is why it listens on `127.0.0.1`, which only programs on the same machine can reach, and refuses an address that others can reach:
+By default anyone who can connect can read and change everything. There is no TLS. That is why it listens on `127.0.0.1`, which only programs on the same machine can reach, and refuses an address that others can reach:
 
 ```console run terminal=2
 $ lemmadb serve other --listen 0.0.0.0:5432
-lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and there are no passwords and no TLS yet. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container.
+lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and there are no passwords and no TLS in this mode. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container.
 ```
 
-With `--anyone` it takes every address. That is for a container whose port only your machine can reach. If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
+To require a password, keep a private file called `users` with one `user:password` per line. Use printable ASCII passwords. Start the server with `lemmadb serve shop --password-file users`. It reads the file once, so restart it after changing a password. Every user who signs in can read and change every database. SCRAM-SHA-256 checks the password before opening the database. Queries and results still travel in plain text.
+
+Without a password file, `--anyone` lets it take every address. That is for a container whose port only your machine can reach. If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
 
 The server doesn't ask by itself whether a client is still there. If a client's container loses its network without a word, its session stays, with all the rows that it has locked. With `idle_in_transaction_session_timeout`, [a setting](/docs/sql#settings), such a transaction ends after some time, and its locks are free again. `idle_session_timeout` does the same for a session outside of a transaction, which would otherwise keep one of the 100 places for clients. Both are off unless a client sets them.
 
@@ -503,7 +505,7 @@ HikariCP, the pool of Spring Boot, closes a connection after each error with the
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statements at work have ended, and sometimes a few that came later. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
 | `COPY`, `LISTEN` and `NOTIFY` | Not yet |
-| Passwords and TLS | Not yet. A driver that insists on TLS can't connect |
+| Passwords and TLS | Optional SCRAM-SHA-256 on loopback. A driver that insists on TLS can't connect |
 | Replication | No |
 
 A message can have 64 MiB. A connection can keep 1000 prepared statements and 1000 portals with a name, and one of each without. Once their texts and parameters have more than 64 MiB together, it takes no other one of 64 KiB or more until some are closed. The rows of a portal that the client hasn't fetched yet stay in memory beside that, until the portal is closed or the transaction ends.

@@ -179,7 +179,7 @@ fn escape(bytes: &[u8]) -> Result<String, Error> {
 
 const DIGITS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     let mut text = String::new();
     for line in bytes.chunks(57) {
         for three in line.chunks(3) {
@@ -196,7 +196,7 @@ fn base64(bytes: &[u8]) -> String {
     text
 }
 
-fn from_base64(text: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn from_base64(text: &str) -> Result<Vec<u8>, Error> {
     let (mut bytes, mut bits, mut place, mut count) = (Vec::new(), 0, 0, 3);
     for sign in text.chars().filter(|sign| !matches!(sign, ' ' | '\n' | '\t' | '\r')) {
         let digit = match DIGITS.find(sign) {

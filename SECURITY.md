@@ -1,8 +1,22 @@
 # Security
 
-LemmaDB is a research preview. Nobody has audited it, no version is supported yet, and only `main` gets fixes. The
-server has no passwords and no TLS, so it listens on your own machine only, unless you ask for more with `--anyone`.
-Don't put it on a network, and don't keep data in it that you can't lose.
+LemmaDB is a research preview. Nobody has audited it, no version is supported yet, and only `main` gets fixes. Don't
+put it on a network, and don't keep data in it that you can't lose.
+
+## Local passwords
+
+`lemmadb serve shop --password-file users` reads one `user:password` per line at startup. Use a different printable
+ASCII password for each user. Spaces count. The server refuses non-ASCII passwords because drivers can change them
+during SASLprep. The file contains the passwords in plain text. Keep it outside the database folder, readable only
+by the server's account (`chmod 600 users`). Restart the server to pick up changes.
+
+SCRAM-SHA-256 checks the password before the client can open a database or learn its name. The password stays off
+the wire. The server keeps a salt and two keys per user. Protect these too, since someone with the keys can try
+passwords offline. Every user who gets in can read and change all databases. There is no TLS or channel binding.
+Queries and results travel in plain text. The server accepts a password file only on a loopback address.
+
+Without the file, anyone who can connect can read and change everything. Use `--anyone` only for a container
+whose published port is limited to this machine. The shell reads the files directly and never asks for a password.
 
 ## Report a problem
 
@@ -19,7 +33,7 @@ vulnerability**, or write to hello@lemmadb.com. Say what you did, what happened,
 
 What doesn't count, because it is known:
 
-- There are no passwords, roles, permissions or encryption.
+- There are no roles, permissions or encryption.
 - Whoever can write to a database's folder can change what is in it. The checksums find accidents, and not
   somebody who computes new ones.
 - A large query can use up the memory. It can also take long, and everybody else waits until it has ended. There is no

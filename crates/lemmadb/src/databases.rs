@@ -131,8 +131,16 @@ impl Databases {
     /// Serves each connection on a thread of its own, until the listener is gone. Each client reaches the database that
     /// it names.
     pub fn serve(self, listener: TcpListener) -> io::Result<()> {
+        self.serve_with_passwords(listener, None)
+    }
+
+    /// Check a password before looking up any database when a file was supplied.
+    pub fn serve_with_passwords(self, listener: TcpListener, passwords: Option<wire::Passwords>) -> io::Result<()> {
+        if passwords.is_some() && !listener.local_addr()?.ip().is_loopback() {
+            return Err(io::Error::other("password authentication requires a loopback address"));
+        }
         let all = Arc::new(self);
-        wire::serve_with(Arc::new(move |login, socket| all.connect(login, socket)), listener)
+        wire::serve_with(Arc::new(move |login, socket| all.connect(login, socket)), listener, passwords)
     }
 
     fn names(&self) -> MutexGuard<'_, Names> {

@@ -56,8 +56,8 @@ psql postgresql://postgres@127.0.0.1:5432/lemmadb
 ```
 
 If a PostgreSQL has that port already, [take another](docs/run.md#psql-and-drivers). Without Docker, start the server with
-`lemmadb serve my-data`, and `psql` in another window. There are no passwords yet. So `127.0.0.1:` before the port keeps the
-server to your own machine, and `--anyone` lets your machine into the container.
+`lemmadb serve my-data`, and `psql` in another window. To require a password on a local server, add
+[`--password-file users`](SECURITY.md#local-passwords). The Docker example allows anyone on this machine to connect.
 
 Programs connect with a driver for PostgreSQL. Four are tested with each change: `psycopg` 3, `node-postgres`, `pgx` and
 `tokio-postgres`. [Connect](https://lemmadb.com/docs/connect) says what works through them, and what other tools need.
@@ -68,7 +68,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, and arrays of each of them |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
-| **Not yet** | Foreign keys, some window functions, `SERIALIZABLE`, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), passwords and TLS |
+| **Not yet** | Foreign keys, some window functions, `SERIALIZABLE`, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), roles and TLS |
 
 Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
