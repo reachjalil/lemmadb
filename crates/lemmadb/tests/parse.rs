@@ -527,7 +527,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SET a.b FROM CURRENT", 8, "FROM CURRENT"),
         ("SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", 10, "SET LOCAL SESSION CHARACTERISTICS"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
-        ("SELECT a FROM t FOR UPDATE", 16, "FOR UPDATE"),
+        ("SELECT a FROM t FOR SHARE", 16, "FOR SHARE"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
@@ -965,6 +965,7 @@ impl Random {
             order: self.some(0, |random| random.order(2)),
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),
+            for_update: false,
             counts: false,
             locks: false,
         }

@@ -523,7 +523,13 @@ impl Parser<'_> {
 
     fn statement(&mut self) -> Parsed<Statement> {
         if self.is("(|select|values") {
-            return self.whole_query().map(Statement::Select);
+            let mut select = self.whole_query()?;
+            if self.eat("for update") {
+                self.without("nowait|skip locked|of")?;
+                self.limits(&mut select)?;
+                self.locking(&mut select)?;
+            }
+            return Ok(Statement::Select(select));
         }
         if let Some((text, tag)) = NOTHING.iter().find(|(text, _)| self.eat(text)) {
             return Ok(Statement::Nothing(text, tag));
@@ -785,6 +791,26 @@ impl Parser<'_> {
             return self.refuse(&format!("EXPLAIN {}", what.to_uppercase()));
         }
         self.query_or_change().map(Statement::Explain)
+    }
+
+    /// Only a statement can lock rows. A query inside another statement leaves the clause for `unexpected`.
+    fn locking(&self, select: &mut Select) -> Parsed<()> {
+        let [join] = &select.from[..] else { return self.refuse("FOR UPDATE without a single table") };
+        if !matches!(join.source.from, From::Table(_)) || !select.with.queries.is_empty() {
+            return self.refuse("FOR UPDATE without a single table");
+        }
+        let mut nested = false;
+        select.each(&mut |part| {
+            if let Part::Expr(expr) = part {
+                nested |=
+                    matches!(expr.node, Node::Query(_) | Node::Exists(_) | Node::InQuery(..) | Node::ArrayQuery(_));
+            }
+        });
+        if nested {
+            return self.refuse("FOR UPDATE with a subquery");
+        }
+        select.for_update = true;
+        Ok(())
     }
 
     /// The query that a statement is about, or that gives its rows

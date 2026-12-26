@@ -3204,3 +3204,58 @@ fn a_large_json_keeps_to_the_limits() {
     let pretty = error(&mut me, "SELECT jsonb_pretty(deep) FROM large");
     assert_eq!(pretty, "54000 an expression can't make a text of more than 64 MiB in LemmaDB");
 }
+
+#[test]
+fn for_update_rechecks_the_original_rows_after_waiting() {
+    for (change, expected) in [
+        ("UPDATE account SET balance = 90 WHERE id = 1", "90"),
+        ("UPDATE account SET balance = 0 WHERE id = 1", "100"),
+        ("DELETE FROM account WHERE id = 1", "100"),
+    ] {
+        let db = fresh();
+        let (mut me, mut other) = accounts(&db);
+        run(&mut me, "BEGIN");
+        run(&mut me, change);
+        let sql = "SELECT balance FROM account WHERE balance > 0 ORDER BY id LIMIT 1 FOR UPDATE";
+        let done = work_waits(
+            other.cancel_token(),
+            || other.run(sql).map(|a| a[0].text(0, 0).unwrap()),
+            || {
+                run(&mut me, "INSERT INTO account VALUES (0, 5); COMMIT");
+            },
+        );
+        assert_eq!(done, Ok(expected.to_string()));
+    }
+}
+
+#[test]
+fn for_update_keeps_only_locks_before_the_savepoint() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; SELECT * FROM account WHERE id = 1 FOR UPDATE; SAVEPOINT s");
+    run(&mut me, "SELECT * FROM account ORDER BY id FOR UPDATE");
+    assert_eq!(rows(&mut other, BALANCES), "100\n100");
+    let done = waits(&mut other, "UPDATE account SET balance = 0 WHERE id = 2", || {
+        run(&mut me, "ROLLBACK TO s");
+    });
+    assert_eq!(done, Ok("UPDATE 1".to_string()));
+    let done = waits(&mut other, "DELETE FROM account WHERE id = 1", || {
+        run(&mut me, "ROLLBACK");
+    });
+    assert_eq!(done, Ok("DELETE 1".to_string()));
+}
+
+#[test]
+fn for_update_refuses_a_row_changed_since_the_snapshot() {
+    for change in ["DELETE FROM account", "UPDATE account SET balance = 0"] {
+        let db = fresh();
+        let (mut me, mut other) = accounts(&db);
+        run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account");
+        run(&mut other, "BEGIN");
+        run(&mut other, change);
+        let done = waits(&mut me, "SELECT * FROM account FOR UPDATE", || {
+            run(&mut other, "COMMIT");
+        });
+        assert_eq!(done, Err("40001 could not serialize access due to concurrent update".to_string()));
+    }
+}

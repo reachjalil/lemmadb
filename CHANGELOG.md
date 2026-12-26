@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- `SELECT ... FOR UPDATE` locks rows of one table until the transaction ends. Rolling back to a savepoint releases
+  locks taken since that savepoint. Joins, views and subqueries with row locks are still refused.
+
 - **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
   `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.
   And `\d city` shows the columns, indexes and checks of a table, word for word as with PostgreSQL 18.

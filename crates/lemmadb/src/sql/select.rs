@@ -58,6 +58,7 @@ pub const MOST_COLUMNS: usize = 1664;
 #[derive(Default)]
 pub struct Query {
     pub columns: Vec<Column>,
+    pub for_update: bool,
     distinct: bool,
     pub inputs: Vec<Input>,
     pub conditions: Vec<Condition>,
@@ -398,6 +399,21 @@ pub fn is_behind(exp: &Exp, first: usize) -> bool {
 /// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
 /// can stay `open`, since it gets its type there.
 pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<Typed>), Error> {
+    if select.for_update {
+        let super::ast::From::Table(name) = &select.from[0].source.from else {
+            return Err(Error::unsupported("FOR UPDATE without a single table"));
+        };
+        if work.plan.borrow().is_some()
+            || super::system::system(name).is_some()
+            || name.text == super::catalog::SCHEMA_NAME
+        {
+            return Err(Error::unsupported("FOR UPDATE here").at(name.at));
+        }
+        if work.claim(work.sought(name), false)?.is_empty() {
+            work.table(name)?;
+            return Err(Error::unsupported("FOR UPDATE on this relation").at(name.at));
+        }
+    }
     let known = work.context.with.len();
     work.name_queries(&select.with)?;
     let Tables { sources, mut inputs, conditions: mut all, .. } = Tables::of(work, &select.from)?;
@@ -462,6 +478,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         if work.plan.borrow().is_some() { [group_lines(select), sort_lines(&entries)] } else { Default::default() };
     let mut query = Query {
         columns,
+        for_update: select.for_update,
         distinct: select.distinct,
         items: outputs.into_iter().map(|(_, it)| it.exp).collect(),
         conditions: all,
@@ -483,9 +500,31 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         keys.iter_mut().chain(aggregates.iter_mut().flat_map(|it| &mut it.args)).for_each(plain);
         query.groups = Some(Groups { keys, kinds, aggregates });
     }
+    if select.for_update {
+        check_locking(select, &query)?;
+    }
     query.items.iter_mut().chain(&mut query.having).for_each(plain);
     work.context.with.truncate(known);
     Ok((query, values))
+}
+
+fn check_locking(select: &Select, query: &Query) -> Result<(), Error> {
+    let reason = if select.distinct || !select.distinct_on.is_empty() {
+        "DISTINCT clause"
+    } else if !select.group.is_empty() {
+        "GROUP BY clause"
+    } else if select.having.is_some() {
+        "HAVING clause"
+    } else if query.groups.is_some() {
+        "aggregate functions"
+    } else {
+        if !matches!(&query.inputs[..], [Input { from: Reads::Table(_), .. }]) || query.has(&is_random) {
+            let super::ast::From::Table(name) = &select.from[0].source.from else { unreachable!() };
+            return Err(Error::unsupported("FOR UPDATE on this source or expression").at(name.at));
+        }
+        return Ok(());
+    };
+    Err(Error::new("0A000", format!("FOR UPDATE is not allowed with {reason}")))
 }
 
 /// Refuses values that can't be equal to each other.
@@ -2081,6 +2120,52 @@ impl Work<'_> {
     pub fn keeps(&self, rows: &[Row], before: usize) -> Result<(), Error> {
         let bytes: usize = rows.iter().map(|row| bytes_of(row)).sum();
         self.makes(bytes.saturating_sub(self.queries.made.get() - before))
+    }
+
+    /// OFFSET consumes locked rows too, but a row that no longer matches does not count.
+    pub fn locked_rows(&mut self, query: &Query) -> Result<Vec<Row>, Error> {
+        let [input] = &query.inputs[..] else { unreachable!() };
+        let Reads::Table(table) = &input.from else { unreachable!() };
+        let mut offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
+        let limit = count(&query.limit, "2201W", "LIMIT", self)?.unwrap_or(usize::MAX);
+        let mut rows = Vec::new();
+        if limit == 0 {
+            return Ok(rows);
+        }
+        let conditions = query.conditions.iter().collect::<Vec<_>>();
+        let found = self.fetch(table, &input.label, &conditions, 0, usize::MAX)?;
+        let found = self.lock_order(query, found)?;
+        for (id, row) in found {
+            let Some(row) = self.lock_selected(table, id, row, &query.conditions)? else { continue };
+            if offset > 0 {
+                offset -= 1;
+                continue;
+            }
+            rows.push(self.values(&row, &query.items[..query.columns.len()])?);
+            if rows.len() == limit {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
+    fn lock_order(&self, query: &Query, mut found: Vec<(u64, Row)>) -> Result<Vec<(u64, Row)>, Error> {
+        // The order belongs to the snapshot, even when a wait changes the value of a key.
+        for &(at, descending) in query.order.iter().rev() {
+            let mut keyed = Vec::with_capacity(found.len());
+            for (id, row) in found {
+                self.limits.check()?;
+                let key = query.items[at].eval(&row, self)?;
+                self.makes(bytes(&key))?;
+                keyed.push((key, (id, row)));
+            }
+            sort(&mut keyed, |(a, _), (b, _)| {
+                let order = compare(a, b).cmp(&1);
+                if descending { order.reverse() } else { order }
+            });
+            found = keyed.into_iter().map(|(_, pair)| pair).collect();
+        }
+        Ok(found)
     }
 
     /// Runs a query, and gives the rows of its answer.

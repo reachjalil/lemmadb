@@ -457,6 +457,7 @@ pub struct Select {
     pub order: Vec<Order>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
+    pub for_update: bool,
     /// Whether a sequence counts for it, so that it can't only read. This is known of a whole statement.
     pub counts: bool,
     /// Whether it takes advisory locks or gives them back, which is known in the same way

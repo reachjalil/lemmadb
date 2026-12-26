@@ -376,6 +376,20 @@ COMMIT;
 
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
+## Row locks
+
+In the unreleased version, `SELECT … FOR UPDATE` locks rows of one table. Other transactions can still read them. An `UPDATE`, a `DELETE` or another `SELECT … FOR UPDATE` on the same row waits until you commit or roll back. Rolling back to a savepoint releases only the locks taken since then.
+
+```sql run
+BEGIN;
+SELECT id, name FROM city WHERE name = 'Oslo' FOR UPDATE;
+ROLLBACK;
+```
+
+Under `READ COMMITTED`, if the other transaction changes the row while you wait, LemmaDB checks the new row against your `WHERE` clause. A row that no longer matches stays locked but drops out of the answer. Under `REPEATABLE READ`, a change since your snapshot gives `40001`. Start the transaction again.
+
+`ORDER BY` sorts before locking. `OFFSET` locks the rows it skips, and `LIMIT` stops locking once it has enough rows. LemmaDB refuses row locks with joins, views, subqueries and aggregates.
+
 ## Advisory locks
 
 An advisory lock is only a number. What it stands for is up to the programs that use it, so two of them can agree not to do the same thing at once. Most tools that change a schema take one before they begin.
@@ -899,7 +913,7 @@ Each of these is refused by name:
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT rank() OVER (ORDER BY id) FROM city` | Count in your program |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
-| `SELECT * FROM city FOR UPDATE` | `UPDATE` the row, which locks it. `FOR SHARE`, `FOR NO KEY UPDATE` and `SKIP LOCKED` are missing too |
+| `SELECT * FROM city JOIN country ON city.country = country.code FOR UPDATE` | Lock rows of [one table](#row-locks) at a time |
 | `LOCK TABLE city` | `SELECT pg_advisory_xact_lock(1)`, at the beginning of each transaction that needs the table for itself. This [lock](#advisory-locks) lasts until the transaction ends, and only stops those that ask for the same number |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)`. The same goes for `DELETE FROM city USING country` |
 | `UPDATE city SET (name, people) = ('Rome', 1)` | `SET name = 'Rome', people = 1` |

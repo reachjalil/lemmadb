@@ -303,7 +303,7 @@ Later on the same day, all of these ran again in the same versions, with LemmaDB
 | Kysely | `with()`, `jsonArrayFrom()` and `jsonObjectFrom()` | `Migrator`, kysely-codegen, and `in` with a `refTuple()` |
 | MikroORM | | Making and changing tables, and a flush that changes several rows whose key has two columns |
 
-Row locks such as `forUpdate()` are still refused. `postgres.js` 3 works without `fetch_types: false` now. With that setting, a list as a parameter fails on PostgreSQL 18 too.
+In 0.3.0, `forUpdate()` was refused. The unreleased version accepts [`SELECT … FOR UPDATE` on one table](/docs/sql#row-locks). `postgres.js` 3 works without `fetch_types: false` now. With that setting, a list as a parameter fails on PostgreSQL 18 too.
 
 ### Python
 

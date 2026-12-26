@@ -1,0 +1,53 @@
+CREATE TABLE jobs (id int PRIMARY KEY, n int);
+INSERT INTO jobs VALUES (1, 10), (2, 20), (3, 30);
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SELECT * FROM jobs WHERE id = 2 FOR UPDATE;
+ id | n  
+----+----
+  2 | 20
+(1 row)
+
+SAVEPOINT s;
+SELECT n + 1 AS next_n FROM jobs WHERE n > 10 ORDER BY id DESC LIMIT 1 FOR UPDATE;
+ next_n 
+--------
+     31
+(1 row)
+
+UPDATE jobs SET n = 0 WHERE id = 3;
+ROLLBACK TO s;
+SELECT * FROM jobs ORDER BY id OFFSET 1 FOR UPDATE;
+ id | n  
+----+----
+  2 | 20
+  3 | 30
+(2 rows)
+
+ROLLBACK;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT j.id FROM jobs j WHERE n < 0 FOR UPDATE;
+ id 
+----
+(0 rows)
+
+SELECT * FROM jobs ORDER BY id FOR UPDATE;
+ id | n  
+----+----
+  1 | 10
+  2 | 20
+  3 | 30
+(3 rows)
+
+COMMIT;
+SELECT DISTINCT n FROM jobs FOR UPDATE;
+ERROR:  0A000: FOR UPDATE is not allowed with DISTINCT clause
+SELECT n FROM jobs GROUP BY n FOR UPDATE;
+ERROR:  0A000: FOR UPDATE is not allowed with GROUP BY clause
+SELECT count(*) FROM jobs FOR UPDATE;
+ERROR:  0A000: FOR UPDATE is not allowed with aggregate functions
+SELECT count(*) FROM jobs HAVING count(*) > 1 FOR UPDATE;
+ERROR:  0A000: FOR UPDATE is not allowed with HAVING clause
+BEGIN READ ONLY;
+SELECT * FROM jobs FOR UPDATE;
+ERROR:  25006: cannot execute SELECT FOR UPDATE in a read-only transaction
+ROLLBACK;

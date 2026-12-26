@@ -987,7 +987,7 @@ pub(crate) fn no_statement(name: &str) -> Error {
 /// Whether a statement can share the engine with others. EXPLAIN of a write waits for its table as the write does.
 fn only_reads(statement: &Statement) -> bool {
     match statement {
-        Statement::Select(select) => !select.counts,
+        Statement::Select(select) => !select.counts && !select.for_update,
         Statement::Explain(explained) => only_reads(explained),
         _ => false,
     }
@@ -996,7 +996,9 @@ fn only_reads(statement: &Statement) -> bool {
 /// Whether a transaction can go on after this. A query that LemmaDB refuses has changed nothing, and `refused` says
 /// what becomes of the transaction then.
 fn is_whole_after<T>(statement: &Statement, outcome: &Result<T, Error>) -> bool {
-    outcome.as_ref().err().is_none_or(|error| error.code == "0A000" && matches!(statement, Statement::Select(_)))
+    outcome.as_ref().err().is_none_or(|error| {
+        error.code == "0A000" && matches!(statement, Statement::Select(select) if !select.for_update)
+    })
 }
 
 /// An answer that is only a tag, and perhaps a notice

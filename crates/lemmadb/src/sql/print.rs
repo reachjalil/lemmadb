@@ -398,7 +398,11 @@ impl Display for Select {
             self.fmt_one(out)?;
         }
         out.write_str(&clause_of("ORDER BY", &self.order))?;
-        write!(out, "{}{}", clause("LIMIT", &self.limit), clause("OFFSET", &self.offset))
+        write!(out, "{}{}", clause("LIMIT", &self.limit), clause("OFFSET", &self.offset))?;
+        if self.for_update {
+            out.write_str(" FOR UPDATE")?;
+        }
+        Ok(())
     }
 }
 

@@ -120,7 +120,7 @@
       "area": "locks",
       "label": "proved-design",
       "says": "Two open transactions never hold locks on one row that conflict, and no lock on a row outlives its transaction.",
-      "means": "In any state that calls can reach. Whoever has to wait for a lock on a row waits for an open transaction whose lock is in the way, and whoever doesn't has nobody in the way. The four modes conflict as in the table of PostgreSQL's documentation, which we have copied by hand. Every UPDATE and DELETE takes such a lock, and so does ON CONFLICT DO UPDATE, also for a row that it leaves as it is. No SELECT asks for one yet, so there is no SELECT .. FOR UPDATE.",
+      "means": "In any state that calls can reach. Whoever has to wait for a lock on a row waits for an open transaction whose lock is in the way, and whoever doesn't has nobody in the way. The four modes conflict as in the table of PostgreSQL's documentation, which we have copied by hand. Every UPDATE and DELETE takes such a lock, and so does ON CONFLICT DO UPDATE, also for a row that it leaves as it is.",
       "theorems": [
         {"name": "one_holder", "file": "engine/lemma_core/specs/Lemmas/Locked.antt"},
         {"name": "waits_for", "file": "engine/lemma_core/specs/Lemmas/Locked.antt"},
@@ -1063,7 +1063,7 @@
       "id": "sql-serializable",
       "area": "sql",
       "label": "missing",
-      "says": "SERIALIZABLE is refused, and so are FOR UPDATE and LOCK TABLE.",
+      "says": "SERIALIZABLE and LOCK TABLE are refused.",
       "means": "The engine compares what transactions write and not what they read, so REPEATABLE READ allows write skew; a program that can't have that has to let both transactions change the same row.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]

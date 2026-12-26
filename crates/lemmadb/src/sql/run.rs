@@ -279,6 +279,7 @@ impl Ready<'_> {
             Ready::Insert(_) => Some("INSERT"),
             Ready::Change(change) => Some(if change.set.is_some() { "UPDATE" } else { "DELETE" }),
             Ready::CreateTableAs(..) => Some("CREATE TABLE AS"),
+            Ready::Query(query) if query.for_update => Some("SELECT FOR UPDATE"),
             Ready::Query(_) | Ready::Explain(..) | Ready::Other(_) => None,
         }
     }
@@ -960,7 +961,7 @@ impl<'a> Work<'a> {
     fn answer_to(&mut self, ready: &Ready) -> Result<Answer, Error> {
         match ready {
             Ready::Query(query) => {
-                let rows = self.query(query)?;
+                let rows = if query.for_update { self.locked_rows(query)? } else { self.query(query)? };
                 Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
             }
             Ready::Insert(insert) => self.insert(insert),
@@ -1337,6 +1338,32 @@ impl<'a> Work<'a> {
                 other => self.wait_or_fail(other, table, &new, Some(id), before)?,
             }
         }
+    }
+
+    /// Lock before testing the new version. A row that no longer matches still stays locked.
+    pub fn lock_selected(
+        &mut self,
+        table: &Table,
+        id: u64,
+        row: Row,
+        conditions: &[Condition],
+    ) -> Result<Option<Row>, Error> {
+        let xid = self.transaction.xid;
+        self.since = None;
+        loop {
+            self.limits.check()?;
+            match self.turn.db().lock(xid, table.number, id, RowMode::Update, true) {
+                Outcome::Done => break,
+                Outcome::Missing => return Ok(None),
+                Outcome::Blocked(holder) => self.wait(holder)?,
+                other => return Err(failure(other)),
+            }
+        }
+        if !self.waited || self.transaction.repeatable {
+            return Ok(Some(row));
+        }
+        let Some(now) = self.turn.db().get(xid, table.number, id) else { return Ok(None) };
+        Ok(passes(conditions, &now, self)?.then_some(now))
     }
 
     /// Locks a row until the end of the transaction, also if that then leaves it as it is. `false` means that the row can

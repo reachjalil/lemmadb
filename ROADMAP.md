@@ -23,8 +23,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **A proof that nobody hears of a commit before it is flushed.** That step is plain Rust today, so tests are all that
   stands behind it. It has to be written in Rattle, with a contract that says what a file and a flush are. A small
   model of both is there already, with a proof that it's enough to wait for the flush.
-- **Foreign keys and `SELECT .. FOR UPDATE`.** The engine has the locks on rows that both need, with theorems about them.
-  No SELECT asks for one yet.
+- **Foreign keys.** The engine has the row locks they need.
 - **What frameworks and their tools ask for most**: window functions, enums and the rest of the catalog.
   [A record](proofs/results/corpus.json) names many more.
 - **Less work for each statement.** A prepared statement is bound to its tables anew each time that it runs, which is
