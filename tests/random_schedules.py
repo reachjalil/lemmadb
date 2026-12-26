@@ -69,6 +69,11 @@ class Undetermined(Exception):
 
 def reading(rng, k):
     x = rng.choice([15, 25, 35])
+    if rng.random() < 0.4:
+        mode = rng.choice(["UPDATE", "NO KEY UPDATE", "SHARE", "KEY SHARE"])
+        wait = rng.choice(["", "", " NOWAIT", " SKIP LOCKED"])
+        query = rng.choice([f"WHERE id = {k}", f"WHERE v > {x} ORDER BY id LIMIT 1"])
+        return f"SELECT id, v FROM t AS job {query} FOR {mode} OF job{wait}"
     return rng.choice(["SELECT * FROM t ORDER BY id", "SELECT count(*), sum(v) FROM t",
                        f"SELECT v FROM t WHERE id = {k}", f"SELECT id FROM t WHERE v > {x} ORDER BY id"])
 

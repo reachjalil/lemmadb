@@ -388,6 +388,8 @@ ROLLBACK;
 
 Under `READ COMMITTED`, if the other transaction changes the row while you wait, LemmaDB checks the new row against your `WHERE` clause. A row that no longer matches stays locked but drops out of the answer. Under `REPEATABLE READ`, a change since your snapshot gives `40001`. Start the transaction again.
 
+The other three modes let more transactions work on the same row. `FOR NO KEY UPDATE` allows `FOR KEY SHARE`. `FOR SHARE` allows both kinds of share lock but blocks updates and deletes. `FOR KEY SHARE` allows updates that keep the keys unchanged, but blocks key changes and deletes.
+
 When another transaction holds a conflicting row lock, `NOWAIT` gives `55P03` immediately. `SKIP LOCKED` leaves that row out and keeps looking. To name the table, write `FOR UPDATE OF city`. If you gave it an alias, use the alias instead.
 
 `ORDER BY` sorts before locking. `OFFSET` locks the rows it skips, and `LIMIT` stops locking once it has enough rows. LemmaDB refuses row locks with joins, views, subqueries and aggregates.

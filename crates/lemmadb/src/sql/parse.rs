@@ -524,7 +524,7 @@ impl Parser<'_> {
     fn statement(&mut self) -> Parsed<Statement> {
         if self.is("(|select|values") {
             let mut select = self.whole_query()?;
-            if self.eat("for update") {
+            if self.eat("for") {
                 self.locking(&mut select)?;
             }
             return Ok(Statement::Select(select));
@@ -791,15 +791,33 @@ impl Parser<'_> {
         self.query_or_change().map(Statement::Explain)
     }
 
+    fn row_mode(&mut self) -> Parsed<RowMode> {
+        if self.eat("update") {
+            Ok(RowMode::Update)
+        } else if self.eat("no key update") {
+            Ok(RowMode::NoKeyUpdate)
+        } else if self.eat("share") {
+            Ok(RowMode::Share)
+        } else if self.eat("key share") {
+            Ok(RowMode::KeyShare)
+        } else {
+            self.refuse("this FOR clause")
+        }
+    }
+
     /// Only a statement can lock rows. A query inside another statement leaves the clause for `unexpected`.
     fn locking(&mut self, select: &mut Select) -> Parsed<()> {
+        let mode = self.row_mode()?;
+        let clause = lock_clause(mode);
         let of = if self.eat("of") {
             let name = self.name()?;
             if self.is(".") {
-                return stop(Error::new("42601", "FOR UPDATE must specify unqualified relation names").at(name.at));
+                return stop(
+                    Error::new("42601", format!("{clause} must specify unqualified relation names")).at(name.at),
+                );
             }
             if self.is(",") {
-                return self.refuse("FOR UPDATE OF several tables");
+                return self.refuse(&format!("{clause} OF several tables"));
             }
             Some(name)
         } else {
@@ -813,9 +831,9 @@ impl Parser<'_> {
             LockWait::Wait
         };
         self.limits(select)?;
-        let [join] = &select.from[..] else { return self.refuse("FOR UPDATE without a single table") };
-        if !matches!(join.source.from, From::Table(_)) || !select.with.queries.is_empty() {
-            return self.refuse("FOR UPDATE without a single table");
+        let single = matches!(&select.from[..], [join] if matches!(join.source.from, From::Table(_)));
+        if !single || !select.with.queries.is_empty() {
+            return self.refuse(&format!("{clause} without a single table"));
         }
         let mut nested = false;
         select.each(&mut |part| {
@@ -825,9 +843,9 @@ impl Parser<'_> {
             }
         });
         if nested {
-            return self.refuse("FOR UPDATE with a subquery");
+            return self.refuse(&format!("{clause} with a subquery"));
         }
-        select.locking = Some(Locking { of, wait });
+        select.locking = Some(Locking { mode, of, wait });
         Ok(())
     }
 

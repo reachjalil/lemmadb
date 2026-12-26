@@ -4,7 +4,7 @@
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
 use super::arrays::gather;
-use super::ast::{Binary, Expr, Item, LockWait, Name, Node, Order, Select, SetKind};
+use super::ast::{Binary, Expr, Item, Locking, Name, Node, Order, Select, SetKind, lock_clause};
 use super::bind::rows::Calls;
 use super::bind::{
     Aggregate, Binder, EQUALITY, RECURSION, Source, Total, Typed, check_compared, float, plain, sort_keys, start,
@@ -58,7 +58,7 @@ pub const MOST_COLUMNS: usize = 1664;
 #[derive(Default)]
 pub struct Query {
     pub columns: Vec<Column>,
-    pub locking: Option<LockWait>,
+    pub locking: Option<Locking>,
     distinct: bool,
     pub inputs: Vec<Input>,
     pub conditions: Vec<Condition>,
@@ -399,19 +399,20 @@ pub fn is_behind(exp: &Exp, first: usize) -> bool {
 /// The query, and what each column of its rows is for whoever takes them. If those are an INSERT or a UNION, a literal
 /// can stay `open`, since it gets its type there.
 pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<Typed>), Error> {
-    if select.locking.is_some() {
+    if let Some(lock) = &select.locking {
+        let clause = lock_clause(lock.mode);
         let super::ast::From::Table(name) = &select.from[0].source.from else {
-            return Err(Error::unsupported("FOR UPDATE without a single table"));
+            return Err(Error::unsupported(format!("{clause} without a single table")));
         };
         if work.plan.borrow().is_some()
             || super::system::system(name).is_some()
             || name.text == super::catalog::SCHEMA_NAME
         {
-            return Err(Error::unsupported("FOR UPDATE here").at(name.at));
+            return Err(Error::unsupported(format!("{clause} here")).at(name.at));
         }
         if work.claim(work.sought(name), false)?.is_empty() {
             work.table(name)?;
-            return Err(Error::unsupported("FOR UPDATE on this relation").at(name.at));
+            return Err(Error::unsupported(format!("{clause} on this relation")).at(name.at));
         }
     }
     let known = work.context.with.len();
@@ -478,7 +479,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         if work.plan.borrow().is_some() { [group_lines(select), sort_lines(&entries)] } else { Default::default() };
     let mut query = Query {
         columns,
-        locking: select.locking.as_ref().map(|lock| lock.wait),
+        locking: select.locking.clone(),
         distinct: select.distinct,
         items: outputs.into_iter().map(|(_, it)| it.exp).collect(),
         conditions: all,
@@ -501,11 +502,12 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         query.groups = Some(Groups { keys, kinds, aggregates });
     }
     if let Some(lock) = &select.locking {
-        check_locking(select, &query)?;
+        let clause = lock_clause(lock.mode);
+        check_locking(select, &query, clause)?;
         if let Some(of) = &lock.of
             && of.text != sources[0].name
         {
-            let message = format!("relation \"{}\" in FOR UPDATE clause not found in FROM clause", of.text);
+            let message = format!("relation \"{}\" in {clause} clause not found in FROM clause", of.text);
             return Err(Error::new("42P01", message).at(of.at));
         }
     }
@@ -514,7 +516,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     Ok((query, values))
 }
 
-fn check_locking(select: &Select, query: &Query) -> Result<(), Error> {
+fn check_locking(select: &Select, query: &Query, clause: &str) -> Result<(), Error> {
     let reason = if select.distinct || !select.distinct_on.is_empty() {
         "DISTINCT clause"
     } else if !select.group.is_empty() {
@@ -526,11 +528,11 @@ fn check_locking(select: &Select, query: &Query) -> Result<(), Error> {
     } else {
         if !matches!(&query.inputs[..], [Input { from: Reads::Table(_), .. }]) || query.has(&is_random) {
             let super::ast::From::Table(name) = &select.from[0].source.from else { unreachable!() };
-            return Err(Error::unsupported("FOR UPDATE on this source or expression").at(name.at));
+            return Err(Error::unsupported(format!("{clause} on this source or expression")).at(name.at));
         }
         return Ok(());
     };
-    Err(Error::new("0A000", format!("FOR UPDATE is not allowed with {reason}")))
+    Err(Error::new("0A000", format!("{clause} is not allowed with {reason}")))
 }
 
 /// Refuses values that can't be equal to each other.
@@ -2129,7 +2131,7 @@ impl Work<'_> {
     }
 
     /// OFFSET consumes locked rows too, but a row that no longer matches does not count.
-    pub fn locked_rows(&mut self, query: &Query, wait: LockWait) -> Result<Vec<Row>, Error> {
+    pub fn locked_rows(&mut self, query: &Query, lock: &Locking) -> Result<Vec<Row>, Error> {
         let [input] = &query.inputs[..] else { unreachable!() };
         let Reads::Table(table) = &input.from else { unreachable!() };
         let mut offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
@@ -2142,7 +2144,7 @@ impl Work<'_> {
         let found = self.fetch(table, &input.label, &conditions, 0, usize::MAX)?;
         let found = self.lock_order(query, found)?;
         for (id, row) in found {
-            let Some(row) = self.lock_selected(table, id, row, &query.conditions, wait)? else { continue };
+            let Some(row) = self.lock_selected(table, id, row, &query.conditions, lock)? else { continue };
             if offset > 0 {
                 offset -= 1;
                 continue;

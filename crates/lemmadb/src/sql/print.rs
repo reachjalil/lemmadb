@@ -405,7 +405,7 @@ impl Display for Select {
                 LockWait::NoWait => " NOWAIT",
                 LockWait::SkipLocked => " SKIP LOCKED",
             };
-            write!(out, " FOR UPDATE{}{wait}", clause("OF", &lock.of))?;
+            write!(out, " {}{}{wait}", lock_clause(lock.mode), clause("OF", &lock.of))?;
         }
         Ok(())
     }

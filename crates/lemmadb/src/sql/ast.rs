@@ -5,6 +5,7 @@
 
 use super::json;
 use super::types::{Math, Type};
+pub use lemmadb_core::lemma_core::rowlock::RowMode;
 use std::iter;
 
 /// A name, folded to lower case unless it was quoted, and its byte offset in the text
@@ -466,6 +467,7 @@ pub struct Select {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Locking {
+    pub mode: RowMode,
     pub of: Option<Name>,
     pub wait: LockWait,
 }
@@ -475,6 +477,15 @@ pub enum LockWait {
     Wait,
     NoWait,
     SkipLocked,
+}
+
+pub fn lock_clause(mode: RowMode) -> &'static str {
+    match mode {
+        RowMode::Update => "FOR UPDATE",
+        RowMode::NoKeyUpdate => "FOR NO KEY UPDATE",
+        RowMode::Share => "FOR SHARE",
+        RowMode::KeyShare => "FOR KEY SHARE",
+    }
 }
 
 impl Select {

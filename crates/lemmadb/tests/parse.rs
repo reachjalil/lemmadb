@@ -527,7 +527,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SET a.b FROM CURRENT", 8, "FROM CURRENT"),
         ("SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", 10, "SET LOCAL SESSION CHARACTERISTICS"),
         ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
-        ("SELECT a FROM t FOR SHARE", 16, "FOR SHARE"),
+        ("SELECT a FROM t FOR SHARE FOR UPDATE", 26, "FOR UPDATE"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
@@ -1189,5 +1189,20 @@ fn what_is_printed_reads_as_the_same_tree() {
         assert_eq!(again.len(), 1, "seed {seed}\n{sql}");
         assert_eq!(again[0].1, statement, "seed {seed}\n{sql}");
         assert_eq!(again[0].1.to_string(), sql, "seed {seed}");
+    }
+}
+
+#[test]
+fn row_locks_print_as_the_same_query() {
+    for mode in ["UPDATE", "NO KEY UPDATE", "SHARE", "KEY SHARE"] {
+        for of in ["", " OF \"Job\""] {
+            for wait in ["", " NOWAIT", " SKIP LOCKED"] {
+                let sql = format!("SELECT id FROM jobs AS \"Job\" ORDER BY id FOR {mode}{of}{wait} LIMIT 1");
+                let statement = one(&sql);
+                let printed = statement.to_string();
+                assert!(printed.ends_with(&format!("FOR {mode}{of}{wait}")), "{printed}");
+                assert_eq!(one(&printed), statement);
+            }
+        }
     }
 }

@@ -4,7 +4,7 @@
 //! to know, and only then it writes, so it never sees its own changes. If another transaction is in the way
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
-use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, LockWait, Name, Rows, Statement};
+use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, LockWait, Locking, Name, Rows, Statement};
 use super::bind::rows::ALONE;
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
 use super::catalog::{Counter, Dated, Index, Kept, Known, SCHEMA_NAME, Table, number_at, rows_of, write_counters};
@@ -279,8 +279,13 @@ impl Ready<'_> {
             Ready::Insert(_) => Some("INSERT"),
             Ready::Change(change) => Some(if change.set.is_some() { "UPDATE" } else { "DELETE" }),
             Ready::CreateTableAs(..) => Some("CREATE TABLE AS"),
-            Ready::Query(query) if query.locking.is_some() => Some("SELECT FOR UPDATE"),
-            Ready::Query(_) | Ready::Explain(..) | Ready::Other(_) => None,
+            Ready::Query(query) => query.locking.as_ref().map(|lock| match lock.mode {
+                RowMode::Update => "SELECT FOR UPDATE",
+                RowMode::NoKeyUpdate => "SELECT FOR NO KEY UPDATE",
+                RowMode::Share => "SELECT FOR SHARE",
+                RowMode::KeyShare => "SELECT FOR KEY SHARE",
+            }),
+            Ready::Explain(..) | Ready::Other(_) => None,
         }
     }
 
@@ -962,7 +967,7 @@ impl<'a> Work<'a> {
         match ready {
             Ready::Query(query) => {
                 let rows =
-                    if let Some(wait) = query.locking { self.locked_rows(query, wait)? } else { self.query(query)? };
+                    if let Some(lock) = &query.locking { self.locked_rows(query, lock)? } else { self.query(query)? };
                 Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
             }
             Ready::Insert(insert) => self.insert(insert),
@@ -1348,16 +1353,16 @@ impl<'a> Work<'a> {
         id: u64,
         row: Row,
         conditions: &[Condition],
-        wait: LockWait,
+        lock: &Locking,
     ) -> Result<Option<Row>, Error> {
         let xid = self.transaction.xid;
         self.since = None;
         loop {
             self.limits.check()?;
-            match self.turn.db().lock(xid, table.number, id, RowMode::Update, wait == LockWait::Wait) {
+            match self.turn.db().lock(xid, table.number, id, lock.mode, lock.wait == LockWait::Wait) {
                 Outcome::Done => break,
                 Outcome::Missing => return Ok(None),
-                Outcome::Blocked(holder) => match wait {
+                Outcome::Blocked(holder) => match lock.wait {
                     LockWait::Wait => self.wait(holder)?,
                     LockWait::SkipLocked => return Ok(None),
                     LockWait::NoWait => {

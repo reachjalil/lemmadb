@@ -3276,3 +3276,38 @@ fn nowait_names_the_table_and_skipped_rows_do_not_count_toward_the_limit() {
     assert_eq!(rows(&mut other, &format!("{sql} NOWAIT")), "1");
     run(&mut other, "COMMIT");
 }
+
+#[test]
+fn row_locks_conflict_as_in_postgres() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let modes = ["KEY SHARE", "SHARE", "NO KEY UPDATE", "UPDATE"];
+    let busy = "55P03 could not obtain lock on row in relation \"account\"";
+    run(&mut other, "SET lock_timeout = '1s'");
+    for (held, conflicts) in modes.iter().zip(["...X", "..XX", ".XXX", "XXXX"]) {
+        run(&mut me, &format!("BEGIN; SELECT id FROM account WHERE id = 1 FOR {held}"));
+        for (asked, conflict) in modes.iter().zip(conflicts.chars()) {
+            let sql = format!("SELECT id FROM account WHERE id = 1 FOR {asked} NOWAIT");
+            if conflict == 'X' {
+                assert_eq!(error(&mut other, &sql), busy, "{held} and {asked}");
+            } else {
+                assert_eq!(rows(&mut other, &sql), "1", "{held} and {asked}");
+            }
+        }
+        run(&mut me, "ROLLBACK");
+    }
+}
+
+#[test]
+fn key_share_allows_a_change_that_keeps_the_key() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "BEGIN; SELECT * FROM account WHERE id = 1 FOR KEY SHARE");
+    run(&mut other, "SET lock_timeout = '1s'; UPDATE account SET balance = 9 WHERE id = 1");
+    run(&mut me, "SAVEPOINT s; SELECT * FROM account WHERE id = 1 FOR UPDATE; ROLLBACK TO s");
+    run(&mut other, "UPDATE account SET balance = 8 WHERE id = 1");
+    let done = waits(&mut other, "UPDATE account SET id = 3 WHERE id = 1", || {
+        run(&mut me, "COMMIT");
+    });
+    assert_eq!(done, Ok("UPDATE 1".to_string()));
+}
