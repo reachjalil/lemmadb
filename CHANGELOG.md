@@ -12,6 +12,8 @@ of those before it, from 0.1.0 on.
   Joins, views and subqueries with row locks are still refused.
 - `row_number()`, `rank()` and `dense_rank()` number rows within each partition. For example,
   `rank() OVER (PARTITION BY team ORDER BY points DESC)` gives tied scores the same rank.
+- `lag()` and `lead()` read earlier and later rows. `first_value()`, `last_value()` and `nth_value()` read
+  within the window frame. `ntile()` divides a partition into buckets of nearly equal size.
 - **What tools ask the catalog**: `pg_settings`, `pg_roles`, `pg_user`, `pg_sequences`, `pg_extension` and
   `pg_language` are there too, and functions such as `has_table_privilege`. So `\l`, `\du` and `\dp` work in `psql`.
   And `\d city` shows the columns, indexes and checks of a table, word for word as with PostgreSQL 18.

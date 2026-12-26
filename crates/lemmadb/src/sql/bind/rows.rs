@@ -63,12 +63,13 @@ pub const ALONE: &str = "the only row of an INSERT";
 fn misplaced(place: &str) -> Error {
     let message = match place {
         ALONE => return Error::unsupported("a function that gives rows in VALUES").hint("INSERT ... SELECT takes it."),
+        "window functions" => "window function calls cannot contain set-returning function calls",
         INSIDE => "aggregate function calls cannot contain set-returning function calls",
         FROM => "set-returning functions must appear at top level of FROM",
         _ => &format!("set-returning functions are not allowed in {place}"),
     };
     let error = Error::new("0A000", message);
-    if let INSIDE | "CASE" | "COALESCE" = place {
+    if let INSIDE | "window functions" | "CASE" | "COALESCE" = place {
         return error.hint("You might be able to move the set-returning function into a LATERAL FROM item.");
     }
     error
