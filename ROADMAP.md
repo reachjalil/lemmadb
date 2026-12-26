@@ -26,8 +26,8 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 - **Foreign keys.** The engine has the row locks they need.
 - **What frameworks and their tools ask for most**: window functions, enums and the rest of the catalog.
   [A record](proofs/results/corpus.json) names many more.
-- **Less work for each statement.** A prepared statement is bound to its tables anew each time that it runs, which is
-  about half of what it takes to read one row.
+- **Less work for each statement.** Prepared reads can reuse their column and table bindings. Extend this to statements
+  that acquire locks, run subqueries or evaluate functions while binding.
 - **Passwords and TLS**, so that a server can listen to more than its own machine.
 
 [PROMPTS.md](PROMPTS.md) has tasks of this kind for a coding agent.

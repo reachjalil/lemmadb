@@ -3,6 +3,8 @@
 //! The engine reads tables, sorts and adds up, and its choice of an index can't change an answer. Joins, groups and
 //! what it can't say, such as `a + b > 3`, are worked out here. Every step works on whole lists of rows in memory.
 
+pub mod prepared;
+
 use super::arrays::gather;
 use super::ast::{Binary, Expr, Item, Locking, Name, Node, Order, Select, SetKind, lock_clause};
 use super::bind::rows::Calls;

@@ -177,6 +177,7 @@ pub struct Prepared {
     pub columns: Option<Vec<Column>>,
     /// When a definition was changed last before all of this was settled, or `u64::MAX` if not all can see what this has
     seen: u64,
+    cache: Option<Box<select::prepared::Cache>>,
 }
 
 /// Makes the catalog of a new database, or what a crash has left out of it.
@@ -196,12 +197,8 @@ pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
 
 /// What a statement comes with: the values of its parameters, and where it stands among others.
 struct Call<'a> {
-    /// How its literals are read, if that was settled when it was prepared
-    literals: Option<Style>,
-    params: &'a [Type],
+    prepared: Option<&'a Prepared>,
     values: &'a [Value],
-    /// What a prepared statement said about its answer
-    columns: Option<&'a Option<Vec<Column>>>,
     /// Whether it is the only one of its transaction
     is_alone: bool,
     /// Whether a transaction without a BEGIN ends with it
@@ -266,7 +263,7 @@ impl Connection {
         let count = statements.len();
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
-            let call = Call { literals: None, params: &[], values: &[], columns: None, is_alone, is_last };
+            let call = Call { prepared: None, values: &[], is_alone, is_last };
             each(self.step(statement, call).map_err(|error| self.refused(sql, error))?);
         }
         Ok(())
@@ -322,6 +319,7 @@ impl Connection {
 
     fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
         let mut seen = self.store.defined();
+        let mut cache = None;
         self.check_state(Some(&statement))?;
         self.start_clock();
         // As in PostgreSQL, a parameter has no length.
@@ -337,7 +335,10 @@ impl Connection {
             let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), false);
             // As before it runs: it may have waited for its turn, and for longer than it has.
             let ready = work.limits.check().and_then(|()| work.bind(&statement));
-            let columns = ready.map(|ready| ready.columns().map(<[Column]>::to_vec));
+            let columns = ready.map(|ready| {
+                cache = select::prepared::Cache::new(&statement, &work, &ready).map(Box::new);
+                ready.columns().map(<[Column]>::to_vec)
+            });
             let Work { mut turn, context: settled, transaction, known, notices, .. } = work;
             (context, self.known) = (settled, known);
             self.tell(notices);
@@ -359,7 +360,7 @@ impl Connection {
             self.settings.columns(&statement).transpose()?
         };
         context.check_params()?;
-        Ok(Prepared { literals: context.literals, statement, params: context.params, columns, seen })
+        Ok(Prepared { literals: context.literals, statement, params: context.params, columns, seen, cache })
     }
 
     /// Settles a prepared statement again if a table has changed since. So a client hears before its first answer that
@@ -416,9 +417,7 @@ impl Connection {
         self.begin_message();
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
-            let (types, columns) = (&prepared.params[..], Some(&prepared.columns));
-            let call =
-                Call { literals: Some(prepared.literals), params: types, values: params, columns, is_alone, is_last };
+            let call = Call { prepared: Some(prepared), values: params, is_alone, is_last };
             self.step(&prepared.statement, call)
         });
         result.map_err(|error| self.failed(error))
@@ -670,12 +669,11 @@ impl Connection {
             // The protocol can prepare one that would run itself, without end.
             return Err(Error::unsupported("EXECUTE of a statement that is an EXECUTE too").at(name.at));
         }
-        if call.columns.is_some_and(|columns| *columns != prepared.columns) {
+        if call.prepared.is_some_and(|outer| outer.columns != prepared.columns) {
             return Err(other_columns());
         }
         let values = self.arguments(name, args, &prepared.params)?;
-        let (params, columns) = (&prepared.params[..], Some(&prepared.columns));
-        let call = Call { literals: Some(prepared.literals), params, values: &values, columns, ..call };
+        let call = Call { prepared: Some(prepared), values: &values, ..call };
         let answer = self.step(&prepared.statement, call);
         // Its places are in the text that was prepared, and not in this one.
         answer.map_err(|error| Error { at: None, ..error })
@@ -909,16 +907,20 @@ impl Connection {
             turn.rest_on_all();
         }
         let values = Some(call.values.iter().map(copy_value).collect());
-        let mut context = self.context(call.params.to_vec(), values);
-        context.literals = call.literals.unwrap_or(context.literals);
+        let mut context = self.context(call.prepared.map_or_else(Vec::new, |it| it.params.clone()), values);
+        context.literals = call.prepared.map_or(context.literals, |it| it.literals);
         let is_alone = call.is_alone && call.is_last;
         let xid = (!is_lent).then_some(transaction.xid);
         let known = mem::take(&mut self.known);
         let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), is_alone);
         work.locks = Locks::new(self.locks, xid);
         // It may have waited for its turn, and for longer than it has.
-        let answer = work.limits.check().and_then(|()| work.bind(statement)).and_then(|ready| {
-            if call.columns.is_some_and(|columns| columns.as_deref() != ready.columns()) {
+        let answer = work.limits.check().and_then(|()| {
+            let ready = match call.prepared.and_then(|it| it.cache.as_ref()) {
+                Some(cache) => cache.bind(&mut work, statement)?,
+                None => work.bind(statement)?,
+            };
+            if call.prepared.is_some_and(|it| it.columns.as_deref() != ready.columns()) {
                 return Err(other_columns());
             }
             work.run(&ready)
@@ -1052,6 +1054,37 @@ mod tests {
     use crate::{Connection, Database, Error};
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn prepared_reads_reuse_names_but_never_values_or_another_catalog() {
+        use crate::Value;
+        let db = Database::memory();
+        let mut me = db.connect();
+        me.run("CREATE TABLE t (i int PRIMARY KEY, n int); INSERT INTO t VALUES (1, 10), (2, 20)").unwrap();
+        let statement = me.prepare("SELECT n FROM t WHERE i = $1", &[]).unwrap();
+        let read =
+            |me: &mut Connection, n| me.execute_and_sync(&statement, &[Value::Int(n)]).unwrap().text(0, 0).unwrap();
+        let at = db.store.defined();
+        me.known.since(at).clear();
+        assert_eq!(read(&mut me, 1), "10");
+        db.connect().run("UPDATE t SET n = 21 WHERE i = 2").unwrap();
+        assert_eq!(read(&mut me, 2), "21");
+        assert!(me.known.since(at).is_empty(), "a bound query needs no name lookup");
+        for set in ["SET DateStyle = 'ISO, DMY'", "SET TimeZone = '+03'"] {
+            me.run(set).unwrap();
+            assert_eq!(read(&mut me, 1), "10");
+            assert!(me.known.since(at).remove("t").is_some());
+            assert_eq!(read(&mut me, 2), "21");
+            assert!(me.known.since(at).is_empty());
+        }
+        let mut other = Database::memory().connect();
+        other.run("CREATE TABLE t (n int, i int PRIMARY KEY); INSERT INTO t VALUES (30, 1)").unwrap();
+        assert_eq!(read(&mut other, 1), "30");
+        assert_eq!(read(&mut me, 1), "10");
+        db.connect().run("ALTER TABLE t RENAME n TO m").unwrap();
+        let error = me.execute_and_sync(&statement, &[Value::Int(1)]).err().unwrap();
+        assert_eq!((error.code, error.message.as_str()), ("42703", "column \"n\" does not exist"));
+    }
 
     /// A driver prepares a statement and runs it in one go. So while somebody else is at work, it is the preparing
     /// that waits for its turn, and what is canceled then must not run after all.

@@ -1,0 +1,56 @@
+\pset format unaligned
+-- Each execution sees its own parameters, rows, settings and table definitions.
+CREATE TABLE prices (id int PRIMARY KEY, price int);
+INSERT INTO prices VALUES (1, 10), (2, 20);
+PREPARE price AS SELECT price FROM prices WHERE id = $1;
+EXECUTE price(1);
+UPDATE prices SET price = 21 WHERE id = 2;
+EXECUTE price(2);
+EXECUTE price(NULL);
+EXECUTE price('bad');
+SET search_path = pg_catalog;
+EXECUTE price(1);
+RESET search_path;
+EXECUTE price(1);
+BEGIN;
+ALTER TABLE prices RENAME price TO cost;
+EXECUTE price(1);
+ROLLBACK;
+EXECUTE price(1);
+PREPARE whole AS SELECT * FROM prices WHERE id = $1;
+ALTER TABLE prices ADD COLUMN tax int;
+EXECUTE whole(1);
+EXECUTE price(1);
+DROP TABLE prices;
+EXECUTE price(1);
+CREATE TABLE prices (price bigint, id int);
+EXECUTE price(1);
+DROP TABLE prices;
+CREATE TABLE prices (price int, id int);
+INSERT INTO prices VALUES (99, 1);
+EXECUTE price(1);
+PREPARE moment AS SELECT $1::timestamptz AS instant, $2::date AS day;
+SET DateStyle = 'ISO, DMY';
+SET TimeZone = '+03';
+EXECUTE moment('2024-02-01 12:00+00', '02/01/2024');
+SET DateStyle = 'ISO, MDY';
+SET TimeZone = 'UTC';
+EXECUTE moment('2024-02-01 12:00+00', '02/01/2024');
+
+-- Neither join buffers nor subquery answers belong to the plan.
+CREATE TABLE stock (id int, units int);
+INSERT INTO stock VALUES (1, 8);
+PREPARE quote AS SELECT price * units FROM prices JOIN stock USING (id) WHERE id = $1;
+PREPARE quantity AS SELECT (SELECT units FROM stock WHERE id = $1);
+EXECUTE quote(1);
+EXECUTE quantity(1);
+UPDATE stock SET units = 3;
+EXECUTE quote(1);
+EXECUTE quantity(1);
+BEGIN;
+SAVEPOINT before_change;
+ALTER TABLE stock RENAME units TO amount;
+EXECUTE quote(1);
+ROLLBACK TO before_change;
+EXECUTE quote(1);
+COMMIT;
