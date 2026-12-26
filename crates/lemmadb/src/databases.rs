@@ -496,6 +496,25 @@ fn unmake(folder: &Path) -> io::Result<()> {
     flush(folder)
 }
 
+/// The databases in subfolders, which a dump of the first database leaves out.
+pub fn others(folder: &Path) -> io::Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let entries = match fs::read_dir(folder.join("databases")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(names),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry.path().join("log").try_exists()?
+            && let Some(name) = entry.file_name().to_str().and_then(name_of)
+        {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
 /// The name whose folder is called like this. It goes the other way than [`Databases::folder_of`].
 fn name_of(folder: &str) -> Option<String> {
     let mut parts = folder.split('%');

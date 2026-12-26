@@ -73,6 +73,25 @@ The tables come with their rows, keys, indexes, checks and defaults, and with th
 
 `-1` makes one transaction of the file, so either all of it is loaded or nothing. A transaction can write [64 MiB](/docs/sql#limits), and in this one each key and each index writes its table again. For more leave out the `-1`. Then what came before an error is there already, so drop those tables before you try again.
 
+## Tables to PostgreSQL
+
+`lemmadb dump` reads the log once. It leaves the folder alone, even while the server is running.
+
+```console
+$ lemmadb dump shop > shop.sql
+```
+
+Check that the command succeeded and the file ends with `-- End of LemmaDB dump.`. The dump covers the first database in the folder. The command lists any others on standard error.
+
+Load the file into an empty PostgreSQL 18 database, or into a new LemmaDB folder:
+
+```console
+$ psql -X -v ON_ERROR_STOP=1 -d empty_shop -f shop.sql
+$ lemmadb other-shop < shop.sql
+```
+
+Each row has its own `INSERT`, so a table can exceed the 64 MiB limit for one transaction. Leave out `-1` and start with an empty database again if a restore stops early.
+
 ## Several databases
 
 Two names are never the same tables. So a test run that begins with dropping every table of `shop_test` leaves `shop` alone.

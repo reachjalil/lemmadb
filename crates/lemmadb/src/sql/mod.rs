@@ -35,6 +35,8 @@ mod catalog;
 mod check;
 mod compact;
 mod define;
+mod dump;
+pub use dump::dump;
 mod eval;
 mod from;
 mod json;

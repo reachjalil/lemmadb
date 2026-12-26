@@ -29,6 +29,7 @@ don't keep data in it that matters.
   lemmadb FOLDER -c SQL        run the SQL and exit, with status 1 after an error
   lemmadb FOLDER < file.sql    the same from a file or a pipe
   lemmadb serve FOLDER         serve psql and the drivers of PostgreSQL
+  lemmadb dump FOLDER          write this database as SQL, without changing it
   lemmadb inspect FOLDER       show each commit in the log, and change nothing
   lemmadb --version
   lemmadb --help
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
         ["serve", folder] if is_folder(folder) => serve(folder, "127.0.0.1:5432", false),
         ["serve", folder, "--listen", address] if is_folder(folder) => serve(folder, address, false),
         ["serve", folder, "--listen", address, "--anyone"] if is_folder(folder) => serve(folder, address, true),
+        ["dump", folder] if is_folder(folder) => dump(Path::new(folder)),
         ["inspect", folder] if is_folder(folder) => inspect(folder),
         [folder] if is_folder(folder) => start_shell(folder, None),
         [folder, "-c", sql] if is_folder(folder) => start_shell(folder, Some(sql)),
@@ -96,7 +98,7 @@ fn main() -> ExitCode {
 /// Whether a word can stand for a folder. A new database is made without a question, so an option or a command in
 /// that place is a mistake. `./help` is the folder with that name.
 fn is_folder(word: &str) -> bool {
-    !word.is_empty() && !word.starts_with('-') && !["serve", "inspect", "help", "version"].contains(&word)
+    !word.is_empty() && !word.starts_with('-') && !["serve", "inspect", "dump", "help", "version"].contains(&word)
 }
 
 fn print(text: &str) -> io::Result<bool> {
@@ -210,6 +212,15 @@ fn end_with(db: &Database) {
         thread::sleep(Duration::from_millis(200));
         process::exit(1);
     });
+}
+
+fn dump(folder: &Path) -> io::Result<bool> {
+    for name in lemmadb::databases::others(folder)? {
+        complain(&format!("lemmadb: database {name:?} in databases/ is not in this dump"));
+    }
+    let mut out = BufWriter::new(io::stdout().lock());
+    lemmadb::sql::dump(folder, &mut out).map_err(|error| io::Error::other(error.message))?;
+    Ok(true)
 }
 
 /// Shows each commit in the log, and where it is in the file. It only reads, so a server may have the database open.

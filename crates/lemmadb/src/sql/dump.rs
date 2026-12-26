@@ -1,0 +1,292 @@
+//! SQL for a snapshot of one log. The original folder stays open to its server.
+
+use super::ast::{Counting, Expr, From, Identity, Item, Join, Name, Node, Part, Select, Source, Statement};
+use super::catalog::{SCHEMA, Table, text_at};
+use super::sequence::{Sequence, next_of};
+use super::text::quoted_text;
+use crate::log::{BEFORE_COMMIT, Memory, inside};
+use crate::{Database, Error, Value};
+use lemmadb_core::lemma_wal::MAX_PAYLOAD;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
+const HEADER: &str = "SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SET search_path = public;
+SET TimeZone = 'UTC';
+SET DateStyle = 'ISO, MDY';
+SET IntervalStyle = 'postgres';";
+
+type Tables = BTreeMap<String, Table>;
+type Sequences = BTreeMap<String, Sequence>;
+
+/// A writer can be partway through a frame. A whole bad frame cannot be such a prefix.
+fn partial(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return b"LMW1".starts_with(bytes);
+    }
+    if !bytes.starts_with(b"LMW1") {
+        return false;
+    }
+    let Some(length) = bytes.get(4..8) else { return true };
+    let size = u32::from_be_bytes(length.try_into().expect("four bytes")) as usize;
+    size <= MAX_PAYLOAD && bytes.len() < BEFORE_COMMIT + size
+}
+
+fn snapshot(folder: &Path) -> Result<Database, Error> {
+    let file = fs::read(folder.join("log"))?;
+    let (head, bytes) = inside(&file)?;
+    let db = Database::on(Memory(bytes.to_vec()))?;
+    let found = db.recovered();
+    // Recovery can also discard a complete index frame whose catalog entry hasn't arrived.
+    let end = if found.cut == 0 { bytes.len() } else { lemmadb_core::lemma_wal::recover(bytes).1 };
+    if (end as u64) < head.whole || found.behind != 0 || !partial(&bytes[end..]) {
+        return Err(Error::new("XX001", "the log is damaged"));
+    }
+    Ok(db)
+}
+
+fn tables(db: &Database) -> Result<Tables, Error> {
+    let turn = db.store.look()?;
+    let xid = turn.reader();
+    let rows = turn.view().scan(xid, SCHEMA).ok_or_else(|| Error::new("XX001", "missing catalog"))?;
+    let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut tables = Tables::new();
+    for (_, row) in rows {
+        if text_at(&row, 0) == "table" {
+            let name = text_at(&row, 1);
+            let table = kept.table(turn.view(), xid, name)?.ok_or_else(|| Error::new("XX001", "missing table"))?;
+            tables.insert(name.to_string(), (*table).clone());
+        }
+    }
+    Ok(tables)
+}
+
+/// A renamed serial or identity can still have the name of its first table and column.
+fn sequences(tables: &mut Tables) -> Result<(Sequences, BTreeSet<String>), Error> {
+    let mut all = Sequences::new();
+    for table in tables.values() {
+        if let Some(sequence) = &table.sequence {
+            all.insert(sequence.name.clone(), sequence.clone());
+        }
+        for at in 0..table.columns.len() {
+            if let Some(mut sequence) = table.counting(at) {
+                sequence.owner = Some((Name::new(&table.name, 0), table.columns[at].name.clone()));
+                all.insert(sequence.name.clone(), sequence);
+            }
+        }
+    }
+    let mut identities = BTreeSet::new();
+    for table in tables.values_mut() {
+        for column in &mut table.columns {
+            let Some(identity) = column.identity else { continue };
+            let explicit = column.called().map(|name| Name::new(name, 0));
+            let name = explicit.or_else(|| column.sequence(&table.name)).ok_or_else(missing)?;
+            let sequence = all.get(&name.text).ok_or_else(missing)?;
+            column.label = None;
+            if identity == Identity::Serial {
+                column.identity = None;
+                column.default = Some(next_of(&name.text));
+            } else {
+                identities.insert(name.text.clone());
+                column.options = vec![Counting::Called(name)];
+                let options = sequence.definition().options.into_iter();
+                column.options.extend(options.filter(|it| !matches!(it, Counting::Owner(_) | Counting::As(_))));
+            }
+        }
+    }
+    Ok((all, identities))
+}
+
+fn missing() -> Error {
+    Error::new("XX001", "missing sequence")
+}
+
+fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
+    for row in table.entries() {
+        let sql = text_at(&row, 4);
+        if !sql.is_empty() {
+            writeln!(out, "{sql};")?;
+        }
+    }
+    Ok(())
+}
+
+/// Each statement commits by itself, even when a table is larger than a transaction.
+fn data(out: &mut dyn Write, db: &Database, table: &Table) -> Result<(), Error> {
+    let turn = db.store.look()?;
+    let rows = turn.view().scan(turn.reader(), table.number).ok_or_else(|| Error::new("XX001", "missing rows"))?;
+    let name = Name::known(&table.name);
+    let always = table.columns.iter().any(|column| column.identity == Some(Identity::Always));
+    let overriding = if always { " OVERRIDING SYSTEM VALUE" } else { "" };
+    for (_, row) in rows {
+        if row.is_empty() {
+            writeln!(out, "INSERT INTO {name} DEFAULT VALUES;")?;
+            continue;
+        }
+        write!(out, "INSERT INTO {name}{overriding} VALUES (")?;
+        for (at, (column, value)) in table.columns.iter().zip(&row).enumerate() {
+            if at != 0 {
+                write!(out, ", ")?;
+            }
+            match column.kind.print(value) {
+                Some(text) => write!(out, "{}", quoted_text(&text))?,
+                None => write!(out, "NULL")?,
+            }
+        }
+        writeln!(out, ");")?;
+    }
+    Ok(())
+}
+
+/// Keep base tables visible to GROUP BY and writable views. New columns get names the old query never used.
+fn expand_stars(select: &mut Select, tables: &Tables) {
+    let single = select.from.len() == 1;
+    if !single && select.items.iter().any(|item| matches!(item, Item::All(_))) {
+        return;
+    }
+    let sql = select.to_string();
+    let mut number = 0;
+    for join in &mut select.from {
+        let source = &mut join.source;
+        let (From::Table(name), Some(alias)) = (&source.from, &source.alias) else { continue };
+        let Some(table) = tables.get(&name.text).filter(|_| name.is_in("public")) else { continue };
+        if source.columns.len() >= table.columns.len() {
+            continue;
+        }
+        let mut items = Vec::new();
+        for item in std::mem::take(&mut select.items) {
+            if matches!(&item, Item::All(_)) || matches!(&item, Item::AllOf(other) if other == alias) {
+                for column in &source.columns {
+                    let node = Node::Column(Some(Box::new(alias.clone())), column.clone());
+                    items.push(Item::Expr(Expr { node, at: 0 }, None));
+                }
+            } else {
+                items.push(item);
+            }
+        }
+        select.items = items;
+        while source.columns.len() < table.columns.len() {
+            number += 1;
+            let extra = format!("__added_{number}");
+            if !sql.contains(&extra) {
+                source.columns.push(Name::new(extra, 0));
+            }
+        }
+    }
+}
+
+/// A view of an older table sees only the columns it knew, even in a star or an unqualified name.
+fn project(source: &mut Source, table: &Table) {
+    if source.columns.len() >= table.columns.len() {
+        return;
+    }
+    let mut inner = source.clone();
+    inner.columns = table.columns.iter().map(|column| column.name.clone()).collect();
+    let item = |column: &super::ast::ColumnDef| {
+        Item::Expr(Expr { node: Node::Column(None, column.name.clone()), at: 0 }, None)
+    };
+    let items = table.columns.iter().take(source.columns.len()).map(item).collect();
+    let select = Select { items, from: vec![Join::first(inner)], ..Select::default() };
+    source.from = From::Query(Box::new(select));
+}
+
+fn views(out: &mut dyn Write, tables: &Tables) -> Result<(), Error> {
+    let mut pending = BTreeMap::new();
+    for table in tables.values().filter(|table| table.view.is_some()) {
+        let mut view = table.clone();
+        let mut reads = BTreeSet::new();
+        let select = view.view.as_mut().expect("a view");
+        expand_stars(select, tables);
+        select.each(&mut |part| {
+            let Part::Source(source) = part else { return };
+            let From::Table(name) = &source.from else { return };
+            if name.is_in("public")
+                && let Some(other) = tables.get(&name.text)
+            {
+                if other.view.is_some() {
+                    reads.insert(name.text.clone());
+                }
+                project(source, other);
+            }
+        });
+        pending.insert(table.name.clone(), (view, reads));
+    }
+    while !pending.is_empty() {
+        let next = pending.iter().find(|(_, (_, reads))| reads.is_empty()).map(|(name, _)| name.clone());
+        let name = next.ok_or_else(|| Error::new("XX001", "circular view definitions"))?;
+        let (view, _) = pending.remove(&name).expect("the next view");
+        definitions(out, &view)?;
+        for (_, reads) in pending.values_mut() {
+            reads.remove(&name);
+        }
+    }
+    Ok(())
+}
+
+fn counters(out: &mut dyn Write, db: &Database, all: &Sequences) -> Result<(), Error> {
+    let mut me = db.connect();
+    for name in all.keys() {
+        let name = Name::known(name);
+        let answer = me.run(&format!("SELECT last_value, is_called FROM {name}"))?;
+        let Some([Value::Int(last), Value::Flag(called)]) = answer[0].rows.first().map(Vec::as_slice) else {
+            return Err(missing());
+        };
+        writeln!(out, "SELECT setval({}, {last}, {called});", quoted_text(&name.to_string()))?;
+    }
+    Ok(())
+}
+
+fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table>) -> io::Result<()> {
+    // A default may use the sequence of an identity on a table that comes later.
+    let mut defaults = Vec::new();
+    for table in tables {
+        let mut create = table.clone();
+        for column in &mut create.columns {
+            let mut counts = false;
+            if let Some(expr) = &mut column.default {
+                expr.each(&mut |part| counts |= matches!(&part.node, Node::Call(call) if call.name.text == "nextval"));
+            }
+            if counts && let Some(default) = column.default.take() {
+                defaults.push((Name::known(&table.name), column.name.clone(), default));
+            }
+        }
+        definitions(out, &create)?;
+    }
+    for (table, column, default) in defaults {
+        writeln!(out, "ALTER TABLE {table} ALTER COLUMN {column} SET DEFAULT {default};")?;
+    }
+    Ok(())
+}
+
+/// Write one database as SQL that psql and the shell can load into an empty database.
+pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
+    let db = snapshot(folder)?;
+    let mut tables = tables(&db)?;
+    let (all, identities) = sequences(&mut tables)?;
+    let standalone = || all.values().filter(|seq| !identities.contains(&seq.name));
+    let ordinary = || tables.values().filter(|it| it.view.is_none() && it.sequence.is_none());
+    writeln!(out, "{HEADER}")?;
+    for sequence in standalone() {
+        let mut create = sequence.definition();
+        create.options.retain(|it| !matches!(it, Counting::Owner(_)));
+        writeln!(out, "{};", Statement::CreateSequence(create))?;
+    }
+    create_tables(out, ordinary())?;
+    for sequence in standalone() {
+        if let Some((table, column)) = &sequence.owner {
+            let name = Name::known(&sequence.name);
+            writeln!(out, "ALTER SEQUENCE {name} OWNED BY {table}.{column};")?;
+        }
+    }
+    for table in ordinary() {
+        data(out, &db, table)?;
+    }
+    counters(out, &db, &all)?;
+    views(out, &tables)?;
+    writeln!(out, "-- End of LemmaDB dump.")?;
+    out.flush()?;
+    Ok(())
+}
