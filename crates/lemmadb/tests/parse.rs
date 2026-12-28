@@ -870,7 +870,7 @@ impl Random {
     }
 
     fn key(&mut self, primary: bool, columns: Vec<Name>) -> Key {
-        Key { name: self.name(), columns, primary, index: None }
+        Key { name: self.name(), columns, primary, exclusion: false, nulls_equal: false, index: None }
     }
 
     /// One column of a random table with what stands behind it, or one key or check

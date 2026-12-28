@@ -46,7 +46,8 @@ DROP INDEX city_name;
 
 | Constraint | What works |
 |---|---|
-| `PRIMARY KEY`, `UNIQUE` | On one column or several, with a name or without. `NULL` is no duplicate of another `NULL` |
+| `PRIMARY KEY`, `UNIQUE` | On one column or several. With `UNIQUE NULLS NOT DISTINCT`, two nulls count as equal. LemmaDB scans for null keys and allows one writer at a time on that table. A stale snapshot may need a retry |
+| `EXCLUDE USING btree` | Named columns with `WITH =` on each. Other operators and index methods are unsupported |
 | `REFERENCES`, `FOREIGN KEY` | A non-null value must match a primary or unique key in the referenced table. By default, you cannot delete or change that key while another row references it |
 | `NOT NULL` | As in PostgreSQL |
 | `CHECK` | On a column or on the table. The condition can use each column of the row |

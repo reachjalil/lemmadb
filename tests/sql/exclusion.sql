@@ -1,0 +1,12 @@
+CREATE TABLE bookings (room int, day date, EXCLUDE USING btree (room WITH =, day WITH =));
+INSERT INTO bookings VALUES (1,'2027-01-01'),(1,'2027-01-02'),(1,NULL),(1,NULL);
+INSERT INTO bookings VALUES (1,'2027-01-01');
+UPDATE bookings SET day='2027-01-01' WHERE day='2027-01-02';
+SELECT conname, contype, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='bookings_room_day_excl';
+INSERT INTO bookings VALUES (1,'2027-01-01') ON CONFLICT ON CONSTRAINT bookings_room_day_excl DO NOTHING;
+INSERT INTO bookings VALUES (1,'2027-01-01') ON CONFLICT ON CONSTRAINT bookings_room_day_excl DO UPDATE SET room=2;
+SELECT * FROM bookings ORDER BY day;
+ALTER TABLE bookings DROP CONSTRAINT bookings_room_day_excl;
+INSERT INTO bookings VALUES (1,'2027-01-01');
+ALTER TABLE bookings ADD CONSTRAINT again EXCLUDE USING btree (room WITH =, day WITH =);
+DROP TABLE bookings;

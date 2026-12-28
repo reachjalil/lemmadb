@@ -1319,22 +1319,38 @@ impl Parser<'_> {
     fn constraint(&mut self, table: &mut CreateTable, name: Name, column: Option<&mut ColumnDef>) -> Parsed<bool> {
         let primary = self.begins("primary key")?;
         if primary || self.eat("unique") {
-            self.eat("nulls distinct");
-            self.without("nulls not distinct")?;
+            let nulls_equal = !primary && self.eat("nulls not distinct");
+            if !primary && !nulls_equal {
+                self.eat("nulls distinct");
+            }
             if primary && table.keys.iter().any(|key| key.primary) {
                 let message = format!("multiple primary keys for table \"{}\" are not allowed", table.name.text);
                 return stop(Error::new("42P16", message).at(name.at));
             }
-            let mut key = Key { name, columns: Vec::new(), primary, index: None };
+            let mut key = Key { name, columns: Vec::new(), primary, exclusion: false, nulls_equal, index: None };
             match column {
                 Some(column) => {
                     column.not_null |= primary;
                     key.columns.push(column.name.clone());
                 }
-                None if self.eat("using index") => key.index = Some(self.name()?),
+                None if !nulls_equal && self.eat("using index") => key.index = Some(self.name()?),
                 None => key.columns = self.tuple(Self::name)?,
             }
             table.keys.push(key);
+        } else if column.is_none() && self.is("exclude using|exclude (") {
+            self.expect("exclude")?;
+            if !self.eat("using btree") {
+                return self.refuse("EXCLUDE without USING btree");
+            }
+            let columns = self.tuple(|parser| {
+                let column = parser.name()?;
+                parser.expect("with")?;
+                if !parser.eat("=") {
+                    return parser.refuse("EXCLUDE with an operator other than =");
+                }
+                Ok(column)
+            })?;
+            table.keys.push(Key { name, columns, primary: false, exclusion: true, nulls_equal: false, index: None });
         } else if column.is_some() && self.is("references") || column.is_none() && self.eat("foreign key") {
             let columns = match column {
                 Some(column) => vec![column.name.clone()],

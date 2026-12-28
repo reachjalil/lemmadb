@@ -1,0 +1,17 @@
+CREATE TABLE optional (a int, b text, UNIQUE NULLS NOT DISTINCT (a,b));
+INSERT INTO optional VALUES (1,NULL),(2,NULL),(NULL,'a'),(NULL,NULL);
+INSERT INTO optional VALUES (1,NULL);
+UPDATE optional SET a=1 WHERE a=2;
+INSERT INTO optional VALUES (NULL,NULL) ON CONFLICT DO NOTHING;
+INSERT INTO optional VALUES (NULL,'a') ON CONFLICT (a,b) DO UPDATE SET b='b';
+SELECT * FROM optional ORDER BY a,b;
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='optional_a_b_key';
+ALTER TABLE optional DROP CONSTRAINT optional_a_b_key;
+INSERT INTO optional VALUES (NULL,NULL);
+ALTER TABLE optional ADD UNIQUE NULLS NOT DISTINCT(a,b);
+DROP TABLE optional;
+CREATE TABLE nullable (v integer UNIQUE NULLS NOT DISTINCT);
+INSERT INTO nullable VALUES(NULL),(NULL);
+INSERT INTO nullable VALUES(NULL);
+SELECT count(*) FROM nullable;
+DROP TABLE nullable;

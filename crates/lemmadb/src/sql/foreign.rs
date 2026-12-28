@@ -42,6 +42,7 @@ impl ForeignKey {
         let places = columns(parent, &self.referenced).ok()?;
         parent.indexes.iter().find(|index| {
             index.unique
+                && !index.exclusion
                 && index.is_key
                 && index.columns.len() == places.len()
                 && index.columns.iter().all(|at| places.contains(at))

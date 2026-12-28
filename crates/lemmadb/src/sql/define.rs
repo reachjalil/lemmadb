@@ -77,9 +77,10 @@ fn joined(table: &Table, columns: &[usize]) -> String {
 }
 
 /// A key that two of the rows have, if there is one. NULLs are never the same.
-fn twice<'r>(rows: &'r [Row], columns: &[usize]) -> Option<&'r Row> {
+fn twice<'r>(rows: &'r [Row], index: &Index) -> Option<&'r Row> {
     let mut seen = HashSet::new();
-    let mut keys = rows.iter().filter(|row| columns.iter().all(|column| !is_null(&row[*column])));
+    let columns = &index.columns;
+    let mut keys = rows.iter().filter(|row| index.nulls_equal || columns.iter().all(|column| !is_null(&row[*column])));
     keys.find(|row| {
         let key: Row = columns.iter().map(|column| copy_value(&row[*column])).collect();
         !encode_row(&key).is_some_and(|key| seen.insert(key))
@@ -94,7 +95,13 @@ fn check_unique<'i>(
     style: Style,
 ) -> Result<(), Error> {
     for index in indexes.into_iter().filter(|index| index.unique) {
-        if let Some(row) = twice(rows, &index.columns) {
+        if let Some(row) = twice(rows, index) {
+            if index.exclusion {
+                let shown = key_text(table, &index.columns, row, style);
+                return Err(Error::new("23P01", format!("could not create exclusion constraint \"{}\"", index.name))
+                    .detail(format!("Key {shown} conflicts with key {shown}."))
+                    .constraint(&table.name, &index.name));
+            }
             let message = format!("could not create unique index \"{}\"", index.name);
             return Err(Error::new("23505", message)
                 .detail(format!("Key {} is duplicated.", key_text(table, &index.columns, row, style)))
@@ -245,7 +252,13 @@ fn key_columns(table: &Table, key: &Key) -> Result<Vec<usize>, Error> {
 fn settled(keys: &[Key]) -> Vec<Key> {
     let mut settled: Vec<Key> = Vec::new();
     for key in keys.iter().filter(|key| key.primary).chain(keys.iter().filter(|key| !key.primary)) {
-        match settled.iter_mut().find(|other| key.index.is_none() && other.columns == key.columns) {
+        match settled.iter_mut().find(|other| {
+            key.nulls_equal == other.nulls_equal
+                && !key.exclusion
+                && !other.exclusion
+                && key.index.is_none()
+                && other.columns == key.columns
+        }) {
             Some(other) if other.name.text.is_empty() => other.name = key.name.clone(),
             Some(_) => {}
             None => settled.push(key.clone()),
@@ -504,6 +517,9 @@ impl Work<'_> {
                 check_unique(table, new, &rows, self.context.style.get())?;
             }
             result?;
+        }
+        if new.is_some_and(|index| index.nulls_equal) {
+            check_unique(table, new, &self.rows(table), self.context.style.get())?;
         }
         self.write_definition(entries, table)?;
         let Some(index) = new else { return Ok(()) };
@@ -990,8 +1006,11 @@ impl Work<'_> {
         match own.map(|at| table.indexes[at].name.clone()) {
             Some(own) if name.is_empty() || name == own => name = own,
             None if name.is_empty() => {
-                let (columns, label) =
-                    if key.primary { (String::new(), "pkey") } else { (joined(table, &columns), "key") };
+                let (columns, label) = if key.primary {
+                    (String::new(), "pkey")
+                } else {
+                    (joined(table, &columns), if key.exclusion { "excl" } else { "key" })
+                };
                 name = free_name(&table.name, &columns, label, |name| {
                     self.is_taken(table, name) || table.has_constraint(name)
                 });
@@ -1012,7 +1031,16 @@ impl Work<'_> {
         if key.primary {
             columns.iter().for_each(|at| table.columns[*at].not_null = true);
         }
-        let index = Index { name, columns, unique: true, is_key: true, primary: key.primary, ..Index::default() };
+        let index = Index {
+            name,
+            columns,
+            unique: true,
+            is_key: true,
+            primary: key.primary,
+            exclusion: key.exclusion,
+            nulls_equal: key.nulls_equal,
+            ..Index::default()
+        };
         match own {
             Some(at) => table.indexes[at] = index,
             None => table.indexes.push(index),

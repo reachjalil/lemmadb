@@ -196,7 +196,17 @@ impl CreateTable {
     fn constraints(&self, of_column: bool) -> impl Iterator<Item = String> {
         let named = |name: &Name| if name.text.is_empty() { String::new() } else { format!("CONSTRAINT {name} ") };
         let keys = self.keys.iter().map(move |key| {
-            let kind = if key.primary { "PRIMARY KEY" } else { "UNIQUE" };
+            if key.exclusion {
+                let parts = key.columns.iter().map(|name| format!("{name} WITH =")).collect::<Vec<_>>();
+                return format!("{}EXCLUDE USING btree ({})", named(&key.name), parts.join(", "));
+            }
+            let kind = if key.primary {
+                "PRIMARY KEY"
+            } else if key.nulls_equal {
+                "UNIQUE NULLS NOT DISTINCT"
+            } else {
+                "UNIQUE"
+            };
             let of = match &key.index {
                 Some(index) => format!(" USING INDEX {index}"),
                 None if of_column => String::new(),

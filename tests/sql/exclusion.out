@@ -1,0 +1,41 @@
+CREATE TABLE bookings (room int, day date, EXCLUDE USING btree (room WITH =, day WITH =));
+INSERT INTO bookings VALUES (1,'2027-01-01'),(1,'2027-01-02'),(1,NULL),(1,NULL);
+INSERT INTO bookings VALUES (1,'2027-01-01');
+ERROR:  23P01: conflicting key value violates exclusion constraint "bookings_room_day_excl"
+DETAIL:  Key (room, day)=(1, 2027-01-01) conflicts with existing key (room, day)=(1, 2027-01-01).
+SCHEMA NAME:  public
+TABLE NAME:  bookings
+CONSTRAINT NAME:  bookings_room_day_excl
+UPDATE bookings SET day='2027-01-01' WHERE day='2027-01-02';
+ERROR:  23P01: conflicting key value violates exclusion constraint "bookings_room_day_excl"
+DETAIL:  Key (room, day)=(1, 2027-01-01) conflicts with existing key (room, day)=(1, 2027-01-01).
+SCHEMA NAME:  public
+TABLE NAME:  bookings
+CONSTRAINT NAME:  bookings_room_day_excl
+SELECT conname, contype, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='bookings_room_day_excl';
+        conname         | contype |             pg_get_constraintdef              
+------------------------+---------+-----------------------------------------------
+ bookings_room_day_excl | x       | EXCLUDE USING btree (room WITH =, day WITH =)
+(1 row)
+
+INSERT INTO bookings VALUES (1,'2027-01-01') ON CONFLICT ON CONSTRAINT bookings_room_day_excl DO NOTHING;
+INSERT INTO bookings VALUES (1,'2027-01-01') ON CONFLICT ON CONSTRAINT bookings_room_day_excl DO UPDATE SET room=2;
+ERROR:  42809: ON CONFLICT DO UPDATE not supported with exclusion constraints
+SELECT * FROM bookings ORDER BY day;
+ room |    day     
+------+------------
+    1 | 2027-01-01
+    1 | 2027-01-02
+    1 | 
+    1 | 
+(4 rows)
+
+ALTER TABLE bookings DROP CONSTRAINT bookings_room_day_excl;
+INSERT INTO bookings VALUES (1,'2027-01-01');
+ALTER TABLE bookings ADD CONSTRAINT again EXCLUDE USING btree (room WITH =, day WITH =);
+ERROR:  23P01: could not create exclusion constraint "again"
+DETAIL:  Key (room, day)=(1, 2027-01-01) conflicts with key (room, day)=(1, 2027-01-01).
+SCHEMA NAME:  public
+TABLE NAME:  bookings
+CONSTRAINT NAME:  again
+DROP TABLE bookings;

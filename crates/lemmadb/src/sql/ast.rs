@@ -337,6 +337,8 @@ pub struct Key {
     pub name: Name,
     pub columns: Vec<Name>,
     pub primary: bool,
+    pub exclusion: bool,
+    pub nulls_equal: bool,
     /// The one that USING INDEX makes a key of, and then no columns are named
     pub index: Option<Name>,
 }

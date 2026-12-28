@@ -332,9 +332,22 @@ pub fn is_catalog(name: &str) -> Error {
     Error::new("42501", format!("permission denied: \"{name}\" is a system catalog"))
 }
 
+fn null_key(index: &Index, row: &[Value]) -> bool {
+    index.nulls_equal && index.columns.iter().any(|at| is_null(&row[*at]))
+}
+
 /// The rows of a unique index that have the key of this row, other than the row itself
 fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: Option<u64>) -> Option<(u64, Row)> {
     let key: Row = index.columns.iter().map(|column| copy_value(&row[*column])).collect();
+    if null_key(index, row) {
+        return db.scan(xid, table.number)?.into_iter().find(|(id, other)| {
+            if Some(*id) == own {
+                return false;
+            }
+            let candidate: Row = index.columns.iter().map(|at| copy_value(&other[*at])).collect();
+            compare_rows(&candidate, &key) == 1
+        });
+    }
     let rows = db.index_scan(xid, table.number, index.number, &key).filter(|_| index.unique)?;
     rows.into_iter().find(|(id, _)| Some(*id) != own)
 }
@@ -354,6 +367,12 @@ pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -
 }
 
 fn duplicate(table: &Table, index: &Index, row: &[Value], style: Style) -> Error {
+    if index.exclusion {
+        let shown = key_text(table, &index.columns, row, style);
+        return Error::new("23P01", format!("conflicting key value violates exclusion constraint \"{}\"", index.name))
+            .detail(format!("Key {shown} conflicts with existing key {shown}."))
+            .constraint(&table.name, &index.name);
+    }
     Error::new("23505", format!("duplicate key value violates unique constraint \"{}\"", index.name))
         .detail(format!("Key {} already exists.", key_text(table, &index.columns, row, style)))
         .constraint(&table.name, &index.name)
@@ -524,10 +543,18 @@ impl<'a> Work<'a> {
             self.settle(closes)?;
             let (xid, number) = (self.transaction.xid, number_at(first, 3));
             self.transaction.claims = true;
-            let has_waited = self.turn.claim(xid, number, closes, &self.limits, &mut self.since)?;
+            // The engine omits NULL keys. Hold writers out through commit while SQL checks these keys.
+            let guard_nulls = !closes && self.kept().read(&rows)?.indexes.iter().any(|index| index.nulls_equal);
+            let has_waited = self.turn.claim(xid, number, closes || guard_nulls, &self.limits, &mut self.since)?;
             self.since = None;
             // After a wait, the name can belong to another table or to none.
             if !has_waited {
+                if guard_nulls {
+                    self.turn.rest_on_all();
+                    if self.turn.changed_after(self.transaction.sees) {
+                        return Err(failure(Outcome::Conflict));
+                    }
+                }
                 return Ok(rows);
             }
         }
@@ -849,6 +876,7 @@ impl<'a> Work<'a> {
         }
         let same = |index: &&Index| {
             index.unique
+                && !index.exclusion
                 && index.columns.iter().all(|column| columns.contains(column))
                 && columns.iter().all(|column| index.columns.contains(column))
         };
@@ -862,6 +890,9 @@ impl<'a> Work<'a> {
             }
             let key =
                 named.ok_or_else(|| Error::new("42809", "constraint in ON CONFLICT clause has no associated index"))?;
+            if key.exclusion && conflict.update.is_some() {
+                return Err(Error::new("42809", "ON CONFLICT DO UPDATE not supported with exclusion constraints"));
+            }
             Some(key.number)
         } else {
             table.indexes.iter().find(same).map(|index| index.number)
@@ -1141,6 +1172,16 @@ impl<'a> Work<'a> {
         })
     }
 
+    fn check_null_keys(&self, table: &Table, row: &[Value], own: Option<u64>) -> Result<(), Error> {
+        for index in table.indexes.iter().filter(|index| null_key(index, row)) {
+            self.limits.check()?;
+            if holder(self.turn.view(), self.transaction.xid, table, index, row, own).is_some() {
+                return Err(duplicate(table, index, row, self.context.style.get()));
+            }
+        }
+        Ok(())
+    }
+
     /// Inserts a row, or does what ON CONFLICT says, and gives the row that is there after it. `touched` has the
     /// rows that this statement has written, since it may not write one twice.
     fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
@@ -1157,6 +1198,7 @@ impl<'a> Work<'a> {
                     None => continue,
                 }
             }
+            self.check_null_keys(table, &row, None)?;
             let before = self.turn.db().mark(xid);
             match self.turn.db().insert(xid, number, copy_row(&row)) {
                 Outcome::Row(id) => {
@@ -1203,6 +1245,13 @@ impl<'a> Work<'a> {
         }
         let mut at = 0;
         while let Some(index) = all.get(at) {
+            if null_key(index, row) {
+                if let Some(found) = holder(self.turn.view(), xid, table, index, row, None) {
+                    return Ok(Some(found));
+                }
+                at += 1;
+                continue;
+            }
             // If somebody has one of the keys from here on, a row with all of them doesn't get in and isn't left behind.
             // But a snapshot can still have a row that is gone, and there each key has to answer for itself.
             let last = if self.transaction.repeatable { at + 1 } else { all.len() };
@@ -1265,6 +1314,7 @@ impl<'a> Work<'a> {
         }
         let Some(new) = self.merged(update, &old, row)? else { return Ok(Some(None)) };
         insert.rules.check(&new, self)?;
+        self.check_null_keys(table, &new, Some(id))?;
         let before = self.turn.db().mark(self.transaction.xid);
         match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
             Outcome::Done => {
@@ -1349,6 +1399,7 @@ impl<'a> Work<'a> {
             let before = self.turn.db().mark(xid);
             let outcome = if change.set.is_some() {
                 change.rules.check(&new, self)?;
+                self.check_null_keys(table, &new, Some(id))?;
                 self.turn.update(xid, number, id, copy_row(&new))
             } else {
                 self.turn.db().delete(xid, number, id)
@@ -1408,6 +1459,7 @@ impl<'a> Work<'a> {
         if let Some(row) = new {
             let checks = self.bind_checks(table, &table.checks)?;
             Rules { table: table.clone(), checks }.check(row, self)?;
+            self.check_null_keys(table, row, Some(id))?;
         }
         loop {
             let mark = self.turn.db().mark(xid);

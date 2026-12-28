@@ -3353,3 +3353,21 @@ fn serializable_phantoms_and_sequences() {
     run(&mut a, "BEGIN; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; INSERT INTO seats(n) VALUES (2); COMMIT");
     assert_eq!(rows(&mut b, "SELECT n FROM seats ORDER BY n"), "2\n3");
 }
+
+#[test]
+fn concurrent_null_keys() {
+    let db = fresh();
+    let (mut a, mut b) = accounts(&db);
+    run(&mut a, "CREATE TABLE keys_test (n int UNIQUE NULLS NOT DISTINCT)");
+    run(&mut a, "BEGIN; INSERT INTO keys_test VALUES (NULL)");
+    run(&mut b, "SET lock_timeout='10ms'");
+    assert!(error(&mut b, "INSERT INTO keys_test VALUES (NULL)").starts_with("55P03 "));
+    run(&mut a, "ROLLBACK");
+    run(&mut a, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM keys_test"), "0");
+    run(&mut b, "INSERT INTO keys_test VALUES (NULL)");
+    assert!(error(&mut a, "INSERT INTO keys_test VALUES (NULL)").starts_with("40001 "));
+    run(&mut a, "ROLLBACK");
+    assert!(error(&mut a, "INSERT INTO keys_test VALUES (NULL)").starts_with("23505 "));
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM keys_test"), "1");
+}

@@ -763,7 +763,7 @@ impl Listed {
             self.number(),
             int(count),
             int(count),
-            Value::Flag(index.unique),
+            Value::Flag(index.unique && !index.exclusion),
             Value::Flag(index.primary),
             vector(numbers(&index.columns)),
             vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
@@ -779,6 +779,7 @@ impl Listed {
             What::Check => "c",
             What::NotNull => "n",
             _ if self.table.indexes[part.at].primary => "p",
+            _ if self.table.indexes[part.at].exclusion => "x",
             _ => "u",
         };
         let mut index = self.index_of(part).map_or(0, |index| index.number);
@@ -853,9 +854,11 @@ impl Listed {
     /// CREATE INDEX for one of its indexes, with the schema of the table or without
     fn index_text(&self, part: &Part, is_long: bool) -> String {
         let index = &self.table.indexes[part.at];
-        let (unique, schema) = (if index.unique { "UNIQUE " } else { "" }, if is_long { "public." } else { "" });
+        let (unique, schema) =
+            (if index.unique && !index.exclusion { "UNIQUE " } else { "" }, if is_long { "public." } else { "" });
         let (name, table) = (quoted_name(&part.name), quoted_name(&self.table.name));
-        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({})", self.names(&index.columns))
+        let nulls = if index.nulls_equal { " NULLS NOT DISTINCT" } else { "" };
+        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({}){nulls}", self.names(&index.columns))
     }
 
     /// A constraint as it stands behind its name. PostgreSQL leaves out some parentheses if it is to be pretty.
@@ -867,6 +870,12 @@ impl Listed {
             What::Check => format!("CHECK ({})", condition(&self.table.checks[part.at].expr)),
             What::NotNull => format!("NOT NULL {names}"),
             _ if self.table.indexes[part.at].primary => format!("PRIMARY KEY ({names})"),
+            _ if self.table.indexes[part.at].exclusion => {
+                let parts =
+                    self.places(part).into_iter().map(|at| format!("{} WITH =", self.names(&[at]))).collect::<Vec<_>>();
+                format!("EXCLUDE USING btree ({})", parts.join(", "))
+            }
+            _ if self.table.indexes[part.at].nulls_equal => format!("UNIQUE NULLS NOT DISTINCT ({names})"),
             _ => format!("UNIQUE ({names})"),
         }
     }

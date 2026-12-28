@@ -237,7 +237,15 @@ fn describe(table: &CreateTable, indexes: &[CreateIndex]) -> String {
     let heads = ["Column", "Type", "Nullable", "Default"].map(|head| (head, false));
     let mut found = Vec::new();
     for key in &table.keys {
-        let kind = if key.primary { "PRIMARY KEY" } else { "UNIQUE CONSTRAINT" };
+        let kind = if key.primary {
+            "PRIMARY KEY"
+        } else if key.exclusion {
+            "EXCLUDE"
+        } else if key.nulls_equal {
+            "UNIQUE NULLS NOT DISTINCT"
+        } else {
+            "UNIQUE CONSTRAINT"
+        };
         found.push((!key.primary, &key.name.text, format!("{kind}, btree ({})", names(&key.columns))));
     }
     for index in indexes {

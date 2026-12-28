@@ -1,0 +1,55 @@
+CREATE TABLE optional (a int, b text, UNIQUE NULLS NOT DISTINCT (a,b));
+INSERT INTO optional VALUES (1,NULL),(2,NULL),(NULL,'a'),(NULL,NULL);
+INSERT INTO optional VALUES (1,NULL);
+ERROR:  23505: duplicate key value violates unique constraint "optional_a_b_key"
+DETAIL:  Key (a, b)=(1, null) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  optional
+CONSTRAINT NAME:  optional_a_b_key
+UPDATE optional SET a=1 WHERE a=2;
+ERROR:  23505: duplicate key value violates unique constraint "optional_a_b_key"
+DETAIL:  Key (a, b)=(1, null) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  optional
+CONSTRAINT NAME:  optional_a_b_key
+INSERT INTO optional VALUES (NULL,NULL) ON CONFLICT DO NOTHING;
+INSERT INTO optional VALUES (NULL,'a') ON CONFLICT (a,b) DO UPDATE SET b='b';
+SELECT * FROM optional ORDER BY a,b;
+ a | b 
+---+---
+ 1 | 
+ 2 | 
+   | b
+   | 
+(4 rows)
+
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='optional_a_b_key';
+       pg_get_constraintdef       
+----------------------------------
+ UNIQUE NULLS NOT DISTINCT (a, b)
+(1 row)
+
+ALTER TABLE optional DROP CONSTRAINT optional_a_b_key;
+INSERT INTO optional VALUES (NULL,NULL);
+ALTER TABLE optional ADD UNIQUE NULLS NOT DISTINCT(a,b);
+ERROR:  23505: could not create unique index "optional_a_b_key"
+DETAIL:  Key (a, b)=(null, null) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  optional
+CONSTRAINT NAME:  optional_a_b_key
+DROP TABLE optional;
+CREATE TABLE nullable (v integer UNIQUE NULLS NOT DISTINCT);
+INSERT INTO nullable VALUES(NULL),(NULL);
+ERROR:  23505: duplicate key value violates unique constraint "nullable_v_key"
+DETAIL:  Key (v)=(null) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  nullable
+CONSTRAINT NAME:  nullable_v_key
+INSERT INTO nullable VALUES(NULL);
+SELECT count(*) FROM nullable;
+ count 
+-------
+     1
+(1 row)
+
+DROP TABLE nullable;

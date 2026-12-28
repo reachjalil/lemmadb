@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Use `UNIQUE NULLS NOT DISTINCT` to reject a second null key. This takes a table lock
+  against other writers and scans for null keys. Equality exclusions work with `EXCLUDE USING btree`.
+
 - `SERIALIZABLE` checks for concurrent commits across the database. A writer may need to retry
   even if the other transaction wrote to an unrelated table. Read-only transactions keep their snapshot.
 - Regular expressions support character classes, alternatives and repetition. Try `SIMILAR TO`,

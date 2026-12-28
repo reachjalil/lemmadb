@@ -91,6 +91,9 @@ pub struct Index {
     /// Whether it belongs to a constraint, and can't be dropped without that
     pub is_key: bool,
     pub primary: bool,
+    /// Equality exclusions use a unique engine index but have their own SQL behavior.
+    pub exclusion: bool,
+    pub nulls_equal: bool,
 }
 
 /// One row of the catalog
@@ -256,7 +259,9 @@ impl Table {
             let columns = columns.iter().map(place).collect::<Option<_>>().ok_or_else(wrong)?;
             let (is_key, primary) = (key.is_some(), key.is_some_and(|key| key.primary));
             let (name, number) = (index.to_string(), number_at(row, 3));
-            indexes.push(Index { name, number, columns, unique, is_key, primary });
+            let exclusion = key.is_some_and(|key| key.exclusion);
+            let nulls_equal = key.is_some_and(|key| key.nulls_equal);
+            indexes.push(Index { name, number, columns, unique, is_key, primary, exclusion, nulls_equal });
         }
         if create.keys.iter().any(|key| indexes.iter().all(|index| index.name != key.name.text)) {
             return Err(wrong());
@@ -301,7 +306,14 @@ impl Table {
         for (at, index) in self.indexes.iter().enumerate() {
             let columns = index.columns.iter().map(|at| self.columns[*at].name.clone()).collect();
             let text = if index.is_key {
-                create.keys.push(Key { name: named(&index.name), columns, primary: index.primary, index: None });
+                create.keys.push(Key {
+                    name: named(&index.name),
+                    columns,
+                    primary: index.primary,
+                    exclusion: index.exclusion,
+                    nulls_equal: index.nulls_equal,
+                    index: None,
+                });
                 None
             } else {
                 let (name, table) = (Some(named(&index.name)), named(&self.name));
