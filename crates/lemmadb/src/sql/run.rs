@@ -214,6 +214,7 @@ struct Rules {
     table: Arc<Table>,
     checks: Vec<Exp>,
     before: Vec<super::triggers::Before>,
+    domains: Vec<(usize, super::domains::Rule)>,
 }
 
 /// Columns that a statement gives a value to, and what they get, in the order in which PostgreSQL works that out
@@ -387,6 +388,9 @@ impl Rules {
     /// Checks a row before it goes into the table.
     fn check(&self, row: &[Value], work: &Work) -> Result<(), Error> {
         let table = &self.table;
+        for (at, rule) in &self.domains {
+            rule.check(&row[*at], work)?;
+        }
         let refuse = |code, message: String| {
             let show = |(column, value): (&ast::ColumnDef, &Value)| {
                 clipped(column.kind.print_in(value, work.context.style.get()))
@@ -539,8 +543,8 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Serialize trigger definitions with changes to the functions they depend on.
-    pub fn guard_triggers(&mut self) -> Result<(), Error> {
+    /// Serialize definitions with changes to their catalog dependencies.
+    pub fn guard_objects(&mut self) -> Result<(), Error> {
         self.transaction.claims = true;
         while self.turn.claim(self.transaction.xid, super::catalog::SCHEMA, true, &self.limits, &mut self.since)? {}
         self.since = None;
@@ -712,7 +716,8 @@ impl<'a> Work<'a> {
         }
         let checks = self.bind_checks(&table, &table.checks)?;
         let before = self.before(&table)?;
-        Ok(Rules { table, checks, before })
+        let domains = self.domain_rules(&table)?;
+        Ok(Rules { table, checks, before, domains })
     }
 
     pub fn bind_checks<'c>(
@@ -1066,6 +1071,7 @@ impl<'a> Work<'a> {
                 self.notices.push(Error::new("00000", message.clone()));
                 self.tagged("DO")
             }
+            Ready::Other(Statement::Domain(name, change)) => self.change_domain(name, change),
             Ready::Other(Statement::Enum(name, action)) => self.change_enum(name, action),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
@@ -1500,7 +1506,8 @@ impl<'a> Work<'a> {
         };
         if let Some(row) = new {
             let checks = self.bind_checks(table, &table.checks)?;
-            Rules { table: table.clone(), checks, before: Vec::new() }.check(row, self)?;
+            Rules { table: table.clone(), checks, before: Vec::new(), domains: self.domain_rules(table)? }
+                .check(row, self)?;
             self.check_null_keys(table, row, Some(id))?;
         }
         loop {

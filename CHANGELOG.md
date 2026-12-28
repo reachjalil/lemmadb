@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Domains support casts, columns, defaults, `NOT NULL` and checks. Adding a domain check
+  validates existing rows. Result metadata uses the base type. The Rust error details
+  in `Names` now include an optional domain name.
+
 - A `BEFORE` row trigger can assign one column of `NEW` on insert or update. Dumps restore triggers
   after the data so an imported row keeps the value it had when exported.
 

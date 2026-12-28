@@ -54,6 +54,7 @@ pub enum Exp {
     /// A subquery that needs something of the row, and what that is
     Sub(Rc<Sub>, Vec<Exp>),
     Routine(Rc<super::routines::Program>, Vec<Exp>),
+    Domain(Rc<super::domains::Rule>, Box<Exp>),
     Call(Op, Vec<Exp>),
 }
 
@@ -298,6 +299,7 @@ impl Exp {
     pub fn find(&self, test: &impl Fn(&Exp) -> bool) -> Option<&Exp> {
         match self {
             _ if test(self) => Some(self),
+            Exp::Domain(_, arg) => arg.find(test),
             Exp::Call(_, args) | Exp::Sub(_, args) | Exp::Routine(_, args) => {
                 args.iter().find_map(|arg| arg.find(test))
             }
@@ -309,6 +311,7 @@ impl Exp {
     pub fn needs(&self, known: &[Exp]) -> Option<(usize, Option<usize>)> {
         match self {
             _ if known.contains(self) => None,
+            Exp::Domain(_, arg) => arg.needs(known),
             Exp::Column(at) => Some((*at, None)),
             Exp::Call(_, args) | Exp::Routine(_, args) => args.iter().find_map(|arg| arg.needs(known)),
             Exp::Sub(sub, args) => {
@@ -348,6 +351,7 @@ impl Exp {
             Exp::Call(_, args) | Exp::Sub(_, args) | Exp::Routine(_, args) => {
                 1 + args.iter().map(Exp::size).sum::<usize>()
             }
+            Exp::Domain(_, arg) => 1 + arg.size(),
             Exp::Const(Const(Value::Text(text))) => 1 + text.len() / 64,
             _ => 1,
         }
@@ -368,6 +372,7 @@ impl Exp {
         let mut all = |args: &[Exp]| args.iter().map(|arg| arg.replace(change)).collect();
         match self {
             Exp::Call(op, args) => Exp::Call(*op, all(args)),
+            Exp::Domain(rule, arg) => Exp::Domain(rule.clone(), Box::new(arg.replace(change))),
             Exp::Routine(program, args) => Exp::Routine(program.clone(), all(args)),
             Exp::Sub(sub, args) => Exp::Sub(sub.clone(), all(args)),
             _ => self.clone(),
@@ -385,6 +390,11 @@ impl Exp {
             Exp::Column(at) => row.get(*at).map(copy_value).ok_or_else(|| internal("a row is too short")),
             Exp::Outer(at) => room.work.outer(*at),
             Exp::Failed(error) => Err(*error.clone()),
+            Exp::Domain(rule, arg) => {
+                let value = arg.within(row, room)?;
+                rule.check(&value, room.work)?;
+                Ok(value)
+            }
             Exp::Routine(program, args) => {
                 let mut space = room;
                 let mut values = Vec::new();

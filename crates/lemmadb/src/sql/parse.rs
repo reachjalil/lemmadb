@@ -526,6 +526,15 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
+        if self.eat("alter domain") {
+            let name = self.table()?;
+            if !self.eat("add check (") {
+                return self.refuse("this ALTER DOMAIN action");
+            }
+            let test = self.domain_expr()?;
+            self.expect(")")?;
+            return Ok(Statement::Domain(name, super::domains::Change::Add(Box::new(test))));
+        }
         if self.eat("alter table") {
             let start = self.next - 2;
             if let Ok(table) = self.table()
@@ -958,6 +967,25 @@ impl Parser<'_> {
 
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
+        if self.eat("domain") {
+            let name = self.table()?;
+            self.eat("as");
+            let base = self.kind()?;
+            let mut definition = super::domains::Domain { base, default: None, required: false, checks: Vec::new() };
+            loop {
+                if self.eat("not null") {
+                    definition.required = true;
+                } else if definition.default.is_none() && self.eat("default") {
+                    definition.default = Some(self.domain_expr()?);
+                } else if self.eat("check (") {
+                    definition.checks.push(self.domain_expr()?);
+                    self.expect(")")?;
+                } else {
+                    break;
+                }
+            }
+            return Ok(Statement::Domain(name, super::domains::Change::Create(Box::new(definition))));
+        }
         if self.eat("trigger") {
             let name = self.name()?;
             if !self.eat("before") {
@@ -1113,6 +1141,9 @@ impl Parser<'_> {
             let name = self.table()?;
             let types = if self.eat("( )") { vec![] } else { self.tuple(Self::kind)? };
             return Ok(Statement::DropFunction(name, types));
+        }
+        if self.eat("drop domain") {
+            return Ok(Statement::Domain(self.table()?, super::domains::Change::Drop));
         }
         if self.eat("drop type") {
             let exists = self.eat("if exists");
@@ -1537,6 +1568,28 @@ impl Parser<'_> {
         }
     }
 
+    fn domain_expr(&mut self) -> Parsed<Expr> {
+        let mut expr = self.expr()?;
+        let mut valid = true;
+        expr.each(&mut |e| {
+            if matches!(
+                e.node,
+                Node::Param(_)
+                    | Node::Query(_)
+                    | Node::ArrayQuery(_)
+                    | Node::Exists(_)
+                    | Node::InQuery(..)
+                    | Node::NamedCast(..)
+            ) {
+                valid = false;
+            }
+        });
+        if !valid {
+            return self.refuse("this domain expression");
+        }
+        Ok(expr)
+    }
+
     fn column(&mut self, table: &mut CreateTable) -> Parsed<()> {
         let name = self.name()?;
         let at = self.at();
@@ -1544,9 +1597,23 @@ impl Parser<'_> {
         if serial.is_some() && self.is("[|array") {
             return stop(Error::new("0A000", "array of serial is not implemented").at(at));
         }
-        let kind = if let Some((_, kind)) = serial { *kind } else { self.kind()? };
+        let start = self.next;
+        let mut domain = None;
+        let kind = if let Some((_, kind)) = serial {
+            *kind
+        } else {
+            match self.kind() {
+                Ok(kind) => kind,
+                Err(error) if error.code == "42704" && !self.is("[|array") => {
+                    self.next = start;
+                    domain = Some(self.name_in(OWN, Class::Function)?);
+                    Type::Unknown
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let (is_serial, identity) = (serial.is_some(), serial.map(|_| Identity::Serial));
-        let mut column = ColumnDef { not_null: is_serial, identity, ..ColumnDef::new(name, kind) };
+        let mut column = ColumnDef { domain, not_null: is_serial, identity, ..ColumnDef::new(name, kind) };
         let mut null = false;
         loop {
             let name = self.constraint_name()?;

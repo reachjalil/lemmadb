@@ -483,11 +483,16 @@ fn errors_have_the_text_and_the_place_of_postgresql() {
 
 #[test]
 fn some_errors_have_a_code_of_their_own() {
+    // A name can be a domain. It is resolved against the transaction's catalog.
+    let unknown = Database::memory().connect().run("CREATE TABLE t (a foo)").err().unwrap();
+    assert_eq!(
+        (unknown.code, unknown.at, unknown.message.as_str()),
+        ("42704", Some(18), "type \"foo\" does not exist")
+    );
     let errors = [
         ("SELECT E'a\\u12'", "22025", Some(10), "invalid Unicode escape"),
         ("SELECT E'\\xff'", "22021", None, "invalid byte sequence for encoding \"UTF8\": 0xff"),
         ("SELECT $0", "42P02", Some(7), "there is no parameter $0"),
-        ("CREATE TABLE t (a foo)", "42704", Some(18), "type \"foo\" does not exist"),
         ("CREATE TABLE t (a varchar(0))", "22023", Some(18), "length for type varchar must be at least 1"),
         ("CREATE TABLE t (a int(11))", "42601", Some(21), "syntax error at or near \"(\""),
         ("CREATE TABLE t (a text(9))", "42601", Some(18), "type modifier is not allowed for type \"text\""),
@@ -854,7 +859,7 @@ impl Random {
             let options = if has_options { self.counting(true) } else { Vec::new() };
             let not_null = identity.is_some() || self.flag();
             let label = if not_null { self.maybe(Random::name) } else { None };
-            ColumnDef { name, kind, not_null, default, identity, options, label }
+            ColumnDef { name, kind, domain: None, not_null, default, identity, options, label }
         });
         let mut columns: Vec<ColumnDef> = columns.collect();
         let mut keys = Vec::new();

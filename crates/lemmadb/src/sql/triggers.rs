@@ -96,7 +96,7 @@ impl Work<'_> {
         }
         let found = self.close(target)?.filter(|(table, _)| table.name == target && table.sorts() == "tables");
         let (old, entries) = found.ok_or_else(|| no_relation(&relation.shown()))?;
-        self.guard_triggers()?;
+        self.guard_objects()?;
         let mut draft = Draft::of(&old);
         let triggers = &mut draft.table.triggers;
         let place = triggers.iter().position(|(trigger, _)| trigger.name.text == name.text);
@@ -130,7 +130,7 @@ impl Work<'_> {
     }
 
     pub fn check_trigger_users(&mut self, name: &Name) -> Result<(), Error> {
-        self.guard_triggers()?;
+        self.guard_objects()?;
         for (_, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
             if text_at(&row, 0) == "before-row" && read(&row)?.0.function.text == name.text {
                 return Err(Error::new(

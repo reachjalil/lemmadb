@@ -1,0 +1,62 @@
+CREATE DOMAIN score AS int DEFAULT 7 CHECK (VALUE BETWEEN 0 AND 10);
+CREATE DOMAIN short_name AS varchar(5) NOT NULL CHECK (VALUE <> '');
+SELECT 10::score, -1::score + 1, 'abcdef'::short_name;
+ score | ?column? | short_name 
+-------+----------+------------
+    10 |        0 | abcde
+(1 row)
+
+SELECT 11::score;
+ERROR:  23514: value for domain score violates check constraint "score_check"
+SCHEMA NAME:  public
+DATATYPE NAME:  score
+CONSTRAINT NAME:  score_check
+SELECT NULL::short_name;
+ERROR:  23502: domain short_name does not allow null values
+SCHEMA NAME:  public
+DATATYPE NAME:  short_name
+SELECT ''::short_name;
+ERROR:  23514: value for domain short_name violates check constraint "short_name_check"
+SCHEMA NAME:  public
+DATATYPE NAME:  short_name
+CONSTRAINT NAME:  short_name_check
+SELECT 'x'::score;
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: SELECT 'x'::score;
+               ^
+CREATE TABLE players (n score, label short_name);
+INSERT INTO players(label) VALUES('test');
+INSERT INTO players VALUES(-1,'x');
+ERROR:  23514: value for domain score violates check constraint "score_check"
+SCHEMA NAME:  public
+DATATYPE NAME:  score
+CONSTRAINT NAME:  score_check
+INSERT INTO players VALUES(1,NULL);
+ERROR:  23502: domain short_name does not allow null values
+SCHEMA NAME:  public
+DATATYPE NAME:  short_name
+UPDATE players SET n=20;
+ERROR:  23514: value for domain score violates check constraint "score_check"
+SCHEMA NAME:  public
+DATATYPE NAME:  score
+CONSTRAINT NAME:  score_check
+ALTER DOMAIN score ADD CHECK (VALUE < 5);
+ERROR:  23514: column "n" of table "players" contains values that violate the new constraint
+SCHEMA NAME:  public
+TABLE NAME:  players
+COLUMN NAME:  n
+ALTER DOMAIN score ADD CHECK (VALUE < 9);
+INSERT INTO players VALUES (9,'x');
+ERROR:  23514: value for domain score violates check constraint "score_check1"
+SCHEMA NAME:  public
+DATATYPE NAME:  score
+CONSTRAINT NAME:  score_check1
+SELECT * FROM players;
+ n | label 
+---+-------
+ 7 | test
+(1 row)
+
+DROP TABLE players;
+DROP DOMAIN score;
+DROP DOMAIN short_name;

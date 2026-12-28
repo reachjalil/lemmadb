@@ -151,6 +151,23 @@ impl Display for Statement {
             Statement::Notice(message) => {
                 write!(out, "DO {}", literal(&format!("BEGIN RAISE NOTICE {}; END", literal(message))))
             }
+            Statement::Domain(name, change) => match change {
+                super::domains::Change::Create(domain) => {
+                    write!(out, "CREATE DOMAIN {name} AS {}", domain.base)?;
+                    if let Some(default) = &domain.default {
+                        write!(out, " DEFAULT {default}")?;
+                    }
+                    if domain.required {
+                        out.write_str(" NOT NULL")?;
+                    }
+                    for test in &domain.checks {
+                        write!(out, " CHECK ({test})")?;
+                    }
+                    Ok(())
+                }
+                super::domains::Change::Add(test) => write!(out, "ALTER DOMAIN {name} ADD CHECK ({test})"),
+                super::domains::Change::Drop => write!(out, "DROP DOMAIN {name}"),
+            },
             Statement::Enum(name, action) => match action {
                 EnumAction::Create(labels) => {
                     let labels = labels.iter().map(|label| literal(label)).collect::<Vec<_>>().join(", ");
@@ -363,6 +380,7 @@ impl Display for ColumnDef {
         let serial = SERIALS.iter().find(|(_, kind)| self.identity == Some(Identity::Serial) && *kind == self.kind);
         match serial {
             Some((names, _)) => write!(out, "{} {}", self.name, names.split('|').next().unwrap_or_default())?,
+            None if self.domain.is_some() => write!(out, "{} {}", self.name, self.domain.as_ref().unwrap())?,
             None => write!(out, "{} {}", self.name, self.kind)?,
         }
         if self.not_null && (serial.is_none() || self.label.is_some()) {

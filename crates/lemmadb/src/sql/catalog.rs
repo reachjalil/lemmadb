@@ -206,7 +206,7 @@ impl Kept {
     /// All tables, sequences and views that this transaction sees, the oldest first
     pub fn list(&mut self, db: &Db, xid: u64) -> Arc<Listing> {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
-        rows.retain(|(_, row)| !matches!(text_at(row, 0), "enum" | "function"));
+        rows.retain(|(_, row)| !matches!(text_at(row, 0), "enum" | "function" | "domain"));
         rows.sort_unstable_by(in_order);
         let (mut tables, mut unread) = (Vec::new(), None);
         for rows in rows.chunk_by(|(_, one), (_, other)| text_at(one, 2) == text_at(other, 2)) {
@@ -246,7 +246,7 @@ impl Table {
         let own = &rows[0].1;
         let name = text_at(own, 1);
         let wrong = || misfit(&format!("\"{name}\" has an index or a definition of another one"));
-        let create = match statement(own)? {
+        let mut create = match statement(own)? {
             Some(Statement::CreateTable(create)) if create.name.text == name => create,
             Some(Statement::CreateSequence(create)) if create.name.text == name => {
                 return Sequence::read(&create, number_at(own, 3)).map(Table::of);
@@ -258,10 +258,32 @@ impl Table {
             }
             _ => return Err(wrong()),
         };
+        for (_, row) in rows.iter().filter(|(_, row)| text_at(row, 0) == "domain-column") {
+            let (name, domain) = super::domains::definition(row)?;
+            let column = create.columns.get_mut(number_at(row, 3)).ok_or_else(wrong)?;
+            if column.kind != Type::Unknown || column.domain.as_ref().is_none_or(|d| d.text != name.text) {
+                return Err(wrong());
+            }
+            column.kind = domain.base;
+        }
+        if let Some(column) = create.columns.iter().find(|c| c.kind == Type::Unknown) {
+            let Some(domain) = &column.domain else { return Err(wrong()) };
+            return Err(Error::new(
+                "0A000",
+                format!("the definition of \"{name}\" can't be read by this version of LemmaDB"),
+            )
+            .detail(format!(
+                "A newer version may have written it. This one says: type \"{}\" does not exist",
+                domain.shown()
+            )));
+        }
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
         let mut indexes = Vec::new();
         let mut triggers = Vec::new();
         for (_, row) in &rows[1..] {
+            if text_at(row, 0) == "domain-column" {
+                continue;
+            }
             if text_at(row, 0) == "before-row" {
                 triggers.push(super::triggers::read(row)?);
                 continue;
@@ -339,6 +361,11 @@ impl Table {
                 Some(Statement::CreateIndex(index).to_string())
             };
             entries.push(entry("index", &index.name, &self.name, at, text));
+        }
+        for (at, column) in self.columns.iter().enumerate() {
+            if let Some(name) = &column.domain {
+                entries.push(super::domains::binding(&self.name, at, name, column.kind));
+            }
         }
         entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
         entries.insert(0, own(Statement::CreateTable(create)));

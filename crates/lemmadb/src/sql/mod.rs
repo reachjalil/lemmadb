@@ -35,6 +35,7 @@ mod catalog;
 mod check;
 mod compact;
 mod define;
+mod domains;
 mod dump;
 pub use dump::dump;
 mod enums;

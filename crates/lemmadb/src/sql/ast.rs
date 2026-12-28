@@ -77,6 +77,7 @@ pub enum Statement {
     Notice(String),
     Trigger(Name, super::triggers::Trigger),
     ChangeTrigger(Name, Name, Option<bool>),
+    Domain(Name, super::domains::Change),
     Enum(Name, EnumAction),
     CreateSequence(CreateSequence),
     CreateView(CreateView),
@@ -149,6 +150,9 @@ impl Statement {
             Statement::ChangeTrigger(.., Some(_)) => ("ALTER", "table"),
             Statement::Function(..) => ("CREATE", "function"),
             Statement::DropFunction(..) => ("DROP", "function"),
+            Statement::Domain(_, super::domains::Change::Create(_)) => ("CREATE", "domain"),
+            Statement::Domain(_, super::domains::Change::Add(_)) => ("ALTER", "domain"),
+            Statement::Domain(_, super::domains::Change::Drop) => ("DROP", "domain"),
             Statement::Enum(_, EnumAction::Create(_)) => ("CREATE", "type"),
             Statement::Enum(_, EnumAction::Drop(_)) => ("DROP", "type"),
             Statement::Enum(..) => ("ALTER", "type"),
@@ -281,6 +285,7 @@ pub struct CreateView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnDef {
+    pub domain: Option<Name>,
     pub name: Name,
     pub kind: Type,
     /// NOT NULL, also as part of a primary key or an identity
@@ -296,7 +301,16 @@ pub struct ColumnDef {
 
 impl ColumnDef {
     pub fn new(name: Name, kind: Type) -> ColumnDef {
-        ColumnDef { name, kind, not_null: false, default: None, identity: None, options: Vec::new(), label: None }
+        ColumnDef {
+            name,
+            kind,
+            domain: None,
+            not_null: false,
+            default: None,
+            identity: None,
+            options: Vec::new(),
+            label: None,
+        }
     }
 
     /// Whether it is GENERATED .. AS IDENTITY

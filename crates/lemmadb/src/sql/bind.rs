@@ -1275,6 +1275,15 @@ impl<'a, 'w> Binder<'a, 'w> {
                 self.without_rows("CASE", |binder| binder.case(operand.as_deref(), arms, otherwise.as_deref(), at))
             }
             Node::NamedCast(inner, name) => {
+                if let Some((_, domain)) = self.work.domain(name)? {
+                    if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
+                        return Err(Error::unsupported("a domain cast in a stored expression").at(at));
+                    }
+                    let rule = domain.compile(name, self.work)?;
+                    let arg = self.cast(inner, domain.base, at)?;
+                    let exp = Exp::Domain(std::rc::Rc::new(rule), Box::new(arg.exp));
+                    return Ok(Typed::new(exp, domain.base, at));
+                }
                 let kind = self.work.enum_type(name)?;
                 if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
                     return Err(Error::unsupported("an enum in a stored expression").at(at));

@@ -676,6 +676,11 @@ impl Work<'_> {
             all.iter().map(|(what, name)| format!("{what} {}", self.described(name))).collect();
         let mut types = Vec::new();
         for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
+            if text_at(&row, 0) == "domain" {
+                let (name, _) = super::domains::definition(&row)?;
+                shown.push(format!("type {}", self.described(&name.text)));
+                types.push(id);
+            }
             if text_at(&row, 0) == "function" {
                 let function = super::routines::definition(&row)?;
                 let args = function.types().iter().map(|kind| kind.name()).collect::<Vec<_>>().join(",");
@@ -840,6 +845,20 @@ impl Work<'_> {
     fn push_column(&mut self, table: &mut Table, column: &ColumnDef) -> Result<(), Error> {
         check_kind(&column.name, column.kind)?;
         let mut new = ColumnDef { options: Vec::new(), label: None, ..column.clone() };
+        if let Some(name) = &column.domain {
+            if column.identity.is_some() {
+                return Err(Error::unsupported("identity on a domain column"));
+            }
+            self.guard_objects()?;
+            let (_, domain) = self
+                .domain(name)?
+                .ok_or_else(|| Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at))?;
+            new.kind = domain.base;
+            check_kind(&column.name, new.kind)?;
+            if new.default.is_none() {
+                new.default = domain.default;
+            }
+        }
         if column.identity.is_some() {
             let kind = (!column.options.is_empty()).then_some(Counting::As(column.kind));
             self.count_in(table, &mut new, &[&column.options[..], kind.as_slice()].concat())?;
@@ -1121,6 +1140,19 @@ impl Work<'_> {
             self.skipped(Error { code: "00000", ..no_relation(&alter.name.text) });
             return self.tagged(&tag);
         };
+        for action in &alter.actions {
+            if let Action::Add(part) = action
+                && let Some(name) = part.columns.iter().find_map(|c| c.domain.as_ref())
+            {
+                if self.domain(name)?.is_none() {
+                    return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at));
+                }
+                return Err(Error::unsupported("ALTER TABLE with domain columns"));
+            }
+        }
+        if old.columns.iter().any(|c| c.domain.is_some()) {
+            return Err(Error::unsupported("ALTER TABLE with domain columns"));
+        }
         self.protect_references(&old, &alter.actions)?;
         let mut draft = Draft::of(&old);
         let refused = |sort| Error::unsupported(format!("ALTER TABLE for {sort}, other than RENAME and OWNER TO,"));

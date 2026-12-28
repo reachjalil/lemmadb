@@ -90,6 +90,14 @@ Use one signature per name. Arguments can have names or positions. Bodies cannot
 tables, change rows, call other user functions or change session state. Definitions are in `lemma_schema`.
 Use `DROP FUNCTION triple(int)` to remove the function.
 
+### Domains
+
+Use `CREATE DOMAIN score AS int DEFAULT 7 CHECK (VALUE BETWEEN 0 AND 10)` to share a rule across columns.
+Casts and writes check the value. The default applies when a column has none of its own.
+`ALTER DOMAIN score ADD CHECK (VALUE < 9)` checks existing rows before changing the rule.
+Drop dependent tables before dropping the domain. Results have the underlying type.
+`ALTER TABLE` on tables with domain columns is unsupported.
+
 ### Row triggers
 
 A `BEFORE INSERT` or `BEFORE UPDATE` trigger can assign one column of `NEW` and return the changed row.

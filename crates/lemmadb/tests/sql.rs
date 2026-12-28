@@ -3428,3 +3428,23 @@ fn triggers_survive_restart_and_protect_the_function() {
     assert_eq!(rows(&mut me, "UPDATE counts SET n=n RETURNING n"), "12");
     run(&mut me, "DROP TABLE counts; DROP FUNCTION advance()");
 }
+
+#[test]
+fn domain_checks_follow_the_catalog_after_rollback_and_restart() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE DOMAIN score AS int DEFAULT 1 CHECK (VALUE BETWEEN 0 AND 100)");
+    run(&mut me, "CREATE TABLE scores (v score)");
+    run(&mut me, "INSERT INTO scores DEFAULT VALUES");
+    assert!(error(&mut me, "DROP DOMAIN score").starts_with("2BP01 "));
+    assert!(me.run("DROP TYPE score").is_err());
+    run(&mut me, "BEGIN; ALTER DOMAIN score ADD CHECK (VALUE<5); ROLLBACK");
+    run(&mut me, "INSERT INTO scores VALUES(8)");
+    run(&mut me, "ALTER DOMAIN score ADD CHECK (VALUE<10)");
+    run(&mut me, "VACUUM");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut me = db.connect();
+    assert_eq!(rows(&mut me, "SELECT v FROM scores ORDER BY v"), "1\n8");
+    assert!(error(&mut me, "INSERT INTO scores VALUES(11)").starts_with("23514 "));
+    run(&mut me, "DROP TABLE scores; DROP DOMAIN score");
+}

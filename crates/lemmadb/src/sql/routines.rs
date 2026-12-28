@@ -125,7 +125,7 @@ impl Work<'_> {
             }
         }
         if create.trigger {
-            self.guard_triggers()?;
+            self.guard_objects()?;
             super::parse::trigger_body(create)?;
         } else {
             create.compile(self)?;

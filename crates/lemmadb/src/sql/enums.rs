@@ -116,7 +116,7 @@ impl Work<'_> {
             }
             return self.tagged("CREATE TYPE");
         }
-        let Some((id, row)) = found else {
+        let Some((id, row)) = found.filter(|(_, row)| text_at(row, 0) == "enum") else {
             if matches!(action, EnumAction::Drop(true)) {
                 self.notices.push(Error::new("00000", format!("type \"{}\" does not exist, skipping", name.text)));
                 return self.tagged("DROP TYPE");

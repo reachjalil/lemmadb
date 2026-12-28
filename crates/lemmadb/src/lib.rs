@@ -152,6 +152,7 @@ pub struct Error {
 /// The table that an error is about, and the column or the constraint in it that didn't allow a row
 #[derive(Clone, Debug, PartialEq)]
 pub struct Names {
+    pub domain: Option<String>,
     pub table: String,
     pub column: Option<String>,
     /// A key, a unique index or a CHECK
@@ -183,13 +184,25 @@ impl Error {
         self
     }
 
+    pub(crate) fn domain(mut self, domain: &str, constraint: Option<String>) -> Error {
+        self.names =
+            Some(Box::new(Names { domain: Some(domain.to_string()), table: String::new(), column: None, constraint }));
+        self
+    }
+
     pub(crate) fn column(mut self, table: &str, column: &str) -> Error {
-        self.names = Some(Box::new(Names { table: table.into(), column: Some(column.into()), constraint: None }));
+        self.names =
+            Some(Box::new(Names { domain: None, table: table.into(), column: Some(column.into()), constraint: None }));
         self
     }
 
     pub(crate) fn constraint(mut self, table: &str, constraint: &str) -> Error {
-        self.names = Some(Box::new(Names { table: table.into(), column: None, constraint: Some(constraint.into()) }));
+        self.names = Some(Box::new(Names {
+            domain: None,
+            table: table.into(),
+            column: None,
+            constraint: Some(constraint.into()),
+        }));
         self
     }
 

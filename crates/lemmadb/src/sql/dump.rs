@@ -55,7 +55,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
     for (_, row) in rows {
-        if matches!(text_at(&row, 0), "enum" | "function") {
+        if matches!(text_at(&row, 0), "enum" | "function" | "domain") {
             objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {
             let name = text_at(&row, 1);
@@ -108,7 +108,7 @@ fn missing() -> Error {
 
 fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
     for row in table.entries() {
-        if text_at(&row, 0) == "before-row" {
+        if matches!(text_at(&row, 0), "before-row" | "domain-column") {
             continue;
         }
         let sql = text_at(&row, 4);

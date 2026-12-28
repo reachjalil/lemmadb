@@ -117,7 +117,8 @@ def stored_expressions(program, args):
         load(psql, source, """
             CREATE TYPE phase AS ENUM ('started','done');
             CREATE FUNCTION twice(int) RETURNS int LANGUAGE sql AS 'SELECT $1*2';
-            CREATE TABLE counter (n int PRIMARY KEY);
+            CREATE DOMAIN positive AS int CHECK (VALUE > 0);
+            CREATE TABLE counter (n positive PRIMARY KEY);
             CREATE FUNCTION advance() RETURNS trigger LANGUAGE plpgsql AS
               $$ BEGIN NEW.n := NEW.n + 1; RETURN NEW; END $$;
             CREATE TRIGGER advance BEFORE INSERT ON counter FOR EACH ROW EXECUTE FUNCTION advance();
