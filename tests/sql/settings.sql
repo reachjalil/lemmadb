@@ -2,6 +2,10 @@
 
 SHOW client_encoding;
 SHOW standard_conforming_strings;
+SET standard_conforming_strings TO off;
+SET standard_conforming_strings TO bogus;
+SET standard_conforming_strings TO yes;
+SHOW standard_conforming_strings;
 SHOW timezone;
 SHOW datestyle;
 

@@ -1,13 +1,13 @@
 # Benchmarks
 
-LemmaDB beside PostgreSQL 18 and SQLite, on one machine and with the same promise: when a commit
+LemmaDB beside PostgreSQL 19 and SQLite, on one machine and with the same promise: when a commit
 returns, it is on the disk. One command measures everything and takes a few minutes.
 
 ```sh
-python3 benchmarks/run.py --bin /usr/lib/postgresql/18/bin
+python3 benchmarks/run.py --bin /usr/lib/postgresql/19/bin
 ```
 
-It needs Rust, Python 3, a C compiler (for SQLite) and PostgreSQL 18 with its `pgbench`. `--bin` is the
+It needs Rust, Python 3, a C compiler (for SQLite) and PostgreSQL 19 with its `pgbench`. `--bin` is the
 folder of PostgreSQL's programs, and can be left out in the usual places. The databases are made in the
 temporary folder, which has to be on the disk that you want to measure: `TMPDIR` names another one. The results
 go to `benchmarks/results`, in one file for each run, and are printed as tables. If the name of a file ends in

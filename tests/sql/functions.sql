@@ -88,6 +88,10 @@ SELECT width_bucket(4, 5, 5.0, 5);
 SELECT width_bucket(4::float8, 5, 5, 5);
 SELECT width_bucket(4, 0, 5, 0);
 SELECT width_bucket('NaN'::numeric, 0, 5, 1);
+SELECT width_bucket('NaN'::float8, 5, 0, 3), width_bucket('NaN'::float8, 0, 5, 3);
+SELECT width_bucket(1::float8, 0, 'NaN', 3);
+SELECT width_bucket(1, 'NaN'::numeric, 5, 3);
+SELECT current_setting('server_version_num')::int / 10000;
 SELECT width_bucket(1::float8, 0, 'Infinity', 1);
 SELECT width_bucket(6, 0, 5, 2147483647);
 SELECT width_bucket(4, 0, 10, 5::bigint);
@@ -109,7 +113,7 @@ SELECT random(1);
 SELECT pg_typeof(1), pg_typeof(3000000000), pg_typeof('a'), pg_typeof(NULL), pg_typeof(true), pg_typeof(now());
 SELECT pg_typeof(abs(1::smallint)), pg_typeof(1::smallint + 1), pg_typeof(1 + 1::bigint), pg_typeof(2 * 1::float8);
 SELECT pg_typeof(length('a')), pg_typeof('a'::varchar(3)), pg_typeof('a'::varchar(3) || 'b'), pg_typeof(concat(1, 2));
-SELECT current_schema, current_schema(), current_user = session_user, current_database() IS NULL, version() LIKE 'PostgreSQL 18%';
+SELECT current_schema, current_schema(), current_user = session_user, current_database() IS NULL, version() LIKE 'PostgreSQL 19%';
 
 -- For these there is no such function, or more than one.
 SELECT nothing(1);

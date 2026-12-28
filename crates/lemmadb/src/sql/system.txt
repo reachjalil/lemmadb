@@ -222,14 +222,14 @@ pg_attribute 1249
 pg_auth_members 1261
   oid oid, roleid oid, member oid, grantor oid, admin_option boolean, inherit_option boolean, set_option boolean
 
-pg_available_extensions 12081
-  name name, default_version text, installed_version text, comment text
-> SELECT name, default_version, extversion, comment
+pg_available_extensions 12086
+  name name, default_version text, installed_version text, location text, comment text
+> SELECT name, default_version, extversion, location, comment
 > FROM pg_available_extensions() LEFT JOIN pg_extension ON extname = name
 
 pg_available_extensions() 3082
-  name name, default_version text, comment text
-> SELECT 'plpgsql', '1.0', 'PL/pgSQL procedural language'
+  name name, default_version text, location text, comment text
+> SELECT 'plpgsql', '1.0', '$system', 'PL/pgSQL procedural language'
 
 pg_class 1259
   oid oid, relname name, relnamespace oid, reltype oid=0, reloftype oid=0, relowner oid=10, relam oid, relfilenode
@@ -259,7 +259,7 @@ pg_conversion 2607
   oid oid, conname name, connamespace oid, conowner oid, conforencoding integer, contoencoding integer, conproc
   regproc, condefault boolean
 
-pg_cursors 12077
+pg_cursors 12082
   name text, statement text, is_holdable boolean, is_binary boolean, is_scrollable boolean, creation_time timestamp
   with time zone
 
@@ -293,7 +293,8 @@ pg_extension 3079
 > SELECT 14049, 'plpgsql'
 
 pg_foreign_data_wrapper 2328
-  oid oid, fdwname name, fdwowner oid, fdwhandler oid, fdwvalidator oid, fdwacl aclitem[], fdwoptions text[]
+  oid oid, fdwname name, fdwowner oid, fdwhandler oid, fdwvalidator oid, fdwconnection oid, fdwacl aclitem[],
+  fdwoptions text[]
 
 pg_foreign_server 1417
   oid oid, srvname name, srvowner oid, srvfdw oid, srvtype text, srvversion text, srvacl aclitem[], srvoptions text[]
@@ -323,7 +324,7 @@ pg_get_keywords() 1686
 >   ('T', false, 'isnull notnull overlaps'),
 >   ('T', true, 'authorization binary collation concurrently cross current_schema freeze full ilike inner is join left
 >   like natural outer right similar tablesample verbose'),
->   ('U', false, 'day filter hour minute month over second varying within without year'),
+>   ('U', false, 'day filter hour ignore minute month over respect second varying within without year'),
 >   ('U', true, 'abort absent absolute access action add admin after aggregate also alter always asensitive assertion
 >   assignment at atomic attach attribute backward before begin breadth by cache call called cascade cascaded catalog
 >   chain characteristics checkpoint class close cluster columns comment comments commit committed compression
@@ -334,18 +335,18 @@ pg_get_keywords() 1686
 >   following force format forward function functions generated global granted groups handler header hold identity if
 >   immediate immutable implicit import include including increment indent index indexes inherit inherits inline input
 >   insensitive insert instead invoker isolation keep key keys label language large last leakproof level listen load
->   local location lock locked logged mapping match matched materialized maxvalue merge method minvalue mode move name
+>   local location lock locked logged lsn mapping match matched materialized maxvalue merge method minvalue mode move name
 >   names nested new next nfc nfd nfkc nfkd no normalized nothing notify nowait nulls object objects of off oids old
 >   omit operator option options ordinality others overriding owned owner parallel parameter parser partial partition
 >   passing password path period plan plans policy preceding prepare prepared preserve prior privileges procedural
 >   procedure procedures program publication quote quotes range read reassign recursive ref referencing refresh
->   reindex relative release rename repeatable replace replica reset restart restrict return returns revoke role
+>   reindex relative release rename repack repeatable replace replica reset restart restrict return returns revoke role
 >   rollback rollup routine routines rows rule savepoint scalar schema schemas scroll search security sequence
 >   sequences serializable server session set sets share show simple skip snapshot source sql stable standalone start
 >   statement statistics stdin stdout storage stored strict string strip subscription support sysid system tables
 >   tablespace target temp template temporary text ties transaction transform trigger truncate trusted type types
 >   uescape unbounded uncommitted unconditional unencrypted unknown unlisten unlogged until update vacuum valid
->   validate validator value version view views virtual volatile whitespace work wrapper write xml yes zone')
+>   validate validator value version view views virtual volatile wait whitespace work wrapper write xml yes zone')
 > ) k (code, is_bare, words), unnest(string_to_array(words, ' ')) word ORDER BY word
 
 pg_index 2610
@@ -393,7 +394,7 @@ pg_opclass 2616
 | 1978 int4_ops 1976 23 0
 | 3124 int8_ops 1976 20 0
 | 10022 interval_ops 1982 1186 0
-| 10088 jsonb_ops 4033 3802 0
+| 10090 jsonb_ops 4033 3802 0
 | 10028 name_ops 1994 19 2275
 | 3125 numeric_ops 1988 1700 0
 | 1981 oid_ops 1989 26 0
@@ -402,7 +403,7 @@ pg_opclass 2616
 | 3126 text_ops 1994 25 0
 | 3127 timestamptz_ops 434 1184 0
 | 3128 timestamp_ops 434 1114 0
-| 10065 uuid_ops 2968 2950 0
+| 10067 uuid_ops 2968 2950 0
 
 pg_partitioned_table 3350
   partrelid oid, partstrat "char", partnatts smallint, partdefid oid, partattrs int2vector, partclass oidvector,
@@ -577,21 +578,22 @@ pg_proc 1255
 | 6180 raw_array_subscript_handler 0 i 1 2281 2281 raw_array_subscript_handler
 
 pg_publication 6104
-  oid oid, pubname name, pubowner oid, puballtables boolean, pubinsert boolean, pubupdate boolean, pubdelete boolean,
-  pubtruncate boolean, pubviaroot boolean, pubgencols "char"
+  oid oid, pubname name, pubowner oid, puballtables boolean, puballsequences boolean, pubinsert boolean, pubupdate
+  boolean, pubdelete boolean, pubtruncate boolean, pubviaroot boolean, pubgencols "char"
 
 pg_publication_namespace 6237
   oid oid, pnpubid oid, pnnspid oid
 
 pg_publication_rel 6106
-  oid oid, prpubid oid, prrelid oid, prqual pg_node_tree, prattrs int2vector
+  oid oid, prpubid oid, prrelid oid, prexcept boolean, prqual pg_node_tree, prattrs int2vector
 
 pg_publication_tables 12068
   pubname name, schemaname name, tablename name, attnames name[], rowfilter text
 
 pg_range 3541
-  rngtypid oid, rngsubtype oid, rngmultitypid oid, rngcollation oid, rngsubopc oid, rngcanonical regproc, rngsubdiff
-  regproc
+  rngtypid oid, rngsubtype oid, rngmultitypid oid, rngcollation oid, rngsubopc oid, rngconstruct2 regproc,
+  rngconstruct3 regproc, rngmltconstruct0 regproc, rngmltconstruct1 regproc, rngmltconstruct2 regproc, rngcanonical
+  regproc, rngsubdiff regproc
 
 pg_rewrite 2618
   oid oid, rulename name, ev_class oid, ev_type "char", ev_enabled "char", is_instead boolean, ev_qual pg_node_tree,
@@ -609,7 +611,7 @@ pg_rules 12023
 pg_seclabel 3596
   objoid oid, classoid oid, objsubid integer, provider text, label text
 
-pg_seclabels 12099
+pg_seclabels 12104
   objoid oid, classoid oid, objsubid integer, objtype text, objnamespace oid, objname text, provider text, label text
 
 pg_sequence 2224
@@ -622,7 +624,7 @@ pg_sequences 12048
 > SELECT relnamespace::regnamespace, relname, pg_get_userbyid(relowner), seqtypid, seqstart, seqmin, seqmax, seqincrement,
 >   seqcycle, seqcache, pg_sequence_last_value(oid) FROM pg_sequence JOIN pg_class ON oid = seqrelid
 
-pg_settings 12104
+pg_settings 12109
   name text, setting text, unit text, category text=NULL, short_desc text=NULL, extra_desc text=NULL, context text,
   vartype text=NULL, source text=NULL, min_val text=NULL, max_val text=NULL, enumvals text[]=NULL, boot_val text,
   reset_val text, sourcefile text=NULL, sourceline integer=NULL, pending_restart boolean=f
@@ -630,16 +632,17 @@ pg_settings 12104
 pg_shdescription 2396
   objoid oid, classoid oid, description text
 
-pg_stat_user_indexes 12196
+pg_stat_user_indexes 12210
   relid oid, indexrelid oid, schemaname name, relname name, indexrelname name, idx_scan bigint=NULL, last_idx_scan
-  timestamp with time zone=NULL, idx_tup_read bigint=NULL, idx_tup_fetch bigint=NULL
+  timestamp with time zone=NULL, idx_tup_read bigint=NULL, idx_tup_fetch bigint=NULL, stats_reset timestamp with time
+  zone=NULL
 > SELECT indrelid, indexrelid, t.relnamespace::regnamespace, t.relname, i.relname
 > FROM pg_index JOIN pg_class t ON t.oid = indrelid JOIN pg_class i ON i.oid = indexrelid
 
-pg_statio_all_tables 12174
+pg_statio_all_tables 12188
   relid oid, schemaname name, relname name, heap_blks_read bigint=NULL, heap_blks_hit bigint=NULL, idx_blks_read
   bigint=NULL, idx_blks_hit bigint=NULL, toast_blks_read bigint=NULL, toast_blks_hit bigint=NULL, tidx_blks_read
-  bigint=NULL, tidx_blks_hit bigint=NULL
+  bigint=NULL, tidx_blks_hit bigint=NULL, stats_reset timestamp with time zone=NULL
 > SELECT oid, relnamespace::regnamespace, relname FROM pg_class WHERE relkind = 'r'
 
 pg_statistic_ext 3381
@@ -653,8 +656,9 @@ pg_statistic_ext_data 3429
 pg_subscription 6100
   oid oid, subdbid oid, subskiplsn pg_lsn, subname name, subowner oid, subenabled boolean, subbinary boolean,
   substream "char", subtwophasestate "char", subdisableonerr boolean, subpasswordrequired boolean, subrunasowner
-  boolean, subfailover boolean, subconninfo text, subslotname name, subsynccommit text, subpublications text[],
-  suborigin text
+  boolean, subfailover boolean, subretaindeadtuples boolean, submaxretention integer, subretentionactive boolean,
+  subserver oid, subconninfo text, subslotname name, subsynccommit text, subwalrcvtimeout text, subpublications
+  text[], suborigin text
 
 pg_subscription_rel 6102
   srsubid oid, srrelid oid, srsubstate "char", srsublsn pg_lsn
@@ -765,7 +769,7 @@ pg_user 12014
 pg_user_mapping 1418
   oid oid, umuser oid, umserver oid, umoptions text[]
 
-pg_user_mappings 12338
+pg_user_mappings 12365
   umid oid, srvid oid, srvname name, umuser oid, usename name, umoptions text[]
 
 pg_views 12028
@@ -790,17 +794,18 @@ missing
   information_schema.udt_privileges information_schema.usage_privileges information_schema.user_defined_types
   information_schema.user_mapping_options information_schema.user_mappings information_schema.view_column_usage
   information_schema.view_routine_usage information_schema.view_table_usage pg_aios pg_amop pg_amproc pg_authid
-  pg_available_extension_versions pg_backend_memory_contexts pg_cast pg_config pg_file_settings pg_group
-  pg_hba_file_rules pg_ident_file_mappings pg_largeobject pg_largeobject_metadata pg_locks pg_operator pg_opfamily
-  pg_parameter_acl pg_prepared_statements pg_prepared_xacts pg_replication_origin pg_replication_origin_status
-  pg_replication_slots pg_shadow pg_shdepend pg_shmem_allocations pg_shmem_allocations_numa pg_shseclabel
-  pg_stat_activity pg_stat_all_indexes pg_stat_all_tables pg_stat_archiver pg_stat_bgwriter pg_stat_checkpointer
-  pg_stat_database pg_stat_database_conflicts pg_stat_gssapi pg_stat_io pg_stat_progress_analyze
-  pg_stat_progress_basebackup pg_stat_progress_cluster pg_stat_progress_copy pg_stat_progress_create_index
-  pg_stat_progress_vacuum pg_stat_recovery_prefetch pg_stat_replication pg_stat_replication_slots pg_stat_slru
-  pg_stat_ssl pg_stat_subscription pg_stat_subscription_stats pg_stat_sys_indexes pg_stat_sys_tables
-  pg_stat_user_functions pg_stat_user_tables pg_stat_wal pg_stat_wal_receiver pg_stat_xact_all_tables
-  pg_stat_xact_sys_tables pg_stat_xact_user_functions pg_stat_xact_user_tables pg_statio_all_indexes
-  pg_statio_all_sequences pg_statio_sys_indexes pg_statio_sys_sequences pg_statio_sys_tables pg_statio_user_indexes
-  pg_statio_user_sequences pg_statio_user_tables pg_statistic pg_stats pg_stats_ext pg_stats_ext_exprs
-  pg_timezone_abbrevs pg_timezone_names pg_ts_config_map pg_wait_events
+  pg_available_extension_versions pg_backend_memory_contexts pg_cast pg_config pg_dsm_registry_allocations
+  pg_file_settings pg_group pg_hba_file_rules pg_ident_file_mappings pg_largeobject pg_largeobject_metadata pg_locks
+  pg_operator pg_opfamily pg_parameter_acl pg_prepared_statements pg_prepared_xacts pg_publication_sequences
+  pg_replication_origin pg_replication_origin_status pg_replication_slots pg_shadow pg_shdepend pg_shmem_allocations
+  pg_shmem_allocations_numa pg_shseclabel pg_stat_activity pg_stat_all_indexes pg_stat_all_tables pg_stat_archiver
+  pg_stat_autovacuum_scores pg_stat_bgwriter pg_stat_checkpointer pg_stat_database pg_stat_database_conflicts
+  pg_stat_gssapi pg_stat_io pg_stat_lock pg_stat_progress_analyze pg_stat_progress_basebackup pg_stat_progress_cluster
+  pg_stat_progress_copy pg_stat_progress_create_index pg_stat_progress_repack pg_stat_progress_vacuum pg_stat_recovery
+  pg_stat_recovery_prefetch pg_stat_replication pg_stat_replication_slots pg_stat_slru pg_stat_ssl
+  pg_stat_subscription pg_stat_subscription_stats pg_stat_sys_indexes pg_stat_sys_tables pg_stat_user_functions
+  pg_stat_user_tables pg_stat_wal pg_stat_wal_receiver pg_stat_xact_all_tables pg_stat_xact_sys_tables
+  pg_stat_xact_user_functions pg_stat_xact_user_tables pg_statio_all_indexes pg_statio_all_sequences
+  pg_statio_sys_indexes pg_statio_sys_sequences pg_statio_sys_tables pg_statio_user_indexes pg_statio_user_sequences
+  pg_statio_user_tables pg_statistic pg_stats pg_stats_ext pg_stats_ext_exprs pg_timezone_abbrevs pg_timezone_names
+  pg_ts_config_map pg_wait_events

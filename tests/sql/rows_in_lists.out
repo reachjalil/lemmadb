@@ -455,14 +455,16 @@ SELECT information_schema._pg_expandarray(5);
 ERROR:  42883: function information_schema._pg_expandarray(integer) does not exist
 LINE 1: SELECT information_schema._pg_expandarray(5);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM information_schema._pg_expandarray(5);
 ERROR:  42883: function information_schema._pg_expandarray(integer) does not exist
 LINE 1: SELECT * FROM information_schema._pg_expandarray(5);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT _pg_expandarray('{1}'::int[]);
 ERROR:  42883: function _pg_expandarray(integer[]) does not exist
 LINE 1: SELECT _pg_expandarray('{1}'::int[]);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  A function of that name exists, but it is not in the search_path.

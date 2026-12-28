@@ -7,7 +7,7 @@
 #                             With --part 2/4 first, only the second of every four
 #   ./check proofs            every theorem from nothing, and whether the contracts say what the code does,
 #                             on some hundred calls. The first run builds the proof checker
-#   ./check postgres          the same SQL and the same histories in PostgreSQL 18, and the answers compared
+#   ./check postgres          the same SQL and the same histories in PostgreSQL 19, and the answers compared
 #   ./check all               all of these
 #
 # CRATE is a folder of engine/, such as lemma_wal. Each check goes on after a failure, so one run says all
@@ -162,12 +162,12 @@ proofs() {
   step "contracts and code: parts" python3 engine/tools/agree.py --parts --rounds 4 --steps 60
 }
 
-# The folder of PostgreSQL 18's programs, or nothing
+# The folder of PostgreSQL 19's programs, or nothing
 postgres_folder() {
   local folder
-  for folder in "${PG_BIN:-}" /usr/lib/postgresql/18/bin /opt/homebrew/opt/postgresql@18/bin \
-    /usr/local/opt/postgresql@18/bin "$(pg_config --bindir 2>/dev/null)"; do
-    case $("$folder/postgres" --version 2>/dev/null) in *") 18"*) echo "$folder" && return ;; esac
+  for folder in "${PG_BIN:-}" /usr/lib/postgresql/19/bin /opt/homebrew/opt/postgresql@19/bin \
+    /usr/local/opt/postgresql@19/bin "$(pg_config --bindir 2>/dev/null)"; do
+    case $("$folder/postgres" --version 2>/dev/null) in *") 19"*) echo "$folder" && return ;; esac
   done
   return 1
 }
@@ -225,7 +225,7 @@ esac
 case $mode in postgres | all)
   PG_BIN=$(postgres_folder)
   export PG_BIN PATH="$PG_BIN:$PATH"
-  needs "PostgreSQL 18 with psql" "On a Mac: brew install postgresql@18. On Debian or Ubuntu: postgresql-18 from
+  needs "PostgreSQL 19 with psql" "On a Mac: brew install postgresql@19. On Debian or Ubuntu: postgresql-19 from
     https://apt.postgresql.org. If it is somewhere unusual, name the folder of its programs in PG_BIN" "$PG_BIN/psql" --version ;;
 esac
 stop_if_missing
@@ -240,7 +240,7 @@ case $mode in
   proofs) proofs ;;
   postgres)
     postgres
-    # ./check leaves out the pages that use psql if it finds none of version 18.
+    # ./check leaves out the pages that use psql if it finds none of version 19.
     step "documentation" documentation ;;
   all)
     quick

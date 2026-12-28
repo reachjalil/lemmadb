@@ -154,7 +154,8 @@ SELECT 5 LIKE '5' ESCAPE '!';
 ERROR:  42883: operator does not exist: integer ~~ text
 LINE 1: SELECT 5 LIKE '5' ESCAPE '!';
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT like_escape('a!%b\', '!'), like_escape('a!', '!'), like_escape('a!\', '!'), like_escape('a%', ''), like_escape('a', NULL);
  like_escape | like_escape | like_escape | like_escape | like_escape 
 -------------+-------------+-------------+-------------+-------------
@@ -168,58 +169,69 @@ SELECT like_escape(1, 'a');
 ERROR:  42883: function like_escape(integer, unknown) does not exist
 LINE 1: SELECT like_escape(1, 'a');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Whoever calls a function with other words than its name sees its schema in the message.
 SELECT 'a' NOT LIKE 'a' ESCAPE 1;
 ERROR:  42883: function pg_catalog.like_escape(unknown, integer) does not exist
 LINE 1: SELECT 'a' NOT LIKE 'a' ESCAPE 1;
                    ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT trim(1);
 ERROR:  42883: function pg_catalog.btrim(integer) does not exist
 LINE 1: SELECT trim(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT btrim(1);
 ERROR:  42883: function btrim(integer) does not exist
 LINE 1: SELECT btrim(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT position(1 IN 2);
 ERROR:  42883: function pg_catalog.position(integer, integer) does not exist
 LINE 1: SELECT position(1 IN 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT extract(year FROM 1);
 ERROR:  42883: function pg_catalog.extract(unknown, integer) does not exist
 LINE 1: SELECT extract(year FROM 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT extract(year FROM '2024-01-01');
 ERROR:  42725: function pg_catalog.extract(unknown, unknown) is not unique
 LINE 1: SELECT extract(year FROM '2024-01-01');
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT substring(1 FROM 2);
 ERROR:  42883: function pg_catalog.substring(integer, integer) does not exist
 LINE 1: SELECT substring(1 FROM 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT substring(1, 2);
 ERROR:  42883: function substring(integer, integer) does not exist
 LINE 1: SELECT substring(1, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT overlay('a' PLACING 1 FROM 1);
 ERROR:  42883: function pg_catalog.overlay(unknown, integer, integer) does not exist
 LINE 1: SELECT overlay('a' PLACING 1 FROM 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT overlay('a', 1, 1);
 ERROR:  42883: function overlay(unknown, integer, integer) does not exist
 LINE 1: SELECT overlay('a', 1, 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT overlay('a' FROM 1);
 ERROR:  42601: syntax error at or near "FROM"
 LINE 1: SELECT overlay('a' FROM 1);
@@ -266,7 +278,8 @@ SELECT 5 LIKE '5';
 ERROR:  42883: operator does not exist: integer ~~ unknown
 LINE 1: SELECT 5 LIKE '5';
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- pg_dump writes signs in place of these words. They bind as || does, and so not quite like the words.
 SELECT 'abc' ~~ 'a%', 'abc' !~~ 'a%', 'ABC' ~~* 'a%', 'ABC' !~~* 'a%', 'a%' ~~ like_escape('a!%', '!'), 'abc'::bytea ~~ 'a%'::bytea;
  ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
@@ -292,12 +305,14 @@ SELECT 5 ~~ 'a';
 ERROR:  42883: operator does not exist: integer ~~ unknown
 LINE 1: SELECT 5 ~~ 'a';
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 'a' ~~ 'a' ~~ 'a';
 ERROR:  42883: operator does not exist: boolean ~~ unknown
 LINE 1: SELECT 'a' ~~ 'a' ~~ 'a';
                           ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 'a' ~~ 'a' ESCAPE '!';
 ERROR:  42601: syntax error at or near "'!'"
 LINE 1: SELECT 'a' ~~ 'a' ESCAPE '!';
@@ -307,7 +322,8 @@ SELECT '5'::text + 1;
 ERROR:  42883: operator does not exist: text + integer
 LINE 1: SELECT '5'::text + 1;
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '5'::text::int + 1;
  ?column? 
 ----------
@@ -359,4 +375,5 @@ SELECT chr(97::bigint);
 ERROR:  42883: function chr(bigint) does not exist
 LINE 1: SELECT chr(97::bigint);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.

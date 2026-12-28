@@ -18,7 +18,7 @@ python3 tests/jepsen/run.py
 ```
 
 That builds LemmaDB and makes four runs of a minute, each on a new database. `--help` lists the options for load and
-length. Check the test itself on PostgreSQL 18, where all four runs should be valid too:
+length. Check the test itself on PostgreSQL 19, where all four runs should be valid too:
 
 ```sh
 python3 tests/jepsen/run.py --postgres

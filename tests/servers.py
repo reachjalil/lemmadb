@@ -1,4 +1,4 @@
-"""Throwaway servers for the tests and the benchmarks: PostgreSQL 18 and LemmaDB.
+"""Throwaway servers for the tests and the benchmarks: PostgreSQL 19 and LemmaDB.
 
 Each has a temporary folder and a port of its own, listens on this machine only, and is gone at the end.
 """
@@ -18,23 +18,23 @@ from client import Client, Lost
 ROOT = Path(__file__).resolve().parent.parent
 # Without a locale, PostgreSQL refuses to start on a Mac.
 ENVIRONMENT = {**os.environ, "LC_ALL": "C", "PGCLIENTENCODING": "UTF8"}
-FOLDERS = ["/usr/lib/postgresql/18/bin", "/opt/homebrew/opt/postgresql@18/bin", "/usr/local/opt/postgresql@18/bin"]
+FOLDERS = ["/usr/lib/postgresql/19/bin", "/opt/homebrew/opt/postgresql@19/bin", "/usr/local/opt/postgresql@19/bin"]
 
 # A server is stopped as this program ends, so a polite request to end has to end it in the ordinary way.
 signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
 
 
 def postgres_program(name, folder=None):
-    """One of PostgreSQL 18's programs. PG_BIN or --bin names their folder if they are somewhere unusual."""
+    """One of PostgreSQL 19's programs. PG_BIN or --bin names their folder if they are somewhere unusual."""
     given = folder or os.environ.get("PG_BIN")
     found = [Path(place) / name for place in ([given] if given else FOLDERS) if (Path(place) / name).exists()]
     if not found and not given and shutil.which(name):
         found = [Path(shutil.which(name))]
     if not found:
-        sys.exit(f"{name} of PostgreSQL 18 isn't here. Install it, or name its folder with --bin or PG_BIN.")
+        sys.exit(f"{name} of PostgreSQL 19 isn't here. Install it, or name its folder with --bin or PG_BIN.")
     version = subprocess.check_output([found[0], "--version"], text=True).strip()
-    if version.split()[2].split(".")[0] != "18":
-        sys.exit(f"{found[0]} is {version.split()[2]}, and the answers here are those of PostgreSQL 18.")
+    if version.split()[2].split(".")[0] != "19":
+        sys.exit(f"{found[0]} is {version.split()[2]}, and the answers here are those of PostgreSQL 19.")
     return found[0]
 
 

@@ -28,13 +28,13 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-unknown-linux-musl
       - name: The program as in the container and in the files whose names end in musl
         run: cargo build --release --locked --package lemmadb --target x86_64-unknown-linux-musl
-      - name: PostgreSQL 18 from apt.postgresql.org, without its own server
+      - name: PostgreSQL 19 from apt.postgresql.org, without its own server
         run: |
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
+          sudo apt-get install -y postgresql-19
           sudo systemctl stop postgresql
       - run: >
-          python3 benchmarks/run.py --rounds 5 --bin /usr/lib/postgresql/18/bin --machine github-linux-x86-64
+          python3 benchmarks/run.py --rounds 5 --bin /usr/lib/postgresql/19/bin --machine github-linux-x86-64
           --also "LemmaDB with musl=target/x86_64-unknown-linux-musl/release/lemmadb"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

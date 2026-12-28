@@ -177,7 +177,7 @@ SELECT id AS n FROM member UNION SELECT id FROM guest LIMIT n;
 ERROR:  42703: column "n" does not exist
 LINE 1: ...LECT id AS n FROM member UNION SELECT id FROM guest LIMIT n;
                                                                      ^
-DETAIL:  There is a column named "n" in table "*SELECT* 1", but it cannot be referenced from this part of the query.
+DETAIL:  There is a column named "n" in table "unnamed_subquery", but it cannot be referenced from this part of the query.
 SELECT name FROM member ORDER BY name UNION SELECT name FROM guest;
 ERROR:  42601: syntax error at or near "UNION"
 LINE 1: SELECT name FROM member ORDER BY name UNION SELECT name FROM...

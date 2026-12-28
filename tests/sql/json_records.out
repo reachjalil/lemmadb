@@ -204,7 +204,8 @@ SELECT * FROM jsonb_to_record(1) AS t(a int);
 ERROR:  42883: function jsonb_to_record(integer) does not exist
 LINE 1: SELECT * FROM jsonb_to_record(1) AS t(a int);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM json_to_record('{"a": 1, "a": 2}') AS t(a int);
  a 
 ---
@@ -510,12 +511,12 @@ SELECT * FROM json_to_record('{"a": 1}', true) AS t(a int);
 ERROR:  42883: function json_to_record(unknown, boolean) does not exist
 LINE 1: SELECT * FROM json_to_record('{"a": 1}', true) AS t(a int);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM nosuch('{"a": 1}') AS t(a int);
 ERROR:  42883: function nosuch(unknown) does not exist
 LINE 1: SELECT * FROM nosuch('{"a": 1}') AS t(a int);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  There is no function of that name.
 EXPLAIN (COSTS OFF) SELECT * FROM jsonb_to_recordset('[{"a": 1}]') AS t(a int) WHERE a > 1;
               QUERY PLAN               
 ---------------------------------------

@@ -503,37 +503,41 @@ SELECT pg_advisory_lock(1.5);
 ERROR:  42883: function pg_advisory_lock(numeric) does not exist
 LINE 1: SELECT pg_advisory_lock(1.5);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_lock(true);
 ERROR:  42883: function pg_advisory_lock(boolean) does not exist
 LINE 1: SELECT pg_advisory_lock(true);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_lock();
 ERROR:  42883: function pg_advisory_lock() does not exist
 LINE 1: SELECT pg_advisory_lock();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT pg_advisory_lock(1, 2, 3);
 ERROR:  42883: function pg_advisory_lock(integer, integer, integer) does not exist
 LINE 1: SELECT pg_advisory_lock(1, 2, 3);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT pg_advisory_unlock('12'::text);
 ERROR:  42883: function pg_advisory_unlock(text) does not exist
 LINE 1: SELECT pg_advisory_unlock('12'::text);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_unlock_all(1);
 ERROR:  42883: function pg_advisory_unlock_all(integer) does not exist
 LINE 1: SELECT pg_advisory_unlock_all(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT pg_try_advisory_lock(DATE '2024-01-01');
 ERROR:  42883: function pg_try_advisory_lock(date) does not exist
 LINE 1: SELECT pg_try_advisory_lock(DATE '2024-01-01');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- `void` is no type to work with.
 SELECT pg_advisory_lock(1)::text, pg_advisory_lock(1)::varchar(3), pg_advisory_lock(1) || 'x', concat(pg_advisory_lock(1), 'x');
  pg_advisory_lock | pg_advisory_lock | ?column? | concat 
@@ -549,37 +553,44 @@ SELECT pg_advisory_lock(1) = pg_advisory_lock(1);
 ERROR:  42883: operator does not exist: void = void
 LINE 1: SELECT pg_advisory_lock(1) = pg_advisory_lock(1);
                                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_lock(1) = '';
 ERROR:  42883: operator does not exist: void = unknown
 LINE 1: SELECT pg_advisory_lock(1) = '';
                                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_lock(1) = 1;
 ERROR:  42883: operator does not exist: void = integer
 LINE 1: SELECT pg_advisory_lock(1) = 1;
                                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_lock(1) IS DISTINCT FROM pg_advisory_lock(1);
 ERROR:  42883: operator does not exist: void = void
 LINE 1: SELECT pg_advisory_lock(1) IS DISTINCT FROM pg_advisory_lock...
                                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_lock(1) IN (pg_advisory_lock(1));
 ERROR:  42883: operator does not exist: void = void
 LINE 1: SELECT pg_advisory_lock(1) IN (pg_advisory_lock(1));
                                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT pg_advisory_lock(1) LIKE 'x';
 ERROR:  42883: operator does not exist: void ~~ unknown
 LINE 1: SELECT pg_advisory_lock(1) LIKE 'x';
                                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT - pg_advisory_lock(1);
 ERROR:  42883: operator does not exist: - void
 LINE 1: SELECT - pg_advisory_lock(1);
                ^
-HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
 SELECT pg_advisory_lock(1) AND true;
 ERROR:  42804: argument of AND must be type boolean, not type void
 LINE 1: SELECT pg_advisory_lock(1) AND true;
@@ -588,7 +599,8 @@ SELECT length(pg_advisory_lock(1));
 ERROR:  42883: function length(void) does not exist
 LINE 1: SELECT length(pg_advisory_lock(1));
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT ARRAY[pg_advisory_lock(1)];
 ERROR:  42704: could not find array type for data type void
 LINE 1: SELECT ARRAY[pg_advisory_lock(1)];
@@ -644,12 +656,13 @@ SELECT hashtext(1);
 ERROR:  42883: function hashtext(integer) does not exist
 LINE 1: SELECT hashtext(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT hashtext('a', 'b');
 ERROR:  42883: function hashtext(unknown, unknown) does not exist
 LINE 1: SELECT hashtext('a', 'b');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 BEGIN;
 SELECT pg_advisory_xact_lock(hashtext('schema_migrations'));
  pg_advisory_xact_lock 

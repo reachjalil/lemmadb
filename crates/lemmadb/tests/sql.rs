@@ -838,7 +838,10 @@ fn numbers_stay_in_their_type_or_are_refused() {
         ("70000::smallint", "22003 smallint out of range"),
         ("'2000-01-01'::date + (-2147483648)", "22008 date out of range"),
         ("1e300::float8 * 1e300::float8", "22003 value out of range: overflow"),
-        ("2::float8 % 1.5", "42883 operator does not exist: double precision % numeric"),
+        (
+            "2::float8 % 1.5",
+            "42883 operator does not exist: double precision % numeric No operator of that name accepts the given argument types.",
+        ),
         ("coalesce(true, 1.5)", "42804 COALESCE types boolean and numeric cannot be matched"),
         ("CASE WHEN true THEN true ELSE 1.5 END", "42804 CASE types numeric and boolean cannot be matched"),
     ] {
@@ -932,7 +935,10 @@ fn values_that_belong_together_get_one_type() {
     ] {
         assert_eq!(rows(&mut me, &format!("SELECT {sql}")), wanted, "{sql}");
     }
-    assert_eq!(error(&mut me, "SELECT CASE '1' WHEN 1 THEN 2 END"), "42883 operator does not exist: text = integer");
+    assert_eq!(
+        error(&mut me, "SELECT CASE '1' WHEN 1 THEN 2 END"),
+        "42883 operator does not exist: text = integer No operator of that name accepts the given argument types."
+    );
 }
 
 #[test]
@@ -1080,9 +1086,15 @@ fn what_makes_no_sense_is_refused_by_name() {
         ("SELECT x.id FROM person", "42P01 missing FROM-clause entry for table \"x\""),
         ("SELECT name FROM person, pet", "42702 column reference \"name\" is ambiguous"),
         ("SELECT 1 FROM pet, pet", "42712 table name \"pet\" specified more than once"),
-        ("SELECT id = name FROM person", "42883 operator does not exist: integer = text"),
-        ("SELECT lower(id) FROM person", "42883 function lower(integer) does not exist"),
-        ("SELECT nosuch(1)", "42883 function nosuch(integer) does not exist"),
+        (
+            "SELECT id = name FROM person",
+            "42883 operator does not exist: integer = text No operator of that name accepts the given argument types.",
+        ),
+        (
+            "SELECT lower(id) FROM person",
+            "42883 function lower(integer) does not exist No function of that name accepts the given argument types.",
+        ),
+        ("SELECT nosuch(1)", "42883 function nosuch(integer) does not exist There is no function of that name."),
         ("SELECT 1 FROM person WHERE id", "42804 argument of WHERE must be type boolean, not type integer"),
         ("SELECT 1 FROM person WHERE count(*) > 1", "42803 aggregate functions are not allowed in WHERE"),
         ("SELECT CASE WHEN true THEN 1 ELSE true END", "42804 CASE types boolean and integer cannot be matched"),
@@ -1936,7 +1948,7 @@ fn a_view_and_a_drop_of_its_table_wait_for_each_other() {
     let make = "CREATE VIEW rich AS SELECT id FROM account WHERE balance > 50";
     let read = "2BP01 cannot drop table account because other objects depend on it view rich depends on table account";
     let used = "0A000 cannot alter type of a column used by a view or rule rule _RETURN on view rich depends on column \
-                \"balance\"";
+                \"balance\".";
     for (sql, back, gone) in [
         ("DROP TABLE account", "DROP TABLE", Err(read)),
         ("ALTER TABLE account ALTER balance TYPE bigint", "ALTER TABLE", Err(used)),

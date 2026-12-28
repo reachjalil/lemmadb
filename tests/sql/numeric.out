@@ -393,12 +393,14 @@ SELECT 5.5::float8 % 2;
 ERROR:  42883: operator does not exist: double precision % integer
 LINE 1: SELECT 5.5::float8 % 2;
                            ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 1.5 || 2;
 ERROR:  42883: operator does not exist: numeric || integer
 LINE 1: SELECT 1.5 || 2;
                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1.5' + 1.5, 1.5 = '1.50', 2 * '0.1'::numeric;
  ?column? | ?column? | ?column? 
 ----------+----------+----------
@@ -409,7 +411,8 @@ SELECT 1.5 = true;
 ERROR:  42883: operator does not exist: numeric = boolean
 LINE 1: SELECT 1.5 = true;
                    ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Functions.
 SELECT abs(-1.50), sign(-0.5), sign(0.0), ceil(-1.20), ceiling(1.2), floor(-1.2), floor(1.0), mod(7.5, 2), div(-7.5, 2);
  abs  | sign | sign | ceil | ceiling | floor | floor | mod | div 
@@ -433,7 +436,8 @@ SELECT round(1.5::float8, 1);
 ERROR:  42883: function round(double precision, integer) does not exist
 LINE 1: SELECT round(1.5::float8, 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT sqrt(2.0), sqrt(4.00), sqrt(0.0), sqrt(1e-10), sqrt(1e41), sqrt(12345678901234567890123456789.0), sqrt(16);
        sqrt        |       sqrt        |       sqrt        |          sqrt           |         sqrt          |       sqrt        | sqrt 
 -------------------+-------------------+-------------------+-------------------------+-----------------------+-------------------+------
@@ -556,7 +560,8 @@ SELECT avg('1');
 ERROR:  42725: function avg(unknown) is not unique
 LINE 1: SELECT avg('1');
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 -- How far numbers are spread. One of them is no sample.
 SELECT kind, stddev(n), stddev_samp(n), stddev_pop(n), variance(n), var_samp(n), var_pop(n) FROM stock GROUP BY kind ORDER BY kind;
  kind |         stddev         |      stddev_samp       |       stddev_pop       |        variance        |        var_samp        |        var_pop         
@@ -620,7 +625,8 @@ SELECT stddev(true);
 ERROR:  42883: function stddev(boolean) does not exist
 LINE 1: SELECT stddev(true);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Casts.
 SELECT 2.5::int, -2.5::int, 2.4999::bigint, 32767.4::smallint, 1.5::text || '!', 1.50::varchar(3), 1.25::float8, true::int::numeric;
  int4 | ?column? | int8 | int2  | ?column? | varchar | float8 | numeric 

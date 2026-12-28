@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ask LemmaDB and PostgreSQL 18 the same random questions, and compare every answer.
+"""Ask LemmaDB and PostgreSQL 19 the same random questions, and compare every answer.
 
 usage: random_sql.py [--seconds N] [--seed N] [--rounds N] [--program PATH] [--bin FOLDER]
 

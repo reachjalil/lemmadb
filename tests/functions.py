@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Ask PostgreSQL 18 for the names of its functions, so that LemmaDB can tell a function that it lacks from a typo.
+"""Ask PostgreSQL 19 for the names of its functions, so that LemmaDB can tell a function that it lacks from a typo.
 
 usage: functions.py [--check] [--bin FOLDER]
 
-They go to crates/lemmadb/src/sql/functions.txt. That has each function that a query can call, and so none that takes
+They go to crates/lemmadb/src/sql/functions.txt. Each name has the argument counts it accepts. A + means that more arguments can follow.
+The list has each function that a query can call, and so none that takes
 or gives something that only PostgreSQL's own source can use, and none that is for pg_upgrade alone. `--check` only
 looks whether the file has these names.
 """
@@ -16,11 +17,13 @@ from servers import Postgres
 
 FILE = Path(__file__).resolve().parent.parent / "crates/lemmadb/src/sql/functions.txt"
 NAMES = """
-SELECT DISTINCT proname::text COLLATE "C" FROM pg_proc
+SELECT proname::text COLLATE "C", string_agg(DISTINCT n::text || CASE WHEN provariadic <> 0 THEN '+' ELSE '' END,
+       ',' ORDER BY n::text || CASE WHEN provariadic <> 0 THEN '+' ELSE '' END)
+FROM pg_proc, generate_series(pronargs::int - pronargdefaults, pronargs::int) n
 WHERE pronamespace = 'pg_catalog'::regnamespace AND proname NOT LIKE 'binary\\_upgrade\\_%'
   AND NOT ARRAY[prorettype] || proargtypes::oid[]
       && ARRAY['internal', 'cstring', 'trigger', 'event_trigger', 'language_handler']::regtype[]::oid[]
-ORDER BY 1
+GROUP BY 1 ORDER BY 1
 """
 
 
@@ -30,7 +33,7 @@ def main():
     parser.add_argument("--bin", help="the folder of PostgreSQL's programs")
     args = parser.parse_args()
     with Postgres(args.bin) as server:
-        names = [row[0] for row in server.connect().rows(NAMES)]
+        names = [f"{name}:{counts}" for name, counts in server.connect().rows(NAMES)]
     if not args.check:
         FILE.write_text(textwrap.fill(" ".join(names), 120) + "\n")
     known = FILE.read_text().split()

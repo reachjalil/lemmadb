@@ -54,10 +54,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: PostgreSQL 18 from apt.postgresql.org
+      - name: PostgreSQL 19 from apt.postgresql.org
         run: |
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
+          sudo apt-get install -y postgresql-19
       - run: ./check postgres
 
   # Here the program is built as release.yml builds the one for people to download.
@@ -90,7 +90,7 @@ jobs:
 
   # SQL statements that somebody else chose, and their script that asks them. It isn't ours, so nothing secret may ever be
   # here. Many of the statements are missed, and the job fails only if one that passed no longer does, or if one that
-  # LemmaDB doesn't refuse gets another answer than from PostgreSQL 18, and the record doesn't have that yet.
+  # LemmaDB doesn't refuse gets another answer than from PostgreSQL 19, and the record doesn't have that yet.
   corpus:
     if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-latest
@@ -100,19 +100,21 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: PostgreSQL 18 from apt.postgresql.org
+      - name: PostgreSQL 19 from apt.postgresql.org
         run: |
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-      - name: Count the statements that get PostgreSQL's answer
-        run: |
-          status=0
-          python3 tests/corpus.py --compare proofs/results/corpus.json | tee "$GITHUB_STEP_SUMMARY" || status=$?
-          if [[ $status == 75 ]]; then
-            echo "::warning::The statements couldn't be fetched, so nothing was counted. Start the job again later."
-            exit 0
-          fi
-          exit "$status"
+          sudo apt-get install -y postgresql-19
+      - name: Compare every statement with PostgreSQL 19
+        run: python3 tests/corpus.py --live --out target/corpus19.json --compare tests/corpus19.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the historical PostgreSQL 17.11 comparison
+        if: ${{ !cancelled() }}
+        run: python3 tests/corpus.py --compare proofs/results/corpus.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: corpus19
+          path: target/corpus19.json
+          if-no-files-found: error
 
   # The engine as WebAssembly, and the site that shows it. The site is deployed from elsewhere.
   site:

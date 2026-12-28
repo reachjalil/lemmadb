@@ -687,6 +687,9 @@ impl Display for Call {
             _ => write!(out, "{}({}{args})", self.name, when(self.distinct, "DISTINCT ")),
         }?;
         self.filter.iter().try_for_each(|filter| write!(out, " FILTER (WHERE {filter})"))?;
+        if let Some(ignore) = self.ignore_nulls {
+            out.write_str(if ignore { " IGNORE NULLS" } else { " RESPECT NULLS" })?;
+        }
         self.over.iter().try_for_each(|window| write!(out, " OVER {window}"))
     }
 }

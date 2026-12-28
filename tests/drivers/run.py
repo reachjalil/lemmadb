@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a small program with each driver against LemmaDB, or against PostgreSQL 18 to check the programs themselves.
+"""Run a small program with each driver against LemmaDB, or against PostgreSQL 19 to check the programs themselves.
 
 usage: run.py [DRIVER ...] [--postgres] [--program PATH] [--bin FOLDER]
 

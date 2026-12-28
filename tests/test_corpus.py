@@ -53,6 +53,27 @@ class Fake:
 
 
 class Corpus(unittest.TestCase):
+    def test_live_answers(self):
+        def miss(n, lines, code=None):
+            return dict(row(n, "fail", code), differences=lines)
+        # A pass on either side means the full answer equals the same saved transcript.
+        one = ["columns: a (text)", "one"]
+        two = ["columns: a (text)", "two"]
+        ours = [row(1), row(2), miss(3, one), miss(4, one), miss(5, one), miss(6, ["error"], "0A000")]
+        pg = [row(1), miss(2, one), row(3), miss(4, one), miss(5, two), row(6)]
+        self.assertEqual([it["status"] for it in corpus.live_rows(ours, pg)],
+                         ["pass", "fail", "fail", "pass", "fail", "unsupported"])
+        for broken in ([], [row(2)], [dict(row(1), actual="connection failure: timeout")]):
+            with self.assertRaises(SystemExit):
+                corpus.live_rows([row(1)], broken)
+
+    def test_references_cannot_be_mixed(self):
+        old = corpus.summed_up([row(1)], [])
+        new = corpus.summed_up([row(1)], [])
+        new["corpus"]["reference"] = "19.0"
+        with self.assertRaisesRegex(SystemExit, "reference"):
+            corpus.compare(old, new, "")
+
     def test_ranges(self):
         for places, text in ([], ""), ([4], "4"), ([1, 2, 3, 7, 9, 10], "1-3 7 9-10"):
             self.assertEqual(corpus.ranges(places), text)

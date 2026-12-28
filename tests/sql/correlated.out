@@ -586,7 +586,8 @@ SELECT 1 FROM customer c WHERE EXISTS (SELECT 1 FROM purchase WHERE customer = c
 ERROR:  42883: operator does not exist: integer = text
 LINE 1: ...ERE EXISTS (SELECT 1 FROM purchase WHERE customer = c.name);
                                                              ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 INSERT INTO purchase VALUES (20, 1, 1) RETURNING (SELECT excluded.id);
 ERROR:  42P01: missing FROM-clause entry for table "excluded"
 LINE 1: ...INTO purchase VALUES (20, 1, 1) RETURNING (SELECT excluded.i...
@@ -596,10 +597,14 @@ SELECT town, (SELECT count(*) FROM purchase WHERE customer = c.id) FROM customer
 ERROR:  42803: subquery uses ungrouped column "c.id" from outer query
 LINE 1: ..., (SELECT count(*) FROM purchase WHERE customer = c.id) FROM...
                                                              ^
-SELECT town || '', (SELECT c.town || '') FROM customer c GROUP BY town || '';
-ERROR:  42803: subquery uses ungrouped column "c.town" from outer query
-LINE 1: SELECT town || '', (SELECT c.town || '') FROM customer c GRO...
-                                   ^
+SELECT town || '', (SELECT c.town || '') FROM customer c GROUP BY town || '' ORDER BY 1;
+ ?column? | ?column? 
+----------+----------
+ Oslo     | Oslo
+ Rome     | Rome
+          | 
+(3 rows)
+
 SELECT id, town, (SELECT c.id) FROM customer c GROUP BY town;
 ERROR:  42803: column "c.id" must appear in the GROUP BY clause or be used in an aggregate function
 LINE 1: SELECT id, town, (SELECT c.id) FROM customer c GROUP BY town...
@@ -637,12 +642,14 @@ SELECT 1 < ANY (SELECT 'x'::text);
 ERROR:  42883: operator does not exist: integer < text
 LINE 1: SELECT 1 < ANY (SELECT 'x'::text);
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 1 <> ALL (SELECT 'x'::text);
 ERROR:  42883: operator does not exist: integer <> text
 LINE 1: SELECT 1 <> ALL (SELECT 'x'::text);
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 1 = ANY ((SELECT 1), 2);
 ERROR:  42601: syntax error at or near ","
 LINE 1: SELECT 1 = ANY ((SELECT 1), 2);

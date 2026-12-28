@@ -887,6 +887,17 @@ fn add_dependent(sources: &[Source], keys: &mut Vec<Exp>) {
 
 /// The same expression over the rows that grouping gives, which have the keys first and then the aggregates
 fn over_groups(exp: &Exp, keys: &[Exp], sources: &[Source], places: &[(usize, usize)]) -> Result<Exp, Error> {
+    // A subquery can repeat a whole grouping expression even if its individual columns are not keys.
+    let reduced;
+    let exp = if exp.has(&|it| matches!(it, Exp::Sub(..))) && exp.needs(keys).is_some() {
+        reduced = exp.replace(&mut |it| match it {
+            Exp::Sub(sub, args) => sub.scalar(args).filter(|value| keys.contains(value)),
+            _ => None,
+        });
+        &reduced
+    } else {
+        exp
+    };
     let Some((at, inside)) = exp.needs(keys) else {
         return Ok(exp.replace(&mut |part| match part {
             Exp::Aggregate(at) => Some(Exp::Column(keys.len() + at)),

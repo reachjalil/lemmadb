@@ -128,7 +128,7 @@ INSERT INTO purchase VALUES (20, 1, 1) RETURNING (SELECT excluded.id);
 
 -- Groups
 SELECT town, (SELECT count(*) FROM purchase WHERE customer = c.id) FROM customer c GROUP BY town;
-SELECT town || '', (SELECT c.town || '') FROM customer c GROUP BY town || '';
+SELECT town || '', (SELECT c.town || '') FROM customer c GROUP BY town || '' ORDER BY 1;
 SELECT id, town, (SELECT c.id) FROM customer c GROUP BY town;
 SELECT count(*), (SELECT c.id) FROM customer c;
 SELECT town FROM customer c GROUP BY town HAVING EXISTS (SELECT 1 FROM purchase WHERE customer = c.id);

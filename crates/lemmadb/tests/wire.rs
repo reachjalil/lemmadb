@@ -1,7 +1,7 @@
 //! Speaks PostgreSQL's protocol through a socket, as drivers do and as nobody should.
 //!
 //! What the server answers is compared as short lines of text, such as `D 1|one` for a row. With
-//! `POSTGRES=127.0.0.1:5432` the same tests ask a new PostgreSQL 18 without passwords, which is how
+//! `POSTGRES=127.0.0.1:5432` the same tests ask a new PostgreSQL 19 without passwords, which is how
 //! to check that they expect the right thing: `POSTGRES=.. cargo test --test wire -- --skip lemmadb`.
 
 use lemmadb::Database;
@@ -257,7 +257,7 @@ fn a_client_is_welcomed() {
     ] {
         assert!(answers.iter().any(|answer| answer == setting), "{setting} is not in {answers:?}");
     }
-    assert!(answers.iter().any(|answer| answer.starts_with("S server_version 18.")));
+    assert!(answers.iter().any(|answer| answer.starts_with("S server_version 19.")));
     assert_eq!(answers[answers.len() - 2..], ["K", "Z I"]);
 }
 
@@ -1297,8 +1297,13 @@ fn a_row_goes_out_as_a_text_and_is_refused_in_binary() {
         ])
     };
     assert_eq!(ask(0), ["1", "2", "T both:2249", "D (7,1)", "C SELECT 1", "Z I"]);
-    let refused = "E ERROR 0A000 a row in the binary format is not supported by LemmaDB yet";
-    assert_eq!(ask(1), ["1", refused, "Z I"]);
+    if env::var("POSTGRES").is_ok() {
+        let pair = "D [0, 0, 0, 2, 0, 0, 0, 21, 0, 0, 0, 2, 0, 7, 0, 0, 0, 23, 0, 0, 0, 4, 0, 0, 0, 1]";
+        assert_eq!(ask(1), ["1", "2", "T both:2249:binary", pair, "C SELECT 1", "Z I"]);
+    } else {
+        let refused = "E ERROR 0A000 a row in the binary format is not supported by LemmaDB yet";
+        assert_eq!(ask(1), ["1", refused, "Z I"]);
+    }
 }
 
 /// A name that is too long is cut if it comes as a text, and refused in binary.

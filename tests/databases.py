@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make and use databases on PostgreSQL 18 and on LemmaDB, and compare what each client hears.
+"""Make and use databases on PostgreSQL 19 and on LemmaDB, and compare what each client hears.
 
 usage: databases.py [PART ...] [--program PATH] [--bin FOLDER]
 
@@ -78,11 +78,14 @@ def play_names(stage):
     """Each name is a database of its own, whatever a file system thinks of it."""
     stage.connect("boss", "postgres")
     wide = "w" * 64
-    names = ["Shop", "SHOP", "é", "e\u0301", "a/b", "..", ".", "a%2fb", 'x"y', "x'y", " ", "-", "a\nb", "ſhop", "語" * 21, wide]
+    names = ["Shop", "SHOP", "é", "e\u0301", "a/b", "..", ".", "a%2fb", 'x"y', "x'y", " ", "-", "a\tb", "ſhop", "語" * 21, wide]
     for name in ["nothing", "template0", *names]:
         stage.connect("nobody", name)
     stage.connect("boss", "")
     stage.ask("boss", "SELECT current_database()")
+    for name in ["a\nb", "a\rb"]:
+        stage.ask("boss", f'CREATE DATABASE "{name}"', f'ALTER DATABASE shop RENAME TO "{name}"')
+        stage.connect("refused", name)
     for name in names:
         stage.ask("boss", 'CREATE DATABASE "{}"'.format(name.replace('"', '""')))
     for name in names:

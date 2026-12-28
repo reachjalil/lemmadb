@@ -404,7 +404,7 @@ impl Work<'_> {
             if self.uses(&view, relation, Used::Column(column))? {
                 let rule = format!("rule _RETURN on view {}", self.described(&view.name));
                 let error = Error::new("0A000", "cannot alter type of a column used by a view or rule");
-                return Err(error.detail(format!("{rule} depends on column \"{name}\"")));
+                return Err(error.detail(format!("{rule} depends on column \"{name}\".")));
             }
         }
         Ok(())

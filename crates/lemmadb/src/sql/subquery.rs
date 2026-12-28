@@ -82,6 +82,36 @@ pub struct Sub {
     pub steps: RefCell<Vec<String>>,
 }
 
+impl Sub {
+    /// A scalar SELECT with no input or filter returns exactly its expression, with outer columns substituted.
+    pub fn scalar(&self, args: &[Exp]) -> Option<Exp> {
+        let select = &self.select;
+        if self.asks != Asks::Value
+            || args.is_empty()
+            || !self.query.inputs.is_empty()
+            || select.filter.is_some()
+            || select.limit.is_some()
+            || select.offset.is_some()
+            || select.having.is_some()
+            || !select.group.is_empty()
+            || !select.order.is_empty()
+            || !select.distinct_on.is_empty()
+            || self.is_random
+            || self.has_settings
+        {
+            return None;
+        }
+        let [item] = &self.query.items[..] else { return None };
+        if item.has(&|it| matches!(it, Exp::Sub(..) | Exp::Aggregate(_) | Exp::Window(_) | Exp::Column(_))) {
+            return None;
+        }
+        Some(item.replace(&mut |it| match it {
+            Exp::Outer(at) => args.get(*at).cloned(),
+            _ => None,
+        }))
+    }
+}
+
 impl PartialEq for Sub {
     fn eq(&self, other: &Sub) -> bool {
         self.asks == other.asks && self.select == other.select

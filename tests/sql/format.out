@@ -86,7 +86,7 @@ SELECT quote_literal('a', 'b');
 ERROR:  42883: function quote_literal(unknown, unknown) does not exist
 LINE 1: SELECT quote_literal('a', 'b');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 -- format puts the others where a % stands: as they are, as a name or as a literal.
 SELECT format('Hello %s, %s%%', 'world', 100), format('INSERT INTO %I VALUES (%L, %L)', 'My table', 'it''s', NULL), format('%s|%s', NULL, true);
       format       |                    format                     | format 
@@ -166,12 +166,13 @@ SELECT format(1);
 ERROR:  42883: function format(integer) does not exist
 LINE 1: SELECT format(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT format();
 ERROR:  42883: function format() does not exist
 LINE 1: SELECT format();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT concat_ws(', '::char(3), 1, NULL, 'a'::char(3)), concat_ws(NULL, 1), concat_ws('', NULL), concat_ws('-', 1, 2, 3, 4);
  concat_ws | concat_ws | concat_ws | concat_ws 
 -----------+-----------+-----------+-----------
@@ -194,12 +195,14 @@ SELECT to_hex(1::smallint);
 ERROR:  42725: function to_hex(smallint) is not unique
 LINE 1: SELECT to_hex(1::smallint);
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT to_hex(1.5);
 ERROR:  42883: function to_hex(numeric) does not exist
 LINE 1: SELECT to_hex(1.5);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Each character gets the one at the same place, and goes if there is none. The first place counts.
 SELECT translate('12345', '143', 'ax'), translate('aabbcc', 'aab', 'xyz'), translate('héllo', 'él', 'e1'), translate('abc', 'abc', ''), translate('abc', '', 'x'),
   translate('', 'a', 'b'), translate('a', NULL, 'b');
@@ -232,7 +235,7 @@ SELECT overlay('abc', 'X');
 ERROR:  42883: function overlay(unknown, unknown) does not exist
 LINE 1: SELECT overlay('abc', 'X');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 -- Bytes as digits, and back again. A line of base64 has 76 of them.
 SELECT encode('\x00ff10'::bytea, 'hex'), encode('\x00ff10'::bytea, 'HEX'), encode('', 'hex'), encode(NULL, 'hex'), encode('a', NULL);
  encode | encode | encode | encode | encode 
@@ -300,13 +303,16 @@ SELECT decode('\400', 'escape');
 ERROR:  22P02: invalid input syntax for type bytea
 SELECT encode('a', 'base32');
 ERROR:  22023: unrecognized encoding: "base32"
+HINT:  Valid encodings are "base32hex", "base64", "base64url", "escape", and "hex".
 SELECT decode('a', '');
 ERROR:  22023: unrecognized encoding: ""
+HINT:  Valid encodings are "base32hex", "base64", "base64url", "escape", and "hex".
 SELECT encode('a'::text, 'hex');
 ERROR:  42883: function encode(text, unknown) does not exist
 LINE 1: SELECT encode('a'::text, 'hex');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- The sums of the texts in RFC 1321
 SELECT md5(''), md5('a'), md5('abc'), md5('message digest'), md5('abcdefghijklmnopqrstuvwxyz');
                md5                |               md5                |               md5                |               md5                |               md5                
@@ -374,9 +380,11 @@ SELECT sha256('abc'::text);
 ERROR:  42883: function sha256(text) does not exist
 LINE 1: SELECT sha256('abc'::text);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT md5(1);
 ERROR:  42883: function md5(integer) does not exist
 LINE 1: SELECT md5(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.

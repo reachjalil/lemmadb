@@ -571,7 +571,8 @@ SELECT sum(shop) FROM sale;
 ERROR:  42883: function sum(text) does not exist
 LINE 1: SELECT sum(shop) FROM sale;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT shop FROM sale GROUP BY count(*);
 ERROR:  42803: aggregate functions are not allowed in GROUP BY
 LINE 1: SELECT shop FROM sale GROUP BY count(*);
@@ -592,4 +593,4 @@ SELECT sum() FROM sale;
 ERROR:  42883: function sum() does not exist
 LINE 1: SELECT sum() FROM sale;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure small commits beside reads, for LemmaDB and PostgreSQL 18.
+"""Measure small commits beside reads, for LemmaDB and PostgreSQL 19.
 
 usage: beside.py [--rounds N] [--seconds N] [--rows N] [--bin FOLDER] [--program [NAME=]PATH]...
 

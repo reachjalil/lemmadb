@@ -322,17 +322,20 @@ SELECT interval '1 day' * interval '1 day';
 ERROR:  42883: operator does not exist: interval * interval
 LINE 1: SELECT interval '1 day' * interval '1 day';
                                 ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT interval '1 day' + 1;
 ERROR:  42883: operator does not exist: interval + integer
 LINE 1: SELECT interval '1 day' + 1;
                                 ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 1 - interval '1 day';
 ERROR:  42883: operator does not exist: integer - interval
 LINE 1: SELECT 1 - interval '1 day';
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT justify_days('35 days'), justify_hours('27 hours'), justify_interval('1 mon -1 hour'), justify_interval('-1 day 1 hour');
  justify_days | justify_hours  | justify_interval | justify_interval 
 --------------+----------------+------------------+------------------
@@ -384,7 +387,8 @@ SELECT date '2024-01-01' + '1 day';
 ERROR:  42725: operator is not unique: date + unknown
 LINE 1: SELECT date '2024-01-01' + '1 day';
                                  ^
-HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate operator.
+HINT:  You might need to add explicit type casts.
 SELECT date '2024-01-01' - 'infinity'::interval AS a, 'infinity'::timestamp - timestamp '2024-01-01' AS b, 'infinity'::date + interval '1 day' AS c;
      a     |    b     |    c     
 -----------+----------+----------
@@ -538,12 +542,14 @@ SELECT * FROM generate_series('2024-01-01', '2024-01-02', '1 day');
 ERROR:  42725: function generate_series(unknown, unknown, unknown) is not unique
 LINE 1: SELECT * FROM generate_series('2024-01-01', '2024-01-02', '1...
                       ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM generate_series('10:00'::time, '12:00', '1 hour');
 ERROR:  42883: function generate_series(time without time zone, unknown, unknown) does not exist
 LINE 1: SELECT * FROM generate_series('10:00'::time, '12:00', '1 hou...
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- In tables
 CREATE TABLE job (id serial PRIMARY KEY, every interval NOT NULL DEFAULT '1 day' CHECK (every > '00:01'), pauses interval[], ends timestamptz);
 INSERT INTO job (pauses, ends) VALUES ('{"1 day 02:00",00:30}', '2024-01-31 12:00+00');

@@ -79,7 +79,8 @@ SELECT lpad(5, 3, '0');
 ERROR:  42883: function lpad(integer, integer, unknown) does not exist
 LINE 1: SELECT lpad(5, 3, '0');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT repeat('hé', 3), repeat('ab', 0), repeat('ab', -5), repeat('', 5), length(repeat('abc', 100000));
  repeat | repeat | repeat | repeat | length 
 --------+--------+--------+--------+--------
@@ -162,12 +163,13 @@ SELECT concat_ws(',');
 ERROR:  42883: function concat_ws(unknown) does not exist
 LINE 1: SELECT concat_ws(',');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT concat_ws(1, 'a', 'b');
 ERROR:  42883: function concat_ws(integer, unknown, unknown) does not exist
 LINE 1: SELECT concat_ws(1, 'a', 'b');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT lpad(NULL, 3), rpad('a', 3, NULL), repeat('a', NULL), split_part('a', NULL, 1), reverse(NULL), initcap(NULL), starts_with('a', NULL);
  lpad | rpad | repeat | split_part | reverse | initcap | starts_with 
 ------+------+--------+------------+---------+---------+-------------
@@ -288,22 +290,23 @@ SELECT sin();
 ERROR:  42883: function sin() does not exist
 LINE 1: SELECT sin();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT atan2(1);
 ERROR:  42883: function atan2(integer) does not exist
 LINE 1: SELECT atan2(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT pi(1);
 ERROR:  42883: function pi(integer) does not exist
 LINE 1: SELECT pi(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT sin(true);
 ERROR:  42883: function sin(boolean) does not exist
 LINE 1: SELECT sin(true);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Which of some equal parts a number is in. The upper bound is outside, and the bounds can be the other way round.
 SELECT width_bucket(4, 0, 10, 5), width_bucket(-1, 0, 10, 5), width_bucket(0, 0, 10, 5), width_bucket(9.99, 0, 10, 5), width_bucket(10, 0, 10, 5);
  width_bucket | width_bucket | width_bucket | width_bucket | width_bucket 
@@ -342,7 +345,27 @@ ERROR:  2201G: lower bound cannot equal upper bound
 SELECT width_bucket(4, 0, 5, 0);
 ERROR:  2201G: count must be greater than zero
 SELECT width_bucket('NaN'::numeric, 0, 5, 1);
-ERROR:  2201G: operand, lower bound, and upper bound cannot be NaN
+ width_bucket 
+--------------
+            2
+(1 row)
+
+SELECT width_bucket('NaN'::float8, 5, 0, 3), width_bucket('NaN'::float8, 0, 5, 3);
+ width_bucket | width_bucket 
+--------------+--------------
+            0 |            4
+(1 row)
+
+SELECT width_bucket(1::float8, 0, 'NaN', 3);
+ERROR:  2201G: lower and upper bounds cannot be NaN
+SELECT width_bucket(1, 'NaN'::numeric, 5, 3);
+ERROR:  2201G: lower and upper bounds cannot be NaN
+SELECT current_setting('server_version_num')::int / 10000;
+ ?column? 
+----------
+       19
+(1 row)
+
 SELECT width_bucket(1::float8, 0, 'Infinity', 1);
 ERROR:  2201G: lower and upper bounds must be finite
 SELECT width_bucket(6, 0, 5, 2147483647);
@@ -351,7 +374,8 @@ SELECT width_bucket(4, 0, 10, 5::bigint);
 ERROR:  42883: function width_bucket(integer, integer, integer, bigint) does not exist
 LINE 1: SELECT width_bucket(4, 0, 10, 5::bigint);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- What is random is another number for each row, and the same wherever its name stands.
 CREATE TABLE drawn (n float8 DEFAULT random(), dice int);
 INSERT INTO drawn (dice) SELECT random(1, 6) FROM generate_series(1, 1000);
@@ -397,12 +421,13 @@ SELECT random('1', '2');
 ERROR:  42725: function random(unknown, unknown) is not unique
 LINE 1: SELECT random('1', '2');
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT random(1);
 ERROR:  42883: function random(integer) does not exist
 LINE 1: SELECT random(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 -- The type of what a function gives follows from its arguments.
 SELECT pg_typeof(1), pg_typeof(3000000000), pg_typeof('a'), pg_typeof(NULL), pg_typeof(true), pg_typeof(now());
  pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof |        pg_typeof         
@@ -422,7 +447,7 @@ SELECT pg_typeof(length('a')), pg_typeof('a'::varchar(3)), pg_typeof('a'::varcha
  integer   | character varying | text      | text
 (1 row)
 
-SELECT current_schema, current_schema(), current_user = session_user, current_database() IS NULL, version() LIKE 'PostgreSQL 18%';
+SELECT current_schema, current_schema(), current_user = session_user, current_database() IS NULL, version() LIKE 'PostgreSQL 19%';
  current_schema | current_schema | ?column? | ?column? | ?column? 
 ----------------+----------------+----------+----------+----------
  public         | public         | t        | f        | t
@@ -433,22 +458,23 @@ SELECT nothing(1);
 ERROR:  42883: function nothing(integer) does not exist
 LINE 1: SELECT nothing(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  There is no function of that name.
 SELECT length(5);
 ERROR:  42883: function length(integer) does not exist
 LINE 1: SELECT length(5);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT upper();
 ERROR:  42883: function upper() does not exist
 LINE 1: SELECT upper();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT upper('a', 'b');
 ERROR:  42883: function upper(unknown, unknown) does not exist
 LINE 1: SELECT upper('a', 'b');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT substr('hello', 'a');
 ERROR:  22P02: invalid input syntax for type integer: "a"
 LINE 1: SELECT substr('hello', 'a');
@@ -457,7 +483,8 @@ SELECT abs('a'::text);
 ERROR:  42883: function abs(text) does not exist
 LINE 1: SELECT abs('a'::text);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Over many rows
 CREATE TABLE vote (id int, says bool, why text);
 INSERT INTO vote VALUES (1, true, 'a'), (2, true, 'b'), (3, NULL, NULL), (4, false, 'c');
@@ -501,12 +528,14 @@ SELECT string_agg(id, ',') FROM vote;
 ERROR:  42883: function string_agg(integer, unknown) does not exist
 LINE 1: SELECT string_agg(id, ',') FROM vote;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT bool_and(id) FROM vote;
 ERROR:  42883: function bool_and(integer) does not exist
 LINE 1: SELECT bool_and(id) FROM vote;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT upper(string_agg(why, '-')) FROM vote HAVING count(*) > 3;
  upper 
 -------

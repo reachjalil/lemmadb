@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Jepsen's list-append test against a throwaway LemmaDB, or against PostgreSQL 18 as the reference.
+"""Run Jepsen's list-append test against a throwaway LemmaDB, or against PostgreSQL 19 as the reference.
 
 Needs Java 21 and Leiningen. The server listens on this machine only and is gone at the end.
 """
@@ -112,7 +112,7 @@ def record(results, version, options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--postgres", action="store_true", help="test PostgreSQL 18 instead")
+    parser.add_argument("--postgres", action="store_true", help="test PostgreSQL 19 instead")
     parser.add_argument("--program", help="a built lemmadb, instead of building it")
     parser.add_argument("--bin", help="the folder with PostgreSQL's programs")
     parser.add_argument("--levels", nargs="+", choices=LEVELS, default=LEVELS)

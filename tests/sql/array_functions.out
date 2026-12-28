@@ -36,17 +36,19 @@ SELECT array_length(1, 1);
 ERROR:  42883: function array_length(integer, integer) does not exist
 LINE 1: SELECT array_length(1, 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_length(ARRAY[1]);
 ERROR:  42883: function array_length(integer[]) does not exist
 LINE 1: SELECT array_length(ARRAY[1]);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT array_length(ARRAY[1], 1::bigint);
 ERROR:  42883: function array_length(integer[], bigint) does not exist
 LINE 1: SELECT array_length(ARRAY[1], 1::bigint);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_length(DISTINCT ARRAY[1], 1);
 ERROR:  42809: DISTINCT specified, but array_length is not an aggregate function
 LINE 1: SELECT array_length(DISTINCT ARRAY[1], 1);
@@ -55,12 +57,12 @@ SELECT cardinality('a'::text);
 ERROR:  42883: function cardinality(text) does not exist
 LINE 1: SELECT cardinality('a'::text);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT public.cardinality(ARRAY[1]);
 ERROR:  42883: function public.cardinality(integer[]) does not exist
 LINE 1: SELECT public.cardinality(ARRAY[1]);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 -- Where an entry is, by the subscripts of the array. A NULL is found too.
 SELECT id, array_position(near, 1), array_positions(near, 1), array_position(tags, NULL), array_position(tags, 'c'), array_positions(days, NULL), array_position(prices, 2.5), array_position(lands, 'bc') FROM city WHERE id < 4 ORDER BY id;
  id | array_position | array_positions | array_position | array_position | array_positions | array_position | array_position 
@@ -108,17 +110,20 @@ SELECT array_position(ARRAY[1, 2], 'a'::text);
 ERROR:  42883: function array_position(integer[], text) does not exist
 LINE 1: SELECT array_position(ARRAY[1, 2], 'a'::text);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_position(ARRAY[1, 2], ARRAY[1]);
 ERROR:  42883: function array_position(integer[], integer[]) does not exist
 LINE 1: SELECT array_position(ARRAY[1, 2], ARRAY[1]);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_position(1, 2);
 ERROR:  42883: function array_position(integer, integer) does not exist
 LINE 1: SELECT array_position(1, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- One more entry, or another array. The type of the entries is what both have in common.
 SELECT array_append(ARRAY[1, 2], 3), array_append(NULL::int[], 3), array_append(ARRAY[1], NULL), array_prepend(0, ARRAY[1, 2]), array_prepend(1, NULL::int[]), array_prepend(NULL, ARRAY[1]), array_cat(ARRAY[1], ARRAY[2, 3]), array_cat(NULL, ARRAY[1]), array_cat(ARRAY[1], NULL), array_cat(NULL, NULL), array_cat(ARRAY[1, 2], ARRAY[[3, 4]]), array_append(ARRAY[1], 2.5);
  array_append | array_append | array_append | array_prepend | array_prepend | array_prepend | array_cat | array_cat | array_cat | array_cat |   array_cat   | array_append 
@@ -168,14 +173,16 @@ SELECT array_append(ARRAY[1], ARRAY[2]);
 ERROR:  42883: function array_append(integer[], integer[]) does not exist
 LINE 1: SELECT array_append(ARRAY[1], ARRAY[2]);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_append(NULL, ARRAY[1]);
 ERROR:  42704: could not find array type for data type integer[]
 SELECT array_append(1, 2);
 ERROR:  42883: function array_append(integer, integer) does not exist
 LINE 1: SELECT array_append(1, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_append(near, 'x') FROM city;
 ERROR:  22P02: invalid input syntax for type integer: "x"
 LINE 1: SELECT array_append(near, 'x') FROM city;
@@ -184,12 +191,14 @@ SELECT array_cat(near, tags) FROM city;
 ERROR:  42883: function array_cat(integer[], text[]) does not exist
 LINE 1: SELECT array_cat(near, tags) FROM city;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_cat(NULL, 1);
 ERROR:  42883: function array_cat(unknown, integer) does not exist
 LINE 1: SELECT array_cat(NULL, 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_append('[2147483646:2147483646]={1}'::int[], 2);
 ERROR:  54000: array lower bound is too large: 2147483646
 -- Fewer entries, or others
@@ -219,12 +228,13 @@ SELECT array_replace(ARRAY[1], 1);
 ERROR:  42883: function array_replace(integer[], integer) does not exist
 LINE 1: SELECT array_replace(ARRAY[1], 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT array_replace(ARRAY[1], 'a'::text, 2);
 ERROR:  42883: function array_replace(integer[], text, integer) does not exist
 LINE 1: SELECT array_replace(ARRAY[1], 'a'::text, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- An array as a text, and back
 SELECT id, array_to_string(near, ','), array_to_string(tags, ', ', '-'), array_to_string(near, name), array_to_string(prices, ' '), array_to_string(lands, '|'), array_to_string(days, ' ', 'never') FROM city ORDER BY id;
  id | array_to_string | array_to_string | array_to_string  | array_to_string | array_to_string | array_to_string  
@@ -263,24 +273,27 @@ SELECT array_to_string(ARRAY[1], 2);
 ERROR:  42883: function array_to_string(integer[], integer) does not exist
 LINE 1: SELECT array_to_string(ARRAY[1], 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT array_to_string('{1}', ',');
 ERROR:  42804: could not determine polymorphic type because input has type unknown
 SELECT array_to_string(ARRAY[1]);
 ERROR:  42883: function array_to_string(integer[]) does not exist
 LINE 1: SELECT array_to_string(ARRAY[1]);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT string_to_array(1, ',');
 ERROR:  42883: function string_to_array(integer, unknown) does not exist
 LINE 1: SELECT string_to_array(1, ',');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT string_to_array('a,b', 1);
 ERROR:  42883: function string_to_array(unknown, integer) does not exist
 LINE 1: SELECT string_to_array('a,b', 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Many equal entries
 SELECT array_fill(7, ARRAY[3]), array_fill(7, ARRAY[2, 2]), array_fill(7, ARRAY[2], ARRAY[0]), array_fill(NULL::int, ARRAY[2]), array_fill(7, '{}'), array_fill(7, ARRAY[0]), array_fill(7, ARRAY[2, 0]), array_fill('x'::text, ARRAY[2]), array_fill(7, '[0:0]={3}'::int[]), array_fill(7, '{}', '{}'), array_fill(1.50, ARRAY[2]), array_fill('ab'::varchar(2), ARRAY[1, 1], ARRAY[-1, 5]);
  array_fill |  array_fill   | array_fill  | array_fill  | array_fill | array_fill | array_fill | array_fill | array_fill | array_fill | array_fill  |     array_fill      
@@ -329,7 +342,8 @@ SELECT array_fill(7, 2);
 ERROR:  42883: function array_fill(integer, integer) does not exist
 LINE 1: SELECT array_fill(7, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- The words in front of a call stay names elsewhere.
 SELECT cardinality, array_length FROM (SELECT 1 AS cardinality, 2 AS array_length) AS t;
  cardinality | array_length 

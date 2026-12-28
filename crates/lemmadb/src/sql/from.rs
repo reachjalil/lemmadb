@@ -206,7 +206,7 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
         From::Set(kind, is_all, selects) => {
             let (parts, columns) = set(work, *kind, *is_all, selects)?;
             // The name of the first one in PostgreSQL's messages
-            ("*SELECT* 1", Reads::Set(*kind, *is_all, parts), columns)
+            ("unnamed_subquery", Reads::Set(*kind, *is_all, parts), columns)
         }
         From::Values(rows) => {
             let (rows, columns) = values(work, rows)?;

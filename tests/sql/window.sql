@@ -156,3 +156,17 @@ SELECT id, row_number() OVER w, row_number() OVER (ORDER BY id DESC), lag(id) OV
 SELECT id, row_number() OVER w, row_number() OVER (ORDER BY points, id DESC), lag(id) OVER w
   FROM scores WINDOW w AS (ORDER BY points) ORDER BY id;
 SELECT 1 FROM scores GROUP BY 1 WINDOW w AS (ORDER BY id);
+
+-- Ties share both fractions, even with a frame of just one row.
+SELECT id, percent_rank() OVER w, cume_dist() OVER w FROM scores
+  WINDOW w AS (PARTITION BY team ORDER BY points ROWS CURRENT ROW) ORDER BY id;
+SELECT percent_rank() OVER (), cume_dist() OVER ();
+SELECT id, lag(points) IGNORE NULLS OVER w, lead(points) RESPECT NULLS OVER w,
+       lead(points, -1, -1) IGNORE NULLS OVER w, lag(points, 0, 42) IGNORE NULLS OVER w
+  FROM scores WINDOW w AS (ORDER BY id) ORDER BY id;
+SELECT id, first_value(points) IGNORE NULLS OVER w, last_value(points) IGNORE NULLS OVER w,
+       nth_value(points, 2) IGNORE NULLS OVER w, nth_value(points, 2) RESPECT NULLS OVER w
+  FROM scores WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id;
+SELECT lag(NULL::int, 1, 5) IGNORE NULLS OVER (), last_value(NULL::int) IGNORE NULLS OVER ();
+SELECT rank() IGNORE NULLS OVER ();
+SELECT sum(1) RESPECT NULLS OVER ();

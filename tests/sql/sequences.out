@@ -220,17 +220,17 @@ SELECT nextval();
 ERROR:  42883: function nextval() does not exist
 LINE 1: SELECT nextval();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT nextval('s', 1);
 ERROR:  42883: function nextval(unknown, integer) does not exist
 LINE 1: SELECT nextval('s', 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT setval('s');
 ERROR:  42883: function setval(unknown) does not exist
 LINE 1: SELECT setval('s');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT pg_typeof(nextval('s')), pg_typeof(lastval());
  pg_typeof | pg_typeof 
 -----------+-----------
@@ -1023,11 +1023,9 @@ CREATE INDEX ON one (last_value);
 ERROR:  42809: cannot create index on relation "one"
 DETAIL:  This operation is not supported for sequences.
 SELECT nextval('k');
-ERROR:  42809: cannot open relation "k"
-DETAIL:  This operation is not supported for tables.
+ERROR:  42809: "k" is not a sequence
 ALTER SEQUENCE k RESTART;
-ERROR:  42809: cannot open relation "k"
-DETAIL:  This operation is not supported for tables.
+ERROR:  42809: "k" is not a sequence
 DROP SEQUENCE k;
 ERROR:  42809: "k" is not a sequence
 HINT:  Use DROP TABLE to remove a table.
@@ -1111,8 +1109,7 @@ ERROR:  42P01: relation "u" does not exist
 ALTER SEQUENCE IF EXISTS u RESTART 5;
 NOTICE:  00000: relation "u" does not exist, skipping
 ALTER SEQUENCE public.u RESTART 5;
-ERROR:  42809: cannot open relation "u"
-DETAIL:  This operation is not supported for tables.
+ERROR:  42809: "u" is not a sequence
 ALTER TABLE public.t ALTER a SET DEFAULT nextval('u');
 ERROR:  42703: column "a" of relation "t" does not exist
 ALTER TABLE public.t ALTER a SET DEFAULT nextval('public.u');
@@ -1154,8 +1151,7 @@ INSERT INTO public.v3 DEFAULT VALUES RETURNING *;
 
 RESET search_path;
 SELECT nextval('u'), nextval('named');
-ERROR:  42809: cannot open relation "u"
-DETAIL:  This operation is not supported for tables.
+ERROR:  42809: "u" is not a sequence
 SELECT * FROM t;
   id  | x  | big | N o | n 
 ------+----+-----+-----+---
@@ -1169,8 +1165,7 @@ SELECT * FROM t;
 (7 rows)
 
 SELECT * FROM currval('u') WITH ORDINALITY;
-ERROR:  42809: cannot open relation "u"
-DETAIL:  This operation is not supported for tables.
+ERROR:  42809: "u" is not a sequence
 SELECT * FROM lastval() AS l;
  l 
 ---

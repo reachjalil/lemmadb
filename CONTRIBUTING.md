@@ -17,7 +17,17 @@ way, and a person answers for it. You don't have to know how to write proofs.
 ## Get going
 
 For `./check` you need Rust 1.89 or later with rustfmt and Clippy, plus Python 3.10 or later. If you use rustup, run
-`rustup component add rustfmt clippy` to install both tools. Only `./check postgres` needs PostgreSQL 18.
+`rustup component add rustfmt clippy` to install both tools. The SQL checks need PostgreSQL 19.
+
+Run `python3 tests/corpus.py --live --compare tests/corpus19.json` for the full comparison.
+Each file runs in its own session on both servers. Unsupported statements still count.
+Use `python3 tests/corpus.py --live window` to inspect one file. Omit `--live` to reproduce the
+historical score against the PostgreSQL 17.11 transcripts. The separate diagnostic pass skips
+refused statements so an earlier refusal doesn't hide a wrong answer.
+
+A daily workflow checks the [stable release list](https://www.postgresql.org/versions.json).
+When the release changes, the check fails. Run both comparisons, review every changed answer
+and update the reference in a tested change. Keep older results under their original version.
 
 ```sh
 git clone https://github.com/reachjalil/lemmadb
@@ -37,7 +47,7 @@ isn't.
 | Question | Who answers it |
 |---|---|
 | Does it build, without a warning, and do the tests pass? | `./check` |
-| Does it answer as PostgreSQL does? | `./check postgres`, with PostgreSQL 18 beside it |
+| Does it answer as PostgreSQL does? | `./check postgres`, with PostgreSQL 19 beside it |
 | Do the tests notice when the engine is wrong? | `./check bugs` plants over 200 bugs, and all have to be caught |
 | Do the theorems about the design still hold? | `./check proofs`, with a proof checker |
 | Does the engine's code still keep its contracts? | The Rattle compiler. GitHub's machine asks it about each pull request that changes `engine/`, in the workflow `rattle` |

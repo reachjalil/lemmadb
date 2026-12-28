@@ -1,6 +1,6 @@
 ---
 name: find-a-difference
-description: Find SQL that LemmaDB answers unlike PostgreSQL 18, reduce it to the smallest script and one test, and settle it. For bug reports and for checking a new feature.
+description: Find SQL that LemmaDB answers unlike PostgreSQL 19, reduce it to the smallest script and one test, and settle it. For bug reports and for checking a new feature.
 ---
 
 # Find a difference
@@ -8,7 +8,7 @@ description: Find SQL that LemmaDB answers unlike PostgreSQL 18, reduce it to th
 PostgreSQL decides what is right. LemmaDB gives the same answer, or the same error, or refuses with SQLSTATE 0A000 and
 the name of what is missing. Everything else is a difference, and a wrong answer is worse than any refusal.
 
-You need the programs of PostgreSQL 18, which `./check postgres` looks for and says how to get. Each script here
+You need the programs of PostgreSQL 19, which `./check postgres` looks for and says how to get. Each script here
 starts its own server in a temporary folder and stops it.
 
 1. **Let the machine look.** This asks both databases the same random questions, in one session and in several that

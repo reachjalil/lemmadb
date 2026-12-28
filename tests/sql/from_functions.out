@@ -63,12 +63,10 @@ SELECT * FROM public.upper('a');
 ERROR:  42883: function public.upper(unknown) does not exist
 LINE 1: SELECT * FROM public.upper('a');
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 SELECT * FROM public.generate_series(1, 2);
 ERROR:  42883: function public.generate_series(integer, integer) does not exist
 LINE 1: SELECT * FROM public.generate_series(1, 2);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 SELECT generate_series.a FROM generate_series(1, 2) AS g(a);
 ERROR:  42P01: missing FROM-clause entry for table "generate_series"
 LINE 1: SELECT generate_series.a FROM generate_series(1, 2) AS g(a);
@@ -444,27 +442,27 @@ SELECT * FROM upper(*);
 ERROR:  42883: function upper() does not exist
 LINE 1: SELECT * FROM upper(*);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM upper();
 ERROR:  42883: function upper() does not exist
 LINE 1: SELECT * FROM upper();
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM upper(1);
 ERROR:  42883: function upper(integer) does not exist
 LINE 1: SELECT * FROM upper(1);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM nothing(1, 'a');
 ERROR:  42883: function nothing(integer, unknown) does not exist
 LINE 1: SELECT * FROM nothing(1, 'a');
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  There is no function of that name.
 SELECT * FROM pg_catalog.nothing();
 ERROR:  42883: function pg_catalog.nothing() does not exist
 LINE 1: SELECT * FROM pg_catalog.nothing();
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 SELECT * FROM abs('a');
 ERROR:  22P02: invalid input syntax for type double precision: "a"
 LINE 1: SELECT * FROM abs('a');

@@ -122,7 +122,8 @@ ALTER TABLE item ALTER price TYPE int;
 ERROR:  22003: integer out of range
 ALTER TABLE item ALTER price TYPE text;
 ERROR:  42883: operator does not exist: text > integer
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 ALTER TABLE item ALTER price TYPE date;
 ERROR:  42804: column "price" cannot be cast automatically to type date
 HINT:  You might need to specify "USING price::date".
@@ -190,7 +191,8 @@ ALTER TABLE item DROP CONSTRAINT item_price_check, ALTER price TYPE varchar(3) U
 ERROR:  22001: value too long for type character varying(3)
 ALTER TABLE item ALTER price TYPE varchar(3) USING price::varchar(3);
 ERROR:  42883: operator does not exist: character varying > integer
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 ALTER TABLE item DROP CONSTRAINT item_price_check, ALTER price TYPE varchar(3) USING price::varchar(3);
 INSERT INTO item (id) VALUES (9) RETURNING price || '!';
  ?column? 
@@ -343,7 +345,8 @@ ALTER TABLE seat ADD CHECK (place > 'x');
 ERROR:  22P02: invalid input syntax for type integer: "x"
 ALTER TABLE seat ADD CHECK (place > who);
 ERROR:  42883: operator does not exist: integer > text
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 ALTER TABLE seat ADD CONSTRAINT much UNIQUE (place);
 ERROR:  42710: constraint "much" for relation "seat" already exists
 ALTER TABLE seat ADD CONSTRAINT much CHECK (place > 0);

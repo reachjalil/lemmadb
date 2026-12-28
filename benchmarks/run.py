@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure LemmaDB beside PostgreSQL 18 and SQLite, each as durable as LemmaDB always is.
+"""Measure LemmaDB beside PostgreSQL 19 and SQLite, each as durable as LemmaDB always is.
 
 usage: run.py [--rounds N] [--seconds N] [--rows N] [--only DATABASE] [--machine NAME] [--out FILE]
               [--bin FOLDER] [--program PATH] [--also NAME=PATH]
@@ -7,7 +7,7 @@ usage: run.py [--rounds N] [--seconds N] [--rows N] [--only DATABASE] [--machine
 The databases take turns, so that no two of them work at the same time. All results go to one file in
 benchmarks/results. README.md says what each number means, and what can't be compared.
 
-It needs Rust, a C compiler for SQLite, and PostgreSQL 18 with pgbench. --bin names the folder of
+It needs Rust, a C compiler for SQLite, and PostgreSQL 19 with pgbench. --bin names the folder of
 PostgreSQL's programs. Without --program it builds LemmaDB first. --also names another build of LemmaDB, whose
 server does the same work in the same rounds.
 """
@@ -385,7 +385,7 @@ def main():
     if before[0] > os.cpu_count() / 4:
         print("This machine is busy with other work, so these results are only a rehearsal.", file=sys.stderr)
     report = {
-        "about": "LemmaDB beside PostgreSQL 18 and SQLite. benchmarks/README.md says what each number means.",
+        "about": "LemmaDB beside PostgreSQL 19 and SQLite. benchmarks/README.md says what each number means.",
         "started": now(),
         "commit": machine.said("git", "rev-parse", "HEAD", cwd=ROOT),
         "has_changes": bool(machine.said("git", "status", "--porcelain", cwd=ROOT)),

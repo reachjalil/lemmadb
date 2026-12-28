@@ -96,17 +96,18 @@ SELECT prune(1);
 ERROR:  42883: function prune(integer) does not exist
 LINE 1: SELECT prune(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  There is no function of that name.
 SELECT length(1, 2);
 ERROR:  42883: function length(integer, integer) does not exist
 LINE 1: SELECT length(1, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT length();
 ERROR:  42883: function length() does not exist
 LINE 1: SELECT length();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 -- If one or two columns are called nearly so, a hint names them.
 SELECT heigt FROM tree;
 ERROR:  42703: column "heigt" does not exist
@@ -216,12 +217,14 @@ SELECT kind + 1 FROM tree;
 ERROR:  42883: operator does not exist: text + integer
 LINE 1: SELECT kind + 1 FROM tree;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT kind = 1 FROM tree;
 ERROR:  42883: operator does not exist: text = integer
 LINE 1: SELECT kind = 1 FROM tree;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT height = 'tall' FROM tree;
 ERROR:  22P02: invalid input syntax for type integer: "tall"
 LINE 1: SELECT height = 'tall' FROM tree;
@@ -248,7 +251,8 @@ SELECT -kind FROM tree;
 ERROR:  42883: operator does not exist: - text
 LINE 1: SELECT -kind FROM tree;
                ^
-HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
 SELECT kind::int FROM tree;
 ERROR:  22P02: invalid input syntax for type integer: "oak"
 SELECT true::double precision;
@@ -259,12 +263,14 @@ SELECT '2024-01-01'::date + '2024-01-01'::date;
 ERROR:  42883: operator does not exist: date + date
 LINE 1: SELECT '2024-01-01'::date + '2024-01-01'::date;
                                   ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT length(5);
 ERROR:  42883: function length(integer) does not exist
 LINE 1: SELECT length(5);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT kind || height, height || kind FROM tree;
  ?column? | ?column? 
 ----------+----------
@@ -275,7 +281,8 @@ SELECT height || height FROM tree;
 ERROR:  42883: operator does not exist: integer || integer
 LINE 1: SELECT height || height FROM tree;
                       ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT CASE WHEN 1 THEN 2 END;
 ERROR:  42804: argument of CASE/WHEN must be type boolean, not type integer
 LINE 1: SELECT CASE WHEN 1 THEN 2 END;
@@ -284,12 +291,14 @@ SELECT CASE height WHEN 1 THEN 'low' WHEN kind THEN 'high' END FROM tree;
 ERROR:  42883: operator does not exist: integer = text
 LINE 1: SELECT CASE height WHEN 1 THEN 'low' WHEN kind THEN 'high' E...
                                              ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT kind IN (1, 2) FROM tree;
 ERROR:  42883: operator does not exist: text = integer
 LINE 1: SELECT kind IN (1, 2) FROM tree;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT height BETWEEN 1 AND 'high' FROM tree;
 ERROR:  22P02: invalid input syntax for type integer: "high"
 LINE 1: SELECT height BETWEEN 1 AND 'high' FROM tree;
@@ -353,12 +362,12 @@ SELECT no_such_function(1);
 ERROR:  42883: function no_such_function(integer) does not exist
 LINE 1: SELECT no_such_function(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  There is no function of that name.
 SELECT no_such_function(DISTINCT kind) FROM tree;
 ERROR:  42883: function no_such_function(text) does not exist
 LINE 1: SELECT no_such_function(DISTINCT kind) FROM tree;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  There is no function of that name.
 SELECT no_such_function(no_such_column) FROM tree;
 ERROR:  42703: column "no_such_column" does not exist
 LINE 1: SELECT no_such_function(no_such_column) FROM tree;
@@ -367,12 +376,12 @@ SELECT lower(*) FROM tree;
 ERROR:  42883: function lower() does not exist
 LINE 1: SELECT lower(*) FROM tree;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT now(1);
 ERROR:  42883: function now(integer) does not exist
 LINE 1: SELECT now(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT now(*);
 ERROR:  42809: now(*) specified, but now is not an aggregate function
 LINE 1: SELECT now(*);

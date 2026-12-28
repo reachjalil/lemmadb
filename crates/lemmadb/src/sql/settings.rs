@@ -49,9 +49,9 @@ const SETTINGS: [Entry; 40] = [
     (PATH, "\"$user\", public", "path"),
     ("server_encoding", "UTF8", "!"),
     ("server_version", SERVER_VERSION, "!"),
-    ("server_version_num", "180000", "!"),
+    ("server_version_num", "190000", "!"),
     (USER, OWN_NAME, "user"),
-    ("standard_conforming_strings", "on", "true=on"),
+    ("standard_conforming_strings", "on", "bool"),
     ("statement_timeout", "0", "ms"),
     ("synchronize_seqscans", "on", "bool"),
     ("synchronous_commit", "on", "off|local|remote_write|remote_apply"),
@@ -157,7 +157,11 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         "ms" => time(name, value),
         "bool" => {
             let wrong = || Error::new("22023", format!("parameter \"{name}\" requires a Boolean value"));
-            Ok(if parse_bool(value).ok_or_else(wrong)? { "on" } else { "off" }.to_string())
+            let enabled = parse_bool(value).ok_or_else(wrong)?;
+            if name == "standard_conforming_strings" && !enabled {
+                return Err(Error::new("0A000", "non-standard string literals are not supported"));
+            }
+            Ok(if enabled { "on" } else { "off" }.to_string())
         }
         "user" | "own" => Ok(value.to_string()),
         "encoding" => encoding(value),

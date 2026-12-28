@@ -349,8 +349,8 @@ pub fn not_for(sort: &str) -> String {
 }
 
 /// The error for something that isn't a sequence
-pub fn cannot_open(name: &str, sort: &str) -> Error {
-    Error::new("42809", format!("cannot open relation \"{name}\"")).detail(not_for(sort))
+pub fn not_sequence(name: &str) -> Error {
+    Error::new("42809", format!("\"{name}\" is not a sequence"))
 }
 
 /// What statements ask of sequences
@@ -366,7 +366,7 @@ impl Work<'_> {
         let mut claimed = String::new();
         loop {
             let table = self.table(name)?;
-            let sequence = table.sequence.clone().ok_or_else(|| cannot_open(&name.text, table.sorts()))?;
+            let sequence = table.sequence.clone().ok_or_else(|| not_sequence(&name.text))?;
             if !takes || sequence.table == claimed {
                 return Ok(sequence);
             }

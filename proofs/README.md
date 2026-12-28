@@ -283,7 +283,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first three,
 `power-blocks` and `corpus`, and `table.py` writes this page from the results. All checks above took 86 minutes
-in total. They need Rust, Python and the programs of PostgreSQL 18 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
+in total. They need Rust, Python and the programs of PostgreSQL 19 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
 `record.py` leaves `theorems-again` out elsewhere. The first three need x86-64 Linux with AVX2 and the Rattle compiler:
 [docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it,
 and `power-blocks` mounts disks as root, so each of the two runs only if you name it.

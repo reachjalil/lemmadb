@@ -349,22 +349,26 @@ SELECT near || tags FROM city;
 ERROR:  42883: operator does not exist: integer[] || text[]
 LINE 1: SELECT near || tags FROM city;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT near || name FROM city;
 ERROR:  42883: operator does not exist: integer[] || text
 LINE 1: SELECT near || name FROM city;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT near || true FROM city;
 ERROR:  42883: operator does not exist: integer[] || boolean
 LINE 1: SELECT near || true FROM city;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 'n: '::text || near FROM city;
 ERROR:  42883: operator does not exist: text || integer[]
 LINE 1: SELECT 'n: '::text || near FROM city;
                            ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT ARRAY[[1, 2], [3, 4]] || ARRAY[5];
 ERROR:  2202E: cannot concatenate incompatible arrays
 DETAIL:  Arrays with differing dimensions are not compatible for concatenation.
@@ -410,22 +414,26 @@ SELECT near @> big FROM city;
 ERROR:  42883: operator does not exist: integer[] @> bigint[]
 LINE 1: SELECT near @> big FROM city;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT near @> 1 FROM city;
 ERROR:  42883: operator does not exist: integer[] @> integer
 LINE 1: SELECT near @> 1 FROM city;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 1 <@ near FROM city;
 ERROR:  42883: operator does not exist: integer <@ integer[]
 LINE 1: SELECT 1 <@ near FROM city;
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT tags @> codes FROM city;
 ERROR:  42883: operator does not exist: text[] @> character varying[]
 LINE 1: SELECT tags @> codes FROM city;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT tags @> 'c' FROM city;
 ERROR:  22P02: malformed array literal: "c"
 LINE 1: SELECT tags @> 'c' FROM city;
@@ -435,12 +443,14 @@ SELECT 1 && 2;
 ERROR:  42883: operator does not exist: integer && integer
 LINE 1: SELECT 1 && 2;
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '{1}' @> '{1}';
 ERROR:  42725: operator is not unique: unknown @> unknown
 LINE 1: SELECT '{1}' @> '{1}';
                      ^
-HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate operator.
+HINT:  You might need to add explicit type casts.
 -- A parameter gets its type from the entries beside it, or from the array.
 PREPARE made AS SELECT ARRAY[$1, 1], ARRAY[$2], near[$3], near[$4:$5], near || $6, $7 || near, near @> $8, $9 && tags FROM city WHERE id = 1;
 EXECUTE made ('1', 'x', '2', '1', NULL, '{7}', NULL, '{2}', '{x,b}');
@@ -458,7 +468,8 @@ PREPARE either AS SELECT id FROM city WHERE id = ANY (ARRAY[$1, $2]) OR name IN 
 ERROR:  42883: operator does not exist: integer = text
 LINE 1: PREPARE either AS SELECT id FROM city WHERE id = ANY (ARRAY[...
                                                        ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 EXECUTE either ('1', '2', '3', '4', 'c');
 ERROR:  26000: prepared statement "either" does not exist
 PREPARE either AS SELECT id FROM city WHERE id = ANY (ARRAY[$1::int, $2]) OR code = ANY (ARRAY[$3::varchar, $4::varchar]) ORDER BY id;

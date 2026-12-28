@@ -31,7 +31,8 @@ SELECT trim(' a '::bytea);
 ERROR:  42883: function pg_catalog.btrim(bytea) does not exist
 LINE 1: SELECT trim(' a '::bytea);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT reverse('\x0001ff'::bytea), reverse(''::bytea), reverse('é'::bytea), pg_typeof(reverse('a'::bytea));
  reverse  | reverse | reverse | pg_typeof 
 ----------+---------+---------+-----------
@@ -60,7 +61,8 @@ SELECT string_agg('a'::bytea, ','::text);
 ERROR:  42883: function string_agg(bytea, text) does not exist
 LINE 1: SELECT string_agg('a'::bytea, ','::text);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- LIKE goes by bytes too, and ILIKE isn't there for them.
 SELECT 'abc'::bytea LIKE 'a%'::bytea, '\x6100ff'::bytea LIKE 'a__', 'abc'::bytea NOT LIKE 'a%', 'é'::bytea LIKE '_', 'é'::bytea LIKE '__', '\x6100'::bytea LIKE '\x2500'::bytea, '\x6101'::bytea LIKE '\x2500'::bytea;
  ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
@@ -87,17 +89,20 @@ SELECT 'abc'::bytea ILIKE 'a%';
 ERROR:  42883: operator does not exist: bytea ~~* unknown
 LINE 1: SELECT 'abc'::bytea ILIKE 'a%';
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 'abc'::bytea NOT LIKE 'a%'::text;
 ERROR:  42883: operator does not exist: bytea !~~ text
 LINE 1: SELECT 'abc'::bytea NOT LIKE 'a%'::text;
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 5 NOT ILIKE 'a%';
 ERROR:  42883: operator does not exist: integer !~~* unknown
 LINE 1: SELECT 5 NOT ILIKE 'a%';
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- A byte or a bit at a place, which counts from 0. The first bit is the least one of its byte.
 SELECT get_byte('\x00ff'::bytea, 1), get_byte('abc', 0::smallint), set_byte('abc', 1, 0), set_byte('abc', 0, 256), set_byte('abc'::bytea, 2, -1), get_byte(NULL, 0), set_byte('a', 0, NULL);
  get_byte | get_byte | set_byte | set_byte | set_byte | get_byte | set_byte 
@@ -129,12 +134,14 @@ SELECT get_byte('abc'::text, 0);
 ERROR:  42883: function get_byte(text, integer) does not exist
 LINE 1: SELECT get_byte('abc'::text, 0);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT get_byte('abc', 1::bigint);
 ERROR:  42883: function get_byte(unknown, bigint) does not exist
 LINE 1: SELECT get_byte('abc', 1::bigint);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- A text is in UTF-8, whatever way that is written.
 SELECT convert_to('é', 'UTF8'), convert_to('é', 'utf-8'), convert_from('\xc3a9', 'Unicode'), convert_from('abc', ' utf_8!'), convert_to('a '::char(2), 'UTF8'), convert_to(NULL, 'UTF8'), convert_from('a', NULL);
  convert_to | convert_to | convert_from | convert_from | convert_to | convert_to | convert_from 
@@ -150,7 +157,8 @@ SELECT convert_from('a'::text, 'UTF8');
 ERROR:  42883: function convert_from(text, unknown) does not exist
 LINE 1: SELECT convert_from('a'::text, 'UTF8');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT encode(sha256(convert_to('é', 'UTF8')), 'hex') = encode(sha256('é'::bytea), 'hex'), convert_from(decode('w6k=', 'base64'), 'UTF8');
  ?column? | convert_from 
 ----------+--------------

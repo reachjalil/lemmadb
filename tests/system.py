@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ask PostgreSQL 18 for the columns of the tables of its catalog, and write them to crates/lemmadb/src/sql/system.txt.
+"""Ask PostgreSQL 19 for the columns of the tables of its catalog, and write them to crates/lemmadb/src/sql/system.txt.
 
 usage: system.py [--check] [--bin FOLDER]
 

@@ -304,7 +304,8 @@ SELECT date_trunc('day', '2024-01-01');
 ERROR:  42725: function date_trunc(unknown, unknown) is not unique
 LINE 1: SELECT date_trunc('day', '2024-01-01');
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 -- Of infinity, only what grows with the time is known.
 SELECT date_part('year', 'infinity'::date), date_part('month', 'infinity'::timestamp), date_part('epoch', '-infinity'::timestamptz),
     extract(day FROM 'infinity'::date), date_trunc('day', '-infinity'::timestamp), extract(year FROM 'infinity'::date),

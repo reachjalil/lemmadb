@@ -214,6 +214,8 @@ CREATE INDEX IF NOT EXISTS plate_code ON plate (code);
 NOTICE:  42P07: relation "plate_code" already exists, skipping
 CREATE INDEX ON plate (colour);
 ERROR:  42703: column "colour" does not exist
+LINE 1: CREATE INDEX ON plate (colour);
+                               ^
 CREATE INDEX ON saucer (code);
 ERROR:  42P01: relation "saucer" does not exist
 DROP INDEX saucer;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the scripts in tests/sql through psql, and show where LemmaDB answers unlike PostgreSQL 18.
+"""Run the scripts in tests/sql through psql, and show where LemmaDB answers unlike PostgreSQL 19.
 
 usage: compare.py [NAME ...] [--program PATH] [--bin FOLDER]
        compare.py [NAME ...] --postgres [--bin FOLDER]

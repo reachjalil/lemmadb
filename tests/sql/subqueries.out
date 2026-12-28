@@ -202,7 +202,8 @@ SELECT 1 IN (SELECT name FROM city);
 ERROR:  42883: operator does not exist: integer = text
 LINE 1: SELECT 1 IN (SELECT name FROM city);
                  ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 'x' IN (SELECT id FROM city);
 ERROR:  22P02: invalid input syntax for type integer: "x"
 LINE 1: SELECT 'x' IN (SELECT id FROM city);

@@ -376,8 +376,8 @@ def missing(body):
             return f"there is no {name} here"
     if "psql " in body:
         version = subprocess.run(["psql", "--version"], capture_output=True, text=True).stdout
-        if int(re.search(r"\d+", version)[0]) < 18:
-            return "psql is older than 18 here and warns of that"
+        if int(re.search(r"\d+", version)[0]) < 19:
+            return "psql is older than 19 here and warns of that"
 
 
 def steps(body):

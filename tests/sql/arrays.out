@@ -233,7 +233,8 @@ SELECT '{1,2}'::int[] = '{1,2}', '{1,NULL}'::int[] = '{1,NULL}', '{1}'::int[] <>
 ERROR:  42883: operator does not exist: character varying[] = text[]
 LINE 1: ... NULL, '{a}'::text[] < '{B}', '{a}'::varchar(3)[] = '{a}'::t...
                                                              ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '{1.0}'::numeric[] = '{1.00}', '{1.0}'::numeric[]::text, '{"a "}'::bpchar[] = '{a}', '{"a "}'::char(2)[] = '{a}'::char(3)[], '{0}'::float8[] = '{-0}', '{NaN}'::float8[] = '{NaN}';
  ?column? | text  | ?column? | ?column? | ?column? | ?column? 
 ----------+-------+----------+----------+----------+----------
@@ -283,12 +284,14 @@ SELECT '{1}'::int[] = '{1}'::bigint[];
 ERROR:  42883: operator does not exist: integer[] = bigint[]
 LINE 1: SELECT '{1}'::int[] = '{1}'::bigint[];
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '{1}'::int[] = 1;
 ERROR:  42883: operator does not exist: integer[] = integer
 LINE 1: SELECT '{1}'::int[] = 1;
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '{1}'::int[] UNION SELECT '{a}'::text[];
 ERROR:  42846: UNION could not convert type text[] to integer[]
 LINE 1: SELECT '{1}'::int[] UNION SELECT '{a}'::text[];
@@ -307,17 +310,20 @@ SELECT '{1}'::int[] + 1;
 ERROR:  42883: operator does not exist: integer[] + integer
 LINE 1: SELECT '{1}'::int[] + 1;
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT sum(a) FROM list;
 ERROR:  42883: function sum(integer[]) does not exist
 LINE 1: SELECT sum(a) FROM list;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT length('{1}'::int[]);
 ERROR:  42883: function length(integer[]) does not exist
 LINE 1: SELECT length('{1}'::int[]);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT NOT '{t}'::bool[];
 ERROR:  42804: argument of NOT must be type boolean, not type boolean[]
 LINE 1: SELECT NOT '{t}'::bool[];
@@ -649,7 +655,8 @@ SELECT id FROM city WHERE id = ANY (tags);
 ERROR:  42883: operator does not exist: integer = text
 LINE 1: SELECT id FROM city WHERE id = ANY (tags);
                                      ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT id FROM city WHERE near = ANY ('{1}');
 ERROR:  42704: could not find array type for data type integer[]
 LINE 1: SELECT id FROM city WHERE near = ANY ('{1}');
@@ -658,7 +665,8 @@ SELECT id FROM city WHERE near = ANY (near);
 ERROR:  42883: operator does not exist: integer[] = integer
 LINE 1: SELECT id FROM city WHERE near = ANY (near);
                                        ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT id FROM city WHERE id = ANY ('1,2');
 ERROR:  22P02: malformed array literal: "1,2"
 LINE 1: SELECT id FROM city WHERE id = ANY ('1,2');

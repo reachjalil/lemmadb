@@ -891,6 +891,7 @@ pub struct Call {
     pub order: Vec<Order>,
     /// `count(*) FILTER (WHERE x)`
     pub filter: Option<Expr>,
+    pub ignore_nulls: Option<bool>,
     pub over: Option<Box<Window>>,
 }
 
@@ -904,6 +905,7 @@ impl Call {
             distinct: false,
             order: Vec::new(),
             filter: None,
+            ignore_nulls: None,
             over: None,
         }
     }
@@ -911,6 +913,7 @@ impl Call {
     /// Whether it has nothing but arguments without names
     pub fn is_plain(&self) -> bool {
         self.over.is_none()
+            && self.ignore_nulls.is_none()
             && !self.star
             && !self.distinct
             && self.order.is_empty()

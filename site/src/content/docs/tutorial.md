@@ -93,7 +93,7 @@ It speaks PostgreSQL's protocol, so `psql` can talk to it. Start that in a secon
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 bank
-psql (…, server 18.0 (LemmaDB {{version}}))
+psql (19.…)
 Type "help" for help.
 ```
 
@@ -117,7 +117,7 @@ Open a third terminal, for somebody else:
 
 ```console run terminal=3
 $ psql -h 127.0.0.1 bank
-psql (…, server 18.0 (LemmaDB {{version}}))
+psql (19.…)
 Type "help" for help.
 ```
 
@@ -183,7 +183,7 @@ Start `psql` again in the second:
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 bank
-psql (…, server 18.0 (LemmaDB {{version}}))
+psql (19.…)
 Type "help" for help.
 ```
 

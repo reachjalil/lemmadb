@@ -381,27 +381,29 @@ SELECT array_agg(NULL) FROM sale;
 ERROR:  42725: function array_agg(unknown) is not unique
 LINE 1: SELECT array_agg(NULL) FROM sale;
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT array_agg('a') FROM sale;
 ERROR:  42725: function array_agg(unknown) is not unique
 LINE 1: SELECT array_agg('a') FROM sale;
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT array_agg(*) FROM sale;
 ERROR:  42883: function array_agg() does not exist
 LINE 1: SELECT array_agg(*) FROM sale;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT array_agg() FROM sale;
 ERROR:  42883: function array_agg() does not exist
 LINE 1: SELECT array_agg() FROM sale;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT array_agg(id, id) FROM sale;
 ERROR:  42883: function array_agg(integer, integer) does not exist
 LINE 1: SELECT array_agg(id, id) FROM sale;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT array_agg(array_agg(id)) FROM sale;
 ERROR:  42803: aggregate function calls cannot be nested
 LINE 1: SELECT array_agg(array_agg(id)) FROM sale;
@@ -414,7 +416,6 @@ SELECT public.array_agg(id) FROM sale;
 ERROR:  42883: function public.array_agg(integer) does not exist
 LINE 1: SELECT public.array_agg(id) FROM sale;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 SELECT pg_catalog.array_agg(id ORDER BY id) FROM sale;
    array_agg   
 ---------------

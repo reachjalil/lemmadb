@@ -517,7 +517,7 @@ CREATE TABLE more (a int);
 CREATE VIEW on_more AS SELECT * FROM more;
 ALTER TABLE more ALTER a TYPE bigint;
 ERROR:  0A000: cannot alter type of a column used by a view or rule
-DETAIL:  rule _RETURN on view on_more depends on column "a"
+DETAIL:  rule _RETURN on view on_more depends on column "a".
 DROP VIEW on_more;
 ALTER TABLE more ALTER a TYPE bigint, ADD COLUMN b int;
 CREATE VIEW on_more AS SELECT a FROM more;
@@ -779,8 +779,7 @@ ERROR:  42809: cannot create index on relation "v1"
 DETAIL:  This operation is not supported for views.
 CREATE SEQUENCE own OWNED BY v1.id;
 SELECT nextval('v1');
-ERROR:  42809: cannot open relation "v1"
-DETAIL:  This operation is not supported for views.
+ERROR:  42809: "v1" is not a sequence
 -- What the catalog says
 CREATE VIEW full_one AS SELECT * FROM visit, LATERAL (SELECT 1.5::numeric(5, 2) AS n, '{a}'::char(3)[] AS c) AS x;
 SELECT relname, relkind, relam, relfilenode = 0 AS fileless, relhasindex, relnatts, relchecks, relreplident FROM pg_class

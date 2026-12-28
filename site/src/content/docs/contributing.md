@@ -9,7 +9,7 @@ Changes are welcome, whether you write them or a coding agent does. The checks a
 
 ## What helps most
 
-- **A wrong answer.** Send the statements and what PostgreSQL 18 gives for them. This is the most useful thing you can do for a young database.
+- **A wrong answer.** Send the statements and what PostgreSQL 19 gives for them. This is the most useful thing you can do for a young database.
 - **A driver or a tool that can't connect.** Say which one, and what it said.
 - **A claim that says too much**, on this site or in the repository. Each one should be true to the letter.
 - **A mistake that our tests miss.** Each part of the engine has a `faults.json` with small bugs that a test has to catch. If you find one that no test notices, we want it.
@@ -19,7 +19,7 @@ Wrong answers and claims go to the [issues](https://github.com/reachjalil/lemmad
 
 ## Run the checks
 
-You need Python 3.10 or later, and Rust with its tools rustfmt and Clippy, which `rustup component add rustfmt clippy` installs. `./check postgres` also needs PostgreSQL 18.
+You need Python 3.10 or later, and Rust with its tools rustfmt and Clippy, which `rustup component add rustfmt clippy` installs. `./check postgres` also needs PostgreSQL 19.
 
 ```console
 $ git clone https://github.com/reachjalil/lemmadb
@@ -32,7 +32,7 @@ It says what is missing, what failed and why. Some changes need more than that:
 | Command | What it asks | When |
 |---|---|---|
 | `./check` | Is it formatted and free of warnings, do the tests pass, and do the examples on these pages still work? | Always |
-| `./check postgres` | Does PostgreSQL 18 give the same answers? | What SQL does has changed |
+| `./check postgres` | Does PostgreSQL 19 give the same answers? | What SQL does has changed |
 | `./check engine` | Do the engine's own tests pass? | Something in `engine/` has changed |
 | `./check bugs` | Do the tests catch each bug that we plant in the engine? | The same |
 | `./check proofs` | [Does each theorem still hold?](/docs/proofs) | The same |

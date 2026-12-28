@@ -150,7 +150,8 @@ SELECT time '10:00' + time '01:00';
 ERROR:  42725: operator is not unique: time without time zone + time without time zone
 LINE 1: SELECT time '10:00' + time '01:00';
                             ^
-HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate operator.
+HINT:  You might need to add explicit type casts.
 SELECT time '10:00' + interval 'infinity';
 ERROR:  22008: cannot add infinite interval to time
 SELECT time '10:00' - interval '-infinity';
@@ -159,17 +160,20 @@ SELECT time '10:00' + 5;
 ERROR:  42883: operator does not exist: time without time zone + integer
 LINE 1: SELECT time '10:00' + 5;
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT time '10:00' % 2;
 ERROR:  42883: operator does not exist: time without time zone % integer
 LINE 1: SELECT time '10:00' % 2;
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT date '2026-12-23' + '10:00';
 ERROR:  42725: operator is not unique: date + unknown
 LINE 1: SELECT date '2026-12-23' + '10:00';
                                  ^
-HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate operator.
+HINT:  You might need to add explicit type casts.
 -- Its parts
 SELECT extract(hour FROM time '24:00') AS a, extract(minute FROM time '10:15:30.5') AS b, extract(second FROM time '10:15:30.5') AS c,
   extract(milliseconds FROM time '10:15:30.5') AS d, extract(microseconds FROM time '10:15:30.5') AS e, extract(epoch FROM time '10:15:30.5') AS f;
@@ -221,12 +225,14 @@ SELECT time '10:00' = timestamp '2026-12-23 10:00';
 ERROR:  42883: operator does not exist: time without time zone = timestamp without time zone
 LINE 1: SELECT time '10:00' = timestamp '2026-12-23 10:00';
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT time '10:00' = 10;
 ERROR:  42883: operator does not exist: time without time zone = integer
 LINE 1: SELECT time '10:00' = 10;
                             ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT coalesce(NULL::time, now()::time - interval '1 hour') IS NULL;
  ?column? 
 ----------

@@ -77,7 +77,8 @@ SELECT count(*) FROM stay WHERE $1 BETWEEN small AND 'x'::text \bind 3 \g
 ERROR:  42883: operator does not exist: integer <= text
 LINE 1: SELECT count(*) FROM stay WHERE $1 BETWEEN small AND 'x'::te...
                                            ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- One with no type around it is text.
 SELECT $1 AS it, $1 = 'x' AS same \bind x \g
  it | same 
@@ -108,7 +109,8 @@ SELECT id FROM city WHERE id = $1 OR name = $1 \bind 1 \g
 ERROR:  42883: operator does not exist: text = integer
 LINE 1: SELECT id FROM city WHERE id = $1 OR name = $1 
                                                   ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT $1 IS NULL \bind 1 \g
 ERROR:  42P18: could not determine data type of parameter $1
 SELECT concat('a', $1) \bind 1 \g
@@ -244,7 +246,8 @@ SELECT trunc($1) \bind 1.5 \g
 ERROR:  42725: function trunc(unknown) is not unique
 LINE 1: SELECT trunc($1) 
                ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 -- In a list, values that name no column have one type together with the left side. A column is compared by itself.
 CREATE TABLE tag (id int PRIMARY KEY, big bigint, name varchar(5), note text);
 INSERT INTO tag VALUES (1, 1, 'a', 'x'), (2, 5000000000, 'b', 'b'), (3, 4, NULL, 'c');

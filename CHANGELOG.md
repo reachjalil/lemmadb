@@ -6,6 +6,11 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- PostgreSQL 19 is the SQL reference. The server reports 19.0 with the LemmaDB version.
+  Functions and operators give more specific errors for invalid arguments.
+- Window functions support `percent_rank()`, `cume_dist()` and the PostgreSQL 19 options
+  `IGNORE NULLS` and `RESPECT NULLS` for `lag`, `lead`, `first_value`, `last_value` and `nth_value`.
+
 - `SELECT` can lock rows of one table with `FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE` or `FOR KEY SHARE`.
   Locks last until the transaction ends. Rolling back to a savepoint releases locks taken since that savepoint.
   Use `NOWAIT` to get an error at once or `SKIP LOCKED` to take the next free row. `OF` accepts the table name or its alias.

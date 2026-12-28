@@ -815,7 +815,7 @@ impl Random {
             names.extend(self.maybe(Random::name).filter(|name| seen.insert(name.text.clone())));
         }
         let (star, distinct) = (args.is_empty() && not, !args.is_empty() && not);
-        Box::new(Call { name, args, names, star, distinct, order, filter, over: None })
+        Box::new(Call { name, args, names, star, distinct, order, filter, ignore_nulls: None, over: None })
     }
 
     /// Some of what a sequence is told, each at most once

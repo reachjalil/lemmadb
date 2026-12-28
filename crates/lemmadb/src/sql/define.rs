@@ -18,7 +18,7 @@ use super::lex::{LONGEST, clip};
 use super::parse::SCHEMAS;
 use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, sort, source};
 use super::select::Query;
-use super::sequence::{cannot_open, check_counts, not_for};
+use super::sequence::{check_counts, not_for, not_sequence};
 use super::types::{Style, Type};
 use super::view::Used;
 use crate::{Answer, Column, Error, Value};
@@ -845,7 +845,7 @@ impl Work<'_> {
         check_keys(create.columns.len())?;
         let mut columns = Vec::new();
         for name in &create.columns {
-            let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text));
+            let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
         check_scales(&old, &columns, Some(create.columns[0].at))?;
@@ -1075,7 +1075,7 @@ impl Work<'_> {
             }
             (Some(_), _) => return Err(refused("a sequence").at(alter.name.at)),
             (None, [Action::Count(_)]) => {
-                return Err(cannot_open(name, if old.name == *name { "tables" } else { "indexes" }));
+                return Err(not_sequence(name));
             }
             _ if alter.what == "sequence" => return Err(Error { hint: None, ..is_not(name, "sequence", "") }),
             _ if alter.what == "view" && (old.view.is_none() || old.name != *name) => {

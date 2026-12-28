@@ -519,10 +519,12 @@ SELECT * FROM (SELECT 1 AS id, 2 AS id) AS d NATURAL JOIN a;
 ERROR:  42702: common column name "id" appears more than once in left table
 SELECT * FROM a JOIN (SELECT 'x'::text AS id) AS d USING (id);
 ERROR:  42883: operator does not exist: integer = text
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM a NATURAL JOIN (SELECT true AS id) AS d;
 ERROR:  42883: operator does not exist: integer = boolean
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT id FROM a JOIN b ON a.id = b.id;
 ERROR:  42702: column reference "id" is ambiguous
 LINE 1: SELECT id FROM a JOIN b ON a.id = b.id;

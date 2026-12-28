@@ -566,12 +566,14 @@ SELECT 1 FROM author a, LATERAL (SELECT title FROM book WHERE author = a.name) A
 ERROR:  42883: operator does not exist: integer = text
 LINE 1: ...r a, LATERAL (SELECT title FROM book WHERE author = a.name) ...
                                                              ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 1 FROM author a, generate_series(1, a.name) AS b;
 ERROR:  42883: function generate_series(integer, text) does not exist
 LINE 1: SELECT 1 FROM author a, generate_series(1, a.name) AS b;
                                 ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 1 FROM author a, generate_series(1, count(*)) AS b;
 ERROR:  42803: aggregate functions are not allowed in functions in FROM
 LINE 1: SELECT 1 FROM author a, generate_series(1, count(*)) AS b;

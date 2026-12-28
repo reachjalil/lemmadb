@@ -1072,7 +1072,7 @@ fn bucket(kind: Type, values: &[Value]) -> Result<Value, Error> {
     let order = kind.compare(first, last);
     let place = match (number, first, last) {
         _ if *parts <= 0 => return wrong("count must be greater than zero"),
-        _ if is("NaN", &values[..3]) => return wrong("operand, lower bound, and upper bound cannot be NaN"),
+        _ if is("NaN", &values[1..3]) => return wrong("lower and upper bounds cannot be NaN"),
         _ if is("Infinity", &values[1..3]) || is("-Infinity", &values[1..3]) => {
             return wrong("lower and upper bounds must be finite");
         }

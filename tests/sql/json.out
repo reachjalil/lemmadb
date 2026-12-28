@@ -785,66 +785,78 @@ SELECT '1'::json = '1'::json;
 ERROR:  42883: operator does not exist: json = json
 LINE 1: SELECT '1'::json = '1'::json;
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::json <> '1';
 ERROR:  42883: operator does not exist: json <> unknown
 LINE 1: SELECT '1'::json <> '1';
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::json < '1'::jsonb;
 ERROR:  42883: operator does not exist: json < jsonb
 LINE 1: SELECT '1'::json < '1'::jsonb;
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::json IN ('1');
 ERROR:  42883: operator does not exist: json = unknown
 LINE 1: SELECT '1'::json IN ('1');
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::json IN ('1', '2');
 ERROR:  42883: operator does not exist: json = json
 LINE 1: SELECT '1'::json IN ('1', '2');
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::json IS DISTINCT FROM '1'::json;
 ERROR:  42883: operator does not exist: json = json
 LINE 1: SELECT '1'::json IS DISTINCT FROM '1'::json;
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT nullif('1'::json, '1'::json);
 ERROR:  42883: operator does not exist: json = json
 LINE 1: SELECT nullif('1'::json, '1'::json);
                ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::json = ANY (ARRAY['1'::json]);
 ERROR:  42883: operator does not exist: json = json
 LINE 1: SELECT '1'::json = ANY (ARRAY['1'::json]);
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT ARRAY['1'::json] = ARRAY['1'::json];
 ERROR:  42883: could not identify an equality operator for type json
 SELECT '1'::json BETWEEN '1' AND '2';
 ERROR:  42883: operator does not exist: json >= unknown
 LINE 1: SELECT '1'::json BETWEEN '1' AND '2';
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT CASE '1'::json WHEN '1' THEN 1 END;
 ERROR:  42883: operator does not exist: json = unknown
 LINE 1: SELECT CASE '1'::json WHEN '1' THEN 1 END;
                               ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT greatest('1'::json, '2');
 ERROR:  42883: could not identify a comparison function for type json
 SELECT max('1'::json);
 ERROR:  42883: function max(json) does not exist
 LINE 1: SELECT max('1'::json);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT max('1'::jsonb);
 ERROR:  42883: function max(jsonb) does not exist
 LINE 1: SELECT max('1'::jsonb);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT DISTINCT '1'::json;
 ERROR:  42883: could not identify an equality operator for type json
 LINE 1: SELECT DISTINCT '1'::json;
@@ -888,32 +900,38 @@ SELECT '1'::jsonb = 1;
 ERROR:  42883: operator does not exist: jsonb = integer
 LINE 1: SELECT '1'::jsonb = 1;
                           ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::jsonb = '1'::text;
 ERROR:  42883: operator does not exist: jsonb = text
 LINE 1: SELECT '1'::jsonb = '1'::text;
                           ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT '1'::jsonb + 1;
 ERROR:  42883: operator does not exist: jsonb + integer
 LINE 1: SELECT '1'::jsonb + 1;
                           ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT - '1'::jsonb;
 ERROR:  42883: operator does not exist: - jsonb
 LINE 1: SELECT - '1'::jsonb;
                ^
-HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
 SELECT '1'::jsonb LIKE '1';
 ERROR:  42883: operator does not exist: jsonb ~~ unknown
 LINE 1: SELECT '1'::jsonb LIKE '1';
                           ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT length('1'::json);
 ERROR:  42883: function length(json) does not exist
 LINE 1: SELECT length('1'::json);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT concat('{"b":1}'::jsonb, 1, '{"b":1}'::json), format('%s %L', '{"b":1}'::jsonb, '{"b":1}'::json), quote_literal('"a''b"'::jsonb);
       concat      |       format       | quote_literal 
 ------------------+--------------------+---------------

@@ -40,7 +40,7 @@ use std::{iter, mem};
 pub mod on_json;
 pub mod rows;
 
-pub const SERVER_VERSION: &str = concat!("18.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
+pub const SERVER_VERSION: &str = concat!("19.0 (LemmaDB ", env!("CARGO_PKG_VERSION"), ")");
 
 /// The name of the database and of its user for whoever doesn't give another one
 pub const OWN_NAME: &str = "lemmadb";
@@ -636,7 +636,11 @@ fn is_missing(name: &str) -> bool {
 
 /// Whether PostgreSQL has a function of this name
 pub fn is_function(name: &str) -> bool {
-    include_str!("functions.txt").split_whitespace().any(|other| other == name)
+    argument_counts(name).is_some()
+}
+
+fn argument_counts(name: &str) -> Option<&'static str> {
+    include_str!("functions.txt").split_whitespace().find_map(|entry| entry.strip_prefix(name)?.strip_prefix(':'))
 }
 
 /// The type that a call such as `date(added)` is a cast to. No word of the grammar can be called.
@@ -827,7 +831,23 @@ fn in_order(call: &Call, args: Vec<Typed>, at: usize) -> Result<Vec<Typed>, Erro
             None => is_known = false,
         }
     }
-    if is_known { Ok(placed) } else { Err(no_call(&format!("{}({})", call.name.shown(), shown.join(", ")), at)) }
+    if is_known {
+        return Ok(placed);
+    }
+    let error = missing_call(&call.name.shown(), &shown.join(", "), at);
+    if !is_there {
+        return Err(error);
+    }
+    let position = |name: &Name| LENGTHS.iter().position(|known| *known == name.text);
+    if name == "make_interval" && call.names.iter().filter_map(position).any(|i| i < first) {
+        return Err(
+            error.detail("In the closest available match, an argument was specified both positionally and by name.")
+        );
+    }
+    if name != "make_interval" || call.names.iter().any(|name| position(name).is_none()) {
+        return Err(error.detail("No function of that name accepts the given argument names."));
+    }
+    Err(wrong_types(error))
 }
 
 fn names(args: &[Typed]) -> String {
@@ -840,13 +860,17 @@ fn no_operator(before: Option<&Typed>, operator: &str, after: &Typed, at: usize)
     let what = format!("{left}{operator} {}", after.kind.name());
     let types = if before.is_some() { "types" } else { "type" };
     let casts = if before.is_some() { "explicit type casts" } else { "an explicit type cast" };
-    let hint = format!("No operator matches the given name and argument {types}. You might need to add {casts}.");
-    Error::new("42883", format!("operator does not exist: {what}")).hint(hint).at(at)
+    let hint = format!("You might need to add {casts}.");
+    Error::new("42883", format!("operator does not exist: {what}"))
+        .detail(format!("No operator of that name accepts the given argument {types}."))
+        .hint(hint)
+        .at(at)
 }
 
 fn unclear_operator(left: &str, operator: &str, right: &str, at: usize) -> Error {
     Error::new("42725", format!("operator is not unique: {left}{operator} {right}"))
-        .hint("Could not choose a best candidate operator. You might need to add explicit type casts.")
+        .detail("Could not choose a best candidate operator.")
+        .hint("You might need to add explicit type casts.")
         .at(at)
 }
 
@@ -859,13 +883,40 @@ pub(super) fn no_function(name: &str, args: &[Typed], at: usize) -> Error {
     if let (true, [before, after]) = (is_sign(name), args) {
         return no_operator(Some(before), name, after, at);
     }
-    no_call(&format!("{name}({})", names(args)), at)
+    let error = missing_call(name, &names(args), at);
+    let bare = name.strip_prefix("pg_catalog.").unwrap_or(name);
+    let counts =
+        if name.strip_prefix("information_schema.") == Some(rows::EXPAND) { Some("1") } else { argument_counts(bare) };
+    let Some(counts) = counts else {
+        return if name.contains('.') {
+            error
+        } else if name == rows::EXPAND {
+            error.detail("A function of that name exists, but it is not in the search_path.")
+        } else {
+            error.detail("There is no function of that name.")
+        };
+    };
+    let fits = |count: &str| {
+        count
+            .trim_end_matches('+')
+            .parse::<usize>()
+            .is_ok_and(|n| n == args.len() || count.ends_with('+') && n < args.len())
+    };
+    if counts.split(',').any(fits) {
+        wrong_types(error)
+    } else {
+        error.detail("No function of that name accepts the given number of arguments.")
+    }
 }
 
-fn no_call(shown: &str, at: usize) -> Error {
-    Error::new("42883", format!("function {shown} does not exist"))
-        .hint("No function matches the given name and argument types. You might need to add explicit type casts.")
-        .at(at)
+fn missing_call(name: &str, args: &str, at: usize) -> Error {
+    Error::new("42883", format!("function {name}({args}) does not exist")).at(at)
+}
+
+fn wrong_types(error: Error) -> Error {
+    error
+        .detail("No function of that name accepts the given argument types.")
+        .hint("You might need to add explicit type casts.")
 }
 
 /// An array of arrays has no type of its own.
@@ -878,7 +929,8 @@ fn unclear_function(name: &str, args: &[Typed], at: usize) -> Error {
         return unclear_operator(&format!("{} ", before.kind.name()), name, after.kind.name(), at);
     }
     Error::new("42725", format!("function {name}({}) is not unique", names(args)))
-        .hint("Could not choose a best candidate function. You might need to add explicit type casts.")
+        .detail("Could not choose a best candidate function.")
+        .hint("You might need to add explicit type casts.")
         .at(at)
 }
 
@@ -1896,7 +1948,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let name = &call.name.text[..];
         let is_there = !call.name.is_in("public");
         let is_named = !call.names.is_empty();
-        if is_there && (call.over.is_some() || super::window::known(name)) {
+        if is_there && (call.over.is_some() || call.ignore_nulls.is_some() || super::window::known(name)) {
             return self.window(call, at);
         }
         if is_there && !is_named && is_aggregate(name) {

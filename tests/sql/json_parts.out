@@ -48,17 +48,19 @@ SELECT jsonb_typeof(1);
 ERROR:  42883: function jsonb_typeof(integer) does not exist
 LINE 1: SELECT jsonb_typeof(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT json_typeof('{}'::jsonb);
 ERROR:  42883: function json_typeof(jsonb) does not exist
 LINE 1: SELECT json_typeof('{}'::jsonb);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT jsonb_typeof();
 ERROR:  42883: function jsonb_typeof() does not exist
 LINE 1: SELECT jsonb_typeof();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 -- One part
 SELECT jsonb_extract_path(body, 'size', 'w'), jsonb_extract_path_text(body, 'size', 'w'), jsonb_extract_path_text(body, 'tags', '-1') FROM doc ORDER BY id;
  jsonb_extract_path | jsonb_extract_path_text | jsonb_extract_path_text 
@@ -96,12 +98,13 @@ SELECT jsonb_extract_path('{}');
 ERROR:  42883: function jsonb_extract_path(unknown) does not exist
 LINE 1: SELECT jsonb_extract_path('{}');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT jsonb_extract_path('{}', 1);
 ERROR:  42883: function jsonb_extract_path(unknown, integer) does not exist
 LINE 1: SELECT jsonb_extract_path('{}', 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- A form for people, and one without nulls
 SELECT jsonb_pretty(body) FROM doc ORDER BY id;
     jsonb_pretty    
@@ -530,7 +533,8 @@ SELECT * FROM jsonb_each(1);
 ERROR:  42883: function jsonb_each(integer) does not exist
 LINE 1: SELECT * FROM jsonb_each(1);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM jsonb_array_elements('[1]') x WHERE y = 1;
 ERROR:  42703: column "y" does not exist
 LINE 1: SELECT * FROM jsonb_array_elements('[1]') x WHERE y = 1;

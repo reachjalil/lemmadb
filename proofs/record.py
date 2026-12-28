@@ -9,7 +9,7 @@ machine and versions, what was counted, the seconds and the outcome. A check tha
 writes nothing. table.py then says that there is no result, or that the one there is out of date.
 
 ANTT is the proof checker, ANTT_CORE the program that runs its second kernel, on Linux only, RATTLE a
-checkout of the pinned Rattle repository, and PG_BIN the folder of PostgreSQL 18's programs. The checks
+checkout of the pinned Rattle repository, and PG_BIN the folder of PostgreSQL 19's programs. The checks
 of the engine's code need rustc, and all of them Python.
 
 `rattle`, `rattle-again` and `rattle-faults` ask the Rattle compiler, on x86-64 Linux with AVX2, where that checkout has it:
@@ -368,7 +368,7 @@ def programs():
     found.setdefault("ANTT", str(ROOT / ".local/bin/checker"))
     found.setdefault("ANTT_CORE", str(ROOT / ".local/bin/antt-core"))
     found.setdefault("RATTLE", str(ROOT / ".local/rattle-src"))
-    folders = ["/opt/homebrew/opt/postgresql@18/bin", "/usr/lib/postgresql/18/bin"]
+    folders = ["/opt/homebrew/opt/postgresql@19/bin", "/usr/lib/postgresql/19/bin"]
     found.setdefault("PG_BIN", next((it for it in folders if Path(it, "postgres").exists()), folders[-1]))
     return found
 

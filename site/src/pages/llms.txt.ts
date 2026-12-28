@@ -21,7 +21,7 @@ What is true of it, to the letter:
 - Proved code: ${code.covers}. ${code.short}${code.all ? " What people run is built from the same source by Rust's compiler, after a script has taken out the contracts, and that step is tested." : ''}${code.whole ? " The whole program is a demonstration in memory: it takes any bytes for a list of calls, starts again from the log, compares what the old and the new database show, and it is proved that its exit status is 0 when it ends, whatever it reads, unless memory or stack runs out." : ''}
 - The main theorem: "durable : committed (recover db.log).0 ≡ committed db". Recovering from the log alone gives the committed rows, for every database that calls can reach.
 - Isolation levels: READ COMMITTED and REPEATABLE READ (snapshot isolation, so write skew is possible). No SERIALIZABLE. We ran Jepsen's open-source list-append test ourselves, without crashes, and its checker found nothing that these levels rule out: ${site}/notes/jepsen. Jepsen's authors haven't tested or endorsed LemmaDB.
-- PostgreSQL compatibility: it speaks PostgreSQL's protocol. psql connects, and four drivers are tested with each change: psycopg 3, node-postgres, pgx and tokio-postgres. Error codes and messages follow PostgreSQL 18. It is not a drop-in replacement for PostgreSQL.
+- PostgreSQL compatibility: it speaks PostgreSQL's protocol. psql connects, and four drivers are tested with each change: psycopg 3, node-postgres, pgx and tokio-postgres. Error codes and messages follow PostgreSQL 19. It is not a drop-in replacement for PostgreSQL.
 - Works: CREATE DATABASE, CREATE TABLE, ALTER TABLE, CREATE INDEX, SELECT, INSERT, UPDATE, DELETE, TRUNCATE, transactions with savepoints, advisory locks, primary keys, CHECK, identity columns, sequences, views, inner, cross and outer joins, subqueries, WITH, UNION, INTERSECT, EXCEPT, VALUES, GROUP BY, HAVING, RETURNING, ON CONFLICT, PREPARE. Types: boolean, smallint, integer, bigint, numeric, real, double precision, text, varchar, char, bytea, uuid, date, time, timestamp, timestamptz, interval, json and jsonb, and arrays of each of them.
 - Not supported yet, and refused with an error: foreign keys, window functions, SERIALIZABLE and parts of pg_catalog. TLS is missing too.
 - Each database name is a database of its own, as in PostgreSQL. The first one in a folder has no name at first, and gets that of the first client that uses a table. Then every other name has to be made with CREATE DATABASE, for which "postgres" is always there.
@@ -35,7 +35,7 @@ ${ahead ? `- Versions: the last release is ${ahead.release}. This text and the d
 
 **If you change LemmaDB,** start with AGENTS.md at the top of the repository. skills/ shows the usual changes step by step, and PROMPTS.md has ${prompts.length} tasks that are ready to begin. In short:
 
-- PostgreSQL 18 decides what a statement gives. Record its answer with \`tests/compare.py --postgres\`, and never write it down from memory.
+- PostgreSQL 19 decides what a statement gives. Record its answer with \`tests/compare.py --postgres\`, and never write it down from memory.
 - Change the engine in engine/*/src/*.rt, with its contracts. The Rust in crates/lemmadb-core is made from it by engine/tools/generate.py.
 - Run \`./check\`. After a change to what SQL does also run \`./check postgres\`, and after a change in engine/ \`./check engine\`, \`./check bugs\` and \`./check proofs\`.
 - Never make a test, a contract, a definition or a theorem weaker to get a pass, and never leave an axiom or a hole in a proof.

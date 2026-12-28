@@ -225,7 +225,8 @@ SELECT current_schema + 1;
 ERROR:  42883: operator does not exist: name + integer
 LINE 1: SELECT current_schema + 1;
                               ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT NOT current_schema;
 ERROR:  42804: argument of NOT must be type boolean, not type name
 LINE 1: SELECT NOT current_schema;
@@ -292,7 +293,8 @@ SELECT true = 1;
 ERROR:  42883: operator does not exist: boolean = integer
 LINE 1: SELECT true = 1;
                     ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT 'nothing'::nothing;
 ERROR:  42704: type "nothing" does not exist
 LINE 1: SELECT 'nothing'::nothing;

@@ -101,7 +101,8 @@ SELECT array_to_json(1);
 ERROR:  42883: function array_to_json(integer) does not exist
 LINE 1: SELECT array_to_json(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT to_json('{"b":1,  "a":2}'::json), to_json('{"b":1,  "a":2}'::jsonb), to_jsonb('{"b":1,  "a":2}'::json), to_jsonb('[1.50]'::jsonb);
      to_json     |     to_json      |     to_jsonb     | to_jsonb 
 -----------------+------------------+------------------+----------
@@ -122,12 +123,12 @@ SELECT to_json();
 ERROR:  42883: function to_json() does not exist
 LINE 1: SELECT to_json();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT to_json(1, 2);
 ERROR:  42883: function to_json(integer, integer) does not exist
 LINE 1: SELECT to_json(1, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT to_jsonb('"\ud800"'::json);
 ERROR:  22P02: invalid input syntax for type json
 DETAIL:  Unicode low surrogate must follow a high surrogate.
@@ -370,17 +371,20 @@ SELECT row_to_json(a) FROM generate_series(1, 2) a;
 ERROR:  42883: function row_to_json(integer) does not exist
 LINE 1: SELECT row_to_json(a) FROM generate_series(1, 2) a;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT row_to_json(1);
 ERROR:  42883: function row_to_json(integer) does not exist
 LINE 1: SELECT row_to_json(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT row_to_json('{}'::json);
 ERROR:  42883: function row_to_json(json) does not exist
 LINE 1: SELECT row_to_json('{}'::json);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT row_to_json(nothing) FROM post;
 ERROR:  42703: column "nothing" does not exist
 LINE 1: SELECT row_to_json(nothing) FROM post;
@@ -389,7 +393,7 @@ SELECT row_to_json();
 ERROR:  42883: function row_to_json() does not exist
 LINE 1: SELECT row_to_json();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 -- One value of many rows
 SELECT json_agg(id), jsonb_agg(id), json_agg(title), jsonb_agg(title) FROM post;
    json_agg   |  jsonb_agg   |         json_agg         |        jsonb_agg         
@@ -534,22 +538,22 @@ SELECT json_agg() FROM post;
 ERROR:  42883: function json_agg() does not exist
 LINE 1: SELECT json_agg() FROM post;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT json_agg(*) FROM post;
 ERROR:  42883: function json_agg() does not exist
 LINE 1: SELECT json_agg(*) FROM post;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT json_agg(id, title) FROM post;
 ERROR:  42883: function json_agg(integer, text) does not exist
 LINE 1: SELECT json_agg(id, title) FROM post;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT json_object_agg(id) FROM post;
 ERROR:  42883: function json_object_agg(integer) does not exist
 LINE 1: SELECT json_object_agg(id) FROM post;
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT json_agg(DISTINCT raw) FROM person;
 ERROR:  42883: could not identify an equality operator for type json
 LINE 1: SELECT json_agg(DISTINCT raw) FROM person;

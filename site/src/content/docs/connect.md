@@ -36,7 +36,7 @@ The server doesn't ask by itself whether a client is still there. If a client's 
 
 ```console run terminal=2
 $ psql -h 127.0.0.1 shop
-psql (…, server 18.0 (LemmaDB {{version}}))
+psql (19.…)
 Type "help" for help.
 ```
 

@@ -40,11 +40,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
-      - name: PostgreSQL 18 from apt.postgresql.org
+      - name: PostgreSQL 19 from apt.postgresql.org
         if: startsWith(matrix.check, 'postgres') || startsWith(matrix.check, 'sql') || contains('corpus protocol', matrix.check)
         run: |
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
+          sudo apt-get install -y postgresql-19
       - id: checker
         if: startsWith(matrix.check, 'theorems') || startsWith(matrix.check, 'agree')
         run: echo "key=$(engine/tools/setup-checker.sh --key)" >> "$GITHUB_OUTPUT"

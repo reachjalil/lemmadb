@@ -270,7 +270,8 @@ PREPARE unclear AS SELECT * FROM unnest($1, $2);
 ERROR:  42725: function pg_catalog.unnest(unknown) is not unique
 LINE 1: PREPARE unclear AS SELECT * FROM unnest($1, $2);
                                          ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 DELETE FROM city WHERE name = ANY ('{Bonn,Turin}');
 -- It can take the array from the row on its left.
 SELECT id, tag FROM city, unnest(tags) AS tag ORDER BY id, tag;
@@ -462,37 +463,42 @@ SELECT * FROM unnest('{1,2}');
 ERROR:  42725: function unnest(unknown) is not unique
 LINE 1: SELECT * FROM unnest('{1,2}');
                       ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM unnest(NULL);
 ERROR:  42725: function unnest(unknown) is not unique
 LINE 1: SELECT * FROM unnest(NULL);
                       ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM unnest(1);
 ERROR:  42883: function unnest(integer) does not exist
 LINE 1: SELECT * FROM unnest(1);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM unnest();
 ERROR:  42883: function unnest() does not exist
 LINE 1: SELECT * FROM unnest();
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM unnest(*);
 ERROR:  42883: function unnest() does not exist
 LINE 1: SELECT * FROM unnest(*);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM unnest(ARRAY[1], 2);
 ERROR:  42883: function pg_catalog.unnest(integer) does not exist
 LINE 1: SELECT * FROM unnest(ARRAY[1], 2);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM unnest(ARRAY[1], '{2}');
 ERROR:  42725: function pg_catalog.unnest(unknown) is not unique
 LINE 1: SELECT * FROM unnest(ARRAY[1], '{2}');
                       ^
-HINT:  Could not choose a best candidate function. You might need to add explicit type casts.
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM unnest(DISTINCT ARRAY[1]);
 ERROR:  42809: DISTINCT specified, but unnest is not an aggregate function
 LINE 1: SELECT * FROM unnest(DISTINCT ARRAY[1]);
@@ -501,12 +507,12 @@ SELECT * FROM unnest(DISTINCT ARRAY[1], ARRAY[2]);
 ERROR:  42883: function unnest(integer[], integer[]) does not exist
 LINE 1: SELECT * FROM unnest(DISTINCT ARRAY[1], ARRAY[2]);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM unnest(ARRAY[1], ARRAY[2] ORDER BY 1);
 ERROR:  42883: function unnest(integer[], integer[]) does not exist
 LINE 1: SELECT * FROM unnest(ARRAY[1], ARRAY[2] ORDER BY 1);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM unnest(ARRAY[1] ORDER BY 1);
 ERROR:  42809: ORDER BY specified, but unnest is not an aggregate function
 LINE 1: SELECT * FROM unnest(ARRAY[1] ORDER BY 1);
@@ -517,26 +523,25 @@ SELECT * FROM public.unnest(ARRAY[1]);
 ERROR:  42883: function public.unnest(integer[]) does not exist
 LINE 1: SELECT * FROM public.unnest(ARRAY[1]);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 SELECT * FROM public.unnest(ARRAY[1], ARRAY[2]);
 ERROR:  42883: function public.unnest(integer[], integer[]) does not exist
 LINE 1: SELECT * FROM public.unnest(ARRAY[1], ARRAY[2]);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 SELECT * FROM pg_catalog.unnest(ARRAY[1], ARRAY[2]);
 ERROR:  42883: function pg_catalog.unnest(integer[], integer[]) does not exist
 LINE 1: SELECT * FROM pg_catalog.unnest(ARRAY[1], ARRAY[2]);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT * FROM generate_subscripts('{1}', 1);
 ERROR:  42804: could not determine polymorphic type because input has type unknown
 SELECT * FROM generate_subscripts(1, 1);
 ERROR:  42883: function generate_subscripts(integer, integer) does not exist
 LINE 1: SELECT * FROM generate_subscripts(1, 1);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT * FROM generate_subscripts(ARRAY[1]);
 ERROR:  42883: function generate_subscripts(integer[]) does not exist
 LINE 1: SELECT * FROM generate_subscripts(ARRAY[1]);
                       ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a command beside a new PostgreSQL 18, whose address it finds in POSTGRES.
+"""Run a command beside a new PostgreSQL 19, whose address it finds in POSTGRES.
 
 usage: with_postgres.py COMMAND...
 

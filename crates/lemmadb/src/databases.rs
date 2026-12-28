@@ -241,6 +241,10 @@ impl Databases {
     /// Whether another database can have this name. While the first one has none, a session can be in there by any name
     /// and give it that one with its next statement, so such a name is taken too.
     fn check_new(&self, names: &Names, name: &str) -> Result<(), Error> {
+        if name.contains(['\n', '\r']) {
+            let message = format!("database name \"{name}\" contains a newline or carriage return character");
+            return Err(Error::new("22023", message));
+        }
         if !names.users(name).is_empty() || TEMPLATES.contains(&name) || self.find(names, name)?.is_some() {
             return Err(Error::new("42P04", format!("database \"{name}\" already exists")));
         }

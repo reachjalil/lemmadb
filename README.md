@@ -70,12 +70,16 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
 | **Not yet** | Deferrable foreign keys, some window functions, `SERIALIZABLE`, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), roles and TLS |
 
-Error codes and messages follow PostgreSQL 18, and what isn't supported is refused with an error that names it.
+Error codes and messages follow PostgreSQL 19, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
 
-How far does it go? The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
+Run `python3 tests/corpus.py --live` to compare all 3,919 statements with PostgreSQL 19.
+The [comparison on macOS with 19.0](tests/corpus19.json) matched 3,551 answers (90.61%).
+This measures those statements. It says nothing about concurrent sessions or crash recovery.
+
+For comparison, the authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
-their count, and LemmaDB to 3,456 by ours. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
+their count, and LemmaDB to 3,456 by ours in version 0.3.0. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
 of them are refused by name, or need one that was.
 
 ## New to databases, proofs or Rattle?
@@ -227,7 +231,7 @@ flowchart LR
 - `crates/lemmadb-core` is a copy of the engine that a script writes, so that `cargo` can build it on any
   machine. Nobody edits this copy.
 - `crates/lemmadb` is the ordinary Rust that a proof doesn't reach: SQL text, files and the network. It is kept as
-  small as it can be, and tested against PostgreSQL 18.
+  small as it can be, and tested against PostgreSQL 19.
 - `site/` is [lemmadb.com](https://lemmadb.com).
 
 ## What comes next

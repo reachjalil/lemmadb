@@ -159,7 +159,10 @@ const ENCODINGS: [Encoding; 3] = [
 
 pub fn encoding(name: &str) -> Result<&'static Encoding, Error> {
     let found = ENCODINGS.iter().find(|encoding| encoding.0.eq_ignore_ascii_case(name));
-    found.ok_or_else(|| wrong(format!("unrecognized encoding: \"{name}\"")))
+    found.ok_or_else(|| {
+        wrong(format!("unrecognized encoding: \"{name}\""))
+            .hint(r#"Valid encodings are "base32hex", "base64", "base64url", "escape", and "hex"."#)
+    })
 }
 
 /// Zero and what isn't ASCII become `\ooo`, and `\` becomes two of them.

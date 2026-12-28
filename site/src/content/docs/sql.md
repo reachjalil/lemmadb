@@ -5,7 +5,7 @@ part: Use it
 order: 3
 ---
 
-LemmaDB has a part of the SQL of PostgreSQL 18. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused, nearly always by its name and with the error code `0A000`:
+LemmaDB has a part of the SQL of PostgreSQL 19. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused, nearly always by its name and with the error code `0A000`:
 
 ```console run
 $ lemmadb try -c "WITH gone AS (DELETE FROM city) SELECT 1"
@@ -189,6 +189,10 @@ SELECT DISTINCT ON (country) country, name FROM city
 A window function keeps each city in the result. Here the largest city in each country ranks first.
 Tied cities share a rank. After two cities tie for first, `rank()` gives the next city 3 and `dense_rank()` gives it 2.
 `row_number()` gives each row its own number.
+`percent_rank()` gives the fraction of rows before the first tie, dividing by the partition size minus one.
+It gives zero for a single row. `cume_dist()` includes ties and divides by the full partition size.
+Use `IGNORE NULLS` before `OVER` to skip null values in `lag`, `lead`, `first_value`, `last_value` and `nth_value`.
+The default, `RESPECT NULLS`, counts them.
 
 ```sql run
 SELECT name, rank() OVER (PARTITION BY country ORDER BY people DESC NULLS LAST)
@@ -750,7 +754,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 18 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 

@@ -19,7 +19,8 @@ SELECT make_date(1.5, 2, 3);
 ERROR:  42883: function make_date(numeric, integer, integer) does not exist
 LINE 1: SELECT make_date(1.5, 2, 3);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT make_time(8, 15, 23.5) AS a, make_time(24, 0, 0) AS b, make_time(10, 0, 60) AS c, make_time(1, 2, 0.00001234567) AS d;
      a      |    b     |    c     |        d        
 ------------+----------+----------+-----------------
@@ -104,17 +105,18 @@ SELECT make_interval(1, years => 2);
 ERROR:  42883: function make_interval(integer, years => integer) does not exist
 LINE 1: SELECT make_interval(1, years => 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  In the closest available match, an argument was specified both positionally and by name.
 SELECT make_interval(day => 2);
 ERROR:  42883: function make_interval(day => integer) does not exist
 LINE 1: SELECT make_interval(day => 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument names.
 SELECT make_interval(days => 1.5);
 ERROR:  42883: function make_interval(days => numeric) does not exist
 LINE 1: SELECT make_interval(days => 1.5);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT make_interval(years => 178956971);
 ERROR:  22008: interval out of range
 SELECT make_interval(secs => 1e13);
@@ -125,22 +127,21 @@ SELECT lower(a => 'B');
 ERROR:  42883: function lower(a => unknown) does not exist
 LINE 1: SELECT lower(a => 'B');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument names.
 SELECT sum(a => 1);
 ERROR:  42883: function sum(a => integer) does not exist
 LINE 1: SELECT sum(a => 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument names.
 SELECT make_interval("Days" => 1), make_interval(DAYS => 1);
 ERROR:  42883: function make_interval(Days => integer) does not exist
 LINE 1: SELECT make_interval("Days" => 1), make_interval(DAYS => 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument names.
 SELECT public.make_interval(days => 1);
 ERROR:  42883: function public.make_interval(days => integer) does not exist
 LINE 1: SELECT public.make_interval(days => 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
 SELECT make_interval(DISTINCT days => 1);
 ERROR:  42809: DISTINCT specified, but make_interval is not an aggregate function
 LINE 1: SELECT make_interval(DISTINCT days => 1);

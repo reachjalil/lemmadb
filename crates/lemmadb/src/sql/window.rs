@@ -17,6 +17,8 @@ enum What {
     Number,
     Rank,
     Dense,
+    Percent,
+    Cumulative,
     Lag,
     Lead,
     First,
@@ -29,6 +31,7 @@ enum What {
 #[derive(PartialEq)]
 pub struct Function {
     what: What,
+    ignore_nulls: bool,
     args: Vec<Exp>,
     filter: Option<Exp>,
     spec: Definition,
@@ -52,7 +55,17 @@ struct Key {
 pub fn known(name: &str) -> bool {
     matches!(
         name,
-        "row_number" | "rank" | "dense_rank" | "lag" | "lead" | "first_value" | "last_value" | "nth_value" | "ntile"
+        "row_number"
+            | "rank"
+            | "dense_rank"
+            | "percent_rank"
+            | "cume_dist"
+            | "lag"
+            | "lead"
+            | "first_value"
+            | "last_value"
+            | "nth_value"
+            | "ntile"
     )
 }
 
@@ -89,6 +102,12 @@ impl Binder<'_, '_> {
             let message = format!("OVER specified, but {name} is not a window function nor an aggregate function");
             return Err(Error::new("42809", message).at(at));
         }
+        if call.ignore_nulls.is_some() && !matches!(name, "lag" | "lead" | "first_value" | "last_value" | "nth_value") {
+            if aggregate {
+                return Err(Error::new("42809", "aggregate functions do not accept RESPECT/IGNORE NULLS").at(at));
+            }
+            return Err(Error::new("0A000", format!("function {name} does not allow RESPECT/IGNORE NULLS")));
+        }
         if call.filter.is_some() && !aggregate {
             return Err(Error::new("0A000", "FILTER is not implemented for non-aggregate window functions").at(at));
         }
@@ -109,7 +128,7 @@ impl Binder<'_, '_> {
             Ok((What::Aggregate(Box::new(total)), Vec::new(), kind.plain()))
         })?;
         let spec = self.without_rows("window definitions", |binder| binder.definition(spec))?;
-        let mut window = Function { what, args, spec, filter: None };
+        let mut window = Function { what, args, spec, filter: None, ignore_nulls: call.ignore_nulls.unwrap_or(false) };
         if let Some(filter) = &call.filter {
             self.place = "FILTER";
             let condition = self.without_rows("FILTER", |binder| binder.condition(filter, "FILTER"));
@@ -140,6 +159,8 @@ impl Binder<'_, '_> {
             ("row_number", []) => What::Number,
             ("rank", []) => What::Rank,
             ("dense_rank", []) => What::Dense,
+            ("percent_rank", []) => What::Percent,
+            ("cume_dist", []) => What::Cumulative,
             ("ntile", [n]) if integer(n) => What::Tile,
             ("first_value", [_]) => What::First,
             ("last_value", [_]) => What::Last,
@@ -154,7 +175,8 @@ impl Binder<'_, '_> {
             _ => return Err(missing()),
         };
         if args.is_empty() {
-            return Ok((what, Vec::new(), Int8));
+            let kind = if matches!(what, What::Percent | What::Cumulative) { Type::Float8 } else { Int8 };
+            return Ok((what, Vec::new(), kind));
         }
         if what == What::Tile {
             return Ok((what, vec![self.convert(args[0].clone(), Int4)?.exp], Int4));
@@ -373,7 +395,7 @@ impl Function {
         let frames = ordered
             .iter()
             .map(|window| match window.what {
-                What::Number | What::Rank | What::Dense | What::Tile => Ok(None),
+                What::Number | What::Rank | What::Dense | What::Percent | What::Cumulative | What::Tile => Ok(None),
                 _ => window.spec.bounds(work),
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -428,6 +450,8 @@ impl Function {
                     What::Number => Value::Int(i as i64 + 1),
                     What::Rank => Value::Int(first as i64 + 1),
                     What::Dense => Value::Int(dense),
+                    What::Percent => Value::Int(from_float(first as f64 / (rows.len() - 1).max(1) as f64)),
+                    What::Cumulative => Value::Int(from_float(end as f64 / rows.len() as f64)),
                     What::Tile => self.tile(rows, i, &mut tiles, work)?,
                     What::Lag | What::Lead => self.neighbor(rows, i, work)?,
                     What::Aggregate(ref total) => running.value(total, self.filter.as_ref(), rows, frame, work)?,
@@ -441,6 +465,26 @@ impl Function {
         Ok(())
     }
 
+    fn non_null(
+        &self,
+        rows: &[Member],
+        indices: impl Iterator<Item = usize>,
+        mut n: usize,
+        work: &Work,
+    ) -> Result<Option<Value>, Error> {
+        for index in indices {
+            work.limits.check()?;
+            let value = self.args[0].eval(&rows[index].row, work)?;
+            if !is_null(&value) {
+                n -= 1;
+                if n == 0 {
+                    return Ok(Some(value));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn neighbor(&self, rows: &[Member], i: usize, work: &Work) -> Result<Value, Error> {
         let here = &rows[i].row;
         let mut offset = 1;
@@ -448,11 +492,17 @@ impl Function {
             let Value::Int(n) = exp.eval(here, work)? else { return Ok(Value::Null) };
             offset = n;
         }
-        let index = i as i64 + if self.what == What::Lag { -offset } else { offset };
-        if let Some(target) = rows.get(index as usize) {
-            self.args[0].eval(&target.row, work)
+        let step = if self.what == What::Lag { -offset } else { offset };
+        let found = if !self.ignore_nulls || step == 0 {
+            rows.get((i as i64 + step) as usize).map(|target| self.args[0].eval(&target.row, work)).transpose()?
+        } else if step < 0 {
+            self.non_null(rows, (0..i).rev(), (-step) as usize, work)?
         } else {
-            self.args.get(2).map_or(Ok(Value::Null), |exp| exp.eval(here, work))
+            self.non_null(rows, i + 1..rows.len(), step as usize, work)?
+        };
+        match found {
+            Some(value) => Ok(value),
+            None => self.args.get(2).map_or(Ok(Value::Null), |exp| exp.eval(here, work)),
         }
     }
 
@@ -469,6 +519,15 @@ impl Function {
             }
             _ => unreachable!(),
         };
+        if self.ignore_nulls {
+            let found = if self.what == What::Last {
+                self.non_null(rows, frame.rev(), 1, work)?
+            } else {
+                let n = index - frame.start + 1;
+                self.non_null(rows, frame, n, work)?
+            };
+            return Ok(found.unwrap_or(Value::Null));
+        }
         if frame.contains(&index) { self.args[0].eval(&rows[index].row, work) } else { Ok(Value::Null) }
     }
 

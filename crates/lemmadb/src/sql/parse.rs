@@ -163,7 +163,7 @@ const SPANS: &str = "year to month|day to hour|day to minute|day to second|hour 
 
 /// A label can't be one of these words without AS, since the query could go on with them.
 const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|for|from|grant|group|having|hour|\
-    intersect|into|isnull|limit|minute|month|notnull|offset|on|order|over|overlaps|precision|returning|second|to|\
+    ignore|intersect|into|isnull|limit|minute|month|notnull|offset|on|order|over|overlaps|precision|respect|returning|second|to|\
     union|varying|where|window|with|within|without|year";
 
 /// What can stand behind the SELECT that a query begins with, also if that one is in parentheses
@@ -2875,6 +2875,10 @@ impl Parser<'_> {
         if self.eat("filter ( where") {
             call.filter = Some(self.expr()?);
             self.expect(")")?;
+        }
+        if self.is("ignore nulls|respect nulls") {
+            call.ignore_nulls = Some(self.is("ignore"));
+            self.next += 2;
         }
         if self.eat("over") {
             call.over = Some(self.over()?);

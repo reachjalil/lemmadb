@@ -11,6 +11,17 @@ SHOW standard_conforming_strings;
  on
 (1 row)
 
+SET standard_conforming_strings TO off;
+ERROR:  0A000: non-standard string literals are not supported
+SET standard_conforming_strings TO bogus;
+ERROR:  22023: parameter "standard_conforming_strings" requires a Boolean value
+SET standard_conforming_strings TO yes;
+SHOW standard_conforming_strings;
+ standard_conforming_strings 
+-----------------------------
+ on
+(1 row)
+
 SHOW timezone;
  TimeZone 
 ----------
@@ -647,12 +658,13 @@ SELECT current_setting(1);
 ERROR:  42883: function current_setting(integer) does not exist
 LINE 1: SELECT current_setting(1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT current_setting();
 ERROR:  42883: function current_setting() does not exist
 LINE 1: SELECT current_setting();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT set_config('work_mem', '8192', false);
  set_config 
 ------------
@@ -687,12 +699,13 @@ SELECT set_config('work_mem', 8192, false);
 ERROR:  42883: function set_config(unknown, integer, boolean) does not exist
 LINE 1: SELECT set_config('work_mem', 8192, false);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT set_config('work_mem', '8MB');
 ERROR:  42883: function set_config(unknown, unknown) does not exist
 LINE 1: SELECT set_config('work_mem', '8MB');
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given number of arguments.
 SELECT set_config('server_version', '1', false);
 ERROR:  55P02: parameter "server_version" cannot be changed
 SELECT set_config('transaction_isolation', 'read committed', false);

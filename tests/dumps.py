@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move tables from PostgreSQL 18 to LemmaDB with pg_dump and psql, and compare what the two answer afterwards.
+"""Move tables from PostgreSQL 19 to LemmaDB with pg_dump and psql, and compare what the two answer afterwards.
 
 usage: dumps.py [--program PATH] [--bin FOLDER]
 

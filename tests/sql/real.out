@@ -112,7 +112,8 @@ SELECT 1.5::real % 1;
 ERROR:  42883: operator does not exist: real % integer
 LINE 1: SELECT 1.5::real % 1;
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT abs(-1.1::real), sign(-1.1::real), floor(-1.1::real), round(2.5::real), sqrt(2::real), power(2::real, 3), exp(0::real);
  abs | sign | floor | round |        sqrt        | power | exp 
 -----+------+-------+-------+--------------------+-------+-----
@@ -123,12 +124,14 @@ SELECT round(1.1::real, 1);
 ERROR:  42883: function round(real, integer) does not exist
 LINE 1: SELECT round(1.1::real, 1);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT mod(3::real, 2);
 ERROR:  42883: function mod(real, integer) does not exist
 LINE 1: SELECT mod(3::real, 2);
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 -- Beside another number it is compared as a double precision, and so 1.1 isn't equal.
 SELECT 1.1::real = 1.1, 1.1::real = 1.1::float8, 1.1::real = '1.1', 1.1::real = 1.1::real, 1.5::real = 1.5, 2::real = 2, 1.1::real > 1.1, 'NaN'::real = 'NaN', 'NaN'::real > 'inf';
  ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
@@ -163,7 +166,8 @@ SELECT 1.1::real IN (1.1, 'x'::text);
 ERROR:  42883: operator does not exist: real = text
 LINE 1: SELECT 1.1::real IN (1.1, 'x'::text);
                          ^
-HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 CREATE TABLE sample (id int PRIMARY KEY, x real UNIQUE, y float4 DEFAULT 1.1 CHECK (y > 0.5), n numeric, d double precision);
 INSERT INTO sample VALUES (1, 1.1, 1.1, 1.1, 1.1), (2, 2.5, 1, 2.5, 2.5), (3, NULL, 3, 3, 3), (4, 3.14159274, DEFAULT, 3.14159274, 3.14159274), (5, 1e6, 0.6, 1e6, 1e6);
 INSERT INTO sample VALUES (6, 1e40);

@@ -195,12 +195,14 @@ SELECT lag(1, 2::bigint) OVER ();
 ERROR:  42883: function lag(integer, bigint) does not exist
 LINE 1: SELECT lag(1, 2::bigint) OVER ();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT lag(1, 1, 'x'::text) OVER ();
 ERROR:  42883: function lag(integer, integer, text) does not exist
 LINE 1: SELECT lag(1, 1, 'x'::text) OVER ();
                ^
-HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
 SELECT first_value('x') OVER ();
 ERROR:  42804: could not determine polymorphic type because input has type unknown
 SELECT first_value(generate_series(1,2)) OVER ();
@@ -659,3 +661,63 @@ SELECT 1 FROM scores GROUP BY 1 WINDOW w AS (ORDER BY id);
 ERROR:  42803: column "scores.id" must appear in the GROUP BY clause or be used in an aggregate function
 LINE 1: SELECT 1 FROM scores GROUP BY 1 WINDOW w AS (ORDER BY id);
                                                               ^
+-- Ties share both fractions, even with a frame of just one row.
+SELECT id, percent_rank() OVER w, cume_dist() OVER w FROM scores
+  WINDOW w AS (PARTITION BY team ORDER BY points ROWS CURRENT ROW) ORDER BY id;
+ id | percent_rank | cume_dist 
+----+--------------+-----------
+  1 |            0 |         1
+  2 |          0.5 |       0.8
+  3 |         0.25 |       0.4
+  4 |          0.5 |       0.8
+  5 |            1 |         1
+  6 |            0 |         1
+  7 |            0 |       0.2
+(7 rows)
+
+SELECT percent_rank() OVER (), cume_dist() OVER ();
+ percent_rank | cume_dist 
+--------------+-----------
+            0 |         1
+(1 row)
+
+SELECT id, lag(points) IGNORE NULLS OVER w, lead(points) RESPECT NULLS OVER w,
+       lead(points, -1, -1) IGNORE NULLS OVER w, lag(points, 0, 42) IGNORE NULLS OVER w
+  FROM scores WINDOW w AS (ORDER BY id) ORDER BY id;
+ id | lag | lead | lead | lag 
+----+-----+------+------+-----
+  1 |     |   10 |   -1 |   5
+  2 |   5 |    5 |    5 |  10
+  3 |  10 |   10 |   10 |   5
+  4 |   5 |      |    5 |  10
+  5 |  10 |    2 |   10 |    
+  6 |  10 |    2 |   10 |   2
+  7 |   2 |      |    2 |   2
+(7 rows)
+
+SELECT id, first_value(points) IGNORE NULLS OVER w, last_value(points) IGNORE NULLS OVER w,
+       nth_value(points, 2) IGNORE NULLS OVER w, nth_value(points, 2) RESPECT NULLS OVER w
+  FROM scores WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id;
+ id | first_value | last_value | nth_value | nth_value 
+----+-------------+------------+-----------+-----------
+  1 |           5 |         10 |        10 |        10
+  2 |           5 |          5 |        10 |        10
+  3 |          10 |         10 |         5 |         5
+  4 |           5 |         10 |        10 |        10
+  5 |          10 |          2 |         2 |          
+  6 |           2 |          2 |         2 |         2
+  7 |           2 |          2 |         2 |         2
+(7 rows)
+
+SELECT lag(NULL::int, 1, 5) IGNORE NULLS OVER (), last_value(NULL::int) IGNORE NULLS OVER ();
+ lag | last_value 
+-----+------------
+   5 |           
+(1 row)
+
+SELECT rank() IGNORE NULLS OVER ();
+ERROR:  0A000: function rank does not allow RESPECT/IGNORE NULLS
+SELECT sum(1) RESPECT NULLS OVER ();
+ERROR:  42809: aggregate functions do not accept RESPECT/IGNORE NULLS
+LINE 1: SELECT sum(1) RESPECT NULLS OVER ();
+               ^
