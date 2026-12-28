@@ -68,7 +68,19 @@ class Side(LemmaDB):
         return {path.relative_to(self.data): path.read_bytes() for path in self.data.rglob("*") if path.is_file()}
 
     def ask(self, step):
-        return self.client.ask(step.sql, step.params, step.binary)
+        answers = self.client.ask(step.sql, step.params, step.binary)
+        if "x.indclass" in step.sql and answers[-1].rows:
+            # PostgreSQL renumbers some operator classes between releases. Compare what each key uses.
+            classes = self.client.rows("SELECT oid, opcmethod, opcname, opcfamily, opcintype, opckeytype FROM pg_opclass")
+            by_number = {number: tuple(fields) for number, *fields in classes}
+            answer = answers[-1]
+            at = next(i for i, column in enumerate(answer.columns) if column[0] == "indclass")
+            rows = []
+            for row in answer.rows:
+                keys = tuple(by_number[number] for number in row[at].split())
+                rows.append((*row[:at], keys, *row[at + 1:]))
+            answers[-1] = replace(answer, rows=rows)
+        return answers
 
     def content(self):
         """Each table and index with its definition, and the rows. It has an error in the place of what can't be read.
@@ -81,6 +93,19 @@ class Side(LemmaDB):
             if kind == "table":
                 found[name] = self.ask(Step(f"SELECT * FROM {name}"))
         return found
+
+
+class Earlier(Side):
+    """Ask the earlier release for the same result where SQL changed between versions."""
+
+    def ask(self, step):
+        sql = step.sql
+        if "width_bucket(" in sql:
+            # Before PostgreSQL 19 a NaN operand raised an error. With the generator's finite bounds
+            # it now falls in the same bucket as positive infinity, in either direction.
+            sql = re.sub(r"width_bucket\(([a-z][a-z0-9_.]*),",
+                         r"width_bucket(CASE WHEN \1 = 'NaN' THEN 'Infinity' ELSE \1 END,", sql)
+        return super().ask(replace(step, sql=sql))
 
 
 def without_words(answers):
@@ -155,7 +180,13 @@ def play(seed, old, new):
     new.start()
     for step in newer:
         new.ask(step)
-    content, files = new.content(), new.files()
+    content = new.content()
+    # A new statement may be the first to give the database its name. Open the startup probe's
+    # database now so its creation cannot look like a change by the older reader.
+    probe = new.connect()
+    probe.rows("SELECT 1")
+    probe.close()
+    files = new.files()
     if has_twin_keys(content):
         return compared
     old.go_on_with(files)
@@ -217,7 +248,7 @@ def main():
     if args.keep:
         return keep(args.old.resolve(), args.keep)
     until, answers = time.monotonic() + args.seconds, 0
-    with Side("the old one", args.old.resolve()) as old, Side("this one", lemmadb_program(args.program)) as new:
+    with Earlier("the old one", args.old.resolve()) as old, Side("this one", lemmadb_program(args.program)) as new:
         foreign_keys(old, new)
         for seed in range(args.seed, args.seed + args.rounds):
             if time.monotonic() > until:
