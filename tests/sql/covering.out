@@ -1,0 +1,51 @@
+CREATE TABLE prices (id int PRIMARY KEY, grp int, title text, cost int);
+INSERT INTO prices VALUES (1,4,'one',9),(2,4,NULL,12),(3,4,'one',9),(4,5,'two',15);
+CREATE INDEX by_group ON prices (grp) INCLUDE (title,cost);
+SELECT pg_get_indexdef(indexrelid), indnatts, indnkeyatts, indkey, indoption FROM pg_index WHERE indexrelid='by_group'::regclass;
+                                pg_get_indexdef                                 | indnatts | indnkeyatts | indkey | indoption 
+--------------------------------------------------------------------------------+----------+-------------+--------+-----------
+ CREATE INDEX by_group ON public.prices USING btree (grp) INCLUDE (title, cost) |        3 |           1 | 2 3 4  | 0
+(1 row)
+
+SELECT * FROM prices WHERE grp=4 ORDER BY id;
+ id | grp | title | cost 
+----+-----+-------+------
+  1 |   4 | one   |    9
+  2 |   4 |       |   12
+  3 |   4 | one   |    9
+(3 rows)
+
+UPDATE prices SET title='new' WHERE id=2;
+REINDEX INDEX by_group;
+SELECT title,cost FROM prices WHERE grp=4 ORDER BY id;
+ title | cost 
+-------+------
+ one   |    9
+ new   |   12
+ one   |    9
+(3 rows)
+
+ALTER TABLE prices RENAME COLUMN cost TO amount;
+SELECT pg_get_indexdef('by_group'::regclass);
+                                 pg_get_indexdef                                  
+----------------------------------------------------------------------------------
+ CREATE INDEX by_group ON public.prices USING btree (grp) INCLUDE (title, amount)
+(1 row)
+
+DROP INDEX by_group;
+CREATE INDEX repeat_values ON prices (grp) INCLUDE (grp, title, title);
+SELECT indnatts,indnkeyatts,indkey FROM pg_index WHERE indexrelid='repeat_values'::regclass;
+ indnatts | indnkeyatts | indkey  
+----------+-------------+---------
+        4 |           1 | 2 2 3 3
+(1 row)
+
+SELECT id FROM prices WHERE grp=4 ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+DROP TABLE prices;

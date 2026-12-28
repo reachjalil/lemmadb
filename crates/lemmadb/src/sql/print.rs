@@ -446,7 +446,11 @@ impl Display for CreateIndex {
         }
         let direction = when(self.descending, " DESC");
         let keys = self.columns.iter().map(|name| format!("{name}{direction}")).collect::<Vec<_>>();
-        write!(out, "ON {} ({})", self.table, list(&keys))
+        write!(out, "ON {} ({})", self.table, list(&keys))?;
+        if !self.include.is_empty() {
+            write!(out, " INCLUDE ({})", list(&self.include))?;
+        }
+        Ok(())
     }
 }
 

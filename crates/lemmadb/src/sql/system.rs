@@ -788,19 +788,20 @@ impl Listed {
 
     fn index(&self, part: &Part) -> Row {
         let index = &self.table.indexes[part.at];
-        let kinds = || index.columns.iter().map(|at| self.table.columns[*at].kind);
         let count = index.columns.len();
+        let keys = &index.columns[..count - index.included];
+        let kinds = || keys.iter().map(|at| self.table.columns[*at].kind);
         vec![
             int(part.number),
             self.number(),
             int(count),
-            int(count),
+            int(keys.len()),
             Value::Flag(index.unique && !index.exclusion),
             Value::Flag(index.primary),
             vector(numbers(&index.columns)),
             vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
             vector(kinds().map(class).collect()),
-            vector(index.columns.iter().map(|_| int(if index.descending { 3 } else { 0 })).collect()),
+            vector(keys.iter().map(|_| int(if index.descending { 3 } else { 0 })).collect()),
         ]
     }
 
@@ -896,13 +897,14 @@ impl Listed {
         let (name, table) = (quoted_name(&part.name), quoted_name(&self.table.name));
         let nulls = if index.nulls_equal { " NULLS NOT DISTINCT" } else { "" };
         let direction = if index.descending { " DESC" } else { "" };
-        let keys = index
-            .columns
+        let (keys, include) = index.columns.split_at(index.columns.len() - index.included);
+        let include = if include.is_empty() { String::new() } else { format!(" INCLUDE ({})", self.names(include)) };
+        let keys = keys
             .iter()
             .map(|&at| format!("{}{direction}", quoted_name(&self.table.columns[at].name.text)))
             .collect::<Vec<_>>()
             .join(", ");
-        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({keys}){nulls}")
+        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({keys}){include}{nulls}")
     }
 
     /// A constraint as it stands behind its name. PostgreSQL leaves out some parentheses if it is to be pretty.

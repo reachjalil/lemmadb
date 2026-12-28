@@ -86,6 +86,8 @@ pub struct Table {
 
 #[derive(Clone, Debug, Default)]
 pub struct Index {
+    /// INCLUDE values follow the search columns in a nonunique tree.
+    pub included: usize,
     /// A descending index reads the same tree backwards. All its keys reverse together.
     pub descending: bool,
     pub name: String,
@@ -302,10 +304,12 @@ impl Table {
             }
             let index = text_at(row, 1);
             let key = create.keys.iter().find(|key| key.name.text == index);
-            let (columns, unique, descending) = match (key, statement(row)?) {
-                (Some(key), None) => (key.columns.clone(), true, false),
-                (None, Some(Statement::CreateIndex(made))) if made.table.text == name => {
-                    (made.columns, made.unique, made.descending)
+            let (columns, unique, descending, included) = match (key, statement(row)?) {
+                (Some(key), None) => (key.columns.clone(), true, false, 0),
+                (None, Some(Statement::CreateIndex(mut made))) if made.table.text == name => {
+                    let count = made.include.len();
+                    made.columns.extend(made.include);
+                    (made.columns, made.unique, made.descending, count)
                 }
                 _ => return Err(wrong()),
             };
@@ -314,7 +318,18 @@ impl Table {
             let (name, number) = (index.to_string(), number_at(row, 3));
             let exclusion = key.is_some_and(|key| key.exclusion);
             let nulls_equal = key.is_some_and(|key| key.nulls_equal);
-            indexes.push(Index { name, number, columns, unique, descending, is_key, primary, exclusion, nulls_equal });
+            indexes.push(Index {
+                name,
+                number,
+                columns,
+                unique,
+                descending,
+                included,
+                is_key,
+                primary,
+                exclusion,
+                nulls_equal,
+            });
         }
         if create.keys.iter().any(|key| indexes.iter().all(|index| index.name != key.name.text)) {
             return Err(wrong());
@@ -364,7 +379,7 @@ impl Table {
         };
         let mut entries = Vec::new();
         for (at, index) in self.indexes.iter().enumerate() {
-            let columns = index.columns.iter().map(|at| self.columns[*at].name.clone()).collect();
+            let mut columns: Vec<_> = index.columns.iter().map(|at| self.columns[*at].name.clone()).collect();
             let text = if index.is_key {
                 create.keys.push(Key {
                     name: named(&index.name),
@@ -377,7 +392,9 @@ impl Table {
                 None
             } else {
                 let (name, table) = (Some(named(&index.name)), named(&self.name));
+                let include = columns.split_off(columns.len() - index.included);
                 let index = CreateIndex {
+                    include,
                     descending: index.descending,
                     unique: index.unique,
                     name,

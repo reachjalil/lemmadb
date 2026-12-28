@@ -26,6 +26,10 @@ Another script runs each example on this page and compares what comes out.
 
 ## Tables and indexes
 
+A nonunique B-tree can store extra columns with `INCLUDE`. LemmaDB puts those values
+after the search keys in the tree. Scans still visit the table to check row visibility.
+The same restrictions on column types apply to both parts of the index.
+
 ```sql run
 CREATE TABLE country (
   code varchar(2) PRIMARY KEY,
@@ -1020,7 +1024,7 @@ Each of these is refused by name:
 | `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE INDEX ON city (lower(name))` | A column of its own for the value in lower case |
-| `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. `INCLUDE`, `WHERE`, `COLLATE`, `USING hash` and classes such as `text_pattern_ops` are missing too |
+| `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. `INCLUDE` on unique indexes, `WHERE`, `COLLATE`, `USING hash` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |

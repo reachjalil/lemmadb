@@ -401,6 +401,7 @@ pub struct Check {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateIndex {
+    pub include: Vec<Name>,
     pub descending: bool,
     /// `None` for `table_column_idx`, or the first free name after it
     pub name: Option<Name>,

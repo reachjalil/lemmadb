@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Nonunique B-tree indexes can store extra columns with `INCLUDE`. The Rust `CreateIndex`
+  structure exposes those columns in `include`.
+
 - Materialized views store their result until a transactional refresh. SQL restore recomputes
   that result. The Rust `CreateView` structure has a new `materialized` field.
 

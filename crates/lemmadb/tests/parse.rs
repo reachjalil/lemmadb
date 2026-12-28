@@ -367,6 +367,7 @@ REFRESH MATERIALIZED VIEW v
 DROP MATERIALIZED VIEW v
 CREATE INDEX ON t (a)
 CREATE INDEX i ON t (a DESC)
+CREATE INDEX i ON t (a) INCLUDE (b)
 INSERT INTO t DEFAULT VALUES
 INSERT INTO t (a, b) VALUES (1, DEFAULT), (-2, NULL) ON CONFLICT DO NOTHING RETURNING *
 INSERT INTO t AS x (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = x.a + 1 RETURNING x.a
@@ -1135,6 +1136,7 @@ impl Random {
         let drop = Drop { what, names, if_exists: self.flag(), cascades: self.flag() };
         let name = self.maybe(Random::name);
         let index = CreateIndex {
+            include: Vec::new(),
             descending: false,
             if_not_exists: name.is_some() && self.flag(),
             name,

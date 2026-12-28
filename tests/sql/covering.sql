@@ -1,0 +1,15 @@
+CREATE TABLE prices (id int PRIMARY KEY, grp int, title text, cost int);
+INSERT INTO prices VALUES (1,4,'one',9),(2,4,NULL,12),(3,4,'one',9),(4,5,'two',15);
+CREATE INDEX by_group ON prices (grp) INCLUDE (title,cost);
+SELECT pg_get_indexdef(indexrelid), indnatts, indnkeyatts, indkey, indoption FROM pg_index WHERE indexrelid='by_group'::regclass;
+SELECT * FROM prices WHERE grp=4 ORDER BY id;
+UPDATE prices SET title='new' WHERE id=2;
+REINDEX INDEX by_group;
+SELECT title,cost FROM prices WHERE grp=4 ORDER BY id;
+ALTER TABLE prices RENAME COLUMN cost TO amount;
+SELECT pg_get_indexdef('by_group'::regclass);
+DROP INDEX by_group;
+CREATE INDEX repeat_values ON prices (grp) INCLUDE (grp, title, title);
+SELECT indnatts,indnkeyatts,indkey FROM pg_index WHERE indexrelid='repeat_values'::regclass;
+SELECT id FROM prices WHERE grp=4 ORDER BY id;
+DROP TABLE prices;

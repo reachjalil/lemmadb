@@ -921,9 +921,9 @@ impl Work<'_> {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
             return Err(error.detail(not_for(old.sorts())));
         }
-        check_keys(create.columns.len())?;
+        check_keys(create.columns.len() + create.include.len())?;
         let mut columns = Vec::new();
-        for name in &create.columns {
+        for name in create.columns.iter().chain(&create.include) {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
@@ -942,6 +942,7 @@ impl Work<'_> {
             name,
             columns,
             descending: create.descending,
+            included: create.include.len(),
             unique: create.unique,
             ..Index::default()
         });

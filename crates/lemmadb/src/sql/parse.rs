@@ -1317,11 +1317,27 @@ impl Parser<'_> {
             parser.without("nulls first|nulls last")?;
             if parser.is_name(Class::Name) { parser.refuse("an operator class") } else { Ok(name) }
         })?;
+        let include = if self.eat("include") {
+            if unique {
+                return self.refuse("INCLUDE on a unique index");
+            }
+            self.tuple(Self::name)?
+        } else {
+            Vec::new()
+        };
         self.eat("nulls distinct");
         self.without("nulls not distinct")?;
         self.fill_factor()?;
         self.without("where")?;
-        Ok(CreateIndex { name, if_not_exists, unique, table, columns, descending: direction.unwrap_or_default() })
+        Ok(CreateIndex {
+            name,
+            if_not_exists,
+            unique,
+            table,
+            columns,
+            include,
+            descending: direction.unwrap_or_default(),
+        })
     }
 
     fn create_table(&mut self) -> Parsed<Statement> {
