@@ -394,6 +394,7 @@ pub struct Check {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateIndex {
+    pub descending: bool,
     /// `None` for `table_column_idx`, or the first free name after it
     pub name: Option<Name>,
     pub if_not_exists: bool,

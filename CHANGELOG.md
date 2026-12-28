@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Index definitions retain `DESC NULLS FIRST` when every key has that order. The Rust
+  `CreateIndex` structure has a new `descending` field.
+- Drivers can look up the row types of `pg_class`, `pg_type`, `pg_proc` and `pg_attribute`.
+
 - Floating-point expressions and protocol results preserve negative zero. Both signs
   still compare equal. Table columns and arrays continue to store one zero.
 

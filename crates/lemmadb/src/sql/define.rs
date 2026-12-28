@@ -932,7 +932,13 @@ impl Work<'_> {
             None => free_name(&old.name, &joined(&old, &columns), "idx", |name| self.is_taken(&old, name)),
         };
         let mut draft = Draft::of(&old);
-        draft.table.indexes.push(Index { name, columns, unique: create.unique, ..Index::default() });
+        draft.table.indexes.push(Index {
+            name,
+            columns,
+            descending: create.descending,
+            unique: create.unique,
+            ..Index::default()
+        });
         self.put(&old, entries, draft)?;
         self.tagged("CREATE INDEX")
     }

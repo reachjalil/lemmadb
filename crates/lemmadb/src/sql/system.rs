@@ -32,6 +32,8 @@ pub struct System {
     name: &'static str,
     number: u32,
     pub columns: Vec<Column>,
+    /// Original catalog types for fields represented by text in the SQL evaluator
+    originals: Vec<Option<(u32, i16)>>,
     /// The value of each column that has the same one in all rows
     same: Vec<Option<Value>>,
     /// The rows that every database has
@@ -67,6 +69,20 @@ static TRAITS: LazyLock<HashMap<i64, [Value; 4]>> = LazyLock::new(|| {
     let place = |name| types.columns.iter().position(|column| column.name == name).expect("the file has it");
     let places = ["typbyval", "typalign", "typstorage", "typcollation"].map(place);
     types.rows.iter().map(|row| (number(&row[0]), places.map(|at| copy_value(&row[at])))).collect()
+});
+
+/// Catalog relation OIDs and their fixed composite type OIDs, as recorded by tests/system.py.
+static ROW_TYPES: LazyLock<HashMap<u32, u32>> = LazyLock::new(|| {
+    let types = system(&Name::new("pg_type", 0)).expect("the file has it");
+    let relation = types.columns.iter().position(|c| c.name == "typrelid").expect("typrelid");
+    types
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let oid = number(&row[relation]) as u32;
+            (oid != 0).then(|| (oid, number(&row[0]) as u32))
+        })
+        .collect()
 });
 
 /// The number and the name of each schema, and the number of the role that it belongs to
@@ -216,15 +232,22 @@ impl System {
         let of = |sign| lines.lines().filter_map(move |line| line.strip_prefix(sign));
         let list = of(' ').map(str::trim_start).collect::<Vec<_>>().join(" ");
         let (mut columns, mut same, mut kinds) = (Vec::new(), Vec::new(), Vec::new());
+        let mut originals = Vec::new();
         for column in list.split(", ") {
             let (name, rest) = column.split_once(' ').expect("a column has a type");
             let (word, fixed) = rest.split_once('=').map_or((rest, None), |(word, fixed)| (word, Some(fixed)));
+            originals.push(match word {
+                "xid" => Some((28, 4)),
+                "pg_node_tree" => Some((194, -1)),
+                "aclitem[]" => Some((1034, -1)),
+                _ => None,
+            });
             let kind = kind(word);
             columns.push(Column { origin: (number, columns.len() as u16 + 1), ..select::column(name, kind) });
             same.push(fixed.map(|fixed| value(fixed, kind)));
             kinds.extend(fixed.is_none().then_some(kind));
         }
-        let mut system = System { name, number, columns, same, rows: Vec::new(), view: None };
+        let mut system = System { name, number, columns, originals, same, rows: Vec::new(), view: None };
         let row = |line: &str| system.row(line.split_whitespace().zip(&kinds).map(|(word, kind)| value(word, *kind)));
         system.rows = of('|').map(row).collect();
         system.view = system.view(&of('>').map(str::trim_start).collect::<Vec<_>>().join(" "));
@@ -707,6 +730,7 @@ impl Listed {
             int(part.number),
             text(&part.name),
             int(schema),
+            int(ROW_TYPES.get(&part.number).copied().unwrap_or(0)),
             int(method),
             int(if is_own || letter == "v" { 0 } else { part.number }),
             Value::Flag(is_table && !self.table.indexes.is_empty()),
@@ -722,6 +746,7 @@ impl Listed {
         let (is_table, sequence) = (part.what == What::Table, self.sequence(part));
         let table = sequence.as_ref().unwrap_or(&self.table);
         let places = if sequence.is_some() { (0..table.columns.len()).collect() } else { self.places(part) };
+        let system = (part.number < FIRST).then(|| SYSTEMS.0.iter().find(|s| s.number == part.number)).flatten();
         let row = |(place, at): (i64, usize)| {
             let column = &table.columns[at];
             let identity = match column.identity.filter(|_| is_table) {
@@ -729,7 +754,10 @@ impl Listed {
                 Some(Identity::ByDefault) => "d",
                 _ => "",
             };
-            let [by_value, align, storage, mut collation] = traits(column.kind);
+            let (oid, length) = system.and_then(|s| s.originals[at]).unwrap_or((column.kind.oid(), column.kind.size()));
+            let [by_value, align, storage, mut collation] = TRAITS
+                .get(&i64::from(oid))
+                .map_or_else(|| traits(column.kind), |found| found.each_ref().map(copy_value));
             if part.number < FIRST && number(&collation) > 0 {
                 // That is the order of the locale C, for which every text in the catalog asks.
                 collation = int(950);
@@ -737,8 +765,8 @@ impl Listed {
             vec![
                 int(part.number),
                 text(&column.name.text),
-                int(column.kind.oid()),
-                int(column.kind.size()),
+                int(oid),
+                int(length),
                 Value::Int(place),
                 int(column.kind.modifier()),
                 int(u8::from(column.kind.element().is_some() && part.what != What::View)),
@@ -768,7 +796,7 @@ impl Listed {
             vector(numbers(&index.columns)),
             vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
             vector(kinds().map(class).collect()),
-            vector(index.columns.iter().map(|_| int(0)).collect()),
+            vector(index.columns.iter().map(|_| int(if index.descending { 3 } else { 0 })).collect()),
         ]
     }
 
@@ -858,7 +886,14 @@ impl Listed {
             (if index.unique && !index.exclusion { "UNIQUE " } else { "" }, if is_long { "public." } else { "" });
         let (name, table) = (quoted_name(&part.name), quoted_name(&self.table.name));
         let nulls = if index.nulls_equal { " NULLS NOT DISTINCT" } else { "" };
-        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({}){nulls}", self.names(&index.columns))
+        let direction = if index.descending { " DESC" } else { "" };
+        let keys = index
+            .columns
+            .iter()
+            .map(|&at| format!("{}{direction}", quoted_name(&self.table.columns[at].name.text)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({keys}){nulls}")
     }
 
     /// A constraint as it stands behind its name. PostgreSQL leaves out some parentheses if it is to be pretty.
@@ -1008,7 +1043,13 @@ impl Work<'_> {
                 true => quoted_name(name),
                 false => format!("{schema}.{}", quoted_name(name)),
             }),
-            Type::Regtype => Type::from_oid(number).map(|kind| kind.name().to_string()),
+            Type::Regtype => Type::from_oid(number).map(|kind| kind.name().to_string()).or_else(|| {
+                let types = system(&Name::new("pg_type", 0))?;
+                let row = types.rows.iter().find(|row| matches!(row[0],Value::Int(n) if n == i64::from(number)))?;
+                let Value::Text(bytes) = &row[1] else { return None };
+                let name = std::str::from_utf8(bytes).ok()?;
+                Some(name.strip_prefix('_').map_or_else(|| name.to_string(), |name| format!("{name}[]")))
+            }),
             Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()),
             Type::Regrole => (number == OWNER).then(|| quoted_name(&self.context.login.user)),
             _ => PROCEDURES.get(&number).map(|name| name.to_string()),

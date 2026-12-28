@@ -363,6 +363,7 @@ CREATE TABLE t (a integer, CONSTRAINT fk FOREIGN KEY (a) REFERENCES u(id))
 ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES u(id) ON UPDATE CASCADE
 CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
 CREATE INDEX ON t (a)
+CREATE INDEX i ON t (a DESC)
 INSERT INTO t DEFAULT VALUES
 INSERT INTO t (a, b) VALUES (1, DEFAULT), (-2, NULL) ON CONFLICT DO NOTHING RETURNING *
 INSERT INTO t AS x (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = x.a + 1 RETURNING x.a
@@ -564,7 +565,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE TABLE t (a timetz(3))", 18, "the type timetz"),
         ("CREATE TABLE t (a time(3) with time zone)", 26, "a time with a time zone"),
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
-        ("CREATE INDEX i ON t (a DESC)", 23, "DESC"),
         ("CREATE INDEX i ON t (lower(a))", 21, "an index on an expression"),
         ("CREATE INDEX i ON t (a) WHERE a > 0", 24, "WHERE"),
         ("SELECT * FROM other.t", 14, "a schema other than public"),
@@ -1133,6 +1133,7 @@ impl Random {
         let drop = Drop { what, names, if_exists: self.flag(), cascades: self.flag() };
         let name = self.maybe(Random::name);
         let index = CreateIndex {
+            descending: false,
             if_not_exists: name.is_some() && self.flag(),
             name,
             unique: self.flag(),

@@ -1289,21 +1289,28 @@ impl Parser<'_> {
         if self.eat("using") && !self.eat("btree") {
             return self.refuse("an index method other than btree");
         }
+        let mut direction = None;
         let columns = self.tuple(|parser| {
             if parser.is("(") || parser.is_sign(1, "(") {
                 return parser.refuse("an index on an expression");
             }
             let name = parser.name()?;
-            parser.eat("asc");
-            parser.eat("nulls last");
-            parser.without("desc|nulls first")?;
+            let desc = parser.eat("desc");
+            if !desc {
+                parser.eat("asc");
+            }
+            if direction.replace(desc).is_some_and(|old| old != desc) {
+                return parser.refuse("mixed index directions");
+            }
+            parser.eat(if desc { "nulls first" } else { "nulls last" });
+            parser.without("nulls first|nulls last")?;
             if parser.is_name(Class::Name) { parser.refuse("an operator class") } else { Ok(name) }
         })?;
         self.eat("nulls distinct");
         self.without("nulls not distinct")?;
         self.fill_factor()?;
         self.without("where")?;
-        Ok(CreateIndex { name, if_not_exists, unique, table, columns })
+        Ok(CreateIndex { name, if_not_exists, unique, table, columns, descending: direction.unwrap_or_default() })
     }
 
     fn create_table(&mut self) -> Parsed<Statement> {

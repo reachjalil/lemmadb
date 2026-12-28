@@ -1,0 +1,48 @@
+SELECT t.oid, t.typname, t.typrelid, c.reltype FROM pg_type t JOIN pg_class c ON t.typrelid=c.oid WHERE t.oid IN (71,75,81,83) ORDER BY 1;
+ oid |   typname    | typrelid | reltype 
+-----+--------------+----------+---------
+  71 | pg_type      |     1247 |      71
+  75 | pg_attribute |     1249 |      75
+  81 | pg_proc      |     1255 |      81
+  83 | pg_class     |     1259 |      83
+(4 rows)
+
+SELECT t.typname, a.attname, a.atttypid::regtype::text FROM pg_type t JOIN pg_attribute a ON t.typrelid=a.attrelid WHERE t.typname='pg_class' AND a.attnum>0 ORDER BY a.attnum;
+ typname  |       attname       |   atttypid   
+----------+---------------------+--------------
+ pg_class | oid                 | oid
+ pg_class | relname             | name
+ pg_class | relnamespace        | oid
+ pg_class | reltype             | oid
+ pg_class | reloftype           | oid
+ pg_class | relowner            | oid
+ pg_class | relam               | oid
+ pg_class | relfilenode         | oid
+ pg_class | reltablespace       | oid
+ pg_class | relpages            | integer
+ pg_class | reltuples           | real
+ pg_class | relallvisible       | integer
+ pg_class | relallfrozen        | integer
+ pg_class | reltoastrelid       | oid
+ pg_class | relhasindex         | boolean
+ pg_class | relisshared         | boolean
+ pg_class | relpersistence      | "char"
+ pg_class | relkind             | "char"
+ pg_class | relnatts            | smallint
+ pg_class | relchecks           | smallint
+ pg_class | relhasrules         | boolean
+ pg_class | relhastriggers      | boolean
+ pg_class | relhassubclass      | boolean
+ pg_class | relrowsecurity      | boolean
+ pg_class | relforcerowsecurity | boolean
+ pg_class | relispopulated      | boolean
+ pg_class | relreplident        | "char"
+ pg_class | relispartition      | boolean
+ pg_class | relrewrite          | oid
+ pg_class | relfrozenxid        | xid
+ pg_class | relminmxid          | xid
+ pg_class | relacl              | aclitem[]
+ pg_class | reloptions          | text[]
+ pg_class | relpartbound        | pg_node_tree
+(34 rows)
+

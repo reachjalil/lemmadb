@@ -84,6 +84,8 @@ pub struct Table {
 
 #[derive(Clone, Debug, Default)]
 pub struct Index {
+    /// A descending index reads the same tree backwards. All its keys reverse together.
+    pub descending: bool,
     pub name: String,
     /// The engine's number for it, among those of its table
     pub number: usize,
@@ -290,9 +292,11 @@ impl Table {
             }
             let index = text_at(row, 1);
             let key = create.keys.iter().find(|key| key.name.text == index);
-            let (columns, unique) = match (key, statement(row)?) {
-                (Some(key), None) => (key.columns.clone(), true),
-                (None, Some(Statement::CreateIndex(made))) if made.table.text == name => (made.columns, made.unique),
+            let (columns, unique, descending) = match (key, statement(row)?) {
+                (Some(key), None) => (key.columns.clone(), true, false),
+                (None, Some(Statement::CreateIndex(made))) if made.table.text == name => {
+                    (made.columns, made.unique, made.descending)
+                }
                 _ => return Err(wrong()),
             };
             let columns = columns.iter().map(place).collect::<Option<_>>().ok_or_else(wrong)?;
@@ -300,7 +304,7 @@ impl Table {
             let (name, number) = (index.to_string(), number_at(row, 3));
             let exclusion = key.is_some_and(|key| key.exclusion);
             let nulls_equal = key.is_some_and(|key| key.nulls_equal);
-            indexes.push(Index { name, number, columns, unique, is_key, primary, exclusion, nulls_equal });
+            indexes.push(Index { name, number, columns, unique, descending, is_key, primary, exclusion, nulls_equal });
         }
         if create.keys.iter().any(|key| indexes.iter().all(|index| index.name != key.name.text)) {
             return Err(wrong());
@@ -357,7 +361,14 @@ impl Table {
                 None
             } else {
                 let (name, table) = (Some(named(&index.name)), named(&self.name));
-                let index = CreateIndex { unique: index.unique, name, if_not_exists: false, table, columns };
+                let index = CreateIndex {
+                    descending: index.descending,
+                    unique: index.unique,
+                    name,
+                    if_not_exists: false,
+                    table,
+                    columns,
+                };
                 Some(Statement::CreateIndex(index).to_string())
             };
             entries.push(entry("index", &index.name, &self.name, at, text));

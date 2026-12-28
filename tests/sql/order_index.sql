@@ -1,0 +1,10 @@
+CREATE TABLE measurements (n int);
+INSERT INTO measurements VALUES (3),(NULL),(1),(2);
+CREATE INDEX highest ON measurements (n DESC NULLS FIRST);
+SELECT pg_get_indexdef(indexrelid), indoption FROM pg_index WHERE indexrelid='highest'::regclass;
+SELECT n FROM measurements ORDER BY n DESC NULLS FIRST LIMIT 2;
+SELECT n FROM measurements ORDER BY n LIMIT 2;
+REINDEX INDEX highest;
+SELECT pg_get_indexdef('highest'::regclass);
+DROP INDEX highest;
+DROP TABLE measurements;

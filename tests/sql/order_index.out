@@ -1,0 +1,32 @@
+CREATE TABLE measurements (n int);
+INSERT INTO measurements VALUES (3),(NULL),(1),(2);
+CREATE INDEX highest ON measurements (n DESC NULLS FIRST);
+SELECT pg_get_indexdef(indexrelid), indoption FROM pg_index WHERE indexrelid='highest'::regclass;
+                         pg_get_indexdef                          | indoption 
+------------------------------------------------------------------+-----------
+ CREATE INDEX highest ON public.measurements USING btree (n DESC) | 3
+(1 row)
+
+SELECT n FROM measurements ORDER BY n DESC NULLS FIRST LIMIT 2;
+ n 
+---
+  
+ 3
+(2 rows)
+
+SELECT n FROM measurements ORDER BY n LIMIT 2;
+ n 
+---
+ 1
+ 2
+(2 rows)
+
+REINDEX INDEX highest;
+SELECT pg_get_indexdef('highest'::regclass);
+                         pg_get_indexdef                          
+------------------------------------------------------------------
+ CREATE INDEX highest ON public.measurements USING btree (n DESC)
+(1 row)
+
+DROP INDEX highest;
+DROP TABLE measurements;

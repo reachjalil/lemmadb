@@ -439,7 +439,9 @@ impl Display for CreateIndex {
         if let Some(name) = &self.name {
             write!(out, "{}{name} ", when(self.if_not_exists, "IF NOT EXISTS "))?;
         }
-        write!(out, "ON {} ({})", self.table, list(&self.columns))
+        let direction = when(self.descending, " DESC");
+        let keys = self.columns.iter().map(|name| format!("{name}{direction}")).collect::<Vec<_>>();
+        write!(out, "ON {} ({})", self.table, list(&keys))
     }
 }
 
