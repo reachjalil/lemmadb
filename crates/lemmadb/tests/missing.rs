@@ -195,7 +195,7 @@ DELETE FROM t RETURNING WITH (old AS o) o.a
 SELECT * FROM pg_stats
 SELECT * FROM pg_catalog.pg_stats
 SELECT * FROM information_schema.domains
-COPY t FROM STDIN
+COPY t FROM STDIN BINARY
 LISTEN news
 ";
 

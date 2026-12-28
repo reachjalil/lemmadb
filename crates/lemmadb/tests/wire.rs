@@ -1049,10 +1049,10 @@ fn a_client_may_not_idle_in_a_transaction_for_longer_than_it_said() {
 }
 
 #[test]
-fn lemmadb_refuses_copy_and_function_calls() {
+fn lemmadb_refuses_file_copy_and_function_calls() {
     let mut client = Client::connect(server());
     client.query("CREATE TABLE copied (id int)");
-    let answers = client.query("COPY copied FROM STDIN");
+    let answers = client.query("COPY copied FROM 'file'");
     assert!(answers[0].starts_with("E ERROR 0A000 COPY"), "{answers:?}");
     // A client that has sent its rows already isn't told off for each of them.
     let rows = [message(b'd', &[b"1\n"]), message(b'c', &[]), message(b'f', &[b"no\0"])].concat();
@@ -2020,4 +2020,38 @@ fn a_date_literal_uses_parse_order_and_a_parameter_uses_bind_order() {
     client.query("SET DateStyle TO 'ISO, DMY'");
     let run = [bind("", "days", &[], &[Some(b"01/02/03")], &[]), execute("", 0), sync()];
     assert_eq!(client.ask(&run), ["2", "D 2003-01-02|2003-02-01", "C SELECT 1", "Z I"]);
+}
+
+#[test]
+fn copy_frames_and_rollback() {
+    let mut c = Client::connect(server());
+    c.query("CREATE TABLE incoming (n int PRIMARY KEY, v text)");
+    c.send(&query("COPY incoming FROM STDIN CSV HEADER"));
+    assert_eq!(c.message(), Some((b'G', vec![0, 0, 2, 0, 0, 0, 0])));
+    for chunk in b"n,v\n1,\"a,b\"\n2,\"two\nlines\"\n3,\n4,\"\"\n".chunks(2) {
+        c.send(&message(b'd', &[chunk]));
+    }
+    assert_eq!(c.ask(&[message(b'c', &[])]), ["C COPY 4", "Z I"]);
+    c.send(&query("COPY (SELECT * FROM incoming ORDER BY n) TO STDOUT CSV HEADER"));
+    assert_eq!(c.message(), Some((b'H', vec![0, 0, 2, 0, 0, 0, 0])));
+    for row in ["n,v\n", "1,\"a,b\"\n", "2,\"two\nlines\"\n", "3,\n", "4,\"\"\n"] {
+        assert_eq!(c.message(), Some((b'd', row.as_bytes().to_vec())));
+    }
+    assert_eq!(c.message(), Some((b'c', vec![])));
+    assert_eq!(c.answers(), ["C COPY 4", "Z I"]);
+    for (data, code) in [("5\tok\n1\tduplicate\n", "23505"), ("6\tok\nbad\tbad\n", "22P02"), ("7\n", "22P04")] {
+        c.send(&query("COPY incoming FROM STDIN"));
+        assert_eq!(c.message().unwrap().0, b'G');
+        let answer = c.ask(&[message(b'd', &[data.as_bytes()]), message(b'c', &[])]);
+        assert!(answer[0].starts_with(&format!("E ERROR {code}")), "{answer:?}");
+        assert_eq!(c.query("SELECT count(*) FROM incoming"), ["T count:20", "D 4", "C SELECT 1", "Z I"]);
+    }
+    c.query("BEGIN");
+    c.send(&query("COPY incoming FROM STDIN"));
+    assert_eq!(c.message().unwrap().0, b'G');
+    let failed = c.ask(&[message(b'f', &[b"cancelled\0"])]);
+    assert!(failed[0].starts_with("E ERROR 57014"), "{failed:?}");
+    assert_eq!(failed[1], "Z E");
+    c.query("ROLLBACK");
+    c.query("DROP TABLE incoming");
 }

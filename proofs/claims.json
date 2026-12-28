@@ -1126,8 +1126,8 @@
       "id": "protocol-copy",
       "area": "protocol",
       "label": "missing",
-      "says": "There is no COPY, LISTEN or replication.",
-      "means": "Each of them is refused by its name.",
+      "says": "Binary COPY, LISTEN and replication are unavailable.",
+      "means": "Only simple queries can copy text and CSV between a client and the database.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

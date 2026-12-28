@@ -72,10 +72,11 @@ class Client:
         self._send((b"P", parse), (b"B", bind + struct.pack("!hh", 1, int(binary))), (b"D", b"P\0"),
                    (b"E", b"\0" + struct.pack("!i", 0)), (b"S", b""))
 
-    def ask(self, sql, params=None, binary=False):
+    def ask(self, sql, params=None, binary=False, *, stdin=None):
         """Sends a text, or one statement with parameters, and gives its answers."""
         if params is None:
             self.send(sql)
+            self.stdin = stdin
         else:
             self.send_bound(sql, params, binary)
         return self.answers()
@@ -114,6 +115,7 @@ class Client:
             return lost.error or {"M": str(lost)}
 
     def _expect(self):
+        self.stdin, self.stdout = None, bytearray()
         self.found, self.notices, self.done, self.open = [], [], False, None
 
     def _send(self, *messages):
@@ -135,7 +137,14 @@ class Client:
         self.unread = self.unread[at:]
 
     def _message(self, kind, body):
-        if kind == b"T":
+        if kind == b"G":
+            if self.stdin is None:
+                self._send((b"f", b"missing COPY input\0"))
+            else:
+                self._send((b"d", self.stdin.encode()), (b"c", b""))
+        elif kind == b"d":
+            self.stdout.extend(body)
+        elif kind == b"T":
             self.open = Answer(columns=_columns(body))
             self.binary = body[-2:] == b"\0\1"
         elif kind == b"D":

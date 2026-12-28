@@ -60,7 +60,7 @@ Any user name will do. Nobody looks at it, and `current_user` gives it back. The
 
 What `psql` does by itself works: files with `-f`, variables, `\gset`, `\if`, `\x`, `\bind`, `\watch` and every format of its output. The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
 
-`\d`, `\dt`, `\di`, `\ds` and `\dv` list your tables, indexes, sequences and views, `\l` the databases, `\dn` the schemas and `\du` the users. `\d` also shows a sequence or a view that you name, and `\sv` the query of a view. `\d item` shows the columns of a table with their types and defaults, its indexes and its checks, and `\d+ item` a little more. `\dt+` and `\l+` don't work, since LemmaDB can't say how large a table is, and neither does `\copy`, since `COPY` is missing. `SELECT * FROM lemma_schema` shows what tables there are too, and the shell that `lemmadb shop` opens has a `\d` of its own.
+`\d`, `\dt`, `\di`, `\ds` and `\dv` list your tables, indexes, sequences and views, `\l` the databases, `\dn` the schemas and `\du` the users. `\d` also shows a sequence or a view that you name, and `\sv` the query of a view. `\d item` shows the columns of a table with their types and defaults, its indexes and its checks, and `\d+ item` a little more. `\dt+` and `\l+` don't work, since LemmaDB can't say how large a table is, and `\copy` works with text and CSV files over a simple query. `SELECT * FROM lemma_schema` shows what tables there are too, and the shell that `lemmadb shop` opens has a `\d` of its own.
 
 ## Tables from PostgreSQL
 
@@ -227,7 +227,7 @@ The top four in this table are those of our tests, which run with each change. A
 
 `pg` for Ruby worked too, on an earlier day, but we didn't write down its version.
 
-Through none of them can you use `COPY` and `LISTEN`. In 0.2.0 you can't begin a read-only transaction, begin one inside of another, or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
+Use a simple query for text or CSV `COPY`. Prepared statements cannot carry a copy stream. `LISTEN` is unavailable. In 0.2.0 you can't begin a read-only transaction, begin one inside of another, or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
 
 ## With an ORM or another tool
 
@@ -504,7 +504,8 @@ HikariCP, the pool of Spring Boot, closes a connection after each error with the
 | Settings in the address | Yes, as in `postgresql://you@127.0.0.1:5432/shop?options=-c%20statement_timeout%3D5s`. Other options of PostgreSQL's command line are refused |
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statements at work have ended, and sometimes a few that came later. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
-| `COPY`, `LISTEN` and `NOTIFY` | Not yet |
+| `COPY` | Send one simple query. Use `FROM STDIN` to load a table or `TO STDOUT` to export a table or a SELECT. Both support text and CSV. An import buffers up to 64 MiB. Binary data, files on the server and programs are unavailable. |
+| `LISTEN` and `NOTIFY` | Not yet |
 | Passwords and TLS | Optional SCRAM-SHA-256 on loopback. A driver that insists on TLS can't connect |
 | Replication | No |
 

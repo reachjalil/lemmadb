@@ -29,6 +29,12 @@ pub struct Word<'a> {
     pub end: usize,
 }
 
+/// COPY needs an exchange of messages before the next SQL statement can run.
+pub(crate) fn starts_copy(sql: &str) -> bool {
+    let mut lexer = Lexer { sql, at: 0, single: 0 };
+    lexer.word().is_ok_and(|word| word.kind == Kind::Word && word.text == "copy")
+}
+
 /// The words of a text, with an `End` behind them. If something can't be read, they end before it and the
 /// error comes along. It only counts if the parser gets that far, since what is wrong before it goes first.
 pub fn words(sql: &str) -> (Vec<Word<'_>>, Option<Error>) {

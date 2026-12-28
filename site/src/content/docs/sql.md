@@ -944,7 +944,7 @@ Each of these is refused by name:
 | `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
 | `SELECT ctid FROM city` | The primary key. `tableoid`, `xmin` and their like are missing too |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
-| `COPY city FROM STDIN` | `INSERT` with many rows |
+| `COPY` in the embedded interface | Use a simple query over a PostgreSQL connection for `COPY city FROM STDIN`, or use `INSERT` with many rows |
 | `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
 | `INSERT INTO a VALUES (1) ON CONFLICT ON CONSTRAINT b DO NOTHING` | `ON CONFLICT (id)`, with the columns of the key |
 | `CREATE MATERIALIZED VIEW a AS SELECT * FROM city` | `CREATE TABLE a AS SELECT * FROM city`, and the same again after a `DROP TABLE`, in one transaction |

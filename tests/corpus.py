@@ -101,6 +101,16 @@ def ask(folder, port, names):
     rows = [json.loads(line) for line in open(log)] if log.exists() else []
     if done.returncode not in (0, 1) or not rows or not names and len(rows) != STATEMENTS:
         sys.exit(f"their script ended after {len(rows)} statements:\n{(done.stdout + done.stderr)[-2000:]}")
+    # Their JSON log omits the bytes sent through COPY. Supply them again on the diagnostic pass.
+    for name, group in groupby(rows, key=lambda row: row["file"]):
+        lines = (folder / "tests/regress/sql" / name).read_text(encoding="utf8").splitlines()
+        previous = 0
+        for row in group:
+            start = row["line"] - 1
+            for line in lines[previous:start]:
+                if line.startswith("-- stdin "):
+                    row["stdin"] = json.loads(line[9:])
+            previous = start + len(row["sql"].splitlines())
     return rows
 
 
@@ -141,23 +151,25 @@ def reference(folder, names):
         return version, ask(folder, server.port, names)
 
 
-def answer_of(client, sql):
+def answer_of(client, sql, stdin=None):
     """The SQLSTATE of what a server says or None, and all of it but the hints, which their script leaves out too"""
-    answers = client.ask(sql)
+    answers = client.ask(sql, stdin=stdin)
     errors = [answer.error for answer in answers if answer.error]
     for it in errors + client.notices:
         it.pop("H", None)
     notices = [f"{it['S']} {it['C']} {it['M']}" for it in client.notices]
+    if client.stdout:
+        notices.append(f"COPY {bytes(client.stdout)!r}")
     return (errors[-1]["C"] if errors else None), "\n".join([*notices, text(answers)])
 
 
-def answer_undone(client, sql):
+def answer_undone(client, sql, stdin=None):
     """The same, and nothing of the statement stays there."""
     client.ask("BEGIN")
-    said = answer_of(client, sql)
+    said = answer_of(client, sql, stdin)
     client.ask("ROLLBACK")
     # VACUUM and some others can't run in a transaction.
-    return answer_of(client, sql) if said[0] == "25001" else said
+    return answer_of(client, sql, stdin) if said[0] == "25001" else said
 
 
 def differences(rows, lemmadb, postgres):
@@ -167,12 +179,12 @@ def differences(rows, lemmadb, postgres):
     for _, them in groupby(rows, key=lambda row: row["file"]):
         ours, theirs = lemmadb.connect(), postgres.connect()
         for row in them:
-            code, answer = answer_of(ours, row["sql"])
+            code, answer = answer_of(ours, row["sql"], row.get("stdin"))
             if code != "0A000":
                 # If only LemmaDB fails to do it, it may not stay in PostgreSQL either. For that it is asked in a transaction,
                 # but not if there being none is the error.
                 how = answer_undone if code not in (None, "25P01") and theirs.status == "I" else answer_of
-                their_code, their_answer = how(theirs, row["sql"])
+                their_code, their_answer = how(theirs, row["sql"], row.get("stdin"))
                 if (answer, ours.status) != (their_answer, theirs.status):
                     found.append({**row, "sqlstate": code, "expected_state": their_code})
             if ours.status == "E" and theirs.status == "T":

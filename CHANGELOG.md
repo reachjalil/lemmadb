@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Import and export text and CSV with `COPY FROM STDIN` and `COPY TO STDOUT` over a simple query.
+  An import buffers up to 64 MiB and rolls back if a row fails.
+
 - Store integer, date and numeric ranges. Test membership, overlap and adjacency, and take the union,
   intersection or difference of two ranges. Integer multirange literals merge adjacent and overlapping parts.
 

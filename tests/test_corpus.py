@@ -43,7 +43,8 @@ class Fake:
     def close(self):
         pass
 
-    def ask(self, sql):
+    def ask(self, sql, *, stdin=None):
+        self.stdout = b""
         self.asked.append(sql)
         answer = self.answers[sql].pop(0) if sql in self.answers else Answer(sql)
         self.status = {"BEGIN": "T", "ROLLBACK": "I"}.get(sql, self.status)

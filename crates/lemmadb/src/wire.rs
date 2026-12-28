@@ -7,6 +7,7 @@
 //!
 //! SCRAM checks passwords when configured. Connections have no encryption, so use a loopback address.
 
+mod copy;
 mod scram;
 pub use scram::Passwords;
 
@@ -590,7 +591,7 @@ impl<'a> Session<'a> {
                 Ok(self.sql.sync()?)
             }
             b'F' => Err(Error::unsupported("the function call of the protocol").into()),
-            // COPY is refused, and this is what the client had already sent for it.
+            // A client may have sent data before it heard an error in COPY.
             _ => Ok(()),
         }
     }
@@ -650,6 +651,9 @@ impl<'a> Session<'a> {
         body.end()?;
         self.sql.statements.remove("");
         self.portals.remove("");
+        if crate::sql::lex::starts_copy(text) && self.copy(text)? {
+            return Ok(());
+        }
         // The transaction goes on until the last answer, and shouldn't have to wait for a client that reads slowly.
         let mut answers = Vec::new();
         let done = self.sql.run_each(text, &mut |answer| answers.push(answer));

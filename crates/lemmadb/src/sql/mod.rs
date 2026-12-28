@@ -41,7 +41,7 @@ mod eval;
 mod foreign;
 mod from;
 mod json;
-mod lex;
+pub(crate) mod lex;
 mod locks;
 pub mod parse;
 mod print;
