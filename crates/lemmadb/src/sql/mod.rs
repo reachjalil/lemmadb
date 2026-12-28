@@ -785,6 +785,21 @@ impl Connection {
     /// Commits, and lets go of the engine once that is durable.
     fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
         self.transaction = None;
+        // Validation and commit share the exclusive turn. Readers can be ordered at their snapshot.
+        // A writer retries even for an unrelated commit, since this check covers every table and predicate.
+        if self.isolation == Isolation::Serializable
+            && (transaction.written > 0 || transaction.defines)
+            && turn.changed_after(transaction.sees)
+        {
+            turn.abort(transaction.xid, transaction.written);
+            turn.rest_on_all();
+            self.settings = self.settings.back_to(&self.before);
+            turn.answer()?;
+            self.unlock(0)?;
+            return Err(Error::new("40001", "could not serialize access due to concurrent update")
+                .detail("Another transaction committed after this snapshot was taken.")
+                .hint("Retry the entire transaction."));
+        }
         let outcome = turn.commit(transaction.xid, transaction.written);
         let is_due = outcome == Outcome::Done && compact::is_due(store, &turn);
         if transaction.defines {
@@ -855,7 +870,7 @@ impl Connection {
     /// that alone, so it waits for nothing.
     fn take_snapshot(&mut self) -> Result<(), Error> {
         self.has_begun = true;
-        if self.transaction.is_none() && self.isolation == Isolation::RepeatableRead {
+        if self.transaction.is_none() && matches!(self.isolation, Isolation::RepeatableRead | Isolation::Serializable) {
             let store = self.store.clone();
             let mut turn = store.enter()?;
             self.transaction = Some(self.take(&mut turn)?);
@@ -869,7 +884,7 @@ impl Connection {
             return Ok(transaction);
         }
         turn.pass(&self.limits, &mut None)?;
-        let repeatable = self.isolation == Isolation::RepeatableRead;
+        let repeatable = matches!(self.isolation, Isolation::RepeatableRead | Isolation::Serializable);
         let transaction = Transaction::begin(turn, repeatable);
         if self.has_locks {
             turn.joins(self.login.session, transaction.xid);

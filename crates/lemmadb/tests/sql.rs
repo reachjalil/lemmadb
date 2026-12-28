@@ -1748,7 +1748,7 @@ fn two_rows_with_one_key_are_one_group() {
 }
 
 /// Each checks that both accounts together have enough, and takes from another one. REPEATABLE READ allows
-/// that in PostgreSQL too. Only SERIALIZABLE wouldn't, and that is refused here.
+/// that in PostgreSQL too. The serializable test below runs the same schedule.
 #[test]
 fn write_skew_is_possible_under_repeatable_read() {
     let db = fresh();
@@ -1761,7 +1761,6 @@ fn write_skew_is_possible_under_repeatable_read() {
     run(&mut me, "COMMIT");
     run(&mut other, "COMMIT");
     assert_eq!(rows(&mut me, BALANCES), "-50\n-50");
-    assert!(error(&mut me, "BEGIN ISOLATION LEVEL SERIALIZABLE").starts_with("0A000 SERIALIZABLE is not supported"));
 }
 
 /// What sql.md says in place of a foreign key: whoever adds a person first writes the city's row, and whoever deletes
@@ -3318,4 +3317,39 @@ fn key_share_allows_a_change_that_keeps_the_key() {
         run(&mut me, "COMMIT");
     });
     assert_eq!(done, Ok("UPDATE 1".to_string()));
+}
+
+#[test]
+fn serializable_writers_validate_the_snapshot_at_commit() {
+    let db = fresh();
+    let (mut a, mut b) = accounts(&db);
+    for (session, id) in [(&mut a, 1), (&mut b, 2)] {
+        run(session, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+        assert_eq!(rows(session, "SHOW transaction_isolation"), "serializable");
+        assert_eq!(rows(session, "SELECT sum(balance) FROM account"), "200");
+        run(session, &format!("UPDATE account SET balance=balance-150 WHERE id={id}"));
+    }
+    run(&mut a, "COMMIT");
+    assert!(error(&mut b, "COMMIT").starts_with("40001 "));
+    assert_eq!(rows(&mut b, BALANCES), "-50\n100");
+    run(&mut b, "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE");
+    assert_eq!(rows(&mut b, BALANCES), "-50\n100");
+    run(&mut a, "UPDATE account SET balance=0 WHERE id=1");
+    assert_eq!(rows(&mut b, BALANCES), "-50\n100");
+    run(&mut b, "COMMIT");
+    assert_eq!(rows(&mut b, BALANCES), "0\n100");
+}
+
+#[test]
+fn serializable_phantoms_and_sequences() {
+    let db = fresh();
+    let (mut a, mut b) = accounts(&db);
+    run(&mut a, "CREATE TABLE seats (id serial PRIMARY KEY, n integer)");
+    run(&mut a, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM seats WHERE n=3"), "0");
+    run(&mut b, "INSERT INTO seats(n) VALUES(3)");
+    run(&mut a, "SAVEPOINT s; INSERT INTO seats(n) VALUES (3); ROLLBACK TO s; INSERT INTO seats(n) VALUES (3)");
+    assert!(error(&mut a, "COMMIT").starts_with("40001 "));
+    run(&mut a, "BEGIN; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; INSERT INTO seats(n) VALUES (2); COMMIT");
+    assert_eq!(rows(&mut b, "SELECT n FROM seats ORDER BY n"), "2\n3");
 }

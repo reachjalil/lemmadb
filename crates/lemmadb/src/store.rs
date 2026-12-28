@@ -125,6 +125,8 @@ struct Engine {
     open: usize,
     /// How many have ended, so that a waiter can tell that one did
     ends: u64,
+    /// End of the last committed change to rows or definitions. Taking a sequence number does not count.
+    last_change: u64,
     /// Until when the gate is shut, if a transaction stays open for so long. Whoever has shut it opens it again.
     shut: Option<Instant>,
     /// Until when nobody may shut it again
@@ -348,6 +350,7 @@ impl Store {
             numbers: 0..0,
             open: 0,
             ends: 0,
+            last_change: 0,
             shut: None,
             rest: None,
             patience: PATIENCE,
@@ -710,6 +713,10 @@ impl Turn<'_> {
         self.engine().end()
     }
 
+    pub fn changed_after(&self, snapshot: u64) -> bool {
+        self.engine().last_change > snapshot
+    }
+
     /// What `look` finds for this transaction, which sees no commit behind the position `sees`. If the disk has
     /// something else there now or after the flush that is under way, the answer has to wait for that position.
     pub fn read<T>(
@@ -794,6 +801,9 @@ impl Turn<'_> {
         let before = self.end();
         let outcome = self.engine_mut().db.commit(xid);
         if self.end() > before {
+            if outcome == Outcome::Done {
+                self.engine_mut().last_change = self.end();
+            }
             self.rests.set(self.end());
         }
         self.ended(xid, outcome, written, true);

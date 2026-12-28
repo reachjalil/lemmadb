@@ -184,13 +184,14 @@ pub enum Mode {
     Deferrable(bool),
 }
 
-/// SERIALIZABLE is refused, since the engine allows write skew.
+/// SERIALIZABLE validates a fixed snapshot again before committing writes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Isolation {
     /// The same as the next one, as in PostgreSQL. Only SHOW makes a difference.
     ReadUncommitted,
     ReadCommitted,
     RepeatableRead,
+    Serializable,
 }
 
 #[derive(Clone, Debug, PartialEq)]

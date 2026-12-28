@@ -359,7 +359,7 @@ VACUUM;
 | `READ COMMITTED`, if you don't say | What was committed when the statement began, and the transaction's own changes | Two reads in one transaction can differ |
 | `REPEATABLE READ` | What was committed when the transaction's first statement began, and its own changes | Write skew: two transactions each read what the other one changes, and both commit |
 | `READ UNCOMMITTED` | The same as `READ COMMITTED`, as in PostgreSQL | |
-| `SERIALIZABLE` | It is refused, since the engine can't keep its promise | |
+| `SERIALIZABLE` | A fixed snapshot and the transaction’s own changes | A writer gets `40001` if another transaction commits changes anywhere in this database after the snapshot. Retry the whole transaction. |
 
 `REPEATABLE READ` is what the literature calls snapshot isolation. If such a transaction wants to change a row that another one has changed since its snapshot, it fails with `40001` and has to start over. When two transactions wait for each other, one of them fails with `40P01`.
 
@@ -389,7 +389,7 @@ SELECT count(*) > 0 AS any_cities FROM city;
 COMMIT;
 ```
 
-`SET TRANSACTION READ ONLY` says the same about a transaction that is open, and `SET default_transaction_read_only = on` about every transaction of the session that isn't begun with `READ WRITE`. That guards against mistakes, and makes nothing faster. `DEFERRABLE` can stand there too. It is about `SERIALIZABLE`, so it changes nothing.
+`SET TRANSACTION READ ONLY` says the same about a transaction that is open, and `SET default_transaction_read_only = on` about every transaction of the session that isn't begun with `READ WRITE`. That guards against mistakes, and makes nothing faster. `DEFERRABLE` can stand there too. A serializable reader can use its first snapshot immediately because a concurrent serializable writer must validate its snapshot at commit.
 
 `VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
 
@@ -974,7 +974,6 @@ Each of these is refused by name:
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` | `SET LOCAL default_transaction_read_only = on` |
 | `SELECT current_role`, `SELECT user` | `SELECT current_user` |
-| `BEGIN ISOLATION LEVEL SERIALIZABLE` | `REPEATABLE READ`, with an `UPDATE` of a row that both transactions touch |
 | `CREATE SCHEMA shop` | A part of each table's name, as in `shop_city` |
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and `SET CONSTRAINTS` or a `COLLATE` in `CREATE TABLE` | Leave it out |

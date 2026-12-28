@@ -29,7 +29,7 @@ const SETTINGS: [Entry; 40] = [
     ("DateStyle", "ISO, MDY", "ISO, DMY|ISO, YMD|SQL, MDY|SQL, DMY|SQL, YMD"),
     ("default_table_access_method", "heap", ""),
     ("default_tablespace", "", "=|pg_default"),
-    ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
+    ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted|serializable"),
     (DEFAULT_READ_ONLY, "off", "bool"),
     ("extra_float_digits", "1", "2|3"),
     ("idle_in_transaction_session_timeout", "0", "ms"),
@@ -91,7 +91,7 @@ const TRANSACTION: &str = "transaction_timeout";
 const PATH: &str = "search_path";
 
 /// These two belong to the transaction, and not to the session as the others do.
-const ISOLATION: Entry = ("transaction_isolation", "read committed", "repeatable read|read uncommitted");
+const ISOLATION: Entry = ("transaction_isolation", "read committed", "repeatable read|read uncommitted|serializable");
 const READ_ONLY: Entry = ("transaction_read_only", "off", "bool");
 const DEFAULT_ISOLATION: &str = "default_transaction_isolation";
 const DEFAULT_READ_ONLY: &str = "default_transaction_read_only";
@@ -182,9 +182,6 @@ fn one_of(name: &str, all: &[&str], value: &str) -> Result<String, Error> {
         return Ok(shown(found));
     }
     let is_level = name.ends_with(ISOLATION.0);
-    if is_level && value.eq_ignore_ascii_case("serializable") {
-        return Err(Error::unsupported("the isolation level SERIALIZABLE"));
-    }
     let error = Error::new("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
     let mut all: Vec<String> = all.iter().map(|one| shown(one)).collect();
     all.retain(|one| !one.is_empty());
@@ -344,6 +341,7 @@ pub fn mode(name: &str, value: Option<&str>) -> Result<Option<Mode>, Error> {
 fn level(value: &str) -> Isolation {
     match value {
         "repeatable read" => Isolation::RepeatableRead,
+        "serializable" => Isolation::Serializable,
         "read uncommitted" => Isolation::ReadUncommitted,
         _ => Isolation::ReadCommitted,
     }

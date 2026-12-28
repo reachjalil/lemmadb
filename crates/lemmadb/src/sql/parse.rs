@@ -627,10 +627,8 @@ impl Parser<'_> {
     }
 
     fn isolation(&mut self) -> Parsed<Isolation> {
-        if self.is("serializable") {
-            let why = "The engine compares what transactions write and not what they read, so it allows write skew.";
-            let error = Error::unsupported("SERIALIZABLE").detail(why).hint("Use REPEATABLE READ.");
-            return stop(error.at(self.at()));
+        if self.eat("serializable") {
+            return Ok(Isolation::Serializable);
         }
         if self.begins("repeatable read")? {
             return Ok(Isolation::RepeatableRead);

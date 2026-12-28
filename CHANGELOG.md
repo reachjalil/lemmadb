@@ -6,6 +6,11 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- `SERIALIZABLE` checks for concurrent commits across the database. A writer may need to retry
+  even if the other transaction wrote to an unrelated table. Read-only transactions keep their snapshot.
+- Regular expressions support character classes, alternatives and repetition. Try `SIMILAR TO`,
+  `regexp_substr`, `regexp_count` and `regexp_replace` with literal replacements.
+
 - Name a primary or unique key with `ON CONFLICT ON CONSTRAINT`. Test a Boolean with `IS UNKNOWN`,
   write Unicode escapes in `U&` strings, and choose SQL date output or escaped byte strings.
 

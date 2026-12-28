@@ -46,7 +46,7 @@ makes all of these runs on GitHub's machines, with more bugs.
 |---|---|---|
 | `READ COMMITTED` | `strong-read-committed` | Allowed |
 | `REPEATABLE READ` | `strong-snapshot-isolation` | Allowed, as in PostgreSQL |
-| `SERIALIZABLE` | None. LemmaDB doesn't have it, and has to refuse it | |
+| `SERIALIZABLE` | Separate two-writer test in run.py | One writer must retry |
 
 A second checker, `rules`, looks at each read at both levels:
 

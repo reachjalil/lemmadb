@@ -541,7 +541,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SET LOCAL SCHEMA 'public'", 10, "SCHEMA"),
         ("SET a.b FROM CURRENT", 8, "FROM CURRENT"),
         ("SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", 10, "SET LOCAL SESSION CHARACTERISTICS"),
-        ("BEGIN ISOLATION LEVEL SERIALIZABLE", 22, "SERIALIZABLE"),
         ("SELECT a FROM t FOR SHARE FOR UPDATE", 26, "FOR UPDATE"),
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
@@ -570,7 +569,7 @@ fn what_is_missing_is_refused_by_its_name() {
         let message = format!("{what} is not supported by LemmaDB yet");
         assert_eq!((error.code, error.at, error.message), ("0A000", Some(at), message), "{sql}");
     }
-    assert!(error("BEGIN ISOLATION LEVEL SERIALIZABLE").detail.unwrap().contains("write skew"));
+    assert!(parse("BEGIN ISOLATION LEVEL SERIALIZABLE").is_ok());
 }
 
 /// Everything here runs with the 2 MB of stack that a thread has, also in a build without optimization.

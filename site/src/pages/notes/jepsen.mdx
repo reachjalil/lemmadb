@@ -82,7 +82,7 @@ wait looks again with a new snapshot anyway, and an upsert looks for such a chan
 
 We also told Elle to forbid something that `REPEATABLE READ` allows. That is write skew: two transactions each read what the
 other one is about to change. It found that in {noticed(skew)} runs, in PostgreSQL. LemmaDB’s `REPEATABLE READ` allows it as
-well. Only `SERIALIZABLE` rules it out, and LemmaDB doesn’t have that level yet. It refuses it with an error.
+well. The version we tested refused `SERIALIZABLE`. These runs cover only the two levels above.
 
 ## What this doesn’t show
 

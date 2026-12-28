@@ -35,7 +35,7 @@ accepted, and grow through changes that nobody has to take on trust, whoever wro
 ## Later
 
 - Tables that are larger than memory. Today all rows are in memory, and the log is on disk.
-- `SERIALIZABLE`, with its theorem. Today two transactions can each read what the other one writes.
+- A theorem for serializable transactions and finer conflict detection to reduce unnecessary retries.
 - The engine inside other programs, through a small C interface.
 
 ## Not planned

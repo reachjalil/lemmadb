@@ -12,11 +12,6 @@ CREATE TABLE much (small int, exact numeric);
 INSERT INTO much VALUES (1, 1.0), (2, 1.00);
 CREATE INDEX much_exact ON much (exact);
 
--- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
--- that promise. PostgreSQL can.
-BEGIN ISOLATION LEVEL SERIALIZABLE;
-ROLLBACK;
-
 -- PostgreSQL reads some forms of times and intervals that nobody writes, and LemmaDB refuses them.
 SELECT '2024-02-29 12::45'::timestamp;
 SELECT 'P1-2'::interval;

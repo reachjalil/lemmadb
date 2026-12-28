@@ -20,16 +20,6 @@ ERROR:  0A000: an index on column "exact", a numeric without a scale, is not sup
 LINE 1: CREATE INDEX much_exact ON much (exact);
                                          ^
 HINT:  Say how many digits it can have, such as numeric(20, 6).
--- SERIALIZABLE is refused. LemmaDB compares what transactions write and not what they read, so it can't keep
--- that promise. PostgreSQL can.
-BEGIN ISOLATION LEVEL SERIALIZABLE;
-ERROR:  0A000: SERIALIZABLE is not supported by LemmaDB yet
-LINE 1: BEGIN ISOLATION LEVEL SERIALIZABLE;
-                              ^
-DETAIL:  The engine compares what transactions write and not what they read, so it allows write skew.
-HINT:  Use REPEATABLE READ.
-ROLLBACK;
-WARNING:  25P01: there is no transaction in progress
 -- PostgreSQL reads some forms of times and intervals that nobody writes, and LemmaDB refuses them.
 SELECT '2024-02-29 12::45'::timestamp;
 ERROR:  22007: invalid input syntax for type timestamp: "2024-02-29 12::45"

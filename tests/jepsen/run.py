@@ -55,10 +55,22 @@ def with_mistake(name, folder):
     sys.exit(f"No faults.json in engine/ has a bug with the name {name!r}.")
 
 
-def refuses_serializable(server):
-    """LemmaDB has no SERIALIZABLE, and has to say so instead of giving something weaker."""
-    error = server.connect().ask("BEGIN ISOLATION LEVEL SERIALIZABLE")[-1].error
-    return error is not None and error["C"] == "0A000"
+def check_serializable(server):
+    """Two writers read the same total and update different accounts. Only one may commit."""
+    a, b = server.connect(), server.connect()
+    try:
+        a.rows("CREATE TABLE balances (id int PRIMARY KEY, n int)")
+        a.rows("INSERT INTO balances VALUES (1,100),(2,100)")
+        for i, client in enumerate((a, b), 1):
+            client.rows("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            if client.rows("SELECT sum(n) FROM balances") != [("200",)]:
+                return False
+            client.rows(f"UPDATE balances SET n = n - 150 WHERE id = {i}")
+        a.rows("COMMIT")
+        return b.ask("COMMIT")[-1].outcome == "40001" and a.rows("SELECT sum(n) FROM balances") == [("50",)]
+    finally:
+        a.close()
+        b.close()
 
 
 def judge(server, label, level, write, options):
@@ -146,9 +158,9 @@ def main():
             print("The mistake was " + ("noticed" if good else "NOT NOTICED"))
         elif not options.postgres:
             with start() as server:
-                refused = refuses_serializable(server)
-            print("SERIALIZABLE was " + ("refused, since LemmaDB has none" if refused else "NOT REFUSED"))
-            good = good and refused
+                retried = check_serializable(server)
+            print("SERIALIZABLE write skew was " + ("prevented" if retried else "NOT PREVENTED"))
+            good = good and retried
     if options.record:
         record(results, version, options)
     print("Histories and results are in", options.out)

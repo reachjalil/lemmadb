@@ -68,7 +68,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, and arrays of each of them |
 | **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
-| **Not yet** | Deferrable foreign keys, some window functions, `SERIALIZABLE`, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), roles and TLS |
+| **Not yet** | Deferrable foreign keys, some window functions, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), roles and TLS |
 
 Error codes and messages follow PostgreSQL 19, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
@@ -188,8 +188,9 @@ Three things to know before you rely on it:
 [proofs/README.md](proofs/README.md) has every claim, with its exact condition and what it rests on. The compiler's run is
 [on record](proofs/results/rattle.json), and with an x86-64 Linux machine [you can repeat it](docs/run.md#check-the-code).
 
-Isolation is READ COMMITTED or REPEATABLE READ. The second is snapshot isolation, as in PostgreSQL,
-so write skew is possible. There is no SERIALIZABLE.
+READ COMMITTED is the default. REPEATABLE READ uses snapshot isolation and allows write skew.
+SERIALIZABLE checks the snapshot before committing a write. Another commit anywhere in the database
+since the snapshot can force the writer to retry the entire transaction with error `40001`.
 
 ## Why a database, and why so small
 
