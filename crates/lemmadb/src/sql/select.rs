@@ -71,6 +71,8 @@ pub struct Query {
     pub items: Vec<Exp>,
     /// Which items decide the order, the first one first, and whether each is descending
     order: Vec<(usize, bool)>,
+    /// Extra sort keys derived from projected values. None tests for NULL, Some takes the comparison key.
+    derived: Vec<(usize, Option<Type>)>,
     /// With so many of these keys DISTINCT ON compares the rows, and the first of those that are equal stays.
     compared: usize,
     limit: Option<Exp>,
@@ -97,6 +99,7 @@ impl Query {
         if self.offset.is_none() {
             self.columns.clear();
             self.items.clear();
+            self.derived.clear();
             self.windows.clear();
             (self.order, self.compared) = (Vec::new(), 0);
         }
@@ -453,9 +456,10 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     binder.place = place;
     let shown = outputs.len();
     let (entries, count) = entries(&mut binder, select, &mut outputs)?;
-    let mut order = keys_of(&entries[..count], &mut outputs)?;
+    let mut derived = Vec::new();
+    let mut order = keys_of(&entries[..count], &mut outputs, &mut derived)?;
     let compared = order.len();
-    order.extend(keys_of(&entries[count..], &mut outputs)?);
+    order.extend(keys_of(&entries[count..], &mut outputs, &mut derived)?);
     binder.place = "GROUP BY";
     let keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
     let (mut keys, kinds): (Vec<Exp>, _) = keys.into_iter().map(|key| (key.exp, key.kind)).unzip();
@@ -503,6 +507,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         windows,
         having,
         order,
+        derived,
         compared,
         limit: counts[0].take(),
         with_ties: select.with_ties,
@@ -841,7 +846,11 @@ fn entries<'s>(
 }
 
 /// Which items the engine sorts by for these entries. Some need one more that the answer doesn't show.
-fn keys_of(entries: &[(usize, &Order)], outputs: &mut Vec<(String, Typed)>) -> Result<Vec<(usize, bool)>, Error> {
+fn keys_of(
+    entries: &[(usize, &Order)],
+    outputs: &mut Vec<(String, Typed)>,
+    derived: &mut Vec<(usize, Option<Type>)>,
+) -> Result<Vec<(usize, bool)>, Error> {
     let mut keys = Vec::new();
     for (place, entry) in entries {
         let it = outputs[*place].1.clone();
@@ -849,6 +858,7 @@ fn keys_of(entries: &[(usize, &Order)], outputs: &mut Vec<(String, Typed)>) -> R
             if exp == it.exp {
                 keys.push((*place, descending));
             } else {
+                derived.push((*place, (!matches!(exp, Exp::Call(Op::IsNull, _))).then_some(it.kind)));
                 keys.push((outputs.len(), descending));
                 outputs.push((String::new(), Typed { exp, ..it.clone() }));
             }
@@ -2477,7 +2487,20 @@ impl Work<'_> {
             rows = ordered[0].apply(ordered, rows, self)?;
             self.step(|| vec!["WindowAgg".to_string()]);
         }
-        rows = self.project(rows, &query.items)?;
+        // A volatile expression must be evaluated only once, even for NULL ordering and values with two zeros.
+        rows = self.project(rows, &query.items[..query.items.len() - query.derived.len()])?;
+        if !query.derived.is_empty() {
+            for row in &mut rows {
+                for &(place, kind) in &query.derived {
+                    let value = match kind {
+                        None => Value::Flag(is_null(&row[place])),
+                        Some(kind) => kind.bare(&row[place]),
+                    };
+                    self.makes(bytes(&value))?;
+                    row.push(value);
+                }
+            }
+        }
         if query.distinct {
             rows = distinct(rows, &kinds_of(&query.columns), &self.limits)?;
             self.step(|| vec!["Unique".to_string()]);
