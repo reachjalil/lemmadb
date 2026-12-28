@@ -44,7 +44,22 @@ def value(column, kind):
     return f"coalesce(nullif(replace({text}::text, ' ', ','), ''), '''''')"
 
 
-def paragraph(server, old, functions):
+def view_ids(tables):
+    """The numbers LemmaDB assigns to catalog views must be unique in the initdb range."""
+    seen, views = set(), {}
+    for table in tables:
+        first = table.splitlines()[0].split()
+        if len(first) != 2 or first[0].endswith("()") or not 12000 <= int(first[1]) < 16384:
+            continue
+        name, oid = first
+        if oid in seen or name in views:
+            raise ValueError(f"Duplicate catalog view or number: {name} {oid}")
+        views[name] = oid
+        seen.add(oid)
+    return views
+
+
+def paragraph(server, old, functions, views):
     """What PostgreSQL says about the table of this paragraph. pg_proc comes last, with the functions that the others name."""
     first, *lines = old.splitlines()
     name = first.split()[0]
@@ -62,7 +77,11 @@ def paragraph(server, old, functions):
         functions.update(part for (_, kind), part in zip(free, row) if kind == "regproc" and part != "0")
         rows.append("| " + " ".join("NULL" if part is None else part for part in row))
     query = [line for line in lines if line.startswith(">")]
-    return "\n".join([f"{name} {asked[0][0] if schema else 0}", text, *query, *rows])
+    oid = asked[0][0] if schema else "0"
+    # initdb allocates view IDs in creation order. Keep our ID only if this is the same pg_catalog view.
+    if name in views and views[name][1] == oid:
+        oid = views[name][0]
+    return "\n".join([f"{name} {oid}", text, *query, *rows])
 
 
 def main():
@@ -75,7 +94,12 @@ def main():
     with Postgres(args.bin) as running:
         server = running.connect()
         functions = set()
-        new = [paragraph(server, table, functions) for table in sorted(tables, key=lambda it: it.startswith("pg_proc "))]
+        local = view_ids(tables)
+        actual = server.rows("SELECT relname, oid FROM pg_class WHERE relnamespace = 'pg_catalog'::regnamespace "
+                             "AND relkind = 'v' AND oid >= 12000 AND oid < 16384")
+        views = {name: (local[name], oid) for name, oid in actual if name in local}
+        ordered = sorted(tables, key=lambda it: it.startswith("pg_proc "))
+        new = [paragraph(server, table, functions, views) for table in ordered]
         new.sort(key=lambda it: it.split()[0])
         there = {table.split()[0] for table in tables}
         missing = [name for name, in server.rows(ALL) if name not in there]
