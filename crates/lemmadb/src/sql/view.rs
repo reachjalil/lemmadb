@@ -81,7 +81,7 @@ fn unwritable(select: &Select) -> Option<String> {
     let is_simple = matches!(&select.from[..], [Join { source: Source { from: From::Table(_), .. }, .. }]);
     let reasons = [
         (select.distinct || !select.distinct_on.is_empty(), "containing DISTINCT"),
-        (!select.group.is_empty(), "containing GROUP BY"),
+        (!select.group.is_empty() || select.grouping.is_some(), "containing GROUP BY"),
         (select.having.is_some(), "containing HAVING"),
         (select.is_set(), "containing UNION, INTERSECT, or EXCEPT"),
         (!select.with.queries.is_empty(), "containing WITH"),

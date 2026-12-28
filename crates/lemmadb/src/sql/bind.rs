@@ -258,6 +258,7 @@ pub enum Total {
     /// `count(*)`
     Rows,
     Count,
+    Percentile(Option<i64>),
     Sum,
     Average,
     /// `variance`, or `stddev` if its root is asked for. The first flag says that the values are only a sample of all.
@@ -612,7 +613,8 @@ const OTHERS: [&str; 9] = [
     "quote_nullable",
 ];
 
-const AGGREGATES: [&str; 8] = ["array_agg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
+const AGGREGATES: [&str; 9] =
+    ["percentile_disc", "array_agg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
 
 /// The aggregates that only numbers have
 const SUMS: [(&str, Total); 11] = [
@@ -2431,6 +2433,27 @@ impl<'a, 'w> Binder<'a, 'w> {
         self.place = INSIDE;
         for arg in given.iter().filter(|_| call.distinct) {
             check_compared(arg.kind, EQUALITY).map_err(|error| error.at(arg.at))?;
+        }
+        if call.name.text == "percentile_disc" {
+            let ([fraction], [order]) = (&call.args[..], &call.order[..]) else {
+                return Err(Error::unsupported("percentile_disc with more or fewer than one fraction and key"));
+            };
+            let fraction = match &fraction.node {
+                Node::Null => None,
+                Node::Int(n) => Some(*n as f64),
+                Node::Decimal(text) => {
+                    Some(text.parse::<f64>().map_err(|_| Error::unsupported("percentile fraction"))?)
+                }
+                _ => return Err(Error::unsupported("nonliteral percentile fraction")),
+            };
+            let it = self.expr(&order.expr)?;
+            let it = self.settled(it)?;
+            let kind = it.kind;
+            check_compared(kind, ORDERING)?;
+            let key = if let Some(filter) = filter { Exp::Call(Op::Case, vec![filter, it.exp]) } else { it.exp };
+            let args = vec![key];
+            let what = Total::Percentile(fraction.map(from_float));
+            return Ok((Aggregate { what, args, kind, distinct: false, order: vec![(0, order.descending)] }, kind));
         }
         let (mut what, mut args, of, kind) = self.total(call, given.clone(), at)?;
         let order = self.order_inside(call, &given, &mut args)?;

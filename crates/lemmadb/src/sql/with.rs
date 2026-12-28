@@ -77,6 +77,32 @@ impl Rounds {
 }
 
 impl Work<'_> {
+    pub fn name_returning(&mut self, name: &Name, columns: &[Column]) -> usize {
+        let mut all = self.queries.with.borrow_mut();
+        let number = all.len();
+        self.context.with.push(WithQuery {
+            name: name.clone(),
+            number,
+            is_recursive: false,
+            parts: ptr::null(),
+            names: Vec::new(),
+            columns: columns.to_vec(),
+            state: State::Ready,
+        });
+        all.push(Some(Rc::new(rounds(name, Vec::new()))));
+        number
+    }
+
+    pub fn keep_returning(&self, number: usize, rows: Vec<Row>) -> Result<(), Error> {
+        let all = self.queries.with.borrow();
+        let it = all[number].as_ref().ok_or_else(|| internal("missing WITH result"))?;
+        for row in &rows {
+            self.makes(bytes_of(row))?;
+        }
+        it.made.replace(vec![Rc::from(rows)]);
+        Ok(())
+    }
+
     /// Settles the queries of a WITH, one after the other. From then on, FROM finds them by their names.
     pub fn name_queries(&mut self, with: &With) -> Result<(), Error> {
         let (first, mut names) = (self.context.with.len(), HashSet::new());
@@ -110,7 +136,7 @@ impl Work<'_> {
             let own = mem::replace(&mut known.columns, query.columns.clone());
             let is_used = known.state == State::Barred(TWICE);
             known.state = State::Ready;
-            let rounds = if is_used { recursive(it, query, &own)? } else { rounds(it, vec![Part::of(query)]) };
+            let rounds = if is_used { recursive(it, query, &own)? } else { rounds(&it.name, vec![Part::of(query)]) };
             self.queries.with.borrow_mut()[known.number] = Some(Rc::new(rounds));
         }
         Ok(())
@@ -248,9 +274,9 @@ fn title(name: &Name) -> String {
     format!("WITH query \"{}\"", name.text)
 }
 
-fn rounds(it: &Named, first: Vec<Part>) -> Rounds {
+fn rounds(name: &Name, first: Vec<Part>) -> Rounds {
     let (given, made, steps) = (RefCell::default(), RefCell::default(), RefCell::default());
-    Rounds { name: it.name.text.clone(), first, next: None, distinct: None, given, made, steps }
+    Rounds { name: name.text.clone(), first, next: None, distinct: None, given, made, steps }
 }
 
 /// A recursive query, which had these columns where it uses itself. The last part of its UNION makes the next rows.
@@ -269,5 +295,5 @@ fn recursive(it: &Named, query: Query, own: &[Column]) -> Result<Rounds, Error> 
         return Err(Error::new("42804", message).hint(hint).at(parts[0].places[at]));
     }
     let next = parts.pop();
-    Ok(Rounds { next, distinct: (!is_all).then_some(kinds), ..rounds(it, parts) })
+    Ok(Rounds { next, distinct: (!is_all).then_some(kinds), ..rounds(&it.name, parts) })
 }

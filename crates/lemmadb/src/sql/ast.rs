@@ -95,6 +95,7 @@ pub enum Statement {
     Select(Box<Select>),
     /// `WITH` before an INSERT, UPDATE or DELETE. A SELECT has its own.
     With(With, Box<Statement>),
+    Returning(Name, Box<Statement>, Box<Select>),
     Explain(Box<Statement>),
     /// `PREPARE name (types) AS` a query or a change
     Prepare(Name, Vec<Option<Type>>, Box<Statement>),
@@ -126,12 +127,23 @@ impl Statement {
     /// for example, the transaction can still change its isolation.
     pub fn is_query(&self) -> bool {
         use Statement::{CreateTableAs, Delete, Explain, Insert, Select, Update, With};
-        matches!(self, Select(_) | Insert(_) | Update(_) | Delete(_) | With(..) | Explain(_) | CreateTableAs(_))
+        matches!(
+            self,
+            Select(_)
+                | Insert(_)
+                | Update(_)
+                | Delete(_)
+                | With(..)
+                | Statement::Returning(..)
+                | Explain(_)
+                | CreateTableAs(_)
+        )
     }
 
     /// The table to which it writes rows
     pub fn target(&self) -> Option<&Name> {
         match self {
+            Statement::Returning(_, inner, _) => inner.target(),
             Statement::Insert(Insert { table, .. })
             | Statement::Update(Update { table, .. })
             | Statement::Delete(Delete { table, .. }) => Some(table),
@@ -479,6 +491,7 @@ pub struct Assign {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Update {
+    pub joined: Option<(Name, Option<Name>)>,
     pub table: Name,
     pub alias: Option<Name>,
     pub set: Vec<Assign>,
@@ -488,6 +501,7 @@ pub struct Update {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delete {
+    pub joined: Option<(Name, Option<Name>)>,
     pub table: Name,
     pub alias: Option<Name>,
     pub filter: Option<Expr>,
@@ -523,6 +537,7 @@ pub struct Select {
     pub from: Vec<Join>,
     pub filter: Option<Expr>,
     pub group: Vec<Expr>,
+    pub grouping: Option<Grouping>,
     pub having: Option<Expr>,
     pub windows: Vec<(Name, Window)>,
     pub order: Vec<Order>,
@@ -534,6 +549,14 @@ pub struct Select {
     pub counts: bool,
     /// Whether it takes advisory locks or gives them back, which is known in the same way
     pub locks: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Grouping {
+    Rollup,
+    Cube,
+    /// Each set names positions in the GROUP BY list. An empty set gives the grand total.
+    Sets(Vec<Vec<usize>>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

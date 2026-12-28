@@ -189,6 +189,7 @@ impl Query {
 
 /// The keys of GROUP BY and the aggregates, if there is any of the two
 struct Groups {
+    sets: Vec<Vec<usize>>,
     keys: Vec<Exp>,
     /// The types of the keys. There are none for the last ones if they depend on the others.
     kinds: Vec<Type>,
@@ -479,7 +480,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let named_windows = binder.named_windows;
     let windows = binder.windows;
     let (mut aggregates, places, calls) = (binder.aggregates, binder.places, binder.calls);
-    let has_groups = !keys.is_empty() || !aggregates.is_empty() || having.is_some();
+    let has_groups = select.grouping.is_some() || !keys.is_empty() || !aggregates.is_empty() || having.is_some();
     if let Ok(calls) = calls {
         if has_groups {
             calls.check(&keys, outputs.iter().map(|(_, it)| &it.exp).chain(&having))?;
@@ -511,7 +512,15 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         ..Query::default()
     };
     if has_groups {
-        add_dependent(&sources, &mut keys);
+        let sets = if let Some(grouping) = &select.grouping {
+            if keys.len() != select.group.len() {
+                return Err(Error::unsupported("repeated grouping expressions"));
+            }
+            grouping_sets(grouping, keys.len())?
+        } else {
+            add_dependent(&sources, &mut keys);
+            Vec::new()
+        };
         for (_, definition) in named_windows {
             for exp in definition.keys() {
                 over_groups(exp, &keys, &sources, &places)?;
@@ -522,7 +531,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
             *exp = over_groups(exp, &keys, &sources, &places)?;
         }
         keys.iter_mut().chain(aggregates.iter_mut().flat_map(|it| &mut it.args)).for_each(plain);
-        query.groups = Some(Groups { keys, kinds, aggregates });
+        query.groups = Some(Groups { keys, kinds, aggregates, sets });
     }
     if let Some(lock) = &select.locking {
         let clause = lock_clause(lock.mode);
@@ -555,7 +564,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
 fn check_locking(select: &Select, query: &Query, clause: &str) -> Result<(), Error> {
     let reason = if select.distinct || !select.distinct_on.is_empty() {
         "DISTINCT clause"
-    } else if !select.group.is_empty() {
+    } else if !select.group.is_empty() || select.grouping.is_some() {
         "GROUP BY clause"
     } else if select.having.is_some() {
         "HAVING clause"
@@ -875,6 +884,23 @@ fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) ->
         }
     }
     Ok(keys)
+}
+
+fn grouping_sets(grouping: &super::ast::Grouping, count: usize) -> Result<Vec<Vec<usize>>, Error> {
+    use super::ast::Grouping;
+    Ok(match grouping {
+        Grouping::Rollup => (0..=count).rev().map(|n| (0..n).collect()).collect(),
+        Grouping::Cube if count > 12 => return Err(Error::new("54011", "CUBE is limited to 12 elements")),
+        Grouping::Cube => {
+            (0..1usize << count).rev().map(|mask| (0..count).filter(|i| mask & (1 << i) != 0).collect()).collect()
+        }
+        Grouping::Sets(sets) => {
+            if sets.is_empty() || sets.len() > 4096 || sets.iter().flatten().any(|i| *i >= count) {
+                return Err(Error::unsupported("invalid or excessive grouping sets"));
+            }
+            sets.clone()
+        }
+    })
 }
 
 /// A primary key among the keys decides about the other columns of its table, so these can be used too.
@@ -1860,7 +1886,14 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
     // An aggregate behind this one that asks for no order has the rows in this one too.
     for (key, descending) in aggregate.order.iter().rev() {
         limits.check()?;
-        *rows = sort_by(mem::take(rows), first + key, *descending);
+        if matches!(aggregate.what, Total::Percentile(_)) && aggregate.kind.has_twins() {
+            sort(rows, |one, other| {
+                let order = aggregate.kind.compare(&one[first], &other[first]).cmp(&1);
+                if *descending { order.reverse() } else { order }
+            });
+        } else {
+            *rows = sort_by(mem::take(rows), first + key, *descending);
+        }
     }
     summarize(aggregate, rows, first, limits)
 }
@@ -1870,6 +1903,15 @@ pub(super) fn summarize(aggregate: &Aggregate, rows: &[Row], first: usize, limit
     Ok(match aggregate.what {
         Total::Rows => Value::Int(rows.len() as i64),
         Total::Count => Value::Int(count_sum(rows, first).0 as i64),
+        Total::Percentile(None) => Value::Null,
+        Total::Percentile(Some(fraction)) => {
+            let fraction = to_float(fraction);
+            if !(0.0..=1.0).contains(&fraction) {
+                return Err(Error::new("22003", format!("percentile value {fraction} is not between 0 and 1")));
+            }
+            let rank = (fraction * known().count() as f64).ceil() as usize;
+            known().nth(rank.saturating_sub(1)).map_or(Value::Null, |row| copy_value(&row[first]))
+        }
         Total::Least | Total::Greatest if aggregate.kind.has_twins() => {
             // Of 1.0 and 1.00, PostgreSQL gives the one that comes last, and of two texts the one that comes first.
             let (wins, last) = (if aggregate.what == Total::Least { 0 } else { 2 }, !aggregate.kind.is_text());
@@ -2095,14 +2137,51 @@ impl Work<'_> {
 
     /// One row for each group: the keys, and what each aggregate gives. Groups are in the order of their first rows.
     fn group(&self, rows: Vec<Row>, groups: &Groups) -> Result<Vec<Row>, Error> {
-        let Groups { keys, kinds, aggregates } = groups;
+        let Groups { keys, aggregates, sets, .. } = groups;
         let args = aggregates.iter().flat_map(|aggregate| &aggregate.args);
         let needed: Vec<Exp> = keys.iter().chain(args).cloned().collect();
         let rows = self.project(rows, &needed)?;
+        if sets.is_empty() {
+            return self.group_set(rows, groups, keys.is_empty());
+        }
+        let mut result = Vec::new();
+        for set in sets {
+            self.limits.check()?;
+            let mut keep = vec![false; keys.len()];
+            for &i in set {
+                keep[i] = true;
+            }
+            let mut input = Vec::with_capacity(rows.len());
+            for row in &rows {
+                self.limits.check()?;
+                self.makes(bytes_of(row))?;
+                input.push(
+                    row.iter()
+                        .enumerate()
+                        .map(|(i, value)| if i < keep.len() && !keep[i] { Value::Null } else { copy_value(value) })
+                        .collect(),
+                );
+            }
+            let output = self.group_set(input, groups, set.is_empty())?;
+            for row in &output {
+                self.makes(bytes_of(row))?;
+            }
+            result.extend(output);
+        }
+        Ok(result)
+    }
+
+    fn group_set(&self, rows: Vec<Row>, groups: &Groups, grand_total: bool) -> Result<Vec<Row>, Error> {
+        let Groups { keys, kinds, aggregates, .. } = groups;
         let mut groups: Vec<(Row, Vec<Row>)> = Vec::new();
-        // Without GROUP BY there is one group, also if there are no rows.
-        if keys.is_empty() {
-            groups.push((Vec::new(), rows));
+        // A grand total also has one row on empty input.
+        if grand_total {
+            let args = if keys.is_empty() {
+                rows
+            } else {
+                rows.into_iter().map(|mut row| row.split_off(keys.len())).collect()
+            };
+            groups.push(((0..keys.len()).map(|_| Value::Null).collect(), args));
         } else {
             let mut places = HashMap::new();
             for mut key in rows {
@@ -2376,6 +2455,7 @@ impl Work<'_> {
     fn grouped(&self, query: &Query, most: usize) -> Result<Vec<Row>, Error> {
         let Some(groups) = &query.groups else { return self.rows_of(query, most) };
         if groups.keys.is_empty()
+            && groups.sets.is_empty()
             && let Some(row) = self.ends(query, &groups.aggregates)
         {
             return Ok(vec![row]);

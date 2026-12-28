@@ -203,6 +203,7 @@ pub enum Ready<'q> {
     Query(Box<Query>),
     Insert(Insert),
     Change(Change),
+    Returning(Box<Ready<'q>>, usize, Box<Query>),
     CreateTableAs(&'q CreateTableAs, Box<Query>),
     Explain(Box<Ready<'q>>, Vec<Column>),
     /// One that has no expressions to settle
@@ -270,6 +271,7 @@ type Found = (u64, Row, Option<Result<Row, Error>>);
 
 /// UPDATE or DELETE
 pub struct Change {
+    joined: Option<(Arc<Table>, String)>,
     rules: Rules,
     /// What EXPLAIN calls the table
     label: String,
@@ -286,6 +288,7 @@ impl Ready<'_> {
     /// [`Statement::definition`] before.
     fn writes(&self) -> Option<&'static str> {
         match self {
+            Ready::Returning(change, ..) => change.writes(),
             Ready::Insert(_) => Some("INSERT"),
             Ready::Change(change) => Some(if change.set.is_some() { "UPDATE" } else { "DELETE" }),
             Ready::CreateTableAs(..) => Some("CREATE TABLE AS"),
@@ -302,7 +305,7 @@ impl Ready<'_> {
     /// The columns of the answer, or `None` if there are no rows in it
     pub fn columns(&self) -> Option<&[Column]> {
         match self {
-            Ready::Query(query) => Some(&query.columns),
+            Ready::Query(query) | Ready::Returning(_, _, query) => Some(&query.columns),
             Ready::Explain(_, columns) => Some(columns),
             Ready::Insert(Insert { returning, .. }) | Ready::Change(Change { returning, .. }) => {
                 returning.as_ref().map(|(columns, _)| &columns[..])
@@ -665,15 +668,38 @@ impl<'a> Work<'a> {
             Statement::Insert(insert) => Ready::Insert(self.bind_insert(insert)?),
             Statement::Update(update) => {
                 let (alias, filter) = (&update.alias, &update.filter);
-                Ready::Change(self.bind_change(&update.table, alias, Some(&update.set), filter, &update.returning)?)
+                Ready::Change(self.bind_change(
+                    &update.table,
+                    alias,
+                    Some(&update.set),
+                    &update.joined,
+                    filter,
+                    &update.returning,
+                )?)
             }
             Statement::Delete(delete) => Ready::Change(self.bind_change(
                 &delete.table,
                 &delete.alias,
                 None,
+                &delete.joined,
                 &delete.filter,
                 &delete.returning,
             )?),
+            Statement::Returning(name, inner, select) => {
+                let change = self.bind(inner)?;
+                let Some(columns) = change.columns() else {
+                    return Err(Error::new(
+                        "0A000",
+                        format!("WITH query \"{}\" does not have a RETURNING clause", name.text),
+                    ));
+                };
+                let number = self.name_returning(name, columns);
+                let query = select::bind(self, select, false)?.0;
+                if query.inputs.iter().any(|input| !matches!(input.from,select::Reads::With(n,false) if n == number)) {
+                    return Err(Error::unsupported("reading other sources after a change in WITH").at(name.at));
+                }
+                Ready::Returning(Box::new(change), number, Box::new(query))
+            }
             Statement::With(with, inner) => {
                 // If somebody is changing that table, these queries have to read what comes of it, as the rest does.
                 if let Some(name) = inner.target() {
@@ -971,12 +997,28 @@ impl<'a> Work<'a> {
         name: &Name,
         alias: &Option<Name>,
         set: Option<&[Assign]>,
+        joined: &Option<(Name, Option<Name>)>,
         filter: &Option<Expr>,
         returning: &[Item],
     ) -> Result<Change, Error> {
         let rules = self.target(name, if set.is_some() { "update" } else { "delete from" })?;
         let table = &rules.table;
-        let sources = [source(table, alias.as_ref(), 0)];
+        let mut sources = vec![source(table, alias.as_ref(), 0)];
+        let joined = if let Some((name, alias)) = joined {
+            let other = self.table(name)?;
+            if other.view.is_some() || other.sequence.is_some() || name.text == SCHEMA_NAME {
+                return Err(Error::unsupported("a joined write from a view, sequence or catalog"));
+            }
+            let right = source(&other, alias.as_ref(), table.columns.len());
+            if right.name == sources[0].name {
+                return Err(Error::new("42712", format!("table name \"{}\" specified more than once", right.name)));
+            }
+            let label = labelled(&other.name, &right.name);
+            sources.push(right);
+            Some((other, label))
+        } else {
+            None
+        };
         let mut binder = Binder::new(&sources, self, "WHERE");
         let conditions = match filter {
             Some(filter) => select::conditions(&mut binder, filter, "WHERE")?,
@@ -990,7 +1032,10 @@ impl<'a> Work<'a> {
         let asks = asks(filters.chain(new))?;
         set.iter_mut().try_for_each(|set| self.work_out(set))?;
         let label = labelled(&table.name, &sources[0].name);
-        Ok(Change { rules, label, conditions, set, returning, asks })
+        if joined.is_some() && asks {
+            return Err(Error::unsupported("a correlated subquery in a joined write"));
+        }
+        Ok(Change { rules, label, conditions, set, returning, asks, joined })
     }
 
     fn bind_returning(&mut self, table: &Table, alias: Option<&Name>, items: &[Item]) -> Result<Returning, Error> {
@@ -1039,6 +1084,12 @@ impl<'a> Work<'a> {
             Ready::Query(query) => {
                 let rows =
                     if let Some(lock) = &query.locking { self.locked_rows(query, lock)? } else { self.query(query)? };
+                Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
+            }
+            Ready::Returning(change, number, query) => {
+                let answer = self.answer_to(change)?;
+                self.keep_returning(*number, answer.rows)?;
+                let rows = self.query(query)?;
                 Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
             }
             Ready::Insert(insert) => self.insert(insert),
@@ -1386,6 +1437,24 @@ impl<'a> Work<'a> {
     fn found(&mut self, change: &Change) -> Result<Box<dyn Iterator<Item = Found>>, Error> {
         let conditions: Vec<&Condition> = change.conditions.iter().collect();
         let fetch = |work: &Self| work.fetch(&change.rules.table, &change.label, &conditions, 0, usize::MAX);
+        if let Some((other, label)) = &change.joined {
+            // Both inputs must be read before the first write, also for a self-join.
+            let inputs = self.fetch(other, label, &[], 0, usize::MAX)?;
+            let table = &change.rules.table;
+            let mut found = Vec::new();
+            for (id, mut row) in self.fetch(table, &change.label, &[], 0, usize::MAX)? {
+                for (_, input) in &inputs {
+                    row.truncate(table.columns.len());
+                    row.extend(copy_row(input));
+                    if passes(&change.conditions, &row, self)? {
+                        self.makes(select::bytes_of(input))?;
+                        found.push((id, row, None));
+                        break;
+                    }
+                }
+            }
+            return Ok(Box::new(found.into_iter()));
+        }
         if !change.asks {
             return Ok(Box::new(fetch(self)?.into_iter().map(|(id, row)| (id, row, None))));
         }
@@ -1418,10 +1487,13 @@ impl<'a> Work<'a> {
     fn change_row(&mut self, change: &Change, (id, mut row, mut ready): Found) -> Result<Option<Row>, Error> {
         let table = &change.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
+        let input = row.split_off(table.columns.len());
         loop {
             if self.waited {
                 let Some(now) = self.turn.db().get(xid, number, id) else { return Ok(None) };
-                if !passes(&change.conditions, &now, self)? {
+                let mut both = copy_row(&now);
+                both.extend(copy_row(&input));
+                if !passes(&change.conditions, &both, self)? {
                     match self.lock_row(table, id, &now)? {
                         true => return Ok(None),
                         false => continue,
@@ -1431,6 +1503,11 @@ impl<'a> Work<'a> {
             }
             let mut new = match ready.take() {
                 Some(new) => self.numbered(change.set.iter().flatten(), new?, &row)?,
+                None if change.joined.is_some() => {
+                    let mut both = copy_row(&row);
+                    both.extend(copy_row(&input));
+                    set_all(change.set.iter().flatten(), copy_row(&row), &both, self)?
+                }
                 None => self.new_row(change, &row)?,
             };
             let before = self.turn.db().mark(xid);

@@ -214,6 +214,7 @@ impl Display for Statement {
             Statement::Update(update) => update.fmt(out),
             Statement::Delete(delete) => delete.fmt(out),
             Statement::Select(select) => select.fmt(out),
+            Statement::Returning(name, change, select) => write!(out, "WITH {name} AS ({change}) {select}"),
             Statement::With(with, inner) => write!(out, "{with}{inner}"),
             Statement::Explain(inner) => write!(out, "EXPLAIN {inner}"),
             Statement::Prepare(name, kinds, inner) => {
@@ -484,6 +485,9 @@ impl Display for Assign {
 impl Display for Update {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         write!(out, "UPDATE {}{} SET {}", self.table, clause("AS", &self.alias), list(&self.set))?;
+        if let Some((table, alias)) = &self.joined {
+            write!(out, " FROM {table}{}", clause("AS", alias))?;
+        }
         write!(out, "{}{}", clause("WHERE", &self.filter), clause_of("RETURNING", &self.returning))
     }
 }
@@ -491,6 +495,9 @@ impl Display for Update {
 impl Display for Delete {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         write!(out, "DELETE FROM {}{}", self.table, clause("AS", &self.alias))?;
+        if let Some((table, alias)) = &self.joined {
+            write!(out, " USING {table}{}", clause("AS", alias))?;
+        }
         write!(out, "{}{}", clause("WHERE", &self.filter), clause_of("RETURNING", &self.returning))
     }
 }
@@ -552,7 +559,22 @@ impl Select {
             write!(out, " FROM {}", joined(&self.from))?;
         }
         out.write_str(&clause("WHERE", &self.filter))?;
-        out.write_str(&clause_of("GROUP BY", &self.group))?;
+        match &self.grouping {
+            None => out.write_str(&clause_of("GROUP BY", &self.group))?,
+            Some(Grouping::Rollup) => write!(out, " GROUP BY ROLLUP ({})", list(&self.group))?,
+            Some(Grouping::Cube) => write!(out, " GROUP BY CUBE ({})", list(&self.group))?,
+            Some(Grouping::Sets(sets)) => {
+                let mut groups = Vec::new();
+                for set in sets {
+                    let keys = set
+                        .iter()
+                        .map(|&i| self.group.get(i).ok_or(std::fmt::Error))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    groups.push(format!("({})", list(&keys)));
+                }
+                write!(out, " GROUP BY GROUPING SETS ({})", list(&groups))?;
+            }
+        }
         out.write_str(&clause("HAVING", &self.having))?;
         let windows = self.windows.iter().map(|(name, spec)| format!("{name} AS {spec}")).collect::<Vec<_>>();
         out.write_str(&clause_of("WINDOW", &windows))
@@ -777,7 +799,10 @@ impl Call {
 impl Display for Call {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         let mut args = if self.star { "*".to_string() } else { list(&self.named_args()) };
-        args += &clause_of("ORDER BY", &self.order);
+        let within = self.name.text == "percentile_disc" && !self.order.is_empty();
+        if !within {
+            args += &clause_of("ORDER BY", &self.order);
+        }
         // Behind a schema, no word has a grammar of its own.
         match self.name.schema.as_ref().map_or(&self.name.text[..], |_| "") {
             // These have no parentheses in SQL.
@@ -785,6 +810,9 @@ impl Display for Call {
             word if is_special(word) => write!(out, "\"{word}\"({}{args})", when(self.distinct, "DISTINCT ")),
             _ => write!(out, "{}({}{args})", self.name, when(self.distinct, "DISTINCT ")),
         }?;
+        if within {
+            write!(out, " WITHIN GROUP (ORDER BY {})", list(&self.order))?;
+        }
         self.filter.iter().try_for_each(|filter| write!(out, " FILTER (WHERE {filter})"))?;
         if let Some(ignore) = self.ignore_nulls {
             out.write_str(if ignore { " IGNORE NULLS" } else { " RESPECT NULLS" })?;

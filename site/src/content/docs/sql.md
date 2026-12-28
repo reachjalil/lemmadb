@@ -8,11 +8,11 @@ order: 3
 LemmaDB has a part of the SQL of PostgreSQL 19. What it has should give the same rows, and the same errors with the same words. What it doesn't have is refused, nearly always by its name and with the error code `0A000`:
 
 ```console run
-$ lemmadb try -c "WITH gone AS (DELETE FROM city) SELECT 1"
+$ lemmadb try -c "SELECT * FROM city TABLESAMPLE SYSTEM(1)"
 This is a new database. LemmaDB is a research preview, so don't keep data in it that matters.
-ERROR:  INSERT, UPDATE or DELETE in WITH is not supported by LemmaDB yet
-LINE 1: WITH gone AS (DELETE FROM city) SELECT 1
-                      ^
+ERROR:  TABLESAMPLE is not supported by LemmaDB yet
+LINE 1: SELECT * FROM city TABLESAMPLE SYSTEM(1)
+                           ^
 ```
 
 So if a statement runs, you can expect PostgreSQL's answer, apart from [the differences at the end](#differences-from-postgresql). To keep that so, the folder [`tests/sql`](https://github.com/reachjalil/lemmadb/tree/main/tests/sql) has {{scripts compared}} scripts with what a real PostgreSQL answered. If you find a difference that isn't on this page, it is a mistake, and [we want to hear of it](/docs/contributing).
@@ -205,6 +205,17 @@ A column with `GENERATED ALWAYS AS IDENTITY` takes no number of yours, unless `O
 `TRUNCATE city, country` empties both tables at once, and it does so for tables of any size. The numbers of their columns go on, or start over if `RESTART IDENTITY` stands behind the names.
 
 ## Queries
+
+Use `GROUP BY ROLLUP(a,b)` for subtotals and a grand total, `CUBE(a,b)` for every combination
+or `GROUPING SETS ((a),(b),())` for an explicit list. Each query accepts one such clause.
+A cube has at most 12 keys and an explicit list has at most 4,096 sets. For a discrete median,
+use `percentile_disc(0.5) WITHIN GROUP (ORDER BY price)` with one literal fraction and one key.
+
+`UPDATE … FROM` and `DELETE … USING` accept one additional table. Each target row changes once.
+Make the match unique when the source provides values. Only target columns can be returned.
+A single `INSERT`, `UPDATE` or `DELETE` with `RETURNING` can supply a `WITH` query.
+The outer `SELECT` can read those rows, with no other tables or subqueries.
+An outer `LIMIT` leaves the number of changed rows alone.
 
 ```sql run
 SELECT DISTINCT country FROM city WHERE people > 0
@@ -982,13 +993,11 @@ Each of these is refused by name:
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE id > 1)` | `CASE WHEN id > 1 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
-| `WITH gone AS (DELETE FROM city RETURNING *) SELECT * FROM gone` | The `DELETE` by itself, and then what its `RETURNING` gave as values. The same goes for `INSERT` and `UPDATE` |
 | `SELECT (WITH a AS (SELECT c.people) SELECT * FROM a) FROM city c` | `SELECT (SELECT * FROM (SELECT c.people) AS a) FROM city c`. A query of a `WITH` can't use a column of a query around it |
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city JOIN country ON city.country = country.code FOR UPDATE` | Lock rows of [one table](#row-locks) at a time |
 | `LOCK TABLE city` | `SELECT pg_advisory_xact_lock(1)`, at the beginning of each transaction that needs the table for itself. This [lock](#advisory-locks) lasts until the transaction ends, and only stops those that ask for the same number |
-| `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)`. The same goes for `DELETE FROM city USING country` |
 | `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
 | `SELECT ctid FROM city` | The primary key. `tableoid`, `xmin` and their like are missing too |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |

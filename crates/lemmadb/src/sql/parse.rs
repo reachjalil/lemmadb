@@ -570,6 +570,35 @@ impl Parser<'_> {
         );
         match first {
             Some("with") => {
+                let start = self.next;
+                self.expect("with")?;
+                if self.is_name(Class::Name) && !self.is("recursive") {
+                    let name = self.name()?;
+                    if self.is("as ( delete|as ( update|as ( insert") {
+                        self.expect("as (")?;
+                        let change = self.statement()?;
+                        self.expect(")")?;
+                        if !self.is("select") {
+                            return self.refuse("another statement after a change in WITH");
+                        }
+                        let mut select = self.whole_query()?;
+                        // An ordinary table read here would see the change instead of the statement snapshot.
+                        let mut nested = false;
+                        select.each(&mut |part| {
+                            if let Part::Expr(expr) = part {
+                                nested |= matches!(
+                                    expr.node,
+                                    Node::Query(_) | Node::Exists(_) | Node::InQuery(..) | Node::ArrayQuery(_)
+                                );
+                            }
+                        });
+                        if nested {
+                            return self.refuse("subqueries after a change in WITH");
+                        }
+                        return Ok(Statement::Returning(name, Box::new(change), select));
+                    }
+                }
+                self.next = start;
                 let (at, with) = (self.at(), self.with()?);
                 if self.is("insert|update|delete|merge") {
                     return Ok(Statement::With(with, Box::new(self.statement()?)));
@@ -1972,7 +2001,8 @@ impl Parser<'_> {
         }
         let from = if self.eat("from") { self.from()? } else { Vec::new() };
         let filter = self.optional("where")?;
-        let group = if self.begins("group by")? { self.list(Self::group)? } else { Vec::new() };
+        let mut grouping = None;
+        let group = if self.begins("group by")? { self.grouping(&mut grouping)? } else { Vec::new() };
         let having = self.optional("having")?;
         let windows = if self.eat("window") {
             self.list(|parser| {
@@ -1984,7 +2014,7 @@ impl Parser<'_> {
             Vec::new()
         };
         let distinct = is_distinct && distinct_on.is_empty();
-        Ok(Select { distinct, distinct_on, items, from, filter, group, having, windows, ..Select::default() })
+        Ok(Select { distinct, distinct_on, items, from, filter, group, grouping, having, windows, ..Select::default() })
     }
 
     fn item(&mut self) -> Parsed<Item> {
@@ -2155,6 +2185,42 @@ impl Parser<'_> {
         }
         self.next = start + 1;
         Err(self.unexpected())
+    }
+
+    fn grouping(&mut self, grouping: &mut Option<Grouping>) -> Parsed<Vec<Expr>> {
+        if self.eat("( )") {
+            *grouping = Some(Grouping::Sets(vec![vec![]]));
+            return Ok(Vec::new());
+        }
+        if self.is("rollup (|cube (") {
+            *grouping = Some(if self.eat("rollup") {
+                Grouping::Rollup
+            } else {
+                self.expect("cube")?;
+                Grouping::Cube
+            });
+            return self.tuple(Self::group);
+        }
+        if !self.eat("grouping sets") {
+            return self.list(Self::group);
+        }
+        let mut keys = Vec::new();
+        let mut positions = std::collections::HashMap::new();
+        let sets = self.tuple(|parser| {
+            if parser.eat("( )") {
+                return Ok(Vec::new());
+            }
+            parser.tuple(|parser| {
+                let expr = parser.group()?;
+                let index = positions.entry(expr.to_string()).or_insert_with(|| {
+                    keys.push(expr);
+                    keys.len() - 1
+                });
+                Ok(*index)
+            })
+        })?;
+        *grouping = Some(Grouping::Sets(sets));
+        Ok(keys)
     }
 
     fn group(&mut self) -> Parsed<Expr> {
@@ -2414,15 +2480,17 @@ impl Parser<'_> {
         let alias = if self.is("set") { None } else { self.alias()? };
         self.expect("set")?;
         let set = self.assignments()?;
-        self.without("from")?;
-        Ok(Update { table, alias, set, filter: self.optional("where")?, returning: self.returning()? })
+        let joined = if self.eat("from") { Some((self.table()?, self.alias()?)) } else { None };
+        self.without(",|join")?;
+        Ok(Update { table, alias, joined, set, filter: self.optional("where")?, returning: self.returning()? })
     }
 
     fn delete(&mut self) -> Parsed<Delete> {
         self.expect("delete from")?;
         let (table, alias) = (self.table()?, self.alias()?);
-        self.without("using")?;
-        Ok(Delete { table, alias, filter: self.optional("where")?, returning: self.returning()? })
+        let joined = if self.eat("using") { Some((self.table()?, self.alias()?)) } else { None };
+        self.without(",|join")?;
+        Ok(Delete { table, alias, joined, filter: self.optional("where")?, returning: self.returning()? })
     }
 
     fn returning(&mut self) -> Parsed<Vec<Item>> {
@@ -3134,7 +3202,25 @@ impl Parser<'_> {
         }
         self.without("for|from|similar")?;
         self.expect(")")?;
-        self.without("within group")?;
+        self.call_suffix(at, call)
+    }
+
+    fn call_suffix(&mut self, at: usize, mut call: Box<Call>) -> Parsed<Expr> {
+        if call.name.text == "percentile_disc" && self.is("within group") {
+            if !call.is_plain() {
+                return self.refuse("DISTINCT or ORDER BY before WITHIN GROUP");
+            }
+            self.expect("within group ( order by")?;
+            call.order = self.list(Self::order)?;
+            self.expect(")")?;
+        } else {
+            self.without("within group")?;
+            if call.name.text == "percentile_disc" {
+                return Err(Box::new(
+                    Error::new("42809", "WITHIN GROUP is required for ordered-set aggregate percentile_disc").at(at),
+                ));
+            }
+        }
         // In FROM, a call can have this word as another name.
         if self.eat("filter ( where") {
             call.filter = Some(self.expr()?);

@@ -6,6 +6,13 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- A write can join one source table or supply returned rows to a single `WITH` query.
+  The Rust `Update` and `Delete` structures have a new `joined` field.
+
+- `GROUP BY` accepts a single `ROLLUP`, `CUBE` or list of `GROUPING SETS`, including
+  empty groups. `percentile_disc` accepts one literal fraction and one ordering key.
+  The Rust `Select` structure has a new optional `grouping` field.
+
 - Domains support casts, columns, defaults, `NOT NULL` and checks. Adding a domain check
   validates existing rows. Result metadata uses the base type. The Rust error details
   in `Names` now include an optional domain name.

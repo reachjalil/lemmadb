@@ -94,6 +94,7 @@ impl Sub {
             || select.offset.is_some()
             || select.having.is_some()
             || !select.group.is_empty()
+            || select.grouping.is_some()
             || !select.order.is_empty()
             || !select.distinct_on.is_empty()
             || self.is_random

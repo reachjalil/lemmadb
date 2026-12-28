@@ -1,0 +1,79 @@
+CREATE TABLE stock (id int PRIMARY KEY, qty int);
+CREATE TABLE restock (id int, delta int);
+INSERT INTO stock VALUES (1,10),(2,20),(3,0);
+INSERT INTO restock VALUES (1,3),(1,3),(2,-1),(NULL,10);
+UPDATE stock s SET qty=s.qty+r.delta FROM restock r WHERE s.id=r.id;
+SELECT * FROM stock ORDER BY id;
+ id | qty 
+----+-----
+  1 |  13
+  2 |  19
+  3 |   0
+(3 rows)
+
+UPDATE stock a SET qty=b.qty FROM stock b WHERE a.id=b.id+1;
+SELECT * FROM stock ORDER BY id;
+ id | qty 
+----+-----
+  1 |  13
+  2 |  13
+  3 |  19
+(3 rows)
+
+BEGIN;
+DELETE FROM stock s USING restock r WHERE s.id=r.id AND r.delta<0 RETURNING s.*;
+ id | qty 
+----+-----
+  2 |  13
+(1 row)
+
+SELECT * FROM stock ORDER BY id;
+ id | qty 
+----+-----
+  1 |  13
+  3 |  19
+(2 rows)
+
+ROLLBACK;
+DELETE FROM stock a USING stock b WHERE a.id=b.id AND b.qty=13;
+SELECT * FROM stock ORDER BY id;
+ id | qty 
+----+-----
+  3 |  19
+(1 row)
+
+DROP TABLE stock, restock;
+CREATE TABLE queue (id int PRIMARY KEY, priority int);
+INSERT INTO queue VALUES (3,7),(1,7),(2,4);
+WITH moved AS (UPDATE queue SET priority=9 WHERE priority=7 RETURNING *) SELECT id,priority FROM moved ORDER BY id;
+ id | priority 
+----+----------
+  1 |        9
+  3 |        9
+(2 rows)
+
+WITH taken AS (DELETE FROM queue WHERE priority=9 RETURNING *) SELECT * FROM taken ORDER BY id LIMIT 1;
+ id | priority 
+----+----------
+  1 |        9
+(1 row)
+
+SELECT * FROM queue;
+ id | priority 
+----+----------
+  2 |        4
+(1 row)
+
+WITH taken AS (DELETE FROM queue RETURNING id) SELECT count(*) FROM taken;
+ count 
+-------
+     1
+(1 row)
+
+WITH taken AS (DELETE FROM queue RETURNING id) SELECT count(*) FROM taken;
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE queue;

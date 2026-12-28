@@ -1,0 +1,13 @@
+CREATE TABLE sales (shop text, product int, price int);
+INSERT INTO sales VALUES ('a',1,8),('b',1,5),('b',2,4),('b',2,NULL),(NULL,1,6);
+SELECT shop,product,count(*),sum(price) FROM sales GROUP BY ROLLUP(shop,product) ORDER BY 1,2,3,4;
+SELECT shop,product,count(*) FROM sales GROUP BY CUBE(shop,product) ORDER BY 1,2,3;
+SELECT shop,product,count(*) FROM sales GROUP BY GROUPING SETS ((shop),(product),(),(shop)) ORDER BY 1,2,3;
+SELECT shop,count(*) FROM sales WHERE false GROUP BY ROLLUP(shop);
+SELECT count(*) FROM sales WHERE false GROUP BY ();
+SELECT shop, percentile_disc(0.5) WITHIN GROUP (ORDER BY price) FROM sales GROUP BY shop ORDER BY 1;
+SELECT percentile_disc(0) WITHIN GROUP (ORDER BY price DESC), percentile_disc(1) WITHIN GROUP (ORDER BY price) FROM sales;
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY price) FILTER (WHERE shop='b') FROM sales;
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY price) FROM sales WHERE false;
+SELECT percentile_disc(1.1) WITHIN GROUP (ORDER BY price) FROM sales;
+DROP TABLE sales;

@@ -370,6 +370,12 @@ INSERT INTO t SELECT a FROM u ON CONFLICT (a, b) DO UPDATE SET a = excluded.a, b
 SELECT make_interval(1, mins => a + 2, \"Secs\" => 1.5)
 UPDATE t AS x SET a = a + 1, b = DEFAULT WHERE x.b IS NULL RETURNING a
 DELETE FROM t AS x WHERE a = $1 RETURNING *
+DELETE FROM t USING u
+UPDATE t SET a = 1 FROM u
+WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x
+SELECT a, count(*) FROM t GROUP BY ROLLUP (a)
+SELECT a, count(*) FROM t GROUP BY GROUPING SETS ((a), ())
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY a) FROM t
 SELECT * FROM json_to_record($1) AS r (a integer, \"B\" character varying(3)[]), f() AS (c numeric(5,1))
 EXPLAIN SELECT DISTINCT a, count(*), sum(DISTINCT b) AS s FROM t AS x JOIN u ON x.a = u.a LEFT JOIN v ON true CROSS JOIN generate_series(1, 3) AS i WHERE a = 1 GROUP BY a, b HAVING count(*) > 1 ORDER BY a DESC NULLS LAST, 2 NULLS FIRST LIMIT 1 OFFSET 2
 SELECT DISTINCT ON (a, b + 1) c FROM t ORDER BY b + 1 DESC, a, c
@@ -524,7 +530,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("ALTER INDEX i SET (fillfactor = 70)", 14, "ALTER INDEX with anything but RENAME TO"),
         ("ALTER SEQUENCE s SET LOGGED", 17, "SET"),
         ("CREATE TABLE t (a int GENERATED ALWAYS AS IDENTITY (OWNED BY t.a))", 52, "another owner of an identity"),
-        ("WITH x AS (DELETE FROM t) SELECT 1", 11, "INSERT, UPDATE or DELETE in WITH"),
         ("WITH x AS (SELECT 1) MERGE INTO t USING u ON true", 21, "MERGE"),
         ("WITH RECURSIVE x AS (SELECT 1) SEARCH DEPTH FIRST BY a SET b SELECT 1", 31, "SEARCH"),
         ("WITH RECURSIVE x AS (SELECT 1) CYCLE a SET b USING c SELECT 1", 31, "CYCLE"),
@@ -555,8 +560,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
         ("SELECT (a[1]).*", 14, "all fields of a value"),
         ("SELECT a OPERATOR(mine.=) b", 9, "OPERATOR"),
-        ("DELETE FROM t USING u", 14, "USING"),
-        ("UPDATE t SET a = 1 FROM u", 19, "FROM"),
         ("CREATE TABLE t (a int REFERENCES u DEFERRABLE)", 35, "DEFERRABLE"),
         ("CREATE TABLE t (a timetz(3))", 18, "the type timetz"),
         ("CREATE TABLE t (a time(3) with time zone)", 26, "a time with a time zone"),
@@ -986,6 +989,7 @@ impl Random {
             from,
             filter: self.maybe(|random| random.expr(5)),
             group: self.some(0, |random| random.expr(2)),
+            grouping: None,
             having: self.maybe(|random| random.expr(2)),
             windows: Vec::new(),
             order: self.some(0, |random| random.order(2)),
@@ -1098,8 +1102,15 @@ impl Random {
         }
         match self.below(4) {
             0 => Statement::Insert(self.insert()),
-            1 => Statement::Update(Update { table, alias, set: self.some(1, Random::assign), filter, returning }),
-            2 => Statement::Delete(Delete { table, alias, filter, returning }),
+            1 => Statement::Update(Update {
+                table,
+                alias,
+                joined: None,
+                set: self.some(1, Random::assign),
+                filter,
+                returning,
+            }),
+            2 => Statement::Delete(Delete { table, alias, joined: None, filter, returning }),
             _ => Statement::Select(Box::new(self.select())),
         }
     }
