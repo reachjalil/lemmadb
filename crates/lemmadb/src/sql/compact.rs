@@ -172,6 +172,10 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         }
         // The first row is the table's own, and then the indexes come in the order in which they were just made.
         for (at, (_, row)) in rows_of(old, xid, name).into_iter().enumerate() {
+            if text_at(&row, 0) == "before-row" {
+                copy.put(SCHEMA, row)?;
+                continue;
+            }
             let [kind, name, parent, _, sql] = <[Value; 5]>::try_from(row).map_err(|_| internal("an odd row"))?;
             let number = if at == 0 { number } else { at - 1 };
             copy.put(SCHEMA, vec![kind, name, parent, Value::Int(number as i64), sql])?;

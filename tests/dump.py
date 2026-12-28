@@ -111,6 +111,27 @@ def round_trip(program, args):
                 same(expected, answers(target))
 
 
+def stored_expressions(program, args):
+    psql = postgres_program("psql", args.bin)
+    with LemmaDB(program) as source, LemmaDB(program) as copy, Postgres(args.bin) as pg:
+        load(psql, source, """
+            CREATE TYPE phase AS ENUM ('started','done');
+            CREATE FUNCTION twice(int) RETURNS int LANGUAGE sql AS 'SELECT $1*2';
+            CREATE TABLE counter (n int PRIMARY KEY);
+            CREATE FUNCTION advance() RETURNS trigger LANGUAGE plpgsql AS
+              $$ BEGIN NEW.n := NEW.n + 1; RETURN NEW; END $$;
+            CREATE TRIGGER advance BEFORE INSERT ON counter FOR EACH ROW EXECUTE FUNCTION advance();
+            INSERT INTO counter VALUES (1);
+            VACUUM;
+        """)
+        sql, _ = dump(program, source.data)
+        for target in (copy, pg):
+            load(psql, target, sql)
+            query = "INSERT INTO counter VALUES (3); SELECT n, twice(n), enum_last(NULL::phase) FROM counter ORDER BY n;"
+            said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
+            assert ok and said.strip().splitlines() == ["2|4|done", "4|8|done"], said
+
+
 def damaged(program):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -162,6 +183,7 @@ if __name__ == "__main__":
     binary = lemmadb_program(options.program)
     damaged(binary)
     round_trip(binary, options)
+    stored_expressions(binary, options)
     if options.large:
         large(binary, options.bin)
     print("Both databases read the dump and the second dump matches byte for byte")

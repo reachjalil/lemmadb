@@ -57,6 +57,7 @@ mod subquery;
 mod sums;
 mod system;
 mod text;
+mod triggers;
 pub mod types;
 mod view;
 mod window;

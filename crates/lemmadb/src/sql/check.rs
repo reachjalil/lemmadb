@@ -108,7 +108,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::enums::definition(row)?;
             continue;
         }
-        if !matches!(text_at(row, 0), "table" | "index") {
+        if !matches!(text_at(row, 0), "table" | "index" | "before-row") {
             return Err(unknown(name));
         }
     }
@@ -121,7 +121,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             return Err(misfit(&format!("\"{name}\" has other columns or indexes than its definition")));
         };
         named += own.len();
-        has_nameless |= own.len() <= shape.indexes.len();
+        has_nameless |= own.iter().filter(|(_, row)| text_at(row, 0) == "index").count() < shape.indexes.len();
     }
     if named < rows.len() {
         return Err(misfit("there is an index without a table"));
@@ -149,6 +149,11 @@ fn has_right_kinds(row: &[Value]) -> bool {
 /// Whether the engine has what these rows of the catalog say, the table's own first
 fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     let Some(((_, own), indexes)) = rows.split_first() else { return false };
+    let n = indexes.partition_point(|(_, row)| text_at(row, 0) == "index");
+    let (indexes, triggers) = indexes.split_at(n);
+    if triggers.iter().any(|(_, row)| text_at(row, 0) != "before-row") {
+        return false;
+    }
     let is_next = |(at, (_, row)): (usize, &(u64, Row))| text_at(row, 0) == "index" && number_at(row, 3) == at;
     if text_at(own, 1) != name || indexes.len() > shape.indexes.len() || !indexes.iter().enumerate().all(is_next) {
         return false;

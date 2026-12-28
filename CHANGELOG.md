@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- A `BEFORE` row trigger can assign one column of `NEW` on insert or update. Dumps restore triggers
+  after the data so an imported row keeps the value it had when exported.
+
 - Create, replace and drop scalar SQL functions and simple PL/pgSQL return blocks.
   A block can raise an exception or catch division by zero. Function bodies cannot modify data.
 

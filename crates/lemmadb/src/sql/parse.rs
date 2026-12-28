@@ -526,6 +526,21 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
+        if self.eat("alter table") {
+            let start = self.next - 2;
+            if let Ok(table) = self.table()
+                && self.is("disable trigger|enable trigger")
+                && !self.is("disable trigger all|enable trigger all|disable trigger user|enable trigger user")
+            {
+                let enabled = self.eat("enable");
+                if !enabled {
+                    self.expect("disable")?;
+                }
+                self.expect("trigger")?;
+                return Ok(Statement::ChangeTrigger(table, self.name()?, Some(enabled)));
+            }
+            self.next = start;
+        }
         if self.eat("do") {
             return self.notice();
         }
@@ -943,6 +958,34 @@ impl Parser<'_> {
 
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
+        if self.eat("trigger") {
+            let name = self.name()?;
+            if !self.eat("before") {
+                return self.refuse("a trigger other than BEFORE");
+            }
+            let (mut insert, mut update) = (false, false);
+            loop {
+                if !insert && self.eat("insert") {
+                    insert = true;
+                } else if !update && self.eat("update") {
+                    update = true;
+                } else {
+                    return self.refuse("this trigger event");
+                }
+                if !self.eat("or") {
+                    break;
+                }
+            }
+            self.expect("on")?;
+            let table = self.table()?;
+            if !self.eat("for each row|for row") {
+                return self.refuse("a statement trigger");
+            }
+            self.expect("execute function|procedure")?;
+            let function = self.table()?;
+            self.expect("( )")?;
+            return Ok(Statement::Trigger(table, super::triggers::Trigger { name, function, insert, update }));
+        }
         if self.is("function|or replace function") {
             let replace = self.eat("or replace");
             self.expect("function")?;
@@ -1061,6 +1104,11 @@ impl Parser<'_> {
     }
 
     fn drop_objects(&mut self) -> Parsed<Statement> {
+        if self.eat("drop trigger") {
+            let name = self.name()?;
+            self.expect("on")?;
+            return Ok(Statement::ChangeTrigger(self.table()?, name, None));
+        }
         if self.eat("drop function") {
             let name = self.table()?;
             let types = if self.eat("( )") { vec![] } else { self.tuple(Self::kind)? };
@@ -3099,18 +3147,22 @@ impl Parser<'_> {
             }
         }
         self.expect("returns")?;
-        self.without("trigger|setof")?;
-        let result = self.kind()?;
+        self.without("setof")?;
+        let trigger = self.eat("trigger");
+        let result = if trigger { Type::Void } else { self.kind()? };
         self.expect("language")?;
         let pl = self.eat("plpgsql");
         if !pl && !self.eat("sql") {
             return self.refuse("this function language");
         }
+        if trigger && (!pl || !params.is_empty()) {
+            return self.refuse("this trigger function signature");
+        }
         let immutable = self.eat("immutable");
         self.expect("as")?;
         let body = self.string_literal()?;
         Ok(Statement::Function(
-            Box::new(super::routines::Routine { name, params, result, pl, immutable, body }),
+            Box::new(super::routines::Routine { name, params, result, pl, immutable, body, trigger }),
             replace,
         ))
     }
@@ -3201,4 +3253,18 @@ impl Parser<'_> {
         inner.end_body()?;
         Ok(Statement::Notice(message))
     }
+}
+
+pub(super) fn trigger_body(routine: &super::routines::Routine) -> Result<(Name, Expr), Error> {
+    let mut parser = Parser::new(&routine.body);
+    let mut read = || -> Parsed<(Name, Expr)> {
+        parser.expect("begin new .")?;
+        let name = parser.name()?;
+        parser.expect(":=|=")?;
+        let value = parser.scalar(routine)?;
+        parser.expect("; return new ; end")?;
+        parser.end_body()?;
+        Ok((name, value))
+    };
+    read().map_err(|error| *error)
 }

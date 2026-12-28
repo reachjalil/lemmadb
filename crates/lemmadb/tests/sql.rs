@@ -3406,3 +3406,25 @@ fn scalar_functions_survive_restart_and_reject_statement_bodies() {
     run(&mut me, "DROP FUNCTION triple(int)");
     assert!(error(&mut me, "SELECT triple(1)").starts_with("42883 "));
 }
+
+#[test]
+fn triggers_survive_restart_and_protect_the_function() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE counts(id int PRIMARY KEY, n int)");
+    run(
+        &mut me,
+        "CREATE FUNCTION advance() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.n := NEW.n + 1; RETURN NEW; END'",
+    );
+    run(&mut me, "CREATE TRIGGER first BEFORE INSERT OR UPDATE ON counts FOR EACH ROW EXECUTE FUNCTION advance()");
+    assert!(error(&mut me, "DROP FUNCTION advance()").starts_with("2BP01 "));
+    run(&mut me, "INSERT INTO counts VALUES (1,10)");
+    run(&mut me, "ALTER TABLE counts DISABLE TRIGGER first");
+    run(&mut me, "VACUUM");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut me = db.connect();
+    assert_eq!(rows(&mut me, "UPDATE counts SET n=n RETURNING n"), "11");
+    run(&mut me, "ALTER TABLE counts ENABLE TRIGGER first");
+    assert_eq!(rows(&mut me, "UPDATE counts SET n=n RETURNING n"), "12");
+    run(&mut me, "DROP TABLE counts; DROP FUNCTION advance()");
+}

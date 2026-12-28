@@ -90,6 +90,13 @@ Use one signature per name. Arguments can have names or positions. Bodies cannot
 tables, change rows, call other user functions or change session state. Definitions are in `lemma_schema`.
 Use `DROP FUNCTION triple(int)` to remove the function.
 
+### Row triggers
+
+A `BEFORE INSERT` or `BEFORE UPDATE` trigger can assign one column of `NEW` and return the changed row.
+The expression can use the proposed values. LemmaDB runs the triggers in name order before checking constraints.
+Use `ALTER TABLE ... DISABLE TRIGGER name` or `ENABLE TRIGGER name` to change one.
+Statement triggers, `AFTER` triggers and access to `OLD` are unsupported.
+
 ### Enum expressions
 
 Use `CREATE TYPE mood AS ENUM ('low', 'high')` to compare literals in declaration order.
@@ -1001,7 +1008,7 @@ Each of these is refused by name:
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and `SET CONSTRAINTS` or a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no triggers, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no statement triggers, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

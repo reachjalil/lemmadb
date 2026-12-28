@@ -213,6 +213,7 @@ pub enum Ready<'q> {
 struct Rules {
     table: Arc<Table>,
     checks: Vec<Exp>,
+    before: Vec<super::triggers::Before>,
 }
 
 /// Columns that a statement gives a value to, and what they get, in the order in which PostgreSQL works that out
@@ -538,6 +539,17 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
+    /// Serialize trigger definitions with changes to the functions they depend on.
+    pub fn guard_triggers(&mut self) -> Result<(), Error> {
+        self.transaction.claims = true;
+        while self.turn.claim(self.transaction.xid, super::catalog::SCHEMA, true, &self.limits, &mut self.since)? {}
+        self.since = None;
+        if self.turn.changed_after(self.transaction.sees) {
+            return Err(failure(Outcome::Conflict));
+        }
+        Ok(())
+    }
+
     /// The rows of the catalog for the table with this name, once this transaction may write to it, or if it
     /// `closes` the table, once nobody else does. That holds until it ends. There are none without such a table.
     pub fn claim(&mut self, name: &str, closes: bool) -> Result<Vec<(u64, Row)>, Error> {
@@ -699,7 +711,8 @@ impl<'a> Work<'a> {
             return Err(no_relation(name));
         }
         let checks = self.bind_checks(&table, &table.checks)?;
-        Ok(Rules { table, checks })
+        let before = self.before(&table)?;
+        Ok(Rules { table, checks, before })
     }
 
     pub fn bind_checks<'c>(
@@ -1045,6 +1058,8 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::Reindex(index)) => self.reindex(index),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
+            Ready::Other(Statement::Trigger(table, trigger)) => self.trigger(table, &trigger.name, Some(trigger), None),
+            Ready::Other(Statement::ChangeTrigger(table, name, enabled)) => self.trigger(table, name, None, *enabled),
             Ready::Other(Statement::Function(create, replace)) => self.create_function(create, *replace),
             Ready::Other(Statement::DropFunction(name, types)) => self.drop_function(name, types),
             Ready::Other(Statement::Notice(message)) => {
@@ -1197,6 +1212,8 @@ impl<'a> Work<'a> {
     /// Inserts a row, or does what ON CONFLICT says, and gives the row that is there after it. `touched` has the
     /// rows that this statement has written, since it may not write one twice.
     fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
+        let mut row = row;
+        super::triggers::fire(&insert.rules.before, true, &mut row, self)?;
         insert.rules.check(&row, self)?;
         let table = &insert.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
@@ -1325,6 +1342,8 @@ impl<'a> Work<'a> {
             return Ok(None);
         }
         let Some(new) = self.merged(update, &old, row)? else { return Ok(Some(None)) };
+        let mut new = new;
+        super::triggers::fire(&insert.rules.before, false, &mut new, self)?;
         insert.rules.check(&new, self)?;
         self.check_null_keys(table, &new, Some(id))?;
         let before = self.turn.db().mark(self.transaction.xid);
@@ -1404,12 +1423,13 @@ impl<'a> Work<'a> {
                 }
                 (row, ready) = (now, None);
             }
-            let new = match ready.take() {
+            let mut new = match ready.take() {
                 Some(new) => self.numbered(change.set.iter().flatten(), new?, &row)?,
                 None => self.new_row(change, &row)?,
             };
             let before = self.turn.db().mark(xid);
             let outcome = if change.set.is_some() {
+                super::triggers::fire(&change.rules.before, false, &mut new, self)?;
                 change.rules.check(&new, self)?;
                 self.check_null_keys(table, &new, Some(id))?;
                 self.turn.update(xid, number, id, copy_row(&new))
@@ -1468,9 +1488,19 @@ impl<'a> Work<'a> {
     /// Cascades have no RETURNING rows, but follow the same checks and log accounting as direct writes.
     pub fn cascade_row(&mut self, table: &Arc<Table>, id: u64, old: &Row, new: Option<&Row>) -> Result<(), Error> {
         let xid = self.transaction.xid;
+        let mut changed;
+        let new = if let Some(row) = new
+            && !table.triggers.is_empty()
+        {
+            changed = copy_row(row);
+            super::triggers::fire(&self.before(table)?, false, &mut changed, self)?;
+            Some(&changed)
+        } else {
+            new
+        };
         if let Some(row) = new {
             let checks = self.bind_checks(table, &table.checks)?;
-            Rules { table: table.clone(), checks }.check(row, self)?;
+            Rules { table: table.clone(), checks, before: Vec::new() }.check(row, self)?;
             self.check_null_keys(table, row, Some(id))?;
         }
         loop {

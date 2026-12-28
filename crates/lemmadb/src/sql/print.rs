@@ -110,6 +110,22 @@ impl Display for Statement {
             Statement::CreateTableAs(create) => create.fmt(out),
             Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),
             Statement::CreateIndex(create) => create.fmt(out),
+            Statement::Trigger(table, trigger) => {
+                let events = match (trigger.insert, trigger.update) {
+                    (true, true) => "INSERT OR UPDATE",
+                    (true, false) => "INSERT",
+                    _ => "UPDATE",
+                };
+                write!(
+                    out,
+                    "CREATE TRIGGER {} BEFORE {events} ON {table} FOR EACH ROW EXECUTE FUNCTION {}()",
+                    trigger.name, trigger.function
+                )
+            }
+            Statement::ChangeTrigger(table, name, None) => write!(out, "DROP TRIGGER {name} ON {table}"),
+            Statement::ChangeTrigger(table, name, Some(on)) => {
+                write!(out, "ALTER TABLE {table} {} TRIGGER {name}", if *on { "ENABLE" } else { "DISABLE" })
+            }
             Statement::Function(create, replace) => {
                 let args = create
                     .params
@@ -125,7 +141,7 @@ impl Display for Statement {
                     "CREATE {}FUNCTION {}({args}) RETURNS {} LANGUAGE {}{} AS {}",
                     when(*replace, "OR REPLACE "),
                     create.name,
-                    create.result,
+                    if create.trigger { "trigger".to_string() } else { create.result.to_string() },
                     if create.pl { "plpgsql" } else { "sql" },
                     when(create.immutable, " IMMUTABLE"),
                     literal(&create.body)

@@ -108,6 +108,9 @@ fn missing() -> Error {
 
 fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
     for row in table.entries() {
+        if text_at(&row, 0) == "before-row" {
+            continue;
+        }
         let sql = text_at(&row, 4);
         if !sql.is_empty() {
             writeln!(out, "{sql};")?;
@@ -302,6 +305,18 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     }
     counters(out, &db, &all)?;
     views(out, &tables)?;
+    for table in ordinary() {
+        for (trigger, enabled) in &table.triggers {
+            writeln!(out, "{};", trigger.sql(&table.name))?;
+            if !enabled {
+                writeln!(
+                    out,
+                    "{};",
+                    Statement::ChangeTrigger(Name::known(&table.name), trigger.name.clone(), Some(false))
+                )?;
+            }
+        }
+    }
     writeln!(out, "-- End of LemmaDB dump.")?;
     out.flush()?;
     Ok(())

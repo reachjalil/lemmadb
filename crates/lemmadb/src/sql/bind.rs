@@ -2058,6 +2058,9 @@ impl<'a, 'w> Binder<'a, 'w> {
                 && self.place != "a function body"
                 && let Some((_, routine)) = self.work.routine(&call.name)?
             {
+                if routine.trigger {
+                    return Err(Error::new("0A000", "trigger functions can only be called as triggers"));
+                }
                 if is_named || call.distinct || call.star || !call.order.is_empty() || call.filter.is_some() {
                     return Err(Error::unsupported("this function call syntax").at(at));
                 }

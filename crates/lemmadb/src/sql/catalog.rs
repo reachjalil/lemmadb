@@ -73,6 +73,7 @@ pub struct Table {
     /// By name, which is the order in which PostgreSQL checks them
     pub checks: Vec<Check>,
     pub foreign: Vec<ForeignKey>,
+    pub triggers: Vec<(super::triggers::Trigger, bool)>,
     /// In the engine's order
     pub indexes: Vec<Index>,
     /// Set if this is a sequence. Then the columns are those that a query of it has.
@@ -123,7 +124,17 @@ pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Row)> {
 
 /// The order of rows of the catalog: by table, and there its own first
 fn in_order((_, one): &(u64, Row), (_, other): &(u64, Row)) -> Ordering {
-    let key = |row| (text_at(row, 2), text_at(row, 0) != "table", number_at(row, 3));
+    let key = |row| {
+        (
+            text_at(row, 2),
+            match text_at(row, 0) {
+                "table" => 0,
+                "index" => 1,
+                _ => 2,
+            },
+            number_at(row, 3),
+        )
+    };
     key(one).cmp(&key(other))
 }
 
@@ -249,7 +260,12 @@ impl Table {
         };
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
         let mut indexes = Vec::new();
+        let mut triggers = Vec::new();
         for (_, row) in &rows[1..] {
+            if text_at(row, 0) == "before-row" {
+                triggers.push(super::triggers::read(row)?);
+                continue;
+            }
             let index = text_at(row, 1);
             let key = create.keys.iter().find(|key| key.name.text == index);
             let (columns, unique) = match (key, statement(row)?) {
@@ -270,7 +286,8 @@ impl Table {
         let mut checks = create.checks;
         checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
-        Ok(Table { name, number, columns, checks, foreign: create.foreign, indexes, ..Table::default() })
+        triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
+        Ok(Table { name, number, columns, checks, foreign: create.foreign, indexes, triggers, ..Table::default() })
     }
 
     /// The rows of the catalog that `read` takes, the table's own first
@@ -323,6 +340,7 @@ impl Table {
             };
             entries.push(entry("index", &index.name, &self.name, at, text));
         }
+        entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
         entries.insert(0, own(Statement::CreateTable(create)));
         entries
     }

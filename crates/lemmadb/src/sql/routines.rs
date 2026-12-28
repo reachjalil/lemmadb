@@ -15,6 +15,7 @@ pub struct Routine {
     pub name: Name,
     pub params: Vec<(Option<Name>, Type)>,
     pub result: Type,
+    pub trigger: bool,
     pub pl: bool,
     pub immutable: bool,
     pub body: String,
@@ -123,7 +124,12 @@ impl Work<'_> {
                 return Err(Error::new("42P13", "cannot change function signature"));
             }
         }
-        create.compile(self)?;
+        if create.trigger {
+            self.guard_triggers()?;
+            super::parse::trigger_body(create)?;
+        } else {
+            create.compile(self)?;
+        }
         let key = key(&create.name.text);
         let sql = Statement::Function(Box::new(create.clone()), false).to_string();
         let row = entry("function", &key, &key, 0, Some(sql));
@@ -144,10 +150,13 @@ impl Work<'_> {
     pub fn drop_function(&mut self, name: &Name, types: &[Type]) -> Result<Answer, Error> {
         self.settle(false)?;
         self.turn.rest_on_all();
-        let Some((id, _)) = self.routine(name)?.filter(|(_, function)| function.types() == types) else {
+        let Some((id, function)) = self.routine(name)?.filter(|(_, function)| function.types() == types) else {
             let args = types.iter().map(|kind| kind.name()).collect::<Vec<_>>().join(", ");
             return Err(Error::new("42883", format!("function {name}({args}) does not exist")));
         };
+        if function.trigger {
+            self.check_trigger_users(name)?;
+        }
         self.drop_entry(id)?;
         self.tagged("DROP FUNCTION")
     }
