@@ -1,0 +1,61 @@
+SELECT '-0'::real, '-0'::float8::text, '-0'::float8 = 0 AS same;
+ float4 | text | same 
+--------+------+------
+     -0 | -0   | t
+(1 row)
+
+SELECT round('-0.4'::float8), trunc('-0.5'::float8), '-0'::float8 * 0, '-0'::real / 2;
+ round | trunc | ?column? | ?column? 
+-------+-------+----------+----------
+    -0 |    -0 |       -0 |       -0
+(1 row)
+
+SELECT '-0'::float8 IS DISTINCT FROM 0::real, '-0'::float8 < 0, '-0'::float8 BETWEEN 0 AND 1;
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ f        | f        | t
+(1 row)
+
+SELECT count(DISTINCT x), count(*) FROM (VALUES ('-0'::float8), ('0'::float8)) v(x) GROUP BY x;
+ count | count 
+-------+-------
+     1 |     2
+(1 row)
+
+SELECT count(*) FROM (SELECT '-0'::real UNION SELECT '0'::real) s;
+ count 
+-------
+     1
+(1 row)
+
+SELECT 1 WHERE '-0'::float8 IN (0,1,2);
+ ?column? 
+----------
+        1
+(1 row)
+
+SELECT id FROM (VALUES (2,'-0'::real),(1,0::real)) v(id,x) ORDER BY x,id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+CREATE TABLE readings (id float8 PRIMARY KEY, reading real UNIQUE);
+INSERT INTO readings VALUES ('-0',1);
+INSERT INTO readings VALUES (0,2) ON CONFLICT DO NOTHING;
+SELECT count(*) FROM readings WHERE id=0;
+ count 
+-------
+     1
+(1 row)
+
+UPDATE readings SET reading='-0' WHERE id='-0';
+INSERT INTO readings VALUES (2,0) ON CONFLICT DO NOTHING;
+SELECT count(*) FROM readings WHERE reading=0;
+ count 
+-------
+     1
+(1 row)
+
+DROP TABLE readings;

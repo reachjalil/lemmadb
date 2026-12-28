@@ -1191,7 +1191,7 @@ pub fn bytes_of(row: &[Value]) -> usize {
 
 /// The values of a row as a key of a hash table, where equal rows have the same. This needs the types of the values.
 pub fn same(row: &[Value], kinds: &[Type]) -> Option<Vec<u8>> {
-    if !kinds.iter().any(|kind| kind.has_twins()) {
+    if !kinds.iter().any(|kind| kind.needs_key()) {
         return encode_row(row);
     }
     encode_row(&row.iter().zip(kinds).map(|(value, kind)| kind.bare(value)).collect::<Row>())
@@ -1886,7 +1886,7 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
     // An aggregate behind this one that asks for no order has the rows in this one too.
     for (key, descending) in aggregate.order.iter().rev() {
         limits.check()?;
-        if matches!(aggregate.what, Total::Percentile(_)) && aggregate.kind.has_twins() {
+        if matches!(aggregate.what, Total::Percentile(_)) && aggregate.kind.needs_key() {
             sort(rows, |one, other| {
                 let order = aggregate.kind.compare(&one[first], &other[first]).cmp(&1);
                 if *descending { order.reverse() } else { order }
@@ -1912,7 +1912,7 @@ pub(super) fn summarize(aggregate: &Aggregate, rows: &[Row], first: usize, limit
             let rank = (fraction * known().count() as f64).ceil() as usize;
             known().nth(rank.saturating_sub(1)).map_or(Value::Null, |row| copy_value(&row[first]))
         }
-        Total::Least | Total::Greatest if aggregate.kind.has_twins() => {
+        Total::Least | Total::Greatest if aggregate.kind.needs_key() => {
             // Of 1.0 and 1.00, PostgreSQL gives the one that comes last, and of two texts the one that comes first.
             let (wins, last) = (if aggregate.what == Total::Least { 0 } else { 2 }, !aggregate.kind.is_text());
             let better = |best, next| match aggregate.kind.compare(next, best) {

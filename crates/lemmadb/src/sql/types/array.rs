@@ -154,7 +154,8 @@ impl Array {
                 Value::Flag(it) => kept.extend([FLAG, (*it).into()]),
                 Value::Int(it) => {
                     kept.push(INT);
-                    kept.extend((it ^ i64::MIN).to_be_bytes());
+                    let key = if kind.is_float() && *it == -1 { 0 } else { *it };
+                    kept.extend((key ^ i64::MIN).to_be_bytes());
                 }
                 Value::Text(text) => {
                     let part = kind.part(text);

@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Floating-point expressions and protocol results preserve negative zero. Both signs
+  still compare equal. Table columns and arrays continue to store one zero.
+
 - A write can join one source table or supply returned rows to a single `WITH` query.
   The Rust `Update` and `Delete` structures have a new `joined` field.
 

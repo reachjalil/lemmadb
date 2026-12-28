@@ -217,13 +217,21 @@ fn floats() {
     check(Type::Float4, &numbers.map(|number| (own(number), Value::Int(from_float(number)))).collect::<Vec<_>>());
 
     // The other zero and the other NaNs, which are equal to these
-    for (number, shown) in [(-0.0, "0"), (f64::from_bits(u64::MAX), "NaN"), (f64::from_bits((0x7ff0 << 48) + 1), "NaN")]
+    for (number, shown) in
+        [(-0.0, "-0"), (f64::from_bits(u64::MAX), "NaN"), (f64::from_bits((0x7ff0 << 48) + 1), "NaN")]
     {
         let value = Type::Float8.receive(&number.to_be_bytes()).unwrap();
         assert_eq!(Type::Float8.print(&value).as_deref(), Some(shown));
         assert!(same(&value, &Type::Float8.parse(shown).unwrap()));
     }
-    assert_eq!(show(Type::Float8, "-0"), show(Type::Float8, "0"));
+    for kind in [Type::Float4, Type::Float8] {
+        let negative = kind.parse("-0").unwrap();
+        let positive = kind.parse("0").unwrap();
+        assert_eq!(kind.print(&negative).as_deref(), Some("-0"));
+        assert_eq!(kind.compare(&negative, &positive), 1);
+        assert!(same(&kind.bare(&negative), &positive));
+        assert_eq!(kind.send(&negative).unwrap()[0], 0x80);
+    }
 }
 
 #[test]

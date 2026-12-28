@@ -1,12 +1,15 @@
 -- Where LemmaDB answers unlike PostgreSQL on purpose. The two .out files beside this one show what each says.
 -- What LemmaDB doesn't have at all is not here. It says so by name, with the code 0A000.
--- -0 is stored as 0. The two are equal, and LemmaDB stores equal numbers alike, so that an index finds both.
-SELECT '-0'::float8, '-0'::float8 = 0 AS same;
- float8 | same 
---------+------
-     -0 | t
+-- Table columns still keep both signs of zero under the same key.
+CREATE TABLE stored_float (n float8 PRIMARY KEY);
+INSERT INTO stored_float VALUES ('-0');
+SELECT n, n = 0 AS same FROM stored_float;
+ n  | same 
+----+------
+ -0 | t
 (1 row)
 
+DROP TABLE stored_float;
 -- PostgreSQL leaves the reading of a double to the C library, which can take one in hexadecimal.
 SELECT '0x1.8p1'::float8;
  float8 

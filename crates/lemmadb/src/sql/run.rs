@@ -32,6 +32,15 @@ use std::time::Instant;
 
 pub type Row = Vec<Value>;
 
+/// Indexes, foreign keys and old database files share a single representation for both zeros.
+pub(super) fn stored_zeros(table: &Table, row: &mut [Value]) {
+    for (column, value) in table.columns.iter().zip(row) {
+        if column.kind.is_float() && matches!(value, Value::Int(-1)) {
+            *value = Value::Int(0);
+        }
+    }
+}
+
 /// Sorts a list as its own `sort_by` does. The compiler makes that one anew for each type and each order, 5 to 20 kB
 /// every time. Here it sorts places, so that it is there once.
 pub fn sort<T>(list: &mut Vec<T>, order: impl Fn(&T, &T) -> Ordering) {
@@ -1271,6 +1280,7 @@ impl<'a> Work<'a> {
     fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
         let mut row = row;
         super::triggers::fire(&insert.rules.before, true, &mut row, self)?;
+        stored_zeros(&insert.rules.table, &mut row);
         insert.rules.check(&row, self)?;
         let table = &insert.rules.table;
         let (xid, number) = (self.transaction.xid, table.number);
@@ -1401,6 +1411,7 @@ impl<'a> Work<'a> {
         let Some(new) = self.merged(update, &old, row)? else { return Ok(Some(None)) };
         let mut new = new;
         super::triggers::fire(&insert.rules.before, false, &mut new, self)?;
+        stored_zeros(&insert.rules.table, &mut new);
         insert.rules.check(&new, self)?;
         self.check_null_keys(table, &new, Some(id))?;
         let before = self.turn.db().mark(self.transaction.xid);
@@ -1513,6 +1524,7 @@ impl<'a> Work<'a> {
             let before = self.turn.db().mark(xid);
             let outcome = if change.set.is_some() {
                 super::triggers::fire(&change.rules.before, false, &mut new, self)?;
+                stored_zeros(&change.rules.table, &mut new);
                 change.rules.check(&new, self)?;
                 self.check_null_keys(table, &new, Some(id))?;
                 self.turn.update(xid, number, id, copy_row(&new))
@@ -1573,10 +1585,11 @@ impl<'a> Work<'a> {
         let xid = self.transaction.xid;
         let mut changed;
         let new = if let Some(row) = new
-            && !table.triggers.is_empty()
+            && (!table.triggers.is_empty() || table.columns.iter().any(|column| column.kind.is_float()))
         {
             changed = copy_row(row);
             super::triggers::fire(&self.before(table)?, false, &mut changed, self)?;
+            stored_zeros(table, &mut changed);
             Some(&changed)
         } else {
             new

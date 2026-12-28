@@ -623,7 +623,7 @@ impl Running {
                 let wins = if total.what == Total::Least { 0 } else { 2 };
                 let better = |best: &Value| {
                     let order = total.kind.compare(&value, best);
-                    is_null(best) || order == wins || order == 1 && total.kind.has_twins() && !total.kind.is_text()
+                    is_null(best) || order == wins || order == 1 && total.kind.needs_key() && !total.kind.is_text()
                 };
                 if self.result.as_ref().is_none_or(better) {
                     self.result = Some(value);

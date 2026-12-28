@@ -58,13 +58,11 @@ pub fn whole(number: f64) -> Option<i64> {
 }
 
 /// A number whose order among integers is the order of the numbers, as PostgreSQL sorts them: NaN is equal to itself
-/// and greater than all else. -0 becomes 0, since the two are equal and equal values have to be kept alike.
+/// and greater than all else. Negative zero sorts immediately before zero in this encoding.
+/// Expressions preserve its sign. Keys and stored rows use the same zero for both.
 pub fn from_float(number: f64) -> i64 {
     if number.is_nan() {
         return 0x7ff8 << 48;
-    }
-    if number == 0.0 {
-        return 0;
     }
     // After the sign, a number of a greater size has greater bits. Below 0 the order has to be the other way round.
     let bits = number.to_bits() as i64;

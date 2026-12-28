@@ -544,7 +544,8 @@ impl Work<'_> {
         let mut rows = Vec::new();
         for row in self.rows(old) {
             self.limits.check()?;
-            let new = fills.iter().map(|fill| fill.eval(&row, self)).collect::<Result<Row, _>>()?;
+            let mut new = fills.iter().map(|fill| fill.eval(&row, self)).collect::<Result<Row, _>>()?;
+            super::run::stored_zeros(table, &mut new);
             if !keys_first {
                 rules.check(&new, self)?;
             }
@@ -779,8 +780,9 @@ impl Work<'_> {
     /// Makes a table with these rows.
     fn put_new(&mut self, mut table: Table, rows: Vec<Row>) -> Result<(), Error> {
         self.make(&mut table)?;
-        for row in rows {
+        for mut row in rows {
             self.limits.check()?;
+            super::run::stored_zeros(&table, &mut row);
             self.wrote(size_in_log(&row))?;
             self.add_row(table.number, row)?;
         }

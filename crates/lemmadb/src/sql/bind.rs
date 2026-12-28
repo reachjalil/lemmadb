@@ -1600,7 +1600,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         match each(it.kind, kind) {
             // What a numeric with a scale or a char(n) is kept as is all that counts here, and so an index on it is of use.
             (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(it.exp),
-            _ if kind.has_twins() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(it, kind)?.exp]).known()),
+            _ if kind.needs_key() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(it, kind)?.exp]).known()),
             // PostgreSQL needs no cast here, so a date that is too late for one still has its place.
             (Date, TIMESTAMP | TIMESTAMPTZ) => Ok(Exp::Call(Op::Moment(kind), vec![it.exp]).known()),
             _ => Ok(self.convert(it, kind)?.exp),
@@ -2666,7 +2666,7 @@ pub fn sort_keys(entry: &Order, it: &Typed) -> Result<Vec<(Exp, bool)>, Error> {
     // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
     let nulls = entry.nulls_first.filter(|first| *first != entry.descending).map(|first| (of(Op::IsNull), first));
     // 1.0 and 1.00 tie, so that the next key decides.
-    let key = if it.kind.has_twins() { of(Op::Bare(it.kind)) } else { it.exp.clone() };
+    let key = if it.kind.needs_key() { of(Op::Bare(it.kind)) } else { it.exp.clone() };
     Ok(nulls.into_iter().chain([(key, entry.descending)]).collect())
 }
 

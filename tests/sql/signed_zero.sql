@@ -1,0 +1,15 @@
+SELECT '-0'::real, '-0'::float8::text, '-0'::float8 = 0 AS same;
+SELECT round('-0.4'::float8), trunc('-0.5'::float8), '-0'::float8 * 0, '-0'::real / 2;
+SELECT '-0'::float8 IS DISTINCT FROM 0::real, '-0'::float8 < 0, '-0'::float8 BETWEEN 0 AND 1;
+SELECT count(DISTINCT x), count(*) FROM (VALUES ('-0'::float8), ('0'::float8)) v(x) GROUP BY x;
+SELECT count(*) FROM (SELECT '-0'::real UNION SELECT '0'::real) s;
+SELECT 1 WHERE '-0'::float8 IN (0,1,2);
+SELECT id FROM (VALUES (2,'-0'::real),(1,0::real)) v(id,x) ORDER BY x,id;
+CREATE TABLE readings (id float8 PRIMARY KEY, reading real UNIQUE);
+INSERT INTO readings VALUES ('-0',1);
+INSERT INTO readings VALUES (0,2) ON CONFLICT DO NOTHING;
+SELECT count(*) FROM readings WHERE id=0;
+UPDATE readings SET reading='-0' WHERE id='-0';
+INSERT INTO readings VALUES (2,0) ON CONFLICT DO NOTHING;
+SELECT count(*) FROM readings WHERE reading=0;
+DROP TABLE readings;
