@@ -65,8 +65,8 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | | |
 |---|---|
 | **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, advisory locks, unique and multi-column indexes, primary keys, foreign keys, `CHECK`, identity columns, sequences, views, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `row_number`, `rank`, `dense_rank`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
-| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, and arrays of each of them |
-| **Isolation** | `READ COMMITTED` and `REPEATABLE READ` |
+| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, arrays of these types, `int4range`, `int8range`, `daterange`, `numrange` and `int4multirange` |
+| **Isolation** | `READ COMMITTED`, `REPEATABLE READ` and `SERIALIZABLE`. A serializable writer may need to retry after an unrelated commit |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
 | **Not yet** | Deferrable foreign keys, some window functions, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), roles and TLS |
 
@@ -74,9 +74,14 @@ Error codes and messages follow PostgreSQL 19, and what isn't supported is refus
 It is not a drop-in replacement for PostgreSQL.
 
 Run `python3 tests/corpus.py --live` to compare all 3,919 statements with PostgreSQL 19.
-The [Linux comparison with 19.0](tests/corpus19.json) matched 3,550 answers (90.58%).
-On macOS [the same code](https://github.com/reachjalil/lemmadb/blob/e57a81554d1180e9cda27f53a30dfbe196068d6a/tests/corpus19.json)
-matched one more, `cbrt(2.25)`.
+On Linux, [3,900 of 3,919 statements](tests/corpus19.json) matched PostgreSQL 19.0 (99.52%).
+On macOS, [the same code](https://github.com/reachjalil/lemmadb/tree/cac4eeb18b4fd42bece365525bbb51d0d40650f9)
+matched 3,901 (99.54%). Only the result of `cbrt(2.25)` differed between the two runs.
+
+Thirteen misses come from creating, rebuilding or dropping expression, partial or hash indexes,
+temporary tables and partitioned tables. Four calls to `version()` identify LemmaDB.
+One query reports a different owner for the system schemas.
+
 This measures those statements. It says nothing about concurrent sessions or crash recovery.
 
 For comparison, the authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
