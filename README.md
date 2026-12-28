@@ -74,7 +74,9 @@ Error codes and messages follow PostgreSQL 19, and what isn't supported is refus
 It is not a drop-in replacement for PostgreSQL.
 
 Run `python3 tests/corpus.py --live` to compare all 3,919 statements with PostgreSQL 19.
-The [comparison on macOS with 19.0](tests/corpus19.json) matched 3,551 answers (90.61%).
+The [Linux comparison with 19.0](tests/corpus19.json) matched 3,550 answers (90.58%).
+On macOS [the same code](https://github.com/reachjalil/lemmadb/blob/e57a81554d1180e9cda27f53a30dfbe196068d6a/tests/corpus19.json)
+matched one more, `cbrt(2.25)`.
 This measures those statements. It says nothing about concurrent sessions or crash recovery.
 
 For comparison, the authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose

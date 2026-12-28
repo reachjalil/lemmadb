@@ -61,7 +61,7 @@ This page is for people and for coding agents. Machines judge a change in the sa
 | the power cut, on GitHub | A confirmed commit could be lost, since something isn't flushed, or too late. `tests/power.py` names the step of the program after which that is so, and `tests/power_databases.py` does it for whole databases and their names. Both need Linux and `strace`. |
 | power-blocks, on GitHub and only by hand | The same as `tests/power.py`, but under ext4, XFS or Btrfs, on a disk that notes each write and each flush. The end of the log says for some of the wrong disks what LemmaDB found there and what there should have been. `tests/power_blocks.py` says how it goes. |
 | jepsen, on GitHub and only by hand | Clients got answers that their isolation level rules out. The log names the transactions. `tests/jepsen/README.md` says what has to hold. |
-| corpus, on GitHub | A statement that passed no longer does, or one that LemmaDB doesn't refuse gets another answer from PostgreSQL 19. `python3 tests/corpus.py float8` shows each miss of one file with both answers. If the change is right, say why in `tests/corpus.lost`. |
+| corpus, on GitHub | A statement that passed no longer does, or one that LemmaDB doesn't refuse gets another answer from PostgreSQL 19. `python3 tests/corpus.py --live float8` shows both answers. Omit `--live` for the historical 17.11 comparison. Only that check uses `tests/corpus.lost`. |
 | PostgreSQL's answers | PostgreSQL is right. If LemmaDB differs on purpose, say so in `tests/differences.sql`. |
 | a planted bug survives | No test notices that mistake. Write the test, and keep the bug. |
 | a theorem is refused | Read its goal with `engine/tools/lemmas.sh --goals CRATE`. The design may really be wrong. |

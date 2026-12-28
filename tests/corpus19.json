@@ -1,11 +1,11 @@
 {
   "counts": {
     "statements": 3919,
-    "passed": 3551,
+    "passed": 3550,
     "unsupported": 205,
     "with another SQLSTATE": 103,
-    "with another output": 60,
-    "real differences": 15
+    "with another output": 61,
+    "real differences": 16
   },
   "corpus": {
     "commit": "https://github.com/Dampish0/rattledb/tree/29d4534f16ab879559067fb2c8a058ff01ed16e8/tests/regress/sql",
@@ -19,6 +19,7 @@
     "clients/psycopg 2 5 ok ok SELECT version();",
     "clients/psycopg 20 29 ok ok SELECT t.typname,a.attname,a.atttypid::regtype::text FROM p…",
     "clients/sqlalchemy 2 7 ok ok SELECT pg_catalog.version();",
+    "session/math 38 41 ok ok SELECT cbrt(2.25);",
     "session/settings 7 10 22023 ok SET DateStyle TO 'SQL, DMY';",
     "session/settings 52 55 22023 ok SET bytea_output TO escape;",
     "types/float4 2 5 ok ok SELECT '-0'::float4 AS value;",
@@ -581,12 +582,13 @@
     },
     "session/math": {
       "statements": 117,
-      "passed": 116,
+      "passed": 115,
       "unsupported": 1,
       "with another SQLSTATE": 0,
-      "with another output": 0,
-      "which passed": "1-114 116-117",
+      "with another output": 1,
+      "which passed": "1-37 39-114 116-117",
       "missed": [
+        "38 41 ok ok SELECT cbrt(2.25);",
         "115 118 0A000 ok SELECT factorial(6);"
       ]
     },
