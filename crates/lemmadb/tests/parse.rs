@@ -984,6 +984,7 @@ impl Random {
             having: self.maybe(|random| random.expr(2)),
             windows: Vec::new(),
             order: self.some(0, |random| random.order(2)),
+            with_ties: false,
             limit: self.maybe(|random| random.expr(1)),
             offset: self.maybe(|random| random.expr(1)),
             locking: None,

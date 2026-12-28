@@ -1,0 +1,56 @@
+SELECT factorial(0), factorial(6), factorial(32), factorial(NULL);
+ factorial | factorial |              factorial               | factorial 
+-----------+-----------+--------------------------------------+-----------
+         1 |       720 | 263130836933693530167218012160000000 |          
+(1 row)
+
+SELECT factorial(-1);
+ERROR:  22003: factorial of a negative number is undefined
+SELECT factorial(32178);
+ERROR:  22003: value overflows numeric format
+SELECT length(factorial(1000)::text);
+ length 
+--------
+   2568
+(1 row)
+
+CREATE TABLE scores (id int, score int);
+INSERT INTO scores VALUES(1,2),(2,2),(3,2),(4,3),(5,NULL),(6,NULL);
+SELECT score FROM scores ORDER BY score FETCH FIRST 2 ROWS WITH TIES;
+ score 
+-------
+     2
+     2
+     2
+(3 rows)
+
+SELECT score FROM scores ORDER BY score OFFSET 1 FETCH NEXT ROW WITH TIES;
+ score 
+-------
+     2
+     2
+(2 rows)
+
+SELECT score FROM scores ORDER BY score OFFSET 4 FETCH NEXT ROW WITH TIES;
+ score 
+-------
+      
+      
+(2 rows)
+
+SELECT score FROM scores ORDER BY score FETCH FIRST 0 ROWS WITH TIES;
+ score 
+-------
+(0 rows)
+
+SELECT score FROM scores ORDER BY score,id FETCH FIRST ROW WITH TIES;
+ score 
+-------
+     2
+(1 row)
+
+SELECT score FROM scores FETCH FIRST ROW WITH TIES;
+ERROR:  42601: WITH TIES cannot be specified without ORDER BY clause
+LINE 1: SELECT score FROM scores FETCH FIRST ROW WITH TIES;
+                                                 ^
+DROP TABLE scores;

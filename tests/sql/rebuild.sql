@@ -1,0 +1,18 @@
+CREATE TABLE points (id serial PRIMARY KEY, x integer, y integer);
+INSERT INTO points(x,y) VALUES(1,2),(3,4);
+CREATE INDEX by_x ON points(x);
+BEGIN;
+REINDEX INDEX by_x;
+UPDATE points SET (x,y)=(y,x);
+SELECT * FROM points ORDER BY id;
+ROLLBACK;
+SELECT * FROM points ORDER BY id;
+REINDEX INDEX points_pkey;
+INSERT INTO points (x,y) VALUES (5,6);
+UPDATE points SET (x,y)=ROW(y+1,x-1),id=id+10 WHERE id=3;
+UPDATE points SET (x,y)=(DEFAULT,DEFAULT) WHERE id=1;
+UPDATE points SET (x,y)=ROW(1);
+SELECT * FROM points ORDER BY id;
+REINDEX INDEX missing_index;
+REINDEX INDEX points;
+DROP TABLE points;

@@ -50,6 +50,26 @@ pub struct Number {
     places: i32,
 }
 
+/// 32177! is the last factorial that fits in 131072 decimal digits.
+pub fn factorial(n: i64, limits: &Limits) -> Result<Value, Error> {
+    if n < 0 {
+        return Err(Error::new("22003", "factorial of a negative number is undefined"));
+    }
+    if n > 32177 {
+        return Err(overflow());
+    }
+    // Multiply balanced halves so that small factors do not each copy the full result.
+    fn product(first: i64, last: i64, limits: &Limits) -> Result<Number, Error> {
+        if last - first < 8 {
+            return Ok(Number::from((first..=last).map(i128::from).product::<i128>()));
+        }
+        limits.check()?;
+        let middle = (first + last) / 2;
+        Ok(product(first, middle, limits)?.times(&product(middle + 1, last, limits)?))
+    }
+    Ok(Finite(product(2, n, limits)?).keep())
+}
+
 fn overflow() -> Error {
     Error::new("22003", "value overflows numeric format")
 }

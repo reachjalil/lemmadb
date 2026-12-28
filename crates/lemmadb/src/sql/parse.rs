@@ -539,7 +539,7 @@ impl Parser<'_> {
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
             vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|\
-            alter database|truncate",
+            alter database|truncate|reindex index",
         );
         match first {
             Some("with") => {
@@ -563,6 +563,11 @@ impl Parser<'_> {
             }
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
+            Some("reindex index") => {
+                self.expect("reindex index")?;
+                self.without("concurrently")?;
+                self.table().map(Statement::Reindex)
+            }
             Some("alter table" | "alter index" | "alter sequence" | "alter view") => {
                 self.alter().map(Statement::AlterTable)
             }
@@ -846,6 +851,9 @@ impl Parser<'_> {
         });
         if nested {
             return self.refuse(&format!("{clause} with a subquery"));
+        }
+        if select.with_ties {
+            return self.refuse("WITH TIES with row locking");
         }
         select.locking = Some(Locking { mode, of, wait });
         Ok(())
@@ -2067,7 +2075,16 @@ impl Parser<'_> {
                 self.expect("first|next")?;
                 let one = Expr { node: Node::Int(1), at: self.at() };
                 select.limit = Some(if self.is("row|rows") { one } else { self.operators(SIGN)? });
-                self.expect("row|rows only")?;
+                self.expect("row|rows")?;
+                if self.is("with ties") && select.order.is_empty() {
+                    return stop(
+                        Error::new("42601", "WITH TIES cannot be specified without ORDER BY clause").at(self.at()),
+                    );
+                }
+                select.with_ties = self.eat("with ties");
+                if !select.with_ties {
+                    self.expect("only")?;
+                }
                 limited = true;
             } else if !moved && self.eat("offset") {
                 once(select.offset.is_none(), "OFFSET", at)?;
@@ -2153,7 +2170,7 @@ impl Parser<'_> {
             let message = "ON CONFLICT DO UPDATE requires inference specification or constraint name";
             return stop(Error::new("42601", message).hint("For example, ON CONFLICT (column_name).").at(at));
         }
-        let set = self.list(Self::assign)?;
+        let set = self.assignments()?;
         Ok(Conflict { constraint, columns, update: Some((set, self.optional("where")?)) })
     }
 
@@ -2166,10 +2183,45 @@ impl Parser<'_> {
         if self.is_name(Class::Name) { self.refuse("an operator class") } else { Ok(name) }
     }
 
-    fn assign(&mut self) -> Parsed<Assign> {
-        if self.is("(") {
-            return self.refuse("a list of columns in SET");
+    fn assignments(&mut self) -> Parsed<Vec<Assign>> {
+        let mut items = Vec::new();
+        loop {
+            if self.is("(") {
+                let columns = self.tuple(Self::name)?;
+                self.expect("=")?;
+                let at = self.at();
+                let row = self.eat("row");
+                if !self.is("(") || self.is("( select|( with|( values") {
+                    return self.refuse("a subquery as a row in SET");
+                }
+                let values = self.tuple(Self::value)?;
+                if !row && values.len() == 1 {
+                    return stop(
+                        Error::new(
+                            "0A000",
+                            "source for a multiple-column UPDATE item must be a sub-SELECT or ROW() expression",
+                        )
+                        .at(at),
+                    );
+                }
+                if columns.len() != values.len() {
+                    return stop(Error::new("42601", "number of columns does not match number of values").at(at));
+                }
+                items.extend(columns.into_iter().zip(values).map(|(column, value)| Assign {
+                    column,
+                    field: None,
+                    value,
+                }));
+            } else {
+                items.push(self.assign()?);
+            }
+            if !self.eat(",") {
+                return Ok(items);
+            }
         }
+    }
+
+    fn assign(&mut self) -> Parsed<Assign> {
         let column = self.name()?;
         if self.is("[") {
             return self.refuse("an entry of an array as a column");
@@ -2188,7 +2240,7 @@ impl Parser<'_> {
         let table = self.table()?;
         let alias = if self.is("set") { None } else { self.alias()? };
         self.expect("set")?;
-        let set = self.list(Self::assign)?;
+        let set = self.assignments()?;
         self.without("from")?;
         Ok(Update { table, alias, set, filter: self.optional("where")?, returning: self.returning()? })
     }

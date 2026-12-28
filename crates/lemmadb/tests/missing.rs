@@ -216,7 +216,7 @@ fn what_is_missing_is_refused_by_its_name() {
 #[test]
 fn a_missing_function_is_refused_by_its_name() {
     let mut me = Database::memory().connect();
-    let calls = ["crc32('a')", "to_char(now(), 'YYYY')", "any_value(1)", "any_value(DISTINCT 1)", "factorial(5)"];
+    let calls = ["crc32('a')", "to_char(now(), 'YYYY')", "any_value(1)", "any_value(DISTINCT 1)"];
     for call in calls.into_iter().chain(["jsonb_path_query('{}', '$.a')", "pg_advisory_lock_shared(1)"]) {
         let error = me.run(&format!("SELECT {call}")).err().unwrap_or_else(|| panic!("{call} is taken now"));
         let name = call.split('(').next().unwrap();

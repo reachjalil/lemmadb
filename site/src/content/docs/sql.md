@@ -69,6 +69,8 @@ DROP TABLE large, small;
 
 Whatever makes, changes or drops a table or an index is part of the transaction it is in, so a `ROLLBACK` undoes it. If the table is there already, it first waits until every transaction that has written to the table has ended. Whoever begins to write to it meanwhile waits for it in turn.
 
+`REINDEX INDEX by_name` rebuilds the table and its indexes in one transaction. All rows must fit in the transaction size limit.
+
 An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three things:
 
 - To find rows. The `WHERE` has to give the first column a value with `=`, or a range such as `people > 1000`. After a column with `=`, the same goes for the next one. For `IN` and `OR`, LemmaDB looks up each value or each condition by itself, if there are at most 1000 and an index helps with every one of them. The values can come from a subquery, if they have no more than 1 MiB together. `LIKE` doesn't use an index.
@@ -175,6 +177,7 @@ SELECT c.name, co.name AS country
   FROM city c
   LEFT JOIN country co ON co.code = c.country
   ORDER BY 2, 1 FETCH FIRST 5 ROWS ONLY;
+SELECT people FROM city ORDER BY people DESC FETCH FIRST 2 ROWS WITH TIES;
 SELECT country, count(*) AS cities, sum(people) AS people
   FROM city
   GROUP BY country
@@ -950,7 +953,6 @@ Each of these is refused by name:
 | `SELECT * FROM city JOIN country ON city.country = country.code FOR UPDATE` | Lock rows of [one table](#row-locks) at a time |
 | `LOCK TABLE city` | `SELECT pg_advisory_xact_lock(1)`, at the beginning of each transaction that needs the table for itself. This [lock](#advisory-locks) lasts until the transaction ends, and only stops those that ask for the same number |
 | `UPDATE city SET people = 0 FROM country` | A subquery behind `SET` or `WHERE`, such as `WHERE country IN (SELECT code FROM country)`. The same goes for `DELETE FROM city USING country` |
-| `UPDATE city SET (name, people) = ('Rome', 1)` | `SET name = 'Rome', people = 1` |
 | `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
 | `SELECT ctid FROM city` | The primary key. `tableoid`, `xmin` and their like are missing too |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |

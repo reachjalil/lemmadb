@@ -1,0 +1,42 @@
+CREATE TABLE points (id serial PRIMARY KEY, x integer, y integer);
+INSERT INTO points(x,y) VALUES(1,2),(3,4);
+CREATE INDEX by_x ON points(x);
+BEGIN;
+REINDEX INDEX by_x;
+UPDATE points SET (x,y)=(y,x);
+SELECT * FROM points ORDER BY id;
+ id | x | y 
+----+---+---
+  1 | 2 | 1
+  2 | 4 | 3
+(2 rows)
+
+ROLLBACK;
+SELECT * FROM points ORDER BY id;
+ id | x | y 
+----+---+---
+  1 | 1 | 2
+  2 | 3 | 4
+(2 rows)
+
+REINDEX INDEX points_pkey;
+INSERT INTO points (x,y) VALUES (5,6);
+UPDATE points SET (x,y)=ROW(y+1,x-1),id=id+10 WHERE id=3;
+UPDATE points SET (x,y)=(DEFAULT,DEFAULT) WHERE id=1;
+UPDATE points SET (x,y)=ROW(1);
+ERROR:  42601: number of columns does not match number of values
+LINE 1: UPDATE points SET (x,y)=ROW(1);
+                                ^
+SELECT * FROM points ORDER BY id;
+ id | x | y 
+----+---+---
+  1 |   |  
+  2 | 3 | 4
+ 13 | 7 | 4
+(3 rows)
+
+REINDEX INDEX missing_index;
+ERROR:  42P01: relation "missing_index" does not exist
+REINDEX INDEX points;
+ERROR:  42809: "points" is not an index
+DROP TABLE points;

@@ -71,6 +71,7 @@ pub enum Statement {
     CreateTable(CreateTable),
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
+    Reindex(Name),
     CreateSequence(CreateSequence),
     CreateView(CreateView),
     AlterTable(AlterTable),
@@ -135,6 +136,7 @@ impl Statement {
     pub fn definition(&self) -> Option<String> {
         let (verb, what) = match self {
             Statement::CreateTable(_) => ("CREATE", "table"),
+            Statement::Reindex(_) => return Some("REINDEX".into()),
             Statement::CreateIndex(_) => ("CREATE", "index"),
             Statement::CreateSequence(_) => ("CREATE", "sequence"),
             Statement::CreateView(_) => ("CREATE", "view"),
@@ -497,6 +499,7 @@ pub struct Select {
     pub windows: Vec<(Name, Window)>,
     pub order: Vec<Order>,
     pub limit: Option<Expr>,
+    pub with_ties: bool,
     pub offset: Option<Expr>,
     pub locking: Option<Locking>,
     /// Whether a sequence counts for it, so that it can't only read. This is known of a whole statement.

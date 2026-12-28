@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Use `FETCH FIRST ... WITH TIES` with an order and without row locks. Swap columns with
+  `SET (x, y) = (y, x)`. The new `factorial(bigint)` returns an exact numeric.
+- `REINDEX INDEX` rebuilds the table and all its indexes together. The rows must fit in one transaction.
+
 - Use `UNIQUE NULLS NOT DISTINCT` to reject a second null key. This takes a table lock
   against other writers and scans for null keys. Equality exclusions work with `EXCLUDE USING btree`.
 

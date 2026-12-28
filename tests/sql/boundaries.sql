@@ -1,0 +1,13 @@
+SELECT factorial(0), factorial(6), factorial(32), factorial(NULL);
+SELECT factorial(-1);
+SELECT factorial(32178);
+SELECT length(factorial(1000)::text);
+CREATE TABLE scores (id int, score int);
+INSERT INTO scores VALUES(1,2),(2,2),(3,2),(4,3),(5,NULL),(6,NULL);
+SELECT score FROM scores ORDER BY score FETCH FIRST 2 ROWS WITH TIES;
+SELECT score FROM scores ORDER BY score OFFSET 1 FETCH NEXT ROW WITH TIES;
+SELECT score FROM scores ORDER BY score OFFSET 4 FETCH NEXT ROW WITH TIES;
+SELECT score FROM scores ORDER BY score FETCH FIRST 0 ROWS WITH TIES;
+SELECT score FROM scores ORDER BY score,id FETCH FIRST ROW WITH TIES;
+SELECT score FROM scores FETCH FIRST ROW WITH TIES;
+DROP TABLE scores;

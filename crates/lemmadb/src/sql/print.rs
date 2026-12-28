@@ -108,6 +108,7 @@ impl Display for Statement {
             Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
             Statement::CreateTable(create) => create.fmt(out),
             Statement::CreateTableAs(create) => create.fmt(out),
+            Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),
             Statement::CreateIndex(create) => create.fmt(out),
             Statement::CreateSequence(create) => {
                 write!(out, "CREATE SEQUENCE {}{}", when(create.if_not_exists, "IF NOT EXISTS "), create.name)?;
@@ -442,7 +443,13 @@ impl Display for Select {
             self.fmt_one(out)?;
         }
         out.write_str(&clause_of("ORDER BY", &self.order))?;
-        write!(out, "{}{}", clause("LIMIT", &self.limit), clause("OFFSET", &self.offset))?;
+        if let Some(limit) = &self.limit
+            && self.with_ties
+        {
+            write!(out, "{} FETCH FIRST ({limit}) ROWS WITH TIES", clause("OFFSET", &self.offset))?;
+        } else {
+            write!(out, "{}{}", clause("LIMIT", &self.limit), clause("OFFSET", &self.offset))?;
+        }
         if let Some(lock) = &self.locking {
             let wait = match lock.wait {
                 LockWait::Wait => "",

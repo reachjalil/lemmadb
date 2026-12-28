@@ -187,6 +187,7 @@ pub enum Op {
     Split,
     /// `starts_with`
     Starts,
+    Factorial,
     Length,
     /// How many bytes a text or a `bytea` has, times this number
     Size(i64),
@@ -468,6 +469,7 @@ impl Op {
             (Op::Json(act, kind), _) => act.call(kind, args, limits)?,
             (Op::ToJson(kind), [it]) => Text(write(kind, it, style).into()),
             (Op::OfJson(kind, to), [Text(it), key]) => json::field(Part::of(kind, it)?, key, to, style, limits)?,
+            (Op::Factorial, [Int(n)]) => numeric::factorial(*n, limits)?,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,

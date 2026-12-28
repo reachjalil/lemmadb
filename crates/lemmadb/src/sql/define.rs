@@ -847,6 +847,21 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// The engine builds indexes on a fresh table. Reuse the transactional rewrite so rollback
+    /// keeps the original rows, indexes and sequence counters together.
+    pub fn reindex(&mut self, index: &Name) -> Result<Answer, Error> {
+        let name = self.sought(index);
+        if name == SCHEMA_NAME {
+            return Err(is_catalog(name));
+        }
+        let (old, entries) = self.close(name)?.ok_or_else(|| no_relation(&index.shown()))?;
+        if !old.indexes.iter().any(|item| item.name == name) {
+            return Err(Error::new("42809", format!("\"{name}\" is not an index")));
+        }
+        self.put_rows(&old, entries, Draft::of(&old))?;
+        self.tagged("REINDEX")
+    }
+
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
         let name = self.sought(&create.table);
         if name == SCHEMA_NAME {

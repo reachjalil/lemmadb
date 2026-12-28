@@ -335,6 +335,7 @@ const FUNCTIONS: &[Function] = &[
     ("generate_series", &[Int4, Int4, Int4], Int4, Op::Series),
     ("generate_series", &[Int8, Int8], Int8, Op::Series),
     ("generate_series", &[Int8, Int8, Int8], Int8, Op::Series),
+    ("factorial", &[Int8], NUMERIC, Op::Factorial),
     ("generate_series", &[NUMERIC, NUMERIC], NUMERIC, Op::Missing),
     ("generate_series", &[NUMERIC, NUMERIC, NUMERIC], NUMERIC, Op::Missing),
     ("generate_series", &[TIMESTAMP, TIMESTAMP, Interval], TIMESTAMP, Op::Steps(TIMESTAMP)),

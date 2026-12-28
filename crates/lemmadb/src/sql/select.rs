@@ -74,6 +74,7 @@ pub struct Query {
     /// With so many of these keys DISTINCT ON compares the rows, and the first of those that are equal stays.
     compared: usize,
     limit: Option<Exp>,
+    with_ties: bool,
     offset: Option<Exp>,
     /// What EXPLAIN says of its groups and of its order
     texts: [Vec<String>; 2],
@@ -503,6 +504,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         order,
         compared,
         limit: counts[0].take(),
+        with_ties: select.with_ties,
         offset: counts[1].take(),
         inputs,
         texts,
@@ -2250,10 +2252,23 @@ impl Work<'_> {
         let offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
         let limit = count(&query.limit, "2201W", "LIMIT", self)?;
         let end = limit.unwrap_or(usize::MAX).min(most).saturating_add(offset);
-        let mut rows = match self.by_plan(query, end) {
+        // A bounded index scan or top-k sort can discard peers of the last row.
+        let ties = query.with_ties && end > offset && limit.is_some_and(|n| n < most);
+        let needed = if ties { usize::MAX } else { end };
+        let mut rows = match self.by_plan(query, needed) {
             Some(rows) => self.project(rows, &query.items)?,
-            None => self.by_steps(query, end)?,
+            None => self.by_steps(query, needed)?,
         };
+        let mut end = end;
+        if ties && end < rows.len() {
+            let last = &rows[end - 1];
+            while end < rows.len().min(offset.saturating_add(most))
+                && query.order.iter().all(|(at, _)| compare(&last[*at], &rows[end][*at]) == 1)
+            {
+                self.limits.check()?;
+                end += 1;
+            }
+        }
         if limit.is_some() || offset > 0 {
             self.step(|| vec!["Limit".to_string()]);
         }

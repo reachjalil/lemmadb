@@ -1039,6 +1039,7 @@ impl<'a> Work<'a> {
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
+            Ready::Other(Statement::Reindex(index)) => self.reindex(index),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
