@@ -3473,3 +3473,47 @@ fn materialized_results_survive_source_changes_and_compaction() {
     run(&mut me, "DROP TABLE stock CASCADE");
     assert!(me.run("SELECT * FROM ratio").is_err());
 }
+
+#[test]
+fn computed_index_scans_follow_snapshots_and_rebuilds() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE TABLE items (id int PRIMARY KEY, label text, qty int)");
+    run(&mut a, "INSERT INTO items VALUES (1,'Tea',5),(2,'Tea',0),(3,NULL,4)");
+    run(&mut a, "CREATE INDEX labelled ON items (lower(label))");
+    run(&mut a, "CREATE INDEX stocked ON items (id) WHERE qty > 1");
+    run(&mut a, "CREATE INDEX exact ON items USING hash (label)");
+    run(&mut a, "CREATE INDEX ordinary ON items (qty)");
+    run(&mut a, "INSERT INTO items VALUES (4,'40704',9),(5,'122335',9)");
+    assert_eq!(rows(&mut a, "SELECT hashtext('40704')=hashtext('122335')"), "t");
+    let check = |a: &mut Connection| {
+        for (index, query, result) in [
+            ("labelled", "SELECT id FROM items WHERE lower(label)='tea'", "1\n2"),
+            ("stocked", "SELECT id FROM items WHERE id=1 AND qty>1", "1"),
+            ("exact", "SELECT id FROM items WHERE label='40704'", "4"),
+        ] {
+            let plan = rows(a, &format!("EXPLAIN {query}"));
+            assert!(plan.contains(&format!("Index Scan using {index} ")), "{plan}");
+            assert_eq!(rows(a, &format!("{query} ORDER BY id")), result);
+        }
+        assert_eq!(rows(a, "SELECT id FROM items WHERE id=2"), "2");
+        assert_eq!(rows(a, "SELECT id FROM items WHERE qty>0 AND id=3"), "3");
+    };
+    check(&mut a);
+    let mut b = db.connect();
+    run(&mut b, "BEGIN; UPDATE items SET label='other',qty=0 WHERE id=1");
+    assert_eq!(rows(&mut b, "SELECT id FROM items WHERE id=1 AND qty>1"), "");
+    assert_eq!(rows(&mut b, "SELECT id FROM items WHERE lower(label)='other'"), "1");
+    check(&mut a);
+    run(&mut b, "ROLLBACK");
+    run(&mut a, "DROP INDEX ordinary");
+    run(&mut a, "VACUUM");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut a = db.connect();
+    check(&mut a);
+    run(&mut a, "ALTER TABLE items ADD COLUMN extra int DEFAULT 1");
+    check(&mut a);
+    run(&mut a, "ALTER TABLE items DROP COLUMN qty");
+    assert_eq!(rows(&mut a, "SELECT id FROM items WHERE label='122335'"), "5");
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM pg_indexes WHERE indexname='stocked'"), "0");
+}

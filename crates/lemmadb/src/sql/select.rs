@@ -6,7 +6,7 @@
 pub mod prepared;
 
 use super::arrays::gather;
-use super::ast::{Binary, Expr, Item, Locking, Name, Node, Order, Select, SetKind, lock_clause};
+use super::ast::{Binary, Expr, IndexKey, Item, Locking, Name, Node, Order, Select, SetKind, lock_clause};
 use super::bind::rows::Calls;
 use super::bind::{
     Aggregate, Binder, EQUALITY, RECURSION, Source, Total, Typed, check_compared, float, plain, sort_keys, start,
@@ -1097,7 +1097,7 @@ fn ordered<'t>(table: &'t Table, pred: &Pred, column: usize) -> Option<&'t Index
         let is_given = |(last, before): (&usize, &[usize])| {
             *last == column && before.iter().all(|at| limit(pred, *at) == Some(true))
         };
-        index.columns.split_last().is_some_and(is_given)
+        index.key == IndexKey::Direct && index.columns.split_last().is_some_and(is_given)
     };
     table.indexes.iter().filter(has_order).rev().max_by_key(|index| index.columns.len())
 }
@@ -1264,6 +1264,15 @@ impl Work<'_> {
         most: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
         let mut exps: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
+        for index in table.computed() {
+            let Some(key) = index.lookup(&exps, self) else { continue };
+            let lookup = |db: &Db, xid| db.index_scan(xid, table.number, index.number, std::slice::from_ref(&key));
+            if let Some(rows) = self.turn.read(self.transaction.view(), same_row, lookup) {
+                self.step(|| scan_lines(label, &[index], (Vec::new(), conditions.to_vec())));
+                // In particular two distinct values can have the same hash.
+                return self.kept_rows(table.visible(rows), |(_, row)| row, &exps, most);
+            }
+        }
         if let Some((at, preds)) = self.by_choices(table, &exps) {
             let found = self.fetch_choices(table, label, conditions, first, at, &preds)?;
             exps.remove(at);
@@ -1289,7 +1298,7 @@ impl Work<'_> {
             let index = self.index(table, &known);
             scan_lines(label, index.as_slice(), in_bounds(index, conditions, first, self))
         });
-        self.kept_rows(rows.unwrap_or_default(), |(_, row)| row, &others, most)
+        self.kept_rows(table.visible(rows.unwrap_or_default()), |(_, row)| row, &others, most)
     }
 
     /// The index that the engine uses for the rows that meet a condition
@@ -1357,7 +1366,7 @@ impl Work<'_> {
     /// The rows of a table that meet a condition, with their numbers
     fn matching(&self, table: &Table, pred: &Pred) -> Vec<(u64, Row)> {
         let look = |db: &Db, xid| plan::matching(db, xid, table.number, pred);
-        self.turn.read(self.transaction.view(), same_row, look).unwrap_or_default()
+        table.visible(self.turn.read(self.transaction.view(), same_row, look).unwrap_or_default())
     }
 
     /// The rows of a query, before anything is grouped. Nobody needs more of them than `most`.

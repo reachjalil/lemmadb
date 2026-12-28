@@ -1297,15 +1297,28 @@ impl Parser<'_> {
         let name = if self.is("on") && !if_not_exists { None } else { Some(self.name()?) };
         self.expect("on")?;
         let table = self.table()?;
+        let mut key = IndexKey::Direct;
         if self.eat("using") && !self.eat("btree") {
-            return self.refuse("an index method other than btree");
+            if !self.eat("hash") {
+                return self.refuse("an index method other than btree or hash");
+            }
+            key = IndexKey::Hash;
         }
         let mut direction = None;
         let columns = self.tuple(|parser| {
+            if key == IndexKey::Direct && parser.eat("lower (") {
+                let name = parser.name()?;
+                parser.expect(")")?;
+                key = IndexKey::Lower;
+                return Ok(name);
+            }
             if parser.is("(") || parser.is_sign(1, "(") {
                 return parser.refuse("an index on an expression");
             }
             let name = parser.name()?;
+            if key == IndexKey::Hash && parser.is("asc|desc|nulls") {
+                return parser.refuse("ordering on a hash index");
+            }
             let desc = parser.eat("desc");
             if !desc {
                 parser.eat("asc");
@@ -1328,8 +1341,22 @@ impl Parser<'_> {
         self.eat("nulls distinct");
         self.without("nulls not distinct")?;
         self.fill_factor()?;
+        let wrapped = self.is("where (");
+        if self.is("where") && key == IndexKey::Direct && self.is_sign(2 + usize::from(wrapped), ">") {
+            self.next += 1 + usize::from(wrapped);
+            let column = self.name()?;
+            self.expect(">")?;
+            key = IndexKey::Above(column, self.long()?);
+            if wrapped {
+                self.expect(")")?;
+            }
+        }
         self.without("where")?;
+        if key != IndexKey::Direct && (unique || columns.len() != 1 || !include.is_empty() || direction == Some(true)) {
+            return self.refuse("additional options on a computed index");
+        }
         Ok(CreateIndex {
+            key,
             name,
             if_not_exists,
             unique,

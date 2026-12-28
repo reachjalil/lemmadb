@@ -399,8 +399,18 @@ pub struct Check {
     pub expr: Expr,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum IndexKey<C> {
+    #[default]
+    Direct,
+    Lower,
+    Hash,
+    Above(C, i64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateIndex {
+    pub key: IndexKey<Name>,
     pub include: Vec<Name>,
     pub descending: bool,
     /// `None` for `table_column_idx`, or the first free name after it

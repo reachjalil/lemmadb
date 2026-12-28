@@ -211,6 +211,7 @@ pg_am 2601
   oid oid, amname name, amhandler regproc, amtype "char"
 | 2 heap 3 t
 | 403 btree 330 i
+| 405 hash 331 i
 
 pg_attrdef 2604
   oid oid, adrelid oid, adnum smallint, adbin pg_node_tree
@@ -356,8 +357,8 @@ pg_index 2610
   indexrelid oid, indrelid oid, indnatts smallint, indnkeyatts smallint, indisunique boolean, indnullsnotdistinct
   boolean=f, indisprimary boolean, indisexclusion boolean=f, indimmediate boolean=t, indisclustered boolean=f,
   indisvalid boolean=t, indcheckxmin boolean=f, indisready boolean=t, indislive boolean=t, indisreplident boolean=f,
-  indkey int2vector, indcollation oidvector, indclass oidvector, indoption int2vector, indexprs pg_node_tree=NULL,
-  indpred pg_node_tree=NULL
+  indkey int2vector, indcollation oidvector, indclass oidvector, indoption int2vector, indexprs pg_node_tree, indpred
+  pg_node_tree
 
 pg_indexes 12043
   schemaname name=public, tablename name, indexname name, tablespace name=NULL, indexdef text
@@ -383,32 +384,36 @@ pg_namespace 2615
   oid oid, nspname name, nspowner oid, nspacl aclitem[]=NULL
 
 pg_opclass 2616
-  oid oid, opcmethod oid=403, opcname name, opcnamespace oid=11, opcowner oid=10, opcfamily oid, opcintype oid,
-  opcdefault boolean=t, opckeytype oid
-| 10000 array_ops 397 2277 0
-| 10003 bool_ops 424 16 0
-| 10004 bpchar_ops 426 1042 0
-| 10006 bytea_ops 428 17 0
-| 10007 char_ops 429 18 0
-| 3122 date_ops 434 1082 0
-| 10012 float4_ops 1970 700 0
-| 3123 float8_ops 1970 701 0
-| 1979 int2_ops 1976 21 0
-| 1978 int4_ops 1976 23 0
-| 3124 int8_ops 1976 20 0
-| 10022 interval_ops 1982 1186 0
-| 10090 jsonb_ops 4033 3802 0
-| 10028 name_ops 1994 19 2275
-| 3125 numeric_ops 1988 1700 0
-| 1981 oid_ops 1989 26 0
-| 10032 oidvector_ops 1991 30 0
-| 10038 time_ops 1996 1083 0
-| 3126 text_ops 1994 25 0
-| 3127 timestamptz_ops 434 1184 0
-| 3128 timestamp_ops 434 1114 0
-| 10078 range_ops 3901 3831 0
-| 10082 multirange_ops 4199 4537 0
-| 10067 uuid_ops 2968 2950 0
+  oid oid, opcmethod oid, opcname name, opcnamespace oid=11, opcowner oid=10, opcfamily oid, opcintype oid, opcdefault
+  boolean=t, opckeytype oid
+| 10000 403 array_ops 397 2277 0
+| 10003 403 bool_ops 424 16 0
+| 10004 403 bpchar_ops 426 1042 0
+| 10006 403 bytea_ops 428 17 0
+| 10007 403 char_ops 429 18 0
+| 3122 403 date_ops 434 1082 0
+| 10012 403 float4_ops 1970 700 0
+| 3123 403 float8_ops 1970 701 0
+| 1979 403 int2_ops 1976 21 0
+| 1978 403 int4_ops 1976 23 0
+| 3124 403 int8_ops 1976 20 0
+| 10022 403 interval_ops 1982 1186 0
+| 10090 403 jsonb_ops 4033 3802 0
+| 10028 403 name_ops 1994 19 2275
+| 3125 403 numeric_ops 1988 1700 0
+| 1981 403 oid_ops 1989 26 0
+| 10032 403 oidvector_ops 1991 30 0
+| 10038 403 time_ops 1996 1083 0
+| 3126 403 text_ops 1994 25 0
+| 3127 403 timestamptz_ops 434 1184 0
+| 3128 403 timestamp_ops 434 1114 0
+| 10078 403 range_ops 3901 3831 0
+| 10082 403 multirange_ops 4199 4537 0
+| 10067 403 uuid_ops 2968 2950 0
+| 10019 405 int2_ops 1977 21 0
+| 10020 405 int4_ops 1977 23 0
+| 10021 405 int8_ops 1977 20 0
+| 10037 405 text_ops 1995 25 0
 
 pg_partitioned_table 3350
   partrelid oid, partstrat "char", partnatts smallint, partdefid oid, partattrs int2vector, partclass oidvector,
@@ -463,6 +468,7 @@ pg_proc 1255
 | 323 json_recv 0 i 1 114 2281 json_recv
 | 324 json_send 0 i 1 17 114 json_send
 | 330 bthandler 0 v 1 325 2281 bthandler
+| 331 hashhandler 0 v 1 325 2281 hashhandler
 | 460 int8in 0 i 1 20 2275 int8in
 | 461 int8out 0 i 1 2275 20 int8out
 | 750 array_in 0 s 3 2277 2275,26,23 array_in

@@ -446,7 +446,13 @@ impl Display for CreateIndex {
         }
         let direction = when(self.descending, " DESC");
         let keys = self.columns.iter().map(|name| format!("{name}{direction}")).collect::<Vec<_>>();
-        write!(out, "ON {} ({})", self.table, list(&keys))?;
+        write!(out, "ON {}", self.table)?;
+        match &self.key {
+            IndexKey::Direct => write!(out, " ({})", list(&keys))?,
+            IndexKey::Lower => write!(out, " (lower({}))", self.columns[0])?,
+            IndexKey::Hash => write!(out, " USING hash ({})", self.columns[0])?,
+            IndexKey::Above(column, n) => write!(out, " ({}) WHERE {column} > {n}", self.columns[0])?,
+        }
         if !self.include.is_empty() {
             write!(out, " INCLUDE ({})", list(&self.include))?;
         }

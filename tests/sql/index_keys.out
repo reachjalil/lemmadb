@@ -1,0 +1,126 @@
+CREATE TABLE messages (id int PRIMARY KEY, title text, score int);
+INSERT INTO messages VALUES (1,'Hello',0),(2,'HELLO',2),(3,NULL,5),(4,'Hello',NULL);
+CREATE INDEX titles_ci ON messages (lower(title));
+CREATE INDEX featured ON messages (id) WHERE score > 1;
+CREATE INDEX titles_hash ON messages USING hash (title);
+SELECT pg_get_indexdef(indexrelid), pg_get_indexdef(indexrelid,1,true), indkey, indclass, pg_get_expr(indexprs,indrelid), pg_get_expr(indpred,indrelid) FROM pg_index WHERE indrelid='messages'::regclass ORDER BY 1;
+                               pg_get_indexdef                               | pg_get_indexdef | indkey | indclass | pg_get_expr  | pg_get_expr 
+-----------------------------------------------------------------------------+-----------------+--------+----------+--------------+-------------
+ CREATE INDEX featured ON public.messages USING btree (id) WHERE (score > 1) | id              | 1      | 1978     |              | (score > 1)
+ CREATE INDEX titles_ci ON public.messages USING btree (lower(title))        | lower(title)    | 0      | 3126     | lower(title) | 
+ CREATE INDEX titles_hash ON public.messages USING hash (title)              | title           | 2      | 10037    |              | 
+ CREATE UNIQUE INDEX messages_pkey ON public.messages USING btree (id)       | id              | 1      | 1978     |              | 
+(4 rows)
+
+SELECT c.relname, amname, a.attname FROM pg_class c JOIN pg_am m ON c.relam=m.oid JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname IN ('titles_ci','featured','titles_hash') AND a.attnum>0 ORDER BY 1;
+   relname   | amname | attname 
+-------------+--------+---------
+ featured    | btree  | id
+ titles_ci   | btree  | lower
+ titles_hash | hash   | title
+(3 rows)
+
+SELECT * FROM messages WHERE lower(title)='hello' ORDER BY id;
+ id | title | score 
+----+-------+-------
+  1 | Hello |     0
+  2 | HELLO |     2
+  4 | Hello |      
+(3 rows)
+
+SELECT * FROM messages WHERE title='Hello' ORDER BY id;
+ id | title | score 
+----+-------+-------
+  1 | Hello |     0
+  4 | Hello |      
+(2 rows)
+
+SELECT * FROM messages WHERE score>1 AND id=2;
+ id | title | score 
+----+-------+-------
+  2 | HELLO |     2
+(1 row)
+
+SELECT * FROM messages WHERE id=1;
+ id | title | score 
+----+-------+-------
+  1 | Hello |     0
+(1 row)
+
+SELECT * FROM messages WHERE title IS NULL OR score IS NULL ORDER BY id;
+ id | title | score 
+----+-------+-------
+  3 |       |     5
+  4 | Hello |      
+(2 rows)
+
+BEGIN;
+UPDATE messages SET score=4, title='other' WHERE id=1;
+INSERT INTO messages VALUES (2,'second',1) ON CONFLICT(id) DO UPDATE SET title=excluded.title, score=excluded.score;
+SELECT * FROM messages WHERE 'other'=lower(title);
+ id | title | score 
+----+-------+-------
+  1 | other |     4
+(1 row)
+
+SELECT * FROM messages WHERE id=2 AND score>1;
+ id | title | score 
+----+-------+-------
+(0 rows)
+
+DELETE FROM messages WHERE title='second' RETURNING *;
+ id | title  | score 
+----+--------+-------
+  2 | second |     1
+(1 row)
+
+ROLLBACK;
+REINDEX INDEX titles_ci;
+REINDEX INDEX featured;
+REINDEX INDEX titles_hash;
+ALTER TABLE messages RENAME COLUMN score TO stars;
+ALTER TABLE messages RENAME COLUMN title TO subject;
+SELECT pg_get_indexdef('featured'::regclass),pg_get_indexdef('titles_ci'::regclass);
+                               pg_get_indexdef                               |                            pg_get_indexdef                             
+-----------------------------------------------------------------------------+------------------------------------------------------------------------
+ CREATE INDEX featured ON public.messages USING btree (id) WHERE (stars > 1) | CREATE INDEX titles_ci ON public.messages USING btree (lower(subject))
+(1 row)
+
+SELECT m.id, s.id FROM messages m JOIN messages s ON m.subject=s.subject WHERE lower(m.subject)='hello' ORDER BY 1,2;
+ id | id 
+----+----
+  1 |  1
+  1 |  4
+  2 |  2
+  4 |  1
+  4 |  4
+(5 rows)
+
+BEGIN;
+DROP INDEX featured;
+SELECT * FROM messages WHERE subject='HELLO';
+ id | subject | stars 
+----+---------+-------
+  2 | HELLO   |     2
+(1 row)
+
+ROLLBACK;
+DROP INDEX titles_ci;
+SELECT * FROM messages WHERE subject='HELLO';
+ id | subject | stars 
+----+---------+-------
+  2 | HELLO   |     2
+(1 row)
+
+DROP INDEX featured;
+DROP INDEX titles_hash;
+SELECT * FROM messages ORDER BY id;
+ id | subject | stars 
+----+---------+-------
+  1 | Hello   |     0
+  2 | HELLO   |     2
+  3 |         |     5
+  4 | Hello   |      
+(4 rows)
+
+DROP TABLE messages;

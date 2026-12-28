@@ -1362,9 +1362,11 @@ impl<'a> Work<'a> {
             }
             self.check_null_keys(table, &row, None)?;
             let before = self.turn.db().mark(xid);
-            match self.turn.db().insert(xid, number, copy_row(&row)) {
+            let stored = table.stored(&row);
+            let size = size_in_log(&stored);
+            match self.turn.db().insert(xid, number, stored) {
                 Outcome::Row(id) => {
-                    self.wrote(size_in_log(&row))?;
+                    self.wrote(size)?;
                     self.check_keys(table, &row, None);
                     self.changed(table, id, None, Some(&row));
                     if insert.conflict.is_some() {
@@ -1425,7 +1427,7 @@ impl<'a> Work<'a> {
             match (tried, seen) {
                 ((Outcome::Blocked(other), _), _) if other != xid => {
                     // This transaction has to ask for itself, so that the engine knows who waits for whom.
-                    let blocked = db.insert(xid, table.number, keys);
+                    let blocked = db.insert(xid, table.number, table.stored(&keys));
                     self.wait_or_fail(blocked, table, row, None, None)?;
                     at = 0;
                 }
@@ -1481,9 +1483,11 @@ impl<'a> Work<'a> {
         insert.rules.check(&new, self)?;
         self.check_null_keys(table, &new, Some(id))?;
         let before = self.turn.db().mark(self.transaction.xid);
-        match self.turn.update(self.transaction.xid, table.number, id, copy_row(&new)) {
+        let stored = table.stored(&new);
+        let size = size_in_log(&stored);
+        match self.turn.update(self.transaction.xid, table.number, id, stored) {
             Outcome::Done => {
-                self.wrote(size_in_log(&new))?;
+                self.wrote(size)?;
                 self.check_keys(table, &new, Some((id, &old)));
                 self.changed(table, id, Some(&old), Some(&new));
                 touched.insert(id);
@@ -1496,11 +1500,11 @@ impl<'a> Work<'a> {
 
     /// What DO UPDATE makes of a row that is there and a new one. `None` if its condition isn't true.
     fn merged(&mut self, (set, filter): &(Set, Option<Exp>), old: &Row, row: &Row) -> Result<Option<Row>, Error> {
-        let mut both = copy_row(old);
+        let mut both = copy_row(&old[..row.len()]);
         both.extend(copy_row(row));
         match filter {
             Some(filter) if !is_true(&filter.eval(&both, self)?) => Ok(None),
-            _ => set_all(set, copy_row(old), &both, self).map(Some),
+            _ => set_all(set, copy_row(&old[..row.len()]), &both, self).map(Some),
         }
     }
 
@@ -1567,7 +1571,8 @@ impl<'a> Work<'a> {
         let input = row.split_off(table.columns.len());
         loop {
             if self.waited {
-                let Some(now) = self.turn.db().get(xid, number, id) else { return Ok(None) };
+                let Some(mut now) = self.turn.db().get(xid, number, id) else { return Ok(None) };
+                now.truncate(table.columns.len());
                 let mut both = copy_row(&now);
                 both.extend(copy_row(&input));
                 if !passes(&change.conditions, &both, self)? {
@@ -1588,18 +1593,21 @@ impl<'a> Work<'a> {
                 None => self.new_row(change, &row)?,
             };
             let before = self.turn.db().mark(xid);
+            let mut size = GONE;
             let outcome = if change.set.is_some() {
                 super::triggers::fire(&change.rules.before, false, &mut new, self)?;
                 stored_zeros(&change.rules.table, &mut new);
                 change.rules.check(&new, self)?;
                 self.check_null_keys(table, &new, Some(id))?;
-                self.turn.update(xid, number, id, copy_row(&new))
+                let stored = table.stored(&new);
+                size = size_in_log(&stored);
+                self.turn.update(xid, number, id, stored)
             } else {
                 self.turn.db().delete(xid, number, id)
             };
             match outcome {
                 Outcome::Done => {
-                    self.wrote(if change.set.is_some() { size_in_log(&new) } else { GONE })?;
+                    self.wrote(size)?;
                     if change.set.is_some() {
                         self.check_keys(table, &new, Some((id, &row)));
                     }
@@ -1669,12 +1677,17 @@ impl<'a> Work<'a> {
         }
         loop {
             let mark = self.turn.db().mark(xid);
+            let mut size = GONE;
             let outcome = match new {
-                Some(row) => self.turn.update(xid, table.number, id, copy_row(row)),
+                Some(row) => {
+                    let stored = table.stored(row);
+                    size = size_in_log(&stored);
+                    self.turn.update(xid, table.number, id, stored)
+                }
                 None => self.turn.db().delete(xid, table.number, id),
             };
             if outcome == Outcome::Done {
-                self.wrote(new.map_or(GONE, |row| size_in_log(row)))?;
+                self.wrote(size)?;
                 if let Some(row) = new {
                     self.check_keys(table, row, Some((id, old)));
                 }
@@ -1770,7 +1783,7 @@ impl<'a> Work<'a> {
         let db = self.turn.db();
         let probe = db.begin(false);
         let now = holder(db, probe, table, index, keys, None);
-        let tried = db.insert(probe, table.number, copy_row(keys));
+        let tried = db.insert(probe, table.number, table.stored(keys));
         db.abort(probe);
         // If all of them were free, the engine keeps this row until the next VACUUM.
         self.transaction.written += usize::from(matches!(tried, Outcome::Row(_)));

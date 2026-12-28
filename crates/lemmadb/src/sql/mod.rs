@@ -42,6 +42,7 @@ mod enums;
 mod eval;
 mod foreign;
 mod from;
+mod index;
 mod json;
 pub(crate) mod lex;
 mod locks;
@@ -620,8 +621,10 @@ impl Connection {
             // Whoever waits for a lock of this session can have a transaction open, and this would wait for all of them.
             Statement::Drop(drop) if drop.what == "index" && is_alone && is_last && !self.has_locks => {
                 let is_open = self.settings.is_open();
-                let notices = compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)?;
-                Answer { notices, ..tagged("DROP INDEX", None) }
+                match compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)? {
+                    Some(notices) => Answer { notices, ..tagged("DROP INDEX", None) },
+                    None => self.work(statement, call)?,
+                }
             }
             Statement::Database(name, action) => {
                 if !is_alone {

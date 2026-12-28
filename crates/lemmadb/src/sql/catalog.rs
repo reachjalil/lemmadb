@@ -9,7 +9,7 @@
 //! that nobody can find, and the next compaction leaves it out.
 
 use super::ast::{
-    Check, ColumnDef, CreateIndex, CreateTable, CreateView, ForeignKey, Key, Name, Node, Select, Statement,
+    Check, ColumnDef, CreateIndex, CreateTable, CreateView, ForeignKey, IndexKey, Key, Name, Node, Select, Statement,
 };
 use super::eval::internal;
 use super::parse::parse;
@@ -86,6 +86,7 @@ pub struct Table {
 
 #[derive(Clone, Debug, Default)]
 pub struct Index {
+    pub key: IndexKey<usize>,
     /// INCLUDE values follow the search columns in a nonunique tree.
     pub included: usize,
     /// A descending index reads the same tree backwards. All its keys reverse together.
@@ -304,12 +305,18 @@ impl Table {
             }
             let index = text_at(row, 1);
             let key = create.keys.iter().find(|key| key.name.text == index);
-            let (columns, unique, descending, included) = match (key, statement(row)?) {
-                (Some(key), None) => (key.columns.clone(), true, false, 0),
+            let (columns, unique, descending, included, key_kind) = match (key, statement(row)?) {
+                (Some(key), None) => (key.columns.clone(), true, false, 0, IndexKey::Direct),
                 (None, Some(Statement::CreateIndex(mut made))) if made.table.text == name => {
                     let count = made.include.len();
                     made.columns.extend(made.include);
-                    (made.columns, made.unique, made.descending, count)
+                    let key = match made.key {
+                        IndexKey::Direct => IndexKey::Direct,
+                        IndexKey::Lower => IndexKey::Lower,
+                        IndexKey::Hash => IndexKey::Hash,
+                        IndexKey::Above(column, n) => IndexKey::Above(place(&column).ok_or_else(wrong)?, n),
+                    };
+                    (made.columns, made.unique, made.descending, count, key)
                 }
                 _ => return Err(wrong()),
             };
@@ -319,6 +326,7 @@ impl Table {
             let exclusion = key.is_some_and(|key| key.exclusion);
             let nulls_equal = key.is_some_and(|key| key.nulls_equal);
             indexes.push(Index {
+                key: key_kind,
                 name,
                 number,
                 columns,
@@ -393,7 +401,14 @@ impl Table {
             } else {
                 let (name, table) = (Some(named(&index.name)), named(&self.name));
                 let include = columns.split_off(columns.len() - index.included);
+                let key = match index.key {
+                    IndexKey::Direct => IndexKey::Direct,
+                    IndexKey::Lower => IndexKey::Lower,
+                    IndexKey::Hash => IndexKey::Hash,
+                    IndexKey::Above(at, n) => IndexKey::Above(self.columns[at].name.clone(), n),
+                };
                 let index = CreateIndex {
+                    key,
                     include,
                     descending: index.descending,
                     unique: index.unique,
@@ -423,7 +438,7 @@ impl Table {
     /// How many columns the engine's table has. Behind a view there is one without rows, which stays as it is when the
     /// view gets more columns.
     pub fn width(&self) -> usize {
-        if self.view.is_some() && !self.materialized { 1 } else { self.columns.len() }
+        if self.view.is_some() && !self.materialized { 1 } else { self.columns.len() + self.computed().count() }
     }
 
     /// Whether a key or a check of it has this name

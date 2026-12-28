@@ -165,8 +165,8 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         let name = text_at(row, 1);
         let table = kept.table(old, xid, name)?.ok_or_else(|| internal("a table has no definition"))?;
         let number = copy.db.create_table(table.width()).ok_or_else(|| internal("a table can't be copied"))?;
-        for index in &table.indexes {
-            if copy.db.create_index(number, index.columns.clone(), index.unique) != Outcome::Done {
+        for (columns, unique) in table.trees() {
+            if copy.db.create_index(number, columns, unique) != Outcome::Done {
                 return Err(internal("an index can't be copied"));
             }
         }
@@ -207,7 +207,7 @@ pub fn drop_index(
     login: &Login,
     is_open: bool,
     limits: &Limits,
-) -> Result<Vec<Error>, Error> {
+) -> Result<Option<Vec<Error>>, Error> {
     let look = |db: &mut Db| {
         let xid = db.begin(false);
         let found = named(db, xid, drop, is_open);
@@ -228,6 +228,20 @@ pub fn drop_index(
     }
     match found {
         Ok((rows, notices)) if !rows.is_empty() => {
+            // Removing a computed key changes the stored width. Use the transactional rewrite for that.
+            let db = turn.db();
+            let xid = db.begin(false);
+            let rewrite = rows.iter().any(|id| {
+                db.get(xid, SCHEMA, *id).is_some_and(|row| {
+                    matches!(super::catalog::statement(&row),
+                    Ok(Some(super::ast::Statement::CreateIndex(index))) if index.key != super::ast::IndexKey::Direct)
+                })
+            });
+            db.abort(xid);
+            if rewrite {
+                turn.finish()?;
+                return Ok(None);
+            }
             turn.shorten(|db| {
                 let xid = db.begin(false);
                 if !rows.iter().all(|id| db.delete(xid, SCHEMA, *id) == Outcome::Done) {
@@ -236,11 +250,11 @@ pub fn drop_index(
                 }
                 rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
             })?;
-            Ok(notices)
+            Ok(Some(notices))
         }
         nothing => {
             turn.finish()?;
-            nothing.map(|(_, notices)| notices)
+            nothing.map(|(_, notices)| Some(notices))
         }
     }
 }

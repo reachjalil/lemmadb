@@ -7,7 +7,7 @@
 //! VACUUM and an ALTER TABLE, and nothing has to be written down for that. Only RENAME gives another one. The types and
 //! the catalog itself have PostgreSQL's numbers.
 
-use super::ast::{Call, ColumnDef, Expr, Identity, Item, Name, Node, Select, Statement};
+use super::ast::{Call, ColumnDef, Expr, Identity, IndexKey, Item, Name, Node, Select, Statement};
 use super::bind::{Context, Login, Way, is_function};
 use super::catalog::Table;
 use super::define::{free_name, no_relation, unplaced};
@@ -647,7 +647,7 @@ fn traits(kind: Type) -> [Value; 4] {
 }
 
 /// The number of the operator class that an index on a column of this type uses
-fn class(kind: Type) -> Value {
+fn class(kind: Type, method: i64) -> Value {
     let of = match kind {
         Type::Varchar(_) => Type::Text.oid(),
         // This one is for arrays of all types.
@@ -658,7 +658,10 @@ fn class(kind: Type) -> Value {
     };
     let classes = system(&Name::new("pg_opclass", 0)).map_or(&[][..], |system| &system.rows);
     // The type is behind the number, the method, the name, the schema, the owner and the family.
-    classes.iter().find(|row| number(&row[6]) == i64::from(of)).map_or(int(0), |row| copy_value(&row[0]))
+    classes
+        .iter()
+        .find(|row| number(&row[1]) == method && number(&row[6]) == i64::from(of))
+        .map_or(int(0), |row| copy_value(&row[0]))
 }
 
 impl Part {
@@ -724,6 +727,7 @@ impl Listed {
         let is_table = letter == "r";
         let method = match letter {
             "r" | "m" => 2,
+            "i" if self.table.indexes[part.at].key == IndexKey::Hash => 405,
             "i" => 403,
             _ => 0,
         };
@@ -767,7 +771,11 @@ impl Listed {
             }
             vec![
                 int(part.number),
-                text(&column.name.text),
+                text(if part.what == What::Index && table.indexes[part.at].key == IndexKey::Lower {
+                    "lower"
+                } else {
+                    &column.name.text
+                }),
                 int(oid),
                 int(length),
                 Value::Int(place),
@@ -788,6 +796,8 @@ impl Listed {
 
     fn index(&self, part: &Part) -> Row {
         let index = &self.table.indexes[part.at];
+        let method = if index.key == IndexKey::Hash { 405 } else { 403 };
+        let lower = index.key == IndexKey::Lower;
         let count = index.columns.len();
         let keys = &index.columns[..count - index.included];
         let kinds = || keys.iter().map(|at| self.table.columns[*at].kind);
@@ -798,10 +808,12 @@ impl Listed {
             int(keys.len()),
             Value::Flag(index.unique && !index.exclusion),
             Value::Flag(index.primary),
-            vector(numbers(&index.columns)),
+            vector(if lower { vec![int(0)] } else { numbers(&index.columns) }),
             vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
-            vector(kinds().map(class).collect()),
+            vector(kinds().map(|kind| class(kind, method)).collect()),
             vector(keys.iter().map(|_| int(if index.descending { 3 } else { 0 })).collect()),
+            if lower { text(&self.key_text(part, keys[0])) } else { Value::Null },
+            self.index_filter(part).map_or(Value::Null, |filter| text(&filter)),
         ]
     }
 
@@ -889,6 +901,21 @@ impl Listed {
         self.table.view.as_ref().map(|select| format!("{select};"))
     }
 
+    fn key_text(&self, part: &Part, at: usize) -> String {
+        let column = self.names(&[at]);
+        match self.table.indexes[part.at].key {
+            IndexKey::Lower => format!("lower({column})"),
+            _ => column,
+        }
+    }
+
+    fn index_filter(&self, part: &Part) -> Option<String> {
+        match self.table.indexes[part.at].key {
+            IndexKey::Above(at, n) => Some(format!("({} > {n})", self.names(&[at]))),
+            _ => None,
+        }
+    }
+
     /// CREATE INDEX for one of its indexes, with the schema of the table or without
     fn index_text(&self, part: &Part, is_long: bool) -> String {
         let index = &self.table.indexes[part.at];
@@ -899,12 +926,11 @@ impl Listed {
         let direction = if index.descending { " DESC" } else { "" };
         let (keys, include) = index.columns.split_at(index.columns.len() - index.included);
         let include = if include.is_empty() { String::new() } else { format!(" INCLUDE ({})", self.names(include)) };
-        let keys = keys
-            .iter()
-            .map(|&at| format!("{}{direction}", quoted_name(&self.table.columns[at].name.text)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING btree ({keys}){include}{nulls}")
+        let keys =
+            keys.iter().map(|&at| format!("{}{direction}", self.key_text(part, at))).collect::<Vec<_>>().join(", ");
+        let method = if index.key == IndexKey::Hash { "hash" } else { "btree" };
+        let filter = self.index_filter(part).map_or(String::new(), |test| format!(" WHERE {test}"));
+        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING {method} ({keys}){include}{nulls}{filter}")
     }
 
     /// A constraint as it stands behind its name. PostgreSQL leaves out some parentheses if it is to be pretty.
@@ -1231,7 +1257,7 @@ impl Work<'_> {
                 let columns = &it.table.indexes[part.at].columns;
                 match args.get(1).map_or(0, number) {
                     0 => it.index_text(part, !flag(2) || !self.is_visible("public", &it.table.name)),
-                    at => columns.get(at as usize - 1).map_or(String::new(), |at| it.names(&[*at])),
+                    at => columns.get(at as usize - 1).map_or(String::new(), |at| it.key_text(part, *at)),
                 }
             }),
         };
@@ -1321,7 +1347,7 @@ mod tests {
             // PostgreSQL can't compare values of the first two types, and LemmaDB none of the third.
             let is_compared = !matches!(kind, Type::Json | Type::Void | Type::Record);
             let is_kept = is_compared && !kind.is_reg() && !kind.is_vector() && kind.element().is_none();
-            assert!(!is_kept || number(&class(kind)) > 0, "add an operator class for {kind} to system.txt");
+            assert!(!is_kept || number(&class(kind, 403)) > 0, "add an operator class for {kind} to system.txt");
         }
     }
 

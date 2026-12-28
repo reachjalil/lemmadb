@@ -7,8 +7,8 @@
 //! still see it, and for a ROLLBACK or a crash. It is gone with the next shorter log.
 
 use super::ast::{
-    Action, AlterTable, Check, ColumnDef, Counting, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Identity, Key,
-    Name, Node,
+    Action, AlterTable, Check, ColumnDef, Counting, CreateIndex, CreateTable, CreateTableAs, Drop, Expr, Identity,
+    IndexKey, Key, Name, Node,
 };
 use super::bind::{Binder, CASTS, is_system};
 use super::catalog::{Index, SCHEMA, SCHEMA_NAME, Table, number_at, row_named, rows_of, sort_of, text_at};
@@ -332,7 +332,17 @@ impl Draft {
         let name = self.table.columns.remove(at).name.text;
         self.fills.remove(at);
         self.table.checks.retain_mut(|check| !uses(&mut check.expr, &name));
-        self.table.indexes.retain(|index| !index.columns.contains(&at));
+        self.table.indexes.retain_mut(|index| {
+            if let IndexKey::Above(test, _) = &mut index.key {
+                if *test == at {
+                    return false;
+                }
+                if *test > at {
+                    *test -= 1;
+                }
+            }
+            !index.columns.contains(&at)
+        });
         let places = self.table.indexes.iter_mut().flat_map(|index| &mut index.columns);
         places.filter(|place| **place > at).for_each(|place| *place -= 1);
     }
@@ -441,8 +451,8 @@ impl Work<'_> {
         let refused = || internal("the engine can't make a table");
         let db = self.turn.db();
         table.number = db.create_table(table.width()).ok_or_else(refused)?;
-        for index in &table.indexes {
-            if db.create_index(table.number, index.columns.clone(), index.unique) != Outcome::Done {
+        for (columns, unique) in table.trees() {
+            if db.create_index(table.number, columns, unique) != Outcome::Done {
                 return Err(refused());
             }
         }
@@ -491,14 +501,14 @@ impl Work<'_> {
             // What is the same for all rows is worked out once, also if there are none.
             *fill = Exp::value(fill.eval(&[], self)?);
         }
-        let shapes = |table: &Table| -> Vec<(Vec<usize>, bool)> {
-            table.indexes.iter().map(|index| (index.columns.clone(), index.unique)).collect()
-        };
+        draft.table.check_index_keys()?;
+        check_width(draft.table.width())?;
+        let shapes = |table: &Table| table.trees().collect::<Vec<_>>();
         let (had, has) = (shapes(old), shapes(&draft.table));
         // The engine makes an index at once and for everybody, so this has to be all that the transaction does.
         let can_add = self.is_alone && draft.table.foreign == old.foreign && self.turn.can_add_index(old.number);
         let is_one_more = can_add && has.len() == had.len() + 1 && has.starts_with(&had);
-        if draft.has_same_rows(old) && (has == had || is_one_more) {
+        if draft.table.width() == old.width() && draft.has_same_rows(old) && (has == had || is_one_more) {
             self.put_in_place(old, entries, &draft)
         } else {
             self.put_rows(old, entries, draft)
@@ -549,6 +559,7 @@ impl Work<'_> {
             if !keys_first {
                 rules.check(&new, self)?;
             }
+            table.append_keys(&mut new);
             self.wrote(size_in_log(&new)).map_err(|error| Error {
                 detail: Some(format!("This writes all rows of \"{}\" again.", old.name)),
                 hint: Some("Make a new table, copy the rows in several transactions, and rename it.".into()),
@@ -935,10 +946,24 @@ impl Work<'_> {
                 return self.tagged("CREATE INDEX");
             }
             Some(name) => return Err(exists(&name.text)),
+            None if create.key == IndexKey::Lower => {
+                free_name(&old.name, "lower", "idx", |name| self.is_taken(&old, name))
+            }
             None => free_name(&old.name, &joined(&old, &columns), "idx", |name| self.is_taken(&old, name)),
+        };
+        let key = match &create.key {
+            IndexKey::Direct => IndexKey::Direct,
+            IndexKey::Lower => IndexKey::Lower,
+            IndexKey::Hash => IndexKey::Hash,
+            IndexKey::Above(column, n) => {
+                let missing =
+                    || Error::new("42703", format!("column \"{}\" does not exist", column.text)).at(column.at);
+                IndexKey::Above(old.column(&column.text).ok_or_else(missing)?, *n)
+            }
         };
         let mut draft = Draft::of(&old);
         draft.table.indexes.push(Index {
+            key,
             name,
             columns,
             descending: create.descending,
