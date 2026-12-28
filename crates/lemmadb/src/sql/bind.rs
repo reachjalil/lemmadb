@@ -600,7 +600,17 @@ pub fn is_system(column: &str) -> bool {
 }
 
 /// Those for which `function` has a rule of its own
-const OTHERS: [&str; 6] = ["concat", "concat_ws", "format", "pg_typeof", "quote_literal", "quote_nullable"];
+const OTHERS: [&str; 9] = [
+    "enum_first",
+    "enum_last",
+    "enum_range",
+    "concat",
+    "concat_ws",
+    "format",
+    "pg_typeof",
+    "quote_literal",
+    "quote_nullable",
+];
 
 const AGGREGATES: [&str; 8] = ["array_agg", "bool_and", "bool_or", "count", "every", "max", "min", "string_agg"];
 
@@ -1116,6 +1126,16 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Ok(it);
         }
         let kind = kind.plain();
+        if let Type::Enum(id) = kind {
+            let value = match &it.exp {
+                Exp::Const(Const(Value::Text(text))) => {
+                    self.work.labels(id)?.value(check_text(text)?, self.work).map_err(|error| error.at(it.at))?
+                }
+                Exp::Const(Const(Value::Null)) => Value::Null,
+                _ => return Err(Error::unsupported("an enum parameter").at(it.at)),
+            };
+            return Ok(Typed { kind, exp: Exp::value(value), at: it.at });
+        }
         let exp = match it.exp {
             Exp::Const(Const(Value::Text(text))) => {
                 let (text, context) = (check_text(&text)?, &mut self.work.context);
@@ -1253,6 +1273,17 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::At(array, all) => self.part(array, all, at),
             Node::Case(operand, arms, otherwise) => {
                 self.without_rows("CASE", |binder| binder.case(operand.as_deref(), arms, otherwise.as_deref(), at))
+            }
+            Node::NamedCast(inner, name) => {
+                let kind = self.work.enum_type(name)?;
+                if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
+                    return Err(Error::unsupported("an enum in a stored expression").at(at));
+                }
+                let arg = self.expr(inner)?;
+                if arg.kind != Unknown && arg.kind != kind {
+                    return Err(Error::unsupported("a nonliteral enum cast").at(at));
+                }
+                self.cast_to(arg, kind, at)
             }
             Node::Cast(inner, kind) => self.cast(inner, *kind, at),
             Node::Collate(inner, _) => self.collate(inner, at),
@@ -2046,6 +2077,25 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn function(&mut self, name: &Name, args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
         let (name, shown) = (&name.text[..], &name.shown()[..]);
         if let [arg] = args.as_slice()
+            && let Type::Enum(id) = arg.kind
+            && matches!(name, "enum_first" | "enum_last" | "enum_range")
+        {
+            if !matches!(arg.exp, Exp::Const(_)) {
+                return Err(Error::unsupported("a nonliteral enum function argument").at(at));
+            }
+            let def = self.work.labels(id)?;
+            let value = |label: &String| def.value(label, self.work);
+            let (kind, answer) = if name == "enum_range" {
+                let values = (0..def.labels.len()).map(|i| def.at(i, self.work)).collect::<Result<Vec<_>, _>>()?;
+                (arg.kind.array(), Array::list(values)?.keep(arg.kind))
+            } else {
+                let label = if name == "enum_first" { def.labels.first() } else { def.labels.last() };
+                let label = label.ok_or_else(|| Error::new("22000", "enum contains no values"))?;
+                (arg.kind, value(label)?)
+            };
+            return Ok(Typed { kind, at, exp: Exp::value(answer) });
+        }
+        if let [arg] = args.as_slice()
             && let Some(bound) = arg.kind.bound()
         {
             let action = match name {
@@ -2139,6 +2189,13 @@ impl<'a, 'w> Binder<'a, 'w> {
         if let ("pg_typeof", [it]) = (name, &args[..]) {
             if it.exp.has(&|part| matches!(part, Exp::Call(Op::Lock(_), _))) {
                 return Err(Error::unsupported("pg_typeof of an advisory lock").at(at));
+            }
+            if let Type::Enum(id) = it.kind.each() {
+                let mut name = self.work.labels(id)?.name.to_string();
+                if it.kind.element().is_some() {
+                    name.push_str("[]");
+                }
+                return Ok(Typed::new(Exp::value(named_number(it.kind.oid(), &name)), Type::Regtype, at));
             }
             return Ok(Typed::new(Exp::value(named_number(it.kind.oid(), it.kind.name())), Type::Regtype, at));
         }
@@ -2594,6 +2651,7 @@ pub fn start(expr: &Expr) -> usize {
         | Node::At(left, _)
         | Node::Field(left, _)
         | Node::Collate(left, _)
+        | Node::NamedCast(left, _)
         | Node::Cast(left, _) => expr.at.min(start(left)),
         _ => expr.at,
     }
@@ -2611,6 +2669,7 @@ fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str,
         Node::Field(_, name) => return Some((&name.text, true)),
         // A subquery is called like its column.
         Node::Query(_) => return names.iter().find(|(at, _)| *at == expr.at).map(|(_, name)| (&name[..], true)),
+        Node::NamedCast(inner, name) => (inner, name.text.as_str()),
         Node::Cast(inner, kind) => (inner, short_name(*kind)),
         Node::Collate(inner, _) => return name_of(inner, names),
         Node::Case(_, _, Some(last)) => (last, "case"),

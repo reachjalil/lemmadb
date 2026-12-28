@@ -3371,3 +3371,19 @@ fn concurrent_null_keys() {
     assert!(error(&mut a, "INSERT INTO keys_test VALUES (NULL)").starts_with("23505 "));
     assert_eq!(rows(&mut a, "SELECT count(*) FROM keys_test"), "1");
 }
+
+#[test]
+fn enum_definitions_survive_compaction_and_restart() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TYPE signal AS ENUM ('z','a')");
+    run(&mut me, "BEGIN; SAVEPOINT sp; ALTER TYPE signal ADD VALUE 'b'; ROLLBACK TO sp; COMMIT");
+    run(&mut me, "ALTER TYPE signal ADD VALUE 'm' BEFORE 'a'");
+    run(&mut me, "ALTER TYPE signal RENAME VALUE 'm' TO 'high'");
+    run(&mut me, "VACUUM");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut me = db.connect();
+    assert_eq!(rows(&mut me, "SELECT enum_range(NULL::signal), 'z'::signal < 'high'"), "{z,high,a}|t");
+    run(&mut me, "DROP TYPE signal");
+    assert!(error(&mut me, "SELECT 'z'::signal").starts_with("42704 "));
+}

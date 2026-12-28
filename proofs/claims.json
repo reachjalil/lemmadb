@@ -1173,7 +1173,7 @@
       "id": "sql-more-types",
       "area": "sql",
       "label": "missing",
-      "says": "There is no bit(n), enum or time with a time zone.",
+      "says": "There is no bit(n) or time with a time zone.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken for another type.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]

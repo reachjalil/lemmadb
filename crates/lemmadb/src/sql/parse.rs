@@ -539,7 +539,7 @@ impl Parser<'_> {
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
             vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|\
-            alter database|truncate|reindex index",
+            alter database|truncate|reindex index|alter type",
         );
         match first {
             Some("with") => {
@@ -563,6 +563,30 @@ impl Parser<'_> {
             }
             Some("create") => self.create(),
             Some("drop") => self.drop_objects(),
+            Some("alter type") => {
+                self.expect("alter type")?;
+                let name = self.table()?;
+                let action = if self.eat("add value") {
+                    let label = self.enum_label()?;
+                    let place = if self.is("before|after") {
+                        let before = self.eat("before");
+                        if !before {
+                            self.expect("after")?;
+                        }
+                        Some((before, self.enum_label()?))
+                    } else {
+                        None
+                    };
+                    EnumAction::Add(label, place)
+                } else if self.eat("rename value") {
+                    let old = self.enum_label()?;
+                    self.expect("to")?;
+                    EnumAction::Rename(old, self.enum_label()?)
+                } else {
+                    return self.refuse("this form of ALTER TYPE");
+                };
+                Ok(Statement::Enum(name, action))
+            }
             Some("reindex index") => {
                 self.expect("reindex index")?;
                 self.without("concurrently")?;
@@ -905,8 +929,25 @@ impl Parser<'_> {
 
 /// Tables, indexes and sequences
 impl Parser<'_> {
+    fn enum_label(&mut self) -> Parsed<String> {
+        if self.word(0).kind != Kind::Text {
+            return Err(self.unexpected());
+        }
+        let label = self.word(0).text.to_string();
+        self.next += 1;
+        Ok(label)
+    }
+
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
+        if self.eat("type") {
+            let name = self.table()?;
+            if !self.eat("as enum") {
+                return self.refuse("a type other than an enum");
+            }
+            let labels = if self.eat("( )") { Vec::new() } else { self.tuple(Self::enum_label)? };
+            return Ok(Statement::Enum(name, EnumAction::Create(labels)));
+        }
         // An UNLOGGED table may be empty after a crash. Here it is one like the others.
         if self.eat("table|unlogged table") {
             return self.create_table();
@@ -1012,6 +1053,10 @@ impl Parser<'_> {
     }
 
     fn drop_objects(&mut self) -> Parsed<Statement> {
+        if self.eat("drop type") {
+            let exists = self.eat("if exists");
+            return Ok(Statement::Enum(self.table()?, EnumAction::Drop(exists)));
+        }
         self.expect("drop")?;
         if self.eat("database") {
             return self.drop_database();
@@ -2396,8 +2441,20 @@ impl Parser<'_> {
         if is_name && self.eat("regclass") {
             return Ok(left);
         }
-        let kind = self.kind()?;
-        self.node(at, Node::Cast(Box::new(left), kind))
+        self.cast_as(at, Box::new(left))
+    }
+
+    fn cast_as(&mut self, at: usize, inner: Box<Expr>) -> Parsed<Expr> {
+        let start = self.next;
+        match self.kind() {
+            Ok(kind) => self.node(at, Node::Cast(inner, kind)),
+            Err(error) if error.code == "42704" && !self.is("[|array") => {
+                self.next = start;
+                let name = self.name_in(OWN, Class::Function)?;
+                self.node(at, Node::NamedCast(inner, name))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// `at AT TIME ZONE 'UTC'`, which is the function `timezone('UTC', at)`, or `at AT LOCAL`, which is `timezone(at)`
@@ -2686,9 +2743,9 @@ impl Parser<'_> {
         self.expect("cast (")?;
         let inner = Box::new(self.expr()?);
         self.expect("as")?;
-        let kind = self.kind()?;
+        let cast = self.cast_as(at, inner)?;
         self.expect(")")?;
-        self.node(at, Node::Cast(inner, kind))
+        Ok(cast)
     }
 
     fn value_or_name(&mut self) -> Parsed<Expr> {

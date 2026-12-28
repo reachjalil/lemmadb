@@ -72,6 +72,8 @@ pub enum Type {
     Name,
     Bytea,
     Uuid,
+    /// Catalog row of a named enum in this database.
+    Enum(u32),
     Int4Range,
     NumRange,
     DateRange,
@@ -111,7 +113,8 @@ pub enum Type {
     Record,
 }
 
-/// The type of an array's entries: its place in the table of types, and its [`Type::modifier`]
+/// For built-in types, the position and type modifier. For an enum, the reserved position
+/// u8::MAX and the row number of its catalog definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Element {
     place: u8,
@@ -207,6 +210,7 @@ impl Type {
     pub fn array(self) -> Type {
         let place = |kind: Type| TYPES.iter().position(|(other, ..)| *other == kind);
         match self {
+            Type::Enum(id) => Type::Array(Element { place: u8::MAX, modifier: id as i32 }),
             Type::Array(_) => self,
             _ => {
                 let place = place(self.plain()).expect("every type is in the table") as u8;
@@ -218,6 +222,9 @@ impl Type {
     /// The type of the entries of an array
     pub fn element(self) -> Option<Type> {
         let Type::Array(Element { place, modifier }) = self else { return None };
+        if place == u8::MAX {
+            return Some(Type::Enum(modifier as u32));
+        }
         Some(TYPES[usize::from(place)].0.with(modifier))
     }
 
@@ -246,6 +253,7 @@ impl Type {
     /// The type without the length of a varchar or a char, and without the digits of a numeric or a timestamp
     pub fn plain(self) -> Type {
         match self {
+            _ if matches!(self.each(), Type::Enum(_)) => self,
             Type::Array(_) if self.is_vector() => self,
             Type::Array(element) => Type::Array(Element { modifier: -1, ..element }),
             _ => self.entry().0,
@@ -257,6 +265,7 @@ impl Type {
         match self {
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
             Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
+            Type::Array(element) if element.place == u8::MAX => -1,
             Type::Array(element) => element.modifier.max(-1),
             _ => self.places().map_or(-1, i32::from),
         }
@@ -280,6 +289,9 @@ impl Type {
 
     /// The name that PostgreSQL shows in its messages, such as `character varying`.
     pub fn name(self) -> &'static str {
+        if matches!(self.each(), Type::Enum(_)) {
+            return if self.each() == self { "enum" } else { "enum[]" };
+        }
         match (self.as_vector(), self) {
             (Some((.., name)), _) => name,
             (_, Type::Array(element)) => &ARRAYS[usize::from(element.place)],
@@ -289,6 +301,9 @@ impl Type {
 
     /// The number of the type in PostgreSQL's catalog, which drivers go by.
     pub fn oid(self) -> u32 {
+        if let Type::Enum(id) = self.each() {
+            return 16384u32.wrapping_add(id.wrapping_mul(2)).wrapping_add(u32::from(self != self.each()));
+        }
         let (_, own, array, ..) = self.entry();
         match (self.as_vector(), self) {
             (Some((_, own, _)), _) => *own,
@@ -318,7 +333,11 @@ impl Type {
 
     /// How many bytes a value has, or a negative number if that varies, as the protocol wants it.
     pub fn size(self) -> i16 {
-        if let Type::Array(_) = self { -1 } else { self.entry().3 }
+        match self {
+            Type::Array(_) => -1,
+            Type::Enum(_) => 4,
+            _ => self.entry().3,
+        }
     }
 
     /// Whether the values are characters
@@ -383,6 +402,7 @@ impl Type {
             | Type::Unknown
             | Type::Void
             | Type::Record => self.fits(Value::Text(text.into()))?,
+            Type::Enum(_) => return Err(Error::unsupported("enum input without a catalog")),
             Type::Bytea => Value::Text(parse_bytes(text)?),
             _ if self.bound().is_some() => ranges::parse(self, text, style)?,
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
@@ -526,6 +546,7 @@ impl Type {
             }
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (_, Value::Text(bytes)) if self.bound().is_some() => ranges::print(self, bytes, style)?,
+            (Type::Enum(_), Value::Text(bytes)) => String::from_utf8(bytes.get(4..)?.to_vec()).ok()?,
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
             (Type::Interval, _) => Interval::of(value).print(style.look),
             (Type::Jsonb, Value::Text(kept)) => Kept::of(kept).print(false),
@@ -588,7 +609,7 @@ impl Type {
             (_, Value::Null) => return None,
             (_, Value::Flag(yes)) => vec![*yes as u8],
             (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
-            (Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
+            (Type::Enum(_) | Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
             (Type::Jsonb, Value::Text(_)) => ["\u{1}", &self.print(value)?].concat().into(),
             (Type::Array(_), _) => Array::of(value).send(self.each()),
             (Type::Interval, _) => Interval::of(value).send(),

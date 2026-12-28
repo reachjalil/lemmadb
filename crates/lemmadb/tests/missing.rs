@@ -37,7 +37,6 @@ SELECT * FROM json_table('[1]'::jsonb, '$[*]' COLUMNS (a int PATH '$'))
 SELECT j IS JSON FROM docs
 UPDATE docs SET j['a'] = '1'
 CREATE TABLE n (a numeric[] UNIQUE)
-CREATE TYPE mood AS ENUM ('fine')
 SELECT * FROM t JOIN u USING (a) FOR UPDATE
 SELECT * FROM v FOR UPDATE
 SELECT * FROM (SELECT * FROM t) q FOR UPDATE

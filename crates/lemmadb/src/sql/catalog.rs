@@ -195,6 +195,7 @@ impl Kept {
     /// All tables, sequences and views that this transaction sees, the oldest first
     pub fn list(&mut self, db: &Db, xid: u64) -> Arc<Listing> {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
+        rows.retain(|(_, row)| text_at(row, 0) != "enum");
         rows.sort_unstable_by(in_order);
         let (mut tables, mut unread) = (Vec::new(), None);
         for rows in rows.chunk_by(|(_, one), (_, other)| text_at(one, 2) == text_at(other, 2)) {
@@ -351,7 +352,7 @@ impl Table {
 }
 
 /// The statement in a row of the catalog. The index of a key has none, since its table's text has the key.
-fn statement(row: &[Value]) -> Result<Option<Statement>, Error> {
+pub fn statement(row: &[Value]) -> Result<Option<Statement>, Error> {
     let unread = |error: Error| {
         let message = format!("the definition of \"{}\" can't be read by this version of LemmaDB", text_at(row, 1));
         let detail = format!("A newer version may have written it. This one says: {}", error.message);

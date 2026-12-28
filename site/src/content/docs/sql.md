@@ -79,6 +79,16 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
+### Enum expressions
+
+Use `CREATE TYPE mood AS ENUM ('low', 'high')` to compare literals in declaration order.
+For example, `'low'::mood < 'high'` is true. Use `enum_first`, `enum_last` or `enum_range` with
+`NULL::mood` to read the labels. You can add a value before or after another, rename a value,
+or drop the type. Commit a newly added label before using it.
+
+These casts work on literals. Enum columns, parameters and stored expressions are unsupported.
+The type identifiers can change after compaction.
+
 To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index, each sequence and each view, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
 ## Changing tables
@@ -774,7 +784,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. Tables for something that LemmaDB doesn't have, such as `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description`, are there and empty. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description` are empty. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -970,7 +980,6 @@ Each of these is refused by name:
 | `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |
 | `UPDATE country SET data['id'] = '1'` | `SET data = data \|\| '{"id": 1}'` |
 | `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
-| `CREATE TYPE mood AS ENUM ('good', 'bad')` | `text` with `CHECK (mood IN ('good', 'bad'))` |
 | `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) STORED)` | Work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |

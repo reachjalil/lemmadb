@@ -63,6 +63,8 @@ pub struct Transaction {
     pub made: Vec<usize>,
     /// Child rows this transaction changed, which a separate look at committed rows cannot see.
     pub own_children: HashSet<(usize, u64)>,
+    pub new_labels: HashSet<(u64, String)>,
+    pub new_enums: HashSet<u64>,
     /// The counters that it has moved to a new table, each with the one before. That one moves along.
     pub moved: Vec<(Counter, Counter)>,
     /// Whether it has claimed a table, so that nobody can drop that before it ends
@@ -87,6 +89,8 @@ impl Transaction {
             size: 0,
             made,
             own_children: HashSet::new(),
+            new_labels: HashSet::new(),
+            new_enums: HashSet::new(),
             moved,
             claims: false,
             sees,
@@ -1041,6 +1045,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::Reindex(index)) => self.reindex(index),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
+            Ready::Other(Statement::Enum(name, action)) => self.change_enum(name, action),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),

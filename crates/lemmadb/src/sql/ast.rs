@@ -72,6 +72,7 @@ pub enum Statement {
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
     Reindex(Name),
+    Enum(Name, EnumAction),
     CreateSequence(CreateSequence),
     CreateView(CreateView),
     AlterTable(AlterTable),
@@ -138,6 +139,9 @@ impl Statement {
             Statement::CreateTable(_) => ("CREATE", "table"),
             Statement::Reindex(_) => return Some("REINDEX".into()),
             Statement::CreateIndex(_) => ("CREATE", "index"),
+            Statement::Enum(_, EnumAction::Create(_)) => ("CREATE", "type"),
+            Statement::Enum(_, EnumAction::Drop(_)) => ("DROP", "type"),
+            Statement::Enum(..) => ("ALTER", "type"),
             Statement::CreateSequence(_) => ("CREATE", "sequence"),
             Statement::CreateView(_) => ("CREATE", "view"),
             Statement::CreateSchema(_) => ("CREATE", "schema"),
@@ -718,7 +722,11 @@ impl Expr {
         show(self);
         let parts: Vec<&mut Expr> = match &mut self.node {
             Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
-            Node::Cast(one, _) | Node::InQuery(one, ..) | Node::Collate(one, _) | Node::Field(one, _) => vec![one],
+            Node::NamedCast(one, _)
+            | Node::Cast(one, _)
+            | Node::InQuery(one, ..)
+            | Node::Collate(one, _)
+            | Node::Field(one, _) => vec![one],
             Node::Binary(_, one, two) | Node::IsDistinct(one, two, _) => vec![one, two],
             Node::Any(_, one, two, _) => vec![one, two],
             Node::Between(one, two, three, _) => vec![one, two, three],
@@ -789,6 +797,7 @@ pub enum Node {
     Between(Box<Expr>, Box<Expr>, Box<Expr>, bool),
     /// `CASE operand WHEN .. THEN .. ELSE .. END`
     Case(Option<Box<Expr>>, Vec<Arm>, Option<Box<Expr>>),
+    NamedCast(Box<Expr>, Name),
     Cast(Box<Expr>, Type),
     /// `COLLATE "C"`. Every text has that order here, so it changes nothing.
     Collate(Box<Expr>, Name),
@@ -957,4 +966,12 @@ pub enum Binary {
     Json(json::Act),
     /// `+`, `&` and all others that calculate
     Math(Math),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnumAction {
+    Create(Vec<String>),
+    Add(String, Option<(bool, String)>),
+    Rename(String, String),
+    Drop(bool),
 }

@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Define enum labels, compare literals in declaration order and read the first, last or full
+  range of labels. Enum columns and parameters remain unsupported.
+
 - Use `FETCH FIRST ... WITH TIES` with an order and without row locks. Swap columns with
   `SET (x, y) = (y, x)`. The new `factorial(bigint)` returns an exact numeric.
 - `REINDEX INDEX` rebuilds the table and all its indexes together. The rows must fit in one transaction.

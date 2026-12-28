@@ -144,7 +144,7 @@ fn check_not_system(name: &Name) -> Result<(), Error> {
 
 /// The number of something in the catalog follows from its name, so a table that kept one would be wrong after a RENAME.
 fn check_kind(name: &Name, kind: Type) -> Result<(), Error> {
-    if kind.each().is_reg() || kind.is_vector() {
+    if kind.each().is_reg() || matches!(kind.each(), Type::Enum(_)) || kind.is_vector() {
         return Err(Error::unsupported(format!("a column of type {kind}")).at(name.at));
     }
     Ok(())
@@ -398,7 +398,7 @@ impl Work<'_> {
     }
 
     /// Adds a row to the catalog. Two transactions that take the same name wait for each other here.
-    fn add_entry(&mut self, row: Row) -> Result<(), Error> {
+    pub fn add_entry(&mut self, row: Row) -> Result<(), Error> {
         // All that has a name comes by here, so nothing can be the first in a database that has none itself.
         self.settle(false)?;
         loop {
@@ -672,7 +672,16 @@ impl Work<'_> {
         // Each of these goes with its table, so nobody hears of it.
         let owned = self.owned_sequences();
         all.retain(|(_, name)| !owned.contains(name));
-        let shown: Vec<String> = all.iter().map(|(what, name)| format!("{what} {}", self.described(name))).collect();
+        let mut shown: Vec<String> =
+            all.iter().map(|(what, name)| format!("{what} {}", self.described(name))).collect();
+        let mut types = Vec::new();
+        for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
+            if text_at(&row, 0) == "enum" {
+                let (name, _) = super::enums::definition(&row)?;
+                shown.push(format!("type {}", self.described(&name.text)));
+                types.push(id);
+            }
+        }
         if !cascades && !shown.is_empty() {
             let error = Error::new("2BP01", "cannot drop schema public because other objects depend on it");
             let error = error.detail(listed(&shown, |one| format!("{one} depends on schema public")));
@@ -683,6 +692,9 @@ impl Work<'_> {
         for what in ["view", "table", "sequence"] {
             let names = all.iter().filter(|(sort, _)| *sort == what).map(|(_, name)| Name::known(name)).collect();
             self.drop_relations(&Drop { what, names, if_exists: true, cascades })?;
+        }
+        for id in types {
+            self.drop_entry(id)?;
         }
         self.notices = told;
         let each = listed(&shown, |one| format!("drop cascades to {one}"));
@@ -717,6 +729,9 @@ impl Work<'_> {
             None => return Err(Error::new("3F000", "no schema has been selected to create in").at(name.at)),
         }
         let name = &name.text[..];
+        if row_named(self.turn.view(), self.transaction.xid, &super::enums::key(name)).is_some() {
+            return Err(Error::new("42710", format!("type \"{name}\" already exists")));
+        }
         if !self.is_taken(&Table::default(), name) {
             return Ok(false);
         }

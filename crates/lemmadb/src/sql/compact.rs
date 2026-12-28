@@ -157,6 +157,9 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
     let mut tables = Vec::new();
     let mut catalog = old.scan(xid, SCHEMA).unwrap_or_default();
     // They keep their order, in which messages name views that depend on each other.
+    for (_, row) in catalog.iter().filter(|(_, row)| text_at(row, 0) == "enum") {
+        copy.put(SCHEMA, lemmadb_core::lemma_row::copy_row(row))?;
+    }
     catalog.sort_unstable_by_key(|(_, row)| number_at(row, 3));
     for (_, row) in catalog.iter().filter(|(_, row)| text_at(row, 0) == "table") {
         let name = text_at(row, 1);

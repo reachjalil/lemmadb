@@ -37,6 +37,7 @@ mod compact;
 mod define;
 mod dump;
 pub use dump::dump;
+mod enums;
 mod eval;
 mod foreign;
 mod from;

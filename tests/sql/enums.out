@@ -1,0 +1,68 @@
+CREATE TYPE mood AS ENUM ('red','amber','green');
+SELECT 'red'::mood, 'green'::mood < 'amber', 'red'::mood < 'green', 'amber' = 'amber'::mood;
+ mood | ?column? | ?column? | ?column? 
+------+----------+----------+----------
+ red  | f        | t        | t
+(1 row)
+
+SELECT 'bogus'::mood;
+ERROR:  22P02: invalid input value for enum mood: "bogus"
+LINE 1: SELECT 'bogus'::mood;
+               ^
+SELECT enum_first(NULL::mood)::text, enum_last(NULL::mood)::text, enum_range(NULL::mood)::text;
+ enum_first | enum_last |    enum_range     
+------------+-----------+-------------------
+ red        | green     | {red,amber,green}
+(1 row)
+
+SELECT v FROM (VALUES ('green'::mood),('red'::mood),('amber'::mood)) AS t(v) ORDER BY v;
+   v   
+-------
+ red
+ amber
+ green
+(3 rows)
+
+BEGIN;
+ALTER TYPE mood ADD VALUE 'orange' AFTER 'red';
+SELECT enum_range(NULL::mood)::text;
+ERROR:  55P04: unsafe use of new value "orange" of enum type mood
+HINT:  New enum values must be committed before they can be used.
+ROLLBACK;
+ALTER TYPE mood ADD VALUE 'yellow' BEFORE 'green';
+ALTER TYPE mood RENAME VALUE 'amber' TO 'orange';
+SELECT enum_range(NULL::mood)::text, CAST('orange' AS mood) < 'yellow';
+        enum_range         | ?column? 
+---------------------------+----------
+ {red,orange,yellow,green} | t
+(1 row)
+
+ALTER TYPE mood ADD VALUE 'green';
+ERROR:  42710: enum label "green" already exists
+DROP TYPE mood;
+CREATE TYPE mood AS ENUM ('Z','a', 'two words','a,b');
+SELECT 'Z'::mood < 'a', enum_range(NULL::mood)::text;
+ ?column? |       enum_range        
+----------+-------------------------
+ t        | {Z,a,"two words","a,b"}
+(1 row)
+
+DROP TYPE mood;
+CREATE TYPE signal AS ENUM ('off','on');
+SELECT pg_typeof(NULL::signal), pg_typeof(enum_range(NULL::signal));
+ pg_typeof | pg_typeof 
+-----------+-----------
+ signal    | signal[]
+(1 row)
+
+BEGIN;
+DROP SCHEMA public CASCADE;
+NOTICE:  00000: drop cascades to type signal
+ROLLBACK;
+SELECT 'off'::signal < 'on';
+ ?column? 
+----------
+ t
+(1 row)
+
+DROP TYPE signal;

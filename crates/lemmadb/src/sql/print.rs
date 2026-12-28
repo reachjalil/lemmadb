@@ -110,6 +110,23 @@ impl Display for Statement {
             Statement::CreateTableAs(create) => create.fmt(out),
             Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),
             Statement::CreateIndex(create) => create.fmt(out),
+            Statement::Enum(name, action) => match action {
+                EnumAction::Create(labels) => {
+                    let labels = labels.iter().map(|label| literal(label)).collect::<Vec<_>>().join(", ");
+                    write!(out, "CREATE TYPE {name} AS ENUM ({labels})")
+                }
+                EnumAction::Add(label, where_) => {
+                    write!(out, "ALTER TYPE {name} ADD VALUE {}", literal(label))?;
+                    if let Some((before, other)) = where_ {
+                        write!(out, " {} {}", if *before { "BEFORE" } else { "AFTER" }, literal(other))?;
+                    }
+                    Ok(())
+                }
+                EnumAction::Rename(old, new) => {
+                    write!(out, "ALTER TYPE {name} RENAME VALUE {} TO {}", literal(old), literal(new))
+                }
+                EnumAction::Drop(exists) => write!(out, "DROP TYPE {}{name}", when(*exists, "IF EXISTS ")),
+            },
             Statement::CreateSequence(create) => {
                 write!(out, "CREATE SEQUENCE {}{}", when(create.if_not_exists, "IF NOT EXISTS "), create.name)?;
                 out.write_str(&told(&create.options))
@@ -576,7 +593,7 @@ fn level(expr: &Expr) -> u8 {
         Node::Prefix(..) | Node::Int(..0) => SIGN,
         Node::Decimal(number) if number.starts_with('-') => SIGN,
         Node::Collate(..) => COLLATE,
-        Node::Cast(..) => CAST,
+        Node::NamedCast(..) | Node::Cast(..) => CAST,
         _ => u8::MAX,
     }
 }
@@ -606,6 +623,7 @@ impl Display for Expr {
             Node::Prefix(math, inner) => {
                 write!(out, "{}{}", if *math == Math::Not { "~" } else { "-" }, Operand(inner, CAST))
             }
+            Node::NamedCast(inner, name) => write!(out, "{}::{name}", Operand(inner, CAST)),
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
             Node::Collate(inner, name) => write!(out, "{} COLLATE {name}", Operand(inner, COLLATE)),
             Node::Binary(operator, left, right) if !matches!(operator, Binary::Like(..) | Binary::Similar(_)) => {
