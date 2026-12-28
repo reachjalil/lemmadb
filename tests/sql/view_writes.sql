@@ -1,0 +1,15 @@
+CREATE TABLE parcels (id int PRIMARY KEY, group_id int, qty int CHECK (qty>0));
+INSERT INTO parcels VALUES (1,1,7),(2,2,10),(3,1,4);
+CREATE VIEW open_parcels AS SELECT * FROM parcels;
+UPDATE open_parcels SET qty=qty+1 WHERE id=1 RETURNING *;
+CREATE VIEW subset AS SELECT qty AS amount,id AS item FROM parcels WHERE group_id=1;
+UPDATE subset s SET amount=s.amount+3 WHERE item<=2 RETURNING s.*;
+UPDATE subset SET amount=0 WHERE item=3;
+BEGIN;
+DELETE FROM subset WHERE item=1 RETURNING *;
+ROLLBACK;
+ALTER TABLE parcels RENAME COLUMN qty TO count_left;
+UPDATE subset SET amount=amount-1 WHERE item=3 RETURNING *;
+SELECT * FROM parcels ORDER BY id;
+DROP VIEW subset, open_parcels;
+DROP TABLE parcels;

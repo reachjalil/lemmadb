@@ -1,0 +1,47 @@
+CREATE TABLE parcels (id int PRIMARY KEY, group_id int, qty int CHECK (qty>0));
+INSERT INTO parcels VALUES (1,1,7),(2,2,10),(3,1,4);
+CREATE VIEW open_parcels AS SELECT * FROM parcels;
+UPDATE open_parcels SET qty=qty+1 WHERE id=1 RETURNING *;
+ id | group_id | qty 
+----+----------+-----
+  1 |        1 |   8
+(1 row)
+
+CREATE VIEW subset AS SELECT qty AS amount,id AS item FROM parcels WHERE group_id=1;
+UPDATE subset s SET amount=s.amount+3 WHERE item<=2 RETURNING s.*;
+ amount | item 
+--------+------
+     11 |    1
+(1 row)
+
+UPDATE subset SET amount=0 WHERE item=3;
+ERROR:  23514: new row for relation "parcels" violates check constraint "parcels_qty_check"
+DETAIL:  Failing row contains (3, 1, 0).
+SCHEMA NAME:  public
+TABLE NAME:  parcels
+CONSTRAINT NAME:  parcels_qty_check
+BEGIN;
+DELETE FROM subset WHERE item=1 RETURNING *;
+ amount | item 
+--------+------
+     11 |    1
+(1 row)
+
+ROLLBACK;
+ALTER TABLE parcels RENAME COLUMN qty TO count_left;
+UPDATE subset SET amount=amount-1 WHERE item=3 RETURNING *;
+ amount | item 
+--------+------
+      3 |    3
+(1 row)
+
+SELECT * FROM parcels ORDER BY id;
+ id | group_id | count_left 
+----+----------+------------
+  1 |        1 |         11
+  2 |        2 |         10
+  3 |        1 |          3
+(3 rows)
+
+DROP VIEW subset, open_parcels;
+DROP TABLE parcels;

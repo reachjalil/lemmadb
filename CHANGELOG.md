@@ -6,6 +6,8 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- `UPDATE` and `DELETE` can write through a single-table view with direct columns and a filter.
+
 - Index definitions retain `DESC NULLS FIRST` when every key has that order. The Rust
   `CreateIndex` structure has a new `descending` field.
 - Drivers can look up the row types of `pg_class`, `pg_type`, `pg_proc` and `pg_attribute`.

@@ -72,7 +72,7 @@ pub enum Used {
 }
 
 /// Why nobody can write to a view with this query, in PostgreSQL's words. A simple view has no reason.
-fn unwritable(select: &Select) -> Option<String> {
+pub(super) fn unwritable(select: &Select) -> Option<String> {
     let mut is_total = false;
     for item in select.items.clone().iter_mut() {
         let Item::Expr(expr, _) = item else { continue };

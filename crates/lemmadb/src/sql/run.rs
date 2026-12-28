@@ -734,7 +734,7 @@ impl<'a> Work<'a> {
     }
 
     /// The table that a statement writes to. `what` it does is only for an error.
-    fn target(&mut self, name: &Name, what: &str) -> Result<Rules, Error> {
+    fn claimed_table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         if name.text == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
@@ -743,12 +743,13 @@ impl<'a> Work<'a> {
         if table.sequence.is_some() {
             return Err(Error::new("42809", format!("cannot change sequence \"{}\"", name.text)));
         }
-        if table.view.is_some() {
-            return Err(self.cannot_write(name, &table, what));
-        }
         if rows.is_empty() {
             return Err(no_relation(name));
         }
+        Ok(table)
+    }
+
+    fn write_rules(&mut self, table: Arc<Table>) -> Result<Rules, Error> {
         let checks = self.bind_checks(&table, &table.checks)?;
         let before = self.before(&table)?;
         let domains = self.domain_rules(&table)?;
@@ -786,7 +787,11 @@ impl<'a> Work<'a> {
     }
 
     fn bind_insert(&mut self, insert: &ast::Insert) -> Result<Insert, Error> {
-        let rules = self.target(&insert.table, "insert into")?;
+        let target = self.claimed_table(&insert.table)?;
+        if target.view.is_some() {
+            return Err(self.cannot_write(&insert.table, &target, "insert into"));
+        }
+        let rules = self.write_rules(target)?;
         let (table, alias) = (&rules.table, insert.alias.as_ref());
         let mut targets = Vec::new();
         for name in &insert.columns {
@@ -1010,9 +1015,51 @@ impl<'a> Work<'a> {
         filter: &Option<Expr>,
         returning: &[Item],
     ) -> Result<Change, Error> {
-        let rules = self.target(name, if set.is_some() { "update" } else { "delete from" })?;
+        let target = self.claimed_table(name)?;
+        let mut conditions = Vec::new();
+        let mut mapped;
+        let mut set = set;
+        let mut visible = source(&target, alias.as_ref(), 0);
+        let rules = if let Some(select) = &target.view {
+            let what = if set.is_some() { "update" } else { "delete from" };
+            if super::view::unwritable(select).is_some() || joined.is_some() {
+                return Err(self.cannot_write(name, &target, what));
+            }
+            let ast::From::Table(base) = &select.from[0].source.from else {
+                return Err(self.cannot_write(name, &target, what));
+            };
+            let base = self.claimed_table(base)?;
+            if base.view.is_some() {
+                return Err(self.cannot_write(name, &target, what));
+            }
+            // Resolve the stored projection again. Its names can outlive a rename on the base table.
+            let query = self.open(&target)?;
+            if !matches!(&query.inputs[..], [input] if matches!(&input.from,select::Reads::Table(t) if t.number==base.number))
+                || query.has(&|part| matches!(part, Exp::Sub(..)))
+            {
+                return Err(self.cannot_write(name, &target, what));
+            }
+            visible.columns = fields(query.columns, 0);
+            for (field, expr) in visible.columns.iter_mut().zip(&query.items) {
+                let Exp::Column(index) = expr else { return Err(self.cannot_write(name, &target, what)) };
+                field.exp = Exp::Column(*index);
+            }
+            if let Some(assignments) = set {
+                mapped = assignments.to_vec();
+                for assignment in &mut mapped {
+                    let at = column_of(&target, &assignment.column)?;
+                    let Exp::Column(index) = visible.columns[at].exp else { unreachable!() };
+                    assignment.column.text.clone_from(&base.columns[index].name.text);
+                }
+                set = Some(mapped.as_slice());
+            }
+            conditions = query.conditions;
+            self.write_rules(base)?
+        } else {
+            self.write_rules(target.clone())?
+        };
         let table = &rules.table;
-        let mut sources = vec![source(table, alias.as_ref(), 0)];
+        let mut sources = vec![visible];
         let joined = if let Some((name, alias)) = joined {
             let other = self.table(name)?;
             if other.view.is_some() || other.sequence.is_some() || name.text == SCHEMA_NAME {
@@ -1029,11 +1076,14 @@ impl<'a> Work<'a> {
             None
         };
         let mut binder = Binder::new(&sources, self, "WHERE");
-        let conditions = match filter {
-            Some(filter) => select::conditions(&mut binder, filter, "WHERE")?,
-            None => Vec::new(),
+        if let Some(filter) = filter {
+            conditions.extend(select::conditions(&mut binder, filter, "WHERE")?);
+        }
+        let returning = if target.view.is_some() {
+            self.returning_from(&sources, returning)?
+        } else {
+            self.bind_returning(table, alias.as_ref(), returning)?
         };
-        let returning = self.bind_returning(table, alias.as_ref(), returning)?;
         // PostgreSQL finds a mistake in SET last.
         let mut set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
         let filters = conditions.iter().map(|it| &it.exp);
@@ -1053,10 +1103,17 @@ impl<'a> Work<'a> {
         }
         let columns = fields(columns_of(table, self.number(table)), 0);
         let sources = [Source { columns, ..source(table, alias, 0) }];
-        let mut binder = Binder::new(&sources, self, "RETURNING");
+        self.returning_from(&sources, items)
+    }
+
+    fn returning_from(&mut self, sources: &[Source], items: &[Item]) -> Result<Returning, Error> {
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let mut binder = Binder::new(sources, self, "RETURNING");
         let mut outputs = outputs(&mut binder, items)?;
         select::settle(&mut binder, &mut outputs)?;
-        Ok(Some(outputs.into_iter().map(|(name, it)| (shown_as(&sources, &name, &it), it.exp)).unzip()))
+        Ok(Some(outputs.into_iter().map(|(name, it)| (shown_as(sources, &name, &it), it.exp)).unzip()))
     }
 
     // ---- Work
