@@ -740,6 +740,9 @@ impl<'a> Work<'a> {
         }
         let rows = self.claim(self.sought(name), false)?;
         let table = if rows.is_empty() { self.table(name)? } else { self.kept().read(&rows)? };
+        if table.materialized {
+            return Err(Error::new("42809", format!("cannot change materialized view \"{}\"", name.text)));
+        }
         if table.sequence.is_some() {
             return Err(Error::new("42809", format!("cannot change sequence \"{}\"", name.text)));
         }
@@ -1196,6 +1199,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Domain(name, change)) => self.change_domain(name, change),
             Ready::Other(Statement::Enum(name, action)) => self.change_enum(name, action),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
+            Ready::Other(Statement::Refresh(name)) => self.refresh(name),
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
             Ready::Other(Statement::CreateSchema(if_not_exists)) => self.create_schema(*if_not_exists),

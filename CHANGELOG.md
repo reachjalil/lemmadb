@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Materialized views store their result until a transactional refresh. SQL restore recomputes
+  that result. The Rust `CreateView` structure has a new `materialized` field.
+
 - Stored generated columns support arithmetic on integer columns. The Rust `ColumnDef`
   structure now includes the optional expression in `generated`.
 

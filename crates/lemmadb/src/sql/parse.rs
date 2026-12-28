@@ -526,6 +526,10 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
+        if self.eat("refresh materialized view") {
+            self.without("concurrently")?;
+            return self.table().map(Statement::Refresh);
+        }
         if self.eat("alter domain") {
             let name = self.table()?;
             if !self.eat("add check (") {
@@ -1068,6 +1072,13 @@ impl Parser<'_> {
             let (name, options) = (self.table()?, self.counting(Vec::new())?);
             return Ok(Statement::CreateSequence(CreateSequence { name, if_not_exists, options }));
         }
+        if self.eat("materialized view") {
+            let mut view = self.create_view(false)?;
+            view.materialized = true;
+            self.without("with no data")?;
+            self.eat("with data");
+            return Ok(Statement::CreateView(view));
+        }
         let replaces = self.eat("or replace view");
         if replaces || self.eat("view") {
             return self.create_view(replaces).map(Statement::CreateView);
@@ -1094,7 +1105,7 @@ impl Parser<'_> {
         self.expect("as")?;
         let select = self.whole_query()?;
         self.without("with cascaded check option|with check option|with local check option")?;
-        Ok(CreateView { name, replaces, columns, select })
+        Ok(CreateView { name, replaces, columns, select, materialized: false })
     }
 
     fn create_schema(&mut self) -> Parsed<Statement> {
@@ -1182,7 +1193,7 @@ impl Parser<'_> {
         if self.eat("database") {
             return self.drop_database();
         }
-        let Some(what) = self.phrase("table|index|schema|sequence|view") else {
+        let Some(what) = self.phrase("table|index|schema|sequence|view|materialized view") else {
             return self.without(OBJECTS).and(Err(self.unexpected()));
         };
         self.eat(what);

@@ -399,6 +399,11 @@ What a view uses can't be dropped, and the error names the view. With `CASCADE`,
 
 A condition about a view works as if it stood in there, as it does for a query in `FROM`, so an index of the table helps with it. A view with `GROUP BY`, `DISTINCT`, `LIMIT` or `UNION` runs to its end first. So put the condition into such a view if its table is large.
 
+`CREATE MATERIALIZED VIEW totals AS SELECT ...` stores the query result. Changes to the source tables
+appear after `REFRESH MATERIALIZED VIEW totals`. A refresh replaces the rows in a transaction.
+The result must fit the transaction limit. A SQL dump recreates the view from the restored tables,
+so restoring can bring an old materialized view up to date. Indexes on these views are unsupported.
+
 You can update or delete through a view that selects columns directly from one table. The view can filter those rows and give the columns other names. Inserts, joined writes and changes through nested or grouped views are unsupported. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. If only a schema tells two entries of `FROM` apart, as `public.city` and `country AS city`, give one of them another alias. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
 ## Transactions
@@ -1010,7 +1015,7 @@ Each of these is refused by name:
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY` in the embedded interface | Use a simple query over a PostgreSQL connection for `COPY city FROM STDIN`, or use `INSERT` with many rows |
 | `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
-| `CREATE MATERIALIZED VIEW a AS SELECT * FROM city` | `CREATE TABLE a AS SELECT * FROM city`, and the same again after a `DROP TABLE`, in one transaction |
+| `REFRESH MATERIALIZED VIEW CONCURRENTLY a` | Use `REFRESH MATERIALIZED VIEW a` without `CONCURRENTLY` |
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
 | `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |

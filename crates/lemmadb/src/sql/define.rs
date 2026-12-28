@@ -565,7 +565,7 @@ impl Work<'_> {
     }
 
     /// Puts a row into a new table, which nobody else knows yet.
-    fn add_row(&mut self, table: usize, row: Row) -> Result<(), Error> {
+    pub(super) fn add_row(&mut self, table: usize, row: Row) -> Result<(), Error> {
         match self.turn.db().insert(self.transaction.xid, table, row) {
             Outcome::Row(_) => Ok(()),
             other => Err(failure(other)),
@@ -1163,6 +1163,9 @@ impl Work<'_> {
                 }
                 return Err(Error::unsupported("ALTER TABLE with domain columns"));
             }
+        }
+        if old.materialized {
+            return Err(Error::unsupported("ALTER of a materialized view"));
         }
         if old.columns.iter().any(|c| c.generated.is_some())
             || alter

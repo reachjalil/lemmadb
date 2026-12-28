@@ -158,7 +158,7 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
             let query = work.open(&table)?;
             let kinds = columns.into_iter().zip(&query.columns);
             let columns = kinds.map(|(column, own)| Column { kind: own.kind, ..column }).collect();
-            (Reads::Query(Box::new(query)), columns)
+            if table.materialized { (Reads::Table(table), columns) } else { (Reads::Query(Box::new(query)), columns) }
         }
         None => (Reads::Table(table), columns),
     })

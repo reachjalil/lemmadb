@@ -80,6 +80,8 @@ pub struct Table {
     pub sequence: Option<Sequence>,
     /// The query of a view. Then the columns only have names, since their types are those of what it reads.
     pub view: Option<Box<Select>>,
+    /// A materialized view has a physical row for each result at its last refresh.
+    pub materialized: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -149,6 +151,7 @@ pub fn row_named(db: &Db, xid: u64, name: &str) -> Option<(u64, Vec<Value>)> {
 pub fn sort_of(row: &[Value]) -> &'static str {
     match text_at(row, 0) {
         "table" if text_at(row, 4).starts_with("CREATE SEQUENCE") => "sequence",
+        "table" if text_at(row, 4).starts_with("CREATE MATERIALIZED VIEW") => "materialized view",
         "table" if text_at(row, 4).starts_with("CREATE VIEW") => "view",
         "table" => "table",
         _ => "index",
@@ -256,7 +259,14 @@ impl Table {
             Some(Statement::CreateView(create)) if create.name.text == name => {
                 let columns = create.columns.into_iter().map(|name| ColumnDef::new(name, Type::Unknown)).collect();
                 let (name, number, view) = (name.to_string(), number_at(own, 3), Some(create.select));
-                return Ok(Table { name, number, columns, view, ..Table::default() });
+                return Ok(Table {
+                    name,
+                    number,
+                    columns,
+                    view,
+                    materialized: create.materialized,
+                    ..Table::default()
+                });
             }
             _ => return Err(wrong()),
         };
@@ -327,7 +337,13 @@ impl Table {
         if let Some(select) = &self.view {
             let columns = self.columns.iter().map(|column| column.name.clone()).collect();
             let (name, select) = (named(&self.name), select.clone());
-            return vec![own(Statement::CreateView(CreateView { name, replaces: false, columns, select }))];
+            return vec![own(Statement::CreateView(CreateView {
+                name,
+                replaces: false,
+                columns,
+                select,
+                materialized: self.materialized,
+            }))];
         }
         let (name, columns, mut checks) = (named(&self.name), self.columns.clone(), self.checks.clone());
         // A table that gets another name keeps its checks, so they don't name it.
@@ -390,7 +406,7 @@ impl Table {
     /// How many columns the engine's table has. Behind a view there is one without rows, which stays as it is when the
     /// view gets more columns.
     pub fn width(&self) -> usize {
-        if self.view.is_some() { 1 } else { self.columns.len() }
+        if self.view.is_some() && !self.materialized { 1 } else { self.columns.len() }
     }
 
     /// Whether a key or a check of it has this name

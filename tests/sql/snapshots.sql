@@ -1,0 +1,16 @@
+CREATE TABLE ledger (id integer PRIMARY KEY, amount integer);
+INSERT INTO ledger VALUES (1,3),(2,9);
+CREATE MATERIALIZED VIEW positive_entries AS SELECT id, amount FROM ledger WHERE amount>0;
+UPDATE ledger SET amount=-3 WHERE id=1;
+SELECT * FROM positive_entries ORDER BY id;
+BEGIN;
+REFRESH MATERIALIZED VIEW positive_entries;
+SELECT * FROM positive_entries ORDER BY id;
+ROLLBACK;
+SELECT * FROM positive_entries ORDER BY id;
+REFRESH MATERIALIZED VIEW positive_entries;
+SELECT * FROM positive_entries ORDER BY id;
+SELECT relkind,relispopulated FROM pg_class WHERE relname='positive_entries';
+UPDATE positive_entries SET id=11 WHERE id=2;
+DROP MATERIALIZED VIEW positive_entries;
+DROP TABLE ledger;

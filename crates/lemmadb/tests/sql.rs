@@ -3448,3 +3448,28 @@ fn domain_checks_follow_the_catalog_after_rollback_and_restart() {
     assert!(error(&mut me, "INSERT INTO scores VALUES(11)").starts_with("23514 "));
     run(&mut me, "DROP TABLE scores; DROP DOMAIN score");
 }
+
+#[test]
+fn materialized_results_survive_source_changes_and_compaction() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE stock (id int PRIMARY KEY, qty int)");
+    run(&mut me, "INSERT INTO stock VALUES (1,2),(2,3)");
+    run(&mut me, "CREATE MATERIALIZED VIEW counts AS SELECT id,qty FROM stock");
+    run(&mut me, "UPDATE stock SET qty=9");
+    assert!(error(&mut me, "DROP TABLE stock").starts_with("2BP01 "));
+    assert!(me.run("DROP VIEW counts").is_err());
+    assert!(me.run("DELETE FROM counts").is_err());
+    run(&mut me, "VACUUM");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut me = db.connect();
+    assert_eq!(rows(&mut me, "SELECT qty FROM counts ORDER BY id"), "2\n3");
+    run(&mut me, "REFRESH MATERIALIZED VIEW counts");
+    assert_eq!(rows(&mut me, "SELECT qty FROM counts ORDER BY id"), "9\n9");
+    run(&mut me, "CREATE MATERIALIZED VIEW ratio AS SELECT 100/qty AS q FROM stock");
+    run(&mut me, "UPDATE stock SET qty=0");
+    assert!(error(&mut me, "REFRESH MATERIALIZED VIEW ratio").starts_with("22012 "));
+    assert_eq!(rows(&mut me, "SELECT q FROM ratio"), "11\n11");
+    run(&mut me, "DROP TABLE stock CASCADE");
+    assert!(me.run("SELECT * FROM ratio").is_err());
+}

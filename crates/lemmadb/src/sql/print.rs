@@ -189,9 +189,11 @@ impl Display for Statement {
                 write!(out, "CREATE SEQUENCE {}{}", when(create.if_not_exists, "IF NOT EXISTS "), create.name)?;
                 out.write_str(&told(&create.options))
             }
+            Statement::Refresh(name) => write!(out, "REFRESH MATERIALIZED VIEW {name}"),
             Statement::CreateView(create) => {
                 let (or, columns) = (when(create.replaces, "OR REPLACE "), tuple(&create.columns));
-                write!(out, "CREATE {or}VIEW {}{columns} AS {}", create.name, create.select)
+                let materialized = when(create.materialized, "MATERIALIZED ");
+                write!(out, "CREATE {or}{materialized}VIEW {}{columns} AS {}", create.name, create.select)
             }
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::Drop(drop) => drop.fmt(out),

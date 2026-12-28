@@ -618,10 +618,12 @@ impl Listing {
                     Value::Flag(!it.table.indexes.is_empty()),
                 ]
             })),
-            "pg_views" => Box::new(parts(&[What::View]).map(move |(it, _)| {
-                let definition = it.definition().map_or(Value::Null, |definition| text(&definition));
-                vec![text(it.schema), text(&it.table.name), text(&login.user), definition]
-            })),
+            "pg_views" => {
+                Box::new(parts(&[What::View]).filter(|(it, _)| !it.table.materialized).map(move |(it, _)| {
+                    let definition = it.definition().map_or(Value::Null, |definition| text(&definition));
+                    vec![text(it.schema), text(&it.table.name), text(&login.user), definition]
+                }))
+            }
             _ => return Ok(Box::new(system.rows.iter().map(|row| row.iter().map(copy_value).collect()))),
         };
         Ok(Box::new(made.map(|values| system.row(values))))
@@ -717,10 +719,11 @@ impl Listed {
     }
 
     fn relation(&self, part: &Part) -> Row {
-        let (letter, is_own) = (part.letter(), part.number < FIRST);
+        let letter = if self.table.materialized { "m" } else { part.letter() };
+        let is_own = part.number < FIRST;
         let is_table = letter == "r";
         let method = match letter {
-            "r" => 2,
+            "r" | "m" => 2,
             "i" => 403,
             _ => 0,
         };

@@ -308,12 +308,13 @@ impl Work<'_> {
         settle(&mut select, &entries, &rewritten)?;
         let too_many = "CREATE VIEW specifies more column names than columns";
         let (name, named) = (create.name.text.clone(), named_columns(&create.columns, &columns, too_many)?);
-        let mut view = Table { name, columns: named, view: Some(select), ..Table::default() };
+        let mut view =
+            Table { name, columns: named, view: Some(select), materialized: create.materialized, ..Table::default() };
         define::check_columns(&view)?;
         columns.iter_mut().zip(&view.columns).for_each(|(column, own)| column.name.clone_from(&own.name.text));
         let old = if create.replaces { self.close(self.sought(&create.name))? } else { None };
         let entries = match old {
-            Some((old, _)) if old.view.is_none() => {
+            Some((old, _)) if old.view.is_none() || old.materialized => {
                 return Err(Error { hint: None, ..is_not(&create.name.text, "view", "") });
             }
             Some((old, entries)) => {
@@ -327,8 +328,51 @@ impl Work<'_> {
                 Vec::new()
             }
         };
+        let count = if create.materialized { Some(self.populate(&view)?) } else { None };
         self.write_view(entries, &view, &columns)?;
-        self.tagged("CREATE VIEW")
+        match count {
+            Some(count) => self.tagged(&format!("SELECT {count}")),
+            None => self.tagged("CREATE VIEW"),
+        }
+    }
+
+    fn populate(&mut self, view: &Table) -> Result<usize, Error> {
+        let query = self.open(view)?;
+        let rows = self.query(&query)?;
+        let count = rows.len();
+        for row in rows {
+            self.limits.check()?;
+            self.wrote(super::run::size_in_log(&row))?;
+            self.add_row(view.number, row)?;
+        }
+        Ok(count)
+    }
+
+    pub fn refresh(&mut self, name: &Name) -> Result<Answer, Error> {
+        let Some((old, entries)) = self.close(self.sought(name))? else {
+            return Err(Error::new("42P01", format!("relation \"{}\" does not exist", name.text)));
+        };
+        if !old.materialized || old.name != name.text {
+            return Err(Error::new("42809", format!("\"{}\" is not a materialized view", name.text)));
+        }
+        let mut fresh = (*old).clone();
+        let mut sources = Vec::new();
+        if let Some(select) = &mut fresh.view {
+            select.each(&mut |part| {
+                if let Part::Source(Source { from: From::Table(source), .. }) = part {
+                    sources.push(source.clone());
+                }
+            });
+        }
+        for source in sources {
+            self.claim(self.sought(&source), false)?;
+        }
+        // Keep the old rows visible until this transaction commits the replacement definition.
+        self.make(&mut fresh)?;
+        self.populate(&fresh)?;
+        self.transaction.made.push(old.number);
+        self.write_definition(entries, &fresh)?;
+        self.tagged("REFRESH MATERIALIZED VIEW")
     }
 
     /// Writes the definition of a view, which has to give these columns when it is read again.
@@ -344,12 +388,16 @@ impl Work<'_> {
     /// The views that read this relation themselves, the oldest first
     fn readers(&mut self, relation: &str) -> Result<Vec<Arc<Table>>, Error> {
         let mut views = self.relations("CREATE VIEW");
+        views.extend(self.relations("CREATE MATERIALIZED VIEW"));
         if self.transaction.repeatable {
             // The relation may be all that a view reads which this transaction can't see.
             let now = self.look(|db, xid| db.scan(xid, SCHEMA).unwrap_or_default());
             let is_known =
                 |number| views.iter().any(|view| view.number == number) || self.transaction.made.contains(&number);
-            if now.iter().any(|(_, row)| sort_of(row) == "view" && !is_known(number_at(row, 3))) {
+            if now
+                .iter()
+                .any(|(_, row)| matches!(sort_of(row), "view" | "materialized view") && !is_known(number_at(row, 3)))
+            {
                 return Err(failure(Outcome::Conflict));
             }
         }
