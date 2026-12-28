@@ -53,6 +53,7 @@ pub enum Exp {
     Failed(Box<Error>),
     /// A subquery that needs something of the row, and what that is
     Sub(Rc<Sub>, Vec<Exp>),
+    Routine(Rc<super::routines::Program>, Vec<Exp>),
     Call(Op, Vec<Exp>),
 }
 
@@ -297,7 +298,9 @@ impl Exp {
     pub fn find(&self, test: &impl Fn(&Exp) -> bool) -> Option<&Exp> {
         match self {
             _ if test(self) => Some(self),
-            Exp::Call(_, args) | Exp::Sub(_, args) => args.iter().find_map(|arg| arg.find(test)),
+            Exp::Call(_, args) | Exp::Sub(_, args) | Exp::Routine(_, args) => {
+                args.iter().find_map(|arg| arg.find(test))
+            }
             _ => None,
         }
     }
@@ -307,7 +310,7 @@ impl Exp {
         match self {
             _ if known.contains(self) => None,
             Exp::Column(at) => Some((*at, None)),
-            Exp::Call(_, args) => args.iter().find_map(|arg| arg.needs(known)),
+            Exp::Call(_, args) | Exp::Routine(_, args) => args.iter().find_map(|arg| arg.needs(known)),
             Exp::Sub(sub, args) => {
                 args.iter().zip(&sub.places).find_map(|(arg, at)| Some((arg.needs(known)?.0, Some(*at))))
             }
@@ -342,7 +345,9 @@ impl Exp {
     /// How many parts it has. A long text counts as several.
     pub fn size(&self) -> usize {
         match self {
-            Exp::Call(_, args) | Exp::Sub(_, args) => 1 + args.iter().map(Exp::size).sum::<usize>(),
+            Exp::Call(_, args) | Exp::Sub(_, args) | Exp::Routine(_, args) => {
+                1 + args.iter().map(Exp::size).sum::<usize>()
+            }
             Exp::Const(Const(Value::Text(text))) => 1 + text.len() / 64,
             _ => 1,
         }
@@ -363,6 +368,7 @@ impl Exp {
         let mut all = |args: &[Exp]| args.iter().map(|arg| arg.replace(change)).collect();
         match self {
             Exp::Call(op, args) => Exp::Call(*op, all(args)),
+            Exp::Routine(program, args) => Exp::Routine(program.clone(), all(args)),
             Exp::Sub(sub, args) => Exp::Sub(sub.clone(), all(args)),
             _ => self.clone(),
         }
@@ -379,6 +385,16 @@ impl Exp {
             Exp::Column(at) => row.get(*at).map(copy_value).ok_or_else(|| internal("a row is too short")),
             Exp::Outer(at) => room.work.outer(*at),
             Exp::Failed(error) => Err(*error.clone()),
+            Exp::Routine(program, args) => {
+                let mut space = room;
+                let mut values = Vec::new();
+                for arg in args {
+                    let value = arg.within(row, space)?;
+                    space = space.beside(size(&value))?;
+                    values.push(value);
+                }
+                program.evaluate(&values, room.work)
+            }
             Exp::Sub(sub, args) => room.work.answer_of(sub, args, row)?.within(row, room),
             Exp::Param(_) | Exp::Aggregate(_) | Exp::Window(_) | Exp::Set(_) => {
                 Err(internal("an expression isn't ready to run"))

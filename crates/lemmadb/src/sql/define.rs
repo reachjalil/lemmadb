@@ -676,6 +676,12 @@ impl Work<'_> {
             all.iter().map(|(what, name)| format!("{what} {}", self.described(name))).collect();
         let mut types = Vec::new();
         for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
+            if text_at(&row, 0) == "function" {
+                let function = super::routines::definition(&row)?;
+                let args = function.types().iter().map(|kind| kind.name()).collect::<Vec<_>>().join(",");
+                shown.push(format!("function {}({args})", self.described(&function.name.text)));
+                types.push(id);
+            }
             if text_at(&row, 0) == "enum" {
                 let (name, _) = super::enums::definition(&row)?;
                 shown.push(format!("type {}", self.described(&name.text)));

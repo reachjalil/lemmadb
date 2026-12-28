@@ -1045,6 +1045,12 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::Reindex(index)) => self.reindex(index),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
+            Ready::Other(Statement::Function(create, replace)) => self.create_function(create, *replace),
+            Ready::Other(Statement::DropFunction(name, types)) => self.drop_function(name, types),
+            Ready::Other(Statement::Notice(message)) => {
+                self.notices.push(Error::new("00000", message.clone()));
+                self.tagged("DO")
+            }
             Ready::Other(Statement::Enum(name, action)) => self.change_enum(name, action),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),

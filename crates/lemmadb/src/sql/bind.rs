@@ -2053,6 +2053,34 @@ impl<'a, 'w> Binder<'a, 'w> {
             if is_named {
                 args = in_order(call, args, at)?;
             }
+            if (!is_there || !is_function(name))
+                && !matches!(name, "nullif" | "greatest" | "least" | "coalesce")
+                && self.place != "a function body"
+                && let Some((_, routine)) = self.work.routine(&call.name)?
+            {
+                if is_named || call.distinct || call.star || !call.order.is_empty() || call.filter.is_some() {
+                    return Err(Error::unsupported("this function call syntax").at(at));
+                }
+                if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
+                    return Err(Error::unsupported("a user function in a stored expression").at(at));
+                }
+                if routine.params.len() != args.len()
+                    || routine
+                        .params
+                        .iter()
+                        .zip(&args)
+                        .any(|((_, kind), arg)| arg.kind != Unknown && !can_store(arg.kind, *kind))
+                {
+                    return Err(no_function(&call.name.shown(), &args, at));
+                }
+                let args = args
+                    .into_iter()
+                    .zip(routine.types())
+                    .map(|(arg, kind)| self.convert(arg, kind).map(|it| it.exp))
+                    .collect::<Result<_, _>>()?;
+                let program = routine.compile(self.work)?;
+                return Ok(Typed::new(Exp::Routine(std::rc::Rc::new(program), args), routine.result, at));
+            }
             if !is_there {
                 return Err(no_function(&call.name.shown(), &args, at));
             }

@@ -47,6 +47,7 @@ mod locks;
 pub mod parse;
 mod pattern;
 mod print;
+mod routines;
 mod run;
 mod savepoint;
 mod select;

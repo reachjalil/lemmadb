@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Create, replace and drop scalar SQL functions and simple PL/pgSQL return blocks.
+  A block can raise an exception or catch division by zero. Function bodies cannot modify data.
+
 - Define enum labels, compare literals in declaration order and read the first, last or full
   range of labels. Enum columns and parameters remain unsupported.
 

@@ -100,6 +100,10 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         if !has_right_kinds(row) || !names.insert(name) {
             return Err(misfit(&format!("\"{name}\" is there twice, or its row has the wrong kinds of values")));
         }
+        if text_at(row, 0) == "function" {
+            super::routines::definition(row)?;
+            continue;
+        }
         if text_at(row, 0) == "enum" {
             super::enums::definition(row)?;
             continue;
@@ -108,7 +112,8 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             return Err(unknown(name));
         }
     }
-    let (mut named, mut has_nameless) = (rows.iter().filter(|(_, row)| text_at(row, 0) == "enum").count(), false);
+    let (mut named, mut has_nameless) =
+        (rows.iter().filter(|(_, row)| matches!(text_at(row, 0), "enum" | "function")).count(), false);
     for (_, row) in rows.iter().filter(|(_, row)| text_at(row, 0) == "table") {
         let (name, number) = (text_at(row, 1), number_at(row, 3));
         let own = rows_of(db, xid, name);

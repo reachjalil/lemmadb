@@ -48,15 +48,15 @@ fn snapshot(folder: &Path) -> Result<Database, Error> {
     Ok(db)
 }
 
-fn tables(db: &Database, enums: &mut Vec<String>) -> Result<Tables, Error> {
+fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let turn = db.store.look()?;
     let xid = turn.reader();
     let rows = turn.view().scan(xid, SCHEMA).ok_or_else(|| Error::new("XX001", "missing catalog"))?;
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
     for (_, row) in rows {
-        if text_at(&row, 0) == "enum" {
-            enums.push(text_at(&row, 4).to_string());
+        if matches!(text_at(&row, 0), "enum" | "function") {
+            objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {
             let name = text_at(&row, 1);
             let table = kept.table(turn.view(), xid, name)?.ok_or_else(|| Error::new("XX001", "missing table"))?;
@@ -267,14 +267,14 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
 /// Write one database as SQL that psql and the shell can load into an empty database.
 pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     let db = snapshot(folder)?;
-    let mut enums = Vec::new();
-    let mut tables = tables(&db, &mut enums)?;
+    let mut objects = Vec::new();
+    let mut tables = tables(&db, &mut objects)?;
     let (all, identities) = sequences(&mut tables)?;
     let standalone = || all.values().filter(|seq| !identities.contains(&seq.name));
     let ordinary = || tables.values().filter(|it| it.view.is_none() && it.sequence.is_none());
     writeln!(out, "{HEADER}")?;
-    enums.sort();
-    for sql in enums {
+    objects.sort();
+    for sql in objects {
         writeln!(out, "{sql};")?;
     }
     for sequence in standalone() {

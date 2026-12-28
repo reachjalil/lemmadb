@@ -1,0 +1,69 @@
+CREATE FUNCTION next_step(n int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN n+1; END $$;
+SELECT next_step(4), next_step(NULL);
+ next_step | next_step 
+-----------+-----------
+         5 |          
+(1 row)
+
+SELECT next_step(2147483647);
+ERROR:  22003: integer out of range
+BEGIN;
+CREATE OR REPLACE FUNCTION next_step(n int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 99; END $$;
+SELECT next_step(4);
+ next_step 
+-----------
+        99
+(1 row)
+
+ROLLBACK;
+SELECT next_step(4);
+ next_step 
+-----------
+         5
+(1 row)
+
+CREATE OR REPLACE FUNCTION next_step(n int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN IF n<0 THEN RAISE EXCEPTION 'negative input'; END IF; RETURN n; END $$;
+SELECT next_step(-3);
+ERROR:  P0001: negative input
+SELECT next_step(NULL);
+ next_step 
+-----------
+          
+(1 row)
+
+CREATE OR REPLACE FUNCTION next_step(n int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 200 / n; EXCEPTION WHEN division_by_zero THEN RETURN NULL; END $$;
+SELECT next_step(0), next_step(4), next_step(-5);
+ next_step | next_step | next_step 
+-----------+-----------+-----------
+           |        50 |       -40
+(1 row)
+
+DROP FUNCTION next_step(int);
+CREATE FUNCTION triple(int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT $1*3 $$;
+SELECT triple(n) FROM (VALUES (2),(-4),(NULL)) AS numbers(n);
+ triple 
+--------
+      6
+    -12
+       
+(3 rows)
+
+DROP FUNCTION triple(int);
+DO $$ BEGIN RAISE NOTICE 'ready'; END $$;
+NOTICE:  00000: ready
+CREATE FUNCTION constant_value() RETURNS int LANGUAGE sql AS 'SELECT 1';
+SELECT constant_value();
+ constant_value 
+----------------
+              1
+(1 row)
+
+DROP FUNCTION constant_value();
+CREATE FUNCTION combine(x int, y int) RETURNS int LANGUAGE sql AS 'SELECT x * 10 + $2';
+SELECT combine(2,4), combine(NULL,3);
+ combine | combine 
+---------+---------
+      24 |        
+(1 row)
+
+DROP FUNCTION combine(int,int);

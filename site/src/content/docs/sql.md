@@ -79,6 +79,17 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
+### Scalar functions
+
+`CREATE FUNCTION triple(int) RETURNS int LANGUAGE sql AS 'SELECT $1 * 3'` defines a function you can call as `triple(4)`.
+SQL bodies accept a single expression. PL/pgSQL bodies accept a `BEGIN` block with a `RETURN` expression,
+an optional `IF ... THEN RAISE EXCEPTION` guard and a handler for `division_by_zero`.
+A `DO` block can raise one literal notice.
+
+Use one signature per name. Arguments can have names or positions. Bodies cannot run queries against
+tables, change rows, call other user functions or change session state. Definitions are in `lemma_schema`.
+Use `DROP FUNCTION triple(int)` to remove the function.
+
 ### Enum expressions
 
 Use `CREATE TYPE mood AS ENUM ('low', 'high')` to compare literals in declaration order.
@@ -784,7 +795,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description` are empty. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, but no function can be written in it here.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description` are empty. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -990,7 +1001,7 @@ Each of these is refused by name:
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and `SET CONSTRAINTS` or a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no triggers, no functions of your own, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no triggers, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

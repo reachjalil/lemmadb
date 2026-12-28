@@ -526,6 +526,9 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
+        if self.eat("do") {
+            return self.notice();
+        }
         if self.is("(|select|values") {
             let mut select = self.whole_query()?;
             if self.eat("for") {
@@ -567,21 +570,21 @@ impl Parser<'_> {
                 self.expect("alter type")?;
                 let name = self.table()?;
                 let action = if self.eat("add value") {
-                    let label = self.enum_label()?;
+                    let label = self.string_literal()?;
                     let place = if self.is("before|after") {
                         let before = self.eat("before");
                         if !before {
                             self.expect("after")?;
                         }
-                        Some((before, self.enum_label()?))
+                        Some((before, self.string_literal()?))
                     } else {
                         None
                     };
                     EnumAction::Add(label, place)
                 } else if self.eat("rename value") {
-                    let old = self.enum_label()?;
+                    let old = self.string_literal()?;
                     self.expect("to")?;
-                    EnumAction::Rename(old, self.enum_label()?)
+                    EnumAction::Rename(old, self.string_literal()?)
                 } else {
                     return self.refuse("this form of ALTER TYPE");
                 };
@@ -929,7 +932,7 @@ impl Parser<'_> {
 
 /// Tables, indexes and sequences
 impl Parser<'_> {
-    fn enum_label(&mut self) -> Parsed<String> {
+    fn string_literal(&mut self) -> Parsed<String> {
         if self.word(0).kind != Kind::Text {
             return Err(self.unexpected());
         }
@@ -940,12 +943,17 @@ impl Parser<'_> {
 
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
+        if self.is("function|or replace function") {
+            let replace = self.eat("or replace");
+            self.expect("function")?;
+            return self.create_routine(replace);
+        }
         if self.eat("type") {
             let name = self.table()?;
             if !self.eat("as enum") {
                 return self.refuse("a type other than an enum");
             }
-            let labels = if self.eat("( )") { Vec::new() } else { self.tuple(Self::enum_label)? };
+            let labels = if self.eat("( )") { Vec::new() } else { self.tuple(Self::string_literal)? };
             return Ok(Statement::Enum(name, EnumAction::Create(labels)));
         }
         // An UNLOGGED table may be empty after a crash. Here it is one like the others.
@@ -1053,6 +1061,11 @@ impl Parser<'_> {
     }
 
     fn drop_objects(&mut self) -> Parsed<Statement> {
+        if self.eat("drop function") {
+            let name = self.table()?;
+            let types = if self.eat("( )") { vec![] } else { self.tuple(Self::kind)? };
+            return Ok(Statement::DropFunction(name, types));
+        }
         if self.eat("drop type") {
             let exists = self.eat("if exists");
             return Ok(Statement::Enum(self.table()?, EnumAction::Drop(exists)));
@@ -3046,4 +3059,146 @@ fn join(terms: &mut impl Iterator<Item = Term>, count: usize, operator: Binary) 
 /// An integer, or a decimal number if it is no integer or too large for one
 fn number(text: String) -> Node {
     text.parse().map_or(Node::Decimal(text), Node::Int)
+}
+
+// Only scalar expressions can appear here. Excluding subqueries, calls to other routines,
+// and session effects keeps a body independent of the invoking query and its privileges.
+pub(super) fn routine_body(routine: &super::routines::Routine) -> Result<super::routines::Body, Error> {
+    Parser::new(&routine.body).body(routine).map_err(|error| *error)
+}
+
+impl Parser<'_> {
+    fn create_routine(&mut self, replace: bool) -> Parsed<Statement> {
+        let name = self.table()?;
+        if super::bind::is_function(&name.text)
+            || matches!(name.text.as_str(), "coalesce" | "nullif" | "least" | "greatest")
+        {
+            return self.refuse("overriding a built-in function");
+        }
+        let params = if self.eat("( )") {
+            vec![]
+        } else {
+            self.tuple(|parser| {
+                let start = parser.next;
+                match parser.kind() {
+                    Ok(kind) if parser.is(",|)") => Ok((None, kind)),
+                    _ => {
+                        parser.next = start;
+                        let name = parser.name()?;
+                        Ok((Some(name), parser.kind()?))
+                    }
+                }
+            })?
+        };
+        let mut named = std::collections::HashSet::new();
+        for (param, _) in &params {
+            if let Some(param) = param
+                && !named.insert(&param.text)
+            {
+                return stop(Error::new("42P13", format!("parameter name \"{}\" used more than once", param.text)));
+            }
+        }
+        self.expect("returns")?;
+        self.without("trigger|setof")?;
+        let result = self.kind()?;
+        self.expect("language")?;
+        let pl = self.eat("plpgsql");
+        if !pl && !self.eat("sql") {
+            return self.refuse("this function language");
+        }
+        let immutable = self.eat("immutable");
+        self.expect("as")?;
+        let body = self.string_literal()?;
+        Ok(Statement::Function(
+            Box::new(super::routines::Routine { name, params, result, pl, immutable, body }),
+            replace,
+        ))
+    }
+
+    fn scalar(&mut self, routine: &super::routines::Routine) -> Parsed<Expr> {
+        let mut value = self.expr()?;
+        let mut valid = true;
+        value.each(&mut |part| match &part.node {
+            Node::Param(n) => {
+                if let Some((name, _)) = routine.params.get(n.wrapping_sub(1)) {
+                    let input = name.clone().unwrap_or_else(|| Name::new(format!("${n}"), part.at));
+                    part.node = Node::Column(None, input);
+                } else {
+                    valid = false;
+                }
+            }
+            Node::Query(_) | Node::ArrayQuery(_) | Node::Exists(_) | Node::InQuery(..) | Node::NamedCast(..) => {
+                valid = false
+            }
+            Node::Call(call)
+                if call.over.is_some()
+                    || call.filter.is_some()
+                    || !call.order.is_empty()
+                    || !matches!(
+                        call.name.text.as_str(),
+                        "abs" | "coalesce" | "length" | "upper" | "lower" | "greatest" | "least" | "nullif"
+                    ) =>
+            {
+                valid = false
+            }
+            _ => {}
+        });
+        if valid { Ok(value) } else { self.refuse("this function expression") }
+    }
+
+    fn message(&mut self) -> Parsed<String> {
+        let text = self.string_literal()?;
+        if text.contains('%') {
+            return self.refuse("RAISE placeholders");
+        }
+        Ok(text)
+    }
+
+    fn end_body(&mut self) -> Parsed<()> {
+        self.eat(";");
+        if !self.at_end() || self.bad.is_some() {
+            return Err(self.unexpected());
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, routine: &super::routines::Routine) -> Parsed<super::routines::Body> {
+        let (mut guard, mut on_zero) = (None, None);
+        if routine.pl {
+            self.expect("begin")?;
+            if self.eat("if") {
+                let test = self.scalar(routine)?;
+                self.expect("then raise exception")?;
+                guard = Some((test, self.message()?));
+                self.expect("; end if ;")?;
+            }
+            self.expect("return")?;
+        } else {
+            self.expect("select")?;
+        }
+        let value = self.scalar(routine)?;
+        if routine.pl {
+            self.expect(";")?;
+            if self.eat("exception") {
+                self.expect("when division_by_zero then return")?;
+                on_zero = Some(self.scalar(routine)?);
+                self.expect(";")?;
+            }
+            self.expect("end")?;
+        }
+        self.end_body()?;
+        Ok(super::routines::Body { guard, value, on_zero })
+    }
+
+    fn notice(&mut self) -> Parsed<Statement> {
+        let body = self.string_literal()?;
+        let mut inner = Parser::new(&body);
+        if !inner.eat("begin raise notice") {
+            return self.refuse("this form of DO");
+        }
+        let message = inner.message()?;
+        inner.expect("; end")?;
+        inner.end_body()?;
+        Ok(Statement::Notice(message))
+    }
 }

@@ -3387,3 +3387,22 @@ fn enum_definitions_survive_compaction_and_restart() {
     run(&mut me, "DROP TYPE signal");
     assert!(error(&mut me, "SELECT 'z'::signal").starts_with("42704 "));
 }
+
+#[test]
+fn scalar_functions_survive_restart_and_reject_statement_bodies() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE FUNCTION triple(int) RETURNS int LANGUAGE sql AS 'SELECT $1*3'");
+    run(&mut me, "CREATE TABLE keep (n int); INSERT INTO keep VALUES (7)");
+    assert!(
+        me.run("CREATE OR REPLACE FUNCTION triple(int) RETURNS int LANGUAGE sql AS 'SELECT 1; DELETE FROM keep'")
+            .is_err()
+    );
+    assert!(me.run("CREATE FUNCTION recurse(int) RETURNS int LANGUAGE sql AS 'SELECT recurse($1)'").is_err());
+    run(&mut me, "VACUUM");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut me = db.connect();
+    assert_eq!(rows(&mut me, "SELECT triple(n) FROM keep"), "21");
+    run(&mut me, "DROP FUNCTION triple(int)");
+    assert!(error(&mut me, "SELECT triple(1)").starts_with("42883 "));
+}

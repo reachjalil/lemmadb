@@ -110,6 +110,31 @@ impl Display for Statement {
             Statement::CreateTableAs(create) => create.fmt(out),
             Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),
             Statement::CreateIndex(create) => create.fmt(out),
+            Statement::Function(create, replace) => {
+                let args = create
+                    .params
+                    .iter()
+                    .map(|(name, kind)| match name {
+                        Some(name) => format!("{name} {kind}"),
+                        None => kind.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    out,
+                    "CREATE {}FUNCTION {}({args}) RETURNS {} LANGUAGE {}{} AS {}",
+                    when(*replace, "OR REPLACE "),
+                    create.name,
+                    create.result,
+                    if create.pl { "plpgsql" } else { "sql" },
+                    when(create.immutable, " IMMUTABLE"),
+                    literal(&create.body)
+                )
+            }
+            Statement::DropFunction(name, types) => write!(out, "DROP FUNCTION {name}({})", list(types)),
+            Statement::Notice(message) => {
+                write!(out, "DO {}", literal(&format!("BEGIN RAISE NOTICE {}; END", literal(message))))
+            }
             Statement::Enum(name, action) => match action {
                 EnumAction::Create(labels) => {
                     let labels = labels.iter().map(|label| literal(label)).collect::<Vec<_>>().join(", ");
