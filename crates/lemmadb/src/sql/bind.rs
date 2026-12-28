@@ -10,6 +10,7 @@ use super::eval::{Const, Exp, Op, Set, is_outer, is_random};
 use super::json;
 use super::lex::{LONGEST, clip};
 use super::locks::Hold;
+use super::pattern::Action as Pattern;
 use super::print::quoted_name;
 use super::run::Work;
 use super::select::{self, Query};
@@ -476,7 +477,11 @@ const FUNCTIONS: &[Function] = &[
     ("substr", &[Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("substring", &[Text, Int4], Text, Op::Substring),
     ("substring", &[Text, Int4, Int4], Text, Op::Substring),
-    ("substring", &[Text, Text], Text, Op::Missing),
+    ("substring", &[Text, Text], Text, Op::Pattern(Pattern::Substring)),
+    ("regexp_substr", &[Text, Text], Text, Op::Pattern(Pattern::First)),
+    ("regexp_count", &[Text, Text], Int4, Op::Pattern(Pattern::Count)),
+    ("regexp_replace", &[Text, Text, Text], Text, Op::Pattern(Pattern::Replace)),
+    ("regexp_replace", &[Text, Text, Text, Text], Text, Op::Pattern(Pattern::Replace)),
     ("substring", &[Text, Text, Text], Text, Op::Missing),
     ("substring", &[Bytea, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("substring", &[Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Substring)),
@@ -1274,7 +1279,11 @@ impl<'a, 'w> Binder<'a, 'w> {
                 check_row(inner.kind).map_err(|error| error.at(inner.at))?;
                 unless(*not, Exp::Call(Op::IsNull, vec![self.any(inner)?.exp]))
             }
-            Node::IsBool(inner, wanted, not) => {
+            Node::IsBool(inner, None, not) => {
+                let what = if *not { "IS NOT UNKNOWN" } else { "IS UNKNOWN" };
+                unless(*not, Exp::Call(Op::IsNull, vec![self.condition(inner, what)?]))
+            }
+            Node::IsBool(inner, Some(wanted), not) => {
                 let what = match (not, wanted) {
                     (false, true) => "IS TRUE",
                     (false, false) => "IS FALSE",
@@ -1609,17 +1618,19 @@ impl<'a, 'w> Binder<'a, 'w> {
         match how {
             Binary::Adjacent => Err(no_operator(Some(&left), sign, &right, at)),
             Binary::Concat => self.join(left, right, at),
-            Binary::Like(not, any_case) | Binary::Match(not, any_case) => {
+            Binary::Like(not, _) | Binary::Match(not, _) | Binary::Similar(not) => {
+                let any_case = matches!(how, Binary::Like(_, true) | Binary::Match(_, true));
                 // The blanks at the end of a char(n) count here, but not those of a pattern.
                 let mut ways = [Text, Char(None)].map(|kind| (vec![kind, Text], Bool, Op::Like(any_case))).to_vec();
                 if how == Binary::Like(not, false) {
                     ways.push((vec![Bytea; 2], Bool, Op::Bytes(&Op::Like(false))));
                 }
-                let (mut args, (.., op)) = self.choose(ways, sign, vec![left, right], at)?;
-                if let Binary::Match(..) = how {
-                    let pattern = args.pop().map(|pattern| Exp::Call(Op::Simple, vec![pattern]).known());
-                    args.extend(pattern);
-                }
+                let (args, (.., op)) = self.choose(ways, sign, vec![left, right], at)?;
+                let op = match how {
+                    Binary::Match(..) => Op::Pattern(Pattern::Match(any_case)),
+                    Binary::Similar(_) => Op::Pattern(Pattern::Similar),
+                    _ => op,
+                };
                 let exp = Exp::Call(op, args);
                 Ok(Typed::new(if not { Exp::Call(Op::Not, vec![exp]) } else { exp }, Bool, at))
             }

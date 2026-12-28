@@ -852,7 +852,20 @@ impl<'a> Work<'a> {
                 && index.columns.iter().all(|column| columns.contains(column))
                 && columns.iter().all(|column| index.columns.contains(column))
         };
-        let index = table.indexes.iter().find(same).map(|index| index.number);
+        let index = if let Some(name) = &conflict.constraint {
+            let named = table.indexes.iter().find(|index| index.is_key && index.name == name.text);
+            if !table.has_constraint(&name.text) {
+                return Err(Error::new(
+                    "42704",
+                    format!("constraint \"{}\" for table \"{}\" does not exist", name.text, table.name),
+                ));
+            }
+            let key =
+                named.ok_or_else(|| Error::new("42809", "constraint in ON CONFLICT clause has no associated index"))?;
+            Some(key.number)
+        } else {
+            table.indexes.iter().find(same).map(|index| index.number)
+        };
         let is_lost = index.is_none() && !columns.is_empty();
         let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, is_lost, update: None }) };
         let excluded = source(table, None, table.columns.len());

@@ -44,6 +44,7 @@ mod json;
 pub(crate) mod lex;
 mod locks;
 pub mod parse;
+mod pattern;
 mod print;
 mod run;
 mod savepoint;

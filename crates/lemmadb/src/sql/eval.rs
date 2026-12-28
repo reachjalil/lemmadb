@@ -15,7 +15,7 @@ use super::settings::plain_encoding;
 use super::subquery::Sub;
 use super::sums::{hash, md5, sha};
 use super::system::Fact;
-use super::text::{at_place, encoding, formatted, like_escape, quoted_text, simple_pattern, translate};
+use super::text::{at_place, encoding, formatted, like_escape, quoted_text, translate};
 use super::types::array::Array;
 use super::types::interval::Interval;
 use super::types::json::{Kept, Node, Part, write};
@@ -207,8 +207,7 @@ pub enum Op {
     QuoteText,
     /// `like_escape`
     Escape,
-    /// A regular expression as a pattern for LIKE
-    Simple,
+    Pattern(super::pattern::Action),
     Encode,
     Decode,
     /// `convert_from` and `convert_to`
@@ -325,6 +324,8 @@ impl Exp {
         let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval | Type::DateRange);
         let has_now = |kind: Type| kind.is_time() || kind.plain() == TIME;
         let has_to_wait = match op {
+            Op::Show(_) | Op::Pattern(_) => true,
+            Op::Cast(from, to, _) if to.is_text() && (from.each().is_time() || from.each() == Type::Bytea) => true,
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
             Op::Moment(kind) => is_moment(kind),
             Op::System(_) | Op::Array(Act::Fill | Act::Replace | Act::Text, _) => true,
@@ -645,7 +646,9 @@ impl Op {
             (Op::QuoteName, []) => Text(quoted_name(text).into()),
             (Op::QuoteText, []) => Text(quoted_text(text).into()),
             (Op::Escape, [Text(sign)]) => Text(like_escape(text, check_text(sign)?)?.into()),
-            (Op::Simple, []) => Text(simple_pattern(text)?.into()),
+            (Op::Pattern(action), [Text(pattern), rest @ ..]) => {
+                action.apply(text, check_text(pattern)?, rest, limits)?
+            }
             (Op::Decode, [Text(name)]) => Text(encoding(check_text(name)?)?.2(text)?),
             (Op::Translate, [Text(old), Text(new)]) => {
                 Text(translate(text, check_text(old)?, check_text(new)?)?.into())

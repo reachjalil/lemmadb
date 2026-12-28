@@ -1,0 +1,49 @@
+-- Alternation, character classes and repetition have to agree on the longest match.
+SELECT 'def123' ~ '^(abc|def)[[:digit:]]+$', 'ab' !~ '^[^a]', 'AB' ~* '^[a-z]+$';
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ t        | t        | t
+(1 row)
+
+SELECT 'ab' SIMILAR TO '(a|x)%', 'ax' NOT SIMILAR TO 'a_', 'ax' SIMILAR TO 'a.*', '^A' SIMILAR TO '^A';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | f        | f        | t
+(1 row)
+
+SELECT 'a' ~ '[', 'a' SIMILAR TO '[';
+ERROR:  2201B: invalid regular expression: brackets [] not balanced
+SELECT 'a' SIMILAR TO '[';
+ERROR:  2201B: invalid regular expression: brackets [] not balanced
+SELECT 'a' ~ '[z-a]';
+ERROR:  2201B: invalid regular expression: invalid character range
+SELECT 'a' ~ '[[:bad:]]';
+ERROR:  2201B: invalid regular expression: invalid character class
+SELECT 'a' ~ '(a';
+ERROR:  2201B: invalid regular expression: parentheses () not balanced
+SELECT 'a' ~ '*';
+ERROR:  2201B: invalid regular expression: quantifier operand invalid
+SELECT regexp_count('ababab', 'a|ab'), regexp_count('aé', ''), regexp_count('xx','z');
+ regexp_count | regexp_count | regexp_count 
+--------------+--------------+--------------
+            3 |            3 |            0
+(1 row)
+
+SELECT regexp_replace('ab1ab2','ab[0-9]','X','g'), regexp_replace('ab','',':','g');
+ regexp_replace | regexp_replace 
+----------------+----------------
+ XX             | :a:b:
+(1 row)
+
+SELECT regexp_substr('xy23é4','[0-9]+'), substring('test345' from '[0-9]+'), substring('abc','2');
+ regexp_substr | substring | substring 
+---------------+-----------+-----------
+ 23            | 345       | 
+(1 row)
+
+SELECT NULL::text ~ 'x', regexp_replace(NULL,'z',''), regexp_substr('xxx','y');
+ ?column? | regexp_replace | regexp_substr 
+----------+----------------+---------------
+          |                | 
+(1 row)
+

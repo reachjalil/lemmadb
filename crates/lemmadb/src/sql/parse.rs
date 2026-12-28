@@ -90,6 +90,9 @@ static OPERATORS: [(&str, Binary, u8); 41] = [
 impl Binary {
     /// How it is written, and how tightly it binds
     pub(super) fn written(self) -> (&'static str, u8) {
+        if let Binary::Similar(not) = self {
+            return (if not { "not similar to" } else { "similar to" }, MATCH);
+        }
         let entry = OPERATORS.iter().find(|entry| entry.1 == self).expect("every operator is in the list");
         (entry.0, entry.2)
     }
@@ -2121,22 +2124,23 @@ impl Parser<'_> {
     fn conflict(&mut self) -> Parsed<Conflict> {
         let at = self.at();
         self.expect("on conflict")?;
+        let constraint = if self.eat("on constraint") { Some(self.name()?) } else { None };
         let list = self.at();
-        let mut columns = if self.is("(") { self.tuple(Self::key_column)? } else { Vec::new() };
+        let mut columns = if constraint.is_none() && self.is("(") { self.tuple(Self::key_column)? } else { Vec::new() };
         // PostgreSQL points at the list for a name in it that it doesn't know.
         columns.iter_mut().for_each(|name| name.at = list);
         self.without("where")?;
         self.expect("do")?;
         if self.eat("nothing") {
-            return Ok(Conflict { columns, update: None });
+            return Ok(Conflict { constraint, columns, update: None });
         }
         self.expect("update set")?;
-        if columns.is_empty() {
+        if columns.is_empty() && constraint.is_none() {
             let message = "ON CONFLICT DO UPDATE requires inference specification or constraint name";
             return stop(Error::new("42601", message).hint("For example, ON CONFLICT (column_name).").at(at));
         }
         let set = self.list(Self::assign)?;
-        Ok(Conflict { columns, update: Some((set, self.optional("where")?)) })
+        Ok(Conflict { constraint, columns, update: Some((set, self.optional("where")?)) })
     }
 
     /// A column in the list behind ON CONFLICT
@@ -2259,9 +2263,9 @@ impl Parser<'_> {
             // In the long form, all of them bind alike.
             return Ok(if self.sign().1 == 1 { entry.2 } else { OTHER });
         }
-        self.without("operator (|overlaps|similar to|not similar to")?;
+        self.without("operator (|overlaps")?;
         let others = "::|collate|at time zone|at local|is|isnull|notnull|between|in|like|ilike|\
-            not between|not in|not like|not ilike";
+            not between|not in|not like|not ilike|similar to|not similar to";
         Ok(match self.phrase(others) {
             Some("::") => CAST,
             Some("collate") => COLLATE,
@@ -2364,10 +2368,13 @@ impl Parser<'_> {
         }
         self.expect("is")?;
         let not = self.eat("not");
-        self.without("document|json|normalized|unknown")?;
+        self.without("document|json|normalized")?;
+        if self.eat("unknown") {
+            return self.node(at, Node::IsBool(left, None, not));
+        }
         let yes = self.eat("true");
         if yes || self.eat("false") {
-            return self.node(at, Node::IsBool(left, yes, not));
+            return self.node(at, Node::IsBool(left, Some(yes), not));
         }
         self.expect("distinct from")?;
         let right = Box::new(self.operators(IS + 1)?);
@@ -2418,6 +2425,11 @@ impl Parser<'_> {
 
     /// As in PostgreSQL, `a LIKE b ESCAPE c` is `a LIKE like_escape(b, c)`.
     fn like(&mut self, left: Box<Expr>, not: bool, at: usize) -> Parsed<Node> {
+        if self.eat("similar to") {
+            let pattern = self.operators(MATCH + 1)?;
+            self.without("escape")?;
+            return Ok(Node::Binary(Binary::Similar(not), left, Box::new(pattern)));
+        }
         let any_case = self.is("ilike");
         self.expect("like|ilike")?;
         let mut pattern = self.operators(MATCH + 1)?;

@@ -1,0 +1,41 @@
+SET bytea_output = escape;
+SHOW bytea_output;
+ bytea_output 
+--------------
+ escape
+(1 row)
+
+SELECT decode('0041205c7f80ff','hex'), decode('005c61','hex')::text;
+        decode        | decode  
+----------------------+---------
+ \000A \\\177\200\377 | \000\\a
+(1 row)
+
+RESET bytea_output;
+SET DateStyle TO 'SQL, DMY';
+SHOW DateStyle;
+ DateStyle 
+-----------
+ SQL, DMY
+(1 row)
+
+SELECT date '2024-02-29', timestamp '2024-02-29 08:05', timestamptz '2024-02-29 08:05+00';
+    date    |      timestamp      |       timestamptz       
+------------+---------------------+-------------------------
+ 29/02/2024 | 29/02/2024 08:05:00 | 29/02/2024 08:05:00 UTC
+(1 row)
+
+SELECT date '10/11/2012'::text, daterange('2024-02-28','2024-03-01');
+    text    |        daterange        
+------------+-------------------------
+ 10/11/2012 | [28/02/2024,01/03/2024)
+(1 row)
+
+SET DateStyle TO 'SQL, MDY';
+SELECT date '2024-02-29', date '10/11/2012'::text;
+    date    |    text    
+------------+------------
+ 02/29/2024 | 10/11/2012
+(1 row)
+
+RESET DateStyle;

@@ -1,0 +1,11 @@
+SET bytea_output = escape;
+SHOW bytea_output;
+SELECT decode('0041205c7f80ff','hex'), decode('005c61','hex')::text;
+RESET bytea_output;
+SET DateStyle TO 'SQL, DMY';
+SHOW DateStyle;
+SELECT date '2024-02-29', timestamp '2024-02-29 08:05', timestamptz '2024-02-29 08:05+00';
+SELECT date '10/11/2012'::text, daterange('2024-02-28','2024-03-01');
+SET DateStyle TO 'SQL, MDY';
+SELECT date '2024-02-29', date '10/11/2012'::text;
+RESET DateStyle;

@@ -373,7 +373,7 @@ impl Display for Insert {
             Rows::Values(rows) => write!(out, " {}", values(rows, value_or_default))?,
         }
         if let Some(conflict) = &self.conflict {
-            write!(out, " ON CONFLICT{}", tuple(&conflict.columns))?;
+            write!(out, " ON CONFLICT{}{}", clause("ON CONSTRAINT", &conflict.constraint), tuple(&conflict.columns))?;
             match &conflict.update {
                 None => out.write_str(" DO NOTHING")?,
                 Some((set, filter)) => write!(out, " DO UPDATE SET {}{}", list(set), clause("WHERE", filter))?,
@@ -549,7 +549,7 @@ impl Display for Operand<'_> {
 
 fn level(expr: &Expr) -> u8 {
     match &expr.node {
-        Node::Binary(Binary::Like(..), ..) => MATCH,
+        Node::Binary(Binary::Like(..) | Binary::Similar(_), ..) => MATCH,
         Node::Binary(operator, ..) | Node::Any(operator, ..) => operator.written().1,
         Node::Prefix(Math::Not, _) => OTHER,
         Node::Not(_) => NOT,
@@ -590,7 +590,7 @@ impl Display for Expr {
             }
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),
             Node::Collate(inner, name) => write!(out, "{} COLLATE {name}", Operand(inner, COLLATE)),
-            Node::Binary(operator, left, right) if !matches!(operator, Binary::Like(..)) => {
+            Node::Binary(operator, left, right) if !matches!(operator, Binary::Like(..) | Binary::Similar(_)) => {
                 let (text, level) = operator.written();
                 let (before, behind) = match level {
                     OR | AND if terms(self, *operator).is_some() => (level, level),
@@ -642,7 +642,8 @@ impl Expr {
         match &self.node {
             Node::Not(inner) => write!(out, "NOT {}", part(inner)),
             Node::IsNull(inner, not) => write!(out, "{} IS {}NULL", part(inner), or_not(not)),
-            Node::IsBool(inner, yes, not) => write!(out, "{} IS {}{yes}", part(inner), or_not(not)),
+            Node::IsBool(inner, None, not) => write!(out, "{} IS {}UNKNOWN", part(inner), or_not(not)),
+            Node::IsBool(inner, Some(yes), not) => write!(out, "{} IS {}{yes}", part(inner), or_not(not)),
             Node::IsDistinct(left, right, not) => {
                 write!(out, "{} IS {}DISTINCT FROM {}", part(left), or_not(not), part(right))
             }
@@ -657,6 +658,9 @@ impl Expr {
                 write!(out, "{} {}BETWEEN {} AND {}", part(inner), or_not(not), part(low), part(high))
             }
             // Not as a sign, since earlier versions read a check that has one of these words.
+            Node::Binary(Binary::Similar(not), inner, pattern) => {
+                write!(out, "{} {}SIMILAR TO {}", part(inner), or_not(not), part(pattern))
+            }
             Node::Binary(Binary::Like(not, any_case), inner, pattern) => {
                 let word = if *any_case { "ILIKE" } else { "LIKE" };
                 write!(out, "{} {}{word} {}", part(inner), or_not(not), part(pattern))

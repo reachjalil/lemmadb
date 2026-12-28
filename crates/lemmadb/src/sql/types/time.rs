@@ -21,6 +21,8 @@ pub(crate) enum DateOrder {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Style {
     pub order: DateOrder,
+    pub sql_date: bool,
+    pub escape_bytes: bool,
     pub zone: Zone,
     pub look: Look,
     /// When its transaction began, and when the client's message came
@@ -153,7 +155,8 @@ impl Type {
         self.is_time() && (number == self.infinity() || number == !self.infinity())
     }
 
-    pub(super) fn print_time(self, number: i64, session: Zone) -> String {
+    pub(super) fn print_time(self, number: i64, style: Style) -> String {
+        let session = style.zone;
         if self.is_infinite(number) {
             return if number > 0 { "infinity" } else { "-infinity" }.to_string();
         }
@@ -162,6 +165,11 @@ impl Type {
         let zone = if let Type::Timestamptz(_) = self { session.shown(number) } else { String::new() };
         let (year, month, day) = date_of(days);
         let (year, era) = if year > 0 { (year, "") } else { (1 - year, " BC") };
+        if style.sql_date {
+            let (a, b) = if style.order == DateOrder::Dmy { (day, month) } else { (month, day) };
+            let suffix = if zone.is_empty() { String::new() } else { session.abbreviation(number) };
+            return format!("{a:02}/{b:02}/{year:04}{clock}{suffix}{era}");
+        }
         format!("{year:04}-{month:02}-{day:02}{clock}{zone}{era}")
     }
 }

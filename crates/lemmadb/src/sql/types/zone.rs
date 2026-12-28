@@ -384,7 +384,7 @@ impl Zone {
     pub fn setting(value: &str) -> Result<(String, Zone), Error> {
         let wrong = || Error::new("22023", format!("invalid value for parameter \"TimeZone\": \"{value}\""));
         if let Some(name) = UTC.split(' ').find(|name| name.eq_ignore_ascii_case(value)) {
-            return Ok((name.to_string(), fixed(0)));
+            return Ok((name.to_string(), Zone::Fixed(0, short(name))));
         }
         if let Ok(hours) = value.trim_start().parse::<f64>() {
             let ahead = (hours * 3600.0) as i64;
@@ -397,6 +397,17 @@ impl Zone {
         }
         let shown = |zone| (value.to_ascii_uppercase(), zone);
         in_file(value).or_else(|| posix(value).map(shown)).ok_or_else(|| explained(wrong()))
+    }
+
+    pub(super) fn abbreviation(self, moment: i64) -> String {
+        match self {
+            Zone::Rules(rules) => format!(" {}", rules.kinds[rules.at(moment.div_euclid(SECOND)).0].1),
+            Zone::Fixed(_, letters) if letters[0] != 0 => {
+                format!(" {}", String::from_utf8_lossy(&letters).trim_end_matches(char::from(0)))
+            }
+            Zone::Fixed(0, _) => " UTC".into(),
+            _ => self.shown(moment),
+        }
     }
 
     /// How far the clocks are ahead of UTC at a moment, as it stands behind a time: `+02` or `-04:56:02`

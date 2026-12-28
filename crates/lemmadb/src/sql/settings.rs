@@ -22,11 +22,11 @@ type Entry<'a> = (&'a str, &'a str, &'a str);
 
 const SETTINGS: [Entry; 40] = [
     ("application_name", "", "*"),
-    ("bytea_output", "hex", ""),
+    ("bytea_output", "hex", "escape"),
     ("check_function_bodies", "on", "bool"),
     ("client_encoding", "UTF8", "encoding"),
     ("client_min_messages", "notice", "debug5|debug4|debug3|debug=debug2|debug2|debug1|log|info|warning|error"),
-    ("DateStyle", "ISO, MDY", "MDY=ISO, MDY|ISO, DMY|DMY=ISO, DMY|ISO, YMD|YMD=ISO, YMD"),
+    ("DateStyle", "ISO, MDY", "ISO, DMY|ISO, YMD|SQL, MDY|SQL, DMY|SQL, YMD"),
     ("default_table_access_method", "heap", ""),
     ("default_tablespace", "", "=|pg_default"),
     ("default_transaction_isolation", "read committed", "repeatable read|read uncommitted"),
@@ -382,9 +382,21 @@ impl Settings {
             self.know(name, value)?;
         }
         let (entry, own) = (self.entry(name)?, self.get(self.entry(USER)?));
-        // ISO alone changes only the output format, which is already ISO here.
-        let is_iso = entry.0 == "DateStyle" && value.is_some_and(|v| v.trim().eq_ignore_ascii_case("iso"));
-        let value = if is_iso { Some(self.get(entry)) } else { value };
+        // Setting the order alone keeps the format, and conversely.
+        let combined;
+        let value = if entry.0 == "DateStyle"
+            && let Some(s) = value
+        {
+            let (format, order) = self.get(entry).split_once(", ").unwrap_or(("ISO", "MDY"));
+            combined = match s.trim().to_ascii_uppercase().as_str() {
+                f @ ("ISO" | "SQL") => format!("{f}, {order}"),
+                o @ ("MDY" | "DMY" | "YMD") => format!("{format}, {o}"),
+                _ => s.to_string(),
+            };
+            Some(combined.as_str())
+        } else {
+            value
+        };
         // Nobody can be somebody else here, so there is no role but one's own.
         let is_none = |role: &str| entry.0 == ROLE && role == "none";
         if let Some(role) = value.filter(|role| entry.2 == "user" && *role != own && !is_none(role)) {
@@ -453,8 +465,8 @@ impl Settings {
     /// Works out once what each date and each time would ask for.
     fn settle(&mut self) {
         let order = match self.now.get("DateStyle").map(String::as_str) {
-            Some("ISO, DMY") => DateOrder::Dmy,
-            Some("ISO, YMD") => DateOrder::Ymd,
+            Some("ISO, DMY" | "SQL, DMY") => DateOrder::Dmy,
+            Some("ISO, YMD" | "SQL, YMD") => DateOrder::Ymd,
             _ => DateOrder::Mdy,
         };
         let zone = self.now.get("TimeZone").and_then(|name| Zone::setting(name).ok());
@@ -465,7 +477,9 @@ impl Settings {
             _ => Look::Postgres,
         };
         let zone = zone.map_or(Zone::default(), |(_, zone)| zone);
-        self.style = Style { order, zone, look, ..Style::default() };
+        let sql_date = self.now.get("DateStyle").is_some_and(|s| s.starts_with("SQL,"));
+        let escape_bytes = self.now.get("bytea_output").is_some_and(|s| s == "escape");
+        self.style = Style { order, zone, look, sql_date, escape_bytes, ..Style::default() };
     }
 
     /// How dates and times are read and printed. When the transaction began is for the caller to say.

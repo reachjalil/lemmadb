@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Name a primary or unique key with `ON CONFLICT ON CONSTRAINT`. Test a Boolean with `IS UNKNOWN`,
+  write Unicode escapes in `U&` strings, and choose SQL date output or escaped byte strings.
+
 - Import and export text and CSV with `COPY FROM STDIN` and `COPY TO STDOUT` over a simple query.
   An import buffers up to 64 MiB and rolls back if a row fails.
 

@@ -1,0 +1,56 @@
+-- IS UNKNOWN checks booleans, including a parameter or an untyped literal.
+SELECT t, t IS UNKNOWN, t IS NOT UNKNOWN FROM (VALUES (true), (false), (NULL)) AS v(t);
+ t | ?column? | ?column? 
+---+----------+----------
+ t | f        | t
+ f | f        | t
+   | t        | f
+(3 rows)
+
+SELECT NULL IS UNKNOWN, 'true' IS NOT UNKNOWN;
+ ?column? | ?column? 
+----------+----------
+ t        | t
+(1 row)
+
+SELECT 1 IS UNKNOWN;
+ERROR:  42804: argument of IS UNKNOWN must be type boolean, not type integer
+LINE 1: SELECT 1 IS UNKNOWN;
+               ^
+SELECT 1 IS NOT UNKNOWN;
+ERROR:  42804: argument of IS NOT UNKNOWN must be type boolean, not type integer
+LINE 1: SELECT 1 IS NOT UNKNOWN;
+               ^
+SELECT U&'M\00FCnchen', U&'\+01F642', U&'A\\B', U&'it''s';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ München  | 🙂       | A\B      | it's
+(1 row)
+
+SELECT U&'\D83D\DE42';
+ ?column? 
+----------
+ 🙂
+(1 row)
+
+SELECT U&'\006';
+ERROR:  42601: invalid Unicode escape
+LINE 1: SELECT U&'\006';
+                  ^
+HINT:  Unicode escapes must be \XXXX or \+XXXXXX.
+SELECT U&'\0000';
+ERROR:  42601: invalid Unicode escape value
+LINE 1: SELECT U&'\0000';
+                  ^
+SELECT U&'\D800';
+ERROR:  42601: invalid Unicode surrogate pair
+LINE 1: SELECT U&'\D800';
+                       ^
+SELECT U&'\DC00';
+ERROR:  42601: invalid Unicode surrogate pair
+LINE 1: SELECT U&'\DC00';
+                  ^
+SELECT U&'\+110000';
+ERROR:  42601: invalid Unicode escape value
+LINE 1: SELECT U&'\+110000';
+                  ^

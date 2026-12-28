@@ -503,11 +503,27 @@ impl Type {
             (_, Value::Flag(yes)) => if *yes { "t" } else { "f" }.to_string(),
             (Type::Float4 | Type::Float8, Value::Int(kept)) => float::print(to_float(*kept), self == Type::Float4),
             (Type::Date | Type::Timestamp(_) | Type::Timestamptz(_), Value::Int(number)) => {
-                self.print_time(*number, style.zone)
+                self.print_time(*number, style)
             }
             (Type::Time(_), Value::Int(number)) => time::print_clock(*number as u64, 2),
             (_, Value::Int(number)) => number.to_string(),
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
+            (Type::Bytea, Value::Text(bytes)) if style.escape_bytes => {
+                let mut out = String::new();
+                for &byte in bytes {
+                    match byte {
+                        b'\\' => out.push_str(r"\\"),
+                        32..=126 => out.push(byte as char),
+                        _ => out.extend([
+                            '\\',
+                            char::from(b'0' + (byte >> 6)),
+                            char::from(b'0' + ((byte >> 3) & 7)),
+                            char::from(b'0' + (byte & 7)),
+                        ]),
+                    }
+                }
+                out
+            }
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (_, Value::Text(bytes)) if self.bound().is_some() => ranges::print(self, bytes, style)?,
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),

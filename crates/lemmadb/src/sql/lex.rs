@@ -258,6 +258,7 @@ impl<'a> Lexer<'a> {
             _ if self.ended() => (Kind::End, "".into()),
             (b'\'', _) => (Kind::Text, self.text(1)?.into()),
             (b'e' | b'E', b'\'') => (Kind::Text, self.text(2)?.into()),
+            (b'u' | b'U', b'&') if self.byte(2) == b'\'' => (Kind::Text, self.text(3)?.into()),
             (b'b' | b'B' | b'n' | b'N' | b'x' | b'X', b'\'') | (b'u' | b'U', b'&') => {
                 return Err(Error::unsupported(self.sql[start..start + 2].to_uppercase()).at(start));
             }
@@ -316,6 +317,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'\\' if opening == 2 => wrong = wrong.or(self.escape(&mut text).err()),
+                b'\\' if opening == 3 => wrong = wrong.or(self.unicode(&mut text).err()),
                 byte => {
                     text.push(byte);
                     self.at += 1;
@@ -332,6 +334,53 @@ impl<'a> Lexer<'a> {
         let goes_on = self.byte(0) == b'\'' && self.sql[end..self.at].contains(['\n', '\r']);
         self.at = if goes_on { self.at + 1 } else { end };
         goes_on
+    }
+
+    fn unicode(&mut self, text: &mut Vec<u8>) -> Result<(), Error> {
+        let start = self.at;
+        self.at += 1;
+        if self.byte(0) == b'\\' {
+            self.at += 1;
+            text.push(b'\\');
+            return Ok(());
+        }
+        let mut code = self.unicode_code(start)?;
+        if (0xd800..0xdc00).contains(&code) {
+            let second = self.at;
+            if self.byte(0) != b'\\' {
+                return Err(Error::new("42601", "invalid Unicode surrogate pair").at(second));
+            }
+            self.at += 1;
+            let low = self.unicode_code(second)?;
+            if !(0xdc00..0xe000).contains(&low) {
+                return Err(Error::new("42601", "invalid Unicode surrogate pair").at(second));
+            }
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        } else if (0xdc00..0xe000).contains(&code) {
+            return Err(Error::new("42601", "invalid Unicode surrogate pair").at(start));
+        }
+        let ch = char::from_u32(code)
+            .filter(|ch| *ch != '\0')
+            .ok_or_else(|| Error::new("42601", "invalid Unicode escape value").at(start))?;
+        text.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+        Ok(())
+    }
+
+    fn unicode_code(&mut self, start: usize) -> Result<u32, Error> {
+        let digits = if self.byte(0) == b'+' {
+            self.at += 1;
+            6
+        } else {
+            4
+        };
+        let end = self.at + digits;
+        let code = self.code(16, digits);
+        if self.at != end {
+            return Err(Error::new("42601", "invalid Unicode escape")
+                .at(start)
+                .hint(r"Unicode escapes must be \XXXX or \+XXXXXX."));
+        }
+        Ok(code)
     }
 
     /// A backslash and what it stands for. After `\` or `\x` comes the number of a byte, not of a character.

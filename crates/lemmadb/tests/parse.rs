@@ -756,7 +756,11 @@ impl Random {
             8 if !matches!(one.node, Node::Int(_) | Node::Decimal(_)) => Node::Prefix(Math::Negate, one),
             8 => Node::Prefix(Math::Not, one),
             9 => Node::IsNull(one, not),
-            10 => self.one_of(&[Node::IsBool(one.clone(), flag, not), Node::IsDistinct(one, two, not)]),
+            10 => self.one_of(&[
+                Node::IsBool(one.clone(), Some(flag), not),
+                Node::IsBool(one.clone(), None, not),
+                Node::IsDistinct(one, two, not),
+            ]),
             11 => match &self.some(1, |random| random.expr(depth))[..] {
                 // A list with nothing but a query in it is that query.
                 [Expr { node: Node::Query(query), .. }] => Node::InQuery(one, query.clone(), not),
@@ -1058,7 +1062,11 @@ impl Random {
         let overriding = self.maybe(Random::flag).filter(|_| rows != Rows::Defaults);
         let conflict = self.maybe(|random| {
             let update = random.maybe(|random| (random.some(1, Random::assign), random.maybe(|random| random.expr(2))));
-            Conflict { columns: random.some(usize::from(update.is_some()), Random::name), update }
+            if random.flag() {
+                Conflict { constraint: Some(random.name()), columns: vec![], update }
+            } else {
+                Conflict { constraint: None, columns: random.some(usize::from(update.is_some()), Random::name), update }
+            }
         });
         Insert {
             table: self.table_name(),

@@ -428,6 +428,7 @@ pub enum Rows {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict {
+    pub constraint: Option<Name>,
     /// Any unique index if none is named, which only DO NOTHING may leave out
     pub columns: Vec<Name>,
     /// `None` is DO NOTHING. In the expressions, `excluded` is the row that wasn't inserted.
@@ -772,8 +773,8 @@ pub enum Node {
     Binary(Binary, Box<Expr>, Box<Expr>),
     /// `IS NULL`, or `IS NOT NULL` if the flag is set
     IsNull(Box<Expr>, bool),
-    /// `IS TRUE` or `IS FALSE`, and with NOT if the flag is set
-    IsBool(Box<Expr>, bool, bool),
+    /// IS TRUE, FALSE or UNKNOWN, with NOT if the last flag is set.
+    IsBool(Box<Expr>, Option<bool>, bool),
     /// `IS DISTINCT FROM`, or `IS NOT DISTINCT FROM` if the flag is set
     IsDistinct(Box<Expr>, Box<Expr>, bool),
     /// `IN`, or `NOT IN` if the flag is set
@@ -943,6 +944,7 @@ pub enum Binary {
     Adjacent,
     /// `~`, with a `!` in front if the first flag is set, and with a `*` behind it if the second one is
     Match(bool, bool),
+    Similar(bool),
     /// `LIKE`, with NOT if the first flag is set, and `ILIKE` if the second one is. As a sign it is `~~`, like `Match`.
     Like(bool, bool),
     /// `->` and all others that only JSON has

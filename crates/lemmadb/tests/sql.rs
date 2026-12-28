@@ -959,11 +959,7 @@ fn functions_work_on_texts() {
     // They are of the type name, which a table can keep.
     run(&mut me, "CREATE TABLE t (who name PRIMARY KEY); INSERT INTO t VALUES (current_user)");
     assert_eq!(rows(&mut me, "SELECT who FROM t WHERE who = current_user"), "lemmadb");
-    // PostgreSQL takes the 2 for a regular expression here.
-    assert_eq!(
-        error(&mut me, "SELECT substring('abc', '2')"),
-        "0A000 the function substring(text, text) is not supported by LemmaDB yet"
-    );
+    assert_eq!(rows(&mut me, "SELECT substring('abc', '2') IS NULL, substring('a2b', '2')"), "t|2");
 }
 
 /// All sessions share one engine, so nobody may keep it for hours or fill the memory.

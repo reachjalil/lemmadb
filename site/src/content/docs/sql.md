@@ -159,7 +159,7 @@ UPDATE city AS c SET people = people + 1, added = DEFAULT
 DELETE FROM city WHERE name LIKE 'Town%';
 ```
 
-`ON CONFLICT` can name the columns of a unique index, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
+`ON CONFLICT` can name the columns of a unique index or a key with `ON CONSTRAINT`, and `DO UPDATE` can have a `WHERE`. `INSERT INTO … DEFAULT VALUES` works too. After `INSERT INTO city AS c`, `DO UPDATE` and `RETURNING` call the table `c`.
 
 A column with `GENERATED ALWAYS AS IDENTITY` takes no number of yours, unless `OVERRIDING SYSTEM VALUE` stands in front of `VALUES`. With `OVERRIDING USER VALUE`, each identity gets its next number instead of the one that you give.
 
@@ -444,6 +444,12 @@ DEALLOCATE larger;
 
 The list of types can be left out, and then each parameter takes its type from what stands beside it. It has only one, so using it for columns of two types is an error. What a driver has prepared can be executed by its name in SQL, and the other way round. A prepared statement lasts until `DEALLOCATE`, `DEALLOCATE ALL`, `DISCARD ALL` or the end of the connection, and a `ROLLBACK` leaves it there.
 
+## Pattern matching
+
+Use `~` for a regular expression and `~*` to ignore ASCII case. `SIMILAR TO` matches the whole string
+and accepts the SQL wildcards `%` and `_`. Patterns can use alternatives, groups, character classes,
+ranges and the repetitions `*`, `+` and `?`. Backreferences and counted repetitions are unavailable.
+
 ## Types
 
 | Type | Also written | Values |
@@ -672,6 +678,9 @@ A value can be 1,000 levels deep. A `jsonb` can have 64 MiB, and its numbers 67 
 | `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
 | `lower`, `upper` | `upper(int4range(1, 5, '[]'))` | `6` |
 | `isempty`, `lower_inc`, `upper_inc`, `lower_inf`, `upper_inf` | `lower_inf('(,2)'::int4range)` | `t` |
+| `regexp_count` | `regexp_count('abc123', '[0-9]')` | `3` |
+| `regexp_substr` | `regexp_substr('abc123', '[0-9]+')` | `123` |
+| `regexp_replace` | `regexp_replace('abc123', '[0-9]', 'x', 'g')` | `abcxxx` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `localtimestamp`, `localtime` | `localtime = now()::time` | `t` |
@@ -812,7 +821,8 @@ JDBC asks for the columns of a key or an index with `information_schema._pg_expa
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
 | `TimeZone` | The name of a [time zone](#time-zones), or how many hours one is ahead of UTC |
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
-| `DateStyle` | `ISO`, with `MDY`, `DMY` or `YMD` for dates written with slashes. A date in a default or a check stays the day that it was for the session that wrote it |
+| `bytea_output` | `hex` or `escape` |
+| `DateStyle` | `ISO` or `SQL`, with `MDY`, `DMY` or `YMD` for dates written with slashes. A date in a default or a check stays the day that it was for the session that wrote it |
 | `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`: how an [interval](#intervals) is shown |
 | `work_mem` | Defaults to `4MB`. Limits the answers cached for repeated subqueries in a read, up to 256 MiB. Sorts and joins stay in memory under the existing query limits. Writes keep the answers they need for a consistent view |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
@@ -865,7 +875,7 @@ SELECT date '2026-12-23' AS iso, date '20261223T101500Z' AS compact, date '23 De
 | `now`, `today`, `yesterday`, `tomorrow` | When the transaction began, and the beginning of a day in the session's zone. As a default they mean the moment when the table was made, so write `DEFAULT now()` for the time of each row |
 | `epoch`, `infinity`, `-infinity` | 1970-01-01 in UTC, and what is later or earlier than every other date |
 
-A `timestamp` or a `date` leaves out the zone in a text, and a `date` also the time. A `time` leaves out a date and a zone, if a blank stands between the date and the time. LemmaDB shows dates and times only in the ISO form, whatever `DateStyle` says.
+A `timestamp` or a `date` leaves out the zone in a text, and a `date` also the time. A `time` leaves out a date and a zone, if a blank stands between the date and the time. For example, `SET DateStyle = 'SQL, DMY'` displays 29 February 2024 as 29/02/2024.
 
 ## Time zones
 
@@ -929,7 +939,6 @@ Each of these is refused by name:
 | `SELECT * FROM city WHERE (country, name) IN (('NO', 'Oslo'))` | `country = 'NO' AND name = 'Oslo'`, with `OR` between several of them. A whole row can't be a value either, as in `SELECT c FROM city AS c` |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
 | `SELECT count(*), generate_series(1, 2) FROM city` | `SELECT * FROM (SELECT count(*) FROM city) AS all_of_them, generate_series(1, 2)` |
-| `SELECT * FROM city WHERE name ~ '^[AO]'` | `LIKE`, `ILIKE`, `starts_with` or `strpos`. A regular expression can only have characters that stand for themselves, `.`, `.*`, `^` and `$`. There is no `SIMILAR TO` |
 | `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE id > 1)` | `CASE WHEN id > 1 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
@@ -946,7 +955,6 @@ Each of these is refused by name:
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY` in the embedded interface | Use a simple query over a PostgreSQL connection for `COPY city FROM STDIN`, or use `INSERT` with many rows |
 | `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
-| `INSERT INTO a VALUES (1) ON CONFLICT ON CONSTRAINT b DO NOTHING` | `ON CONFLICT (id)`, with the columns of the key |
 | `CREATE MATERIALIZED VIEW a AS SELECT * FROM city` | `CREATE TABLE a AS SELECT * FROM city`, and the same again after a `DROP TABLE`, in one transaction |
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
 | `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
