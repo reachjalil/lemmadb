@@ -28,9 +28,10 @@ information_schema.columns 0
   sql_identifier=NULL, scope_name sql_identifier=NULL, maximum_cardinality cardinal_number=NULL, dtd_identifier
   sql_identifier, is_self_referencing yes_or_no=NO, is_identity yes_or_no, identity_generation character_data,
   identity_start character_data, identity_increment character_data, identity_maximum character_data, identity_minimum
-  character_data, identity_cycle yes_or_no, is_generated character_data=NEVER, generation_expression
-  character_data=NULL, is_updatable yes_or_no
-> SELECT current_database(), relnamespace::regnamespace, relname, attname, attnum, pg_get_expr(adbin, adrelid),
+  character_data, identity_cycle yes_or_no, is_generated character_data, generation_expression character_data,
+  is_updatable yes_or_no
+> SELECT current_database(), relnamespace::regnamespace, relname, attname, attnum,
+>   CASE WHEN attgenerated = '' THEN pg_get_expr(adbin, adrelid) END,
 >   CASE WHEN attnotnull THEN 'NO' ELSE 'YES' END,
 >   CASE WHEN typcategory = 'A' THEN 'ARRAY' WHEN typnamespace = 11 THEN format_type(t.oid, NULL) ELSE 'USER-DEFINED' END,
 >   CASE WHEN t.oid IN (1042, 1043) AND atttypmod > 0 THEN atttypmod - 4 END,
@@ -46,6 +47,8 @@ information_schema.columns 0
 >   CASE attidentity WHEN '' THEN 'NO' ELSE 'YES' END,
 >   CASE attidentity WHEN 'a' THEN 'ALWAYS' WHEN 'd' THEN 'BY DEFAULT' END,
 >   seqstart, seqincrement, seqmax, seqmin, CASE WHEN seqcycle THEN 'YES' ELSE 'NO' END,
+>   CASE WHEN attgenerated = '' THEN 'NEVER' ELSE 'ALWAYS' END,
+>   CASE WHEN attgenerated <> '' THEN pg_get_expr(adbin, adrelid) END,
 >   CASE relkind WHEN 'r' THEN 'YES' ELSE 'NO' END
 > FROM pg_class c JOIN pg_attribute ON attrelid = c.oid JOIN pg_type t ON t.oid = atttypid
 >   LEFT JOIN pg_attrdef ON adrelid = c.oid AND adnum = attnum
@@ -215,7 +218,7 @@ pg_attrdef 2604
 pg_attribute 1249
   attrelid oid, attname name, atttypid oid, attlen smallint, attnum smallint, atttypmod integer, attndims smallint,
   attbyval boolean, attalign "char", attstorage "char", attcompression "char"='', attnotnull boolean, atthasdef
-  boolean, atthasmissing boolean=f, attidentity "char", attgenerated "char"='', attisdropped boolean=f, attislocal
+  boolean, atthasmissing boolean=f, attidentity "char", attgenerated "char", attisdropped boolean=f, attislocal
   boolean=t, attinhcount smallint=0, attcollation oid, attstattarget smallint=NULL, attacl aclitem[]=NULL, attoptions
   text[]=NULL, attfdwoptions text[]=NULL, attmissingval anyarray=NULL
 

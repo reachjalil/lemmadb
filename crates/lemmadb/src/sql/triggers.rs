@@ -74,11 +74,41 @@ impl Work<'_> {
             }
             let (name, expr) = super::parse::trigger_body(&routine)?;
             let column = column_of(table, &name)?;
+            if table.columns[column].generated.is_some() {
+                return Err(Error::unsupported("a trigger assignment to a generated column"));
+            }
             let sources = [source(table, Some(&Name::new("new", 0)), 0)];
             let mut binder = Binder::new(&sources, self, "a function body");
             let value = binder.expr(&expr)?;
             let value = binder.assign(value, &name.text, table.columns[column].kind, "expression")?;
             all.push(Before { column, value, insert: trigger.insert, update: trigger.update });
+        }
+        // The stored expression sees the row left by the last trigger. Limit it to arithmetic that
+        // cannot read the clock, another table, a sequence, or a user-defined function.
+        use super::ast::{Binary, Node};
+        use super::types::Type;
+        let integer = |kind| matches!(kind, Type::Int2 | Type::Int4 | Type::Int8);
+        for (column, definition) in table.columns.iter().enumerate() {
+            let Some(expr) = &definition.generated else { continue };
+            let mut allowed = integer(definition.kind) && definition.domain.is_none();
+            expr.clone().each(&mut |part| {
+                allowed &= match &part.node {
+                    Node::Int(_) | Node::Null | Node::Binary(Binary::Math(_), _, _) | Node::Prefix(_, _) => true,
+                    Node::Column(None, name) => table
+                        .columns
+                        .iter()
+                        .any(|other| other.name.text == name.text && other.generated.is_none() && integer(other.kind)),
+                    _ => false,
+                };
+            });
+            if !allowed {
+                return Err(Error::unsupported("a stored expression other than integer arithmetic").at(expr.at));
+            }
+            let sources = [source(table, None, 0)];
+            let mut binder = Binder::new(&sources, self, "generation expression");
+            let value = binder.expr(expr)?;
+            let value = binder.assign(value, &definition.name.text, definition.kind, "expression")?;
+            all.push(Before { column, value, insert: true, update: true });
         }
         Ok(all)
     }

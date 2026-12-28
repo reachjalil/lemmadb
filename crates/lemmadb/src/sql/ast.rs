@@ -297,6 +297,8 @@ pub struct CreateView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColumnDef {
+    /// Calculated on each write after BEFORE triggers, then stored like any other column.
+    pub generated: Option<Expr>,
     pub domain: Option<Name>,
     pub name: Name,
     pub kind: Type,
@@ -314,6 +316,7 @@ pub struct ColumnDef {
 impl ColumnDef {
     pub fn new(name: Name, kind: Type) -> ColumnDef {
         ColumnDef {
+            generated: None,
             name,
             kind,
             domain: None,

@@ -98,6 +98,13 @@ Casts and writes check the value. The default applies when a column has none of 
 Drop dependent tables before dropping the domain. Results have the underlying type.
 `ALTER TABLE` on tables with domain columns is unsupported.
 
+### Stored generated columns
+
+Use `total integer GENERATED ALWAYS AS (units * price) STORED` for integer arithmetic on
+other integer columns of the row. Omit the column when writing, or pass `DEFAULT`.
+The value is computed after row triggers and before constraints. Virtual columns, chained
+expressions, foreign keys on the same table and altering the table are unsupported.
+
 ### Row triggers
 
 A `BEFORE INSERT` or `BEFORE UPDATE` trigger can assign one column of `NEW` and return the changed row.
@@ -1015,7 +1022,7 @@ Each of these is refused by name:
 | `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |
 | `UPDATE country SET data['id'] = '1'` | `SET data = data \|\| '{"id": 1}'` |
 | `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
-| `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) STORED)` | Work the value out in the query |
+| `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) VIRTUAL)` | Use `STORED` with integer arithmetic or work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |

@@ -862,7 +862,7 @@ impl Random {
             let options = if has_options { self.counting(true) } else { Vec::new() };
             let not_null = identity.is_some() || self.flag();
             let label = if not_null { self.maybe(Random::name) } else { None };
-            ColumnDef { name, kind, domain: None, not_null, default, identity, options, label }
+            ColumnDef { name, kind, generated: None, domain: None, not_null, default, identity, options, label }
         });
         let mut columns: Vec<ColumnDef> = columns.collect();
         let mut keys = Vec::new();

@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Stored generated columns support arithmetic on integer columns. The Rust `ColumnDef`
+  structure now includes the optional expression in `generated`.
+
 - `UPDATE` and `DELETE` can write through a single-table view with direct columns and a filter.
 
 - Index definitions retain `DESC NULLS FIRST` when every key has that order. The Rust

@@ -1,0 +1,78 @@
+CREATE TABLE invoices (id int PRIMARY KEY, units int, price int, total bigint GENERATED ALWAYS AS (units*price) STORED);
+INSERT INTO invoices VALUES (1,2,7,DEFAULT) RETURNING *;
+ id | units | price | total 
+----+-------+-------+-------
+  1 |     2 |     7 |    14
+(1 row)
+
+INSERT INTO invoices (id,units,price) VALUES (2,NULL,9);
+UPDATE invoices SET units=4 WHERE id=2 RETURNING total;
+ total 
+-------
+    36
+(1 row)
+
+INSERT INTO invoices VALUES (1,4,3) ON CONFLICT (id) DO UPDATE SET units=excluded.units RETURNING total;
+ total 
+-------
+    28
+(1 row)
+
+UPDATE invoices SET total=DEFAULT WHERE id=1 RETURNING total;
+ total 
+-------
+    28
+(1 row)
+
+INSERT INTO invoices VALUES (3,2,4,9);
+ERROR:  428C9: cannot insert a non-DEFAULT value into column "total"
+DETAIL:  Column "total" is a generated column.
+UPDATE invoices SET total=20 WHERE id=1;
+ERROR:  428C9: column "total" can only be updated to DEFAULT
+DETAIL:  Column "total" is a generated column.
+BEGIN;
+UPDATE invoices SET units=2 WHERE id=1;
+ROLLBACK;
+SELECT * FROM invoices ORDER BY id;
+ id | units | price | total 
+----+-------+-------+-------
+  1 |     4 |     7 |    28
+  2 |     4 |     9 |    36
+(2 rows)
+
+SELECT attname,attgenerated,atthasdef FROM pg_attribute WHERE attrelid='invoices'::regclass AND attnum>0 ORDER BY attnum;
+ attname | attgenerated | atthasdef 
+---------+--------------+-----------
+ id      |              | f
+ units   |              | f
+ price   |              | f
+ total   | s            | t
+(4 rows)
+
+SELECT column_name,is_generated,generation_expression,column_default FROM information_schema.columns WHERE table_name='invoices' ORDER BY ordinal_position;
+ column_name | is_generated | generation_expression | column_default 
+-------------+--------------+-----------------------+----------------
+ id          | NEVER        |                       | 
+ units       | NEVER        |                       | 
+ price       | NEVER        |                       | 
+ total       | ALWAYS       | (units * price)       | 
+(4 rows)
+
+DROP TABLE invoices;
+CREATE TABLE doubled (n int, twice int GENERATED ALWAYS AS (n*2) STORED UNIQUE);
+INSERT INTO doubled VALUES (3);
+INSERT INTO doubled VALUES (3);
+ERROR:  23505: duplicate key value violates unique constraint "doubled_twice_key"
+DETAIL:  Key (twice)=(6) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  doubled
+CONSTRAINT NAME:  doubled_twice_key
+INSERT INTO doubled VALUES (2147483647);
+ERROR:  22003: integer out of range
+SELECT n,twice FROM doubled;
+ n | twice 
+---+-------
+ 3 |     6
+(1 row)
+
+DROP TABLE doubled;

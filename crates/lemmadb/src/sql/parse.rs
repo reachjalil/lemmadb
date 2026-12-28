@@ -1663,6 +1663,15 @@ impl Parser<'_> {
             } else if self.eat("default") {
                 let twice = column.default.replace(self.default()?).is_some() || is_serial;
                 wrong = twice.then_some("multiple default values specified");
+            } else if self.eat("generated always as (") {
+                let expr = self.expr()?;
+                self.expect(")")?;
+                if !self.eat("stored") {
+                    return self.refuse("a virtual generated column");
+                }
+                if column.generated.replace(expr).is_some() {
+                    wrong = Some("multiple generation clauses");
+                }
             } else if self.eat("generated") {
                 let (identity, options) = self.identity()?;
                 check_counts(kind)?;
@@ -1671,6 +1680,9 @@ impl Parser<'_> {
             } else if !self.constraint(table, name, Some(&mut column))? {
                 table.columns.push(column);
                 return Ok(());
+            }
+            if column.generated.is_some() && (column.default.is_some() || column.identity.is_some()) {
+                wrong = Some("both default or identity and generation specified");
             }
             if (is_serial || column.default.is_some()) && column.is_identity() {
                 wrong = Some("both default and identity specified");

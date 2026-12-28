@@ -776,6 +776,7 @@ impl Listed {
                 Value::Flag(is_table && column.not_null || sequence.is_some()),
                 Value::Flag(is_table && is_filled(column)),
                 text(identity),
+                text(if is_table && column.generated.is_some() { "s" } else { "" }),
                 collation,
             ]
         };
@@ -855,7 +856,12 @@ impl Listed {
     fn default(&self, part: &Part) -> Row {
         let column = &self.table.columns[part.at];
         let behind = || self.table.counting(part.at).map(|sequence| next_of(&sequence.name));
-        let mut default = column.default.clone().or_else(behind).unwrap_or(Expr { at: 0, node: Node::Null });
+        let mut default = column
+            .generated
+            .clone()
+            .or_else(|| column.default.clone())
+            .or_else(behind)
+            .unwrap_or(Expr { at: 0, node: Node::Null });
         default.each(&mut |part| {
             // For PostgreSQL this isn't a text but the number of the sequence.
             if let Node::Call(call) = &mut part.node
@@ -949,7 +955,9 @@ fn written(expr: &Expr, kind: Type) -> String {
 /// Whether PostgreSQL keeps a default for a column. It does for a `serial` one.
 fn is_filled(column: &ColumnDef) -> bool {
     let is_other = |expr: &Expr| !is_only_null(expr, column.kind);
-    column.identity == Some(Identity::Serial) || column.default.as_ref().is_some_and(is_other)
+    column.generated.is_some()
+        || column.identity == Some(Identity::Serial)
+        || column.default.as_ref().is_some_and(is_other)
 }
 
 /// Whether a default is no more than a NULL. It is more for `varchar(5)`, since that has to be made of a `varchar`.

@@ -805,6 +805,12 @@ impl Work<'_> {
         table.columns.clear();
         create.columns.iter().try_for_each(|column| self.push_column(&mut table, column))?;
         (0..table.columns.len()).try_for_each(|at| self.settle_default(&mut table, at))?;
+        if table.columns.iter().any(|c| c.generated.is_some()) {
+            if !create.foreign.is_empty() {
+                return Err(Error::unsupported("foreign keys on a table with generated columns"));
+            }
+            self.before(&table)?;
+        }
         for check in &create.checks {
             let twice = || Error::new("42710", format!("check constraint \"{}\" already exists", check.name.text));
             add_check(&mut table, check).map_err(|_| twice())?;
@@ -1157,6 +1163,14 @@ impl Work<'_> {
                 }
                 return Err(Error::unsupported("ALTER TABLE with domain columns"));
             }
+        }
+        if old.columns.iter().any(|c| c.generated.is_some())
+            || alter
+                .actions
+                .iter()
+                .any(|action| matches!(action, Action::Add(part) if part.columns.iter().any(|c|c.generated.is_some())))
+        {
+            return Err(Error::unsupported("ALTER TABLE with generated columns"));
         }
         if old.columns.iter().any(|c| c.domain.is_some()) {
             return Err(Error::unsupported("ALTER TABLE with domain columns"));

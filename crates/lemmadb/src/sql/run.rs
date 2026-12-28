@@ -838,9 +838,8 @@ impl<'a> Work<'a> {
                 Supply::Query(Box::new(query))
             }
         };
-        if insert.overriding.is_none() {
-            check_identities(table, &targets, &insert.rows)?;
-        } else if insert.overriding == Some(false) {
+        check_identities(table, &targets, &insert.rows, insert.overriding.is_some())?;
+        if insert.overriding == Some(false) {
             // An identity gets its number, whatever the statement says.
             let is_other = |column: &usize| !table.columns[*column].is_identity();
             targets.retain(is_other);
@@ -991,6 +990,12 @@ impl<'a> Work<'a> {
             let definition = &table.columns[column];
             let fill = match value {
                 None => self.default(table, column)?,
+                Some(_) if definition.generated.is_some() => {
+                    let message = format!("column \"{}\" can only be updated to DEFAULT", name.text);
+                    return Err(
+                        Error::new("428C9", message).detail(format!("Column \"{}\" is a generated column.", name.text))
+                    );
+                }
                 Some(_) if definition.identity == Some(Identity::Always) => {
                     let message = format!("column \"{}\" can only be updated to DEFAULT", name.text);
                     return Err(Error::new("428C9", message).detail(is_always(&name.text)));
@@ -1642,7 +1647,8 @@ impl<'a> Work<'a> {
         let xid = self.transaction.xid;
         let mut changed;
         let new = if let Some(row) = new
-            && (!table.triggers.is_empty() || table.columns.iter().any(|column| column.kind.is_float()))
+            && (!table.triggers.is_empty()
+                || table.columns.iter().any(|column| column.kind.is_float() || column.generated.is_some()))
         {
             changed = copy_row(row);
             super::triggers::fire(&self.before(table)?, false, &mut changed, self)?;
@@ -1856,13 +1862,18 @@ fn is_always(column: &str) -> String {
 }
 
 /// GENERATED ALWAYS takes no value from a statement, unless OVERRIDING says what to do.
-fn check_identities(table: &Table, targets: &[usize], rows: &Rows) -> Result<(), Error> {
+fn check_identities(table: &Table, targets: &[usize], rows: &Rows, overriding: bool) -> Result<(), Error> {
     for (place, column) in targets.iter().map(|column| &table.columns[*column]).enumerate() {
         let is_given = match rows {
             Rows::Values(rows) => rows.iter().any(|row| row.get(place).is_some_and(Option::is_some)),
             _ => true,
         };
-        if is_given && column.identity == Some(Identity::Always) {
+        if is_given && column.generated.is_some() {
+            let name = &column.name.text;
+            return Err(Error::new("428C9", format!("cannot insert a non-DEFAULT value into column \"{name}\""))
+                .detail(format!("Column \"{name}\" is a generated column.")));
+        }
+        if is_given && !overriding && column.identity == Some(Identity::Always) {
             let name = &column.name.text;
             return Err(Error::new("428C9", format!("cannot insert a non-DEFAULT value into column \"{name}\""))
                 .detail(is_always(name))

@@ -117,6 +117,8 @@ def stored_expressions(program, args):
         load(psql, source, """
             CREATE TYPE phase AS ENUM ('started','done');
             CREATE FUNCTION twice(int) RETURNS int LANGUAGE sql AS 'SELECT $1*2';
+            CREATE TABLE multiples (n int, doubled int GENERATED ALWAYS AS (n*2) STORED);
+            INSERT INTO multiples VALUES (6);
             CREATE DOMAIN positive AS int CHECK (VALUE > 0);
             CREATE TABLE counter (n positive PRIMARY KEY);
             CREATE FUNCTION advance() RETURNS trigger LANGUAGE plpgsql AS
@@ -128,9 +130,9 @@ def stored_expressions(program, args):
         sql, _ = dump(program, source.data)
         for target in (copy, pg):
             load(psql, target, sql)
-            query = "INSERT INTO counter VALUES (3); SELECT n, twice(n), enum_last(NULL::phase) FROM counter ORDER BY n;"
+            query = "SELECT doubled FROM multiples; INSERT INTO counter VALUES (3); SELECT n, twice(n), enum_last(NULL::phase) FROM counter ORDER BY n;"
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
-            assert ok and said.strip().splitlines() == ["2|4|done", "4|8|done"], said
+            assert ok and said.strip().splitlines() == ["12", "2|4|done", "4|8|done"], said
 
 
 def damaged(program):

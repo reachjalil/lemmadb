@@ -136,6 +136,10 @@ fn data(out: &mut dyn Write, db: &Database, table: &Table) -> Result<(), Error> 
             if at != 0 {
                 write!(out, ", ")?;
             }
+            if column.generated.is_some() {
+                write!(out, "DEFAULT")?;
+                continue;
+            }
             match column.kind.print(value) {
                 Some(text) => write!(out, "{}", quoted_text(&text))?,
                 None => write!(out, "NULL")?,

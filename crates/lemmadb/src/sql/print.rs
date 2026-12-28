@@ -387,6 +387,9 @@ impl Display for ColumnDef {
         if self.not_null && (serial.is_none() || self.label.is_some()) {
             write!(out, "{} NOT NULL", clause("CONSTRAINT", &self.label))?;
         }
+        if let Some(expr) = &self.generated {
+            write!(out, " GENERATED ALWAYS AS ({expr}) STORED")?;
+        }
         if let Some(default) = &self.default {
             write!(out, " DEFAULT {}", Operand(default, COMPARE))?;
         }
