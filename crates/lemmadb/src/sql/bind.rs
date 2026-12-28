@@ -17,6 +17,7 @@ use super::sequence::{Ask, Phase};
 use super::subquery::{Args, Asks, Scope, failed, from_outside};
 use super::system::{self, Fact};
 use super::types::array::{Array, DEEPEST, too_deep};
+use super::types::ranges::Action as RangeAction;
 use super::types::{
     Math, NAMES, NUMERIC, OIDS, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number,
 };
@@ -1600,7 +1601,13 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     pub fn binary(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
         let sign = how.written().0;
+        if matches!(sign, "@>" | "<@" | "&&" | "-|-" | "+" | "-" | "*")
+            && (left.kind.bound().is_some() || right.kind.bound().is_some())
+        {
+            return self.range_operator(how, left, right, at);
+        }
         match how {
+            Binary::Adjacent => Err(no_operator(Some(&left), sign, &right, at)),
             Binary::Concat => self.join(left, right, at),
             Binary::Like(not, any_case) | Binary::Match(not, any_case) => {
                 // The blanks at the end of a char(n) count here, but not those of a pattern.
@@ -1625,6 +1632,45 @@ impl<'a, 'w> Binder<'a, 'w> {
             Binary::Math(math) => self.math(math, sign, left, right, at),
             _ => Ok(Typed::call(Op::Compare(how), self.alike(vec![left, right], sign, at)?.0, Bool, at)),
         }
+    }
+
+    fn range_operator(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
+        let sign = how.written().0;
+        let kind = if left.kind.bound().is_some() { left.kind } else { right.kind };
+        if kind == Type::Int4MultiRange {
+            return Err(Error::unsupported("multirange operators").at(at));
+        }
+        let bound = kind.bound().expect("range");
+        let element = match how {
+            Binary::Contains => right.kind.plain() == bound,
+            Binary::Within => left.kind.plain() == bound,
+            _ => false,
+        };
+        let (a, b) = if element && how == Binary::Within {
+            (bound, kind)
+        } else if element {
+            (kind, bound)
+        } else {
+            (kind, kind)
+        };
+        if ![a, Unknown].contains(&left.kind.plain()) || ![b, Unknown].contains(&right.kind.plain()) {
+            return Err(no_operator(Some(&left), sign, &right, at));
+        }
+        let mut args = vec![self.convert(left, a)?.exp, self.convert(right, b)?.exp];
+        if how == Binary::Within {
+            args.reverse();
+        }
+        let action = match sign {
+            "@>" | "<@" if element => RangeAction::Member,
+            "@>" | "<@" => RangeAction::Contains,
+            "&&" => RangeAction::Overlaps,
+            "-|-" => RangeAction::Adjacent,
+            "+" => RangeAction::Union,
+            "-" => RangeAction::Difference,
+            _ => RangeAction::Intersection,
+        };
+        let result = if matches!(how, Binary::Math(_)) { kind } else { Bool };
+        Ok(Typed::call(Op::Range(action, kind), args, result, at))
     }
 
     /// `^`, and what goes by the bits of integers. PostgreSQL looks for such an operator as it does for a function.
@@ -1987,6 +2033,24 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn function(&mut self, name: &Name, args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
         let (name, shown) = (&name.text[..], &name.shown()[..]);
+        if let [arg] = args.as_slice()
+            && let Some(bound) = arg.kind.bound()
+        {
+            let action = match name {
+                "lower" => Some((RangeAction::Lower, bound)),
+                "upper" => Some((RangeAction::Upper, bound)),
+                "isempty" => Some((RangeAction::Empty, Bool)),
+                "lower_inc" => Some((RangeAction::LowerInc, Bool)),
+                "upper_inc" => Some((RangeAction::UpperInc, Bool)),
+                "lower_inf" => Some((RangeAction::LowerInf, Bool)),
+                "upper_inf" => Some((RangeAction::UpperInf, Bool)),
+                _ => None,
+            };
+            if let Some((action, kind)) = action {
+                let own = arg.kind;
+                return Ok(Typed::call(Op::Range(action, own), args.into_iter().map(|a| a.exp).collect(), kind, at));
+            }
+        }
         match (name, args.len()) {
             // These are words of the grammar, and no schema has them.
             ("coalesce" | "greatest" | "least", 1..) if shown == name => {
@@ -2073,8 +2137,20 @@ impl<'a, 'w> Binder<'a, 'w> {
         let first = args.first().map_or(at, |first| first.at);
         let own = FUNCTIONS.iter().filter(|function| function.0 == name);
         let own = own.map(|(_, wanted, kind, op)| (wanted.to_vec(), *kind, *op));
-        let ways =
-            own.chain(numbers).chain(on_json::ways(name, args.len())).chain(system::ways(name, args.len())).collect();
+        let constructors = Type::named(name)
+            .into_iter()
+            .filter(|kind| kind.bound().is_some() && *kind != Type::Int4MultiRange)
+            .flat_map(|kind| {
+                let bound = kind.bound().expect("range");
+                let op = Op::Range(RangeAction::Make, kind);
+                [(vec![bound, bound], kind, op), (vec![bound, bound, Text], kind, op)]
+            });
+        let ways = constructors
+            .chain(own)
+            .chain(numbers)
+            .chain(on_json::ways(name, args.len()))
+            .chain(system::ways(name, args.len()))
+            .collect();
         let (args, (_, kind, op)) = self.choose(ways, shown, args, at)?;
         if let Op::System(_) = op {
             self.work.list();
@@ -2329,7 +2405,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Ok((*what, self.convert_all(args, wanted)?, wanted, kind));
         }
         let (what, wanted, kind) = match (name, &kinds[..]) {
-            ("min" | "max", [kind]) if !matches!(kind, Bool | Uuid | Type::Json | Type::Jsonb) => {
+            ("min" | "max", [kind])
+                if kind.bound().is_none() && !matches!(kind, Bool | Uuid | Type::Json | Type::Jsonb) =>
+            {
                 let kind = match args[0].kind {
                     Unknown => Text,
                     Char(length) => Char(length),

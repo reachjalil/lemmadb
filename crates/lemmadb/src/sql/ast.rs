@@ -940,6 +940,7 @@ pub enum Binary {
     Within,
     /// `&&`
     Overlaps,
+    Adjacent,
     /// `~`, with a `!` in front if the first flag is set, and with a `*` behind it if the second one is
     Match(bool, bool),
     /// `LIKE`, with NOT if the first flag is set, and `ILIKE` if the second one is. As a sign it is `~~`, like `Match`.

@@ -14,6 +14,7 @@
 //! | `text`, `varchar(n)`, `name`, `"char"`, `bytea` | its bytes | PostgreSQL's order with the locale `C` |
 //! | `char(n)` | its bytes without the blanks at the end | PostgreSQL doesn't look at those when it compares |
 //! | `uuid` | its 16 bytes | PostgreSQL compares those |
+//! | ranges | bytes | lower bound, then upper bound, with empty first and the wire value last |
 //! | `date` | days since 2000-01-01 | the same order |
 //! | `time` | microseconds since midnight | the same order |
 //! | `timestamp`, `timestamptz` | microseconds since 2000-01-01 | the same order |
@@ -30,6 +31,7 @@ pub mod float;
 pub mod interval;
 pub mod json;
 pub mod numeric;
+pub(crate) mod ranges;
 mod time;
 mod zone;
 
@@ -70,6 +72,12 @@ pub enum Type {
     Name,
     Bytea,
     Uuid,
+    Int4Range,
+    NumRange,
+    DateRange,
+    Int8Range,
+    Int4MultiRange,
+
     /// JSON as somebody wrote it
     Json,
     /// What a JSON says
@@ -138,7 +146,7 @@ const fn list(oid: u32, modifier: i32) -> Type {
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 30] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 35] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
     (Type::Letter, 18, 1002, 1, &["\"char\""]),
@@ -170,6 +178,11 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 30] = [
     (Type::Jsonb, 3802, 3807, -1, &["jsonb"]),
     (Type::Regnamespace, 4089, 4090, 4, &["regnamespace"]),
     (Type::Regrole, 4096, 4097, 4, &["regrole"]),
+    (Type::Int4Range, 3904, 3905, -1, &["int4range"]),
+    (Type::NumRange, 3906, 3907, -1, &["numrange"]),
+    (Type::DateRange, 3912, 3913, -1, &["daterange"]),
+    (Type::Int8Range, 3926, 3927, -1, &["int8range"]),
+    (Type::Int4MultiRange, 4451, 6150, -1, &["int4multirange"]),
 ];
 
 /// What messages call an array of each type in the table
@@ -371,6 +384,7 @@ impl Type {
             | Type::Void
             | Type::Record => self.fits(Value::Text(text.into()))?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
+            _ if self.bound().is_some() => ranges::parse(self, text, style)?,
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Json => json::check(text).map(|()| Value::Text(text.into()))?,
             Type::Jsonb => json::parse(text)?,
@@ -495,6 +509,7 @@ impl Type {
             (_, Value::Int(number)) => number.to_string(),
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
+            (_, Value::Text(bytes)) if self.bound().is_some() => ranges::print(self, bytes, style)?,
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
             (Type::Interval, _) => Interval::of(value).print(style.look),
             (Type::Jsonb, Value::Text(kept)) => Kept::of(kept).print(false),
@@ -529,6 +544,7 @@ impl Type {
             Type::Numeric(_) => return self.keep(numeric::receive(bytes)?),
             Type::Float4 => Value::Int(from_float(f32::from_be_bytes(exactly(bytes)?).into())),
             Type::Float8 => Value::Int(from_float(f64::from_be_bytes(exactly(bytes)?))),
+            _ if self.bound().is_some() => ranges::receive(self, bytes)?,
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Interval => Interval::receive(exactly(bytes)?).keep(),
             Type::Bytea => Value::Text(bytes.to_vec()),
@@ -561,6 +577,7 @@ impl Type {
             (Type::Array(_), _) => Array::of(value).send(self.each()),
             (Type::Interval, _) => Interval::of(value).send(),
             (Type::Letter, Value::Text(bytes)) => vec![bytes.first().copied().unwrap_or(0)],
+            (_, Value::Text(bytes)) if self.bound().is_some() => ranges::send(bytes)?.to_vec(),
             (_, Value::Text(bytes)) if self.is_reg() => number_in(bytes).to_be_bytes().to_vec(),
             (_, Value::Text(bytes)) => bytes.clone(),
             (Type::Int2, Value::Int(number)) => (*number as i16).to_be_bytes().to_vec(),
@@ -592,7 +609,7 @@ impl Type {
     /// Whether two values can be equal and still print differently, as 1.0 and 1.00 do, or 1 month and 30 days. Then all that sorts values or
     /// looks for equal ones has to go by what [`Type::bare`] gives.
     pub fn has_twins(self) -> bool {
-        matches!(self.each(), NUMERIC | Type::Char(None) | Type::Interval | Type::Jsonb)
+        matches!(self.each(), NUMERIC | Type::Char(None) | Type::Interval | Type::Jsonb | Type::NumRange)
     }
 
     /// The part of a value that counts when it is compared
@@ -601,7 +618,7 @@ impl Type {
             NUMERIC => numeric::bare(kept),
             Type::Char(None) => without_blanks(kept),
             Type::Interval => interval::bare(kept),
-            Type::Jsonb => array::bare(kept),
+            Type::NumRange | Type::Jsonb => array::bare(kept),
             Type::Array(_) if self.has_twins() => array::bare(kept),
             _ => kept,
         }

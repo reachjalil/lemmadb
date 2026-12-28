@@ -462,6 +462,8 @@ The list of types can be left out, and then each parameter takes its type from w
 | `name` | | Characters of at most 63 bytes together. The rest is cut off. `current_user` and the like give it |
 | `bytea` | | Bytes |
 | `uuid` | | 16 bytes |
+| `int4range`, `int8range`, `daterange`, `numrange` | | Ranges of integers, dates or decimal numbers |
+| `int4multirange` | | A sorted set of integer ranges. Touching ranges merge. |
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
 | `time(p)` | `time(p) without time zone` | A time of day, from `00:00` to `24:00`, with `p` digits of a second as below |
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
@@ -668,6 +670,8 @@ A value can be 1,000 levels deep. A `jsonb` can have 64 MiB, and its numbers 67 
 | `md5` | `md5('Oslo')` | `f4830432874f86d2e2a1a5f2dbebbc80` |
 | `hashtext` | `hashtext('Oslo')` | `-1429538855` |
 | `sha224`, `sha256`, `sha384`, `sha512` | `length(sha256('Oslo'))` | `32` |
+| `lower`, `upper` | `upper(int4range(1, 5, '[]'))` | `6` |
+| `isempty`, `lower_inc`, `upper_inc`, `lower_inf`, `upper_inf` | `lower_inf('(,2)'::int4range)` | `t` |
 | `gen_random_uuid` | `length(gen_random_uuid()::text)` | `36` |
 | `now`, `transaction_timestamp`, `current_timestamp` | `now() = current_timestamp` | `t` |
 | `localtimestamp`, `localtime` | `localtime = now()::time` | `t` |
@@ -724,7 +728,7 @@ These take many rows and give one value. `DISTINCT` and `ORDER BY` work inside o
 | `sum(x)` | The sum: a `bigint` for `smallint` and `integer`, a `numeric` for `bigint` and `numeric`, and the same type for `real`, `double precision` and `interval`. For `time` it is an `interval` |
 | `avg(x)` | The mean: a `double precision` for `real` and `double precision`, an `interval` for `interval` and `time`, and a `numeric` for the others |
 | `stddev(x)`, `variance(x)` | The standard deviation and the variance of a sample, in the type that `avg` gives. They are also there as `stddev_samp` and `var_samp`, and for all values as `stddev_pop` and `var_pop` |
-| `min(x)`, `max(x)` | The least and the greatest value, of any type but `boolean`, `uuid`, `json` and `jsonb` |
+| `min(x)`, `max(x)` | The least and the greatest value, of any type but ranges, multiranges, `boolean`, `uuid`, `json` and `jsonb` |
 | `bool_and(x)`, `every(x)`, `bool_or(x)` | Whether all are true, or one is |
 | `bit_and(x)`, `bit_or(x)`, `bit_xor(x)` | The bits that are set in all integers, in one, or in an odd number of them |
 | `string_agg(x, ', ')` | The texts or the bytes, one behind the other. Without an `ORDER BY` inside they come in no certain order |

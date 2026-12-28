@@ -1,0 +1,87 @@
+-- Discrete endpoints move to the next value, including across leap day.
+SELECT '[1,4]'::int4range, '(1,5)'::int8range, '(,)'::int4range, '[2,2)'::int4range;
+ int4range | int8range | int4range | int4range 
+-----------+-----------+-----------+-----------
+ [1,5)     | [2,5)     | (,)       | empty
+(1 row)
+
+SELECT daterange('2024-02-28','2024-02-29','[]'), numrange(1.20,2.0,'(]');
+        daterange        |  numrange  
+-------------------------+------------
+ [2024-02-28,2024-03-01) | (1.20,2.0]
+(1 row)
+
+SELECT '[2147483647,2147483647]'::int4range;
+ERROR:  22003: integer out of range
+LINE 1: SELECT '[2147483647,2147483647]'::int4range;
+               ^
+SELECT '[1,2'::int4range;
+ERROR:  22P02: malformed range literal: "[1,2"
+LINE 1: SELECT '[1,2'::int4range;
+               ^
+DETAIL:  Unexpected end of input.
+SELECT '[8,3]'::int4range;
+ERROR:  22000: range lower bound must be less than or equal to range upper bound
+LINE 1: SELECT '[8,3]'::int4range;
+               ^
+SELECT int4range(1,3,'');
+ERROR:  42601: invalid range bound flags
+HINT:  Valid values are "[]", "[)", "(]", and "()".
+SELECT int4range(1,3,NULL);
+ERROR:  22000: range constructor flags argument must not be null
+SELECT lower(a), upper(a), lower_inc(a), upper_inc(a), lower_inf(a), upper_inf(a), isempty(a)
+FROM (VALUES (int4range(NULL, -1, '[]')), ('empty'), ('[1,8)')) t(a);
+ lower | upper | lower_inc | upper_inc | lower_inf | upper_inf | isempty 
+-------+-------+-----------+-----------+-----------+-----------+---------
+       |     0 | f         | f         | t         | f         | f
+       |       | f         | f         | f         | f         | t
+     1 |     8 | t         | f         | f         | f         | f
+(3 rows)
+
+SELECT int4range(4,9) @> 4, 9 <@ int4range(4,9), int4range(4,9) <@ '(,)', int4range(4,9) && '[9,10)';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | f        | t        | f
+(1 row)
+
+SELECT int4range(4,9) -|- '[9,10)', int4range(4,9) * '[5,6)', int4range(4,9) + '(,4)', int4range(4,9) - '[7,)';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | [5,6)    | (,9)     | [4,7)
+(1 row)
+
+SELECT int4range(1,3) + int4range(6,8);
+ERROR:  22000: result of range union would not be contiguous
+SELECT int4range(1,8) - int4range(2,4);
+ERROR:  22000: result of range difference would not be contiguous
+SELECT numrange(1,3) - numrange(2,4,'()'), numrange(1.00,3.0) = numrange(1,3);
+ ?column? | ?column? 
+----------+----------
+ [1,2]    | t
+(1 row)
+
+SELECT '{[4,6), empty, [1,3), [3,4), (9,)}'::int4multirange;
+ int4multirange 
+----------------
+ {[1,6),[10,)}
+(1 row)
+
+CREATE TABLE spans (r int4range PRIMARY KEY);
+INSERT INTO spans VALUES ('[1,3)'), ('empty'), ('(,-1]'), ('[-4,10)'), ('[1,)');
+SELECT r FROM spans ORDER BY r;
+    r    
+---------
+ empty
+ (,0)
+ [-4,10)
+ [1,3)
+ [1,)
+(5 rows)
+
+INSERT INTO spans VALUES ('(0,2]');
+ERROR:  23505: duplicate key value violates unique constraint "spans_pkey"
+DETAIL:  Key (r)=([1,3)) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  spans
+CONSTRAINT NAME:  spans_pkey
+DROP TABLE spans;

@@ -43,7 +43,7 @@ pub(super) const COLLATE: u8 = 12;
 pub(super) const SIGN: u8 = 13;
 pub(super) const CAST: u8 = 14;
 
-static OPERATORS: [(&str, Binary, u8); 40] = [
+static OPERATORS: [(&str, Binary, u8); 41] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -57,6 +57,7 @@ static OPERATORS: [(&str, Binary, u8); 40] = [
     ("@>", Binary::Contains, OTHER),
     ("<@", Binary::Within, OTHER),
     ("&&", Binary::Overlaps, OTHER),
+    ("-|-", Binary::Adjacent, OTHER),
     ("~", Binary::Match(false, false), OTHER),
     ("!~", Binary::Match(true, false), OTHER),
     ("~*", Binary::Match(false, true), OTHER),
@@ -150,9 +151,9 @@ const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json (|js
 pub(super) const BARE: &str =
     "current_date|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_user|session_user";
 
-const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|daterange|\
-    inet|int4multirange|int4range|int8multirange|int8range|jsonpath|line|lseg|\
-    macaddr|macaddr8|money|national|nchar|nummultirange|numrange|path|pg_lsn|pg_snapshot|\
+const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|\
+    inet|int8multirange|jsonpath|line|lseg|\
+    macaddr|macaddr8|money|national|nchar|nummultirange|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
     regprocedure|tid|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|varbit|void|xid|xid8|xml";

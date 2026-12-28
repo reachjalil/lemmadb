@@ -627,6 +627,8 @@ fn class(kind: Type) -> Value {
         Type::Varchar(_) => Type::Text.oid(),
         // This one is for arrays of all types.
         Type::Array(_) => 2277,
+        Type::Int4MultiRange => 4537,
+        _ if kind.bound().is_some() => 3831,
         _ => kind.oid(),
     };
     let classes = system(&Name::new("pg_opclass", 0)).map_or(&[][..], |system| &system.rows);

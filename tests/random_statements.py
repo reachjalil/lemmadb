@@ -47,6 +47,11 @@ VALUES = {
     # No number in these has a zero at its end, so equal ones look the same.
     "jsonb": ["{}", '{"a": 1}', "null", '{"a": {"b": [1, null, "x"]}, "c": "a"}', "[]", '["a", "b", {"a": -2.5}]', "1.5",
               '"a"', "true", '[[1, 2], [], {"b": "\\u00e9\\n"}]', '"1"', '{"": false, "é": 10000000000000000000000}'],
+    "int4range": ["empty", "(,)", "[-8,-2)", "[0,3)", "(,5)", "[3,)"],
+    "int8range": ["empty", "[-9223372036854775808,9)", "[0,5)"],
+    "daterange": ["empty", "[2024-02-29,2024-03-02)", "(,2000-01-01)"],
+    "numrange": ["empty", "[1.0,2.50)", "(,0)", "(2.5,)"],
+    "int4multirange": ["{}", "{(,)}", "{[0,4),[5,7)}"],
     "integer[]": ["{}", "{1}", "{1,2}", "{NULL}", "{1,NULL,3}", "[0:1]={1,2}", "{{1,2},{3,4}}", "{2147483647}"],
     "text[]": ["{}", "{a}", "{a,b}", "{NULL}", '{"a b","NULL",""}', '{"\\"","\\\\"}', "{é,日本}", "{{a},{b}}"],
     "numeric[]": ["{}", "{1.5}", "{1.50,2}", "{NULL}", "{1.5,2.0}", "{NaN,-0.25}"],
@@ -60,9 +65,9 @@ TEXTS = ["text", "varchar(4)", "name"] + PADDED
 TIMES = ["date", "timestamp", "timestamp(3)", "timestamptz", "timestamptz(0)"]
 CLOCKS = ["time", "time(1)"]
 # Their equal values can differ in what is shown, and so no index holds them.
-LOOSE = ["numeric", "bpchar", "interval", "numeric[]", "jsonb"]
+LOOSE = ["numrange", "numeric", "bpchar", "interval", "numeric[]", "jsonb"]
 # There is no min or max of these.
-UNORDERED = ["boolean", "uuid", "jsonb"]
+UNORDERED = ["int4range", "int8range", "numrange", "daterange", "int4multirange", "boolean", "uuid", "jsonb"]
 ARRAYS = ["integer[]", "text[]", "numeric[]"]
 SETS = [" UNION ", " UNION ALL "] * 2 + [" INTERSECT ", " INTERSECT ALL ", " EXCEPT ", " EXCEPT ALL "]
 UNITS = ["year", "quarter", "month", "week", "day"]
@@ -1861,6 +1866,18 @@ def binary(kind, value):
         return b"\1" if value == "true" else b"\0"
     if kind == "bytea":
         return bytes.fromhex(value[2:])
+    if kind == "int4multirange":
+        parts = value[1:-1].replace("),", ") ").split()
+        ranges = [binary("int4range", part) for part in parts]
+        return struct.pack("!i", len(parts)) + b"".join(struct.pack("!i", len(part)) + part for part in ranges)
+    if kind.endswith("range"):
+        if value == "empty":
+            return bytes([1])
+        subtype = {"int4range": "integer", "int8range": "bigint", "numrange": "numeric", "daterange": "date"}[kind]
+        a, b = value[1:-1].split(",")
+        flags = (2 * (value[0] == "[") if a else 8) | (4 * (value[-1] == "]") if b else 16)
+        bounds = [binary(subtype, bound) for bound in (a, b) if bound]
+        return bytes([flags]) + b"".join(struct.pack("!i", len(part)) + part for part in bounds)
     if kind == "uuid":
         return bytes.fromhex(value.replace("-", ""))
     if kind == "jsonb":

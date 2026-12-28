@@ -109,6 +109,7 @@ impl PartialEq for Const {
 /// if an argument is NULL.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
+    Range(super::types::ranges::Action, Type),
     And,
     Or,
     /// Whether the first argument equals one of the others, or one of a set
@@ -321,7 +322,7 @@ impl Exp {
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
         // What these give goes by the settings that the session has when the statement runs, or by its definitions. Or it
         // can be much larger than the arguments, and then the limits of the statement have to hold.
-        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval);
+        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval | Type::DateRange);
         let has_now = |kind: Type| kind.is_time() || kind.plain() == TIME;
         let has_to_wait = match op {
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
@@ -450,6 +451,7 @@ impl Op {
     fn apply(self, args: &[Value], limits: &Limits, style: Style) -> Result<Value, Error> {
         use Value::{Flag, Int, Null, Text};
         Ok(match (self, args) {
+            (Op::Range(action, kind), _) => action.apply(kind, args)?,
             (Op::IsNull, [it]) => Flag(is_null(it)),
             (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
             (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),

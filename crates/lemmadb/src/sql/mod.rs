@@ -1039,7 +1039,10 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             Value::Flag(_) => *kind == Type::Bool,
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
             // Only one string of bytes stands for each of these, and that is what its text gives.
-            Value::Text(_) if matches!(*kind, NUMERIC | Type::Interval | Type::Array(_) | Type::Json | Type::Jsonb) => {
+            Value::Text(_)
+                if kind.bound().is_some()
+                    || matches!(*kind, NUMERIC | Type::Interval | Type::Array(_) | Type::Json | Type::Jsonb) =>
+            {
                 kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
             }
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,

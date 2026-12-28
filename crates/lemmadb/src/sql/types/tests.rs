@@ -442,8 +442,13 @@ fn any_bytes() {
                     assert!(same(&value, &Value::Text(number.to_string().into())));
                 }
                 // Two zeros become one, and all NaNs do. A jsonb goes out without the blanks in it.
-                Ok(value) if kind == NUMERIC || kind.is_float() || kind == Type::Jsonb => check(kind, &[((), value)]),
+                Ok(value) if kind == NUMERIC || kind.is_float() || kind == Type::Jsonb || kind.bound().is_some() => {
+                    check(kind, &[((), value)])
+                }
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
+                Err(error) if kind.bound().is_some() => {
+                    assert!(["08P01", "22P03", "22000", "22003", "22008"].contains(&error.code), "{kind} {error}")
+                }
                 Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
                 Err(error) if kind == Type::Letter => assert_eq!((error.code, bytes[0].is_ascii()), ("0A000", false)),
                 Err(error) if [Type::Json, Type::Jsonb].contains(&kind) => {
@@ -498,6 +503,10 @@ fn arrays_sort_by_their_entries() {
         let words: &[&str] = match kind {
             Type::Bool => &["f", "t"],
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
+            Type::Int4Range | Type::Int8Range => &["empty", "(,)", "(,-5)", "[-4,5]", "[0,1)"],
+            Type::NumRange => &["empty", "(,)", "[0.0,2.30]", "[0.00,2.3]", "(-2,5)"],
+            Type::Int4MultiRange => &["{}", "{(,)}", "{[1,2),[3,6)}"],
+            Type::DateRange => &["empty", "[2020-01-01,2021-01-02)", "(,2000-01-01]"],
             Type::Uuid => &["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-00000000ff00"],
             Type::Date | TIMESTAMP | TIMESTAMPTZ => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
             TIME => &["00:00", "00:00:00.000001", "00:00:01", "12:00", "24:00"],

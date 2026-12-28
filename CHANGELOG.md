@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Store integer, date and numeric ranges. Test membership, overlap and adjacency, and take the union,
+  intersection or difference of two ranges. Integer multirange literals merge adjacent and overlapping parts.
+
 - PostgreSQL 19 is the SQL reference. The server reports 19.0 with the LemmaDB version.
   Functions and operators give more specific errors for invalid arguments.
 - Window functions support `percent_rank()`, `cume_dist()` and the PostgreSQL 19 options
