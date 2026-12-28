@@ -96,6 +96,27 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
+### Temporary tables
+
+A temporary table belongs to one connection. If a permanent table has the same
+name, use `public.name` to reach it. Rows survive a commit. Rollback and savepoints
+restore the previous rows and definitions. Closing the connection, `DISCARD TEMP`
+or `DISCARD ALL` removes the tables.
+
+```sql run
+CREATE TEMP TABLE notes (id int NOT NULL, note text DEFAULT 'unread');
+INSERT INTO notes (id) VALUES (1);
+SELECT * FROM notes;
+DROP TABLE notes;
+```
+
+Rows stay in memory and never enter the database log or dump. You can use
+`DEFAULT`, `NOT NULL` and `CHECK`. Temporary tables have no catalog entries.
+Errors use the schema name `pg_temp` without a session number. Keys, indexes,
+domains, identity and generated columns, triggers, views, `ALTER TABLE` and
+`ON COMMIT` clauses on these tables are unsupported. Keep temporary and permanent
+tables in separate `DROP` and `TRUNCATE` statements.
+
 ### Scalar functions
 
 `CREATE FUNCTION triple(int) RETURNS int LANGUAGE sql AS 'SELECT $1 * 3'` defines a function you can call as `triple(4)`.
@@ -1010,7 +1031,7 @@ Each of these is refused by name:
 |---|---|
 | `ALTER TABLE city ADD CHECK (people > 0) NOT VALID` | Leave out `NOT VALID`. Then all rows have to pass |
 | `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
-| `CREATE TEMP TABLE a (b int)` | A table with a name that no other session uses, and `DROP TABLE` at the end |
+| `CREATE TEMP TABLE a AS SELECT 1` | Create the temporary table first, then use `INSERT INTO a SELECT 1` |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
 | `SELECT nextval('ticket'), name FROM city ORDER BY name` | `SELECT nextval('ticket'), name FROM (SELECT name FROM city ORDER BY name) AS c`. A query in `FROM` puts the rows in order before they get their numbers |
 | `SELECT id FROM city WHERE pg_try_advisory_lock(id)` | `SELECT id, pg_try_advisory_lock(id) FROM city`, and leave out the rows with an `f` in your program. Such a function can only stand in the list of a query, without `ORDER BY` and `DISTINCT` |

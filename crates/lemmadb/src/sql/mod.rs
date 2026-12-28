@@ -58,6 +58,7 @@ mod settings;
 mod subquery;
 mod sums;
 mod system;
+mod temporary;
 mod text;
 mod triggers;
 pub mod types;
@@ -136,6 +137,7 @@ pub struct Connection {
     has_locks: bool,
     /// The tables that it has looked up
     known: Known,
+    committed_temp: temporary::Temporary,
     settings: Arc<Settings>,
     /// The settings before the transaction, which come back if it fails
     before: Arc<Settings>,
@@ -222,6 +224,7 @@ impl Connection {
         Connection {
             store,
             known: Known::default(),
+            committed_temp: temporary::Temporary::default(),
             settings: Arc::new(Settings::of(&login)),
             login: Arc::new(login),
             state: State::Idle,
@@ -341,7 +344,11 @@ impl Connection {
             // Nobody keeps what this looks up, so outside of a transaction the snapshot that all share will do.
             let is_whole = self.state == State::Idle;
             let (turn, transaction, is_lent) = self.turn_for(&store, &statement, is_whole)?;
-            seen = transaction.definitions(&turn).unwrap_or(u64::MAX);
+            seen = if self.known.temporary.is_empty() {
+                transaction.definitions(&turn).unwrap_or(u64::MAX)
+            } else {
+                u64::MAX
+            };
             let known = mem::take(&mut self.known);
             let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), false);
             // As before it runs: it may have waited for its turn, and for longer than it has.
@@ -379,7 +386,8 @@ impl Connection {
     pub(crate) fn describe_again(&mut self, name: &str, kept: Arc<PreparedText>) -> Result<Arc<PreparedText>, Error> {
         // What this transaction itself has changed, nobody else sees yet.
         let defines = self.transaction.as_ref().is_some_and(|transaction| transaction.defines);
-        let is_old = |prepared: &&Prepared| defines || prepared.seen != self.store.defined();
+        let is_old =
+            |prepared: &&Prepared| !self.known.temporary.is_empty() || defines || prepared.seen != self.store.defined();
         let Some(prepared) = kept.prepared.as_ref().filter(is_old) else { return Ok(kept) };
         self.begin_message();
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();
@@ -593,6 +601,7 @@ impl Connection {
             }
             Statement::Nothing(text, tag) => {
                 match *text {
+                    "discard temp" | "discard temporary" => self.known.temporary = temporary::Temporary::default(),
                     "discard sequences" => drop(self.known.given.take()),
                     "close all" => self.savepoints.close(0),
                     _ => {}
@@ -606,6 +615,7 @@ impl Connection {
             Statement::DiscardAll => {
                 Arc::make_mut(&mut self.settings).reset(true);
                 self.known.given.take();
+                self.known.temporary = temporary::Temporary::default();
                 self.deallocate(None)?;
                 self.unlock_session()?;
                 // An error in the next statement of a pipeline doesn't take this back.
@@ -619,7 +629,13 @@ impl Connection {
                 vacuum(&self.store, &self.limits)?
             }
             // Whoever waits for a lock of this session can have a transaction open, and this would wait for all of them.
-            Statement::Drop(drop) if drop.what == "index" && is_alone && is_last && !self.has_locks => {
+            Statement::Drop(drop)
+                if drop.what == "index"
+                    && is_alone
+                    && is_last
+                    && !self.has_locks
+                    && self.known.temporary.is_empty() =>
+            {
                 let is_open = self.settings.is_open();
                 match compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)? {
                     Some(notices) => Answer { notices, ..tagged("DROP INDEX", None) },
@@ -783,7 +799,11 @@ impl Connection {
 
     fn commit(&mut self) -> Result<(), Error> {
         self.leave();
-        let Some(transaction) = self.transaction.take() else { return self.unlock(0) };
+        let Some(transaction) = self.transaction.take() else {
+            self.unlock(0)?;
+            self.committed_temp = self.known.temporary.clone();
+            return Ok(());
+        };
         let store = self.store.clone();
         let turn = store.enter()?;
         self.close(&store, turn, transaction)
@@ -819,6 +839,7 @@ impl Connection {
             self.settings = self.settings.back_to(&self.before);
             return Err(run::too_large());
         }
+        self.committed_temp = self.known.temporary.clone();
         self.shorten(is_due);
         Ok(())
     }
@@ -832,6 +853,7 @@ impl Connection {
 
     /// Ends the transaction without its changes. An error says that the disk doesn't have the numbers that it has taken.
     fn rollback(&mut self) -> Result<(), Error> {
+        self.known.temporary = self.committed_temp.clone();
         if self.state != State::Idle {
             self.settings = self.settings.back_to(&self.before);
         }

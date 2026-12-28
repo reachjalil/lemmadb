@@ -107,6 +107,9 @@ impl Display for Statement {
             Statement::RollbackTo(name) => write!(out, "ROLLBACK TO SAVEPOINT {name}"),
             Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
             Statement::CreateTable(create) => create.fmt(out),
+            Statement::CreateTemp(create) => {
+                out.write_str(&create.to_string().replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))
+            }
             Statement::CreateTableAs(create) => create.fmt(out),
             Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),
             Statement::CreateIndex(create) => create.fmt(out),

@@ -1,0 +1,118 @@
+CREATE TABLE inbox (id int, note text);
+INSERT INTO inbox VALUES (99, 'permanent');
+PREPARE read_inbox AS SELECT id FROM inbox;
+EXECUTE read_inbox;
+ id 
+----
+ 99
+(1 row)
+
+CREATE TEMP TABLE inbox (id int NOT NULL, note text DEFAULT 'unread');
+INSERT INTO inbox(id) VALUES (1),(2);
+EXECUTE read_inbox;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT * FROM inbox ORDER BY id;
+ id |  note  
+----+--------
+  1 | unread
+  2 | unread
+(2 rows)
+
+SELECT a.id,b.id FROM inbox a CROSS JOIN public.inbox b ORDER BY a.id;
+ id | id 
+----+----
+  1 | 99
+  2 | 99
+(2 rows)
+
+BEGIN;
+UPDATE inbox SET note='read' WHERE id=1 RETURNING *;
+ id | note 
+----+------
+  1 | read
+(1 row)
+
+SAVEPOINT first;
+DELETE FROM inbox WHERE id=2 RETURNING id;
+ id 
+----
+  2
+(1 row)
+
+ROLLBACK TO first;
+SELECT * FROM inbox ORDER BY id;
+ id |  note  
+----+--------
+  1 | read
+  2 | unread
+(2 rows)
+
+DROP TABLE inbox;
+SELECT * FROM inbox;
+ id |   note    
+----+-----------
+ 99 | permanent
+(1 row)
+
+ROLLBACK;
+SELECT * FROM inbox ORDER BY id;
+ id |  note  
+----+--------
+  1 | unread
+  2 | unread
+(2 rows)
+
+BEGIN;
+SAVEPOINT s;
+INSERT INTO inbox VALUES (3,'first'),(1/0,'second');
+ERROR:  22012: division by zero
+ROLLBACK TO s;
+SELECT * FROM inbox ORDER BY id;
+ id |  note  
+----+--------
+  1 | unread
+  2 | unread
+(2 rows)
+
+COMMIT;
+TRUNCATE inbox;
+SELECT count(*) FROM inbox;
+ count 
+-------
+     0
+(1 row)
+
+INSERT INTO inbox SELECT * FROM public.inbox;
+SELECT * FROM inbox;
+ id |   note    
+----+-----------
+ 99 | permanent
+(1 row)
+
+DROP TABLE IF EXISTS inbox;
+EXECUTE read_inbox;
+ id 
+----
+ 99
+(1 row)
+
+DEALLOCATE read_inbox;
+BEGIN;
+CREATE TEMPORARY TABLE notes (val text);
+ROLLBACK;
+SELECT * FROM notes;
+ERROR:  42P01: relation "notes" does not exist
+LINE 1: SELECT * FROM notes;
+                      ^
+CREATE TEMP TABLE notes (val text);
+DISCARD TEMP;
+SELECT * FROM notes;
+ERROR:  42P01: relation "notes" does not exist
+LINE 1: SELECT * FROM notes;
+                      ^
+DROP TABLE inbox;

@@ -101,6 +101,9 @@ impl ForeignKey {
 
 impl Work<'_> {
     pub fn add_foreign(&mut self, table: &mut Table, mut key: ForeignKey) -> Result<(), Error> {
+        if self.known.temporary.find(&key.parent).is_some() {
+            return Err(Error::unsupported("foreign keys to temporary tables"));
+        }
         let name = self.sought(&key.parent);
         let other;
         let parent = if name == table.name {

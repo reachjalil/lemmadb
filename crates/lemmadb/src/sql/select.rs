@@ -1264,6 +1264,10 @@ impl Work<'_> {
         most: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
         let mut exps: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
+        if table.temporary() {
+            self.step(|| scan_lines(label, &[], (Vec::new(), conditions.to_vec())));
+            return self.kept_rows(self.known.temporary.rows(&table.name), |(_, row)| row, &exps, most);
+        }
         for index in table.computed() {
             let Some(key) = index.lookup(&exps, self) else { continue };
             let lookup = |db: &Db, xid| db.index_scan(xid, table.number, index.number, std::slice::from_ref(&key));
@@ -1736,6 +1740,9 @@ impl Work<'_> {
     /// What to ask the engine for, for each row on the left, if an index finds that. `None` if it would read the whole
     /// table for one of them.
     fn lookups(&self, query: &Query, at: usize, table: &Table, left: &[Row]) -> Result<Option<Vec<Pred>>, Error> {
+        if table.temporary() {
+            return Ok(None);
+        }
         let (Input { label, first, .. }, conditions) = (&query.inputs[at], query.conditions(at, &BEFORE));
         let given = given(&conditions, *first);
         if given.iter().all(|(_, value)| value.is_fixed()) {
@@ -2379,7 +2386,7 @@ impl Work<'_> {
     /// The only table of a query, and all of its conditions in the engine's words, if it has them
     fn question<'t>(&self, query: &'t Query, more: Option<Pred>) -> Option<(&'t Table, Pred)> {
         let [Input { from: Reads::Table(table), .. }] = &query.inputs[..] else { return None };
-        if !query.asked.borrow().is_empty() {
+        if table.temporary() || !query.asked.borrow().is_empty() {
             return None;
         }
         let mut all = query.conditions.iter().map(|it| pred(&it.exp, self)).collect::<Option<Vec<_>>>()?;

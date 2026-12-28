@@ -52,7 +52,7 @@ struct Source {
 impl Source {
     fn of(input: &Input) -> Option<Self> {
         let Reads::Table(table) = &input.from else { return None };
-        if !input.args.is_empty() || table.sequence.is_some() || table.view.is_some() {
+        if table.temporary() || !input.args.is_empty() || table.sequence.is_some() || table.view.is_some() {
             return None;
         }
         Some(Self {
@@ -160,6 +160,9 @@ impl Cache {
     }
 
     pub fn bind<'q>(&self, work: &mut Work, statement: &'q Statement) -> Result<Ready<'q>, Error> {
+        if !work.known.temporary.is_empty() {
+            return work.bind(statement);
+        }
         let Some(defined) = work.transaction.definitions(&work.turn) else { return work.bind(statement) };
         let Some(values) = work.context.values.as_deref() else { return work.bind(statement) };
         let settings = Arc::downgrade(&work.context.settings.borrow());

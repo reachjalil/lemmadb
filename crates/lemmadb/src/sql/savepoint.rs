@@ -19,6 +19,7 @@ struct Savepoint {
     /// Which one it is of all that this session has set, counted from 1
     number: u64,
     settings: Arc<Settings>,
+    temporary: super::temporary::Temporary,
     /// How many advisory locks the transaction had asked for
     locks: u64,
     /// Where the engine's transaction was, once there is one
@@ -70,7 +71,14 @@ impl Connection {
         };
         self.savepoints.count += 1;
         let (name, number, settings) = (name.text.clone(), self.savepoints.count, self.settings.clone());
-        self.savepoints.all.push(Savepoint { name, number, settings, locks: self.locks, place });
+        self.savepoints.all.push(Savepoint {
+            name,
+            number,
+            settings,
+            temporary: self.known.temporary.clone(),
+            locks: self.locks,
+            place,
+        });
         Ok(tagged("SAVEPOINT", None))
     }
 
@@ -110,6 +118,7 @@ impl Connection {
     pub(super) fn go_back(&mut self) -> Result<(), Error> {
         let Some(savepoint) = self.savepoints.all.last() else { return Ok(()) };
         self.settings = self.settings.back_to(&savepoint.settings);
+        self.known.temporary = savepoint.temporary.clone();
         let (number, locks) = (savepoint.number, savepoint.locks);
         self.savepoints.close(number);
         if self.transaction.is_some() {

@@ -1000,6 +1000,12 @@ impl Parser<'_> {
 
     fn create(&mut self) -> Parsed<Statement> {
         self.expect("create")?;
+        if self.eat("temp table|temporary table") {
+            let Statement::CreateTable(table) = self.create_table()? else {
+                return self.refuse("CREATE TEMP TABLE AS");
+            };
+            return Ok(Statement::CreateTemp(table));
+        }
         if self.eat("domain") {
             let name = self.table()?;
             self.eat("as");

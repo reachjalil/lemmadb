@@ -801,7 +801,7 @@ impl Work<'_> {
     }
 
     /// The definition of a new table, with names for all its keys and checks
-    fn checked(&mut self, create: &CreateTable) -> Result<Table, Error> {
+    pub(super) fn checked(&mut self, create: &CreateTable) -> Result<Table, Error> {
         if let Some(key) = create.keys.iter().find(|key| key.index.is_some()) {
             return Err(Error::new("0A000", "cannot use an existing index in CREATE TABLE").at(key.name.at));
         }
@@ -1000,6 +1000,9 @@ impl Work<'_> {
     /// DROP TABLE, DROP SEQUENCE and DROP VIEW. This closes each of them first, since what others are writing to it
     /// would be gone without a word.
     pub fn drop_relations(&mut self, drop: &Drop) -> Result<Answer, Error> {
+        if drop.what == "table" && self.known.temporary.remove(&drop.names, false)? {
+            return self.tagged("DROP TABLE");
+        }
         let (mut sequences, mut gone, mut views) = (Vec::new(), Vec::new(), Vec::new());
         for (own, name) in self.once(&drop.names) {
             self.limits.check()?;
@@ -1038,6 +1041,9 @@ impl Work<'_> {
 
     /// TRUNCATE. The engine can't empty a table, so one without rows takes the name.
     pub fn truncate(&mut self, names: &[Name], restarts: bool, cascades: bool) -> Result<Answer, Error> {
+        if self.known.temporary.remove(names, true)? {
+            return self.tagged("TRUNCATE TABLE");
+        }
         let all = self.truncated(names, cascades)?;
         for (own, name) in self.once(&all) {
             self.limits.check()?;

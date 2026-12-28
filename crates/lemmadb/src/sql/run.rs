@@ -493,6 +493,14 @@ impl<'a> Work<'a> {
 
     /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
+        if !self.context.views.is_reading()
+            && let Some(table) = self.known.temporary.find(name)
+        {
+            if self.context.views.is_making() {
+                return Err(Error::unsupported("views on temporary tables"));
+            }
+            return Ok(table);
+        }
         let sought = self.sought(name);
         self.turn.read_definition(self.transaction.view());
         let last = self.transaction.definitions(&self.turn);
@@ -667,6 +675,7 @@ impl<'a> Work<'a> {
     // ---- Names and types
 
     pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
+        self.check_temp_target(statement)?;
         let writes = statement.target().is_some() || matches!(statement, Statement::CreateTableAs(_));
         self.is_refused |= writes && self.context.settings.borrow().read_only;
         Ok(match statement {
@@ -735,6 +744,9 @@ impl<'a> Work<'a> {
 
     /// The table that a statement writes to. `what` it does is only for an error.
     fn claimed_table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
+        if let Some(table) = self.known.temporary.find(name) {
+            return Ok(table);
+        }
         if name.text == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
@@ -1185,6 +1197,7 @@ impl<'a> Work<'a> {
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }
+            Ready::Other(Statement::CreateTemp(create)) => self.create_temp(create),
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::Reindex(index)) => self.reindex(index),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
@@ -1347,8 +1360,13 @@ impl<'a> Work<'a> {
         let mut row = row;
         super::triggers::fire(&insert.rules.before, true, &mut row, self)?;
         stored_zeros(&insert.rules.table, &mut row);
-        insert.rules.check(&row, self)?;
+        insert.rules.check(&row, self).map_err(|e| insert.rules.table.local_error(e))?;
         let table = &insert.rules.table;
+        if table.temporary() {
+            self.makes(select::bytes_of(&row))?;
+            self.known.temporary.change(&table.name, None, Some(&row));
+            return Ok(Some(row));
+        }
         let (xid, number) = (self.transaction.xid, table.number);
         let mut is_refused = false;
         loop {
@@ -1570,7 +1588,7 @@ impl<'a> Work<'a> {
         let (xid, number) = (self.transaction.xid, table.number);
         let input = row.split_off(table.columns.len());
         loop {
-            if self.waited {
+            if self.waited && !table.temporary() {
                 let Some(mut now) = self.turn.db().get(xid, number, id) else { return Ok(None) };
                 now.truncate(table.columns.len());
                 let mut both = copy_row(&now);
@@ -1592,6 +1610,14 @@ impl<'a> Work<'a> {
                 }
                 None => self.new_row(change, &row)?,
             };
+            if table.temporary() {
+                if change.set.is_some() {
+                    stored_zeros(table, &mut new);
+                    change.rules.check(&new, self).map_err(|e| table.local_error(e))?;
+                }
+                self.known.temporary.change(&table.name, Some(id), change.set.as_ref().map(|_| &new));
+                return Ok(Some(new));
+            }
             let before = self.turn.db().mark(xid);
             let mut size = GONE;
             let outcome = if change.set.is_some() {
@@ -1629,6 +1655,9 @@ impl<'a> Work<'a> {
         conditions: &[Condition],
         lock: &Locking,
     ) -> Result<Option<Row>, Error> {
+        if table.temporary() {
+            return Ok(Some(row));
+        }
         let xid = self.transaction.xid;
         self.since = None;
         loop {

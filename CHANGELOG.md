@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Each connection can keep temporary tables in memory. Transactions and savepoints
+  cover their rows and definitions. The Rust interface adds `Statement::CreateTemp`
+  and a `schema` field on error `Names`.
+
 - Equality searches can use a nonunique index on `lower(name)`, a partial index
   with `WHERE n > 0` or a hash index on text or integers. Each stores
   one extra field per row. The Rust `CreateIndex` structure has a new `key` field.

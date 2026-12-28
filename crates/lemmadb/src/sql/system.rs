@@ -1041,6 +1041,9 @@ impl Work<'_> {
 
     /// The number of a table that a query reads. The engine's own table with the definitions has none.
     pub fn number(&mut self, table: &Table) -> u32 {
+        if table.temporary() {
+            return 0;
+        }
         self.list();
         self.listing.as_ref().and_then(|listing| listing.named(&table.name)).map_or(0, |(_, part)| part.number)
     }

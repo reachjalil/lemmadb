@@ -1071,7 +1071,7 @@ fn put_problem(out: &mut Vec<u8>, kind: u8, severity: &str, error: &Error, conte
         (b'W', error.context.as_deref()),
         (b'P', place.as_deref()),
         (b'W', context),
-        (b's', names.map(|_| "public")),
+        (b's', names.map(|names| names.schema)),
         (b't', names.filter(|n| n.domain.is_none()).map(|names| names.table.as_str())),
         (b'd', names.and_then(|n| n.domain.as_deref())),
         (b'c', names.and_then(|names| names.column.as_deref())),

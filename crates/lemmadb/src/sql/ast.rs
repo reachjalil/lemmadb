@@ -69,6 +69,7 @@ pub enum Statement {
     RollbackTo(Name),
     Release(Name),
     CreateTable(CreateTable),
+    CreateTemp(CreateTable),
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
     Reindex(Name),
@@ -155,7 +156,7 @@ impl Statement {
     /// The first words of a statement that changes a definition or a whole table
     pub fn definition(&self) -> Option<String> {
         let (verb, what) = match self {
-            Statement::CreateTable(_) => ("CREATE", "table"),
+            Statement::CreateTable(_) | Statement::CreateTemp(_) => ("CREATE", "table"),
             Statement::Reindex(_) => return Some("REINDEX".into()),
             Statement::CreateIndex(_) => ("CREATE", "index"),
             Statement::Trigger(..) => ("CREATE", "trigger"),

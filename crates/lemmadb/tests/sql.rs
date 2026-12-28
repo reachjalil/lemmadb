@@ -3517,3 +3517,55 @@ fn computed_index_scans_follow_snapshots_and_rebuilds() {
     assert_eq!(rows(&mut a, "SELECT id FROM items WHERE label='122335'"), "5");
     assert_eq!(rows(&mut a, "SELECT count(*) FROM pg_indexes WHERE indexname='stocked'"), "0");
 }
+
+#[test]
+fn temporary_tables_belong_to_the_connection() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    let before = db.log_bytes().unwrap();
+    let create = "CREATE TEMP TABLE scratch (i int NOT NULL CHECK (i > 0))";
+    run(&mut a, create);
+    run(&mut a, "INSERT INTO scratch VALUES (1)");
+    assert!(error(&mut b, "SELECT * FROM scratch").starts_with("42P01 "));
+    run(&mut b, create);
+    run(&mut b, "INSERT INTO scratch VALUES (2)");
+    assert_eq!(rows(&mut a, "SELECT * FROM scratch"), "1");
+    assert_eq!(rows(&mut b, "SELECT * FROM scratch"), "2");
+    for (value, code) in [("null", "23502"), ("-1", "23514")] {
+        let failure = a.run(&format!("INSERT INTO scratch VALUES (3),({value})")).err().unwrap();
+        assert_eq!(failure.code, code);
+        assert_eq!(failure.names.unwrap().schema, "pg_temp");
+        assert_eq!(rows(&mut a, "SELECT * FROM scratch"), "1");
+    }
+    run(&mut a, "BEGIN; SAVEPOINT s; TRUNCATE scratch; ROLLBACK TO s; COMMIT");
+    assert_eq!(rows(&mut a, "SELECT * FROM scratch"), "1");
+    drop(a);
+    assert!(error(&mut db.connect(), "SELECT * FROM scratch").starts_with("42P01 "));
+    run(&mut b, "DISCARD ALL");
+    assert!(error(&mut b, "SELECT * FROM scratch").starts_with("42P01 "));
+    assert_eq!(db.log_bytes().unwrap(), before);
+}
+
+#[test]
+fn temporary_table_shadows_only_unqualified_access() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE TABLE t (n int PRIMARY KEY); INSERT INTO t VALUES (1); CREATE VIEW v AS SELECT * FROM t");
+    run(&mut a, "CREATE TEMP TABLE t(n int); INSERT INTO t VALUES (2)");
+    for ddl in [
+        "ALTER TABLE t ADD COLUMN extra int",
+        "CREATE INDEX i ON t (n)",
+        "CREATE TABLE child (n int REFERENCES t)",
+        "CREATE VIEW hidden AS SELECT * FROM t",
+    ] {
+        assert!(error(&mut a, ddl).starts_with("0A000 "), "{ddl}");
+    }
+    assert_eq!(rows(&mut a, "SELECT * FROM v"), "1");
+    assert_eq!(rows(&mut a, "SELECT * FROM t"), "2");
+    run(&mut a, "BEGIN; INSERT INTO t VALUES (3)");
+    assert!(error(&mut a, "INSERT INTO public.t VALUES (1)").starts_with("23505 "));
+    run(&mut a, "ROLLBACK");
+    assert_eq!(rows(&mut a, "SELECT * FROM t"), "2");
+    run(&mut a, "DROP TABLE t");
+    assert_eq!(rows(&mut a, "SELECT * FROM t"), "1");
+}
