@@ -331,6 +331,22 @@ impl Exp {
         let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval | Type::DateRange);
         let has_now = |kind: Type| kind.is_time() || kind.plain() == TIME;
         let has_to_wait = match op {
+            // These have their own NULL and short-circuit rules in Op::call. Folding
+            // them through apply would return NULL before looking at the other arguments.
+            Op::Case
+            | Op::Coalesce
+            | Op::And
+            | Op::Or
+            | Op::In
+            | Op::Any(_)
+            | Op::Most(..)
+            | Op::Concat
+            | Op::Join
+            | Op::Setting
+            | Op::Configure
+            | Op::Schema
+            | Op::Count(_)
+            | Op::Lock(_) => true,
             Op::Show(_) | Op::Pattern(_) => true,
             Op::Cast(from, to, _) if to.is_text() && (from.each().is_time() || from.each() == Type::Bytea) => true,
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),

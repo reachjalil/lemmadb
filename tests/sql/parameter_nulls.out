@@ -1,0 +1,46 @@
+-- Parameter substitution must not turn a whole expression into NULL just because one argument is NULL.
+PREPARE choose(numeric, numeric, real) AS SELECT CASE $1 WHEN $2 THEN $3 ELSE 0::real END;
+EXECUTE choose(NULL, 'NaN', 0.1);
+ case 
+------
+    0
+(1 row)
+
+EXECUTE choose('NaN', 'NaN', 0.1);
+ case 
+------
+  0.1
+(1 row)
+
+EXECUTE choose(1, 1, NULL);
+ case 
+------
+     
+(1 row)
+
+PREPARE fallback(int, int) AS SELECT coalesce($1, $2), greatest($1, $2), least($1, $2),
+  $1 IN (1, $2), $1 = 1 OR $2 = 1, $1 = 1 AND $2 = 1, concat($1, $2);
+EXECUTE fallback(1, NULL);
+ coalesce | greatest | least | ?column? | ?column? | ?column? | concat 
+----------+----------+-------+----------+----------+----------+--------
+        1 |        1 |     1 | t        | t        |          | 1
+(1 row)
+
+EXECUTE fallback(NULL, 2);
+ coalesce | greatest | least | ?column? | ?column? | ?column? | concat 
+----------+----------+-------+----------+----------+----------+--------
+        2 |        2 |     2 |          |          | f        | 2
+(1 row)
+
+EXECUTE fallback(NULL, NULL);
+ coalesce | greatest | least | ?column? | ?column? | ?column? | concat 
+----------+----------+-------+----------+----------+----------+--------
+          |          |       |          |          |          | 
+(1 row)
+
+EXECUTE fallback(1, 2);
+ coalesce | greatest | least | ?column? | ?column? | ?column? | concat 
+----------+----------+-------+----------+----------+----------+--------
+        1 |        2 |     1 | t        | t        | f        | 12
+(1 row)
+

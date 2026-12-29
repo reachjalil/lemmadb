@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- A prepared `CASE` now uses its `ELSE` branch when a NULL parameter
+  makes the comparison unknown.
+
 Before trying these features, keep a backup if you need to return to 0.3.0.
 That release refuses to open a database with a range partition and refuses
 to read a table with an index on `lower(column)`.
