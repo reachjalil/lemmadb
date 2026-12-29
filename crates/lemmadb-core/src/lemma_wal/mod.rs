@@ -14,6 +14,34 @@ const HEADER: usize = 20;
 /// The largest payload, 64 MiB. A larger length in a log can only be damage.
 pub const MAX_PAYLOAD: usize = 67_108_864;
 
+// ---- A batch of commits
+
+pub const WRITE: u8 = 0;
+pub const SYNC: u8 = 1;
+pub const STORED: u8 = 2;
+pub const INVALID: u8 = 3;
+
+/// Which operation comes next after a successful I/O call. Only a write followed by a sync reaches STORED.
+pub fn io_step(waiting: u8, finished: u8) -> u8 {
+    if waiting == WRITE && finished == WRITE {
+        SYNC
+    } else if waiting == SYNC && finished == SYNC {
+        STORED
+    } else {
+        INVALID
+    }
+}
+
+/// The position to publish after the log has confirmed this many bytes, if they cover the captured batch exactly.
+pub fn confirmed(durable: u64, end: u64, bytes: u64) -> Option<u64> {
+    if durable <= end && end - durable == bytes { Some(end) } else { None }
+}
+
+/// Can the caller rely on the log through this position?
+pub fn may_reply(durable: u64, needed: u64) -> bool {
+    needed <= durable
+}
+
 // ---- CRC-32C
 
 /// Divides out the low eight bits, one at a time.

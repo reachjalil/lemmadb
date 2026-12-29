@@ -12,7 +12,7 @@ use lemma_core::rowlock::RowMode;
 use lemma_core::{Db, Draft, Growth, plan};
 use lemma_exec::{Pred, count_sum, count_sum_lent, join_eq, min_max, min_max_lent, top_lent};
 use lemma_row::{Value, check_row, compare, compare_rows, push_row};
-use lemma_wal::crc32c;
+use lemma_wal::{STORED, SYNC, WRITE, confirmed, crc32c, io_step, may_reply};
 use std::io;
 
 const INPUT: u32 = 0;
@@ -324,12 +324,16 @@ fn restart(db: &mut Db, ask: &Questions) -> bool
 {
     let mine = db.begin(true);
     let log = db.hand_over();
+    let end = log.len() as u64;
     let (mut again, read) = Db::recover(&log);
     let frames = again.frames();
     let counted = frames == db.frames();
     db.cut_log(frames);
     let its = again.begin(true);
     let same = read == log.len()
+        && io_step(io_step(WRITE, WRITE), SYNC) == STORED
+        && confirmed(0, end, read as u64).is_some()
+        && may_reply(read as u64, end)
         && counted
         && crc32c(again.log()) == crc32c(&log)
         && same_tables(db, mine, &again, its, ask);

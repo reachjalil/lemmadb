@@ -5,8 +5,8 @@
 //! Whoever wants to keep the log somewhere else implements the same four calls. There,
 //! too, `append` may only return once the bytes are safe.
 //!
-//! None of this is proved. It is Rust over the operating system, and it is tested by
-//! killing the program and by cutting and damaging the files.
+//! The engine chooses the next append operation. The Rust that performs it and reports success
+//! is tested by killing the program and by cutting and damaging the files.
 
 use lemmadb_core::lemma_wal::{MAX_PAYLOAD, crc32c, recover};
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -437,6 +437,28 @@ fn make(folder: &Path) -> io::Result<()> {
     folder.canonicalize().map_err(about(folder))?.parent().map_or(Ok(()), flush)
 }
 
+/// Only report a completion after the corresponding call succeeds.
+fn write_and_sync<T: Write>(file: &mut T, bytes: &[u8], sync: impl Fn(&T) -> io::Result<()>) -> io::Result<()> {
+    use lemmadb_core::lemma_wal::{STORED, SYNC, WRITE, io_step};
+
+    let mut waiting = WRITE;
+    loop {
+        let finished = match waiting {
+            WRITE => {
+                file.write_all(bytes)?;
+                WRITE
+            }
+            SYNC => {
+                sync(file)?;
+                SYNC
+            }
+            STORED => return Ok(()),
+            _ => return Err(io::Error::other("invalid log write order")),
+        };
+        waiting = io_step(waiting, finished);
+    }
+}
+
 impl Log for Folder {
     fn read(&mut self) -> io::Result<Vec<u8>> {
         self.check_files()?;
@@ -490,7 +512,7 @@ impl Log for Folder {
         }
         let at = self.file.seek(SeekFrom::Start(start));
         // On a Mac, Rust asks the drive itself to flush (F_FULLFSYNC). A plain fsync there doesn't.
-        let done = at.and_then(|_| self.file.write_all(&all)).and_then(|()| self.file.sync_data());
+        let done = at.and_then(|_| write_and_sync(&mut self.file, &all, File::sync_data));
         if done.is_err() {
             // Nobody was told of these bytes, so they go. A new start would have to keep them, and on a full disk it
             // couldn't. This may fail too, and then nothing is lost: the byte behind the last commit stays in any case,
@@ -549,6 +571,30 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
     use std::{iter, thread};
+
+    #[test]
+    fn only_a_complete_write_can_reach_sync_and_its_error_reaches_the_caller() {
+        let mut short = [0; 2];
+        let failed = write_and_sync(&mut &mut short[..], b"abc", |_| panic!("synced a short write"));
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::WriteZero);
+        assert_eq!(&short, b"ab");
+
+        let mut bytes = Vec::new();
+        let failed = write_and_sync(&mut bytes, b"abc", |written| {
+            assert_eq!(written, b"abc");
+            Err(ErrorKind::Other.into())
+        });
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::Other);
+
+        let calls = std::cell::Cell::new(0);
+        write_and_sync(&mut bytes, b"def", |written| {
+            assert_eq!(written, b"abcdef");
+            calls.set(calls.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+    }
 
     /// A folder for one test, which is gone after it
     struct Place(PathBuf);

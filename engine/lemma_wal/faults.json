@@ -156,5 +156,29 @@
     "old": "    for &byte in rest {\n",
     "new": "    for &byte in &rest[..0] {\n",
     "breaks": "update: what the blocks leave"
+  },
+  {
+    "name": "sync-before-write",
+    "function": "io_step",
+    "file": "src/lib.rt",
+    "old": "waiting == SYNC && finished == SYNC",
+    "new": "finished == SYNC",
+    "breaks": "io_step ensures"
+  },
+  {
+    "name": "short-batch",
+    "function": "confirmed",
+    "file": "src/lib.rt",
+    "old": "end - durable == bytes",
+    "new": "end - durable >= bytes",
+    "breaks": "confirmed ensures"
+  },
+  {
+    "name": "early-reply",
+    "function": "may_reply",
+    "file": "src/lib.rt",
+    "old": "needed <= durable",
+    "new": "needed <= durable || durable == 0",
+    "breaks": "may_reply ensures"
   }
 ]

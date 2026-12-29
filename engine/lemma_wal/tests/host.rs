@@ -443,3 +443,35 @@ fn blocks_with_zeros_below_a_byte() {
         }
     }
 }
+
+#[test]
+fn only_a_write_then_a_sync_completes_the_batch() {
+    use lemma_wal::{INVALID, STORED, SYNC, WRITE, io_step};
+
+    for waiting in 0..=u8::MAX {
+        for finished in 0..=u8::MAX {
+            let next = match (waiting, finished) {
+                (WRITE, WRITE) => SYNC,
+                (SYNC, SYNC) => STORED,
+                _ => INVALID,
+            };
+            assert_eq!(io_step(waiting, finished), next);
+        }
+    }
+}
+
+#[test]
+fn replies_stop_at_the_last_byte_of_the_batch() {
+    use lemma_wal::{confirmed, may_reply};
+
+    let positions = [0, 1, 2, 3, 1 << 32, u64::MAX - 1, u64::MAX];
+    for durable in positions {
+        for end in positions {
+            for bytes in positions {
+                let fits = durable.checked_add(bytes) == Some(end);
+                assert_eq!(confirmed(durable, end, bytes), fits.then_some(end));
+            }
+            assert_eq!(may_reply(durable, end), durable.checked_sub(end).is_some());
+        }
+    }
+}

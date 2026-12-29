@@ -302,13 +302,18 @@ fn one_write(log: &[u8]) -> usize {
 }
 
 /// Writes these commits, and returns once they are all durable.
-fn append(log: &mut dyn Log, mut late: &[u8]) -> io::Result<()> {
+fn append(log: &mut dyn Log, mut late: &[u8]) -> io::Result<u64> {
+    let mut stored = 0;
     while !late.is_empty() {
         let (now, rest) = late.split_at(one_write(late));
+        if now.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "incomplete log frame"));
+        }
         log.append(now)?;
+        stored += now.len() as u64;
         late = rest;
     }
-    Ok(())
+    Ok(stored)
 }
 
 /// Does this with a log. One that panics has left nobody knows what, as one that fails.
@@ -1286,7 +1291,7 @@ impl Turn<'_> {
     pub fn answer(mut self) -> Result<(), Error> {
         let (store, end) = (self.store, self.rests.get().max(if self.all { self.engine().needed() } else { 0 }));
         let is_due = self.is_alone() && self.engine().is_due();
-        if end > self.durable {
+        if !lemma_wal::may_reply(self.durable, end) {
             self.until(end)?;
         }
         drop(self);
@@ -1305,10 +1310,10 @@ impl Turn<'_> {
             if progress.is_busy() {
                 self.held = None;
             }
-            while progress.durable < end && progress.broken.is_none() && progress.is_busy() {
+            while !lemma_wal::may_reply(progress.durable, end) && progress.broken.is_none() && progress.is_busy() {
                 progress = store.flushed.wait(progress).unwrap_or_else(PoisonError::into_inner);
             }
-            if progress.durable >= end {
+            if lemma_wal::may_reply(progress.durable, end) {
                 return Ok(());
             }
             if let Err(error) = progress.sound() {
@@ -1345,11 +1350,15 @@ impl Turn<'_> {
         let late = engine.take_log(durable);
         let end = engine.end();
         self.held = None;
-        let done = without_panic(|| append(&mut *log, &late));
+        let done = without_panic(|| {
+            let stored = append(&mut *log, &late)?;
+            lemma_wal::confirmed(durable, end, stored)
+                .ok_or_else(|| io::Error::other("log append did not cover the expected batch"))
+        });
         let mut progress = store.progress();
         progress.log = Some(log);
         match done {
-            Ok(()) => (progress.durable, progress.current) = (end, next),
+            Ok(confirmed) => (progress.durable, progress.current) = (confirmed, next),
             Err(error) => drop(store.break_with(&mut progress, error)),
         }
     }
@@ -1598,6 +1607,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_truncated_batch_gives_no_receipt() {
+        let mut disk = Pieces(Vec::new());
+        let mut log = Vec::new();
+        assert!(lemma_wal::append_frame(&mut log, 1, b"first"));
+        let whole = log.len();
+        log.extend(b"LMW1");
+        assert_eq!(append(&mut disk, &log).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(disk.0, [whole]);
+    }
+
     /// A start writes the last of these writes again, so none may have more than that.
     #[test]
     fn one_write_has_whole_commits_and_not_too_many() {
@@ -1618,7 +1638,7 @@ mod tests {
             let first: usize = sizes[..count].iter().map(|size| BEFORE_COMMIT + size).sum();
             assert_eq!(one_write(&log), first);
             let mut disk = Pieces(Vec::new());
-            append(&mut disk, &log).unwrap();
+            assert_eq!(append(&mut disk, &log).unwrap(), log.len() as u64);
             assert_eq!((disk.0[0], disk.0.iter().sum::<usize>()), (first, log.len()));
             assert!(disk.0.iter().all(|size| *size <= MOST));
         }

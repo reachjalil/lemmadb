@@ -10,6 +10,21 @@ from std.Logic use ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
+-- ---- A batch of commits
+--
+-- The next operation is a write (0), a flush (1), or neither (2 for success and 3 for an invalid completion).
+-- The host reports which operation actually finished. An I/O error stops the batch without a completion.
+abbrev pub io_step : (waiting finished : ℕ) → ℕ
+io_step waiting finished =
+    cond (eqb waiting 0 && eqb finished 0) 1 (cond (eqb waiting 1 && eqb finished 1) 2 3)
+
+-- A successful append confirms exactly the bytes in this batch. Positions include all earlier batches.
+abbrev pub confirmed : (durable end bytes : ℕ) → Option ℕ
+confirmed durable end bytes = cond (leb durable end && eqb (end - durable) bytes) (some end) none
+
+abbrev pub may_reply : (durable needed : ℕ) → Bool
+may_reply durable needed = leb needed durable
+
 -- ---- CRC-32C, one bit at a time
 --
 -- This is long division over GF(2) by the Castagnoli polynomial. The remainder is held in
