@@ -669,7 +669,10 @@ fn reads_pass_the_gate() -> bool {
     assert_eq!(reader.now("BEGIN; SELECT v FROM t WHERE id = 3"), "30");
     let is_shut = insert.waits();
     assert_eq!(open.now("COMMIT"), "COMMIT");
-    // The reader's transaction holds nobody up either, since it has no snapshot of its own.
+    // A reader that passed the gate keeps its table lock until COMMIT.
+    assert!(drop_index.waits());
+    assert_eq!(reader.now("SELECT v FROM t WHERE id = 3"), "31");
+    assert_eq!(reader.now("COMMIT"), "COMMIT");
     assert_eq!(alone.hear(drop_index), "DROP INDEX");
     assert_eq!(writer.hear(insert), "INSERT 0 1");
     assert_eq!(reader.now("SELECT v FROM t WHERE id = 3"), "31");

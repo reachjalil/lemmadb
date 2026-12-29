@@ -16,8 +16,8 @@ use std::collections::HashMap;
 /// How many advisory locks there can be. Each one is looked for among all of them.
 const MOST_LOCKS: usize = 10_000;
 
-/// Ordinary reads can still see the old definition across a schema change. An explicit
-/// ACCESS EXCLUSIVE lock, unlike a schema change, has to exclude those reads too.
+/// Internal catalog and uniqueness checks can exclude writers alone. Changing
+/// the table itself also has to exclude ordinary reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Read,
@@ -25,6 +25,7 @@ pub enum Mode {
     Build,
     Reindex,
     Close,
+    Change,
     Lock(u8),
 }
 
@@ -36,7 +37,7 @@ impl Mode {
             Self::Read => 1,
             Self::Rows => 2,
             Self::Build | Self::Reindex => 5,
-            Self::Close => 8,
+            Self::Close | Self::Change => 8,
             Self::Lock(mode) => mode,
         }
     }
@@ -160,8 +161,12 @@ impl Tables {
         false
     }
 
+    pub fn claimed(&self, table: usize) -> bool {
+        self.claims.iter().any(|claim| claim.table == table)
+    }
+
     pub fn excludes_readers(&self) -> bool {
-        self.claims.iter().any(|claim| matches!(claim.mode, Mode::Lock(8) | Mode::Reindex))
+        self.claims.iter().any(|claim| matches!(claim.mode, Mode::Lock(8) | Mode::Change | Mode::Reindex))
     }
 
     /// How many claims there have been, which is a place for `go_back`
@@ -332,7 +337,7 @@ impl Tables {
             });
         }
         for claim in self.claims.iter().filter(|claim| claim.xid == xid && claim.number >= count) {
-            if matches!(claim.mode, Mode::WRITE | Mode::Close | Mode::Build | Mode::Reindex)
+            if matches!(claim.mode, Mode::WRITE | Mode::Close | Mode::Build | Mode::Reindex | Mode::Change)
                 && !self.left.contains(&(xid, claim.table))
             {
                 self.left.push((xid, claim.table));

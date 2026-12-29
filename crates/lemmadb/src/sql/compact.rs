@@ -241,14 +241,20 @@ pub fn drop_index(
             // Removing a computed key changes the stored width. Use the transactional rewrite for that.
             let db = turn.db();
             let xid = db.begin(false);
+            let mut parents = Vec::new();
             let rewrite = rows.iter().any(|id| {
                 db.get(xid, SCHEMA, *id).is_some_and(|row| {
+                    if let Some((_, parent)) = row_named(db, xid, text_at(&row, 2)) {
+                        parents.push(number_at(&parent, 3));
+                    }
                     matches!(super::catalog::statement(&row),
                     Ok(Some(super::ast::Statement::CreateIndex(index))) if index.key != super::ast::IndexKey::Direct)
                 })
             });
             db.abort(xid);
-            if rewrite {
+            // Readers between statements can hold table locks without an open
+            // engine transaction. The transactional path queues behind them.
+            if rewrite || parents.iter().any(|&table| turn.claimed(table)) {
                 turn.finish()?;
                 return Ok(None);
             }

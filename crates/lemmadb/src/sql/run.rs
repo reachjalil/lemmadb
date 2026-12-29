@@ -624,7 +624,7 @@ impl<'a> Work<'a> {
     }
 
     pub fn claim_mode(&mut self, name: &str, mode: Mode) -> Result<Vec<(u64, Row)>, Error> {
-        let closes = matches!(mode, Mode::Close | Mode::Build | Mode::Reindex);
+        let closes = matches!(mode, Mode::Close | Mode::Build | Mode::Reindex | Mode::Change);
         loop {
             let rows = self.defined(name)?;
             let Some((_, first)) = rows.first() else { return Ok(rows) };

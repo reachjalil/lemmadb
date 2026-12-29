@@ -12,6 +12,8 @@ of those before it, from 0.1.0 on.
 - `CREATE INDEX` and `REINDEX INDEX` now allow compatible explicit
   table locks. A table lock stays in effect when an index build
   replaces the table before the lock holder commits.
+- `ALTER TABLE`, `TRUNCATE`, `DROP TABLE` and `DROP INDEX` wait for
+  readers. While a change is pending, later reads wait for its outcome.
 - A locking read distinguishes a concurrent delete from an update.
   At REPEATABLE READ, `FOR KEY SHARE` detects a key that another
   transaction changed and then changed back.

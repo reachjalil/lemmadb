@@ -51,9 +51,8 @@ def definitions(server):
                    "ALTER TABLE items ADD k int", "DROP INDEX existing", "TRUNCATE items", "DROP TABLE items"]
         for change in changes:
             statements = [f"LOCK TABLE items IN {mode} MODE" for mode in MODES]
-            if change in changes[:2]:
-                statements.append("SELECT * FROM items")
-            if change == changes[1]:
+            statements.append("SELECT * FROM items")
+            if change != changes[0]:
                 statements.append("SELECT * FROM items FOR UPDATE")
             for statement in statements:
                 for held, wanted in [(statement, change), (change, statement)]:
@@ -62,6 +61,10 @@ def definitions(server):
                     yield (held, wanted), result(second.ask(wanted)[0])
                     second.rows("ROLLBACK")
                     first.rows("ROLLBACK")
+
+        first.rows("BEGIN; SELECT * FROM items")
+        yield "standalone drop behind a read", result(second.ask("DROP INDEX existing")[0])
+        first.rows("ROLLBACK")
 
         # A surviving SHARE lock must still stop a writer after an index build
         # replaces the storage for the table, even across multiple rebuilds.

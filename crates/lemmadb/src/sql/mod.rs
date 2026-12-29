@@ -914,7 +914,10 @@ impl Connection {
             turn.leave_others()?;
         }
         let mut transaction = if is_lent { Transaction::new(turn.reader(), false) } else { self.take(&mut turn)? };
-        if is_lent && !is_whole {
+        // A query that asks for an advisory lock can keep waiting after giving
+        // up the shared turn. Its table locks last through that wait.
+        let advisory = matches!(statement, Statement::Select(select) if select.locks);
+        if is_lent && (!is_whole || advisory) {
             self.has_reads = true;
             transaction.locks_as = Some(!self.login.session);
         }

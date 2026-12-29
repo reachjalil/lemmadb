@@ -963,6 +963,10 @@ impl Turn<'_> {
         self.tables().renumber(numbers);
     }
 
+    pub fn claimed(&self, table: usize) -> bool {
+        self.tables().claimed(table)
+    }
+
     pub fn excludes_readers(&self) -> bool {
         self.tables().excludes_readers()
     }

@@ -1002,7 +1002,7 @@ impl Work<'_> {
     pub fn drop_index(&mut self, drop: &Drop) -> Result<Answer, Error> {
         let is_open = self.context.settings.borrow().is_open();
         for (own, name) in self.once(&drop.names) {
-            let found = self.close(name)?;
+            let found = self.for_change(name, Mode::Change)?;
             let one = Drop { names: vec![own.clone()], ..drop.clone() };
             self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);
             let Some((old, entries)) = found else { continue };
@@ -1027,7 +1027,7 @@ impl Work<'_> {
                 return Err(is_catalog(SCHEMA_NAME));
             }
             self.unfold_named(name, "")?;
-            let rows = self.claim(name, true)?;
+            let rows = self.claim_mode(name, Mode::Change)?;
             if rows.first().is_none_or(|(_, row)| sort_of(row) != drop.what) {
                 self.no_such(own, drop.what, drop.if_exists)?;
             } else if drop.what == "sequence" {
@@ -1074,7 +1074,7 @@ impl Work<'_> {
             if name == SCHEMA_NAME {
                 return Err(is_catalog(SCHEMA_NAME));
             }
-            let entries = self.claim(name, true)?;
+            let entries = self.claim_mode(name, Mode::Change)?;
             if entries.first().is_none_or(|(_, row)| sort_of(row) != "table") {
                 let other = Error::new("42809", format!("\"{name}\" is not a table"));
                 return Err(if self.sort(name).is_some() { other } else { no_relation(&own.shown()) });
@@ -1203,7 +1203,7 @@ impl Work<'_> {
             return Err(is_catalog(SCHEMA_NAME));
         }
         self.unfold_named(name, "")?;
-        let Some((old, entries)) = self.close(name)? else {
+        let Some((old, entries)) = self.for_change(name, Mode::Change)? else {
             if !alter.if_exists {
                 return Err(no_relation(&alter.name.shown()));
             }

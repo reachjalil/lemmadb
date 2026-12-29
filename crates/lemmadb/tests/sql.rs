@@ -259,8 +259,13 @@ fn definitions_roll_back_like_rows() {
     run(&mut me, "CREATE TABLE old (a int); INSERT INTO old VALUES (7)");
     run(&mut me, "BEGIN; CREATE TABLE new (a int UNIQUE); INSERT INTO new VALUES (1); DROP TABLE old");
     assert_eq!(error(&mut db.connect(), "SELECT * FROM new"), "42P01 relation \"new\" does not exist");
-    assert_eq!(rows(&mut db.connect(), "SELECT * FROM old"), "7");
-    run(&mut me, "ROLLBACK");
+    let mut other = db.connect();
+    let done = work_waits(
+        other.cancel_token(),
+        || other.run("SELECT * FROM old").map(|answers| table(&answers[0])),
+        || drop(run(&mut me, "ROLLBACK")),
+    );
+    assert_eq!(done, Ok("7".to_string()));
     assert_eq!(error(&mut me, "SELECT * FROM new"), "42P01 relation \"new\" does not exist");
     assert_eq!(rows(&mut me, "SELECT * FROM old"), "7");
 }
@@ -309,9 +314,13 @@ fn a_block_can_make_an_index() {
     assert!(error(&mut me, "INSERT INTO new (a) VALUES (6)").starts_with("23505"));
     // Nor can anybody else see that an index is gone.
     run(&mut me, "BEGIN; DROP INDEX new_a_idx; INSERT INTO new (a) VALUES (6)");
-    assert_eq!(rows(&mut other, "SELECT count(*) FROM new WHERE a = 6"), "1");
+    let done = work_waits(
+        other.cancel_token(),
+        || other.run("SELECT count(*) FROM new WHERE a = 6").map(|answers| table(&answers[0])),
+        || drop(run(&mut me, "ROLLBACK")),
+    );
+    assert_eq!(done, Ok("1".to_string()));
     assert!(rows(&mut other, "EXPLAIN SELECT * FROM new WHERE a = 6").starts_with("Index Scan using new_a_idx"));
-    run(&mut me, "ROLLBACK");
     assert!(error(&mut me, "INSERT INTO new (a) VALUES (6)").starts_with("23505"));
     run(&mut me, "BEGIN; DROP INDEX new_a_idx; INSERT INTO new (a) VALUES (6); COMMIT");
     assert_eq!(rows(&mut other, "SELECT count(*) FROM new WHERE a = 6"), "2");
@@ -367,13 +376,19 @@ fn an_altered_table_is_there_with_the_commit() {
         ("TRUNCATE account", "ROLLBACK", "1|100\n2|100"),
         ("TRUNCATE account", "COMMIT", ""),
     ] {
-        run(&mut snapshot, "BEGIN ISOLATION LEVEL REPEATABLE READ");
-        let before = rows(&mut snapshot, all);
+        let before = rows(&mut other, all);
+        run(&mut snapshot, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1");
         run(&mut me, &format!("BEGIN; {sql}"));
-        assert_eq!(rows(&mut other, all), before);
-        // Whoever writes waits, and then finds the table that is there. This one keeps all balances as they are.
+        let mut writer = db.connect();
         let write = "UPDATE account SET balance = balance + 0; SELECT 1";
-        assert_eq!(waits(&mut other, write, || drop(run(&mut me, end))), Ok("SELECT 1".to_string()), "{sql}");
+        let read = work_waits(
+            other.cancel_token(),
+            || other.run(all).map(|answers| table(&answers[0])),
+            || {
+                assert_eq!(waits(&mut writer, write, || drop(run(&mut me, end))), Ok("SELECT 1".to_string()), "{sql}");
+            },
+        );
+        assert_eq!(read, Ok(wanted.to_string()), "{sql}");
         assert_eq!(rows(&mut other, all), wanted, "{sql}");
         assert_eq!(rows(&mut snapshot, all), before, "{sql}");
         run(&mut snapshot, "COMMIT");
@@ -389,9 +404,14 @@ fn a_table_is_altered_after_those_who_write() {
     let (mut me, mut other) = accounts(&db);
     let mut third = db.connect();
     run(&mut me, "BEGIN; UPDATE account SET balance = 5 WHERE id = 1");
+    assert_eq!(rows(&mut third, BALANCES), "100\n100");
     let done = waits(&mut other, "ALTER TABLE account ADD CHECK (balance > 9)", || {
-        assert_eq!(rows(&mut third, BALANCES), "100\n100");
-        run(&mut me, "COMMIT");
+        let read = work_waits(
+            third.cancel_token(),
+            || third.run(BALANCES).map(|answers| table(&answers[0])),
+            || drop(run(&mut me, "COMMIT")),
+        );
+        assert_eq!(read, Ok("5\n100".to_string()));
     });
     let broken = "23514 check constraint \"account_balance_check\" of relation \"account\" is violated by some row";
     assert_eq!(done, Err(broken.to_string()));
@@ -1880,9 +1900,10 @@ fn a_drop_waits_for_those_who_write() {
     });
     assert_eq!(done, Ok("COMMIT".to_string()));
     assert_eq!(error(&mut me, BALANCES), "42P01 relation \"account\" does not exist");
-    // Reading holds nobody up.
+    // The reader keeps its table lock until transaction end.
     run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM new");
-    assert_eq!(run(&mut other, "DROP TABLE new"), "DROP TABLE");
+    let done = waits(&mut other, "DROP TABLE new", || drop(run(&mut me, "COMMIT")));
+    assert_eq!(done, Ok("DROP TABLE".to_string()));
 }
 
 /// It looks for the table by its name again, since the name can belong to a new one by then, or to none.
@@ -2191,8 +2212,13 @@ fn a_session_notices_each_change_of_a_definition() {
     assert_eq!(seen(&mut me), "Ada");
     // Its own change counts for itself at once, and for nobody after a ROLLBACK.
     run(&mut me, "BEGIN; DROP TABLE account; CREATE TABLE account (n int); INSERT INTO account VALUES (7)");
-    assert_eq!((seen(&mut me), seen(&mut other)), ("7".to_string(), "Ada".to_string()));
-    run(&mut me, "ROLLBACK");
+    assert_eq!(seen(&mut me), "7");
+    let read = work_waits(
+        other.cancel_token(),
+        || other.run(all).map(|answers| table(&answers[0])),
+        || drop(run(&mut me, "ROLLBACK")),
+    );
+    assert_eq!(read, Ok("Ada".to_string()));
     assert_eq!((seen(&mut me), seen(&mut other)), ("Ada".to_string(), "Ada".to_string()));
     // A shorter log gives the tables other numbers.
     run(&mut other, "CREATE TABLE gone (n int); CREATE TABLE stays (n int); INSERT INTO stays VALUES (8)");
@@ -2798,7 +2824,7 @@ fn a_circle_of_waits_can_go_through_an_advisory_lock() {
 
 /// Programs can wait for days until they have a lock, for example to take over from another one.
 #[test]
-fn whoever_waits_for_an_advisory_lock_holds_up_nobody() {
+fn a_query_waiting_for_an_advisory_lock_keeps_its_read_lock() {
     let db = fresh();
     let (mut me, mut other) = accounts(&db);
     let mut third = db.connect();
@@ -2808,12 +2834,14 @@ fn whoever_waits_for_an_advisory_lock_holds_up_nobody() {
         let done = waits(&mut other, "SELECT pg_advisory_lock(7), count(*) FROM account", || {
             run(&mut third, "CREATE INDEX i ON account (balance)");
             run(&mut third, "SET lock_timeout = '10s'; UPDATE account SET balance = balance + 1");
-            assert_eq!(run(&mut third, "DROP INDEX i"), "DROP INDEX");
+            run(&mut third, "SET lock_timeout = '50ms'");
+            assert_eq!(error(&mut third, "DROP INDEX i"), "55P03 canceling statement due to lock timeout");
             assert_eq!(third.run("VACUUM").unwrap()[0].notices.len(), 0);
             run(&mut me, "SELECT pg_advisory_unlock(7)");
         });
         assert_eq!(done, Ok("SELECT 1".to_string()));
         run(&mut other, "COMMIT; SELECT pg_advisory_unlock(7)");
+        assert_eq!(run(&mut third, "DROP INDEX i"), "DROP INDEX");
         run(&mut me, "SELECT pg_advisory_lock(7)");
     }
 }
