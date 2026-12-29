@@ -955,6 +955,10 @@ impl Turn<'_> {
         self.tell_freed(wanted);
     }
 
+    pub fn replace_table(&self, old: usize, new: usize) {
+        self.tables().replace(old, new);
+    }
+
     pub fn renumber(&self, numbers: &std::collections::HashMap<usize, usize>) {
         self.tables().renumber(numbers);
     }

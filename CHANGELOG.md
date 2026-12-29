@@ -9,6 +9,9 @@ of those before it, from 0.1.0 on.
 - `LOCK TABLE` accepts all eight modes, `ONLY` and `NOWAIT`. A rollback
   to a savepoint releases locks and upgrades acquired after it. The Rust
   interface adds `Statement::Lock`.
+- `CREATE INDEX` and `REINDEX INDEX` now allow compatible explicit
+  table locks. A table lock stays in effect when an index build
+  replaces the table before the lock holder commits.
 - A locking read distinguishes a concurrent delete from an update.
   At REPEATABLE READ, `FOR KEY SHARE` detects a key that another
   transaction changed and then changed back.

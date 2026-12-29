@@ -21,6 +21,9 @@ const MOST_LOCKS: usize = 10_000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Read,
+    Rows,
+    Build,
+    Reindex,
     Close,
     Lock(u8),
 }
@@ -31,14 +34,23 @@ impl Mode {
     fn number(self) -> u8 {
         match self {
             Self::Read => 1,
+            Self::Rows => 2,
+            Self::Build | Self::Reindex => 5,
             Self::Close => 8,
             Self::Lock(mode) => mode,
         }
     }
 
     fn conflicts(self, other: Self) -> bool {
-        !matches!((self, other), (Self::Read, Self::Close) | (Self::Close, Self::Read))
-            && conflicts(self.number(), other.number())
+        use Mode::*;
+        match (self, other) {
+            (Read, Close) | (Close, Read) => false,
+            // Rebuilding an index excludes queries that can use it.
+            (Read, Reindex) | (Reindex, Read) => true,
+            // A table rewrite must not strand a row lock on the old copy.
+            (Build | Reindex, Build | Reindex | Rows) | (Rows, Build | Reindex) => true,
+            _ => conflicts(self.number(), other.number()),
+        }
     }
 }
 
@@ -149,7 +161,7 @@ impl Tables {
     }
 
     pub fn excludes_readers(&self) -> bool {
-        self.claims.iter().any(|claim| claim.mode == Mode::Lock(8))
+        self.claims.iter().any(|claim| matches!(claim.mode, Mode::Lock(8) | Mode::Reindex))
     }
 
     /// How many claims there have been, which is a place for `go_back`
@@ -280,6 +292,15 @@ impl Tables {
         self.claims.iter_mut().filter(|claim| claim.xid == !session).for_each(|claim| claim.xid = xid);
     }
 
+    /// A committed rewrite keeps both granted table locks and their waiting order.
+    pub fn replace(&mut self, old: usize, new: usize) {
+        for claim in &mut self.claims {
+            if claim.table == old {
+                claim.table = new;
+            }
+        }
+    }
+
     /// After a shorter log replaces the old one, any reads between snapshots follow
     /// the new table numbers. A dropped table no longer has a number to lock.
     pub fn renumber(&mut self, numbers: &std::collections::HashMap<usize, usize>) {
@@ -311,7 +332,9 @@ impl Tables {
             });
         }
         for claim in self.claims.iter().filter(|claim| claim.xid == xid && claim.number >= count) {
-            if matches!(claim.mode, Mode::WRITE | Mode::Close) && !self.left.contains(&(xid, claim.table)) {
+            if matches!(claim.mode, Mode::WRITE | Mode::Close | Mode::Build | Mode::Reindex)
+                && !self.left.contains(&(xid, claim.table))
+            {
                 self.left.push((xid, claim.table));
             }
         }

@@ -844,6 +844,11 @@ impl Connection {
                 .hint("Retry the entire transaction."));
         }
         let outcome = turn.commit(transaction.xid, transaction.written);
+        if outcome == Outcome::Done {
+            for (old, new) in transaction.replacements {
+                turn.replace_table(old, new);
+            }
+        }
         let is_due = outcome == Outcome::Done && compact::is_due(store, &turn);
         if transaction.defines {
             turn.define();

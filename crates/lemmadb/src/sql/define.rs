@@ -21,6 +21,7 @@ use super::select::Query;
 use super::sequence::{check_counts, not_for, not_sequence};
 use super::types::{Style, Type};
 use super::view::Used;
+use crate::tables::Mode;
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
@@ -462,8 +463,12 @@ impl Work<'_> {
     /// Closes the table that has this name, or whose index has it, and gives its definition with the rows of the
     /// catalog. Without such a name there is none.
     pub fn close(&mut self, name: &str) -> Result<Option<(Arc<Table>, Entries)>, Error> {
+        self.for_change(name, Mode::Close)
+    }
+
+    fn for_change(&mut self, name: &str, mode: Mode) -> Result<Option<(Arc<Table>, Entries)>, Error> {
         while let Some((_, row)) = row_named(self.turn.db(), self.transaction.xid, name) {
-            let entries = self.claim(text_at(&row, 2), true)?;
+            let entries = self.claim_mode(text_at(&row, 2), mode)?;
             if entries.iter().any(|(_, row)| text_at(row, 1) == name) {
                 let table = self.kept().read(&entries)?;
                 self.check_snapshot(&table)?;
@@ -572,7 +577,9 @@ impl Work<'_> {
             rows.iter().try_for_each(|row| rules.check(row, self))?;
         }
         rows.into_iter().try_for_each(|row| self.add_row(table.number, row))?;
-        self.write_definition(entries, table)
+        self.write_definition(entries, table)?;
+        self.transaction.replacements.push((old.number, table.number));
+        Ok(())
     }
 
     /// Puts a row into a new table, which nobody else knows yet.
@@ -921,7 +928,7 @@ impl Work<'_> {
         if name == SCHEMA_NAME {
             return Err(is_catalog(name));
         }
-        let (old, entries) = self.close(name)?.ok_or_else(|| no_relation(&index.shown()))?;
+        let (old, entries) = self.for_change(name, Mode::Reindex)?.ok_or_else(|| no_relation(&index.shown()))?;
         if !old.indexes.iter().any(|item| item.name == name) {
             return Err(Error::new("42809", format!("\"{name}\" is not an index")));
         }
@@ -934,7 +941,7 @@ impl Work<'_> {
         if name == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
-        let found = self.close(name)?.filter(|(table, _)| table.name == *name);
+        let found = self.for_change(name, Mode::Build)?.filter(|(table, _)| table.name == *name);
         let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
         old.require_plain()?;
         if old.sorts() != "tables" {

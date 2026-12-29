@@ -85,6 +85,8 @@ pub struct Transaction {
     pub sees: u64,
     /// Whether it has changed a definition
     pub defines: bool,
+    /// Rewrites in order, so a lock follows even a table replaced twice before commit.
+    pub replacements: Vec<(usize, usize)>,
     /// The tables as it sees them, if others see something else
     listing: Option<Dated>,
     /// Where the log ended after its last number of a sequence. They are stored with its end, whatever that is.
@@ -108,6 +110,7 @@ impl Transaction {
             locks_as: None,
             sees,
             defines: false,
+            replacements: Vec::new(),
             listing: None,
             numbers: 0,
         }
@@ -621,7 +624,7 @@ impl<'a> Work<'a> {
     }
 
     pub fn claim_mode(&mut self, name: &str, mode: Mode) -> Result<Vec<(u64, Row)>, Error> {
-        let closes = mode == Mode::Close;
+        let closes = matches!(mode, Mode::Close | Mode::Build | Mode::Reindex);
         loop {
             let rows = self.defined(name)?;
             let Some((_, first)) = rows.first() else { return Ok(rows) };

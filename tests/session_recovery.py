@@ -41,6 +41,41 @@ def pairs(server):
             first.rows("ROLLBACK")
 
 
+def definitions(server):
+    """Table locks and schema changes, in both orders."""
+    with closing(server.connect()) as first, closing(server.connect()) as second:
+        first.rows("CREATE TABLE items(id int PRIMARY KEY, v int); INSERT INTO items VALUES (1,0); "
+                   "CREATE INDEX existing ON items(v)")
+        second.rows("SET lock_timeout = '50ms'")
+        changes = ["CREATE INDEX extra ON items(v)", "REINDEX INDEX existing",
+                   "ALTER TABLE items ADD k int", "DROP INDEX existing", "TRUNCATE items", "DROP TABLE items"]
+        for change in changes:
+            statements = [f"LOCK TABLE items IN {mode} MODE" for mode in MODES]
+            if change in changes[:2]:
+                statements.append("SELECT * FROM items")
+            if change == changes[1]:
+                statements.append("SELECT * FROM items FOR UPDATE")
+            for statement in statements:
+                for held, wanted in [(statement, change), (change, statement)]:
+                    first.rows("BEGIN; " + held)
+                    second.rows("BEGIN")
+                    yield (held, wanted), result(second.ask(wanted)[0])
+                    second.rows("ROLLBACK")
+                    first.rows("ROLLBACK")
+
+        # A surviving SHARE lock must still stop a writer after an index build
+        # replaces the storage for the table, even across multiple rebuilds.
+        first.rows("BEGIN; LOCK items IN SHARE MODE")
+        for change in [changes[0], changes[1]]:
+            second.rows("BEGIN")
+            answer = second.ask(change)[0]
+            yield ("build with SHARE", change), result(answer)
+            second.rows("COMMIT" if not answer.error else "ROLLBACK")
+            yield ("write after", change), result(second.ask("UPDATE items SET v = 1")[0])
+        first.rows("COMMIT")
+        yield "write after lock release", result(second.ask("UPDATE items SET v = 2 RETURNING v")[0])
+
+
 def release(server):
     """A savepoint releases the upgrade. The earlier read survives it and a log rewrite."""
     with closing(server.connect()) as a, closing(server.connect()) as b:
@@ -220,6 +255,7 @@ def check(server):
             setup.rows("CREATE TABLE unused(id int); CREATE TABLE account(id int PRIMARY KEY, balance int); "
                        "DROP TABLE unused; INSERT INTO account VALUES (1, 0)")
         results = dict(pairs(server))
+        results.update(definitions(server))
         results.update(release(server))
         results.update(related(server))
         results.update(changed_rows(server))
