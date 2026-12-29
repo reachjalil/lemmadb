@@ -692,6 +692,33 @@ fn only_a_commit_that_has_written_waits_for_the_disk() {
 }
 
 #[test]
+fn a_read_waiting_for_a_table_cannot_report_an_unflushed_commit() {
+    for broken in [false, true] {
+        let disk = Disk::default();
+        let db = Database::on(disk.clone()).unwrap();
+        db.connect().run(START).unwrap();
+        let mut writer = Session::new(&db);
+        let mut reader = Session::new(&db);
+        assert_eq!(writer.now("BEGIN; LOCK TABLE t; UPDATE t SET v = 11 WHERE id = 1"), "UPDATE 1");
+        let query = "SELECT v FROM t WHERE id = 1";
+        let mut read = reader.ask(query);
+        assert!(read.waits());
+        let begun = disk.state().begun;
+        disk.hold(true);
+        let mut commit = writer.ask("COMMIT");
+        disk.until(begun + 1);
+        let waiting = read.waits() && commit.waits();
+        disk.state().broken = broken;
+        disk.hold(false);
+        assert!(waiting);
+        assert_eq!(writer.hear(commit), if broken { "58030" } else { "COMMIT" });
+        assert_eq!(reader.hear(read), if broken { "58030" } else { "11" });
+        let recovered = Database::on(Memory(disk.state().durable.clone())).unwrap();
+        assert_eq!(said(&mut recovered.connect(), query), if broken { "10" } else { "11" });
+    }
+}
+
+#[test]
 fn whoever_waited_for_a_row_waits_for_that_commit_too() {
     // The second one finds that the row doesn't meet its condition any more.
     for (update, answer) in [("v = v + 1 WHERE id = 2 RETURNING v", "22"), ("v = 0 WHERE v = 20", "UPDATE 0")] {

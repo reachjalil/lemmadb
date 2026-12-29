@@ -82,7 +82,11 @@ Four calls to `version()` identify LemmaDB. In the [Linux run](https://github.co
 `cbrt(2.25)` returned `1.3103706971044484` in PostgreSQL and `1.3103706971044482` in LemmaDB.
 All five count as misses on Linux.
 
-This measures those statements. It says nothing about concurrent sessions or crash recovery.
+The score covers those statements alone. Run `python3 tests/session_recovery.py` to compare
+[concurrent sessions](tests/session_recovery.py) on two fresh databases. It checks all 64 pairs of table
+lock modes and what a locking read sees after another session updates or deletes a row. It then stops
+each server with transactions open and checks the ledger after restart. A separate test
+[simulates power loss](tests/power_blocks.py).
 
 For comparison, the authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
