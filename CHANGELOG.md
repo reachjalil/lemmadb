@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+Before trying these features, keep a backup if you need to return to 0.3.0.
+That release refuses to open a database with a range partition and refuses
+to read a table with an index on `lower(column)`.
+
 - System schemas keep the owner `postgres` when a different user connects.
   The role catalogs distinguish that owner, the login and `pg_database_owner`.
 

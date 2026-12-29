@@ -74,13 +74,13 @@ Error codes and messages follow PostgreSQL 19, and what isn't supported is refus
 It is not a drop-in replacement for PostgreSQL.
 
 Run `python3 tests/corpus.py --live` to compare all 3,919 statements with PostgreSQL 19.
-On Linux, [3,900 of 3,919 statements](tests/corpus19.json) matched PostgreSQL 19.0 (99.52%).
-On macOS, [the same code](https://github.com/reachjalil/lemmadb/tree/cac4eeb18b4fd42bece365525bbb51d0d40650f9)
-matched 3,901 (99.54%). Only the result of `cbrt(2.25)` differed between the two runs.
+On Linux, [3,914 of 3,919 statements](tests/corpus19.json) matched PostgreSQL 19.0 (99.87%).
+On macOS, [the same code](https://github.com/reachjalil/lemmadb/tree/7fff1ebc00960d9008ad380910abc80f10878fe5)
+matched 3,915 (99.90%). The comparison classified no statements as unsupported.
 
-Thirteen misses come from creating, rebuilding or dropping expression, partial or hash indexes,
-temporary tables and partitioned tables. Four calls to `version()` identify LemmaDB.
-One query reports a different owner for the system schemas.
+Four calls to `version()` identify LemmaDB. In the [Linux run](https://github.com/reachjalil/lemmadb/actions/runs/52414114393/job/162133668334),
+`cbrt(2.25)` returned `1.3103706971044484` in PostgreSQL and `1.3103706971044482` in LemmaDB.
+All five count as misses on Linux.
 
 This measures those statements. It says nothing about concurrent sessions or crash recovery.
 

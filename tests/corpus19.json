@@ -1,10 +1,10 @@
 {
   "counts": {
     "statements": 3919,
-    "passed": 3900,
-    "unsupported": 5,
-    "with another SQLSTATE": 3,
-    "with another output": 11,
+    "passed": 3914,
+    "unsupported": 0,
+    "with another SQLSTATE": 0,
+    "with another output": 5,
     "real differences": 5
   },
   "corpus": {
@@ -112,36 +112,21 @@
     },
     "ddl/create_index": {
       "statements": 35,
-      "passed": 26,
-      "unsupported": 3,
-      "with another SQLSTATE": 3,
-      "with another output": 3,
-      "which passed": "1-11 18-20 24-35",
-      "missed": [
-        "12 17 0A000 ok CREATE INDEX rg_ix3 ON rg_idx (lower(s));",
-        "13 18 42P01 ok REINDEX INDEX rg_ix3;",
-        "14 19 ok ok DROP INDEX IF EXISTS rg_ix3;",
-        "15 20 0A000 ok CREATE INDEX rg_ix4 ON rg_idx (id) WHERE n>1;",
-        "16 21 42P01 ok REINDEX INDEX rg_ix4;",
-        "17 22 ok ok DROP INDEX IF EXISTS rg_ix4;",
-        "21 26 0A000 ok CREATE INDEX rg_ix6 ON rg_idx USING hash (s);",
-        "22 27 42P01 ok REINDEX INDEX rg_ix6;",
-        "23 28 ok ok DROP INDEX IF EXISTS rg_ix6;"
-      ]
+      "passed": 35,
+      "unsupported": 0,
+      "with another SQLSTATE": 0,
+      "with another output": 0,
+      "which passed": "1-35",
+      "missed": []
     },
     "ddl/create_table": {
       "statements": 47,
-      "passed": 43,
-      "unsupported": 2,
+      "passed": 47,
+      "unsupported": 0,
       "with another SQLSTATE": 0,
-      "with another output": 2,
-      "which passed": "1-37 40-43 46-47",
-      "missed": [
-        "38 43 0A000 ok CREATE TEMP TABLE rg_var (i int);",
-        "39 44 ok ok DROP TABLE IF EXISTS rg_var;",
-        "44 49 0A000 ok CREATE TABLE rg_var (i int) PARTITION BY RANGE (i);",
-        "45 50 ok ok DROP TABLE IF EXISTS rg_var;"
-      ]
+      "with another output": 0,
+      "which passed": "1-47",
+      "missed": []
     },
     "ddl/create_view": {
       "statements": 32,
@@ -399,14 +384,12 @@
     },
     "session/pg_catalog": {
       "statements": 29,
-      "passed": 28,
+      "passed": 29,
       "unsupported": 0,
       "with another SQLSTATE": 0,
-      "with another output": 1,
-      "which passed": "1-16 18-29",
-      "missed": [
-        "17 22 ok ok SELECT nspname,pg_get_userbyid(nspowner) FROM pg_namespace …"
-      ]
+      "with another output": 0,
+      "which passed": "1-29",
+      "missed": []
     },
     "session/savepoints": {
       "statements": 60,
