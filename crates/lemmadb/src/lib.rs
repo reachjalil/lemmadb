@@ -196,6 +196,17 @@ impl Error {
         self
     }
 
+    pub(crate) fn relation(mut self, table: &str) -> Error {
+        self.names = Some(Box::new(Names {
+            schema: "public",
+            domain: None,
+            table: table.into(),
+            column: None,
+            constraint: None,
+        }));
+        self
+    }
+
     pub(crate) fn column(mut self, table: &str, column: &str) -> Error {
         self.names = Some(Box::new(Names {
             schema: "public",

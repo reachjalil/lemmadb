@@ -652,9 +652,7 @@ impl Parser<'_> {
                 self.without("concurrently")?;
                 self.table().map(Statement::Reindex)
             }
-            Some("alter table" | "alter index" | "alter sequence" | "alter view") => {
-                self.alter().map(Statement::AlterTable)
-            }
+            Some("alter table" | "alter index" | "alter sequence" | "alter view") => self.alter(),
             Some("alter database") => self.alter_database(),
             Some("truncate") => self.truncate(),
             Some("set") => self.set(),
@@ -1373,9 +1371,35 @@ impl Parser<'_> {
         })
     }
 
+    fn partition_value(&mut self) -> Parsed<i64> {
+        if self.word(0).kind != Kind::Text {
+            return self.long();
+        }
+        let literal = self.string_literal()?;
+        let crate::Value::Int(value) = Type::Int8.parse(&literal)? else {
+            return Err(self.unexpected());
+        };
+        Ok(value)
+    }
+
+    fn partition_bounds(&mut self, parent: Name) -> Parsed<Bounds> {
+        if !self.eat("for values from (") {
+            return self.refuse("partitions without integer range bounds");
+        }
+        let low = self.partition_value()?;
+        self.expect(") to (")?;
+        let high = self.partition_value()?;
+        self.expect(")")?;
+        Ok(Bounds { parent, low, high })
+    }
+
     fn create_table(&mut self) -> Parsed<Statement> {
         let if_not_exists = self.eat("if not exists");
         let name = self.table()?;
+        if self.eat("partition of") {
+            let parent = self.table()?;
+            return Ok(Statement::CreatePartition(name, if_not_exists, self.partition_bounds(parent)?));
+        }
         // Names without types are those for the columns of a query.
         let has_names = self.is("(") && (self.is_sign(2, ",") || self.is_sign(2, ")"));
         if has_names || !self.is("(") {
@@ -1383,10 +1407,24 @@ impl Parser<'_> {
             self.fill_factor()?;
             return self.table_as(name, if_not_exists, columns).map(Statement::CreateTableAs);
         }
-        let mut table =
-            CreateTable { name, if_not_exists, columns: vec![], keys: vec![], checks: vec![], foreign: vec![] };
+        let mut table = CreateTable {
+            name,
+            if_not_exists,
+            range: None,
+            columns: vec![],
+            keys: vec![],
+            checks: vec![],
+            foreign: vec![],
+        };
         if !self.eat("( )") {
             self.tuple(|parser| parser.column_or_constraint(&mut table))?;
+        }
+        if self.eat("partition by range (") {
+            table.range = Some(self.name()?);
+            if self.is(",") {
+                return self.refuse("multiple partition keys");
+            }
+            self.expect(")")?;
         }
         self.fill_factor()?;
         Ok(Statement::CreateTable(table))
@@ -1428,12 +1466,16 @@ impl Parser<'_> {
         if self.constraint(table, name, None)? { Ok(()) } else { self.column(table) }
     }
 
-    fn alter(&mut self) -> Parsed<AlterTable> {
+    fn alter(&mut self) -> Parsed<Statement> {
         self.expect("alter")?;
         let what = self.phrase("table|index|sequence|view").ok_or_else(|| self.unexpected())?;
         self.eat(what);
         let if_exists = self.eat("if exists");
         let name = self.only_table()?;
+        if what == "table" && !if_exists && self.eat("attach partition") {
+            let child = self.table()?;
+            return Ok(Statement::AttachPartition(child, self.partition_bounds(name)?));
+        }
         let actions = match what {
             "table" | "view" if self.eat("rename") => vec![self.rename()?],
             _ if self.eat("rename to") => vec![Action::Rename(self.name()?)],
@@ -1449,7 +1491,7 @@ impl Parser<'_> {
             },
             _ => self.list(|parser| parser.action(&name))?,
         };
-        Ok(AlterTable { what, if_exists, name, actions })
+        Ok(Statement::AlterTable(AlterTable { what, if_exists, name, actions }))
     }
 
     fn new_owner(&mut self) -> Parsed<Action> {
@@ -1458,7 +1500,7 @@ impl Parser<'_> {
         Ok(Action::Owner(if is_own { None } else { Some(self.name()?) }))
     }
 
-    /// The name of a table without those that inherit from it. No table has such ones, so ONLY and the star do nothing.
+    /// The relation named in an ALTER or TRUNCATE statement.
     fn only_table(&mut self) -> Parsed<Name> {
         self.eat("only");
         let name = self.table()?;
@@ -1469,12 +1511,20 @@ impl Parser<'_> {
     fn truncate(&mut self) -> Parsed<Statement> {
         self.expect("truncate")?;
         self.eat("table");
-        let names = self.list(Self::only_table)?;
+        let mut only = Vec::new();
+        let mut at = 0;
+        let names = self.list(|parser| {
+            if parser.is("only") {
+                only.push(at);
+            }
+            at += 1;
+            parser.only_table()
+        })?;
         let restarts = self.begins("restart identity")?;
         if !restarts {
             self.begins("continue identity")?;
         }
-        Ok(Statement::Truncate(names, restarts, self.cascades()))
+        Ok(Statement::Truncate(names, restarts, self.cascades(), only))
     }
 
     fn rename(&mut self) -> Parsed<Action> {
@@ -1498,6 +1548,7 @@ impl Parser<'_> {
             let if_not_exists = self.eat("if not exists");
             let mut part = CreateTable {
                 name: table.clone(),
+                range: None,
                 if_not_exists,
                 columns: vec![],
                 keys: vec![],

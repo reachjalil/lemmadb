@@ -370,6 +370,8 @@ CREATE INDEX i ON t (a DESC)
 CREATE INDEX i ON t (a) INCLUDE (b)
 CREATE INDEX i ON t (lower(a))
 CREATE TEMP TABLE n (a integer)
+CREATE TABLE history (day integer) PARTITION BY RANGE (day)
+CREATE TABLE earlier PARTITION OF history FOR VALUES FROM (-10) TO (0)
 CREATE INDEX i ON t USING hash (a)
 CREATE INDEX i ON t (a) WHERE b > -2
 INSERT INTO t DEFAULT VALUES
@@ -881,7 +883,15 @@ impl Random {
             keys.push(self.key(false, vec![second.name.clone()]));
         }
         let checks = self.names().into_iter().map(|name| Check { name, expr: self.expr(3) }).collect();
-        CreateTable { name: self.name(), if_not_exists: self.flag(), columns, keys, checks, foreign: Vec::new() }
+        CreateTable {
+            range: None,
+            name: self.name(),
+            if_not_exists: self.flag(),
+            columns,
+            keys,
+            checks,
+            foreign: Vec::new(),
+        }
     }
 
     fn key(&mut self, primary: bool, columns: Vec<Name>) -> Key {
@@ -1176,7 +1186,7 @@ impl Random {
                 ])
             }
             3 => {
-                let truncate = Statement::Truncate(drop.names.clone(), self.flag(), self.flag());
+                let truncate = Statement::Truncate(drop.names.clone(), self.flag(), self.flag(), Vec::new());
                 let schemas = Drop { what: "schema", names: self.names(), ..drop.clone() };
                 let create = Statement::CreateSchema(drop.if_exists);
                 self.one_of(&[Statement::Drop(drop), Statement::Drop(schemas), truncate, create])

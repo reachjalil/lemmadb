@@ -3569,3 +3569,38 @@ fn temporary_table_shadows_only_unqualified_access() {
     run(&mut a, "DROP TABLE t");
     assert_eq!(rows(&mut a, "SELECT * FROM t"), "1");
 }
+
+#[test]
+fn range_partitions_route_rows_and_follow_the_catalog_snapshot() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE events (val text, id bigint) PARTITION BY RANGE(id)");
+    run(&mut a, "CREATE TABLE early PARTITION OF events FOR VALUES FROM (-10) TO (0)");
+    run(&mut a, "INSERT INTO events VALUES ('one', -1)");
+    run(&mut b, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(rows(&mut b, "SELECT id FROM events"), "-1");
+    run(&mut a, "CREATE TABLE late PARTITION OF events FOR VALUES FROM (0) TO (10)");
+    run(&mut a, "INSERT INTO events VALUES ('two',1)");
+    assert_eq!(rows(&mut b, "SELECT id FROM events"), "-1");
+    run(&mut b, "COMMIT");
+    assert_eq!(rows(&mut b, "SELECT id FROM events ORDER BY id"), "-1\n1");
+    for bounds in ["(-11) TO (-9)", "(0) TO (2)", "(10) TO (10)"] {
+        assert!(
+            error(&mut a, &format!("CREATE TABLE bad PARTITION OF events FOR VALUES FROM {bounds}"))
+                .starts_with("42P17 ")
+        );
+    }
+    for stmt in
+        ["CREATE INDEX i ON early(id)", "ALTER TABLE events ADD status int", "ALTER TABLE late RENAME TO new_name"]
+    {
+        assert!(error(&mut a, stmt).starts_with("0A000 "), "{stmt}");
+    }
+    assert!(error(&mut a, "UPDATE late SET id=-1").starts_with("23514 "));
+    run(&mut a, "UPDATE events SET id=id+3");
+    assert_eq!(rows(&mut a, "SELECT id FROM late ORDER BY id"), "2\n4");
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM early"), "0");
+    run(&mut a, "BEGIN; SAVEPOINT s; DROP TABLE events; ROLLBACK TO s; COMMIT");
+    assert_eq!(rows(&mut a, "SELECT id FROM events ORDER BY id"), "2\n4");
+    let opened = reopened(&db);
+    assert_eq!(rows(&mut opened.connect(), "SELECT count(*) FROM events"), "2");
+}

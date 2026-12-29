@@ -241,7 +241,7 @@ pg_class 1259
   reltoastrelid oid=0, relhasindex boolean, relisshared boolean=f, relpersistence "char"=p, relkind "char", relnatts
   smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean=f, relhassubclass boolean=f,
   relrowsecurity boolean=f, relforcerowsecurity boolean=f, relispopulated boolean=t, relreplident "char",
-  relispartition boolean=f, relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions
+  relispartition boolean, relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions
   text[]=NULL, relpartbound pg_node_tree=NULL
 
 pg_collation 3456

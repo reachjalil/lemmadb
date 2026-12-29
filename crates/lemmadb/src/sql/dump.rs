@@ -251,7 +251,12 @@ fn counters(out: &mut dyn Write, db: &Database, all: &Sequences) -> Result<(), E
 fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table>) -> io::Result<()> {
     // A default may use the sequence of an identity on a table that comes later.
     let mut defaults = Vec::new();
+    let mut partitions = Vec::new();
     for table in tables {
+        if let Some((_, bounds)) = &table.bound {
+            partitions.push(super::ast::Statement::CreatePartition(Name::known(&table.name), false, bounds.clone()));
+            continue;
+        }
         let mut create = table.clone();
         create.foreign.clear();
         for column in &mut create.columns {
@@ -264,6 +269,9 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
             }
         }
         definitions(out, &create)?;
+    }
+    for partition in partitions {
+        writeln!(out, "{partition};")?;
     }
     for (table, column, default) in defaults {
         writeln!(out, "ALTER TABLE {table} ALTER COLUMN {column} SET DEFAULT {default};")?;

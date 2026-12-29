@@ -1264,6 +1264,16 @@ impl Work<'_> {
         most: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
         let mut exps: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
+        if table.range.is_some() {
+            let mut rows = Vec::new();
+            for child in &table.children {
+                if rows.len() >= most {
+                    break;
+                }
+                rows.extend(self.fetch(child, &child.name, conditions, first, most - rows.len())?);
+            }
+            return Ok(rows);
+        }
         if table.temporary() {
             self.step(|| scan_lines(label, &[], (Vec::new(), conditions.to_vec())));
             return self.kept_rows(self.known.temporary.rows(&table.name), |(_, row)| row, &exps, most);
@@ -1740,7 +1750,7 @@ impl Work<'_> {
     /// What to ask the engine for, for each row on the left, if an index finds that. `None` if it would read the whole
     /// table for one of them.
     fn lookups(&self, query: &Query, at: usize, table: &Table, left: &[Row]) -> Result<Option<Vec<Pred>>, Error> {
-        if table.temporary() {
+        if table.temporary() || table.range.is_some() {
             return Ok(None);
         }
         let (Input { label, first, .. }, conditions) = (&query.inputs[at], query.conditions(at, &BEFORE));
@@ -2295,6 +2305,9 @@ impl Work<'_> {
     pub fn locked_rows(&mut self, query: &Query, lock: &Locking) -> Result<Vec<Row>, Error> {
         let [input] = &query.inputs[..] else { unreachable!() };
         let Reads::Table(table) = &input.from else { unreachable!() };
+        if table.range.is_some() {
+            return Err(Error::unsupported("row locking on partitioned tables"));
+        }
         let mut offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
         let limit = count(&query.limit, "2201W", "LIMIT", self)?.unwrap_or(usize::MAX);
         let mut rows = Vec::new();
@@ -2386,7 +2399,7 @@ impl Work<'_> {
     /// The only table of a query, and all of its conditions in the engine's words, if it has them
     fn question<'t>(&self, query: &'t Query, more: Option<Pred>) -> Option<(&'t Table, Pred)> {
         let [Input { from: Reads::Table(table), .. }] = &query.inputs[..] else { return None };
-        if table.temporary() || !query.asked.borrow().is_empty() {
+        if table.temporary() || table.range.is_some() || !query.asked.borrow().is_empty() {
             return None;
         }
         let mut all = query.conditions.iter().map(|it| pred(&it.exp, self)).collect::<Option<Vec<_>>>()?;

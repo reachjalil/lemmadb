@@ -430,7 +430,7 @@ impl Rules {
 }
 
 /// A value in the detail of an error, with at most 64 bytes of it, as in PostgreSQL
-fn clipped(text: Option<String>) -> String {
+pub(super) fn clipped(text: Option<String>) -> String {
     let Some(mut text) = text else { return "null".to_string() };
     if text.len() > 64 {
         text.truncate((0..=64).rev().find(|end| text.is_char_boundary(*end)).unwrap_or(0));
@@ -516,6 +516,7 @@ impl<'a> Work<'a> {
         if name.text != SCHEMA_NAME {
             self.settle(false)?;
         }
+        let table = self.with_children(table, false)?;
         if let Some(last) = last {
             self.known.since(last).insert(name.text.clone(), table.clone());
         }
@@ -761,7 +762,7 @@ impl<'a> Work<'a> {
         if rows.is_empty() {
             return Err(no_relation(name));
         }
-        Ok(table)
+        self.with_children(table, true)
     }
 
     fn write_rules(&mut self, table: Arc<Table>) -> Result<Rules, Error> {
@@ -1198,6 +1199,8 @@ impl<'a> Work<'a> {
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }
             Ready::Other(Statement::CreateTemp(create)) => self.create_temp(create),
+            Ready::Other(Statement::AttachPartition(name, bounds)) => self.attach_partition(name, bounds),
+            Ready::Other(Statement::CreatePartition(name, skip, bounds)) => self.create_partition(name, *skip, bounds),
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
             Ready::Other(Statement::Reindex(index)) => self.reindex(index),
             Ready::Other(Statement::CreateIndex(create)) => self.create_index(create),
@@ -1220,7 +1223,9 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
             Ready::Other(Statement::Drop(drop)) if drop.what == "schema" => self.drop_schema(drop),
             Ready::Other(Statement::Drop(drop)) => self.drop_relations(drop),
-            Ready::Other(Statement::Truncate(names, restarts, cascades)) => self.truncate(names, *restarts, *cascades),
+            Ready::Other(Statement::Truncate(names, restarts, cascades, only)) => {
+                self.truncate(names, *restarts, *cascades, only)
+            }
             Ready::Other(Statement::Vacuum(_)) => Ok(self.answer("VACUUM".to_string(), None, Vec::new())),
             Ready::Other(_) => Err(internal("a statement came to the wrong place")),
         }
@@ -1235,7 +1240,7 @@ impl<'a> Work<'a> {
         match ready {
             Ready::Query(query) => self.query(query).map(|_| ()),
             Ready::Change(change) => {
-                _ = self.found(change)?;
+                _ = self.found(change, &change.rules.table)?;
                 let what = if change.set.is_some() { "Update" } else { "Delete" };
                 self.step(|| vec![format!("{what} on {}", change.label)]);
                 Ok(())
@@ -1361,7 +1366,7 @@ impl<'a> Work<'a> {
         super::triggers::fire(&insert.rules.before, true, &mut row, self)?;
         stored_zeros(&insert.rules.table, &mut row);
         insert.rules.check(&row, self).map_err(|e| insert.rules.table.local_error(e))?;
-        let table = &insert.rules.table;
+        let table = insert.rules.table.route(&row, self)?;
         if table.temporary() {
             self.makes(select::bytes_of(&row))?;
             self.known.temporary.change(&table.name, None, Some(&row));
@@ -1533,13 +1538,12 @@ impl<'a> Work<'a> {
 
     /// The rows that an UPDATE or a DELETE is about. If it has subqueries that depend on them, these are asked now, and
     /// each row has the new one beside it that they have seen.
-    fn found(&mut self, change: &Change) -> Result<Box<dyn Iterator<Item = Found>>, Error> {
+    fn found(&mut self, change: &Change, table: &Arc<Table>) -> Result<Box<dyn Iterator<Item = Found>>, Error> {
         let conditions: Vec<&Condition> = change.conditions.iter().collect();
-        let fetch = |work: &Self| work.fetch(&change.rules.table, &change.label, &conditions, 0, usize::MAX);
+        let fetch = |work: &Self| work.fetch(table, &change.label, &conditions, 0, usize::MAX);
         if let Some((other, label)) = &change.joined {
             // Both inputs must be read before the first write, also for a self-join.
             let inputs = self.fetch(other, label, &[], 0, usize::MAX)?;
-            let table = &change.rules.table;
             let mut found = Vec::new();
             for (id, mut row) in self.fetch(table, &change.label, &[], 0, usize::MAX)? {
                 for (_, input) in &inputs {
@@ -1573,9 +1577,18 @@ impl<'a> Work<'a> {
 
     fn change(&mut self, change: &Change) -> Result<Answer, Error> {
         let mut done = Vec::new();
-        for found in self.found(change)? {
-            self.limits.check()?;
-            done.extend(self.change_row(change, found)?.map(|row| shown(&change.returning, row)));
+        let root = &change.rules.table;
+        let tables = if root.range.is_some() { root.children.as_slice() } else { std::slice::from_ref(root) };
+        // Read every child before changing any row. Joined inputs may include the parent itself.
+        let mut inputs = Vec::new();
+        for table in tables {
+            inputs.push((table, self.found(change, table)?));
+        }
+        for (table, rows) in inputs {
+            for found in rows {
+                self.limits.check()?;
+                done.extend(self.change_row(change, table, found)?.map(|row| shown(&change.returning, row)));
+            }
         }
         let what = if change.set.is_some() { "UPDATE" } else { "DELETE" };
         self.done(format!("{what} {}", done.len()), &change.returning, done)
@@ -1583,8 +1596,12 @@ impl<'a> Work<'a> {
 
     /// Changes or deletes one row, and gives the new one, or the one that is gone. After a wait it looks at the
     /// row again. If that doesn't meet the condition any more, it stays as it is, and if it is gone, nothing happens.
-    fn change_row(&mut self, change: &Change, (id, mut row, mut ready): Found) -> Result<Option<Row>, Error> {
-        let table = &change.rules.table;
+    fn change_row(
+        &mut self,
+        change: &Change,
+        table: &Arc<Table>,
+        (id, mut row, mut ready): Found,
+    ) -> Result<Option<Row>, Error> {
         let (xid, number) = (self.transaction.xid, table.number);
         let input = row.split_off(table.columns.len());
         loop {
@@ -1624,10 +1641,23 @@ impl<'a> Work<'a> {
                 super::triggers::fire(&change.rules.before, false, &mut new, self)?;
                 stored_zeros(&change.rules.table, &mut new);
                 change.rules.check(&new, self)?;
+                let destination = change.rules.table.route(&new, self)?;
                 self.check_null_keys(table, &new, Some(id))?;
-                let stored = table.stored(&new);
-                size = size_in_log(&stored);
-                self.turn.update(xid, number, id, stored)
+                let stored = destination.stored(&new);
+                if destination.number == number {
+                    size = size_in_log(&stored);
+                    self.turn.update(xid, number, id, stored)
+                } else {
+                    // The destination is already claimed and has no keys. Both changes
+                    // belong to the same transaction and the same savepoint.
+                    let deleted = self.turn.db().delete(xid, number, id);
+                    if deleted == Outcome::Done {
+                        self.wrote(GONE + size_in_log(&stored))?;
+                        self.add_row(destination.number, stored)?;
+                        return Ok(Some(new));
+                    }
+                    deleted
+                }
             } else {
                 self.turn.db().delete(xid, number, id)
             };

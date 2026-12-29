@@ -96,6 +96,31 @@ An index is a sorted one, as PostgreSQL's `btree`. LemmaDB uses it for three thi
 
 Otherwise it reads the whole table. It does so too if a `WHERE` finds more than a small part of a table, since that is quicker. `EXPLAIN` says which way a statement takes.
 
+### Range partitions
+
+Choose one `smallint`, `integer` or `bigint` column. Each child includes the
+lower bound and excludes the upper bound. A query on the parent reads all
+children. Inserts and updates through the parent send each row to the child
+that covers its key. A null key or a key outside every range gives
+error `23514`.
+
+```sql run
+CREATE TABLE events (id integer, label text) PARTITION BY RANGE (id);
+CREATE TABLE early_events PARTITION OF events FOR VALUES FROM (0) TO (10);
+CREATE TABLE late_events PARTITION OF events FOR VALUES FROM (10) TO (20);
+INSERT INTO events VALUES (9, 'first'), (10, 'second');
+SELECT * FROM late_events;
+DROP TABLE events;
+```
+
+Use `ALTER TABLE ... ATTACH PARTITION` to attach a table with the same columns.
+LemmaDB checks every existing row against the new bounds first.
+A write to a child must stay within its bounds. Dropping or truncating the
+parent also drops or truncates its children. Use finite integer bounds and
+plain columns, optionally with `NOT NULL`. Indexes, triggers, other constraints,
+defaults, generated columns, changing a partition definition, row locks on
+the parent and nested partitions are unsupported.
+
 ### Temporary tables
 
 A temporary table belongs to one connection. If a permanent table has the same
@@ -871,7 +896,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum`, `pg_inherits` and `pg_description` are empty. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 

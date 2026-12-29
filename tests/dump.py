@@ -11,6 +11,10 @@ from dumps import QUESTIONS, TABLES, run
 from servers import LemmaDB, Postgres, lemmadb_program, postgres_program
 
 EXTRA = """
+CREATE TABLE events (id integer, label text) PARTITION BY RANGE (id);
+CREATE TABLE before_events PARTITION OF events FOR VALUES FROM (-5) TO (0);
+CREATE TABLE after_events PARTITION OF events FOR VALUES FROM (0) TO (5);
+INSERT INTO events VALUES (-3, 'one'), (2, 'two');
 CREATE TABLE old (id int PRIMARY KEY, label text);
 INSERT INTO old VALUES (7, 'seven');
 CREATE TABLE child_of_old (id int PRIMARY KEY, parent int REFERENCES old(id) ON UPDATE CASCADE);
@@ -33,6 +37,10 @@ SELECT setval('ids_id_seq', 1234);
 CREATE TABLE ahead (n integer DEFAULT nextval('ids_id_seq'));
 """
 ASK = """
+SELECT * FROM events ORDER BY id;
+SELECT * FROM before_events;
+INSERT INTO events VALUES (1, 'three');
+SELECT * FROM after_events ORDER BY id;
 SELECT * FROM child_of_old;
 SELECT conname, confupdtype FROM pg_constraint WHERE conrelid='child_of_old'::regclass AND contype='f';
 SELECT * FROM earlier;

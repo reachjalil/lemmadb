@@ -1,0 +1,202 @@
+CREATE TABLE events (id int, label text) PARTITION BY RANGE (id);
+SELECT count(*) FROM events;
+ count 
+-------
+     0
+(1 row)
+
+INSERT INTO events VALUES (1,'missing');
+ERROR:  23514: no partition of relation "events" found for row
+DETAIL:  Partition key of the failing row contains (id) = (1).
+SCHEMA NAME:  public
+TABLE NAME:  events
+CREATE TABLE first_events PARTITION OF events FOR VALUES FROM (-5) TO (0);
+CREATE TABLE later_events PARTITION OF events FOR VALUES FROM (0) TO (10);
+INSERT INTO events VALUES (-5,'first'),(-1,'second'),(0,'third'),(9,'last') RETURNING *;
+ id | label  
+----+--------
+ -5 | first
+ -1 | second
+  0 | third
+  9 | last
+(4 rows)
+
+SELECT * FROM first_events ORDER BY id;
+ id | label  
+----+--------
+ -5 | first
+ -1 | second
+(2 rows)
+
+SELECT * FROM later_events ORDER BY id;
+ id | label 
+----+-------
+  0 | third
+  9 | last
+(2 rows)
+
+SELECT * FROM events ORDER BY id;
+ id | label  
+----+--------
+ -5 | first
+ -1 | second
+  0 | third
+  9 | last
+(4 rows)
+
+SELECT count(*),sum(id) FROM events;
+ count | sum 
+-------+-----
+     4 |   3
+(1 row)
+
+SELECT inhrelid::regclass::text, inhparent::regclass::text, inhseqno, inhdetachpending FROM pg_inherits ORDER BY 1;
+   inhrelid   | inhparent | inhseqno | inhdetachpending 
+--------------+-----------+----------+------------------
+ first_events | events    |        1 | f
+ later_events | events    |        1 | f
+(2 rows)
+
+SELECT relname, relkind, relispartition FROM pg_class WHERE relname IN ('events','first_events','later_events') ORDER BY relname;
+   relname    | relkind | relispartition 
+--------------+---------+----------------
+ events       | p       | f
+ first_events | r       | t
+ later_events | r       | t
+(3 rows)
+
+INSERT INTO events VALUES (1,'undo'),(10,'missing');
+ERROR:  23514: no partition of relation "events" found for row
+DETAIL:  Partition key of the failing row contains (id) = (10).
+SCHEMA NAME:  public
+TABLE NAME:  events
+INSERT INTO events VALUES (NULL,'missing');
+ERROR:  23514: no partition of relation "events" found for row
+DETAIL:  Partition key of the failing row contains (id) = (null).
+SCHEMA NAME:  public
+TABLE NAME:  events
+INSERT INTO later_events VALUES (-1,'outside');
+ERROR:  23514: new row for relation "later_events" violates partition constraint
+DETAIL:  Failing row contains (-1, outside).
+SCHEMA NAME:  public
+TABLE NAME:  later_events
+INSERT INTO later_events VALUES (2,'direct');
+BEGIN;
+UPDATE events SET id=id+5 WHERE id < 0 RETURNING *;
+ id | label  
+----+--------
+  0 | first
+  4 | second
+(2 rows)
+
+SELECT * FROM later_events ORDER BY id,label;
+ id | label  
+----+--------
+  0 | first
+  0 | third
+  2 | direct
+  4 | second
+  9 | last
+(5 rows)
+
+ROLLBACK;
+UPDATE events SET label='changed' WHERE id IN (-1,2);
+DELETE FROM events WHERE id=0 RETURNING *;
+ id | label 
+----+-------
+  0 | third
+(1 row)
+
+SELECT * FROM events ORDER BY id;
+ id |  label  
+----+---------
+ -5 | first
+ -1 | changed
+  2 | changed
+  9 | last
+(4 rows)
+
+BEGIN;
+DROP TABLE first_events;
+SELECT * FROM events ORDER BY id;
+ id |  label  
+----+---------
+  2 | changed
+  9 | last
+(2 rows)
+
+ROLLBACK;
+SELECT * FROM events ORDER BY id;
+ id |  label  
+----+---------
+ -5 | first
+ -1 | changed
+  2 | changed
+  9 | last
+(4 rows)
+
+BEGIN;
+TRUNCATE events;
+SELECT count(*) FROM first_events;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM later_events;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+SELECT count(*) FROM events;
+ count 
+-------
+     4
+(1 row)
+
+TRUNCATE ONLY events;
+ERROR:  42809: cannot truncate only a partitioned table
+HINT:  Do not specify the ONLY keyword, or use TRUNCATE ONLY on the partitions directly.
+SELECT count(*) FROM events;
+ count 
+-------
+     4
+(1 row)
+
+CREATE TABLE extra (id int, label text);
+INSERT INTO extra VALUES (15, 'attached');
+ALTER TABLE ONLY events ATTACH PARTITION extra FOR VALUES FROM (10) TO (20);
+SELECT * FROM events ORDER BY id;
+ id |  label   
+----+----------
+ -5 | first
+ -1 | changed
+  2 | changed
+  9 | last
+ 15 | attached
+(5 rows)
+
+CREATE TABLE wrong (id int, label text);
+INSERT INTO wrong VALUES (15, 'outside');
+ALTER TABLE events ATTACH PARTITION wrong FOR VALUES FROM (20) TO (30);
+ERROR:  23514: partition constraint of relation "wrong" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  wrong
+SELECT * FROM wrong;
+ id |  label  
+----+---------
+ 15 | outside
+(1 row)
+
+DROP TABLE wrong;
+DROP TABLE events;
+SELECT * FROM first_events;
+ERROR:  42P01: relation "first_events" does not exist
+LINE 1: SELECT * FROM first_events;
+                      ^
+SELECT * FROM later_events;
+ERROR:  42P01: relation "later_events" does not exist
+LINE 1: SELECT * FROM later_events;
+                      ^

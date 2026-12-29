@@ -126,6 +126,7 @@ impl Work<'_> {
         }
         let found = self.close(target)?.filter(|(table, _)| table.name == target && table.sorts() == "tables");
         let (old, entries) = found.ok_or_else(|| no_relation(&relation.shown()))?;
+        old.require_plain()?;
         self.guard_objects()?;
         let mut draft = Draft::of(&old);
         let triggers = &mut draft.table.triggers;

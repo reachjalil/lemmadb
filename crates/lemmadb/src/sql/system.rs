@@ -491,6 +491,18 @@ fn databases(login: &Login) -> Result<Vec<Row>, Error> {
 }
 
 impl Listing {
+    pub(super) fn partitions(&self, parent: &str) -> Result<Vec<Arc<Table>>, Error> {
+        if let Some(error) = &self.unread {
+            return Err(error.clone());
+        }
+        Ok(self
+            .tables
+            .iter()
+            .filter(|it| it.table.bound.as_ref().is_some_and(|(_, b)| b.parent.text == parent))
+            .map(|it| it.table.clone())
+            .collect())
+    }
+
     pub fn new(tables: Vec<Arc<Table>>, unread: Option<Error>) -> Listing {
         let is_settled = tables.iter().all(|table| table.view.is_none());
         let listed = |table: Arc<Table>| Listed { schema: "public", parts: parts(&table), table };
@@ -599,6 +611,11 @@ impl Listing {
             "pg_class" => Box::new(parts(RELATIONS).map(|(it, part)| it.relation(part))),
             "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part, self))),
             "pg_database" => Box::new(databases(login)?.into_iter()),
+            "pg_inherits" => Box::new(self.tables.iter().filter_map(|child| {
+                let (_, bounds) = child.table.bound.as_ref()?;
+                let (parent, _) = self.named(&bounds.parent.text)?;
+                Some(vec![child.number(), parent.number(), int(1), Value::Flag(false)])
+            })),
             "pg_index" => Box::new(parts(index).map(|(it, part)| it.index(part))),
             "pg_indexes" => Box::new(
                 parts(index)
@@ -722,7 +739,13 @@ impl Listed {
     }
 
     fn relation(&self, part: &Part) -> Row {
-        let letter = if self.table.materialized { "m" } else { part.letter() };
+        let letter = if self.table.range.is_some() && part.what == What::Table {
+            "p"
+        } else if self.table.materialized {
+            "m"
+        } else {
+            part.letter()
+        };
         let is_own = part.number < FIRST;
         let is_table = letter == "r";
         let method = match letter {
@@ -739,12 +762,13 @@ impl Listed {
             int(schema),
             int(ROW_TYPES.get(&part.number).copied().unwrap_or(0)),
             int(method),
-            int(if is_own || letter == "v" { 0 } else { part.number }),
+            int(if is_own || matches!(letter, "v" | "p") { 0 } else { part.number }),
             Value::Flag(is_table && !self.table.indexes.is_empty()),
             text(letter),
             int(count),
             int(if is_table { self.table.checks.len() } else { 0 }),
-            text(if is_table && !is_own { "d" } else { "n" }),
+            text(if (is_table || letter == "p") && !is_own { "d" } else { "n" }),
+            Value::Flag(is_table && self.table.bound.is_some()),
         ]
     }
 

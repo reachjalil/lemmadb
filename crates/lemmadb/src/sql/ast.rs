@@ -69,6 +69,8 @@ pub enum Statement {
     RollbackTo(Name),
     Release(Name),
     CreateTable(CreateTable),
+    CreatePartition(Name, bool, Bounds),
+    AttachPartition(Name, Bounds),
     CreateTemp(CreateTable),
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
@@ -90,7 +92,7 @@ pub enum Statement {
     /// `CREATE EXTENSION plpgsql`, with IF NOT EXISTS if the flag is set
     CreateExtension(bool),
     /// Whether to restart identity columns and cascade to referencing tables
-    Truncate(Vec<Name>, bool, bool),
+    Truncate(Vec<Name>, bool, bool, Vec<usize>),
     Insert(Insert),
     Update(Update),
     Delete(Delete),
@@ -156,7 +158,10 @@ impl Statement {
     /// The first words of a statement that changes a definition or a whole table
     pub fn definition(&self) -> Option<String> {
         let (verb, what) = match self {
-            Statement::CreateTable(_) | Statement::CreateTemp(_) => ("CREATE", "table"),
+            Statement::CreateTable(_) | Statement::CreatePartition(..) | Statement::CreateTemp(_) => {
+                ("CREATE", "table")
+            }
+            Statement::AttachPartition(..) => ("ALTER", "table"),
             Statement::Reindex(_) => return Some("REINDEX".into()),
             Statement::CreateIndex(_) => ("CREATE", "index"),
             Statement::Trigger(..) => ("CREATE", "trigger"),
@@ -232,6 +237,7 @@ pub enum Isolation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateTable {
+    pub range: Option<Name>,
     pub name: Name,
     pub if_not_exists: bool,
     pub columns: Vec<ColumnDef>,
@@ -240,6 +246,13 @@ pub struct CreateTable {
     /// CHECK, of columns and of the table
     pub checks: Vec<Check>,
     pub foreign: Vec<ForeignKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bounds {
+    pub parent: Name,
+    pub low: i64,
+    pub high: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

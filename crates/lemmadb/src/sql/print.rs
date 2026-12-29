@@ -107,6 +107,14 @@ impl Display for Statement {
             Statement::RollbackTo(name) => write!(out, "ROLLBACK TO SAVEPOINT {name}"),
             Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
             Statement::CreateTable(create) => create.fmt(out),
+            Statement::CreatePartition(name, skip, bounds) => write!(
+                out,
+                "CREATE TABLE {}{name} PARTITION OF {} FOR VALUES FROM ({}) TO ({})",
+                when(*skip, "IF NOT EXISTS "),
+                bounds.parent,
+                bounds.low,
+                bounds.high
+            ),
             Statement::CreateTemp(create) => {
                 out.write_str(&create.to_string().replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))
             }
@@ -198,6 +206,11 @@ impl Display for Statement {
                 let materialized = when(create.materialized, "MATERIALIZED ");
                 write!(out, "CREATE {or}{materialized}VIEW {}{columns} AS {}", create.name, create.select)
             }
+            Statement::AttachPartition(name, bounds) => write!(
+                out,
+                "ALTER TABLE {} ATTACH PARTITION {name} FOR VALUES FROM ({}) TO ({})",
+                bounds.parent, bounds.low, bounds.high
+            ),
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::Drop(drop) => drop.fmt(out),
             Statement::CreateSchema(lenient) => {
@@ -206,11 +219,16 @@ impl Display for Statement {
             Statement::CreateExtension(lenient) => {
                 write!(out, "CREATE EXTENSION {}plpgsql", when(*lenient, "IF NOT EXISTS "))
             }
-            Statement::Truncate(names, restarts, cascades) => {
+            Statement::Truncate(names, restarts, cascades, only) => {
+                let names: Vec<_> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| format!("{}{name}", when(only.contains(&i), "ONLY ")))
+                    .collect();
                 write!(
                     out,
                     "TRUNCATE {}{}{}",
-                    list(names),
+                    list(&names),
                     when(*restarts, " RESTART IDENTITY"),
                     when(*cascades, " CASCADE")
                 )
@@ -262,7 +280,11 @@ impl Display for CreateTable {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         let mut parts: Vec<String> = self.columns.iter().map(ColumnDef::to_string).collect();
         parts.extend(self.constraints(false));
-        write!(out, "CREATE TABLE {}{} ({})", when(self.if_not_exists, "IF NOT EXISTS "), self.name, list(&parts))
+        write!(out, "CREATE TABLE {}{} ({})", when(self.if_not_exists, "IF NOT EXISTS "), self.name, list(&parts))?;
+        if let Some(key) = &self.range {
+            write!(out, " PARTITION BY RANGE ({key})")?;
+        }
+        Ok(())
     }
 }
 

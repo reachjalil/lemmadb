@@ -112,7 +112,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::enums::definition(row)?;
             continue;
         }
-        if !matches!(text_at(row, 0), "table" | "index" | "before-row" | "domain-column") {
+        if !matches!(text_at(row, 0), "table" | "index" | "before-row" | "domain-column" | "range-child") {
             return Err(unknown(name));
         }
     }
@@ -155,7 +155,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     let Some(((_, own), indexes)) = rows.split_first() else { return false };
     let n = indexes.partition_point(|(_, row)| text_at(row, 0) == "index");
     let (indexes, triggers) = indexes.split_at(n);
-    if triggers.iter().any(|(_, row)| !matches!(text_at(row, 0), "before-row" | "domain-column")) {
+    if triggers.iter().any(|(_, row)| !matches!(text_at(row, 0), "before-row" | "domain-column" | "range-child")) {
         return false;
     }
     let is_next = |(at, (_, row)): (usize, &(u64, Row))| text_at(row, 0) == "index" && number_at(row, 3) == at;

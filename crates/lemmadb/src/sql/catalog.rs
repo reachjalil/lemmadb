@@ -66,6 +66,10 @@ pub struct Kept {
 
 #[derive(Clone, Debug, Default)]
 pub struct Table {
+    pub range: Option<usize>,
+    pub bound: Option<(usize, super::ast::Bounds)>,
+    /// Populated only when binding a parent against a statement's snapshot.
+    pub children: Vec<Arc<Table>>,
     pub name: String,
     /// The engine's number for it
     pub number: usize,
@@ -294,10 +298,28 @@ impl Table {
             )));
         }
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
+        let range = create.range.as_ref().map(|key| place(key).ok_or_else(wrong)).transpose()?;
+        let mut bound = None;
         let mut indexes = Vec::new();
         let mut triggers = Vec::new();
         for (_, row) in &rows[1..] {
             if text_at(row, 0) == "domain-column" {
+                continue;
+            }
+            if text_at(row, 0) == "range-child" {
+                let Some(Statement::CreatePartition(child, false, bounds)) = statement(row)? else {
+                    return Err(wrong());
+                };
+                let at = number_at(row, 3);
+                if range.is_some()
+                    || bound.is_some()
+                    || child.text != name
+                    || at >= create.columns.len()
+                    || bounds.low >= bounds.high
+                {
+                    return Err(wrong());
+                }
+                bound = Some((at, bounds));
                 continue;
             }
             if text_at(row, 0) == "before-row" {
@@ -347,7 +369,18 @@ impl Table {
         checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
         triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
-        Ok(Table { name, number, columns, checks, foreign: create.foreign, indexes, triggers, ..Table::default() })
+        Ok(Table {
+            range,
+            bound,
+            name,
+            number,
+            columns,
+            checks,
+            foreign: create.foreign,
+            indexes,
+            triggers,
+            ..Table::default()
+        })
     }
 
     /// The rows of the catalog that `read` takes, the table's own first
@@ -379,6 +412,7 @@ impl Table {
             });
         }
         let mut create = CreateTable {
+            range: self.range.map(|at| self.columns[at].name.clone()),
             name,
             if_not_exists: false,
             columns,
@@ -428,6 +462,11 @@ impl Table {
             }
         }
         entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
+        if let Some((at, bounds)) = &self.bound {
+            let key = format!("{:64}{}", "range-child:", self.name);
+            let sql = Statement::CreatePartition(named(&self.name), false, bounds.clone()).to_string();
+            entries.push(entry("range-child", &key, &self.name, *at, Some(sql)));
+        }
         entries.insert(0, own(Statement::CreateTable(create)));
         entries
     }

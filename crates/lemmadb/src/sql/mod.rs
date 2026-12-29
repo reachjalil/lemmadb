@@ -47,6 +47,7 @@ mod json;
 pub(crate) mod lex;
 mod locks;
 pub mod parse;
+mod partition;
 mod pattern;
 mod print;
 mod routines;

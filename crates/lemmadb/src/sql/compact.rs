@@ -172,7 +172,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         }
         // The first row is the table's own, and then the indexes come in the order in which they were just made.
         for (at, (_, row)) in rows_of(old, xid, name).into_iter().enumerate() {
-            if matches!(text_at(&row, 0), "before-row" | "domain-column") {
+            if matches!(text_at(&row, 0), "before-row" | "domain-column" | "range-child") {
                 copy.put(SCHEMA, row)?;
                 continue;
             }

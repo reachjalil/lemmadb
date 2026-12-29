@@ -780,8 +780,15 @@ impl Work<'_> {
         let too_many = "too many column names were specified";
         let columns = named_columns(&create.columns, &query.columns, too_many)?;
         let (name, keys, checks) = (create.name.clone(), Vec::new(), Vec::new());
-        let table =
-            self.checked(&CreateTable { name, if_not_exists: false, columns, keys, checks, foreign: Vec::new() })?;
+        let table = self.checked(&CreateTable {
+            range: None,
+            name,
+            if_not_exists: false,
+            columns,
+            keys,
+            checks,
+            foreign: Vec::new(),
+        })?;
         let rows = if create.is_empty { Vec::new() } else { self.query(query)? };
         let count = rows.len();
         self.put_new(table, rows)?;
@@ -789,7 +796,7 @@ impl Work<'_> {
     }
 
     /// Makes a table with these rows.
-    fn put_new(&mut self, mut table: Table, rows: Vec<Row>) -> Result<(), Error> {
+    pub(super) fn put_new(&mut self, mut table: Table, rows: Vec<Row>) -> Result<(), Error> {
         self.make(&mut table)?;
         for mut row in rows {
             self.limits.check()?;
@@ -812,6 +819,7 @@ impl Work<'_> {
         // PostgreSQL looks at the columns of the keys before all else.
         keys.iter().try_for_each(|key| key_columns(&table, key).map(|_| ()))?;
         check_columns(&table)?;
+        table.set_range(create)?;
         table.columns.iter().try_for_each(|column| check_not_system(&column.name))?;
         table.columns.clear();
         create.columns.iter().try_for_each(|column| self.push_column(&mut table, column))?;
@@ -928,6 +936,7 @@ impl Work<'_> {
         }
         let found = self.close(name)?.filter(|(table, _)| table.name == *name);
         let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
+        old.require_plain()?;
         if old.sorts() != "tables" {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
             return Err(error.detail(not_for(old.sorts())));
@@ -1004,7 +1013,8 @@ impl Work<'_> {
             return self.tagged("DROP TABLE");
         }
         let (mut sequences, mut gone, mut views) = (Vec::new(), Vec::new(), Vec::new());
-        for (own, name) in self.once(&drop.names) {
+        let names = if drop.what == "table" { self.with_partitions(&drop.names, &[])? } else { drop.names.clone() };
+        for (own, name) in self.once(&names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog(SCHEMA_NAME));
@@ -1040,11 +1050,18 @@ impl Work<'_> {
     }
 
     /// TRUNCATE. The engine can't empty a table, so one without rows takes the name.
-    pub fn truncate(&mut self, names: &[Name], restarts: bool, cascades: bool) -> Result<Answer, Error> {
+    pub fn truncate(
+        &mut self,
+        names: &[Name],
+        restarts: bool,
+        cascades: bool,
+        only: &[usize],
+    ) -> Result<Answer, Error> {
         if self.known.temporary.remove(names, true)? {
             return self.tagged("TRUNCATE TABLE");
         }
-        let all = self.truncated(names, cascades)?;
+        let names = self.with_partitions(names, only)?;
+        let all = self.truncated(&names, cascades)?;
         for (own, name) in self.once(&all) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
@@ -1186,6 +1203,7 @@ impl Work<'_> {
             self.skipped(Error { code: "00000", ..no_relation(&alter.name.text) });
             return self.tagged(&tag);
         };
+        old.require_plain()?;
         for action in &alter.actions {
             if let Action::Add(part) = action
                 && let Some(name) = part.columns.iter().find_map(|c| c.domain.as_ref())

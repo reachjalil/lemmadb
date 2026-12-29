@@ -123,6 +123,9 @@ impl Work<'_> {
         if name.text == SCHEMA_NAME || super::system::system(name).is_some() {
             return Err(Error::unsupported("a temporary table with a catalog name"));
         }
+        if create.range.is_some() {
+            return Err(Error::unsupported("temporary partitions"));
+        }
         if !create.keys.is_empty()
             || !create.foreign.is_empty()
             || create.columns.iter().any(|c| c.identity.is_some() || c.domain.is_some() || c.generated.is_some())

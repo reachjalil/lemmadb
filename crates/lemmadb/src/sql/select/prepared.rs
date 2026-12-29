@@ -52,7 +52,12 @@ struct Source {
 impl Source {
     fn of(input: &Input) -> Option<Self> {
         let Reads::Table(table) = &input.from else { return None };
-        if table.temporary() || !input.args.is_empty() || table.sequence.is_some() || table.view.is_some() {
+        if table.temporary()
+            || table.range.is_some()
+            || !input.args.is_empty()
+            || table.sequence.is_some()
+            || table.view.is_some()
+        {
             return None;
         }
         Some(Self {
