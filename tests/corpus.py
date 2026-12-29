@@ -47,7 +47,7 @@ import time
 import urllib.request
 from collections import Counter
 from http.client import HTTPException
-from itertools import groupby
+from itertools import groupby, islice
 from pathlib import Path
 
 from answers import text
@@ -324,10 +324,12 @@ def main():
         if args.live:
             version, refs = reference(Path(folder), args.names)
             scored = live_rows(rows, refs)
-        if args.names:
-            for i, row in enumerate(scored):
-                if row["status"] != "pass":
-                    show(rows[i], Path(folder), refs[i] if refs else None, version)
+        if args.names or (args.live and args.compare):
+            # Show the actual answers on the machine that ran the comparison.
+            # Keep a full run's job summary short even after a large regression.
+            misses = (i for i, row in enumerate(scored) if row["status"] != "pass")
+            for i in misses if args.names else islice(misses, 10):
+                show(rows[i], Path(folder), refs[i] if refs else None, version)
     result = summed_up(scored, others)
     result["corpus"]["reference"] = version
     passed = result["counts"]["passed"]
