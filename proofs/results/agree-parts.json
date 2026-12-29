@@ -2,24 +2,24 @@
   "check": "agree-parts",
   "asks": "Do the contracts of the smaller crates say what their code does, on random calls?",
   "command": "python3 engine/tools/agree.py --parts --rounds 12 --steps 250",
-  "commit": "fcbc3da220869327ab2abd7bf2795f7368b1038a",
-  "date": "2026-12-24T01:35:34Z",
-  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "f9dc615228e1d0f77c91af6b3035cb0e909f00e4",
+  "date": "2026-12-29T11:59:07Z",
+  "machine": "Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-dd478646bd320dbf0efc2f13b2aa545ed74a5676)",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51482972955",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52515679176",
   "counts": {
     "calls": 3468,
     "functions": 30
   },
-  "seconds": 37.2,
+  "seconds": 29.3,
   "outcome": "passed",
   "reads": {
-    "files": 197,
-    "sha256": "6f697e46a3c91712e67b1398ddf86b76823697e948ef67357974aa9ac0c60c38"
+    "files": 198,
+    "sha256": "63284a6ffd034e8678a584d8223043cb8efb7bc8fa251bb5f7a961149f0abe5b"
   }
 }

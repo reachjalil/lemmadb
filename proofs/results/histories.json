@@ -2,21 +2,21 @@
   "check": "histories",
   "asks": "Does a unique index hold in every short history of two transactions?",
   "command": "env LEMMA_MOVES=6 LEMMA_HOST_ARGS='--ignored --nocapture longer' engine/tools/host.sh lemma_core",
-  "commit": "fcbc3da220869327ab2abd7bf2795f7368b1038a",
-  "date": "2026-12-24T01:33:27Z",
+  "commit": "f9dc615228e1d0f77c91af6b3035cb0e909f00e4",
+  "date": "2026-12-29T11:58:48Z",
   "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51482972955",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52515679176",
   "counts": {
     "histories": 71885722,
     "moves": 6
   },
-  "seconds": 78.0,
+  "seconds": 73.9,
   "outcome": "passed",
   "reads": {
     "files": 15,
-    "sha256": "3c4bc7fd090c5560f936900f92779c7da41f6c92d8ba0f54a7096a3ab8b767d8"
+    "sha256": "846a04b9d92069134603f48f3d999057ad21ab925089736a65503dcc9442dcd3"
   }
 }

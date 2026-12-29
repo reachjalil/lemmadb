@@ -311,8 +311,8 @@ that the copying can take its time.
 
 ## What a crash leaves
 
-The engine opens no file. So the program around it has to get the log onto the disk before it answers, and that is
-Rust with tests. `specs/Disk.antt` is a small model of such a program and of one file. The first bytes of the file
+The engine tells the Rust program which operation comes next. Rust opens the file, writes the bytes and asks the
+operating system to flush them. `specs/Disk.antt` models one file. The first bytes of the file
 were confirmed by a flush, and the others were only written. A crash keeps the first ones, and can leave anything
 whatever behind them. And a flush can fail. Then the system may forget that the disk lacks some bytes, and go on
 showing them to everybody, also to the next program. No flush counts for these bytes after that, until they were
@@ -323,6 +323,18 @@ after any number of crashes that log is still there, with whole commits only beh
 for that. It compares how long the log was with how much of it a flush has confirmed, and `by_length` proves that this
 is enough while the program runs. `Lemmas/DiskOrders.antt` has five other orders that look nearly the same, such as an
 answer after a flush that began before the write, and for each of them a history that loses what somebody heard of.
+
+`Lemmas/Batch.antt` connects that model to three decisions in `lemma_wal`. The file writer starts at WRITE. It reports
+a completion to `io_step` only when a call succeeds. Of all orders of calls, only a write followed by a sync reaches
+STORED. The store counts the log bytes in each successful append, excluding the file header, mark and padding.
+`confirmed` checks this count against the distance from the previous durable position to the end captured before
+the first write. For example, if the batch covers positions 100 to 150 and a concurrent commit advances the log to
+170, `may_reply` admits a reply needing 150. The reply needing 170 waits for another flush.
+
+`reply_keeps_rows` covers any number of pieces in the batch, with engine calls between them, and any later crashes.
+It starts with a working log and no pending bytes. The host must supply the right log prefix, count each piece once,
+publish the result under the lock and ask about the right snapshot. The proof assumes that the host reports calls
+faithfully and that a successful sync keeps those bytes. Tests cover the Rust calls, the locks and recovery at startup.
 
 In the last of the five a flush fails, the program is killed, and the next one believes its own flush. So LemmaDB
 writes the end of the log again at each start, up to 64 MiB of it, before it answers anybody. It writes the very bytes

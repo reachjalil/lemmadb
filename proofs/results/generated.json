@@ -2,21 +2,21 @@
   "check": "generated",
   "asks": "Is crates/lemmadb-core the code of engine/ without its contracts, and with one constant changed for 32-bit machines?",
   "command": "python3 engine/tools/generate.py --check",
-  "commit": "fcbc3da220869327ab2abd7bf2795f7368b1038a",
-  "date": "2026-12-24T01:35:11Z",
-  "machine": "AMD EPYC 7763 64-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "b88589ee9876a3a5790cd45388632ee9ae17b66a",
+  "date": "2026-12-29T11:56:07Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustfmt": "1.9.0-stable",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51482972955",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52515176194",
   "counts": {
     "files": 12
   },
-  "seconds": 0.9,
+  "seconds": 0.8,
   "outcome": "passed",
   "reads": {
     "files": 28,
-    "sha256": "a08b605064c85c2a3ed370db578e3ba4f0047917e4312bb301570b46fd4772ba"
+    "sha256": "4011aad4813bf445131847c93414148bd8d7a45bcc9822fe4eff768eefc4215d"
   }
 }

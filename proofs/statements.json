@@ -1236,6 +1236,46 @@
       "under": []
     },
     {
+      "name": "stored",
+      "file": "engine/lemma_core/specs/Lemmas/Batch.antt",
+      "line": 39,
+      "statement": "pub stored : {start now : Moment} {n s : ℕ} → Attempt start n s now → s ≡ 2 → now ≡ flushed n (written n start)",
+      "comment": "No other order can return success, even if an extra call follows an error.",
+      "under": []
+    },
+    {
+      "name": "exact",
+      "file": "engine/lemma_core/specs/Lemmas/Batch.antt",
+      "line": 92,
+      "statement": "pub exact : (durable end bytes published : ℕ) → confirmed durable end bytes ≡ some published\n    → (published ≡ end) × (published ≡ durable + bytes)",
+      "comment": "The store uses absolute positions. It must confirm the captured end, even if the engine has grown beyond it.",
+      "under": []
+    },
+    {
+      "name": "reply_keeps_rows",
+      "file": "engine/lemma_core/specs/Lemmas/Batch.antt",
+      "line": 100,
+      "statement": "pub reply_keeps_rows : (then start now later : Moment) (base end bytes published : ℕ)\n    → Later new then → (since : Later then start) → OneRun since → Batch start bytes now\n    → confirmed (base + length start.sure) end bytes ≡ some published\n    → may_reply published (base + length then.db.log) ≡ true → Later now later → Has then.db later.db",
+      "comment": "After a reply, recovery includes that snapshot and the effects of any later whole commits.",
+      "under": []
+    },
+    {
+      "name": "later_waits",
+      "file": "engine/lemma_core/specs/Lemmas/Batch.antt",
+      "line": 111,
+      "statement": "pub later_waits : (durable end bytes published needed : ℕ) → confirmed durable end bytes ≡ some published\n    → end < needed → may_reply published needed ≡ false",
+      "comment": "A later commit needs another flush. In particular a session cannot borrow a flush already in flight.",
+      "under": []
+    },
+    {
+      "name": "full_batch",
+      "file": "engine/lemma_core/specs/Lemmas/Batch.antt",
+      "line": 117,
+      "statement": "pub full_batch : (durable bytes : ℕ) → (io_step (io_step 0 0) 1 ≡ 2)\n    × (confirmed durable (durable + bytes) bytes ≡ some (durable + bytes))\n    × (may_reply (durable + bytes) (durable + bytes) ≡ true)",
+      "comment": "The rule admits a real completion. It cannot satisfy safety by refusing every request.",
+      "under": []
+    },
+    {
       "name": "flushed_kept",
       "file": "engine/lemma_core/specs/Lemmas/DiskKeeps.antt",
       "line": 122,

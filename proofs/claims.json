@@ -901,6 +901,31 @@
       "tests": ["crates/lemmadb/src/store.rs", "crates/lemmadb/tests/waiting.rs", "crashes", "crates/lemmadb/tests/crash.rs"]
     },
     {
+      "id": "storage-batch-code",
+      "area": "storage",
+      "label": "proved-code",
+      "says": "The engine decides what follows each completed log operation, which batch end to confirm and when a reply can leave.",
+      "means": "The three functions in lemma_wal are io_step, confirmed and may_reply. Rust supplies their inputs, performs the file operations and publishes the confirmed position under a lock. Tests cover those steps. The disk must keep the bytes it confirms.",
+      "theorems": [],
+      "tests": ["host", "faults", "crates/lemmadb/src/log.rs", "crates/lemmadb/src/store.rs"],
+      "crates": ["lemma_wal"]
+    },
+    {
+      "id": "storage-batch-rows",
+      "area": "storage",
+      "label": "proved-design",
+      "says": "Only a write followed by a sync completes a piece of a batch. A later commit cannot use that batch to release its reply.",
+      "means": "In the one-file model, a reply allowed by the confirmed position survives later crashes, with any later whole commits. The host starts with a working log and no pending bytes. It must supply the next log bytes, report completed operations faithfully, count each piece once and check the position needed by the reply. Sessions can add commits between pieces. The proof covers one append-only log until confirmation. The model allows restarts after that.",
+      "theorems": [
+        {"name": "stored", "file": "engine/lemma_core/specs/Lemmas/Batch.antt"},
+        {"name": "exact", "file": "engine/lemma_core/specs/Lemmas/Batch.antt"},
+        {"name": "reply_keeps_rows", "file": "engine/lemma_core/specs/Lemmas/Batch.antt"},
+        {"name": "later_waits", "file": "engine/lemma_core/specs/Lemmas/Batch.antt"},
+        {"name": "full_batch", "file": "engine/lemma_core/specs/Lemmas/Batch.antt"}
+      ],
+      "tests": []
+    },
+    {
       "id": "storage-acknowledged",
       "area": "storage",
       "label": "proved-design",
@@ -1310,7 +1335,7 @@
       "id": "sql-answers",
       "area": "sql",
       "label": "tested",
-      "says": "In every test, the SQL that LemmaDB has gave PostgreSQL 18's answers, down to the words of its errors.",
+      "says": "The recorded SQL scripts and randomized histories matched PostgreSQL 19, including the error messages checked by those tests.",
       "means": "For the scripts in tests/sql as psql prints them, and for random statements by their rows, types, tags and errors, with LemmaDB killed now and then; PostgreSQL had the locale C. If several rows of a random statement could fail, the error of any of them was right. SQL that no test uses can still answer otherwise, and tests/differences.sql has what does so on purpose.",
       "theorems": [],
       "tests": ["sql-scripts", "sql-random", "tests/differences.sql"]
@@ -1320,7 +1345,7 @@
       "area": "sql",
       "label": "tested",
       "says": "On 3,919 SQL statements that somebody else chose, it is counted how many get PostgreSQL's answer, and each miss is written down.",
-      "means": "The authors of rattleDB, another database in Rattle, chose these statements and built their database along them. So this is their selection, and no measure of all that PostgreSQL has. Their script compares columns with their types, rows, notices, tags and errors, but leaves out hints and most details of errors. The answers are those of PostgreSQL 17.11, while LemmaDB follows 18. A miss can be a refusal by name, a statement that goes wrong only because an earlier one was refused, or a real difference. The count says nothing about crashes, about sessions side by side or about speed.",
+      "means": "The authors of rattleDB, another database in Rattle, chose these statements and built their database along them. So this is their selection, and no measure of all that PostgreSQL has. Their script compares columns with their types, rows, notices, tags and errors, but leaves out hints and most details of errors. The historical transcripts use PostgreSQL 17.11. The live comparison uses PostgreSQL 19. A miss can be a refusal by name, a statement that goes wrong only because an earlier one was refused, or a real difference. The count says nothing about crashes, about sessions side by side or about speed.",
       "theorems": [],
       "tests": ["corpus"]
     },
@@ -1328,16 +1353,16 @@
       "id": "sql-corpus-beside",
       "area": "sql",
       "label": "tested",
-      "says": "Of these statements, all but a few that LemmaDB doesn't refuse get PostgreSQL 18's answer, and the documentation has the reason for each of the few.",
-      "means": "PostgreSQL 18 got the same statements side by side with LemmaDB, without those that LemmaDB refused, so that both had the same tables. Columns with their types, rows, notices, tags and errors were compared, with the details of errors and without hints. The record lists the few as differences: what version() says, three settings that LemmaDB can't change, the sign of a zero, the last digit of a cube root, and the type that PostgreSQL makes for the rows of each table. That each has its reason in the documentation was checked by hand.",
+      "says": "The live Linux comparison with PostgreSQL 19 matched 3,914 of 3,919 statements.",
+      "means": "Four version queries identify LemmaDB. The last digit of cbrt(2.25) also differs on Linux. The live run counts every statement in file order, including refusals. The score covers this set of statements alone.",
       "theorems": [],
-      "tests": ["corpus"]
+      "tests": ["tests/corpus19.json", "tests/corpus.py"]
     },
     {
       "id": "sql-sessions",
       "area": "waiting",
       "label": "tested",
-      "says": "In random tests, sessions that got in each other's way waited, went on or failed at the same statements as in PostgreSQL 18.",
+      "says": "In the randomized session tests, conflicting operations waited, continued or failed at the same statements as in PostgreSQL 19.",
       "means": "For two or three sessions that read and change the rows of one small table, under READ COMMITTED and REPEATABLE READ, or that change them while the table is dropped, made anew, emptied or altered, under READ COMMITTED; with deadlocks, for which PostgreSQL looked after 10 milliseconds instead of a second. Each test counts only up to the first point where both can be right and differ, such as two sessions that wait for the same one, or where one of four cases comes up in which LemmaDB is known to do otherwise. The documentation has these among its differences.",
       "theorems": [],
       "tests": ["sql-random", "tests/random_schedules.py"]

@@ -33,8 +33,9 @@ refused = sum(planted(p, "tests") for p, _ in PARTS)
 # Loop invariants and answers for the compiler. Only it can check them, so they are a number of their own.
 answers = sum(lines(f"engine/lemma_{p}/proofs", "antt") for p, _ in PARTS)
 around = lines("crates/lemmadb/src", "rs")
-# The small model of the disk. No proof ties the code to it.
-model = code_lines((ROOT / "engine/lemma_core/specs").rglob("Disk*.antt"))
+# The one-file model and the proof that connects it to the batch decisions.
+specs = ROOT / "engine/lemma_core/specs"
+model = code_lines([*specs.rglob("Disk*.antt"), specs / "Lemmas/Batch.antt"])
 if "--counts" in sys.argv:
     names = ("name", "what", "rattle", "proof", "bugs")
     print(json.dumps({"parts": [dict(zip(names, r)) for r in rows], "around": around, "model": model}))

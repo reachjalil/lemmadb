@@ -2,24 +2,24 @@
   "check": "agree",
   "asks": "Do the contracts say what the engine does, on random histories?",
   "command": "python3 engine/tools/agree.py --rounds 16 --steps 120",
-  "commit": "fcbc3da220869327ab2abd7bf2795f7368b1038a",
-  "date": "2026-12-24T01:33:00Z",
-  "machine": "Intel(R) Xeon(R) 6973P-C, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "f9dc615228e1d0f77c91af6b3035cb0e909f00e4",
+  "date": "2026-12-29T11:58:57Z",
+  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "antt": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-dd478646bd320dbf0efc2f13b2aa545ed74a5676)",
     "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/51482972955",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52515679176",
   "counts": {
     "calls": 2609,
     "functions": 42
   },
-  "seconds": 39.0,
+  "seconds": 51.3,
   "outcome": "passed",
   "reads": {
-    "files": 197,
-    "sha256": "35014b3dd94abbb1a89e6fb5478aa3cf941aa10e65f8547a354f46941bab3a33"
+    "files": 198,
+    "sha256": "a926b1401bd5155afe826f0929ef6fd9ced23f8df5c40e4d5c1fa1a0aa395637"
   }
 }

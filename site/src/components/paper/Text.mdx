@@ -372,8 +372,13 @@ Five other orders look nearly the same. The answer goes out before the flush, af
 that followed a failed flush. Or the program was killed, and the next one answers from the log that it has read: before its own flush, or
 after it, although an earlier one had failed and nobody has written the bytes again. The checker has accepted, for
 each of them, <a href={link('engine/lemma_core/specs/Lemmas/DiskOrders.antt')}>a history that loses what the answer said</a>. The idea
-for all this is from Stele <Cite id="stele" />, and the model is ours. No proof ties the Rust to it. The head of the file, the end mark
-and the shorter log aren't in it.
+for all this is from Stele <Cite id="stele" />, and the model is ours.
+
+The <a href={link('engine/lemma_core/specs/Lemmas/Batch.antt')}>proof for a batch</a> connects the decisions in
+<code>lemma_wal</code> to this theorem. A successful write must precede the sync for each piece. The confirmed byte count must
+match the captured batch. A commit added while the flush runs waits for another one. The proof assumes that the Rust host
+reports each call faithfully and checks the right position for each reply. The file header, end mark and replacement
+of a log with a shorter one are outside the model.
 
 </Section>
 

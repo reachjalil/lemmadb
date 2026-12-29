@@ -5,8 +5,8 @@ It speaks PostgreSQL's protocol and [a growing part of its SQL](#postgresql-comp
 
 Rattle is Anthropic's new Rust-like language in which a program carries a proof of what it does.
 LemmaDB asks what that is worth on the kind of code people trust most: the core of a database.
-Transactions, snapshots, locks, indexes, the log and crash recovery take **3,970 lines of Rattle**.
-Beside them stand **32,817 lines of definitions and proofs**. On 23 December 2026 the Rattle compiler accepted the
+Transactions, snapshots, locks, indexes, the log and crash recovery take **3,995 lines of Rattle**.
+Beside them stand **32,915 lines of definitions and proofs**. On 29 December 2026 the Rattle compiler accepted the
 source of all eight parts of this engine against their contracts, and a whole program that links them. The SQL, the files
 and the network around the engine are tested, and not proved.
 [What the proofs cover, and what they don't](#what-is-proved-and-what-isnt).
@@ -90,8 +90,8 @@ each server with transactions open and checks the ledger after restart. A separa
 
 For comparison, the authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
-their count, and LemmaDB to 3,456 by ours in version 0.3.0. [Here is each one that it misses](proofs/results/corpus.json). Nearly all
-of them are refused by name, or need one that was.
+their count, and LemmaDB to 3,900 by ours. [The historical comparison](proofs/results/corpus.json) lists the misses.
+The live comparison above uses PostgreSQL 19.
 
 ## New to databases, proofs or Rattle?
 
@@ -151,13 +151,15 @@ The counts describe this revision. The website counts the revision it was built 
 Run `python3 site/scripts/parts.py --check` to check these numbers against the source.
 
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
-340 lines are about a small model of the disk, and no proof ties our code to it. The ordinary Rust around the engine has
-about 31,300 lines, and no proof covers those.
+431 lines are about a small model of the disk and the [proof for a batch of commits](engine/lemma_core/specs/Lemmas/Batch.antt).
+The engine decides which operation comes next, how many bytes a flush confirms and when a reply can leave.
+The ordinary Rust around the engine has about 32,900 lines, and no proof covers those. We test how it supplies the bytes,
+performs the calls and checks the position needed by each reply.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
 the engine with that mistake in it, to find out whether they notice. The Rattle compiler gets the same ones, except for
 two that make the engine slow and no answer wrong, since a contract doesn't speak of time. Two others show in no answer at
-all, so only the compiler gets those. It has refused all 365.
+all, so only the compiler gets those. It refused all 368 in the engine and [12 more in the restart program](proofs/results/rattle-faults.json).
 
 The proof checker accepts every file of definitions and proofs, from an empty cache.
 [proofs/README.md](proofs/README.md#what-was-run) names the recorded run. Nothing in them is assumed, apart
@@ -252,8 +254,8 @@ flowchart LR
 on today. First come these three:
 
 1. More of PostgreSQL's SQL.
-2. A proof about our own code that nobody hears of a commit before it is flushed to the disk. There is one about a
-   small model of it.
+2. Extend the [proof for batches](engine/DESIGN.md#what-a-crash-leaves) to the Rust code that supplies the bytes,
+   calls the operating system and publishes the result to waiting sessions.
 3. More speed with many clients. [The benchmarks](https://lemmadb.com/benchmarks) show where PostgreSQL and SQLite are faster.
 
 [docs/run.md](docs/run.md) has every way to run it, the engine alone too, and

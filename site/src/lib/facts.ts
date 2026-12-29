@@ -23,7 +23,7 @@ const counted = JSON.parse(execFileSync('python3', ['scripts/parts.py', '--count
 export const parts = counted.parts;
 /** The Rust around the engine */
 export const around = counted.around;
-/** Definitions and proofs about the small model of the disk. No proof ties the code to it */
+/** The disk model and the proof for completed log batches */
 export const model = counted.model;
 const sum = (of: 'rattle' | 'proof' | 'bugs') => parts.reduce((all, it) => all + it[of], 0);
 export const all = { rattle: sum('rattle'), proof: sum('proof'), bugs: sum('bugs') };
