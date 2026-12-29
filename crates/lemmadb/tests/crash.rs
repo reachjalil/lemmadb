@@ -23,14 +23,27 @@ use std::{env, fs, io, thread};
 const FOLDER: &str = "LEMMADB_TEST_FOLDER";
 const SQL: &str = "LEMMADB_TEST_SQL";
 
+struct Run {
+    folder: PathBuf,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
 /// An empty folder for one test. The next test waits until this one lets go: a child that is just
 /// starting has all open files of its parent for a moment, and with them the lock of a database.
-fn place(test: &str) -> (PathBuf, MutexGuard<'static, ()>) {
+fn place(test: &str) -> (PathBuf, Run) {
     static ONE: Mutex<()> = Mutex::new(());
     let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    // Debug and release binaries share Cargo's temporary directory.
+    let name = format!("{test}-{}", std::process::id());
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&folder);
-    (folder, one)
+    (folder.clone(), Run { folder, _guard: one })
 }
 
 /// How many times each test kills a program
