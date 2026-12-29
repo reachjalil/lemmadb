@@ -1819,7 +1819,7 @@ impl<'a> Work<'a> {
                         return Err(Error::new("55P03", message));
                     }
                 },
-                other => return Err(failure(other)),
+                other => self.wait_or_fail(other, table, &row, Some(id), None)?,
             }
         }
         if !self.waited || self.transaction.repeatable {

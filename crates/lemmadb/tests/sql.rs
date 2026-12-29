@@ -3288,7 +3288,7 @@ fn for_update_keeps_only_locks_before_the_savepoint() {
 
 #[test]
 fn for_update_refuses_a_row_changed_since_the_snapshot() {
-    for change in ["DELETE FROM account", "UPDATE account SET balance = 0"] {
+    for (change, action) in [("DELETE FROM account", "delete"), ("UPDATE account SET balance = 0", "update")] {
         let db = fresh();
         let (mut me, mut other) = accounts(&db);
         run(&mut me, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account");
@@ -3297,7 +3297,7 @@ fn for_update_refuses_a_row_changed_since_the_snapshot() {
         let done = waits(&mut me, "SELECT * FROM account FOR UPDATE", || {
             run(&mut other, "COMMIT");
         });
-        assert_eq!(done, Err("40001 could not serialize access due to concurrent update".to_string()));
+        assert_eq!(done, Err(format!("40001 could not serialize access due to concurrent {action}")));
     }
 }
 
@@ -3337,6 +3337,20 @@ fn row_locks_conflict_as_in_postgres() {
         }
         run(&mut me, "ROLLBACK");
     }
+}
+
+#[test]
+fn a_locking_read_reports_the_delete_that_it_waited_for() {
+    let db = fresh();
+    let (mut reader, mut writer) = accounts(&db);
+    run(&mut reader, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT * FROM account; SAVEPOINT s");
+    run(&mut writer, "BEGIN; DELETE FROM account WHERE id = 1");
+    let done = waits(&mut reader, "SELECT * FROM account WHERE id = 1 FOR SHARE", || {
+        run(&mut writer, "COMMIT");
+    });
+    assert_eq!(done, Err("40001 could not serialize access due to concurrent delete".to_string()));
+    assert_eq!(rows(&mut reader, "ROLLBACK TO s; SELECT count(*) FROM account"), "2");
+    assert_eq!(rows(&mut reader, "ROLLBACK; SELECT count(*) FROM account"), "1");
 }
 
 #[test]

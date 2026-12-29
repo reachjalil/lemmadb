@@ -103,6 +103,26 @@ def related(server):
         a.rows("COMMIT")
 
 
+def changed_rows(server):
+    """A locking read can find the old row, the new one, no row or a serialization failure."""
+    with closing(server.connect()) as writer, closing(server.connect()) as reader:
+        writer.rows("CREATE TABLE jobs (id int PRIMARY KEY, v int)")
+        changes = ("DELETE FROM jobs", "DELETE FROM jobs; INSERT INTO jobs VALUES (1, 5)",
+                   "UPDATE jobs SET id = 2", "UPDATE jobs SET v = 5")
+        for level in ("READ COMMITTED", "REPEATABLE READ"):
+            for change in changes:
+                writer.rows("DELETE FROM jobs; INSERT INTO jobs VALUES (1, 0)")
+                reader.rows(f"BEGIN ISOLATION LEVEL {level}; SELECT * FROM jobs")
+                writer.rows(change)
+                for mode in ("KEY SHARE", "SHARE", "NO KEY UPDATE", "UPDATE"):
+                    for wait in ("", "NOWAIT", "SKIP LOCKED"):
+                        reader.rows("SAVEPOINT before_lock")
+                        sql = f"SELECT * FROM jobs WHERE id = 1 FOR {mode} {wait}"
+                        yield (level, change, mode, wait), result(reader.ask(sql)[0])
+                        reader.rows("ROLLBACK TO before_lock; RELEASE before_lock")
+                reader.rows("ROLLBACK")
+
+
 def recover(server):
     workers, rounds = 4, 12
     start = Barrier(workers)
@@ -179,6 +199,7 @@ def check(server):
         results = dict(pairs(server))
         results.update(release(server))
         results.update(related(server))
+        results.update(changed_rows(server))
         recover(server)
         lost_reply(server)
         print(f"{server.name} recovered 48 concurrent commits and a later write. The transfer was atomic.")
