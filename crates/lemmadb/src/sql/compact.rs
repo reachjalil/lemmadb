@@ -64,18 +64,28 @@ pub fn compact(store: &Store, limits: &Limits) -> Result<bool, Error> {
     let mut turn = store.enter()?;
     let is_alone = turn.try_alone(limits, &mut None)?;
     if is_alone {
+        let mut numbers = std::collections::HashMap::new();
         turn.shorten(|db| {
             let xid = db.begin(false);
-            rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
+            rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner), &mut numbers)
         })?;
+        turn.renumber(&numbers);
     }
     Ok(is_alone)
 }
 
 /// Another engine with all that the catalog names for this transaction, made from its own log. The transaction
 /// is undone, so the old engine is as it was. It goes on if there is no room for the new log.
-fn rebuild(old: &mut Db, xid: u64, kept: &mut Kept) -> Result<Db, Error> {
-    let new = copy(old, xid, kept).and_then(|(log, rows, tables)| read_back(old, xid, log, rows, &tables));
+fn rebuild(
+    old: &mut Db,
+    xid: u64,
+    kept: &mut Kept,
+    numbers: &mut std::collections::HashMap<usize, usize>,
+) -> Result<Db, Error> {
+    let new = copy(old, xid, kept).and_then(|(log, rows, tables)| {
+        numbers.extend(tables.iter().map(|table| (table.from, table.to)));
+        read_back(old, xid, log, rows, &tables)
+    });
     old.abort(xid);
     if let Ok(new) = &new {
         // The new catalog has the numbers of the new engine, and the counters where they stand.
@@ -242,14 +252,16 @@ pub fn drop_index(
                 turn.finish()?;
                 return Ok(None);
             }
+            let mut numbers = std::collections::HashMap::new();
             turn.shorten(|db| {
                 let xid = db.begin(false);
                 if !rows.iter().all(|id| db.delete(xid, SCHEMA, *id) == Outcome::Done) {
                     db.abort(xid);
                     return Err(internal("the catalog can't be changed"));
                 }
-                rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner))
+                rebuild(db, xid, &mut store.kept.lock().unwrap_or_else(PoisonError::into_inner), &mut numbers)
             })?;
+            turn.renumber(&numbers);
             Ok(Some(notices))
         }
         nothing => {

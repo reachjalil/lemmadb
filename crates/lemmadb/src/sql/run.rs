@@ -18,6 +18,7 @@ use super::subquery::{Queries, Stage, Sub};
 use super::system::{self, Listing};
 use super::types::{Style, Type};
 use crate::store::{Limits, Store, Turn};
+use crate::tables::Mode;
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::rowlock::RowMode;
 use lemmadb_core::lemma_core::{Db, Outcome};
@@ -77,7 +78,9 @@ pub struct Transaction {
     /// The counters that it has moved to a new table, each with the one before. That one moves along.
     pub moved: Vec<(Counter, Counter)>,
     /// Whether it has claimed a table, so that nobody can drop that before it ends
-    claims: bool,
+    pub claims: bool,
+    /// A private transaction, a session between snapshots, or no locks for a standalone read.
+    pub locks_as: Option<u64>,
     /// Where the log ended when it took the snapshot that it keeps, or `u64::MAX` if it keeps none
     pub sees: u64,
     /// Whether it has changed a definition
@@ -102,6 +105,7 @@ impl Transaction {
             new_enums: HashSet::new(),
             moved,
             claims: false,
+            locks_as: None,
             sees,
             defines: false,
             listing: None,
@@ -118,7 +122,8 @@ impl Transaction {
     /// Begins one in the engine.
     pub fn begin(turn: &mut Turn, repeatable: bool) -> Transaction {
         let sees = if repeatable { turn.end() } else { u64::MAX };
-        Transaction { sees, ..Transaction::new(turn.begin(repeatable), repeatable) }
+        let xid = turn.begin(repeatable);
+        Transaction { sees, locks_as: Some(xid), ..Transaction::new(xid, repeatable) }
     }
 
     pub fn view(&self) -> (u64, u64) {
@@ -504,6 +509,22 @@ impl<'a> Work<'a> {
             }
             return Ok(table);
         }
+        loop {
+            let table = self.read_table(name)?;
+            if self.transaction.locks_as.is_none() || table.sequence.is_some() {
+                return Ok(table);
+            }
+            let mut waited = self.lock_number(&table, Mode::Read, false)?;
+            for child in &table.children {
+                waited |= self.lock_number(child, Mode::Read, false)?;
+            }
+            if !waited {
+                return Ok(table);
+            }
+        }
+    }
+
+    fn read_table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         let sought = self.sought(name);
         self.turn.read_definition(self.transaction.view());
         let last = self.transaction.definitions(&self.turn);
@@ -570,7 +591,13 @@ impl<'a> Work<'a> {
     /// Serialize definitions with changes to their catalog dependencies.
     pub fn guard_objects(&mut self) -> Result<(), Error> {
         self.transaction.claims = true;
-        while self.turn.claim(self.transaction.xid, super::catalog::SCHEMA, true, &self.limits, &mut self.since)? {}
+        while self.turn.claim(
+            self.transaction.xid,
+            super::catalog::SCHEMA,
+            Mode::Close,
+            &self.limits,
+            &mut self.since,
+        )? {}
         self.since = None;
         if self.turn.changed_after(self.transaction.sees) {
             return Err(failure(Outcome::Conflict));
@@ -581,6 +608,11 @@ impl<'a> Work<'a> {
     /// The rows of the catalog for the table with this name, once this transaction may write to it, or if it
     /// `closes` the table, once nobody else does. That holds until it ends. There are none without such a table.
     pub fn claim(&mut self, name: &str, closes: bool) -> Result<Vec<(u64, Row)>, Error> {
+        self.claim_mode(name, if closes { Mode::Close } else { Mode::WRITE })
+    }
+
+    pub fn claim_mode(&mut self, name: &str, mode: Mode) -> Result<Vec<(u64, Row)>, Error> {
+        let closes = mode == Mode::Close;
         loop {
             let rows = self.defined(name)?;
             let Some((_, first)) = rows.first() else { return Ok(rows) };
@@ -588,8 +620,10 @@ impl<'a> Work<'a> {
             let (xid, number) = (self.transaction.xid, number_at(first, 3));
             self.transaction.claims = true;
             // The engine omits NULL keys. Hold writers out through commit while SQL checks these keys.
-            let guard_nulls = !closes && self.kept().read(&rows)?.indexes.iter().any(|index| index.nulls_equal);
-            let has_waited = self.turn.claim(xid, number, closes || guard_nulls, &self.limits, &mut self.since)?;
+            let guard_nulls =
+                mode == Mode::WRITE && self.kept().read(&rows)?.indexes.iter().any(|index| index.nulls_equal);
+            let wanted = if guard_nulls { Mode::Close } else { mode };
+            let has_waited = self.turn.claim(xid, number, wanted, &self.limits, &mut self.since)?;
             self.since = None;
             // After a wait, the name can belong to another table or to none.
             if !has_waited {
@@ -600,6 +634,82 @@ impl<'a> Work<'a> {
                     }
                 }
                 return Ok(rows);
+            }
+        }
+    }
+
+    /// Returns true after a wait. The caller then looks up the name again.
+    fn lock_number(&mut self, table: &Table, mode: Mode, nowait: bool) -> Result<bool, Error> {
+        let xid = self.transaction.locks_as.expect("a table lock needs an owner");
+        self.transaction.claims = true;
+        if nowait {
+            if !self.turn.try_claim(xid, table.number, mode) {
+                return Err(Error::new("55P03", format!("could not obtain lock on relation \"{}\"", table.name)));
+            }
+            return Ok(false);
+        }
+        let waited = self.turn.claim(xid, table.number, mode, &self.limits, &mut self.since)?;
+        self.since = None;
+        Ok(waited)
+    }
+
+    fn lock_tables(&mut self, names: &[(Name, bool)], mode: Mode, nowait: bool) -> Result<Answer, Error> {
+        let mut todo: Vec<_> = names.iter().rev().cloned().collect();
+        let mut expanded = HashSet::new();
+        while let Some((name, only)) = todo.pop() {
+            if self.known.temporary.find(&name).is_some() {
+                continue;
+            }
+            let table = self.lock_one(&name, only, mode, nowait)?;
+            if let Some(mut select) = table.view.clone()
+                && expanded.insert(table.number)
+            {
+                let start = todo.len();
+                select.each(&mut |part| {
+                    if let ast::Part::Source(ast::Source { from: ast::From::Table(source), .. }) = part
+                        && source.is_in("public")
+                    {
+                        todo.push((source.clone(), false));
+                    }
+                });
+                todo[start..].reverse();
+            }
+        }
+        self.tagged("LOCK TABLE")
+    }
+
+    fn lock_one(&mut self, name: &Name, only: bool, mode: Mode, nowait: bool) -> Result<Arc<Table>, Error> {
+        let sought = self.sought(name);
+        let wrong = |kind: &str| {
+            Error::new("42809", format!("cannot lock relation \"{}\"", name.text))
+                .detail(format!("This operation is not supported for {kind}."))
+        };
+        loop {
+            let rows = self.defined(sought)?;
+            if rows.is_empty() {
+                if super::catalog::row_named(self.turn.view(), self.transaction.xid, sought).is_some() {
+                    return Err(wrong("indexes"));
+                }
+                return Err(super::define::unplaced(no_relation(name)));
+            }
+            let table = self.kept().read(&rows)?;
+            self.settle(false)?;
+            if table.sequence.is_some() || table.materialized {
+                return Err(wrong(if table.materialized { "materialized views" } else { "sequences" }));
+            }
+            if self.lock_number(&table, mode, nowait)? {
+                continue;
+            }
+            if only {
+                return Ok(table);
+            }
+            let table = self.with_children(table, false)?;
+            let mut waited = false;
+            for child in &table.children {
+                waited |= self.lock_number(child, mode, nowait)?;
+            }
+            if !waited {
+                return Ok(table);
             }
         }
     }
@@ -1226,6 +1336,9 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
             Ready::Other(Statement::Drop(drop)) if drop.what == "schema" => self.drop_schema(drop),
             Ready::Other(Statement::Drop(drop)) => self.drop_relations(drop),
+            Ready::Other(Statement::Lock(names, mode, nowait)) => {
+                self.lock_tables(names, Mode::Lock(*mode as u8), *nowait)
+            }
             Ready::Other(Statement::Truncate(names, restarts, cascades, only)) => {
                 self.truncate(names, *restarts, *cascades, only)
             }

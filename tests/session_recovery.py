@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Check table locks between SQL clients, then restart with committed and unfinished transactions.
+
+usage: session_recovery.py [--program PATH] [--bin FOLDER]
+
+Use fresh databases with normal disk synchronization. A process crash leaves the operating system running.
+The separate power tests cover loss of unflushed writes.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Barrier
+
+from servers import LemmaDB, Postgres, lemmadb_program
+
+MODES = ("ACCESS SHARE", "ROW SHARE", "ROW EXCLUSIVE", "SHARE UPDATE EXCLUSIVE",
+         "SHARE", "SHARE ROW EXCLUSIVE", "EXCLUSIVE", "ACCESS EXCLUSIVE")
+
+
+def result(answer):
+    if answer.error:
+        return answer.outcome, answer.error["M"]
+    return answer.tag, answer.rows
+
+
+def pairs(server):
+    """Each direction matters, including which statement asked first."""
+    locks = [f"LOCK TABLE account IN {mode} MODE NOWAIT" for mode in MODES]
+    actions = ["SELECT * FROM account", "SELECT * FROM account FOR UPDATE",
+               "INSERT INTO account VALUES (2, 0)", "UPDATE account SET balance = 1", "DELETE FROM account"]
+    with closing(server.connect()) as first, closing(server.connect()) as second:
+        second.rows("SET lock_timeout = '50ms'")
+        for held in locks + actions:
+            first.rows("BEGIN")
+            first.rows(held)
+            for wanted in locks + (actions if held in locks else []):
+                second.rows("BEGIN")
+                answer, = second.ask(wanted)
+                yield (held, wanted), result(answer)
+                second.rows("ROLLBACK")
+            first.rows("ROLLBACK")
+
+
+def release(server):
+    """A savepoint releases the upgrade. The earlier read survives it and a log rewrite."""
+    with closing(server.connect()) as a, closing(server.connect()) as b:
+        a.rows("PREPARE read_account AS SELECT * FROM account")
+        a.rows("BEGIN; EXECUTE read_account")
+        b.rows("VACUUM")
+        b.rows("BEGIN")
+        yield "read before vacuum", result(b.ask("LOCK account NOWAIT")[0])
+        b.rows("ROLLBACK")
+        a.rows("SAVEPOINT s; LOCK account")
+        b.rows("SET lock_timeout = '50ms'")
+        yield "prepared read timeout", result(b.ask("SELECT * FROM account WHERE id = $1", ["1"])[0])
+        b.rows("SET lock_timeout = '5s'")
+        b.send("UPDATE account SET balance = 4")
+        if b.answered(0.05):
+            raise AssertionError(f"{server.name} let an update past ACCESS EXCLUSIVE")
+        a.rows("ROLLBACK TO s")
+        yield "update after rollback", result(b.answers()[0])
+        b.rows("BEGIN")
+        yield "read before savepoint", result(b.ask("LOCK account NOWAIT")[0])
+        b.rows("ROLLBACK")
+        a.rows("COMMIT")
+        b.rows("BEGIN; LOCK account NOWAIT; COMMIT")
+        a.rows("BEGIN; LOCK account; UPDATE account SET balance = 9")
+        b.send("SELECT * FROM account")
+        if b.answered(0.05):
+            raise AssertionError(f"{server.name} returned a read before commit")
+        a.rows("COMMIT")
+        yield "read after commit", result(b.answers()[0])
+        a.rows("BEGIN; LOCK account")
+        b.send("SELECT * FROM account")
+        if b.answered(0.05):
+            raise AssertionError(f"{server.name} let a read past ACCESS EXCLUSIVE")
+        a.close()
+        yield "read after disconnect", result(b.answers()[0])
+
+
+def related(server):
+    with closing(server.connect()) as a, closing(server.connect()) as b:
+        a.rows("CREATE TABLE events (id int) PARTITION BY RANGE (id)")
+        a.rows("CREATE TABLE early PARTITION OF events FOR VALUES FROM (0) TO (10)")
+        a.rows("CREATE VIEW visible AS SELECT * FROM account")
+        a.rows("CREATE VIEW nested AS SELECT * FROM visible")
+        b.rows("SET lock_timeout = '50ms'")
+        for held, target in [("events", "early"), ("ONLY events", "early"), ("events *", "early"),
+                             ("nested", "account"), ("account, early", "early")]:
+            a.rows(f"BEGIN; LOCK {held}")
+            b.rows("BEGIN")
+            yield (held, target), result(b.ask(f"LOCK {target} IN ACCESS SHARE MODE NOWAIT")[0])
+            b.rows("ROLLBACK")
+            a.rows("ROLLBACK")
+        a.rows("BEGIN; LOCK account IN SHARE MODE; SAVEPOINT s; LOCK account")
+        b.rows("BEGIN")
+        yield "upgraded lock", result(b.ask("LOCK account IN ROW SHARE MODE NOWAIT")[0])
+        b.rows("ROLLBACK")
+        a.rows("ROLLBACK TO s")
+        b.rows("BEGIN; LOCK account IN ROW SHARE MODE NOWAIT")
+        yield "original lock", result(b.ask("LOCK account IN ROW EXCLUSIVE MODE NOWAIT")[0])
+        b.rows("ROLLBACK")
+        a.rows("COMMIT")
+
+
+def recover(server):
+    workers, rounds = 4, 12
+    start = Barrier(workers)
+
+    def pay(worker):
+        with closing(server.connect()) as client:
+            start.wait(timeout=20)
+            for step in range(rounds):
+                entry = worker * rounds + step
+                client.rows("BEGIN")
+                client.rows(f"INSERT INTO ledger VALUES ({entry}, {worker})")
+                client.rows("UPDATE account SET balance = balance + 1 WHERE id = 1")
+                client.rows("SAVEPOINT s; DELETE FROM ledger WHERE id = %d; ROLLBACK TO s" % entry)
+                if client.ask("COMMIT")[0].tag != "COMMIT":
+                    raise AssertionError(f"{server.name} did not acknowledge entry {entry}")
+
+    with closing(server.connect()) as client:
+        client.rows("CREATE TABLE ledger (id int PRIMARY KEY, worker int NOT NULL)")
+        client.rows("CREATE INDEX posted ON ledger (worker) WHERE id > 0")
+        client.rows("UPDATE account SET balance = 0")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(pay, range(workers)))
+
+    expected = [(str(i), str(i // rounds)) for i in range(workers * rounds)]
+    for crash in range(2):
+        with closing(server.connect()) as a, closing(server.connect()) as b, closing(server.connect()) as waiting:
+            a.rows("BEGIN; LOCK account; UPDATE account SET balance = -1")
+            b.rows("BEGIN; DELETE FROM ledger WHERE id = 0; INSERT INTO ledger VALUES (-1, -1)")
+            waiting.send("UPDATE account SET balance = -2")
+            if waiting.answered(0.05):
+                raise AssertionError(f"{server.name} did not block the third session")
+            server.kill()
+        server.start()
+        with closing(server.connect()) as fresh:
+            fresh.rows("BEGIN; LOCK account, ledger NOWAIT")
+            actual = fresh.rows("SELECT * FROM ledger ORDER BY id")
+            balance = fresh.rows("SELECT balance FROM account WHERE id = 1")
+            if actual != expected or balance != [(str(len(expected)),)]:
+                raise AssertionError(f"{server.name} after restart {crash + 1}: {balance}, {actual}")
+            for worker in range(workers):
+                rows = fresh.rows(f"SELECT * FROM ledger WHERE worker = {worker} AND id > 0 ORDER BY id")
+                if rows != [row for row in expected if row[1] == str(worker) and int(row[0]) > 0]:
+                    raise AssertionError(f"{server.name} returned wrong entries for worker {worker}")
+            fresh.rows("COMMIT")
+            if crash:
+                break
+            # The next crash must also recover a write made after the previous restart.
+            fresh.rows(f"BEGIN; INSERT INTO ledger VALUES ({len(expected)}, 0); "
+                       "UPDATE account SET balance = balance + 1; COMMIT")
+            expected.append((str(len(expected)), "0"))
+
+
+def lost_reply(server):
+    """Either outcome is legal if a client sent COMMIT and never read the reply."""
+    with closing(server.connect()) as writer:
+        writer.rows("CREATE TABLE debit(id int PRIMARY KEY); CREATE TABLE credit(id int PRIMARY KEY)")
+        writer.rows("BEGIN; INSERT INTO debit VALUES (1); INSERT INTO credit VALUES (1)")
+        writer.send("COMMIT")
+        server.kill()
+    server.start()
+    with closing(server.connect()) as fresh:
+        debit = fresh.rows("SELECT id FROM debit")
+        credit = fresh.rows("SELECT id FROM credit")
+        if debit != credit or debit not in ([], [("1",)]):
+            raise AssertionError(f"{server.name} split a transfer after losing the reply: {debit}, {credit}")
+
+
+def check(server):
+    with server:
+        with closing(server.connect()) as setup:
+            # Leave a gap in table numbers before VACUUM.
+            setup.rows("CREATE TABLE unused(id int); CREATE TABLE account(id int PRIMARY KEY, balance int); "
+                       "DROP TABLE unused; INSERT INTO account VALUES (1, 0)")
+        results = dict(pairs(server))
+        results.update(release(server))
+        results.update(related(server))
+        recover(server)
+        lost_reply(server)
+        print(f"{server.name} recovered 48 concurrent commits and a later write. The transfer was atomic.")
+        return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--program")
+    parser.add_argument("--bin")
+    args = parser.parse_args()
+    program = lemmadb_program(args.program)
+    reference = check(Postgres(args.bin, quick=False))
+    actual = check(LemmaDB(program))
+    differences = [f"{case}: PostgreSQL {expected}, LemmaDB {actual.get(case)}"
+                   for case, expected in reference.items() if actual.get(case) != expected]
+    if differences:
+        raise SystemExit("\n".join(differences))
+    print(f"All {len(reference)} session results match, including all 64 pairs of table lock modes")
+
+
+if __name__ == "__main__":
+    main()

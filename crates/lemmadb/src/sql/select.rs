@@ -420,7 +420,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         {
             return Err(Error::unsupported(format!("{clause} here")).at(name.at));
         }
-        if work.claim(work.sought(name), false)?.is_empty() {
+        if work.claim_mode(work.sought(name), crate::tables::Mode::Lock(2))?.is_empty() {
             work.table(name)?;
             return Err(Error::unsupported(format!("{clause} on this relation")).at(name.at));
         }

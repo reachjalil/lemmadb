@@ -2223,6 +2223,40 @@ fn a_session_notices_each_change_of_a_definition() {
 }
 
 #[test]
+fn table_locks_detect_a_deadlock_across_a_row_and_a_session_read() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    run(&mut me, "CREATE TABLE t (id int)");
+    run(&mut me, "BEGIN; SELECT * FROM t");
+    run(&mut other, "BEGIN; UPDATE account SET balance = 2 WHERE id = 1");
+    let done = waits(&mut other, "LOCK t", || {
+        assert_eq!(error(&mut me, "UPDATE account SET balance = 1 WHERE id = 1"), "40P01 deadlock detected");
+    });
+    assert_eq!(done, Ok("LOCK TABLE".to_string()));
+    run(&mut other, "COMMIT");
+    run(&mut me, "ROLLBACK; BEGIN; LOCK t NOWAIT; COMMIT");
+}
+
+#[test]
+fn an_upgrade_cannot_pass_a_conflicting_holder_later_in_the_queue() {
+    let db = fresh();
+    let (mut me, mut other) = accounts(&db);
+    let mut third = db.connect();
+    run(&mut me, "BEGIN; LOCK account IN SHARE MODE");
+    run(&mut other, "BEGIN");
+    let done = waits(&mut other, "LOCK account IN ROW EXCLUSIVE MODE", || {
+        run(&mut third, "BEGIN; LOCK account IN ROW SHARE MODE NOWAIT");
+        run(&mut me, "SAVEPOINT s");
+        let busy = "55P03 could not obtain lock on relation \"account\"";
+        assert_eq!(error(&mut me, "LOCK account IN EXCLUSIVE MODE NOWAIT"), busy);
+        run(&mut me, "ROLLBACK TO s");
+        run(&mut third, "COMMIT");
+        run(&mut me, "LOCK account IN EXCLUSIVE MODE NOWAIT; COMMIT");
+    });
+    assert_eq!(done, Ok("LOCK TABLE".to_string()));
+}
+
+#[test]
 fn a_circle_of_waits_can_go_through_a_table() {
     let db = fresh();
     let (mut me, mut other) = accounts(&db);

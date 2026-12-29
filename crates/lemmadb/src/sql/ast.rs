@@ -8,6 +8,20 @@ use super::types::{Math, Type};
 pub use lemmadb_core::lemma_core::rowlock::RowMode;
 use std::iter;
 
+/// Table lock numbers follow PostgreSQL and lemma_lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TableLock {
+    AccessShare = 1,
+    RowShare,
+    RowExclusive,
+    ShareUpdateExclusive,
+    Share,
+    ShareRowExclusive,
+    Exclusive,
+    AccessExclusive,
+}
+
 /// A name, folded to lower case unless it was quoted, and its byte offset in the text
 #[derive(Clone, Debug)]
 pub struct Name {
@@ -93,6 +107,8 @@ pub enum Statement {
     CreateExtension(bool),
     /// Whether to restart identity columns and cascade to referencing tables
     Truncate(Vec<Name>, bool, bool, Vec<usize>),
+    /// Each table and whether ONLY was specified, the mode and NOWAIT.
+    Lock(Vec<(Name, bool)>, TableLock, bool),
     Insert(Insert),
     Update(Update),
     Delete(Delete),

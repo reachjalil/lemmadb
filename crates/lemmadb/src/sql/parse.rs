@@ -101,7 +101,7 @@ impl Binary {
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
 const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
-    declare|discard|do|fetch|grant|import foreign schema|listen|load|lock|merge|move|notify|\
+    declare|discard|do|fetch|grant|import foreign schema|listen|load|merge|move|notify|\
     reassign|refresh|reindex|revoke|security label|table|unlisten";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
@@ -570,7 +570,7 @@ impl Parser<'_> {
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
             vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|\
-            alter database|truncate|reindex index|alter type",
+            alter database|lock|truncate|reindex index|alter type",
         );
         match first {
             Some("with") => {
@@ -654,6 +654,7 @@ impl Parser<'_> {
             }
             Some("alter table" | "alter index" | "alter sequence" | "alter view") => self.alter(),
             Some("alter database") => self.alter_database(),
+            Some("lock") => self.lock_tables(),
             Some("truncate") => self.truncate(),
             Some("set") => self.set(),
             Some("reset" | "show") => self.reset_or_show(),
@@ -1506,6 +1507,59 @@ impl Parser<'_> {
         let name = self.table()?;
         self.eat("*");
         Ok(name)
+    }
+
+    fn lock_tables(&mut self) -> Parsed<Statement> {
+        self.expect("lock")?;
+        self.eat("table");
+        let names = self.list(|parser| {
+            let only = parser.eat("only");
+            let enclosed = only && parser.eat("(");
+            let name = parser.table()?;
+            if enclosed {
+                parser.expect(")")?;
+            }
+            if !only {
+                parser.eat("*");
+            }
+            Ok((name, only))
+        })?;
+        let mode = if self.eat("in") {
+            let mode = self.table_mode()?;
+            self.expect("mode")?;
+            mode
+        } else {
+            TableLock::AccessExclusive
+        };
+        Ok(Statement::Lock(names, mode, self.eat("nowait")))
+    }
+
+    fn table_mode(&mut self) -> Parsed<TableLock> {
+        use TableLock::*;
+        if self.eat("access") {
+            if self.eat("share") {
+                return Ok(AccessShare);
+            }
+            self.expect("exclusive")?;
+            Ok(AccessExclusive)
+        } else if self.eat("row") {
+            if self.eat("share") {
+                return Ok(RowShare);
+            }
+            self.expect("exclusive")?;
+            Ok(RowExclusive)
+        } else if self.eat("share") {
+            if self.begins("update exclusive")? {
+                Ok(ShareUpdateExclusive)
+            } else if self.begins("row exclusive")? {
+                Ok(ShareRowExclusive)
+            } else {
+                Ok(Share)
+            }
+        } else {
+            self.expect("exclusive")?;
+            Ok(Exclusive)
+        }
     }
 
     fn truncate(&mut self) -> Parsed<Statement> {

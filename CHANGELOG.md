@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- `LOCK TABLE` accepts all eight modes, `ONLY` and `NOWAIT`. A rollback
+  to a savepoint releases locks and upgrades acquired after it. The Rust
+  interface adds `Statement::Lock`.
 - A prepared `CASE` now uses its `ELSE` branch when a NULL parameter
   makes the comparison unknown.
 

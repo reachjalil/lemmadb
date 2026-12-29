@@ -148,9 +148,9 @@
       "area": "locks",
       "label": "tested",
       "says": "The same table locks conflict as in PostgreSQL.",
-      "means": "All 64 pairs of the eight modes were tried on a PostgreSQL 18 server; the engine itself asks for only two of the modes, and there is no LOCK TABLE.",
+      "means": "Two SQL clients try all 64 pairs of LOCK TABLE modes against PostgreSQL 19 and LemmaDB. The test also compares conflicts with reads, row locks and writes in both orders.",
       "theorems": [],
-      "tests": ["host", "agree-parts", "postgres-locks"]
+      "tests": ["host", "agree-parts", "postgres-locks", "tests/session_recovery.py", "tests/sql/table_locks.sql"]
     },
     {
       "id": "deadlock",

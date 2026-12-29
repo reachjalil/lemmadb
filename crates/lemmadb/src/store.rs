@@ -47,7 +47,7 @@
 use crate::Error;
 use crate::log::{BEFORE_COMMIT, Log, MOST};
 use crate::sql::{Kept, half_an_index};
-use crate::tables::{Lock, Tables};
+use crate::tables::{Lock, Mode, Tables};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
 use lemmadb_core::lemma_wal;
@@ -911,16 +911,33 @@ impl Turn<'_> {
         &mut self,
         xid: u64,
         table: usize,
-        closes: bool,
+        mode: Mode,
         limits: &Limits,
         since: &mut Option<Instant>,
     ) -> Result<bool, Error> {
-        self.tables().claim(xid, table, closes);
+        self.tables().claim(xid, table, mode);
         let is_late = self.tables().waits(xid);
         if is_late {
             self.give_way(xid, limits, since)?;
         }
         Ok(is_late)
+    }
+
+    pub fn try_claim(&self, xid: u64, table: usize, mode: Mode) -> bool {
+        self.tables().try_claim(xid, table, mode)
+    }
+
+    pub fn release_reads(&self, session: u64) {
+        let wanted = self.tables().end(!session);
+        self.tell_freed(wanted);
+    }
+
+    pub fn renumber(&self, numbers: &std::collections::HashMap<usize, usize>) {
+        self.tables().renumber(numbers);
+    }
+
+    pub fn excludes_readers(&self) -> bool {
+        self.tables().excludes_readers()
     }
 
     /// Whether the engine can add an index to a table that this transaction has closed

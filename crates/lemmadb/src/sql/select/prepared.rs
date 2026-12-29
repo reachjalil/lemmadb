@@ -165,7 +165,8 @@ impl Cache {
     }
 
     pub fn bind<'q>(&self, work: &mut Work, statement: &'q Statement) -> Result<Ready<'q>, Error> {
-        if !work.known.temporary.is_empty() {
+        // Binding also takes each table lock that can outlive this statement.
+        if work.transaction.locks_as.is_some() || !work.known.temporary.is_empty() {
             return work.bind(statement);
         }
         let Some(defined) = work.transaction.definitions(&work.turn) else { return work.bind(statement) };

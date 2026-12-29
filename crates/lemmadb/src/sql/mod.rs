@@ -136,6 +136,8 @@ pub struct Connection {
     locks: u64,
     /// Whether the session has ever asked for one
     has_locks: bool,
+    /// A READ COMMITTED transaction keeps its read locks between shared snapshots.
+    has_reads: bool,
     /// The tables that it has looked up
     known: Known,
     committed_temp: temporary::Temporary,
@@ -237,6 +239,7 @@ impl Connection {
             savepoints: Savepoints::default(),
             locks: 0,
             has_locks: false,
+            has_reads: false,
             before: Arc::default(),
             limits: Limits::default(),
             statements: HashMap::new(),
@@ -609,6 +612,9 @@ impl Connection {
                 }
                 tagged(tag, None)
             }
+            Statement::Lock(..) if is_alone => {
+                return Err(Error::new("25P01", "LOCK TABLE can only be used in transaction blocks"));
+            }
             Statement::Vacuum(_) | Statement::DiscardAll if !is_alone => {
                 let what = if *statement == Statement::DiscardAll { "DISCARD ALL" } else { "VACUUM" };
                 return Err(Error::new("25001", format!("{what} cannot run inside a transaction block")));
@@ -798,7 +804,16 @@ impl Connection {
         }
     }
 
+    fn release_reads(&mut self) -> Result<(), Error> {
+        if self.has_reads {
+            self.store.enter()?.release_reads(self.login.session);
+            self.has_reads = false;
+        }
+        Ok(())
+    }
+
     fn commit(&mut self) -> Result<(), Error> {
+        self.release_reads()?;
         self.leave();
         let Some(transaction) = self.transaction.take() else {
             self.unlock(0)?;
@@ -854,6 +869,7 @@ impl Connection {
 
     /// Ends the transaction without its changes. An error says that the disk doesn't have the numbers that it has taken.
     fn rollback(&mut self) -> Result<(), Error> {
+        self.release_reads()?;
         self.known.temporary = self.committed_temp.clone();
         if self.state != State::Idle {
             self.settings = self.settings.back_to(&self.before);
@@ -883,12 +899,20 @@ impl Connection {
         self.has_begun = true;
         let shares = only_reads(statement);
         if shares && !is_whole {
-            // Only the snapshot needs the engine alone, and not the read behind it.
             self.take_snapshot()?;
         }
         let mut turn = if shares { store.look()? } else { store.enter()? };
-        let is_lent = shares && self.transaction.is_none();
-        let transaction = if is_lent { Transaction::new(turn.reader(), false) } else { self.take(&mut turn)? };
+        // A single read finishes before another session can take the engine to request
+        // an exclusive lock. If somebody already asked, it needs its own place in line.
+        let is_lent = shares && self.transaction.is_none() && self.savepoints.is_empty() && !turn.excludes_readers();
+        if shares && !is_lent && self.transaction.is_none() {
+            turn.leave_others()?;
+        }
+        let mut transaction = if is_lent { Transaction::new(turn.reader(), false) } else { self.take(&mut turn)? };
+        if is_lent && !is_whole {
+            self.has_reads = true;
+            transaction.locks_as = Some(!self.login.session);
+        }
         if shares && !is_lent {
             // If a mistake in LemmaDB breaks off this read, the session still knows what it has to roll back.
             self.transaction = Some(transaction.clone());
@@ -915,9 +939,10 @@ impl Connection {
         }
         turn.pass(&self.limits, &mut None)?;
         let repeatable = matches!(self.isolation, Isolation::RepeatableRead | Isolation::Serializable);
-        let transaction = Transaction::begin(turn, repeatable);
-        if self.has_locks {
+        let mut transaction = Transaction::begin(turn, repeatable);
+        if self.has_locks || self.has_reads {
             turn.joins(self.login.session, transaction.xid);
+            transaction.claims = std::mem::take(&mut self.has_reads);
         }
         self.savepoints.begin(&transaction, turn);
         Ok(transaction)

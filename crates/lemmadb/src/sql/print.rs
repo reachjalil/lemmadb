@@ -219,6 +219,21 @@ impl Display for Statement {
             Statement::CreateExtension(lenient) => {
                 write!(out, "CREATE EXTENSION {}plpgsql", when(*lenient, "IF NOT EXISTS "))
             }
+            Statement::Lock(names, mode, nowait) => {
+                let tables: Vec<_> =
+                    names.iter().map(|(name, only)| format!("{}{name}", when(*only, "ONLY "))).collect();
+                let mode = match mode {
+                    TableLock::AccessShare => "ACCESS SHARE",
+                    TableLock::RowShare => "ROW SHARE",
+                    TableLock::RowExclusive => "ROW EXCLUSIVE",
+                    TableLock::ShareUpdateExclusive => "SHARE UPDATE EXCLUSIVE",
+                    TableLock::Share => "SHARE",
+                    TableLock::ShareRowExclusive => "SHARE ROW EXCLUSIVE",
+                    TableLock::Exclusive => "EXCLUSIVE",
+                    TableLock::AccessExclusive => "ACCESS EXCLUSIVE",
+                };
+                write!(out, "LOCK TABLE {} IN {mode} MODE{}", list(&tables), when(*nowait, " NOWAIT"))
+            }
             Statement::Truncate(names, restarts, cascades, only) => {
                 let names: Vec<_> = names
                     .iter()

@@ -10,21 +10,53 @@
 //! Advisory locks are here too, since a circle can go through one of those as well.
 
 use crate::Error;
-use lemmadb_core::lemma_lock::deadlock;
+use lemmadb_core::lemma_lock::{conflicts, deadlock};
 
 /// How many advisory locks there can be. Each one is looked for among all of them.
 const MOST_LOCKS: usize = 10_000;
 
-/// A transaction that writes to a table, or closes it for the others that do
+/// Ordinary reads can still see the old definition across a schema change. An explicit
+/// ACCESS EXCLUSIVE lock, unlike a schema change, has to exclude those reads too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Read,
+    Close,
+    Lock(u8),
+}
+
+impl Mode {
+    pub const WRITE: Self = Self::Lock(3);
+
+    fn number(self) -> u8 {
+        match self {
+            Self::Read => 1,
+            Self::Close => 8,
+            Self::Lock(mode) => mode,
+        }
+    }
+
+    fn conflicts(self, other: Self) -> bool {
+        !matches!((self, other), (Self::Read, Self::Close) | (Self::Close, Self::Read))
+            && conflicts(self.number(), other.number())
+    }
+}
+
+/// One table lock, granted or waiting
 #[derive(Clone, Copy)]
 struct Claim {
     xid: u64,
     table: usize,
-    closes: bool,
+    mode: Mode,
     /// Whether it may go on, or still waits for others
     holds: bool,
     /// How many claims there were before it
     number: u64,
+}
+
+impl Claim {
+    fn blocks(&self, other: &Claim) -> bool {
+        self.table == other.table && self.xid != other.xid && self.mode.conflicts(other.mode)
+    }
 }
 
 /// An advisory lock, which is only a number. A session has it or waits for it.
@@ -64,19 +96,39 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// Says that a transaction writes to a table, or closes it for the others. It may go on once `waits` is false.
-    pub fn claim(&mut self, xid: u64, table: usize, closes: bool) {
-        let is_own = |claim: &Claim| claim.xid == xid && claim.table == table;
-        if self.claims.iter().any(|claim| is_own(claim) && (claim.closes || !closes)) {
+    /// Requests a mode until transaction end or rollback to an earlier savepoint.
+    pub fn claim(&mut self, xid: u64, table: usize, mode: Mode) {
+        let own = |claim: &Claim| claim.xid == xid && claim.table == table && claim.holds;
+        if self.claims.iter().any(|claim| own(claim) && claim.mode == mode) {
             return;
         }
-        // Those who wait to close a table that this one writes to wait for its end in any case. So it goes first.
-        let writes = self.claims.iter().any(is_own);
-        let next = self.claims.iter().position(|claim| writes && claim.table == table && claim.closes);
-        let claim = Claim { xid, table, closes, holds: false, number: self.count };
-        self.claims.insert(next.unwrap_or(self.claims.len()), claim);
+        // An upgrade goes before the first waiter blocked by a mode we already hold.
+        // Granted locks still count even when they stand later in the queue.
+        let next = self.claims.iter().position(|waiter| {
+            waiter.table == table
+                && !waiter.holds
+                && self.claims.iter().any(|claim| own(claim) && claim.mode.conflicts(waiter.mode))
+        });
+        let at = next.unwrap_or(self.claims.len());
+        self.claims.insert(at, Claim { xid, table, mode, holds: false, number: self.count });
         self.count += 1;
-        self.let_in();
+        let holds = self.before(at).next().is_none();
+        self.claims[at].holds = holds;
+    }
+
+    /// NOWAIT never leaves a request in the queue.
+    pub fn try_claim(&mut self, xid: u64, table: usize, mode: Mode) -> bool {
+        let place = self.count;
+        self.claim(xid, table, mode);
+        if !self.waits(xid) {
+            return true;
+        }
+        self.claims.retain(|claim| claim.number < place);
+        false
+    }
+
+    pub fn excludes_readers(&self) -> bool {
+        self.claims.iter().any(|claim| claim.mode == Mode::Lock(8))
     }
 
     /// How many claims there have been, which is a place for `go_back`
@@ -158,6 +210,17 @@ impl Tables {
     /// Says which transaction a session has now. Whoever waits for one of its locks waits for that one.
     pub fn begin(&mut self, session: u64, xid: u64) {
         self.locks.iter_mut().filter(|lock| lock.session == session).for_each(|lock| lock.who = xid);
+        self.claims.iter_mut().filter(|claim| claim.xid == !session).for_each(|claim| claim.xid = xid);
+    }
+
+    /// After a shorter log replaces the old one, any reads between snapshots follow
+    /// the new table numbers. A dropped table no longer has a number to lock.
+    pub fn renumber(&mut self, numbers: &std::collections::HashMap<usize, usize>) {
+        self.claims.retain_mut(|claim| {
+            let Some(number) = numbers.get(&claim.table) else { return false };
+            claim.table = *number;
+            true
+        });
     }
 
     /// Forgets a transaction that has ended, and says whether somebody can go on now.
@@ -170,7 +233,7 @@ impl Tables {
     /// Gives up what a transaction has claimed since there were `count` claims, and says whether somebody can go on now.
     pub fn go_back(&mut self, xid: u64, count: u64) -> bool {
         for claim in self.claims.iter().filter(|claim| claim.xid == xid && claim.number >= count) {
-            if !self.left.contains(&(xid, claim.table)) {
+            if matches!(claim.mode, Mode::WRITE | Mode::Close) && !self.left.contains(&(xid, claim.table)) {
                 self.left.push((xid, claim.table));
             }
         }
@@ -190,17 +253,19 @@ impl Tables {
         deadlock(&self.all_waits(), xid)
     }
 
-    /// Lets one writer go before those who still wait to close its table, and gives `false` if that can't help.
-    ///
-    /// A new writer waits behind them, or a busy table would never get closed. But if one of them waits for this
-    /// writer in turn, through others, it goes first after all, as in PostgreSQL.
+    /// A cycle through the queue can be broken if a waiter can go ahead right now.
     pub fn let_pass(&mut self) -> bool {
         let waits = self.all_waits();
         for at in 0..self.claims.len() {
-            let Claim { xid, table, closes, .. } = self.claims[at];
-            let is_waiting = |other: &Claim| other.table == table && other.closes && !other.holds;
-            let first = self.claims[..at].iter().position(is_waiting);
-            if let Some(first) = first.filter(|_| !closes && deadlock(&waits, xid)) {
+            let claim = self.claims[at];
+            if claim.holds || !deadlock(&waits, claim.xid) {
+                continue;
+            }
+            let blocks = |other: &Claim| claim.blocks(other);
+            if self.claims.iter().any(|other| other.holds && blocks(other)) {
+                continue;
+            }
+            if let Some(first) = self.claims[..at].iter().position(blocks) {
                 self.claims[first..=at].rotate_right(1);
                 self.let_in();
                 return true;
@@ -209,11 +274,13 @@ impl Tables {
         false
     }
 
-    /// Those before the claim at this place that it can't go with: whoever closes the table, and all if it does so itself
+    /// Conflicting holders and earlier waiters, excluding the transaction's own locks.
     fn before(&self, at: usize) -> impl Iterator<Item = u64> {
-        let Claim { xid, table, closes, .. } = self.claims[at];
-        let is_in_the_way = move |other: &&Claim| other.table == table && other.xid != xid && (other.closes || closes);
-        self.claims[..at].iter().filter(is_in_the_way).map(|other| other.xid)
+        let claim = self.claims[at];
+        self.claims
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, other)| ((i < at || other.holds) && other.blocks(&claim)).then_some(other.xid))
     }
 
     /// Lets everybody go on who has nobody in the way any more, and says whether there was one.
@@ -244,8 +311,8 @@ impl Tables {
 mod tests {
     use super::*;
 
-    const WRITES: bool = false;
-    const CLOSES: bool = true;
+    const WRITES: Mode = Mode::WRITE;
+    const CLOSES: Mode = Mode::Close;
 
     /// The transactions that wait, of the first nine
     fn waiting(tables: &Tables) -> Vec<u64> {

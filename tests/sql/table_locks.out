@@ -1,0 +1,68 @@
+CREATE TABLE desk(id int PRIMARY KEY);
+CREATE TABLE room(id int PRIMARY KEY);
+LOCK TABLE desk;
+ERROR:  25P01: LOCK TABLE can only be used in transaction blocks
+BEGIN;
+LOCK desk IN ACCESS SHARE MODE;
+LOCK TABLE ONLY desk, room * IN ROW SHARE MODE NOWAIT;
+LOCK desk IN ROW EXCLUSIVE MODE;
+SAVEPOINT before_upgrade;
+LOCK desk IN SHARE UPDATE EXCLUSIVE MODE;
+LOCK desk IN SHARE MODE;
+LOCK desk IN SHARE ROW EXCLUSIVE MODE;
+LOCK desk IN EXCLUSIVE MODE;
+LOCK TABLE desk;
+ROLLBACK TO before_upgrade;
+LOCK TABLE desk IN ACCESS EXCLUSIVE MODE NOWAIT;
+COMMIT;
+BEGIN READ ONLY;
+LOCK desk IN ACCESS SHARE MODE;
+LOCK desk IN ROW SHARE MODE;
+LOCK desk IN ROW EXCLUSIVE MODE;
+ROLLBACK;
+BEGIN;
+LOCK TABLE missing;
+ERROR:  42P01: relation "missing" does not exist
+ROLLBACK;
+CREATE SEQUENCE tick;
+BEGIN;
+LOCK tick;
+ERROR:  42809: cannot lock relation "tick"
+DETAIL:  This operation is not supported for sequences.
+ROLLBACK;
+BEGIN;
+LOCK ONLY (desk) IN ROW SHARE MODE;
+LOCK public.desk_pkey;
+ERROR:  42809: cannot lock relation "desk_pkey"
+DETAIL:  This operation is not supported for indexes.
+ROLLBACK;
+BEGIN;
+LOCK ONLY desk *;
+ERROR:  42601: syntax error at or near "*"
+LINE 1: LOCK ONLY desk *;
+                       ^
+ROLLBACK;
+BEGIN;
+LOCK desk IN SHARE UPDATE MODE;
+ERROR:  42601: syntax error at or near "MODE"
+LINE 1: LOCK desk IN SHARE UPDATE MODE;
+                                  ^
+ROLLBACK;
+BEGIN;
+LOCK desk IN ROW MODE;
+ERROR:  42601: syntax error at or near "MODE"
+LINE 1: LOCK desk IN ROW MODE;
+                         ^
+ROLLBACK;
+BEGIN;
+LOCK desk IN READ MODE;
+ERROR:  42601: syntax error at or near "READ"
+LINE 1: LOCK desk IN READ MODE;
+                     ^
+ROLLBACK;
+CREATE MATERIALIZED VIEW roster AS SELECT * FROM desk;
+BEGIN;
+LOCK roster;
+ERROR:  42809: cannot lock relation "roster"
+DETAIL:  This operation is not supported for materialized views.
+ROLLBACK;

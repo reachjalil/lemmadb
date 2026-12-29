@@ -517,7 +517,29 @@ COMMIT;
 
 `SET TRANSACTION READ ONLY` says the same about a transaction that is open, and `SET default_transaction_read_only = on` about every transaction of the session that isn't begun with `READ WRITE`. That guards against mistakes, and makes nothing faster. `DEFERRABLE` can stand there too. A serializable reader can use its first snapshot immediately because a concurrent serializable writer must validate its snapshot at commit.
 
-`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. A transaction under `READ COMMITTED` that has only read so far is never in the way.
+`VACUUM` frees the versions of rows that nobody can see any more, and [writes a shorter log](/docs/architecture#the-log-gets-shorter). LemmaDB does both by itself too, when there is much to gain. While it writes a shorter log everybody waits, for 3 to 5 seconds with a million rows on a laptop. That needs a moment at which no transaction is open, so new ones wait for a second at most, until the others have ended. If somebody is idle in a transaction for longer, the log stays as it is and grows, and `VACUUM` says so. To prevent that, let each session `SET idle_in_transaction_session_timeout = '1min'`. That ends a session that has been idle in a transaction for a minute. An ordinary read under `READ COMMITTED` can keep a table lock between statements without keeping its snapshot. An explicit lock, a savepoint or a wait for an exclusive lock can keep a transaction open.
+
+## Table locks
+
+Use `LOCK TABLE` inside a transaction. This example lets other sessions read the table
+while you check it, and returns error `55P03` immediately if a writer already holds it.
+
+```sql run
+BEGIN;
+LOCK TABLE city IN SHARE MODE NOWAIT;
+SELECT count(*) FROM city;
+COMMIT;
+```
+
+Without `NOWAIT` the statement waits, subject to `lock_timeout`. Without a mode it
+takes `ACCESS EXCLUSIVE`, which blocks even a plain `SELECT`. All eight PostgreSQL
+modes are available. You can name several tables in order. Locking a view also locks
+the tables it reads. Locking a partitioned table includes its partitions unless you
+write `ONLY` before its name.
+
+Commit or rollback releases the locks. Rolling back to a savepoint gives up locks and
+upgrades taken since that point. Ordinary schema changes still allow readers to see
+the previous definition. Use an explicit lock if readers must wait too.
 
 ## Row locks
 
@@ -1072,7 +1094,6 @@ Each of these is refused by name:
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city JOIN country ON city.country = country.code FOR UPDATE` | Lock rows of [one table](#row-locks) at a time |
-| `LOCK TABLE city` | `SELECT pg_advisory_xact_lock(1)`, at the beginning of each transaction that needs the table for itself. This [lock](#advisory-locks) lasts until the transaction ends, and only stops those that ask for the same number |
 | `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
 | `SELECT ctid FROM city` | The primary key. `tableoid`, `xmin` and their like are missing too |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
