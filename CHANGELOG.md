@@ -14,7 +14,8 @@ of those before it, from 0.1.0 on.
 
 Before trying these features, keep a backup if you need to return to 0.3.0.
 That release refuses to open a database with a range partition and refuses
-to read a table with an index on `lower(column)`.
+to read a table with an index on `lower(column)`. Builds that only understand
+`WHERE n > 0` cannot read indexes that use other comparisons.
 
 - System schemas keep the owner `postgres` when a different user connects.
   The role catalogs distinguish that owner, the login and `pg_database_owner`.
@@ -28,8 +29,9 @@ to read a table with an index on `lower(column)`.
   and a `schema` field on error `Names`.
 
 - Equality searches can use a nonunique index on `lower(name)`, a partial index
-  with `WHERE n > 0` or a hash index on text or integers. Each stores
+  with one integer comparison or a hash index on text or integers. Each stores
   one extra field per row. The Rust `CreateIndex` structure has a new `key` field.
+  `IndexKey::Partial` replaces the unreleased `IndexKey::Above` and records the operator.
 
 - Nonunique B-tree indexes can store extra columns with `INCLUDE`. The Rust `CreateIndex`
   structure exposes those columns in `include`.

@@ -435,7 +435,8 @@ pub enum IndexKey<C> {
     Direct,
     Lower,
     Hash,
-    Above(C, i64),
+    /// A comparison between an integer column and a constant.
+    Partial(C, Binary, i64),
 }
 
 #[derive(Clone, Debug, PartialEq)]

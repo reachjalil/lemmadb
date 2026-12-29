@@ -333,7 +333,7 @@ impl Draft {
         self.fills.remove(at);
         self.table.checks.retain_mut(|check| !uses(&mut check.expr, &name));
         self.table.indexes.retain_mut(|index| {
-            if let IndexKey::Above(test, _) = &mut index.key {
+            if let IndexKey::Partial(test, ..) = &mut index.key {
                 if *test == at {
                     return false;
                 }
@@ -964,10 +964,10 @@ impl Work<'_> {
             IndexKey::Direct => IndexKey::Direct,
             IndexKey::Lower => IndexKey::Lower,
             IndexKey::Hash => IndexKey::Hash,
-            IndexKey::Above(column, n) => {
+            IndexKey::Partial(column, op, n) => {
                 let missing =
                     || Error::new("42703", format!("column \"{}\" does not exist", column.text)).at(column.at);
-                IndexKey::Above(old.column(&column.text).ok_or_else(missing)?, *n)
+                IndexKey::Partial(old.column(&column.text).ok_or_else(missing)?, *op, *n)
             }
         };
         let mut draft = Draft::of(&old);

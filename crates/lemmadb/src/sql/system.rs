@@ -1006,7 +1006,16 @@ impl Listed {
 
     fn index_filter(&self, part: &Part) -> Option<String> {
         match self.table.indexes[part.at].key {
-            IndexKey::Above(at, n) => Some(format!("({} > {n})", self.names(&[at]))),
+            IndexKey::Partial(at, op, n) => {
+                let bound = if i32::try_from(n).is_err() {
+                    format!("'{n}'::bigint")
+                } else if n < 0 {
+                    format!("'{n}'::integer")
+                } else {
+                    n.to_string()
+                };
+                Some(format!("({} {} {bound})", self.names(&[at]), op.written().0))
+            }
             _ => None,
         }
     }

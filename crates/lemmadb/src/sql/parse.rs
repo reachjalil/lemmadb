@@ -1347,11 +1347,16 @@ impl Parser<'_> {
         self.without("nulls not distinct")?;
         self.fill_factor()?;
         let wrapped = self.is("where (");
-        if self.is("where") && key == IndexKey::Direct && self.is_sign(2 + usize::from(wrapped), ">") {
+        if self.is("where")
+            && key == IndexKey::Direct
+            && let Some(&(sign, op, _)) = OPERATORS
+                .iter()
+                .find(|(sign, _, priority)| *priority == COMPARE && self.is_sign(2 + usize::from(wrapped), sign))
+        {
             self.next += 1 + usize::from(wrapped);
             let column = self.name()?;
-            self.expect(">")?;
-            key = IndexKey::Above(column, self.long()?);
+            self.expect(sign)?;
+            key = IndexKey::Partial(column, op, self.index_bound()?);
             if wrapped {
                 self.expect(")")?;
             }
@@ -1370,6 +1375,28 @@ impl Parser<'_> {
             include,
             descending: direction.unwrap_or_default(),
         })
+    }
+
+    /// pg_dump quotes negative integers and constants outside the integer range.
+    fn index_bound(&mut self) -> Parsed<i64> {
+        if self.word(0).kind != Kind::Text {
+            return self.long();
+        }
+        let literal = self.string_literal()?;
+        self.expect("::")?;
+        let kind = if self.eat("integer") {
+            Type::Int4
+        } else {
+            self.expect("bigint")?;
+            Type::Int8
+        };
+        let crate::Value::Int(value) = kind.parse(&literal)? else {
+            return Err(self.unexpected());
+        };
+        if kind == Type::Int8 && i32::try_from(value).is_ok() {
+            return self.refuse("an explicit bigint cast on a small index bound");
+        }
+        Ok(value)
     }
 
     fn partition_value(&mut self) -> Parsed<i64> {

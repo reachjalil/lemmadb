@@ -883,7 +883,7 @@ pub fn size(value: &Value) -> usize {
 }
 
 /// Whether the engine's answer to a comparison, which is 0 for less, 1 for equal and 2 for greater, is what was asked
-fn holds(how: Binary, order: u8) -> bool {
+pub(super) fn holds(how: Binary, order: u8) -> bool {
     match how {
         Binary::Equal => order == 1,
         Binary::NotEqual => order != 1,

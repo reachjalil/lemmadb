@@ -337,7 +337,7 @@ impl Table {
                         IndexKey::Direct => IndexKey::Direct,
                         IndexKey::Lower => IndexKey::Lower,
                         IndexKey::Hash => IndexKey::Hash,
-                        IndexKey::Above(column, n) => IndexKey::Above(place(&column).ok_or_else(wrong)?, n),
+                        IndexKey::Partial(column, op, n) => IndexKey::Partial(place(&column).ok_or_else(wrong)?, op, n),
                     };
                     (made.columns, made.unique, made.descending, count, key)
                 }
@@ -440,7 +440,7 @@ impl Table {
                     IndexKey::Direct => IndexKey::Direct,
                     IndexKey::Lower => IndexKey::Lower,
                     IndexKey::Hash => IndexKey::Hash,
-                    IndexKey::Above(at, n) => IndexKey::Above(self.columns[at].name.clone(), n),
+                    IndexKey::Partial(at, op, n) => IndexKey::Partial(self.columns[at].name.clone(), op, n),
                 };
                 let index = CreateIndex {
                     key,

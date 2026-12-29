@@ -3509,6 +3509,29 @@ fn materialized_results_survive_source_changes_and_compaction() {
 }
 
 #[test]
+fn partial_indexes_recheck_the_exact_comparison_after_recovery() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE stock(id int, units int)");
+    run(&mut me, "INSERT INTO stock VALUES (1,NULL),(1,-1),(1,0),(1,1)");
+    let cases = [(">", "1"), (">=", "0\n1"), ("=", "0"), ("<>", "-1\n1"), ("<", "-1"), ("<=", "-1\n0")];
+    for (i, (op, _)) in cases.iter().enumerate() {
+        run(&mut me, &format!("CREATE INDEX i{i} ON stock(id) WHERE units {op} 0"));
+    }
+    run(&mut me, "VACUUM");
+    let reopened = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut me = reopened.connect();
+    for (i, (op, expected)) in cases.iter().enumerate() {
+        let query = format!("SELECT units FROM stock WHERE id=1 AND units {op} 0");
+        let plan = rows(&mut me, &format!("EXPLAIN {query}"));
+        assert!(plan.contains(&format!("Index Scan using i{i} ")), "{plan}");
+        assert_eq!(&rows(&mut me, &format!("{query} ORDER BY units")), expected);
+    }
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM stock WHERE id=1"), "4");
+    assert_eq!(rows(&mut me, "SELECT units FROM stock WHERE id=1 AND units >= -1 ORDER BY units"), "-1\n0\n1");
+}
+
+#[test]
 fn computed_index_scans_follow_snapshots_and_rebuilds() {
     let db = fresh();
     let mut a = db.connect();

@@ -8,7 +8,7 @@ use super::run::{Row, Work};
 use super::sums::hash;
 use super::types::Type;
 use crate::{Error, Value};
-use lemmadb_core::lemma_row::{copy_row, copy_value};
+use lemmadb_core::lemma_row::{compare, copy_row, copy_value};
 
 fn bucket(value: &Value) -> Value {
     let code = match value {
@@ -42,7 +42,7 @@ impl Table {
             let text = self.columns[at].kind == Type::Text;
             let ok = match index.key {
                 IndexKey::Lower => text,
-                IndexKey::Above(test, _) => integer(test) && (integer(at) || text),
+                IndexKey::Partial(test, ..) => integer(test) && (integer(at) || text),
                 IndexKey::Hash => text || integer(at),
                 IndexKey::Direct => unreachable!(),
             };
@@ -67,8 +67,14 @@ impl Table {
                     Value::Text(bytes) => Value::Text(bytes.to_ascii_lowercase()),
                     _ => Value::Null,
                 },
-                IndexKey::Above(at, bound) if matches!(row[at], Value::Int(n) if n > bound) => copy_value(value),
-                IndexKey::Above(..) => Value::Null,
+                IndexKey::Partial(at, op, bound) => {
+                    let test = &row[at];
+                    if matches!(test, Value::Int(_)) && super::eval::holds(op, compare(test, &Value::Int(bound))) {
+                        copy_value(value)
+                    } else {
+                        Value::Null
+                    }
+                }
                 IndexKey::Hash => bucket(value),
                 IndexKey::Direct => unreachable!(),
             };
@@ -87,9 +93,8 @@ impl Table {
 impl Index {
     /// An equality lookup. A partial key is safe only if this query also requires its predicate.
     pub(super) fn lookup(&self, exps: &[Exp], work: &Work) -> Option<Value> {
-        if let IndexKey::Above(at, bound) = self.key {
-            let required =
-                Exp::Call(Op::Compare(Binary::Greater), vec![Exp::Column(at), Exp::value(Value::Int(bound))]);
+        if let IndexKey::Partial(at, op, bound) = self.key {
+            let required = Exp::Call(Op::Compare(op), vec![Exp::Column(at), Exp::value(Value::Int(bound))]);
             if !exps.contains(&required) {
                 return None;
             }

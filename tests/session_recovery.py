@@ -121,7 +121,7 @@ def recover(server):
 
     with closing(server.connect()) as client:
         client.rows("CREATE TABLE ledger (id int PRIMARY KEY, worker int NOT NULL)")
-        client.rows("CREATE INDEX posted ON ledger (worker) WHERE id > 0")
+        client.rows("CREATE INDEX posted ON ledger (worker) WHERE id >= 0")
         client.rows("UPDATE account SET balance = 0")
     with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(pay, range(workers)))
@@ -143,8 +143,8 @@ def recover(server):
             if actual != expected or balance != [(str(len(expected)),)]:
                 raise AssertionError(f"{server.name} after restart {crash + 1}: {balance}, {actual}")
             for worker in range(workers):
-                rows = fresh.rows(f"SELECT * FROM ledger WHERE worker = {worker} AND id > 0 ORDER BY id")
-                if rows != [row for row in expected if row[1] == str(worker) and int(row[0]) > 0]:
+                rows = fresh.rows(f"SELECT * FROM ledger WHERE worker = {worker} AND id >= 0 ORDER BY id")
+                if rows != [row for row in expected if row[1] == str(worker)]:
                     raise AssertionError(f"{server.name} returned wrong entries for worker {worker}")
             fresh.rows("COMMIT")
             if crash:

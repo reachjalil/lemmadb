@@ -1,0 +1,119 @@
+CREATE TABLE stock(id int PRIMARY KEY, label text, units int);
+INSERT INTO stock VALUES (1,'lot',NULL),(2,'lot',-1),(3,'lot',0),(4,'lot',1);
+CREATE INDEX positive ON stock(label) WHERE units > 0;
+CREATE INDEX available ON stock(label) WHERE units >= 0;
+CREATE INDEX empty_lot ON stock(label) WHERE units = 0;
+CREATE INDEX nonzero ON stock(label) WHERE units != 0;
+CREATE INDEX debt ON stock(label) WHERE units < 0;
+CREATE INDEX depleted ON stock(label) WHERE (units <= 0);
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename='stock' ORDER BY indexname;
+ indexname  |                                   indexdef                                    
+------------+-------------------------------------------------------------------------------
+ available  | CREATE INDEX available ON public.stock USING btree (label) WHERE (units >= 0)
+ debt       | CREATE INDEX debt ON public.stock USING btree (label) WHERE (units < 0)
+ depleted   | CREATE INDEX depleted ON public.stock USING btree (label) WHERE (units <= 0)
+ empty_lot  | CREATE INDEX empty_lot ON public.stock USING btree (label) WHERE (units = 0)
+ nonzero    | CREATE INDEX nonzero ON public.stock USING btree (label) WHERE (units <> 0)
+ positive   | CREATE INDEX positive ON public.stock USING btree (label) WHERE (units > 0)
+ stock_pkey | CREATE UNIQUE INDEX stock_pkey ON public.stock USING btree (id)
+(7 rows)
+
+SELECT id FROM stock WHERE label='lot' AND units > 0 ORDER BY id;
+ id 
+----
+  4
+(1 row)
+
+SELECT id FROM stock WHERE label='lot' AND units >= 0 ORDER BY id;
+ id 
+----
+  3
+  4
+(2 rows)
+
+SELECT id FROM stock WHERE label='lot' AND units = 0 ORDER BY id;
+ id 
+----
+  3
+(1 row)
+
+SELECT id FROM stock WHERE label='lot' AND units <> 0 ORDER BY id;
+ id 
+----
+  2
+  4
+(2 rows)
+
+SELECT id FROM stock WHERE label='lot' AND units < 0 ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM stock WHERE label='lot' AND units <= 0 ORDER BY id;
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT id FROM stock WHERE label='lot' ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+(4 rows)
+
+BEGIN;
+UPDATE stock SET units = 0 WHERE id = 1;
+UPDATE stock SET units = NULL WHERE id = 3;
+SELECT id FROM stock WHERE label='lot' AND units >= 0 ORDER BY id;
+ id 
+----
+  1
+  4
+(2 rows)
+
+ROLLBACK;
+ALTER TABLE stock RENAME COLUMN units TO qty;
+REINDEX INDEX available;
+SELECT pg_get_indexdef('available'::regclass);
+                               pg_get_indexdef                               
+-----------------------------------------------------------------------------
+ CREATE INDEX available ON public.stock USING btree (label) WHERE (qty >= 0)
+(1 row)
+
+SELECT id FROM stock WHERE label='lot' AND qty >= 0 ORDER BY id;
+ id 
+----
+  3
+  4
+(2 rows)
+
+ALTER TABLE stock DROP COLUMN qty;
+SELECT indexname FROM pg_indexes WHERE tablename='stock' ORDER BY indexname;
+ indexname  
+------------
+ stock_pkey
+(1 row)
+
+CREATE TABLE allocation (code text, budget bigint);
+CREATE INDEX negative ON allocation(code) WHERE budget <= -1;
+CREATE INDEX minimum ON allocation(code) WHERE budget >= -9223372036854775808;
+CREATE INDEX maximum ON allocation(code) WHERE budget < 9223372036854775807;
+CREATE INDEX edge ON allocation(code) WHERE budget <> -2147483648;
+CREATE INDEX restored ON allocation(code) WHERE (budget >= '-2'::integer);
+CREATE INDEX restored_big ON allocation(code) WHERE (budget < '2147483648'::bigint);
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename='allocation' ORDER BY indexname;
+  indexname   |                                                   indexdef                                                    
+--------------+---------------------------------------------------------------------------------------------------------------
+ edge         | CREATE INDEX edge ON public.allocation USING btree (code) WHERE (budget <> '-2147483648'::integer)
+ maximum      | CREATE INDEX maximum ON public.allocation USING btree (code) WHERE (budget < '9223372036854775807'::bigint)
+ minimum      | CREATE INDEX minimum ON public.allocation USING btree (code) WHERE (budget >= '-9223372036854775808'::bigint)
+ negative     | CREATE INDEX negative ON public.allocation USING btree (code) WHERE (budget <= '-1'::integer)
+ restored     | CREATE INDEX restored ON public.allocation USING btree (code) WHERE (budget >= '-2'::integer)
+ restored_big | CREATE INDEX restored_big ON public.allocation USING btree (code) WHERE (budget < '2147483648'::bigint)
+(6 rows)
+

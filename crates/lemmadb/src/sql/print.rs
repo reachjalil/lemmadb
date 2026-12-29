@@ -491,7 +491,9 @@ impl Display for CreateIndex {
             IndexKey::Direct => write!(out, " ({})", list(&keys))?,
             IndexKey::Lower => write!(out, " (lower({}))", self.columns[0])?,
             IndexKey::Hash => write!(out, " USING hash ({})", self.columns[0])?,
-            IndexKey::Above(column, n) => write!(out, " ({}) WHERE {column} > {n}", self.columns[0])?,
+            IndexKey::Partial(column, op, n) => {
+                write!(out, " ({}) WHERE {column} {} {n}", self.columns[0], op.written().0)?
+            }
         }
         if !self.include.is_empty() {
             write!(out, " INCLUDE ({})", list(&self.include))?;

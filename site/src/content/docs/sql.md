@@ -32,7 +32,8 @@ The same restrictions on column types apply to both parts of the index.
 
 Three more forms support equality searches on one nonunique key. Use `lower(name) = 'lima'`
 on a text column for a case-insensitive lookup of ASCII letters. To use the partial index below,
-include the same condition in the query, as in `id = 2 AND people > 0`. A hash index on `name`
+include the same condition in the query, as in `id = 2 AND people > 0`. The condition can compare
+one integer column with an integer constant using `=`, `<>`, `<`, `<=`, `>` or `>=`. A hash index on `name`
 finds the bucket for `name = 'Lima'` in a tree and rechecks the original values to rule out collisions.
 
 Partial and hash indexes accept an integer or `text` key. Each of these three forms stores one
