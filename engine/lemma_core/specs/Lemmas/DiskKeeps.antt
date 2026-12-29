@@ -317,3 +317,10 @@ was_there {now} before all found it =
     let ran = only_calls before all in
     let (n, same) = from_first now.db (now.sure ++ found) it in
     subst (λ start. Once start ran) (sym same) (cut_was_there n ran omega)
+
+-- A reply for an earlier snapshot can use any later confirmation in this run.
+pub rows_by_length : (then now later : Moment) → Later new then → (since : Later then now) → OneRun since
+    → length then.db.log ≤ length now.sure → Later now later → Has then.db later.db
+rows_by_length then now later before since one long after =
+    acknowledged_rows now later (later_on before since) after then.db (always_fine before).reach
+      (by_length then now before since one long)

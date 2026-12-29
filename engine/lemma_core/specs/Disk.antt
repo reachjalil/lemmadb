@@ -1,7 +1,7 @@
 -- What the program around the engine does with the log, and what a crash leaves of it: a small model of one file.
 --
--- The model is ours. The Rust that writes the file and flushes it, in crates/lemmadb/src/store.rs and log.rs, is
--- tested, and nothing here proves that it does what the model does. Taken as given is what a flush is for: the disk
+-- Lemmas/Batch.antt connects the decisions in lemma_wal to this model. We test the Rust that supplies the bytes,
+-- performs the calls and reports their results in crates/lemmadb/src/store.rs and log.rs. We assume that the disk
 -- keeps what a flush has confirmed, also if the power goes in the middle of a later write, beside these bytes or of the
 -- same bytes in the same place.
 --

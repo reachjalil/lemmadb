@@ -1,0 +1,123 @@
+-- The decisions in lemma_wal, from the first write to a reply. The host reports completed calls faithfully.
+-- A batch can span many writes. Only bytes in the captured log count, even when another session commits meanwhile.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lemma_core.specs.Disk use
+    Calls, Flushes, Later, Moment, Writes, and_step, failed, file, flushed, new, written
+from Rattle.lemma_core.specs.Lemmas.DiskKeeps use Has, OneRun, rows_by_length
+from Rattle.lemma_core.specs.Sound use Call, renews
+from Rattle.lemma_core.types use Db
+from Rattle.lemma_wal.specs use confirmed, io_step, may_reply
+from native.Bool use eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff
+from native.List use
+    drop, drop_of_length-le, length, length-append, length-drop, length-take_of_le, take, take_of_length-le
+from std.Bool use false, true
+from std.List use [], append-nil, ◌++◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One piece of the batch, with the calls in any order. An error puts the attempt in state 3.
+pub data Attempt (start : Moment) (n : ℕ) : ℕ → Moment → Type 0 where
+  ready : Attempt start n 0 start
+  wrote : {s : ℕ} {now : Moment} → Attempt start n s now → Attempt start n (io_step s 0) (written n now)
+  synced : {s : ℕ} {now : Moment} → Attempt start n s now → Attempt start n (io_step s 1) (flushed n now)
+  error : {s : ℕ} {now : Moment} → Attempt start n s now → Attempt start n 3 (failed now)
+
+initial : {start now : Moment} {n s : ℕ} → Attempt start n s now → s ≡ 0 → now ≡ start
+initial ready _ = refl
+initial (wrote _) is = absurd (grind only is)
+initial (synced _) is = absurd (grind only is)
+initial (error _) is = absurd (grind only is)
+
+waiting : {start now : Moment} {n s : ℕ} → Attempt start n s now → s ≡ 1 → now ≡ written n start
+waiting ready is = absurd (grind only is)
+waiting (wrote {s} trace) is = ap (written _) (initial trace (grind only (is, eqb-eq-true_iff s 0)))
+waiting (synced _) is = absurd (grind only is)
+waiting (error _) is = absurd (grind only is)
+
+-- No other order can return success, even if an extra call follows an error.
+pub stored : {start now : Moment} {n s : ℕ} → Attempt start n s now → s ≡ 2 → now ≡ flushed n (written n start)
+stored ready is = absurd (grind only is)
+stored (wrote _) is = absurd (grind only is)
+stored (synced {s} trace) is = ap (flushed _) (waiting trace (grind only (is, eqb-eq-true_iff s 1)))
+stored (error _) is = absurd (grind only is)
+
+-- The host starts with no pending bytes, counts each completed piece once and sends only bytes it has.
+-- Other sessions can keep changing the database without adding to this count.
+pub data Batch (start : Moment) : ℕ → Moment → Type 0 where
+  begin : start.late ≡ [] → start.works ≡ true → Batch start 0 start
+  call : {bytes : ℕ} {now : Moment} {db : Db} → Batch start bytes now → (c : Call now.db db) → renews c ≡ false
+    → Batch start bytes (record now { db = db })
+  piece : {bytes n s : ℕ} {now next : Moment} → Batch start bytes now → length now.sure + n ≤ length now.db.log
+    → Attempt now n s next → s ≡ 2 → Batch start (bytes + n) next
+
+record Progress (then start : Moment) (bytes : ℕ) (now : Moment) : Type 0 where
+  since : Later then now
+  one : OneRun since
+  stored_bytes : length now.sure ≡ length start.sure + bytes
+  empty : now.late ≡ []
+  works : now.works ≡ true
+
+extend : {then start : Moment} {bytes : ℕ} (now : Moment) (n : ℕ) → Progress then start bytes now
+    → length now.sure + n ≤ length now.db.log → Progress then start (bytes + n) (flushed n (written n now))
+extend now n so_far fits =
+    let tail = drop (length (file now)) now.db.log in
+    let size : length (file now) ≡ length now.sure = ap length
+          (ap (λ l. now.sure ++ l) so_far.empty ∙ append-nil now.sure) in
+    let enough : n ≤ length tail = omega (length-drop (length (file now)) now.db.log) in
+    let got : length (written n now).late ≡ n = length-append now.late (take n tail)
+          ∙ omega (ap length so_far.empty, length-take_of_le n tail enough) in
+    let all : take n (written n now).late ≡ (written n now).late = take_of_length-le _ omega in
+    record {
+      since = and_step (and_step so_far.since (Writes n)) (Flushes n);
+      one = so_far.one;
+      stored_bytes = rw (so_far.works, all)
+          (omega (length-append now.sure (written n now).late, so_far.stored_bytes));
+      empty = rw (so_far.works) (drop_of_length-le (written n now).late {i = n} omega);
+      works = so_far.works;
+    }
+
+progress : {then start now : Moment} {bytes : ℕ} → (since : Later then start) → OneRun since
+    → Batch start bytes now → Progress then start bytes now
+progress since one (begin empty works) =
+    record { since = since; one = one; stored_bytes = omega; empty = empty; works = works }
+progress since one (call batch c same) =
+    let prev = progress since one batch in
+    record { since = and_step prev.since (Calls c same); one = prev.one;
+      stored_bytes = prev.stored_bytes; empty = prev.empty; works = prev.works }
+progress {then} {start} since one (piece {bytes} {n} batch fits trace done) =
+    subst (Progress then start (bytes + n)) (sym (stored trace done)) (extend _ n (progress since one batch) fits)
+
+-- The store uses absolute positions. It must confirm the captured end, even if the engine has grown beyond it.
+pub exact : (durable end bytes published : ℕ) → confirmed durable end bytes ≡ some published
+    → (published ≡ end) × (published ≡ durable + bytes)
+exact durable end bytes published is =
+    let ok = leb-eq-true_iff durable end in
+    let size = eqb-eq-true_iff (end - durable) bytes in
+    (grind only is, grind only (is, ok, size))
+
+-- After a reply, recovery includes that snapshot and the effects of any later whole commits.
+pub reply_keeps_rows : (then start now later : Moment) (base end bytes published : ℕ)
+    → Later new then → (since : Later then start) → OneRun since → Batch start bytes now
+    → confirmed (base + length start.sure) end bytes ≡ some published
+    → may_reply published (base + length then.db.log) ≡ true → Later now later → Has then.db later.db
+reply_keeps_rows then start now later base end bytes published before since one batch receipt allowed after =
+    let done = progress since one batch in
+    let count = (exact (base + length start.sure) end bytes published receipt).1 in
+    let enough = (leb-eq-true_iff (base + length then.db.log) published).0 allowed in
+    rows_by_length then now later before done.since done.one (omega (done.stored_bytes)) after
+
+-- A later commit needs another flush. In particular a session cannot borrow a flush already in flight.
+pub later_waits : (durable end bytes published needed : ℕ) → confirmed durable end bytes ≡ some published
+    → end < needed → may_reply published needed ≡ false
+later_waits durable end bytes published needed receipt later =
+    (leb-eq-false_iff needed published).1 (omega ((exact durable end bytes published receipt).0))
+
+-- The rule admits a real completion. It cannot satisfy safety by refusing every request.
+pub full_batch : (durable bytes : ℕ) → (io_step (io_step 0 0) 1 ≡ 2)
+    × (confirmed durable (durable + bytes) bytes ≡ some (durable + bytes))
+    × (may_reply (durable + bytes) (durable + bytes) ≡ true)
+full_batch durable bytes =
+    let fits = (leb-eq-true_iff durable (durable + bytes)).1 omega in
+    let right = (eqb-eq-true_iff (durable + bytes - durable) bytes).1 omega in
+    (refl, grind only (fits, right), (leb-eq-true_iff _ _).1 omega)
