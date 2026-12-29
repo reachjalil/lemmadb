@@ -236,7 +236,7 @@ pg_available_extensions() 3082
 > SELECT 'plpgsql', '1.0', '$system', 'PL/pgSQL procedural language'
 
 pg_class 1259
-  oid oid, relname name, relnamespace oid, reltype oid, reloftype oid=0, relowner oid=10, relam oid, relfilenode oid,
+  oid oid, relname name, relnamespace oid, reltype oid, reloftype oid=0, relowner oid, relam oid, relfilenode oid,
   reltablespace oid=0, relpages integer=0, reltuples real=-1, relallvisible integer=0, relallfrozen integer=0,
   reltoastrelid oid=0, relhasindex boolean, relisshared boolean=f, relpersistence "char"=p, relkind "char", relnatts
   smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean=f, relhassubclass boolean=f,
@@ -268,7 +268,7 @@ pg_cursors 12082
   with time zone
 
 pg_database 1262
-  oid oid, datname name, datdba oid=10, encoding integer=6, datlocprovider "char"=c, datistemplate boolean,
+  oid oid, datname name, datdba oid, encoding integer=6, datlocprovider "char"=c, datistemplate boolean,
   datallowconn boolean, dathasloginevt boolean=f, datconnlimit integer=-1, datfrozenxid xid=0, datminmxid xid=0,
   dattablespace oid=1663, datcollate text=C, datctype text=C, datlocale text=NULL, daticurules text=NULL,
   datcollversion text=NULL, datacl aclitem[]=NULL
@@ -631,10 +631,9 @@ pg_rewrite 2618
   ev_action pg_node_tree
 
 pg_roles 12000
-  rolname name, rolsuper boolean=f, rolinherit boolean=t, rolcreaterole boolean=f, rolcreatedb boolean=t, rolcanlogin
-  boolean=t, rolreplication boolean=f, rolconnlimit integer=-1, rolpassword text=********, rolvaliduntil timestamp
-  with time zone=NULL, rolbypassrls boolean=f, rolconfig text[]=NULL, oid oid=10
-> SELECT pg_get_userbyid(10)
+  rolname name, rolsuper boolean=f, rolinherit boolean=t, rolcreaterole boolean=f, rolcreatedb boolean, rolcanlogin
+  boolean, rolreplication boolean=f, rolconnlimit integer=-1, rolpassword text=********, rolvaliduntil timestamp
+  with time zone=NULL, rolbypassrls boolean=f, rolconfig text[]=NULL, oid oid
 
 pg_rules 12023
   schemaname name, tablename name, rulename name, definition text
@@ -815,9 +814,8 @@ pg_type 1247
 | 6150 _int4multirange -1 false b A false 0 6179 4451 0 750 751 2400 2401 0 0 3816 i x 0
 
 pg_user 12014
-  usename name, usesysid oid=10, usecreatedb boolean=t, usesuper boolean=f, userepl boolean=f, usebypassrls boolean=f,
+  usename name, usesysid oid, usecreatedb boolean=t, usesuper boolean=f, userepl boolean=f, usebypassrls boolean=f,
   passwd text=********, valuntil timestamp with time zone=NULL, useconfig text[]=NULL
-> SELECT pg_get_userbyid(10)
 
 pg_user_mapping 1418
   oid oid, umuser oid, umserver oid, umoptions text[]

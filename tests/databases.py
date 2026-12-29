@@ -214,6 +214,26 @@ def play_list(stage):
     stage.ask("in", "SELECT datname, encoding, datcollate FROM pg_database WHERE datname = current_database()")
 
 
+def play_schema_owners(stage):
+    """System schemas keep their owner when a second login creates a table."""
+    if stage.server.name == "PostgreSQL":
+        stage.server.connect(database="shop").rows(
+            "CREATE ROLE app_writer LOGIN; GRANT CREATE ON SCHEMA public TO app_writer")
+    stage.sessions["writer"] = stage.server.connect(database="shop", user="app_writer")
+    stage.ask("writer",
+              "SELECT current_user, pg_get_userbyid(10), 'postgres'::regrole::oid",
+              "SELECT nspname, pg_get_userbyid(nspowner) FROM pg_namespace "
+              "WHERE nspname IN ('public','pg_catalog','information_schema') ORDER BY 1",
+              "SELECT rolname, rolcanlogin, pg_get_userbyid(oid) FROM pg_roles "
+              "WHERE rolname IN ('app_writer','postgres','pg_database_owner') ORDER BY 1",
+              "SELECT usename, usesysid = 'app_writer'::regrole FROM pg_user "
+              "WHERE usename IN ('app_writer','postgres') ORDER BY 1",
+              "CREATE TABLE owned (id integer)",
+              "SELECT relname, pg_get_userbyid(relowner) FROM pg_class "
+              "WHERE relname IN ('pg_class','owned') ORDER BY 1")
+    stage.leave("writer")
+
+
 def compare(part, postgres, program):
     """Plays a part on both, shows each difference, and gives whether there was one."""
     stage = Stage(postgres)

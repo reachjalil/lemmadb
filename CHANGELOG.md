@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- System schemas keep the owner `postgres` when a different user connects.
+  The role catalogs distinguish that owner, the login and `pg_database_owner`.
+
 - Tables can distribute rows among range partitions on one integer column.
   The Rust interface adds `CreateTable::range`, `Bounds`, `Statement::CreatePartition`
   and `Statement::AttachPartition`. `Statement::Truncate` now records which names use `ONLY`.

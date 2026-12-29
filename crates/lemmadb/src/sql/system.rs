@@ -93,7 +93,7 @@ const SCHEMAS: [(u32, &str, u32); 4] = [
     (INFORMATION, "information_schema", OWNER),
 ];
 const INFORMATION: u32 = 13000;
-/// The number of the user, whatever name he has. Everything else belongs to him.
+/// System schemas keep the bootstrap owner's identity when another user connects.
 const OWNER: u32 = 10;
 const PUBLIC_OWNER: u32 = 6171;
 /// The numbers of the views in the catalog begin here.
@@ -475,6 +475,22 @@ fn numbered<T: Ord>(mut all: Vec<(u32, T)>) -> HashMap<u32, T> {
     numbered
 }
 
+fn login_oid(login: &Login) -> u32 {
+    match login.user.as_str() {
+        "postgres" => OWNER,
+        "pg_database_owner" => PUBLIC_OWNER,
+        name => wanted(What::Table, name, name),
+    }
+}
+
+/// These are catalog identities. The server still authenticates the login.
+fn roles(login: &Login) -> impl Iterator<Item = (u32, &str)> {
+    let id = login_oid(login);
+    [(OWNER, "postgres"), (PUBLIC_OWNER, "pg_database_owner")]
+        .into_iter()
+        .chain((id != OWNER && id != PUBLIC_OWNER).then_some((id, login.user.as_str())))
+}
+
 /// The rows of `pg_database`. Nobody can connect to a template here.
 fn databases(login: &Login) -> Result<Vec<Row>, Error> {
     let mut all = vec![(1, "template1".to_string()), (4, "template0".to_string())];
@@ -485,7 +501,8 @@ fn databases(login: &Login) -> Result<Vec<Row>, Error> {
     all.sort_unstable();
     let row = |(name, number): (String, u32)| {
         let is_template = number < 5;
-        vec![int(number), text(&name), Value::Flag(is_template), Value::Flag(!is_template)]
+        let owner = if is_template { OWNER } else { login_oid(login) };
+        vec![int(number), text(&name), int(owner), Value::Flag(is_template), Value::Flag(!is_template)]
     };
     Ok(all.into_iter().map(row).collect())
 }
@@ -608,7 +625,14 @@ impl Listing {
             "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
             "pg_depend" => Box::new(parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
-            "pg_class" => Box::new(parts(RELATIONS).map(|(it, part)| it.relation(part))),
+            "pg_roles" => Box::new(roles(login).map(|(oid, name)| {
+                let can_login = oid != PUBLIC_OWNER;
+                vec![text(name), Value::Flag(can_login), Value::Flag(can_login), int(oid)]
+            })),
+            "pg_user" => {
+                Box::new(roles(login).filter(|(id, _)| *id != PUBLIC_OWNER).map(|(id, name)| vec![text(name), int(id)]))
+            }
+            "pg_class" => Box::new(parts(RELATIONS).map(move |(it, part)| it.relation(part, login))),
             "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part, self))),
             "pg_database" => Box::new(databases(login)?.into_iter()),
             "pg_inherits" => Box::new(self.tables.iter().filter_map(|child| {
@@ -738,7 +762,7 @@ impl Listed {
         Some(row)
     }
 
-    fn relation(&self, part: &Part) -> Row {
+    fn relation(&self, part: &Part, login: &Login) -> Row {
         let letter = if self.table.range.is_some() && part.what == What::Table {
             "p"
         } else if self.table.materialized {
@@ -761,6 +785,7 @@ impl Listed {
             text(&part.name),
             int(schema),
             int(ROW_TYPES.get(&part.number).copied().unwrap_or(0)),
+            int(if is_own { OWNER } else { login_oid(login) }),
             int(method),
             int(if is_own || matches!(letter, "v" | "p") { 0 } else { part.number }),
             Value::Flag(is_table && !self.table.indexes.is_empty()),
@@ -1117,7 +1142,9 @@ impl Work<'_> {
                 Some(name.strip_prefix('_').map_or_else(|| name.to_string(), |name| format!("{name}[]")))
             }),
             Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()),
-            Type::Regrole => (number == OWNER).then(|| quoted_name(&self.context.login.user)),
+            Type::Regrole => {
+                roles(&self.context.login).find(|(id, _)| *id == number).map(|(_, name)| quoted_name(name))
+            }
             _ => PROCEDURES.get(&number).map(|name| name.to_string()),
         };
         Ok(found.unwrap_or_else(|| number.to_string()))
@@ -1154,8 +1181,10 @@ impl Work<'_> {
                 self.number_of_relation(&Name::new(name, 0))?.ok_or_else(|| none("42P01", "relation", name))
             }
             (Type::Regnamespace, [name]) => schema(name),
-            (Type::Regrole, [name]) if *name == self.context.login.user => Ok(OWNER),
-            (Type::Regrole, [name]) => Err(none("42704", "role", name)),
+            (Type::Regrole, [name]) => roles(&self.context.login)
+                .find(|(_, role)| role == name)
+                .map(|(id, _)| id)
+                .ok_or_else(|| none("42704", "role", name)),
             (Type::Regproc, [.., name]) => match PROCEDURES.iter().find(|it| it.1 == name) {
                 Some((number, _)) => Ok(*number),
                 None if is_function(name) => Err(Error::unsupported(format!("the number of the function {name}"))),
@@ -1335,13 +1364,12 @@ impl Work<'_> {
         Ok(name.map(|name| Name::known(&name).to_string()))
     }
 
-    /// The name of the user, or of the role that has the schema `public` in every database
+    /// The role that owns an object, as shown by pg_get_userbyid.
     fn role(&self, number: u32) -> String {
-        match number {
-            OWNER => self.context.login.user.clone(),
-            PUBLIC_OWNER => "pg_database_owner".to_string(),
-            _ => format!("unknown (OID={number})"),
-        }
+        roles(&self.context.login)
+            .find(|(id, _)| *id == number)
+            .map(|(_, name)| name.to_string())
+            .unwrap_or_else(|| format!("unknown (OID={number})"))
     }
 
     /// `format_type`. Without a modifier it says `character` for what is `bpchar` with the modifier -1.

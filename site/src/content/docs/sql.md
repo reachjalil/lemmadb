@@ -896,7 +896,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_roles` and `pg_user` have one row, for whoever asks. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists the login and the system owner `postgres`. `pg_roles` also lists `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. User tables still show the current login as their owner. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -921,7 +921,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
 | `pg_table_is_visible`, `pg_type_is_visible`, `pg_collation_is_visible`, `pg_function_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
 | `has_table_privilege`, `has_schema_privilege`, `has_sequence_privilege`, `has_column_privilege`, `has_any_column_privilege` | `has_schema_privilege('public', 'CREATE')` | `t` |
-| `pg_get_userbyid` | `pg_get_userbyid(10) = current_user` | `t` |
+| `pg_get_userbyid` | `pg_get_userbyid(10) = 'postgres'` | `t` |
 | `current_schemas` | `current_schemas(true)` | `{pg_catalog,public}` |
 | `oidvectortypes` | `oidvectortypes('23 25')` | `integer, text` |
 | `pg_encoding_to_char` | `pg_encoding_to_char(6)` | `UTF8` |
