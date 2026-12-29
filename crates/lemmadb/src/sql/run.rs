@@ -18,7 +18,7 @@ use super::subquery::{Queries, Stage, Sub};
 use super::system::{self, Listing};
 use super::types::{Style, Type};
 use crate::store::{Limits, Store, Turn};
-use crate::tables::Mode;
+use crate::tables::{Mode, RowAction};
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::rowlock::RowMode;
 use lemmadb_core::lemma_core::{Db, Outcome};
@@ -1815,7 +1815,7 @@ impl<'a> Work<'a> {
         }
         let xid = self.transaction.xid;
         self.since = None;
-        let mut followed = false;
+        let mut followed = None;
         loop {
             self.limits.check()?;
             match self.turn.db().lock(xid, table.number, id, lock.mode, lock.wait == LockWait::Wait) {
@@ -1826,7 +1826,7 @@ impl<'a> Work<'a> {
                 Outcome::Blocked(holder)
                     if lock.mode == RowMode::KeyShare && self.turn.follows(holder, table.number, id) =>
                 {
-                    followed = true;
+                    followed.get_or_insert_with(|| self.turn.watch_keys(xid));
                     self.wait(holder)?;
                 }
                 Outcome::Blocked(holder) => match lock.wait {
@@ -1841,13 +1841,22 @@ impl<'a> Work<'a> {
             }
         }
         if !self.is_alone && lock.mode == RowMode::Update {
-            self.turn.note_row(xid, table.number, id, false);
+            self.turn.note_row(xid, table.number, id, RowAction::Lock);
+        }
+        if lock.mode == RowMode::KeyShare
+            && self.transaction.repeatable
+            && self.turn.key_changed(table.number, id, self.transaction.sees)
+        {
+            return Err(failure(Outcome::Conflict));
         }
         if !self.waited || self.transaction.repeatable {
             return Ok(Some(row));
         }
         let Some(now) = self.turn.db().get(xid, table.number, id) else { return Ok(None) };
-        if followed && table.keeps_keys(&row, &now) {
+        if let Some(since) = followed
+            && !self.turn.key_changed(table.number, id, since)
+            && table.keeps_keys(&row, &now)
+        {
             return Ok(Some(row));
         }
         Ok(passes(conditions, &now, self)?.then_some(now))

@@ -47,7 +47,7 @@
 use crate::Error;
 use crate::log::{BEFORE_COMMIT, Log, MOST};
 use crate::sql::{Kept, half_an_index};
-use crate::tables::{Lock, Mode, Tables};
+use crate::tables::{Lock, Mode, RowAction, Tables};
 use lemmadb_core::lemma_core::{Db, Outcome};
 use lemmadb_core::lemma_row::Value;
 use lemmadb_core::lemma_wal;
@@ -793,7 +793,11 @@ impl Turn<'_> {
     pub fn begin(&mut self, repeatable: bool) -> u64 {
         let engine = self.engine_mut();
         engine.open += 1;
-        engine.db.begin(repeatable)
+        let xid = engine.db.begin(repeatable);
+        if repeatable {
+            self.watch_keys(xid);
+        }
+        xid
     }
 
     /// Commits, and `finish` then makes it durable. `written` is how many rows the transaction wrote.
@@ -803,6 +807,7 @@ impl Turn<'_> {
         if self.end() > before {
             if outcome == Outcome::Done {
                 self.engine_mut().last_change = self.end();
+                self.tables().committed(xid, self.end());
             }
             self.rests.set(self.end());
         }
@@ -923,8 +928,18 @@ impl Turn<'_> {
         Ok(is_late)
     }
 
-    pub fn note_row(&self, xid: u64, table: usize, id: u64, keeps_key: bool) {
-        self.tables().note_row(xid, table, id, keeps_key);
+    pub fn note_row(&self, xid: u64, table: usize, id: u64, action: RowAction) {
+        self.tables().note_row(xid, table, id, action);
+    }
+
+    pub fn watch_keys(&self, xid: u64) -> u64 {
+        let end = self.end();
+        self.tables().watch(xid, end);
+        end
+    }
+
+    pub fn key_changed(&self, table: usize, id: u64, since: u64) -> bool {
+        self.tables().key_changed(table, id, since)
     }
 
     pub fn follows(&self, holder: u64, table: usize, id: u64) -> bool {

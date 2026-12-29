@@ -81,9 +81,17 @@ impl Lock {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum RowAction {
+    Lock,
+    KeepKey,
+    ChangeKey,
+}
+
 struct First {
     number: u64,
     keeps_key: bool,
+    changed: Option<u64>,
 }
 
 #[derive(Default)]
@@ -98,6 +106,11 @@ pub struct Tables {
     rows: Vec<(u64, u64)>,
     /// For each writer and row, the place and kind of the first update or FOR UPDATE.
     first: HashMap<u64, HashMap<(usize, u64), First>>,
+    /// A key can change and then change back. Keep its last commit position while
+    /// an older snapshot or a waiting key-share reader can still see the old row.
+    watching: HashMap<u64, u64>,
+    changed: HashMap<(usize, u64), u64>,
+    prune_at: usize,
     /// Transactions that have given up a claim before their end, each with the table. The engine lets nobody build an
     /// index on that before they end.
     left: Vec<(u64, usize)>,
@@ -149,12 +162,44 @@ impl Tables {
         self.left.iter().any(|(_, left)| *left == table)
     }
 
-    pub fn note_row(&mut self, xid: u64, table: usize, id: u64, keeps_key: bool) {
-        self.first.entry(xid).or_default().entry((table, id)).or_insert_with(|| {
+    pub fn note_row(&mut self, xid: u64, table: usize, id: u64, action: RowAction) {
+        let first = self.first.entry(xid).or_default().entry((table, id)).or_insert_with(|| {
             let number = self.count;
             self.count += 1;
-            First { number, keeps_key }
+            First { number, keeps_key: action == RowAction::KeepKey, changed: None }
         });
+        if action == RowAction::ChangeKey && first.changed.is_none() {
+            first.changed = Some(self.count);
+            self.count += 1;
+        }
+    }
+
+    pub fn watch(&mut self, xid: u64, end: u64) {
+        self.watching.entry(xid).or_insert(end);
+    }
+
+    pub fn key_changed(&self, table: usize, id: u64, since: u64) -> bool {
+        self.changed.get(&(table, id)).is_some_and(|&end| end > since)
+    }
+
+    pub fn committed(&mut self, xid: u64, end: u64) {
+        if self.watching.is_empty() {
+            return;
+        }
+        let Some(rows) = self.first.get(&xid) else { return };
+        for (&row, first) in rows {
+            if first.changed.is_some() {
+                self.changed.insert(row, end);
+            }
+        }
+        // With overlapping readers there may never be a last one. Reclaim
+        // entries when the map doubles, without scanning it on every commit.
+        if self.changed.len() >= self.prune_at.max(64) {
+            if let Some(&oldest) = self.watching.values().min() {
+                self.changed.retain(|_, at| *at > oldest);
+            }
+            self.prune_at = 2 * self.changed.len();
+        }
     }
 
     /// A key-share lock can pass a non-key update of the visible row. It must then
@@ -249,6 +294,10 @@ impl Tables {
     pub fn end(&mut self, xid: u64) -> bool {
         self.locks.iter_mut().filter(|lock| lock.who == xid).for_each(|lock| lock.who = !lock.session);
         self.first.remove(&xid);
+        if self.watching.remove(&xid).is_some() && self.watching.is_empty() {
+            self.changed = HashMap::new();
+            self.prune_at = 0;
+        }
         self.left.retain(|(other, _)| *other != xid);
         self.free(xid, 0)
     }
@@ -256,7 +305,10 @@ impl Tables {
     /// Gives up what a transaction has claimed since there were `count` claims, and says whether somebody can go on now.
     pub fn go_back(&mut self, xid: u64, count: u64) -> bool {
         if let Some(rows) = self.first.get_mut(&xid) {
-            rows.retain(|_, first| first.number < count);
+            rows.retain(|_, first| {
+                first.changed = first.changed.filter(|&at| at < count);
+                first.number < count
+            });
         }
         for claim in self.claims.iter().filter(|claim| claim.xid == xid && claim.number >= count) {
             if matches!(claim.mode, Mode::WRITE | Mode::Close) && !self.left.contains(&(xid, claim.table)) {
@@ -343,6 +395,31 @@ mod tests {
     /// The transactions that wait, of the first nine
     fn waiting(tables: &Tables) -> Vec<u64> {
         (1..=9).filter(|xid| tables.waits(*xid)).collect()
+    }
+
+    #[test]
+    fn key_changes_expire_with_the_last_reader_of_the_old_version() {
+        let mut tables = Tables::default();
+        tables.watch(1, 10);
+        for id in 0..64 {
+            tables.note_row(2, 0, id, RowAction::ChangeKey);
+        }
+        tables.committed(2, 20);
+        tables.end(2);
+        tables.watch(3, 20);
+        assert!(tables.key_changed(0, 1, 10));
+        assert!(!tables.key_changed(0, 1, 20));
+        tables.end(1);
+
+        for id in 64..128 {
+            tables.note_row(4, 0, id, RowAction::ChangeKey);
+        }
+        tables.committed(4, 30);
+        tables.end(4);
+        assert_eq!(tables.changed.len(), 64);
+        assert!(tables.key_changed(0, 64, 20));
+        tables.end(3);
+        assert!(tables.changed.is_empty());
     }
 
     #[test]

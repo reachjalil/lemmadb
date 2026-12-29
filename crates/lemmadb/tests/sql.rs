@@ -3360,6 +3360,7 @@ fn key_share_checks_later_versions_after_a_non_key_update() {
     for (action, end, expected) in [
         ("DELETE FROM account", "ROLLBACK", "1|100"),
         ("SELECT * FROM account FOR UPDATE", "COMMIT", "1|100"),
+        ("UPDATE account SET id = 3 WHERE id = 1; UPDATE account SET id = 1 WHERE id = 3", "COMMIT", "1|101"),
         ("UPDATE account SET id = 3 WHERE id = 1", "COMMIT", "3|101"),
     ] {
         run(&mut writer, "BEGIN; UPDATE account SET balance = 101 WHERE id = 1");

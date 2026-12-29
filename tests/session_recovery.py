@@ -108,7 +108,11 @@ def changed_rows(server):
     with closing(server.connect()) as writer, closing(server.connect()) as reader:
         writer.rows("CREATE TABLE jobs (id int PRIMARY KEY, v int)")
         changes = ("DELETE FROM jobs", "DELETE FROM jobs; INSERT INTO jobs VALUES (1, 5)",
-                   "UPDATE jobs SET id = 2", "UPDATE jobs SET v = 5")
+                   "UPDATE jobs SET id = 2", "UPDATE jobs SET v = 5",
+                   "UPDATE jobs SET id = 2; UPDATE jobs SET id = 1",
+                   "UPDATE jobs SET v = 5; UPDATE jobs SET id = 2; UPDATE jobs SET id = 1",
+                   "BEGIN; UPDATE jobs SET v = 5; SAVEPOINT s; UPDATE jobs SET id = 2; ROLLBACK TO s; COMMIT",
+                   "BEGIN; UPDATE jobs SET id = 2; COMMIT; UPDATE jobs SET id = 1")
         for level in ("READ COMMITTED", "REPEATABLE READ"):
             for change in changes:
                 writer.rows("DELETE FROM jobs; INSERT INTO jobs VALUES (1, 0)")

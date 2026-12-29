@@ -7,6 +7,7 @@ use super::define::{free_name, has_constraint, no_relation};
 use super::eval::{internal, is_null};
 use super::run::{Row, Work, failure, key_text};
 use super::types::Type;
+use crate::tables::RowAction;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Outcome, rowlock::RowMode};
 use lemmadb_core::lemma_row::{compare, copy_row, copy_value};
@@ -337,10 +338,12 @@ pub struct Changed {
 
 impl Work<'_> {
     pub fn changed(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) {
-        if !self.is_alone
-            && let (Some(old), Some(new)) = (old, new)
-        {
-            self.turn.note_row(self.transaction.xid, table.number, id, table.keeps_keys(old, new));
+        if let (Some(old), Some(new)) = (old, new) {
+            let keeps = table.keeps_keys(old, new);
+            if !keeps || !self.is_alone {
+                let action = if keeps { RowAction::KeepKey } else { RowAction::ChangeKey };
+                self.turn.note_row(self.transaction.xid, table.number, id, action);
+            }
         }
         if self.transaction.repeatable && !table.foreign.is_empty() {
             self.transaction.own_children.insert((table.number, id));
