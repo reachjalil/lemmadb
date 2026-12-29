@@ -268,10 +268,10 @@ pg_cursors 12082
   with time zone
 
 pg_database 1262
-  oid oid, datname name, datdba oid, encoding integer=6, datlocprovider "char"=c, datistemplate boolean,
-  datallowconn boolean, dathasloginevt boolean=f, datconnlimit integer=-1, datfrozenxid xid=0, datminmxid xid=0,
-  dattablespace oid=1663, datcollate text=C, datctype text=C, datlocale text=NULL, daticurules text=NULL,
-  datcollversion text=NULL, datacl aclitem[]=NULL
+  oid oid, datname name, datdba oid, encoding integer=6, datlocprovider "char"=c, datistemplate boolean, datallowconn
+  boolean, dathasloginevt boolean=f, datconnlimit integer=-1, datfrozenxid xid=0, datminmxid xid=0, dattablespace
+  oid=1663, datcollate text=C, datctype text=C, datlocale text=NULL, daticurules text=NULL, datcollversion text=NULL,
+  datacl aclitem[]=NULL
 
 pg_db_role_setting 2964
   setdatabase oid, setrole oid, setconfig text[]
@@ -632,8 +632,8 @@ pg_rewrite 2618
 
 pg_roles 12000
   rolname name, rolsuper boolean=f, rolinherit boolean=t, rolcreaterole boolean=f, rolcreatedb boolean, rolcanlogin
-  boolean, rolreplication boolean=f, rolconnlimit integer=-1, rolpassword text=********, rolvaliduntil timestamp
-  with time zone=NULL, rolbypassrls boolean=f, rolconfig text[]=NULL, oid oid
+  boolean, rolreplication boolean=f, rolconnlimit integer=-1, rolpassword text=********, rolvaliduntil timestamp with
+  time zone=NULL, rolbypassrls boolean=f, rolconfig text[]=NULL, oid oid
 
 pg_rules 12023
   schemaname name, tablename name, rulename name, definition text
