@@ -923,6 +923,14 @@ impl Turn<'_> {
         Ok(is_late)
     }
 
+    pub fn note_row(&self, xid: u64, table: usize, id: u64, keeps_key: bool) {
+        self.tables().note_row(xid, table, id, keeps_key);
+    }
+
+    pub fn follows(&self, holder: u64, table: usize, id: u64) -> bool {
+        self.tables().follows(holder, table, id)
+    }
+
     pub fn try_claim(&self, xid: u64, table: usize, mode: Mode) -> bool {
         self.tables().try_claim(xid, table, mode)
     }

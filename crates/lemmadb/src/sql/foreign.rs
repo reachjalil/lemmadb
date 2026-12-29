@@ -337,6 +337,11 @@ pub struct Changed {
 
 impl Work<'_> {
     pub fn changed(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) {
+        if !self.is_alone
+            && let (Some(old), Some(new)) = (old, new)
+        {
+            self.turn.note_row(self.transaction.xid, table.number, id, table.keeps_keys(old, new));
+        }
         if self.transaction.repeatable && !table.foreign.is_empty() {
             self.transaction.own_children.insert((table.number, id));
         }

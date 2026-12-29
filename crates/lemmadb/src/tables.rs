@@ -11,6 +11,7 @@
 
 use crate::Error;
 use lemmadb_core::lemma_lock::{conflicts, deadlock};
+use std::collections::HashMap;
 
 /// How many advisory locks there can be. Each one is looked for among all of them.
 const MOST_LOCKS: usize = 10_000;
@@ -80,6 +81,11 @@ impl Lock {
     }
 }
 
+struct First {
+    number: u64,
+    keeps_key: bool,
+}
+
 #[derive(Default)]
 pub struct Tables {
     /// In the order in which they came, which is the order in which they get their turn
@@ -90,6 +96,8 @@ pub struct Tables {
     locks: Vec<Lock>,
     /// Who waits for whom to get a row or a key
     rows: Vec<(u64, u64)>,
+    /// For each writer and row, the place and kind of the first update or FOR UPDATE.
+    first: HashMap<u64, HashMap<(usize, u64), First>>,
     /// Transactions that have given up a claim before their end, each with the table. The engine lets nobody build an
     /// index on that before they end.
     left: Vec<(u64, usize)>,
@@ -139,6 +147,20 @@ impl Tables {
     /// Whether the engine still has a lock on this table for a transaction that has given up its claim
     pub fn is_left(&self, table: usize) -> bool {
         self.left.iter().any(|(_, left)| *left == table)
+    }
+
+    pub fn note_row(&mut self, xid: u64, table: usize, id: u64, keeps_key: bool) {
+        self.first.entry(xid).or_default().entry((table, id)).or_insert_with(|| {
+            let number = self.count;
+            self.count += 1;
+            First { number, keeps_key }
+        });
+    }
+
+    /// A key-share lock can pass a non-key update of the visible row. It must then
+    /// follow the new version even if the writer has since locked it more strongly.
+    pub fn follows(&self, holder: u64, table: usize, id: u64) -> bool {
+        self.first.get(&holder).and_then(|rows| rows.get(&(table, id))).is_some_and(|first| first.keeps_key)
     }
 
     /// Says that a transaction waits for this other one, which has a row or a key that it wants.
@@ -226,12 +248,16 @@ impl Tables {
     /// Forgets a transaction that has ended, and says whether somebody can go on now.
     pub fn end(&mut self, xid: u64) -> bool {
         self.locks.iter_mut().filter(|lock| lock.who == xid).for_each(|lock| lock.who = !lock.session);
+        self.first.remove(&xid);
         self.left.retain(|(other, _)| *other != xid);
         self.free(xid, 0)
     }
 
     /// Gives up what a transaction has claimed since there were `count` claims, and says whether somebody can go on now.
     pub fn go_back(&mut self, xid: u64, count: u64) -> bool {
+        if let Some(rows) = self.first.get_mut(&xid) {
+            rows.retain(|_, first| first.number < count);
+        }
         for claim in self.claims.iter().filter(|claim| claim.xid == xid && claim.number >= count) {
             if matches!(claim.mode, Mode::WRITE | Mode::Close) && !self.left.contains(&(xid, claim.table)) {
                 self.left.push((xid, claim.table));

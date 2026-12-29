@@ -357,6 +357,15 @@ pub fn is_catalog(name: &str) -> Error {
     Error::new("42501", format!("permission denied: \"{name}\" is a system catalog"))
 }
 
+impl Table {
+    pub(super) fn keeps_keys(&self, old: &[Value], new: &[Value]) -> bool {
+        self.indexes
+            .iter()
+            .filter(|index| index.unique)
+            .all(|index| index.columns.iter().all(|&at| lemmadb_core::lemma_row::compare(&old[at], &new[at]) == 1))
+    }
+}
+
 fn null_key(index: &Index, row: &[Value]) -> bool {
     index.nulls_equal && index.columns.iter().any(|at| is_null(&row[*at]))
 }
@@ -1806,11 +1815,20 @@ impl<'a> Work<'a> {
         }
         let xid = self.transaction.xid;
         self.since = None;
+        let mut followed = false;
         loop {
             self.limits.check()?;
             match self.turn.db().lock(xid, table.number, id, lock.mode, lock.wait == LockWait::Wait) {
                 Outcome::Done => break,
                 Outcome::Missing => return Ok(None),
+                // NOWAIT and SKIP LOCKED apply to the version we found. PostgreSQL
+                // waits when following a compatible update to a locked successor.
+                Outcome::Blocked(holder)
+                    if lock.mode == RowMode::KeyShare && self.turn.follows(holder, table.number, id) =>
+                {
+                    followed = true;
+                    self.wait(holder)?;
+                }
                 Outcome::Blocked(holder) => match lock.wait {
                     LockWait::Wait => self.wait(holder)?,
                     LockWait::SkipLocked => return Ok(None),
@@ -1822,10 +1840,16 @@ impl<'a> Work<'a> {
                 other => self.wait_or_fail(other, table, &row, Some(id), None)?,
             }
         }
+        if !self.is_alone && lock.mode == RowMode::Update {
+            self.turn.note_row(xid, table.number, id, false);
+        }
         if !self.waited || self.transaction.repeatable {
             return Ok(Some(row));
         }
         let Some(now) = self.turn.db().get(xid, table.number, id) else { return Ok(None) };
+        if followed && table.keeps_keys(&row, &now) {
+            return Ok(Some(row));
+        }
         Ok(passes(conditions, &now, self)?.then_some(now))
     }
 

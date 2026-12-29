@@ -3354,6 +3354,31 @@ fn a_locking_read_reports_the_delete_that_it_waited_for() {
 }
 
 #[test]
+fn key_share_checks_later_versions_after_a_non_key_update() {
+    let db = fresh();
+    let (mut writer, mut reader) = accounts(&db);
+    for (action, end, expected) in [
+        ("DELETE FROM account", "ROLLBACK", "1|100"),
+        ("SELECT * FROM account FOR UPDATE", "COMMIT", "1|100"),
+        ("UPDATE account SET id = 3 WHERE id = 1", "COMMIT", "3|101"),
+    ] {
+        run(&mut writer, "BEGIN; UPDATE account SET balance = 101 WHERE id = 1");
+        run(&mut writer, action);
+        let sql = "SELECT id, balance FROM account WHERE id <> 2 FOR KEY SHARE NOWAIT";
+        let stop = reader.cancel_token();
+        let done = work_waits(
+            stop,
+            || reader.run(sql).map(|answers| table(&answers[0])),
+            || {
+                run(&mut writer, end);
+            },
+        );
+        assert_eq!(done, Ok(expected.to_string()));
+        run(&mut writer, "UPDATE account SET balance = 100 WHERE id = 1");
+    }
+}
+
+#[test]
 fn key_share_allows_a_change_that_keeps_the_key() {
     let db = fresh();
     let (mut me, mut other) = accounts(&db);

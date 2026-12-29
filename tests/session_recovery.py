@@ -123,6 +123,25 @@ def changed_rows(server):
                 reader.rows("ROLLBACK")
 
 
+def updated_twice(server):
+    """A key-share reader can pass the first version but block on its successor."""
+    with closing(server.connect()) as writer, closing(server.connect()) as reader:
+        writer.rows("CREATE TABLE queue(id int PRIMARY KEY, v int); INSERT INTO queue VALUES (1, 0)")
+        reader.rows("SET lock_timeout = '50ms'")
+        edit = "UPDATE queue SET v = 1"
+        remove = "DELETE FROM queue"
+        take = "SELECT * FROM queue FOR UPDATE"
+        move = "UPDATE queue SET id = 2"
+        for changes in [[remove], [edit], [edit, remove], [edit, move], [edit, take], [take, edit, remove],
+                        [move, remove], ["SAVEPOINT s", edit, "ROLLBACK TO s", remove]]:
+            writer.rows("BEGIN; " + "; ".join(changes))
+            for mode in ("KEY SHARE", "SHARE"):
+                for wait in ("NOWAIT", "SKIP LOCKED"):
+                    sql = f"SELECT * FROM queue FOR {mode} {wait}"
+                    yield (tuple(changes), mode, wait), result(reader.ask(sql)[0])
+            writer.rows("ROLLBACK")
+
+
 def recover(server):
     workers, rounds = 4, 12
     start = Barrier(workers)
@@ -200,6 +219,7 @@ def check(server):
         results.update(release(server))
         results.update(related(server))
         results.update(changed_rows(server))
+        results.update(updated_twice(server))
         recover(server)
         lost_reply(server)
         print(f"{server.name} recovered 48 concurrent commits and a later write. The transfer was atomic.")
