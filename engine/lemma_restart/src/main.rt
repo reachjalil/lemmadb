@@ -312,6 +312,18 @@ fn same_tables(one: &Db, mine: u64, other: &Db, its: u64, ask: &Questions) -> bo
     true
 }
 
+/// Model a single successful append of the entire log. The reply must be able to leave.
+#[total]
+fn full_batch(bytes: u64) -> bool
+    ensures { result ≡ true }
+{
+    let stored = io_step(io_step(WRITE, WRITE), SYNC);
+    match confirmed(0, bytes, bytes) {
+        Some(end) => stored == STORED && may_reply(end, bytes),
+        None => false,
+    }
+}
+
 /// Starts again from the log that the database hands over, and gives whether nothing is lost by that: all of the log was
 /// read, the new database has as many frames and a log with the same checksum, and it shows a new transaction what the
 /// old one shows it. The old one goes on behind that log meanwhile.
@@ -324,17 +336,14 @@ fn restart(db: &mut Db, ask: &Questions) -> bool
 {
     let mine = db.begin(true);
     let log = db.hand_over();
-    let end = log.len() as u64;
     let (mut again, read) = Db::recover(&log);
     let frames = again.frames();
     let counted = frames == db.frames();
     db.cut_log(frames);
     let its = again.begin(true);
     let same = read == log.len()
-        && io_step(io_step(WRITE, WRITE), SYNC) == STORED
-        && confirmed(0, end, read as u64).is_some()
-        && may_reply(read as u64, end)
         && counted
+        && full_batch(log.len() as u64)
         && crc32c(again.log()) == crc32c(&log)
         && same_tables(db, mine, &again, its, ask);
     again.abort(its);
