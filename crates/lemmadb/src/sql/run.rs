@@ -1636,7 +1636,7 @@ impl<'a> Work<'a> {
         let before = self.turn.db().mark(self.transaction.xid);
         let stored = table.stored(&new);
         let size = size_in_log(&stored);
-        match self.turn.update(self.transaction.xid, table.number, id, stored) {
+        match self.update_copy(table, id, &old, &new, stored) {
             Outcome::Done => {
                 self.wrote(size)?;
                 self.check_keys(table, &new, Some((id, &old)));
@@ -1774,11 +1774,11 @@ impl<'a> Work<'a> {
                 let stored = destination.stored(&new);
                 if destination.number == number {
                     size = size_in_log(&stored);
-                    self.turn.update(xid, number, id, stored)
+                    self.update_copy(table, id, &row, &new, stored)
                 } else {
                     // The destination is already claimed and has no keys. Both changes
                     // belong to the same transaction and the same savepoint.
-                    let deleted = self.turn.db().delete(xid, number, id);
+                    let deleted = self.turn.delete_row(xid, number, id);
                     if deleted == Outcome::Done {
                         self.wrote(GONE + size_in_log(&stored))?;
                         self.add_row(destination.number, stored)?;
@@ -1787,7 +1787,7 @@ impl<'a> Work<'a> {
                     deleted
                 }
             } else {
-                self.turn.db().delete(xid, number, id)
+                self.turn.delete_row(xid, number, id)
             };
             match outcome {
                 Outcome::Done => {
@@ -1821,7 +1821,7 @@ impl<'a> Work<'a> {
         let mut followed = None;
         loop {
             self.limits.check()?;
-            match self.turn.db().lock(xid, table.number, id, lock.mode, lock.wait == LockWait::Wait) {
+            match self.turn.lock_row(xid, table.number, id, lock.mode, lock.wait == LockWait::Wait) {
                 Outcome::Done => break,
                 Outcome::Missing => return Ok(None),
                 // NOWAIT and SKIP LOCKED apply to the version we found. PostgreSQL
@@ -1865,6 +1865,18 @@ impl<'a> Work<'a> {
         Ok(passes(conditions, &now, self)?.then_some(now))
     }
 
+    fn update_copy(&mut self, table: &Table, id: u64, old: &Row, new: &Row, stored: Row) -> Outcome {
+        let xid = self.transaction.xid;
+        if self.turn.has_copies() {
+            let mode = if table.keeps_keys(old, new) { RowMode::NoKeyUpdate } else { RowMode::Update };
+            let locked = self.turn.lock_old(xid, table.number, id, mode, true);
+            if locked != Outcome::Done {
+                return locked;
+            }
+        }
+        self.turn.update(xid, table.number, id, stored)
+    }
+
     /// Cascades have no RETURNING rows, but follow the same checks and log accounting as direct writes.
     pub fn cascade_row(&mut self, table: &Arc<Table>, id: u64, old: &Row, new: Option<&Row>) -> Result<(), Error> {
         let xid = self.transaction.xid;
@@ -1893,9 +1905,9 @@ impl<'a> Work<'a> {
                 Some(row) => {
                     let stored = table.stored(row);
                     size = size_in_log(&stored);
-                    self.turn.update(xid, table.number, id, stored)
+                    self.update_copy(table, id, old, row, stored)
                 }
-                None => self.turn.db().delete(xid, table.number, id),
+                None => self.turn.delete_row(xid, table.number, id),
             };
             if outcome == Outcome::Done {
                 self.wrote(size)?;
@@ -1913,7 +1925,7 @@ impl<'a> Work<'a> {
     /// be another one by now, or gone, and has to be looked at again.
     fn lock_row(&mut self, table: &Table, id: u64, row: &Row) -> Result<bool, Error> {
         loop {
-            match self.turn.db().lock(self.transaction.xid, table.number, id, RowMode::NoKeyUpdate, true) {
+            match self.turn.lock_row(self.transaction.xid, table.number, id, RowMode::NoKeyUpdate, true) {
                 Outcome::Done => return Ok(true),
                 Outcome::Missing => return Ok(false),
                 other => self.wait_or_fail(other, table, row, Some(id), None)?,

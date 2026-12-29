@@ -48,7 +48,7 @@ use crate::Error;
 use crate::log::{BEFORE_COMMIT, Log, MOST};
 use crate::sql::{Kept, half_an_index};
 use crate::tables::{Lock, Mode, RowAction, Tables};
-use lemmadb_core::lemma_core::{Db, Outcome};
+use lemmadb_core::lemma_core::{Db, Outcome, rowlock::RowMode};
 use lemmadb_core::lemma_row::Value;
 use lemmadb_core::lemma_wal;
 use std::cell::Cell;
@@ -110,8 +110,19 @@ struct Aside {
     asleep: usize,
 }
 
+/// A transactional index build copies rows into a new table. Earlier row locks
+/// still refer to the original IDs, which need not be consecutive.
+struct OldRows {
+    old: usize,
+    new: usize,
+    ids: Vec<u64>,
+    building: Option<(u64, u64)>,
+    readers: Vec<u64>,
+}
+
 struct Engine {
     db: Db,
+    old_rows: Vec<OldRows>,
     /// Two transactions that never end. One sees what is durable, and the other what the flush makes durable that
     /// is under way.
     readers: [u64; 2],
@@ -343,6 +354,7 @@ impl Store {
         let good = good as u64;
         let left = db.stored();
         let engine = Engine {
+            old_rows: Vec::new(),
             readers: [reader(&mut db), reader(&mut db)],
             db,
             start: 0,
@@ -776,6 +788,61 @@ impl Turn<'_> {
         }
     }
 
+    pub fn building(&self, xid: u64, table: usize) -> bool {
+        self.tables().building(xid, table)
+    }
+
+    pub fn copied(&mut self, xid: u64, old: usize, new: usize, ids: Vec<u64>) {
+        let building = Some((xid, self.tables().next_place()));
+        self.engine_mut().old_rows.push(OldRows { old, new, ids, building, readers: Vec::new() });
+    }
+
+    pub fn has_copies(&self) -> bool {
+        !self.engine().old_rows.is_empty()
+    }
+
+    /// New rows get IDs starting at one in insertion order. Follow copies
+    /// backwards until the row is new or no earlier reader can hold a lock.
+    pub fn lock_old(&mut self, xid: u64, mut table: usize, mut id: u64, mode: RowMode, wait: bool) -> Outcome {
+        let engine = self.engine_mut();
+        for source in engine.old_rows.iter().rev() {
+            if source.new == table {
+                let Some(&old) = source.ids.get((id - 1) as usize) else { break };
+                table = source.old;
+                id = old;
+                let locked = engine.db.lock(xid, table, id, mode, wait);
+                if locked != Outcome::Done {
+                    return locked;
+                }
+            }
+        }
+        Outcome::Done
+    }
+
+    pub fn lock_row(&mut self, xid: u64, table: usize, id: u64, mode: RowMode, wait: bool) -> Outcome {
+        if !self.has_copies() {
+            return self.db().lock(xid, table, id, mode, wait);
+        }
+        let mark = self.db().mark(xid);
+        let mut outcome = self.lock_old(xid, table, id, mode, wait);
+        if outcome == Outcome::Done {
+            outcome = self.db().lock(xid, table, id, mode, wait);
+        }
+        if let Some(mark) = mark
+            && matches!(outcome, Outcome::Blocked(_) | Outcome::Missing)
+        {
+            self.db().undo_to(xid, mark);
+        }
+        outcome
+    }
+
+    pub fn delete_row(&mut self, xid: u64, table: usize, id: u64) -> Outcome {
+        match self.lock_old(xid, table, id, RowMode::Update, true) {
+            Outcome::Done => self.db().delete(xid, table, id),
+            other => other,
+        }
+    }
+
     /// Changes a row. The old version stays until the next VACUUM, and whoever looks for the row steps over it.
     /// So a row that changes all the time, such as a counter, needs that VACUUM long before the others do.
     pub fn update(&mut self, xid: u64, table: usize, id: u64, row: Vec<Value>) -> Outcome {
@@ -843,6 +910,7 @@ impl Turn<'_> {
     pub fn go_back(&mut self, xid: u64, (mark, claims): (u64, u64), written: usize) -> Outcome {
         let engine = self.engine_mut();
         let outcome = engine.db.undo_to(xid, mark);
+        engine.old_rows.retain(|source| !source.building.is_some_and(|(who, at)| who == xid && at >= claims));
         engine.written += written;
         let is_wanted = self.tables().go_back(xid, claims);
         self.tidy();
@@ -859,6 +927,13 @@ impl Turn<'_> {
         engine.open -= 1;
         engine.ends += 1;
         engine.written += written;
+        engine.old_rows.retain_mut(|source| {
+            if let Some((who, _)) = source.building {
+                return who != xid || (is_commit && outcome == Outcome::Done);
+            }
+            source.readers.retain(|&who| who != xid);
+            !source.readers.is_empty()
+        });
         let is_wanted = self.tables().end(xid);
         // What was undone can go now. After a commit, the readers still need the old versions until it is durable.
         if outcome != Outcome::Done || !is_commit {
@@ -955,7 +1030,19 @@ impl Turn<'_> {
         self.tell_freed(wanted);
     }
 
-    pub fn replace_table(&self, old: usize, new: usize) {
+    pub fn replace_table(&mut self, old: usize, new: usize) {
+        if self.has_copies() {
+            let readers = self.tables().row_readers(old);
+            let sources = &mut self.engine_mut().old_rows;
+            if let Some(at) = sources.iter().position(|source| source.new == new) {
+                if readers.is_empty() {
+                    sources.remove(at);
+                } else {
+                    sources[at].building = None;
+                    sources[at].readers = readers;
+                }
+            }
+        }
         self.tables().replace(old, new);
     }
 

@@ -151,7 +151,7 @@ impl Work<'_> {
 
     fn lock_reference(&mut self, table: &Table, id: u64, mode: RowMode) -> Result<bool, Error> {
         self.turn.rest_on_all();
-        match self.turn.db().lock(self.transaction.xid, table.number, id, mode, true) {
+        match self.turn.lock_row(self.transaction.xid, table.number, id, mode, true) {
             Outcome::Done => Ok(true),
             Outcome::Blocked(holder) => self.wait(holder).map(|_| false),
             Outcome::Missing => Ok(false),

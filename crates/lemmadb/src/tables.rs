@@ -48,8 +48,8 @@ impl Mode {
             (Read, Close) | (Close, Read) => false,
             // Rebuilding an index excludes queries that can use it.
             (Read, Reindex) | (Reindex, Read) => true,
-            // A table rewrite must not strand a row lock on the old copy.
-            (Build | Reindex, Build | Reindex | Rows) | (Rows, Build | Reindex) => true,
+            // Two builds cannot replace the same storage at once.
+            (Build | Reindex, Build | Reindex) | (Rows, Reindex) | (Reindex, Rows) => true,
             _ => conflicts(self.number(), other.number()),
         }
     }
@@ -159,6 +159,20 @@ impl Tables {
         }
         self.claims.retain(|claim| claim.number < place);
         false
+    }
+
+    pub fn building(&self, xid: u64, table: usize) -> bool {
+        self.claims.iter().any(|c| c.xid == xid && c.table == table && c.mode == Mode::Build)
+    }
+
+    pub fn row_readers(&self, table: usize) -> Vec<u64> {
+        self.claims.iter().filter(|c| c.table == table && c.holds && c.mode == Mode::Rows).map(|c| c.xid).collect()
+    }
+
+    pub fn next_place(&mut self) -> u64 {
+        let place = self.count;
+        self.count += 1;
+        place
     }
 
     pub fn claimed(&self, table: usize) -> bool {

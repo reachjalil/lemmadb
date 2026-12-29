@@ -51,9 +51,7 @@ def definitions(server):
                    "ALTER TABLE items ADD k int", "DROP INDEX existing", "TRUNCATE items", "DROP TABLE items"]
         for change in changes:
             statements = [f"LOCK TABLE items IN {mode} MODE" for mode in MODES]
-            statements.append("SELECT * FROM items")
-            if change != changes[0]:
-                statements.append("SELECT * FROM items FOR UPDATE")
+            statements.extend(["SELECT * FROM items", "SELECT * FROM items FOR UPDATE"])
             for statement in statements:
                 for held, wanted in [(statement, change), (change, statement)]:
                     first.rows("BEGIN; " + held)
@@ -77,6 +75,50 @@ def definitions(server):
             yield ("write after", change), result(second.ask("UPDATE items SET v = 1")[0])
         first.rows("COMMIT")
         yield "write after lock release", result(second.ask("UPDATE items SET v = 2 RETURNING v")[0])
+
+
+def locked_index_rows(server):
+    """A row lock must protect the same logical row across index builds, even with a gap in row IDs."""
+    with closing(server.connect()) as a, closing(server.connect()) as b:
+        a.rows("CREATE TABLE stock(id int PRIMARY KEY, v int); INSERT INTO stock VALUES (1,1),(2,2),(3,3); "
+               "DELETE FROM stock WHERE id = 1")
+        b.rows("SET lock_timeout = '50ms'")
+        a.rows("BEGIN; SELECT * FROM stock WHERE id = 2 FOR UPDATE")
+        for column in ("v", "id"):
+            b.rows("BEGIN")
+            answer = b.ask(f"CREATE INDEX by_{column} ON stock({column})")[0]
+            yield ("build over row lock", column), result(answer)
+            b.rows("COMMIT" if not answer.error else "ROLLBACK")
+            for sql in ["UPDATE stock SET v = v + 1 WHERE id = 2", "DELETE FROM stock WHERE id = 2",
+                        "SELECT * FROM stock WHERE id = 2 FOR UPDATE NOWAIT",
+                        "SELECT * FROM stock ORDER BY id FOR UPDATE SKIP LOCKED",
+                        "UPDATE stock SET v = v + 1 WHERE id = 3 RETURNING id"]:
+                yield (column, sql), result(b.ask(sql)[0])
+        a.rows("COMMIT")
+        yield "write after row lock", result(b.ask("UPDATE stock SET v = 7 WHERE id = 2 RETURNING v")[0])
+
+
+def index_savepoints(server):
+    """An index build can roll back. So can the row lock that preceded it."""
+    with closing(server.connect()) as a, closing(server.connect()) as b:
+        a.rows("CREATE TABLE goods(id int PRIMARY KEY, v int); INSERT INTO goods VALUES (1,3),(2,4)")
+        b.rows("SET lock_timeout = '50ms'")
+        modes = ("KEY SHARE", "SHARE", "NO KEY UPDATE", "UPDATE")
+        actions = [f"SELECT * FROM goods WHERE id = 1 FOR {mode} NOWAIT" for mode in modes]
+        actions += ["UPDATE goods SET v = v + 1 WHERE id = 1", "UPDATE goods SET id = 3 WHERE id = 1",
+                    "DELETE FROM goods WHERE id = 1"]
+        for i, mode in enumerate(modes):
+            a.rows(f"BEGIN; SAVEPOINT s; SELECT * FROM goods WHERE id = 1 FOR {mode}")
+            b.rows("BEGIN; SAVEPOINT s; CREATE INDEX tmp ON goods(v); ROLLBACK TO s; "
+                   f"CREATE INDEX i{i} ON goods(v); CREATE INDEX j{i} ON goods(id); COMMIT")
+            for sql in actions:
+                b.rows("BEGIN")
+                yield (mode, sql), result(b.ask(sql)[0])
+                b.rows("ROLLBACK")
+            a.rows("ROLLBACK TO s")
+            sql = "UPDATE goods SET v = v + 1 WHERE id = 1 RETURNING v"
+            yield (mode, "after savepoint"), result(b.ask(sql)[0])
+            a.rows("COMMIT")
 
 
 def release(server):
@@ -259,6 +301,8 @@ def check(server):
                        "DROP TABLE unused; INSERT INTO account VALUES (1, 0)")
         results = dict(pairs(server))
         results.update(definitions(server))
+        results.update(locked_index_rows(server))
+        results.update(index_savepoints(server))
         results.update(release(server))
         results.update(related(server))
         results.update(changed_rows(server))

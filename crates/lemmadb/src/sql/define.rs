@@ -557,7 +557,12 @@ impl Work<'_> {
         let rules = self.rules(old, &draft)?;
         let keys_first = draft.keeps_rows(old);
         let mut rows = Vec::new();
-        for row in self.rows(old) {
+        let xid = self.transaction.xid;
+        let mut ids = self.turn.building(xid, old.number).then(Vec::new);
+        for (id, row) in self.turn.db().scan(xid, old.number).unwrap_or_default() {
+            if let Some(ids) = &mut ids {
+                ids.push(id);
+            }
             self.limits.check()?;
             let mut new = fills.iter().map(|fill| fill.eval(&row, self)).collect::<Result<Row, _>>()?;
             super::run::stored_zeros(table, &mut new);
@@ -579,6 +584,9 @@ impl Work<'_> {
         rows.into_iter().try_for_each(|row| self.add_row(table.number, row))?;
         self.write_definition(entries, table)?;
         self.transaction.replacements.push((old.number, table.number));
+        if let Some(ids) = ids {
+            self.turn.copied(xid, old.number, table.number, ids);
+        }
         Ok(())
     }
 

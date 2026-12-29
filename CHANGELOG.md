@@ -11,7 +11,8 @@ of those before it, from 0.1.0 on.
   interface adds `Statement::Lock`.
 - `CREATE INDEX` and `REINDEX INDEX` now allow compatible explicit
   table locks. A table lock stays in effect when an index build
-  replaces the table before the lock holder commits.
+  replaces the table before the lock holder commits. A row locked
+  with `FOR UPDATE` also stays locked across `CREATE INDEX`.
 - `ALTER TABLE`, `TRUNCATE`, `DROP TABLE` and `DROP INDEX` wait for
   readers. While a change is pending, later reads wait for its outcome.
 - A locking read distinguishes a concurrent delete from an update.
