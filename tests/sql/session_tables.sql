@@ -3,6 +3,9 @@ INSERT INTO inbox VALUES (99, 'permanent');
 PREPARE read_inbox AS SELECT id FROM inbox;
 EXECUTE read_inbox;
 CREATE TEMP TABLE inbox (id int NOT NULL, note text DEFAULT 'unread');
+SELECT relpersistence, pg_table_is_visible(oid), oid='inbox'::regclass AS chosen
+FROM pg_class WHERE relname='inbox' ORDER BY relpersistence;
+SELECT attname FROM pg_attribute WHERE attrelid='inbox'::regclass AND attnum>0 ORDER BY attnum;
 INSERT INTO inbox(id) VALUES (1),(2);
 EXECUTE read_inbox;
 SELECT * FROM inbox ORDER BY id;

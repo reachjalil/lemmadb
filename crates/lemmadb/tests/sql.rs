@@ -3526,6 +3526,13 @@ fn temporary_tables_belong_to_the_connection() {
     let create = "CREATE TEMP TABLE scratch (i int NOT NULL CHECK (i > 0))";
     run(&mut a, create);
     run(&mut a, "INSERT INTO scratch VALUES (1)");
+    let catalog = "SELECT relpersistence FROM pg_class WHERE relname='scratch'";
+    assert_eq!(rows(&mut a, catalog), "t");
+    assert_eq!(rows(&mut b, catalog), "");
+    let answer = a.run("SELECT i FROM scratch").unwrap();
+    let (oid, column) = answer[0].columns.as_ref().unwrap()[0].origin;
+    assert_eq!(column, 1);
+    assert_eq!(rows(&mut a, "SELECT 'scratch'::regclass::oid"), oid.to_string());
     assert!(error(&mut b, "SELECT * FROM scratch").starts_with("42P01 "));
     run(&mut b, create);
     run(&mut b, "INSERT INTO scratch VALUES (2)");

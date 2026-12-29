@@ -8,6 +8,21 @@ EXECUTE read_inbox;
 (1 row)
 
 CREATE TEMP TABLE inbox (id int NOT NULL, note text DEFAULT 'unread');
+SELECT relpersistence, pg_table_is_visible(oid), oid='inbox'::regclass AS chosen
+FROM pg_class WHERE relname='inbox' ORDER BY relpersistence;
+ relpersistence | pg_table_is_visible | chosen 
+----------------+---------------------+--------
+ p              | f                   | f
+ t              | t                   | t
+(2 rows)
+
+SELECT attname FROM pg_attribute WHERE attrelid='inbox'::regclass AND attnum>0 ORDER BY attnum;
+ attname 
+---------
+ id
+ note
+(2 rows)
+
 INSERT INTO inbox(id) VALUES (1),(2);
 EXECUTE read_inbox;
  id 

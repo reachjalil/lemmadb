@@ -136,8 +136,8 @@ DROP TABLE notes;
 ```
 
 Rows stay in memory and never enter the database log or dump. You can use
-`DEFAULT`, `NOT NULL` and `CHECK`. Temporary tables have no catalog entries.
-Errors use the schema name `pg_temp` without a session number. Keys, indexes,
+`DEFAULT`, `NOT NULL` and `CHECK`. The session catalog and errors
+use the schema name `pg_temp` without a session number. Keys, indexes,
 domains, identity and generated columns, triggers, views, `ALTER TABLE` and
 `ON COMMIT` clauses on these tables are unsupported. Keep temporary and permanent
 tables in separate `DROP` and `TRUNCATE` statements.

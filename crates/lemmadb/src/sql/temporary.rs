@@ -47,6 +47,10 @@ impl Temporary {
         self.0.get(&name.text).map(|local| local.table.clone())
     }
 
+    pub(super) fn tables(&self) -> impl Iterator<Item = Arc<Table>> + '_ {
+        self.0.values().map(|local| local.table.clone())
+    }
+
     pub fn rows(&self, name: &str) -> impl Iterator<Item = (u64, Row)> + '_ {
         self.0[name].rows.iter().map(|(&id, row)| (id, copy_row(row)))
     }

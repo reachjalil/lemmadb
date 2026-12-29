@@ -204,6 +204,8 @@ pub struct Work<'a> {
     pub queries: Queries,
     /// All tables, once a part of the statement has asked for them
     pub listing: Option<Arc<Listing>>,
+    /// Only this statement can see the temporary entries. Never put them in the shared listing.
+    pub local_listing: std::cell::OnceCell<Listing>,
     pub changes: Vec<super::foreign::Changed>,
 }
 
@@ -467,6 +469,7 @@ impl<'a> Work<'a> {
             queries: Queries::default(),
             changes: Vec::new(),
             listing: None,
+            local_listing: std::cell::OnceCell::new(),
         }
     }
 

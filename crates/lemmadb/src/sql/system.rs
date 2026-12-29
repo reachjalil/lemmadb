@@ -93,6 +93,7 @@ const SCHEMAS: [(u32, &str, u32); 4] = [
     (INFORMATION, "information_schema", OWNER),
 ];
 const INFORMATION: u32 = 13000;
+const TEMP_SCHEMA: u32 = 15999;
 /// System schemas keep the bootstrap owner's identity when another user connects.
 const OWNER: u32 = 10;
 const PUBLIC_OWNER: u32 = 6171;
@@ -356,6 +357,7 @@ enum What {
 const RELATIONS: &[What] = &[What::Table, What::View, What::Index, What::Sequence];
 const CONSTRAINTS: &[What] = &[What::Check, What::NotNull, What::Key, What::Foreign];
 
+#[derive(Clone)]
 struct Part {
     what: What,
     /// Which of the columns, the checks or the indexes of the table it is
@@ -365,6 +367,7 @@ struct Part {
 }
 
 /// A table, which is the first of its own parts
+#[derive(Clone)]
 struct Listed {
     schema: &'static str,
     table: Arc<Table>,
@@ -386,6 +389,7 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
 });
 
 /// All tables that a transaction sees, and the numbers of all that they consist of
+#[derive(Clone)]
 pub struct Listing {
     tables: Vec<Listed>,
     /// The place of a table and of one of its parts, by the number of that
@@ -414,7 +418,12 @@ fn wanted(what: What, table: &str, name: &str) -> u32 {
 fn parts(table: &Table) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut add = |what, at, name: &str| {
-        parts.push(Part { what, at, name: name.to_string(), number: wanted(what, &table.name, name) });
+        let number = if table.temporary() {
+            wanted(what, &table.name, &format!("pg_temp\0{name}"))
+        } else {
+            wanted(what, &table.name, name)
+        };
+        parts.push(Part { what, at, name: name.to_string(), number });
     };
     let what = match (&table.sequence, &table.view) {
         (None, None) => What::Table,
@@ -551,13 +560,34 @@ impl Listing {
         Some((&self.tables[*at], &self.tables[*at].parts[*part]))
     }
 
-    /// The table, the index or the sequence with this name that isn't in the catalog. It has the number that it wants, or
-    /// one of those behind that.
+    /// A temporary name can't change a permanent table's number, even on a hash collision.
+    fn for_session(&self, temporary: &super::temporary::Temporary) -> Listing {
+        let mut listing = self.clone();
+        let mut tables: Vec<_> = temporary.tables().collect();
+        tables.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        for table in tables {
+            let mut parts = parts(&table);
+            for (at, part) in parts.iter_mut().enumerate() {
+                while listing.places.contains_key(&part.number) {
+                    part.number += 1;
+                }
+                listing.places.insert(part.number, (listing.tables.len(), at));
+            }
+            listing.tables.push(Listed { schema: "pg_temp", table, parts });
+        }
+        listing
+    }
+
+    fn temporary(&self, name: &str) -> Option<&Listed> {
+        self.tables.iter().rev().take_while(|it| it.table.temporary()).find(|it| it.table.name == name)
+    }
+
+    /// The permanent relation with this name. A collision puts it behind its preferred number.
     fn named(&self, name: &str) -> Option<(&Listed, &Part)> {
         let first = wanted(What::Table, name, name);
         let places = (first..).map_while(|number| self.places.get(&number));
         let mut all = places.map(|(at, part)| (&self.tables[*at], &self.tables[*at].parts[*part]));
-        all.find(|(_, part)| RELATIONS.contains(&part.what) && part.name == name)
+        all.find(|(it, part)| !it.table.temporary() && RELATIONS.contains(&part.what) && part.name == name)
     }
 
     /// The column that a sequence is dropped with, and whether that is an identity
@@ -601,6 +631,7 @@ impl Listing {
                     let name = String::from_utf8_lossy(&name);
                     found.extend(OWN.iter().filter(|it| it.table.name == name));
                     found.extend(self.named(&name).map(|it| it.0));
+                    found.extend(self.temporary(&name));
                 }
                 _ => {}
             }
@@ -646,7 +677,17 @@ impl Listing {
                     .map(|(it, part)| vec![text(&it.table.name), text(&part.name), text(&it.index_text(part, true))]),
             ),
             "pg_namespace" => {
-                Box::new(SCHEMAS.iter().map(|(number, name, owner)| vec![int(*number), text(name), int(*owner)]))
+                let temp = self.tables.last().is_some_and(|it| it.table.temporary()).then_some((
+                    TEMP_SCHEMA,
+                    "pg_temp",
+                    OWNER,
+                ));
+                Box::new(
+                    SCHEMAS
+                        .into_iter()
+                        .chain(temp)
+                        .map(|(number, name, owner)| vec![int(number), text(name), int(owner)]),
+                )
             }
             "pg_settings" => {
                 Box::new(context.settings.borrow().rows(context.isolation).collect::<Vec<_>>().into_iter())
@@ -778,7 +819,11 @@ impl Listed {
             "i" => 403,
             _ => 0,
         };
-        let schema = SCHEMAS.iter().find(|it| it.1 == self.schema).map_or(0, |it| it.0);
+        let schema = if self.table.temporary() {
+            TEMP_SCHEMA
+        } else {
+            SCHEMAS.iter().find(|it| it.1 == self.schema).map_or(0, |it| it.0)
+        };
         let count = self.sequence(part).map_or_else(|| self.places(part).len(), |it| it.columns.len());
         vec![
             int(part.number),
@@ -789,6 +834,7 @@ impl Listed {
             int(method),
             int(if is_own || matches!(letter, "v" | "p") { 0 } else { part.number }),
             Value::Flag(is_table && !self.table.indexes.is_empty()),
+            text(if self.table.temporary() { "t" } else { "p" }),
             text(letter),
             int(count),
             int(if is_table { self.table.checks.len() } else { 0 }),
@@ -1065,7 +1111,7 @@ impl Work<'_> {
 
     /// Gives the columns of all views their types.
     fn settle_views(&mut self) -> Result<(), Error> {
-        let listing = self.listed()?;
+        let listing = self.permanent_listing()?;
         if listing.is_settled {
             return Ok(());
         }
@@ -1083,6 +1129,7 @@ impl Work<'_> {
         });
         (self.known, self.context.login) = own;
         self.listing = unsettled;
+        self.local_listing.take();
         settled?;
         self.keep_listing(Arc::new(Listing { is_settled: true, ..Listing::new(tables, None) }));
         Ok(())
@@ -1090,15 +1137,23 @@ impl Work<'_> {
 
     /// The number of a table that a query reads. The engine's own table with the definitions has none.
     pub fn number(&mut self, table: &Table) -> u32 {
-        if table.temporary() {
-            return 0;
-        }
         self.list();
+        if table.temporary() {
+            return self.listed().ok().and_then(|all| all.temporary(&table.name)).map_or(0, |it| it.parts[0].number);
+        }
         self.listing.as_ref().and_then(|listing| listing.named(&table.name)).map_or(0, |(_, part)| part.number)
     }
 
     /// All tables. If one of them can't be read, whoever asks what tables there are has to know that.
     fn listed(&self) -> Result<&Listing, Error> {
+        let permanent = self.permanent_listing()?;
+        if self.known.temporary.is_empty() {
+            return Ok(permanent);
+        }
+        Ok(self.local_listing.get_or_init(|| permanent.for_session(&self.known.temporary)))
+    }
+
+    fn permanent_listing(&self) -> Result<&Listing, Error> {
         let listing = self.listing.as_deref().ok_or_else(|| internal("nobody has listed the tables"))?;
         listing.unread.clone().map_or(Ok(listing), Err)
     }
@@ -1121,7 +1176,12 @@ impl Work<'_> {
     /// Whether a query finds something in this schema without naming that
     fn is_visible(&self, schema: &str, name: &str) -> bool {
         match schema {
-            "public" => self.context.settings.borrow().is_open() && system(&Name::new(name, 0)).is_none(),
+            "pg_temp" => true,
+            "public" => {
+                self.context.settings.borrow().is_open()
+                    && self.known.temporary.find(&Name::new(name, 0)).is_none()
+                    && system(&Name::new(name, 0)).is_none()
+            }
             _ => schema == "pg_catalog",
         }
     }
@@ -1141,6 +1201,7 @@ impl Work<'_> {
                 let name = std::str::from_utf8(bytes).ok()?;
                 Some(name.strip_prefix('_').map_or_else(|| name.to_string(), |name| format!("{name}[]")))
             }),
+            Type::Regnamespace if number == TEMP_SCHEMA && !self.known.temporary.is_empty() => Some("pg_temp".into()),
             Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()),
             Type::Regrole => {
                 roles(&self.context.login).find(|(id, _)| *id == number).map(|(_, name)| quoted_name(name))
@@ -1160,6 +1221,9 @@ impl Work<'_> {
         }
         let none = |code, what, name: &str| Error::new(code, format!("{what} \"{name}\" does not exist"));
         let schema = |name: &str| {
+            if name == "pg_temp" && !self.known.temporary.is_empty() {
+                return Ok(TEMP_SCHEMA);
+            }
             SCHEMAS.iter().find(|it| it.1 == name).map(|it| it.0).ok_or_else(|| none("3F000", "schema", name))
         };
         let names = names_in(text);
@@ -1210,6 +1274,12 @@ impl Work<'_> {
         }
         if let Some(system) = system(name) {
             return Ok(Some(system.number));
+        }
+        if (name.schema.is_none() || name.is_in("pg_temp"))
+            && !self.known.temporary.is_empty()
+            && let Some(it) = self.listed()?.temporary(&name.text)
+        {
+            return Ok(Some(it.parts[0].number));
         }
         let is_open = || self.context.settings.borrow().is_open();
         let is_public = name.schema.as_ref().map_or_else(is_open, |schema| schema == "public");
@@ -1340,7 +1410,9 @@ impl Work<'_> {
             }
         }
         if *kind == Type::Regnamespace {
-            return Ok(if_there(SCHEMAS.iter().any(|it| it.0 == object)));
+            return Ok(if_there(
+                (object == TEMP_SCHEMA && !self.known.temporary.is_empty()) || SCHEMAS.iter().any(|it| it.0 == object),
+            ));
         }
         let Some((it, _)) = self.listed()?.part(object) else { return Ok(Value::Null) };
         Ok(if_there(match words[at + 1] {

@@ -238,7 +238,7 @@ pg_available_extensions() 3082
 pg_class 1259
   oid oid, relname name, relnamespace oid, reltype oid, reloftype oid=0, relowner oid, relam oid, relfilenode oid,
   reltablespace oid=0, relpages integer=0, reltuples real=-1, relallvisible integer=0, relallfrozen integer=0,
-  reltoastrelid oid=0, relhasindex boolean, relisshared boolean=f, relpersistence "char"=p, relkind "char", relnatts
+  reltoastrelid oid=0, relhasindex boolean, relisshared boolean=f, relpersistence "char", relkind "char", relnatts
   smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean=f, relhassubclass boolean=f,
   relrowsecurity boolean=f, relforcerowsecurity boolean=f, relispopulated boolean=t, relreplident "char",
   relispartition boolean, relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions
