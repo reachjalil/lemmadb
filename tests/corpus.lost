@@ -3,3 +3,4 @@
 # types/int4 31  It passed only because the table before it was refused.
 # A new record starts without them, so they have to leave this list with it.
 ddl/create_index 27  PostgreSQL 19 points to the missing column. The saved 17.11 answer has no position.
+session/pg_catalog 17  The saved cluster used the test login as system schema owner. The live PostgreSQL 19 cluster uses postgres and a separate login.
