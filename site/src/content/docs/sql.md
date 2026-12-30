@@ -20,7 +20,7 @@ So if a statement runs, you can expect PostgreSQL's answer, apart from [the diff
 For the current comparison, run `python3 tests/corpus.py --live` against PostgreSQL 19.
 The [Linux result for 19.0](https://github.com/reachjalil/lemmadb/blob/main/tests/corpus19.json) counts every statement, including refusals.
 
-The older results below compare release 0.3.0 against saved answers. Those scripts ask for what LemmaDB has. To count what is missing, we also ask statements that somebody else chose. The authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, keep {{statements asked}} of them with the answers of PostgreSQL 17.11. LemmaDB gives the same answer to {{statements passed}}. [Each of the others is listed](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json) with the error codes of both. Most of them are refused by name, and nearly all the rest need a table or a row that one of those should have made. So we also ask them side by side with a PostgreSQL 18 that doesn't get what LemmaDB refuses. Then {{real differences}} answers differ, and the reason for each is on this page.
+The [historical comparison](https://github.com/reachjalil/lemmadb/blob/main/proofs/results/corpus.json) uses the same {{statements asked}} statements and the PostgreSQL 17.11 answers saved by the authors of [rattleDB](https://github.com/Dampish0/rattledb). LemmaDB matched {{statements passed}} of those answers. The report lists each miss. A separate diagnostic pass skips statements LemmaDB refuses when running PostgreSQL 19. That pass found {{real differences}} differences. It does not change either score.
 
 Another script runs each example on this page and compares what comes out.
 
@@ -1135,7 +1135,7 @@ A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refuse
 
 ## Differences from PostgreSQL
 
-The last digit of a floating-point result can depend on the system. For example, both servers returned `3.0000000000000004` for `cbrt(27)` on x86-64 Linux with glibc and `3` on macOS. Run `python3 tests/cube_roots.py` to compare the binary results on your machine.
+The last digit of a floating-point result can depend on the system. For example, both servers returned `3.0000000000000004` for `cbrt(27)` on x86-64 Linux with glibc 2.39 and `3` on macOS. Builds from this workspace on GNU/Linux link the system math library through `.cargo/config.toml`. Custom `RUSTFLAGS` can override that setting. Run `python3 tests/cube_roots.py` to compare the binary results on your machine.
 
 These behaviors can differ from PostgreSQL.
 

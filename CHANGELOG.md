@@ -13,7 +13,6 @@ of those before it, from 0.1.0 on.
   Casts to `real` and `double precision` accept hexadecimal fractions.
 - Time input accepts missing minutes or seconds. Intervals accept compact
   ISO 8601 forms, and `SET TIME ZONE INTERVAL` accepts hour qualifiers.
-
 - Negative indexes in `json` paths now use the first sufficiently long array
   at that depth, as PostgreSQL does. A `jsonb` path still uses the selected array.
 - `LOCK TABLE` accepts all eight modes, `ONLY` and `NOWAIT`. A rollback

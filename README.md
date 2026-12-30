@@ -86,8 +86,10 @@ each server with transactions open and checks the ledger after restart. A separa
 
 For comparison, the authors of [rattleDB](https://github.com/Dampish0/rattledb), another database in Rattle, chose
 3,919 SQL statements and recorded what PostgreSQL 17.11 answers. rattleDB gives the same answer to 3,882 of them by
-their count, and LemmaDB to 3,900 by ours. [The historical comparison](proofs/results/corpus.json) lists the misses.
-The live comparison above uses PostgreSQL 19.
+their count, and LemmaDB to 3,899 by ours. [The historical comparison](proofs/results/corpus.json) lists the misses.
+That Linux run lost one earlier match. The last digit of `cbrt(2.25)` agrees with PostgreSQL 19 on that host
+and differs from the saved 17.11 result. The [binary comparison](tests/cube_roots.py) checks both servers
+on the same machine because system math libraries can round differently.
 
 ## New to databases, proofs or Rattle?
 
