@@ -112,16 +112,19 @@ fn check_unique<'i>(
     Ok(())
 }
 
-/// Refuses an index on a numeric without a scale. There 1.0 and 1.00 are equal but not kept alike, and an index only
-/// knows what is alike. The same goes for a bpchar with and without a blank at its end, and for a number in a jsonb.
-fn check_scales(table: &Table, columns: &[usize], at: Option<usize>) -> Result<(), Error> {
+/// A nonunique decimal index has its own comparison key. Unique checks still use the stored values.
+fn check_scales(table: &Table, columns: &[usize], decimals: bool, at: Option<usize>) -> Result<(), Error> {
     if let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.each() == Type::Json) {
         let message = format!("data type {} has no default operator class", column.kind.name());
         let hint =
             "You must specify an operator class for the index or define a default operator class for the data type.";
         return Err(Error::new("42704", message + " for access method \"btree\"").hint(hint));
     }
-    let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.has_twins()) else {
+    let Some(column) = columns
+        .iter()
+        .map(|at| &table.columns[*at])
+        .find(|column| column.kind.has_twins() && !(decimals && column.kind.each() == super::types::NUMERIC))
+    else {
         return Ok(());
     };
     let (kind, hint) = match column.kind.each() {
@@ -962,7 +965,8 @@ impl Work<'_> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
-        check_scales(&old, &columns, Some(create.columns[0].at))?;
+        let decimals = !create.unique && create.key == IndexKey::Direct;
+        check_scales(&old, &columns, decimals, Some(create.columns[0].at))?;
         let name = match &create.name {
             Some(name) if !self.is_taken(&old, &name.text) => name.text.clone(),
             Some(name) if create.if_not_exists => {
@@ -1134,7 +1138,7 @@ impl Work<'_> {
             return Err(Error::new("42P16", message));
         }
         check_keys(columns.len())?;
-        check_scales(table, &columns, Some(key.name.at))?;
+        check_scales(table, &columns, false, Some(key.name.at))?;
         let mut name = key.name.text.clone();
         match own.map(|at| table.indexes[at].name.clone()) {
             Some(own) if name.is_empty() || name == own => name = own,
@@ -1192,7 +1196,7 @@ impl Work<'_> {
             Some(_) => return Ok(place.unwrap_or_default()),
             None => match row_named(self.turn.db(), self.transaction.xid, name) {
                 Some((_, row)) if text_at(&row, 4).is_empty() => is_taken(),
-                Some((_, row)) if text_at(&row, 0) == "index" => {
+                Some((_, row)) if super::catalog::is_index(&row) => {
                     Error::new("55000", format!("index \"{name}\" does not belong to table \"{}\"", table.name))
                 }
                 Some(_) => return Err(Error::new("42809", format!("\"{name}\" is not an index"))),
@@ -1639,7 +1643,7 @@ impl Work<'_> {
             .indexes
             .iter()
             .filter(is_there)
-            .try_for_each(|index| check_scales(&draft.table, &index.columns, None))?;
+            .try_for_each(|index| check_scales(&draft.table, &index.columns, draft.table.decimal_index(index), None))?;
         Ok(at)
     }
 }

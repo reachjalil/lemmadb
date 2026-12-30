@@ -187,6 +187,23 @@ def play(seed, old, new):
     probe.rows("SELECT 1")
     probe.close()
     files = new.files()
+    decimal = [name for kind, name, _, _ in content["what there is"][0].rows if kind == "decimal-index"]
+    if decimal:
+        # This catalog entry prevents older readers from opening the whole database.
+        try:
+            old.go_on_with(files)
+        except SystemExit as error:
+            reason = str(error).strip().splitlines()[-1]
+            if not any(f'doesn\'t know what "{name}" in the catalog is' in reason for name in decimal):
+                raise
+        else:
+            sys.exit(f"Seed {seed}: the old reader accepted a decimal index")
+        after = old.files()
+        if after != files:
+            sys.exit(f"Seed {seed}: the old reader changed the files with a decimal index")
+        new.go_on_with(after)
+        compare_content(new.content(), content, f"Seed {seed}, after the old reader refused a decimal index")
+        return compared
     if has_twin_keys(content):
         return compared
     old.go_on_with(files)
@@ -226,6 +243,25 @@ def foreign_keys(old, new):
     print("The old version refused the foreign keys and the new one still enforces them")
 
 
+def decimal_indexes(old, new):
+    """The extra key has a catalog entry that earlier versions must refuse."""
+    with tempfile.TemporaryDirectory() as folder:
+        setup = """CREATE TABLE sale (id int, amounts numeric[]);
+                   INSERT INTO sale VALUES (1, '{2.00}'), (2, '{2.0}');
+                   CREATE INDEX sale_amounts ON sale (amounts)"""
+        subprocess.run([new, folder, "-c", setup], check=True, capture_output=True)
+        log = Path(folder) / "log"
+        before = log.read_bytes()
+        query = "SELECT amounts FROM sale WHERE amounts = '{2}' ORDER BY id"
+        found = subprocess.run([old, folder, "-c", query], capture_output=True, text=True)
+        if not found.returncode or "sale_amounts" not in found.stderr or log.read_bytes() != before:
+            sys.exit(f"The old version did not safely refuse the decimal index: {found.stderr}")
+        answer = subprocess.run([new, folder, "-c", query], check=True, capture_output=True, text=True)
+        if [line.strip() for line in answer.stdout.splitlines() if "{" in line] != ["{2.00}", "{2.0}"]:
+            sys.exit(f"The decimal index lost a match or its scale: {answer.stdout}")
+    print("The old version refused the decimal index and left the log intact")
+
+
 def keep(old, version):
     """Writes two logs, one without the script's VACUUM and one with it."""
     script = (LOGS / f"{version}.sql").read_text()
@@ -247,8 +283,10 @@ def main():
     args = parser.parse_args()
     if args.keep:
         return keep(args.old.resolve(), args.keep)
+    program = lemmadb_program(args.program)
+    decimal_indexes(args.old.resolve(), program)
     until, answers = time.monotonic() + args.seconds, 0
-    with Earlier("the old one", args.old.resolve()) as old, Side("this one", lemmadb_program(args.program)) as new:
+    with Earlier("the old one", args.old.resolve()) as old, Side("this one", program) as new:
         foreign_keys(old, new)
         for seed in range(args.seed, args.seed + args.rounds):
             if time.monotonic() > until:

@@ -1097,7 +1097,7 @@ fn ordered<'t>(table: &'t Table, pred: &Pred, column: usize) -> Option<&'t Index
         let is_given = |(last, before): (&usize, &[usize])| {
             *last == column && before.iter().all(|at| limit(pred, *at) == Some(true))
         };
-        index.key == IndexKey::Direct && index.columns.split_last().is_some_and(is_given)
+        index.key == IndexKey::Direct && !table.decimal_index(index) && index.columns.split_last().is_some_and(is_given)
     };
     table.indexes.iter().filter(has_order).rev().max_by_key(|index| index.columns.len())
 }
@@ -1279,7 +1279,7 @@ impl Work<'_> {
             return self.kept_rows(self.known.temporary.rows(&table.name), |(_, row)| row, &exps, most);
         }
         for index in table.computed() {
-            let Some(key) = index.lookup(&exps, self) else { continue };
+            let Some(key) = index.lookup(table, &exps, self) else { continue };
             let lookup = |db: &Db, xid| db.index_scan(xid, table.number, index.number, std::slice::from_ref(&key));
             if let Some(rows) = self.turn.read(self.transaction.view(), same_row, lookup) {
                 self.step(|| scan_lines(label, &[index], (Vec::new(), conditions.to_vec())));

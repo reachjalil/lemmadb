@@ -133,6 +133,13 @@ pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Row)> {
     rows
 }
 
+/// Older readers refuse a decimal index before they can use its hidden column as an ordinary key.
+pub(super) const DECIMAL_INDEX: &str = "decimal-index";
+
+pub(super) fn is_index(row: &[Value]) -> bool {
+    matches!(text_at(row, 0), "index" | DECIMAL_INDEX)
+}
+
 /// The order of rows of the catalog: by table, and there its own first
 fn in_order((_, one): &(u64, Row), (_, other): &(u64, Row)) -> Ordering {
     let key = |row| {
@@ -140,7 +147,7 @@ fn in_order((_, one): &(u64, Row), (_, other): &(u64, Row)) -> Ordering {
             text_at(row, 2),
             match text_at(row, 0) {
                 "table" => 0,
-                "index" => 1,
+                "index" | DECIMAL_INDEX => 1,
                 _ => 2,
             },
             number_at(row, 3),
@@ -454,7 +461,8 @@ impl Table {
                 };
                 Some(Statement::CreateIndex(index).to_string())
             };
-            entries.push(entry("index", &index.name, &self.name, at, text));
+            let kind = if self.decimal_index(index) { DECIMAL_INDEX } else { "index" };
+            entries.push(entry(kind, &index.name, &self.name, at, text));
         }
         for (at, column) in self.columns.iter().enumerate() {
             if let Some(name) = &column.domain {

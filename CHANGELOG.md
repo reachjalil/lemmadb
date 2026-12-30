@@ -6,6 +6,12 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Nonunique indexes support equality searches on `numeric` and `numeric[]` without
+  a fixed scale. Both `1.0` and `1.00` match a search for `1` and keep their original
+  digits. Older versions refuse a database with one of these indexes.
+- For `<@` and `@>`, an untyped container beside a scalar can mean a range or a
+  multirange. LemmaDB now reports the ambiguity with SQLSTATE `42725`.
+
 - On x86-64 Linux with glibc, `cbrt` now rounds like PostgreSQL 19.
   The prefix operators `|/`, `||/` and `@` compute roots and absolute values.
   The Rust interface adds `Node::QualifiedPrefix` for `OPERATOR(pg_catalog.…)`.

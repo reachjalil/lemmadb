@@ -27,8 +27,14 @@ Another script runs each example on this page and compares what comes out.
 ## Tables and indexes
 
 A nonunique B-tree can store extra columns with `INCLUDE`. LemmaDB puts those values
-after the search keys in the tree. Scans still visit the table to check row visibility.
+after the search keys in ordinary indexes. Scans still visit the table to check row visibility.
 The same restrictions on column types apply to both parts of the index.
+
+When a nonunique index includes `numeric` or `numeric[]` without a fixed scale, it stores
+one extra field per row for equality searches. A lookup must supply every search key.
+For example, a search for `1` finds both `1.0` and `1.00` and preserves the digits of each.
+Creating or dropping this index rewrites the table in one transaction, up to 64 MiB.
+Older versions refuse to open a database with this index.
 
 Three more forms support equality searches on one nonunique key. Use `lower(name) = 'lima'`
 on a text column for a case-insensitive lookup of ASCII letters. To use the partial index below,
@@ -1113,7 +1119,7 @@ Each of these is refused by name:
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE INDEX ON city (upper(name))` | A column of its own for the value in upper case |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. `INCLUDE` on unique indexes, other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
-| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each column of a key or an index. An index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
+| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each decimal column of a primary key or unique index. A unique index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
 | `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |

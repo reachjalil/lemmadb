@@ -3736,3 +3736,53 @@ fn range_partitions_route_rows_and_follow_the_catalog_snapshot() {
     let opened = reopened(&db);
     assert_eq!(rows(&mut opened.connect(), "SELECT count(*) FROM events"), "2");
 }
+
+#[test]
+fn decimal_indexes_compare_values_and_keep_the_written_scale() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE TABLE stock (id int PRIMARY KEY, price numeric, amounts numeric[], label text)");
+    run(&mut a, "INSERT INTO stock VALUES (1,1.00,'{2.0,NULL}','A'),(2,1.0,'{2.00,NULL}','B'),(3,NULL,NULL,'C')");
+    run(&mut a, "CREATE INDEX same_row ON stock (id, amounts, price)");
+    run(&mut a, "CREATE INDEX price_key ON stock (price)");
+    run(&mut a, "CREATE INDEX labelled ON stock (lower(label))");
+    run(&mut a, "CREATE INDEX amounts_key ON stock (amounts)");
+    let check = |a: &mut Connection| {
+        for (index, condition, ids) in [
+            ("same_row", "price=1 AND amounts='{2,NULL}' AND id=2", "2"),
+            ("price_key", "price=1.000", "1\n2"),
+            ("amounts_key", "'{2,NULL}'=amounts", "1\n2"),
+            ("labelled", "lower(label)='a'", "1"),
+        ] {
+            let query = format!("SELECT id FROM stock WHERE {condition}");
+            let plan = rows(a, &format!("EXPLAIN {query}"));
+            assert!(plan.contains(&format!("Index Scan using {index} ")), "{plan}");
+            assert_eq!(rows(a, &format!("{query} ORDER BY id")), ids);
+        }
+        assert_eq!(rows(a, "SELECT price FROM stock ORDER BY id LIMIT 2"), "1.00\n1.0");
+        assert_eq!(rows(a, "SELECT amounts FROM stock WHERE price=1 ORDER BY id"), "{2.0,NULL}\n{2.00,NULL}");
+    };
+    check(&mut a);
+    let mut b = db.connect();
+    run(&mut b, "BEGIN; UPDATE stock SET price=7, amounts='{7.50}' WHERE id=1; DELETE FROM stock WHERE id=2");
+    assert_eq!(rows(&mut b, "SELECT id FROM stock WHERE amounts='{7.5}'"), "1");
+    assert_eq!(rows(&mut b, "SELECT id FROM stock WHERE price=1"), "");
+    check(&mut a);
+    run(&mut b, "ROLLBACK");
+    check(&mut a);
+    run(&mut a, "VACUUM");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut a = db.connect();
+    check(&mut a);
+    run(&mut a, "ALTER TABLE stock ADD COLUMN note text");
+    check(&mut a);
+    run(&mut a, "DROP INDEX same_row, price_key");
+    run(&mut a, "UPDATE stock SET amounts='{8.000}' WHERE id=2");
+    let db = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut a = db.connect();
+    assert_eq!(rows(&mut a, "SELECT id FROM stock WHERE amounts='{8}'"), "2");
+    assert_eq!(rows(&mut a, "SELECT id FROM stock WHERE lower(label)='b'"), "2");
+    run(&mut a, "DROP INDEX amounts_key");
+    run(&mut a, "VACUUM");
+    assert!(Database::on(Memory(db.log_bytes().unwrap())).is_ok());
+}

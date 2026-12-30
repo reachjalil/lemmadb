@@ -247,7 +247,8 @@ pub fn drop_index(
                     if let Some((_, parent)) = row_named(db, xid, text_at(&row, 2)) {
                         parents.push(number_at(&parent, 3));
                     }
-                    matches!(super::catalog::statement(&row),
+                    text_at(&row, 0) == super::catalog::DECIMAL_INDEX
+                        || matches!(super::catalog::statement(&row),
                     Ok(Some(super::ast::Statement::CreateIndex(index))) if index.key != super::ast::IndexKey::Direct)
                 })
             });

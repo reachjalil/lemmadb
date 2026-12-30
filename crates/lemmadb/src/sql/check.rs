@@ -3,7 +3,9 @@
 //! The log's checksums find accidents. But somebody can make a log with right ones in which the catalog says one
 //! thing and the engine does another. All that `sql` does rests on the two being the same, so such a log is refused.
 
-use super::catalog::{COUNTERS, SCHEMA, SCHEMA_NAME, Table, misfit, number_at, rows_of, text_at};
+use super::catalog::{
+    COUNTERS, DECIMAL_INDEX, SCHEMA, SCHEMA_NAME, Table, is_index, misfit, number_at, rows_of, text_at,
+};
 use super::run::Row;
 use crate::log::BEFORE_COMMIT;
 use crate::{Error, Value};
@@ -112,7 +114,10 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::enums::definition(row)?;
             continue;
         }
-        if !matches!(text_at(row, 0), "table" | "index" | "before-row" | "domain-column" | "range-child") {
+        if !matches!(
+            text_at(row, 0),
+            "table" | "index" | DECIMAL_INDEX | "before-row" | "domain-column" | "range-child"
+        ) {
             return Err(unknown(name));
         }
     }
@@ -125,7 +130,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             return Err(misfit(&format!("\"{name}\" has other columns or indexes than its definition")));
         };
         named += own.len();
-        has_nameless |= own.iter().filter(|(_, row)| text_at(row, 0) == "index").count() < shape.indexes.len();
+        has_nameless |= own.iter().filter(|(_, row)| is_index(row)).count() < shape.indexes.len();
     }
     if named < rows.len() {
         return Err(misfit("there is an index without a table"));
@@ -153,19 +158,23 @@ fn has_right_kinds(row: &[Value]) -> bool {
 /// Whether the engine has what these rows of the catalog say, the table's own first
 fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     let Some(((_, own), indexes)) = rows.split_first() else { return false };
-    let n = indexes.partition_point(|(_, row)| text_at(row, 0) == "index");
+    let n = indexes.partition_point(|(_, row)| is_index(row));
     let (indexes, triggers) = indexes.split_at(n);
     if triggers.iter().any(|(_, row)| !matches!(text_at(row, 0), "before-row" | "domain-column" | "range-child")) {
         return false;
     }
-    let is_next = |(at, (_, row)): (usize, &(u64, Row))| text_at(row, 0) == "index" && number_at(row, 3) == at;
+    let is_next = |(at, (_, row)): (usize, &(u64, Row))| number_at(row, 3) == at;
     if text_at(own, 1) != name || indexes.len() > shape.indexes.len() || !indexes.iter().enumerate().all(is_next) {
         return false;
     }
     match Table::read(rows) {
         Ok(table) => {
             let (width, said) = (table.width(), table.trees());
-            width == shape.columns && said.eq(shape.indexes[..indexes.len()].iter().cloned())
+            let marked = indexes
+                .iter()
+                .zip(&table.indexes)
+                .all(|((_, row), index)| (text_at(row, 0) == DECIMAL_INDEX) == table.decimal_index(index));
+            marked && width == shape.columns && said.eq(shape.indexes[..indexes.len()].iter().cloned())
         }
         // A newer version can have written this. Then only those who use the table get an error.
         Err(error) => error.code == "0A000",

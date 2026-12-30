@@ -179,3 +179,26 @@ SELECT '0x1__a'::numeric;
 SELECT '0x1_'::numeric;
 SELECT '0x'::numeric;
 SELECT '0x100'::numeric(2,0);
+
+-- The index compares numbers without their display scale. The row keeps it.
+CREATE TABLE amounts (id int, a numeric, b numeric[], label text);
+INSERT INTO amounts VALUES (1, 1.0, '{2.00,NULL}', 'one'), (2, 1.00, '{2.0,NULL}', 'two'), (3, NULL, NULL, 'none');
+CREATE INDEX amount ON amounts (a);
+CREATE INDEX by_array ON amounts (b);
+CREATE INDEX together ON amounts (id, b, a);
+SELECT id, a, b FROM amounts WHERE a = 1.000 ORDER BY id;
+SELECT id, a, b FROM amounts WHERE b = '{2,NULL}' ORDER BY id;
+SELECT id, a, b FROM amounts WHERE a = 1 AND id = 2 AND b = '{2.000,NULL}';
+INSERT INTO amounts VALUES (4, 1, '[0:1]={2,NULL}', 'offset'), (5, 'NaN', '{}', 'empty');
+SELECT id FROM amounts WHERE b = '{2,NULL}' ORDER BY id;
+SELECT id FROM amounts WHERE b = '[0:1]={2.00,NULL}';
+SELECT id FROM amounts WHERE a = 'NaN' AND b = '{}';
+UPDATE amounts SET a = 3.00, b = '{3.50}' WHERE id = 1;
+DELETE FROM amounts WHERE id = 2;
+SELECT * FROM amounts WHERE b = '{3.5}';
+SELECT * FROM amounts WHERE a IS NULL;
+DROP INDEX by_array, amount, together;
+DROP TABLE amounts;
+CREATE TABLE exact (a numeric, b int);
+CREATE INDEX ON exact (b, a);
+DROP TABLE exact;

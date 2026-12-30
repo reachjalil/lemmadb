@@ -6,9 +6,9 @@ use super::catalog::{Index, Table};
 use super::eval::{Exp, Op};
 use super::run::{Row, Work};
 use super::sums::hash;
-use super::types::Type;
+use super::types::{NUMERIC, Type};
 use crate::{Error, Value};
-use lemmadb_core::lemma_row::{compare, copy_row, copy_value};
+use lemmadb_core::lemma_row::{compare, copy_row, copy_value, encode_row};
 
 fn bucket(value: &Value) -> Value {
     let code = match value {
@@ -20,14 +20,21 @@ fn bucket(value: &Value) -> Value {
 }
 
 impl Table {
+    /// A decimal key keeps the comparison bytes of its columns together in one hidden column.
+    pub(super) fn decimal_index(&self, index: &Index) -> bool {
+        index.key == IndexKey::Direct
+            && !index.unique
+            && index.columns.iter().any(|&at| self.columns[at].kind.each() == NUMERIC)
+    }
+
     pub(super) fn computed(&self) -> impl Iterator<Item = &Index> {
-        self.indexes.iter().filter(|index| index.key != IndexKey::Direct)
+        self.indexes.iter().filter(|index| index.key != IndexKey::Direct || self.decimal_index(index))
     }
 
     pub(super) fn trees(&self) -> impl Iterator<Item = (Vec<usize>, bool)> + '_ {
         let mut next = self.columns.len();
         self.indexes.iter().map(move |index| {
-            if index.key == IndexKey::Direct {
+            if index.key == IndexKey::Direct && !self.decimal_index(index) {
                 return (index.columns.clone(), index.unique);
             }
             next += 1;
@@ -44,7 +51,7 @@ impl Table {
                 IndexKey::Lower => text,
                 IndexKey::Partial(test, ..) => integer(test) && (integer(at) || text),
                 IndexKey::Hash => text || integer(at),
-                IndexKey::Direct => unreachable!(),
+                IndexKey::Direct => self.decimal_index(index),
             };
             if !ok {
                 return Err(Error::unsupported("these column types in a computed index"));
@@ -76,7 +83,10 @@ impl Table {
                     }
                 }
                 IndexKey::Hash => bucket(value),
-                IndexKey::Direct => unreachable!(),
+                IndexKey::Direct => {
+                    let parts = index.parts().iter().map(|&at| self.columns[at].kind.bare(&row[at])).collect::<Row>();
+                    encode_row(&parts).map_or(Value::Null, Value::Text)
+                }
             };
             row.push(key);
         }
@@ -91,8 +101,23 @@ impl Table {
 }
 
 impl Index {
+    fn parts(&self) -> &[usize] {
+        &self.columns[..self.columns.len() - self.included]
+    }
+
     /// An equality lookup. A partial key is safe only if this query also requires its predicate.
-    pub(super) fn lookup(&self, exps: &[Exp], work: &Work) -> Option<Value> {
+    pub(super) fn lookup(&self, table: &Table, exps: &[Exp], work: &Work) -> Option<Value> {
+        if self.key == IndexKey::Direct {
+            // The binder already removed the scale from both sides of each comparison.
+            let part = |&at: &usize| {
+                let kind = table.columns[at].kind;
+                let column = Exp::Column(at);
+                let key = if kind.needs_key() { Exp::Call(Op::Bare(kind), vec![column]) } else { column };
+                constant(key, exps, work)
+            };
+            let parts = self.parts().iter().map(part).collect::<Option<Row>>()?;
+            return encode_row(&parts).map(Value::Text);
+        }
         if let IndexKey::Partial(at, op, bound) = self.key {
             let required = Exp::Call(Op::Compare(op), vec![Exp::Column(at), Exp::value(Value::Int(bound))]);
             if !exps.contains(&required) {
@@ -101,19 +126,23 @@ impl Index {
         }
         let column = Exp::Column(self.columns[0]);
         let key = if self.key == IndexKey::Lower { Exp::Call(Op::Lower, vec![column]) } else { column };
-        exps.iter().find_map(|exp| {
-            let Exp::Call(Op::Compare(Binary::Equal), args) = exp else { return None };
-            let [left, right] = args.as_slice() else { return None };
-            let value = if *left == key {
-                right
-            } else if *right == key {
-                left
-            } else {
-                return None;
-            };
-            let Exp::Const(_) = value else { return None };
-            let value = value.eval(&[], work).ok()?;
-            Some(if self.key == IndexKey::Hash { bucket(&value) } else { value })
-        })
+        let value = constant(key, exps, work)?;
+        Some(if self.key == IndexKey::Hash { bucket(&value) } else { value })
     }
+}
+
+fn constant(key: Exp, exps: &[Exp], work: &Work) -> Option<Value> {
+    exps.iter().find_map(|exp| {
+        let Exp::Call(Op::Compare(Binary::Equal), args) = exp else { return None };
+        let [left, right] = args.as_slice() else { return None };
+        let value = if *left == key {
+            right
+        } else if *right == key {
+            left
+        } else {
+            return None;
+        };
+        let Exp::Const(_) = value else { return None };
+        value.eval(&[], work).ok()
+    })
 }
