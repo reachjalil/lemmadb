@@ -188,6 +188,7 @@ engine_beside_postgres() {
 postgres() {
   step "PostgreSQL's recorded answers" recorded_answers
   step "LemmaDB's answers" python3 tests/compare.py
+  step "binary cube roots" python3 tests/cube_roots.py
   step "names of functions" python3 tests/functions.py --check
   step "columns of the catalog" python3 tests/system.py --check
   step "concurrent sessions and recovery" python3 tests/session_recovery.py

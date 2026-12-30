@@ -165,7 +165,7 @@ pub fn call(math: Math, a: f64, b: f64) -> Result<f64, Error> {
             return error("22003", "input is out of range");
         }
         Math::Asin | Math::Acos if a.abs() > 1.0 => return error("22003", "input is out of range"),
-        Math::Cbrt => a.cbrt(),
+        Math::Cbrt => cube_root(a),
         Math::Degrees => a / (PI / 180.0),
         Math::Radians => a * (PI / 180.0),
         Math::Sin => a.sin(),
@@ -194,6 +194,42 @@ pub fn call(math: Math, a: f64, b: f64) -> Result<f64, Error> {
         return Err(out_of_range("underflow"));
     }
     Ok(result)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")))]
+fn cube_root(number: f64) -> f64 {
+    number.cbrt()
+}
+
+/// Match the rounding of PostgreSQL on x86-64 Linux, including the intermediate products.
+/// The polynomial coefficients are those of glibc's sysdeps/ieee754/dbl-64/s_cbrt.c.
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+fn cube_root(number: f64) -> f64 {
+    if number == 0.0 || !number.is_finite() {
+        return number;
+    }
+    // Split |number| into a fraction in [0.5, 1) and a power of two, even for a subnormal.
+    let shift = if number.is_subnormal() { 54 } else { 0 };
+    let bits = (number.abs() * 2.0_f64.powi(shift)).to_bits();
+    let exponent = (bits >> 52) as i32 - 1022 - shift;
+    let fraction = f64::from_bits((bits & ((1 << 52) - 1)) | 0.5_f64.to_bits());
+    let coefficients = [
+        -0.145_263_899_385_486_37,
+        0.784_932_344_976_639_2,
+        -1.834_692_774_836_130_8,
+        2.446_931_225_635_344_4,
+        -2.114_994_941_673_713,
+        1.508_191_937_815_849,
+        0.354_895_765_043_919_84,
+    ];
+    let estimate = coefficients.into_iter().fold(0.0, |value, coefficient| value * fraction + coefficient);
+    // One step of Halley's method, then restore the fractional and whole powers of two.
+    let cube = estimate * estimate * estimate;
+    let refined = estimate * (cube + 2.0 * fraction) / (fraction + 2.0 * cube);
+    let factors = [1.0, 1.259_921_049_894_873_2, 1.587_401_051_968_199_6];
+    let factor = factors[(exponent % 3).unsigned_abs() as usize];
+    let scale = if exponent < 0 { 1.0 / factor } else { factor };
+    (refined * scale * 2.0_f64.powi(exponent / 3)).copysign(number)
 }
 
 /// How many of so many equal parts between two bounds end before this number, which is between them

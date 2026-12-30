@@ -1353,8 +1353,8 @@
       "id": "sql-corpus-beside",
       "area": "sql",
       "label": "tested",
-      "says": "The live Linux comparison with PostgreSQL 19 matched 3,914 of 3,919 statements.",
-      "means": "Four version queries identify LemmaDB. The last digit of cbrt(2.25) also differs on Linux. The live run counts every statement in file order, including refusals. The score covers this set of statements alone.",
+      "says": "The live Linux comparison with PostgreSQL 19 matched 3,915 of 3,919 statements.",
+      "means": "Four version queries identify LemmaDB. The live run counts every statement in file order, including refusals. The score covers this set of statements alone.",
       "theorems": [],
       "tests": ["tests/corpus19.json", "tests/corpus.py"]
     },

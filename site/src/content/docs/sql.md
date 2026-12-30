@@ -779,7 +779,7 @@ A value can be 1,000 levels deep. A `jsonb` can have 64 MiB, and its numbers 67 
 | `ln` | `ln(2.0)` | `0.6931471805599453` |
 | `log`, `log10` | `log(1000)` | `3` |
 | `log` to another base | `log(2, 64)` | `6.0000000000000000` |
-| `cbrt` | `cbrt(27)` | `3` |
+| `cbrt` | `cbrt(8)` | `2` |
 | `pi` | `pi()` | `3.141592653589793` |
 | `degrees`, `radians` | `degrees(pi())` | `180` |
 | `sin`, `cos`, `tan`, `cot` | `sin(radians(90))` | `1` |
@@ -1128,7 +1128,9 @@ A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refuse
 
 ## Differences from PostgreSQL
 
-These run, and do something else than in PostgreSQL:
+The last digit of a floating-point result can depend on the system. For example, both servers returned `3.0000000000000004` for `cbrt(27)` on x86-64 Linux with glibc and `3` on macOS. Run `python3 tests/cube_roots.py` to compare the binary results on your machine.
+
+These behaviors can differ from PostgreSQL.
 
 | What | In PostgreSQL | In LemmaDB |
 |---|---|---|
