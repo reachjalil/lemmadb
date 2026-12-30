@@ -8,7 +8,7 @@ from servers import LemmaDB, Postgres, lemmadb_program
 
 
 def arguments():
-    yield from (2.25, -2.25, 0.0, -0.0, 1.0, -1.0, 8.0, 27.0, -27.0, float("inf"), float("-inf"))
+    yield from (2.25, -2.25, -1.5, 0.0, -0.0, 1.0, -1.0, 8.0, 27.0, -27.0, float("inf"), float("-inf"))
     yield from (float.fromhex(x) for x in ("0x1p-1074", "-0x1.fffffffffffffp1023", "0x1p-1022"))
     # Vary the mantissa and cover every exponent, including the subnormal range.
     rng = Random(71)

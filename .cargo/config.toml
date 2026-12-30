@@ -1,0 +1,4 @@
+# Prefer the host's math library to the compiler's fallback for cbrt.
+# PostgreSQL uses that library, and its last bit can change between glibc releases.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+rustflags = ["-l", "dylib=m"]

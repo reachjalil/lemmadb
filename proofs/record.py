@@ -54,7 +54,8 @@ CODE = [*(f"engine/{it}/src/*.rt" for it in [*CRATES.split(), "lemma_shell"]), "
 CONTRACTS = [f"engine/{it}/{files}" for it in CRATES.split() for files in ("specs/**/*.antt", "tests/types.antt")]
 BUGS = [f"engine/{it}/faults.json" for it in CRATES.split()]
 # The database around the engine, and what the tests of its SQL have in common
-PROGRAM = ["Cargo.*", "crates/lemmadb/Cargo.toml", "crates/lemmadb/src/**/*", "crates/lemmadb-core/src/**/*.rs"]
+PROGRAM = ["Cargo.*", ".cargo/config.toml", "crates/lemmadb/Cargo.toml",
+           "crates/lemmadb/src/**/*", "crates/lemmadb-core/src/**/*.rs"]
 SERVERS = ["tests/servers.py", "tests/client.py"]
 
 
@@ -325,7 +326,7 @@ CHECKS = {
     "tests": Check(
         "Does the Rust around the engine pass its tests?",
         ["cargo test --workspace"], tests,
-        ["Cargo.*", "crates/**/*.toml", "crates/**/*.rs", "crates/**/*.txt", "crates/lemmadb/tests/logs/*"], ("rustc",)),
+        ["Cargo.*", ".cargo/config.toml", "crates/**/*.toml", "crates/**/*.rs", "crates/**/*.txt", "crates/lemmadb/tests/logs/*"], ("rustc",)),
     "crashes": Check(
         "Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged?",
         ["env LEMMADB_ROUNDS=250 cargo test --release --package lemmadb --test crash"], tests,
