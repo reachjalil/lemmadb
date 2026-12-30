@@ -6,6 +6,16 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- On x86-64 Linux with glibc, `cbrt` now rounds like PostgreSQL 19.
+  The prefix operators `|/`, `||/` and `@` compute roots and absolute values.
+  The Rust interface adds `Node::QualifiedPrefix` for `OPERATOR(pg_catalog.…)`.
+- Casts to `numeric` accept binary, octal and hexadecimal integers.
+  Casts to `real` and `double precision` accept hexadecimal fractions.
+- Time input accepts missing minutes or seconds. Intervals accept compact
+  ISO 8601 forms, and `SET TIME ZONE INTERVAL` accepts hour qualifiers.
+
+- Negative indexes in `json` paths now use the first sufficiently long array
+  at that depth, as PostgreSQL does. A `jsonb` path still uses the selected array.
 - `LOCK TABLE` accepts all eight modes, `ONLY` and `NOWAIT`. A rollback
   to a savepoint releases locks and upgrades acquired after it. The Rust
   interface adds `Statement::Lock`.
