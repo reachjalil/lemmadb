@@ -7,9 +7,6 @@ INSERT INTO stored_float VALUES ('-0');
 SELECT n, n = 0 AS same FROM stored_float;
 DROP TABLE stored_float;
 
--- PostgreSQL leaves the reading of a double to the C library, which can take one in hexadecimal.
-SELECT '0x1.8p1'::float8;
-
 -- An index looks at the bytes that a value is kept as. Those of 1.0 and 1.00 differ in a numeric without a scale.
 CREATE TABLE much (small int, exact numeric);
 INSERT INTO much VALUES (1, 1.0), (2, 1.00);

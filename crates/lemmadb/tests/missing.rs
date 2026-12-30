@@ -9,7 +9,6 @@ const MISSING: &str = "
 CREATE TABLE n (a numeric PRIMARY KEY)
 CREATE TABLE n (a int, b decimal, UNIQUE (a, b))
 CREATE INDEX ON exact (b, a)
-SELECT '0x1F'::numeric
 SELECT * FROM generate_series(1.5, 3)
 SELECT 1::money
 CREATE TABLE n (a bpchar UNIQUE)

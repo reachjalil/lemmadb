@@ -1181,7 +1181,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Arithmetic with numeric gives every digit that PostgreSQL 18 gives, and as many of them.",
-      "means": "For the numbers in the tests and random ones, with + - * / and %, rounding, sums, means, roots, powers, exp and logarithms. A numeric whose type doesn't say how many digits are behind the point can't be in a key or an index, and is refused there by name.",
+      "means": "For the numbers in the tests and random ones, with + - * / and %, rounding, sums, means, roots, powers, exp and logarithms. Separate PostgreSQL 19 cases cover binary, octal and hexadecimal integer input. A numeric whose type doesn't say how many digits are behind the point can't be in a key or an index, and is refused there by name.",
       "theorems": [],
       "tests": ["tests/sql/numeric.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
     },

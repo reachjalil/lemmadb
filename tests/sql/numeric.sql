@@ -166,3 +166,16 @@ SELECT id FROM sale ORDER BY id LIMIT 1.5;
 CREATE TABLE plain (n numeric, m numeric(20, 6) UNIQUE);
 INSERT INTO plain SELECT note, id / 7.0 FROM sale;
 SELECT m FROM plain ORDER BY m;
+
+-- Nondecimal integers can be wider than a machine word. The same input works as text.
+SELECT '0x1F'::numeric, '-0o77'::numeric, ' +0B_1010_1100 '::numeric, '0x_f_f'::numeric(6,2);
+SELECT '-0x0000'::numeric, '0x10_000'::numeric(3,-2), '0o1_7'::numeric(4,1);
+SELECT '0xffffffffffffffffffffffffffffffff'::numeric, '0x100000000000000000000000000000000'::numeric;
+SELECT 0x100000000000000000000000000000000, -0xFFFFFFFF_FFFFFFFF_FFFFFFFF_FFFFFFFF_FFFFFFFF;
+SELECT '0x1.8p1'::numeric;
+SELECT '0b_2'::numeric;
+SELECT '0o8'::numeric;
+SELECT '0x1__a'::numeric;
+SELECT '0x1_'::numeric;
+SELECT '0x'::numeric;
+SELECT '0x100'::numeric(2,0);

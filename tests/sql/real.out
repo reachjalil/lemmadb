@@ -383,3 +383,74 @@ SELECT '0x1_0'::real;
 ERROR:  22P02: invalid input syntax for type real: "0x1_0"
 LINE 1: SELECT '0x1_0'::real;
                ^
+-- Hexadecimal fractions use a binary exponent. Round once, including ties and subnormals.
+SELECT '0x1.8p1'::float8, ' -0X.8P+3 '::real, '+0x1.'::float8, '0x1.ab'::real, '-0x0p99999'::float8;
+ float8 | float4 | float8 |  float4   | float8 
+--------+--------+--------+-----------+--------
+      3 |     -4 |      1 | 1.6679688 |     -0
+(1 row)
+
+SELECT '0x1.000001p0'::real, '0x1.00000100000000000001p0'::real, '0x1.000003p0'::real;
+ float4 |  float4   |  float4   
+--------+-----------+-----------
+      1 | 1.0000001 | 1.0000002
+(1 row)
+
+SELECT '0x1.00000000000008'::float8, '0x1.00000000000008000001'::float8, '0x1.00000000000018'::float8;
+ float8 |       float8       |       float8       
+--------+--------------------+--------------------
+      1 | 1.0000000000000002 | 1.0000000000000004
+(1 row)
+
+SELECT '0x1p-1074'::float8, '0x1.8p-1074'::float8, '0x1p-149'::real, '0x1.8p-149'::real;
+ float8 | float8 | float4 | float4 
+--------+--------+--------+--------
+ 5e-324 | 1e-323 |  1e-45 |  3e-45
+(1 row)
+
+SELECT '0x1.fffffep127'::real, '0x1.fffffffffffffp1023'::float8, '0x100000000000000000000000000000000p-128'::float8;
+    float4     |         float8          | float8 
+---------------+-------------------------+--------
+ 3.4028235e+38 | 1.7976931348623157e+308 |      1
+(1 row)
+
+SELECT '0x1p-1075'::float8;
+ERROR:  22003: "0x1p-1075" is out of range for type double precision
+LINE 1: SELECT '0x1p-1075'::float8;
+               ^
+SELECT '0x1p-150'::float4;
+ERROR:  22003: "0x1p-150" is out of range for type real
+LINE 1: SELECT '0x1p-150'::float4;
+               ^
+SELECT '0x1.ffffffp127'::float4;
+ERROR:  22003: "0x1.ffffffp127" is out of range for type real
+LINE 1: SELECT '0x1.ffffffp127'::float4;
+               ^
+SELECT '0x1p1024'::float8;
+ERROR:  22003: "0x1p1024" is out of range for type double precision
+LINE 1: SELECT '0x1p1024'::float8;
+               ^
+SELECT '0x1p999999999999999999999'::float8;
+ERROR:  22003: "0x1p999999999999999999999" is out of range for type double precision
+LINE 1: SELECT '0x1p999999999999999999999'::float8;
+               ^
+SELECT '0xp3'::float8;
+ERROR:  22P02: invalid input syntax for type double precision: "0xp3"
+LINE 1: SELECT '0xp3'::float8;
+               ^
+SELECT '0x.p3'::float8;
+ERROR:  22P02: invalid input syntax for type double precision: "0x.p3"
+LINE 1: SELECT '0x.p3'::float8;
+               ^
+SELECT '0x1p+'::real;
+ERROR:  22P02: invalid input syntax for type real: "0x1p+"
+LINE 1: SELECT '0x1p+'::real;
+               ^
+SELECT '0x1p0x1'::float8;
+ERROR:  22P02: invalid input syntax for type double precision: "0x1p0x1"
+LINE 1: SELECT '0x1p0x1'::float8;
+               ^
+SELECT '0x1.2.3'::real;
+ERROR:  22P02: invalid input syntax for type real: "0x1.2.3"
+LINE 1: SELECT '0x1.2.3'::real;
+               ^

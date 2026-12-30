@@ -88,3 +88,20 @@ SELECT '0x10'::float4, '0x10'::float8, ' -0XFF '::real, '+0xdeadbeef'::float8;
 SELECT '0x1000001'::float4, '0x20000000000001'::float8, '0X0'::float8;
 SELECT '0x'::float8;
 SELECT '0x1_0'::real;
+
+-- Hexadecimal fractions use a binary exponent. Round once, including ties and subnormals.
+SELECT '0x1.8p1'::float8, ' -0X.8P+3 '::real, '+0x1.'::float8, '0x1.ab'::real, '-0x0p99999'::float8;
+SELECT '0x1.000001p0'::real, '0x1.00000100000000000001p0'::real, '0x1.000003p0'::real;
+SELECT '0x1.00000000000008'::float8, '0x1.00000000000008000001'::float8, '0x1.00000000000018'::float8;
+SELECT '0x1p-1074'::float8, '0x1.8p-1074'::float8, '0x1p-149'::real, '0x1.8p-149'::real;
+SELECT '0x1.fffffep127'::real, '0x1.fffffffffffffp1023'::float8, '0x100000000000000000000000000000000p-128'::float8;
+SELECT '0x1p-1075'::float8;
+SELECT '0x1p-150'::float4;
+SELECT '0x1.ffffffp127'::float4;
+SELECT '0x1p1024'::float8;
+SELECT '0x1p999999999999999999999'::float8;
+SELECT '0xp3'::float8;
+SELECT '0x.p3'::float8;
+SELECT '0x1p+'::real;
+SELECT '0x1p0x1'::float8;
+SELECT '0x1.2.3'::real;

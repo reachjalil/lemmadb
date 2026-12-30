@@ -129,9 +129,9 @@ pub fn parse(text: &str) -> Option<Result<Numeric, Error>> {
     match digits.to_ascii_lowercase().as_str() {
         "nan" if digits == word => return Some(Ok(Other(f64::NAN))),
         "inf" | "infinity" => return Some(Ok(Other(f64::INFINITY * sign as f64))),
-        word if ["0x", "0o", "0b"].iter().any(|base| word.starts_with(base)) => {
-            return Some(Err(Error::unsupported("a numeric in another base than 10")));
-        }
+        word if word.starts_with("0x") => return integer(&word[2..], 16, sign),
+        word if word.starts_with("0o") => return integer(&word[2..], 8, sign),
+        word if word.starts_with("0b") => return integer(&word[2..], 2, sign),
         _ => {}
     }
     let (digits, power) = digits.split_once(['e', 'E']).map_or((digits, None), |(digits, power)| (digits, Some(power)));
@@ -158,6 +158,36 @@ pub fn parse(text: &str) -> Option<Result<Numeric, Error>> {
     let groups = digits.as_bytes().rchunks(4).map(group).collect();
     let number = Number { groups, low: last.div_euclid(4) as i32, places: -last.min(0) as i32 };
     Some(number.settle().checked())
+}
+
+/// Accumulate at most 48 bits at a time so even a full group times the multiplier fits in i64.
+fn integer(text: &str, radix: u32, sign: i64) -> Option<Result<Numeric, Error>> {
+    let digits = text.strip_prefix('_').unwrap_or(text);
+    if digits.split('_').any(|part| part.is_empty() || !part.chars().all(|c| c.is_digit(radix))) {
+        return None;
+    }
+    let digits = digits.replace('_', "");
+    let mut groups = Vec::new();
+    for chunk in digits.as_bytes().chunks(48 / radix.ilog2() as usize) {
+        let multiplier = i64::from(radix).pow(chunk.len() as u32);
+        let mut carry = i64::from_str_radix(std::str::from_utf8(chunk).ok()?, radix).ok()?;
+        for group in &mut groups {
+            let next = *group * multiplier + carry;
+            *group = next % BASE;
+            carry = next / BASE;
+        }
+        while carry != 0 {
+            groups.push(carry % BASE);
+            carry /= BASE;
+        }
+        if groups.len() > MOST_TOP as usize + 1 {
+            return Some(Err(overflow()));
+        }
+    }
+    for group in &mut groups {
+        *group *= sign;
+    }
+    Some(Number { groups, ..Number::default() }.settle().checked())
 }
 
 /// So many units, of which one is a 1 at the last of these places

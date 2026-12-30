@@ -88,6 +88,59 @@ fn out_of_range(how: &str) -> Error {
     Error::new("22003", format!("value out of range: {how}"))
 }
 
+/// The unsigned part after 0x, as a mantissa times a power of two.
+pub(super) fn hex_parts(text: &str) -> Option<(u64, i64)> {
+    let (digits, power) = text.split_once(['p', 'P']).unwrap_or((text, "0"));
+    let magnitude = power.strip_prefix(['+', '-']).unwrap_or(power);
+    if magnitude.is_empty() || !magnitude.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let exponent = magnitude.parse::<i64>().unwrap_or(i64::MAX);
+    let power = if power.starts_with('-') { -exponent } else { exponent };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    let mut scale = -4 * fraction.len() as i64;
+    let mut mantissa = 0_u64;
+    for ch in whole.chars().chain(fraction.chars()) {
+        let digit = u64::from(ch.to_digit(16)?);
+        if mantissa < 1 << 60 {
+            mantissa = (mantissa << 4) | digit;
+        } else {
+            // Beyond the rounding bit, only whether any remaining digit is nonzero matters.
+            mantissa |= u64::from(digit != 0);
+            scale += 4;
+        }
+    }
+    Some((mantissa, scale.saturating_add(power)))
+}
+
+/// Round once to the requested precision. None means a nonzero input became zero or infinity.
+pub(super) fn binary(mantissa: u64, scale: i64, real: bool) -> Option<f64> {
+    if mantissa == 0 {
+        return Some(0.0);
+    }
+    let (precision, smallest, largest) = if real { (24, -149, 127) } else { (53, -1074, 1023) };
+    let leading = mantissa.leading_zeros();
+    let top = scale.saturating_add(i64::from(63 - leading));
+    if top < smallest - 1 || top > largest {
+        return None;
+    }
+    // At the bottom of the range, each power of two we lose costs one bit of precision.
+    let keep = precision.min(top - smallest + 1);
+    let normalized = u128::from(mantissa) << leading;
+    let unit = 1_u128 << (64 - keep);
+    let kept = normalized / unit;
+    let tail = normalized % unit;
+    let up = tail > unit / 2 || tail == unit / 2 && kept & 1 != 0;
+    // The leading bit supplies the first exponent unit. A carry can supply the next.
+    let exponent = (top - smallest + 1 - precision).max(0) as u64;
+    let bits = (exponent << (precision - 1)) + kept as u64 + u64::from(up);
+    let number = if real { f64::from(f32::from_bits(bits as u32)) } else { f64::from_bits(bits) };
+    (number != 0.0 && number.is_finite()).then_some(number)
+}
+
 /// As PostgreSQL prints it, with an exponent below 0.0001, and from 1e+15 on or 1e+06 for a `real`
 pub fn print(number: f64, is_real: bool) -> String {
     if number.is_nan() {

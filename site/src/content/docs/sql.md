@@ -659,6 +659,8 @@ ranges and the repetitions `*`, `+` and `?`. Backreferences and counted repetiti
 | `'{"name": "Oslo", "id": 1, "id": 2.50}'::jsonb` | `{"id": 2.50, "name": "Oslo"}` |
 | `'{"name": "Oslo", "id": 1, "id": 2.50}'::json` | `{"name": "Oslo", "id": 1, "id": 2.50}` |
 
+A cast to `numeric` accepts binary, octal and hexadecimal integers. For example, `'0b11111'::numeric`, `'0o37'::numeric` and `'0x1F'::numeric` all give `31`. A cast to `real` or `double precision` also accepts hexadecimal fractions. The exponent after `p` is a power of two, so `'0x1.8p1'::real` gives `3`.
+
 A number with a point or an exponent is a `numeric`, and so is one that is too large for a `bigint`. Together with a `double precision` it becomes one. So does a `real`, also together with a `numeric` or an integer, and then `1.1::real = 1.1` is false: write `x = '1.1'` for a column of type `real`.
 
 ## Operators
@@ -1139,7 +1141,6 @@ These behaviors can differ from PostgreSQL.
 | The last digits of `stddev`, `variance` and their kin, for a `double precision` | Depend on the processor. On ARM, its compiler can round one step less: there the `stddev_pop` of four times `0.1` is `5.665583147960493e-18` | Are the same on each processor: here `0` |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `-0` in a stored `real` or `double precision` column or an array, or a `NaN` with bits of its own, which a driver can send and some processors make | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
-| Hexadecimal input such as `'0x1F'` | Accepts hexadecimal integers for `numeric` and floating-point types | Accepts hexadecimal integers up to 128 bits for `real` and `double precision`. Hexadecimal fractions and hexadecimal text for `numeric` are unsupported |
 | A place from the end in a path into a `json`, as in `'{"a": [1, 2, 3], "b": [4, 5]}'::json #> '{b,-1}'` | Is counted in the first array at that depth, so this is `NULL` | Is counted in the array that the path leads to, so this is `5`, as it is with `jsonb` in both |
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |

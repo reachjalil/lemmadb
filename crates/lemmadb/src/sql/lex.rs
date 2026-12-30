@@ -1,7 +1,7 @@
 //! SQL text to words, by PostgreSQL's rules.
 //! <https://www.postgresql.org/docs/18/sql-syntax-lexical.html>
 
-use super::types::check_text;
+use super::types::{check_text, numeric};
 use crate::Error;
 use std::borrow::Cow;
 
@@ -495,7 +495,10 @@ impl<'a> Lexer<'a> {
         }
         match u128::from_str_radix(&text[2..], base) {
             Ok(number) => Ok(number.to_string().into()),
-            Err(_) => Err(Error::unsupported("a number this large in another base than 10").at(start)),
+            Err(_) => {
+                let parsed = numeric::parse(&text).ok_or_else(|| self.bad("invalid numeric literal", start))?;
+                Ok(parsed.map_err(|error| error.at(start))?.to_string().into())
+            }
         }
     }
 

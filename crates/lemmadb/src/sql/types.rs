@@ -460,20 +460,14 @@ impl Type {
         if number < least || number > most { Err(too_large()) } else { Ok(number as i64) }
     }
 
-    /// A decimal, a hexadecimal integer, an infinity or NaN.
+    /// A decimal or hexadecimal number, an infinity or NaN.
     fn parse_float(self, text: &str) -> Result<f64, Error> {
         let word = trim(text);
         let unsigned = word.strip_prefix(['+', '-']).unwrap_or(word);
         if let Some(digits) = unsigned.strip_prefix("0x").or_else(|| unsigned.strip_prefix("0X")) {
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(self.invalid(text));
-            }
-            let integer = u128::from_str_radix(digits, 16)
-                .map_err(|_| Error::unsupported("hexadecimal floating-point input wider than 128 bits"))?;
-            let number = if self == Type::Float4 { f64::from(integer as f32) } else { integer as f64 };
-            if number.is_infinite() {
-                return Err(Error::new("22003", format!("\"{word}\" is out of range for type {}", self.name())));
-            }
+            let (mantissa, exponent) = float::hex_parts(digits).ok_or_else(|| self.invalid(text))?;
+            let number = float::binary(mantissa, exponent, self == Type::Float4)
+                .ok_or_else(|| Error::new("22003", format!("\"{word}\" is out of range for type {}", self.name())))?;
             return Ok(if word.starts_with('-') { -number } else { number });
         }
         let number = if self == Type::Float4 { word.parse().map(f32::into) } else { word.parse() };
