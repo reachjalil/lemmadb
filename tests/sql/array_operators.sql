@@ -111,6 +111,16 @@ SELECT tags @> 'c' FROM city;
 SELECT 1 && 2;
 SELECT '{1}' @> '{1}';
 
+-- A scalar alone cannot tell whether the container is a range or a multirange.
+SELECT code <@ '{a}' FROM city;
+SELECT '[1,3)' @> 1;
+SELECT DATE '2026-01-01' <@ NULL;
+PREPARE containment AS SELECT $1 @> 'x'::text;
+SELECT 1 @> '[1,3)';
+SELECT NULL <@ 1;
+SELECT 1 && NULL;
+SELECT '[1,3)'::int4range @> 1, '[1,2]'::jsonb @> '1', '{a}' <@ ARRAY['a'];
+
 -- A parameter gets its type from the entries beside it, or from the array.
 PREPARE made AS SELECT ARRAY[$1, 1], ARRAY[$2], near[$3], near[$4:$5], near || $6, $7 || near, near @> $8, $9 && tags FROM city WHERE id = 1;
 EXECUTE made ('1', 'x', '2', '1', NULL, '{7}', NULL, '{2}', '{x,b}');

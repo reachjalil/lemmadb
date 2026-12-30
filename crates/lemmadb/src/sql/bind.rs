@@ -1820,6 +1820,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             (Unknown, Unknown) => return Err(unclear_operator("unknown ", sign, "unknown", at)),
             (Type::Jsonb, Type::Jsonb | Unknown) | (Unknown, Type::Jsonb) if how != Binary::Overlaps => Type::Jsonb,
             (kind, other) | (other, kind) if kind.element().is_some() && [kind, Unknown].contains(&other) => kind,
+            // A range and a multirange can both contain a single value.
+            (a, b) if (how == Binary::Contains && a == Unknown) || (how == Binary::Within && b == Unknown) => {
+                return Err(unclear_function(sign, &[left, right], at));
+            }
             _ => return Err(no_operator(Some(&left), sign, &right, at)),
         };
         let (left, right) = if how == Binary::Within { (right, left) } else { (left, right) };
