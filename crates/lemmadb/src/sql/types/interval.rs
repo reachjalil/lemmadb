@@ -99,7 +99,18 @@ fn words(text: &str) -> Result<Vec<Word<'_>>, &'static str> {
         if word.is_empty() || is_wrong || sign != ' ' && !word.starts_with(|it: char| it.is_ascii_digit()) {
             return Err(SYNTAX);
         }
-        words.push((sign, word));
+        // An unsigned year-month pair ends before the point. A following fraction has its own unit.
+        if sign == ' '
+            && let Some((pair, fraction)) = word.split_once('.')
+            && pair.contains('-')
+        {
+            words.push((sign, pair));
+            if !fraction.is_empty() {
+                words.push((sign, &word[pair.len()..]));
+            }
+        } else {
+            words.push((sign, word));
+        }
         rest = after.trim_start_matches(is_blank);
     }
     Ok(words)
@@ -254,31 +265,80 @@ fn read(text: &str, look: Look) -> Result<Interval, &'static str> {
     sum.finish()
 }
 
-/// Reads what stands behind the P of ISO 8601, such as `1Y2M3DT4H5M6.5S`. An M is a month, and behind the T a minute.
+/// Each side of T can use unit letters, separators or a compact date or clock.
 fn read_iso(text: &str) -> Result<Interval, &'static str> {
-    let (days, time) = text.split_once('T').map_or((text, None), |(days, time)| (days, Some(time)));
-    if days.is_empty() && time.is_none() {
+    if text.is_empty() {
         return Err(SYNTAX);
     }
+    let (date, time) = text.split_once('T').unwrap_or((text, ""));
     let mut sum = Sum::default();
-    for (mut rest, letters) in [(days, "YMWD"), (time.unwrap_or(""), "HMS")] {
-        while !rest.is_empty() {
-            let (number, after) = rest.split_at(rest.find(|it: char| it.is_ascii_alphabetic()).ok_or(SYNTAX)?);
-            let letter = &after[..1];
-            let (_, size, _) = unit(if letters == "YMWD" && letter == "M" { "mon" } else { letter }).ok_or(SYNTAX)?;
-            if !letters.contains(letter) || number.starts_with('+') {
+    iso_part(&mut sum, date, false)?;
+    iso_part(&mut sum, time, true)?;
+    sum.finish()
+}
+
+/// ISO numbers are read as floats, so the fraction of 2.9 is a little less than 0.9.
+fn iso_number(text: &str) -> Result<(f64, &str), &'static str> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let mut rest = digits.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if let Some(after) = rest.strip_prefix(['e', 'E']) {
+        let exponent = after.strip_prefix(['+', '-']).unwrap_or(after);
+        rest = exponent.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    let number: f64 = text[..text.len() - rest.len()].parse().map_err(|_| SYNTAX)?;
+    if number.abs() > 1e15 {
+        return Err(WIDE_FIELD);
+    }
+    Ok((number, rest))
+}
+
+fn iso_part(sum: &mut Sum, mut text: &str, clock: bool) -> Result<(), &'static str> {
+    let (letters, separator) = if clock { ("HMS", ':') } else { ("YMWD", '-') };
+    let mut named = false;
+    while !text.is_empty() {
+        let (value, rest) = iso_number(text)?;
+        if rest.is_empty() || rest.starts_with(separator) {
+            if named {
                 return Err(SYNTAX);
             }
-            // PostgreSQL reads the whole number as a float here, so the rest of 2.9 is a little less than 0.9.
-            let number: f64 = number.parse().map_err(|_| SYNTAX)?;
-            if number.abs() > 1e15 {
-                return Err(WIDE_FIELD);
-            }
-            sum.count(number as i64, number - number.trunc(), *size)?;
-            rest = &after[1..];
+            let whole = text.trim_start_matches('-').bytes().take_while(u8::is_ascii_digit).count();
+            return iso_fields(sum, value, rest, clock, whole);
         }
+        let letter = rest.get(..1).filter(|s| letters.contains(*s)).ok_or(SYNTAX)?;
+        let name = if !clock && letter == "M" { "mon" } else { letter };
+        let (_, size, _) = unit(name).ok_or(SYNTAX)?;
+        sum.count(value as i64, value.fract(), *size)?;
+        text = &rest[1..];
+        named = true;
     }
-    sum.finish()
+    Ok(())
+}
+
+fn iso_fields(sum: &mut Sum, mut value: f64, mut rest: &str, clock: bool, width: usize) -> Result<(), &'static str> {
+    let (units, separator, compact) = if clock {
+        ([Size::Micros(3600 * SECOND), Size::Micros(60 * SECOND), Size::Micros(SECOND)], ':', 6)
+    } else {
+        ([Size::Months(12), Size::Months(1), Size::Days(1)], '-', 8)
+    };
+    if width == compact && rest.is_empty() {
+        let whole = value as i64;
+        sum.count(whole / 10000, 0.0, units[0])?;
+        sum.count(whole / 100 % 100, 0.0, units[1])?;
+        // For a compact clock PostgreSQL applies the fraction to microseconds.
+        sum.count(whole % 100, if clock { 0.0 } else { value.fract() }, units[2])?;
+        if clock {
+            sum.count(0, value.fract(), Size::Micros(1))?;
+        }
+        return Ok(());
+    }
+    for size in units {
+        sum.count(value as i64, value.fract(), size)?;
+        if rest.is_empty() {
+            return Ok(());
+        }
+        (value, rest) = iso_number(rest.strip_prefix(separator).ok_or(SYNTAX)?)?;
+    }
+    Err(SYNTAX)
 }
 
 impl Interval {
@@ -293,11 +353,7 @@ impl Interval {
 
     pub(crate) fn parse(text: &str, style: Style) -> Result<Interval, Error> {
         read(text, style.look).map_err(|code| match code {
-            SYNTAX => {
-                let error = Error::new(code, format!("invalid input syntax for type interval: \"{text}\""));
-                let hint = "LemmaDB reads ISO 8601 with a letter behind each number, such as P1Y2M3DT4H5M6S.";
-                if text.starts_with('P') { error.hint(hint) } else { error }
-            }
+            SYNTAX => Error::new(code, format!("invalid input syntax for type interval: \"{text}\"")),
             WIDE_FIELD => Error::new(code, format!("interval field value out of range: \"{text}\"")),
             _ => out_of_range(),
         })

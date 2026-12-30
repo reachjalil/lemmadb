@@ -164,3 +164,48 @@ SELECT 'Wed Dec 23 2026 10:00:00 GMT+0100 (CET)'::timestamptz;
 ERROR:  22007: invalid input syntax for type timestamp with time zone: "Wed Dec 23 2026 10:00:00 GMT+0100 (CET)"
 LINE 1: SELECT 'Wed Dec 23 2026 10:00:00 GMT+0100 (CET)'::timestampt...
                ^
+-- PostgreSQL skips the character after a month name inside a delimited date.
+SELECT '2024-Feb29'::date, '2024-Feb-29'::date, '2024--02-29'::date, '2024/Feb11'::date, '2024-02--29'::date;
+    date    |    date    |    date    |    date    |    date    
+------------+------------+------------+------------+------------
+ 2024-02-09 | 2024-02-29 | 2024-02-29 | 2024-02-01 | 2024-02-29
+(1 row)
+
+SELECT '2024-Feb2'::date;
+ERROR:  22007: invalid input syntax for type date: "2024-Feb2"
+LINE 1: SELECT '2024-Feb2'::date;
+               ^
+SELECT '- infinity'::date, '+ infinity'::timestamp, '-   Infinity'::timestamptz;
+   date    | timestamp | timestamptz 
+-----------+-----------+-------------
+ -infinity | infinity  | -infinity
+(1 row)
+
+SELECT '2026.12.23 10:00'::time, '2026-12-23 10:00 BC'::time, '10:00:00 UTC+2'::time, ':3:5'::time;
+   time   |   time   |   time   |   time   
+----------+----------+----------+----------
+ 10:00:00 | 10:00:00 | 10:00:00 | 03:05:00
+(1 row)
+
+SELECT '10:00:00 America/New_York'::time;
+ERROR:  22007: invalid input syntax for type time: "10:00:00 America/New_York"
+LINE 1: SELECT '10:00:00 America/New_York'::time;
+               ^
+SELECT '10:00 Etc/UTC'::time, '10:00 Etc/GMT+3'::time, '10:00 UTC+02:10'::time;
+   time   |   time   |   time   
+----------+----------+----------
+ 10:00:00 | 10:00:00 | 10:00:00
+(1 row)
+
+SELECT '10:00 EST5EDT'::time;
+ERROR:  22007: invalid input syntax for type time: "10:00 EST5EDT"
+LINE 1: SELECT '10:00 EST5EDT'::time;
+               ^
+SELECT '10:00 Japan'::time;
+ERROR:  22007: invalid input syntax for type time: "10:00 Japan"
+LINE 1: SELECT '10:00 Japan'::time;
+               ^
+SELECT '10:00 America/Unknown'::time;
+ERROR:  22023: time zone "america/unknown" not recognized
+LINE 1: SELECT '10:00 America/Unknown'::time;
+               ^

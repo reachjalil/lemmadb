@@ -787,14 +787,26 @@ impl Parser<'_> {
 
     /// How far a time zone is ahead of UTC, as in `INTERVAL '+05:30' HOUR TO MINUTE`
     fn distance(&mut self) -> Parsed<String> {
-        let at = self.at();
         let text = self.setting()?;
-        let fields = if self.eat("hour") { 1 + usize::from(self.eat("to minute")) } else { 3 };
-        // A number alone counts the last field, which is mostly not the hour, and what is smaller than that is left out.
-        let parts = text.split(':').count();
-        let is_clear = parts == fields || (parts, fields) == (2, 3);
-        let unknown = || Error::unsupported(format!("the time zone INTERVAL '{text}'")).at(at);
-        Ok(Zone::ahead_by(&text).filter(|_| is_clear).ok_or_else(unknown)?)
+        let fields = self.phrase(SPANS);
+        let last = match fields {
+            Some("hour") => Some("hour"),
+            Some("minute" | "hour to minute") => Some("minute"),
+            Some(_) => {
+                return stop(Error::new("42601", "time zone interval must be HOUR or HOUR TO MINUTE").at(self.at()));
+            }
+            None => None,
+        };
+        self.next += fields.map_or(0, |fields| fields.split(' ').count());
+        let style = Style::default();
+        let mut span = Interval::parse(&text, style)?;
+        if let Some(unit) = last {
+            if text.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+                span = Interval::parse(&format!("{text} {unit}"), style)?;
+            }
+            span = span.begin(unit)?;
+        }
+        Ok(Zone::from_interval(span)?)
     }
 
     /// The name of a setting, such as `work_mem` or `shop.customer`. Some have other words here, which `renamed` lists.

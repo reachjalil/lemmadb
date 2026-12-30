@@ -663,3 +663,79 @@ SHOW TimeZone;
 (1 row)
 
 RESET TimeZone;
+-- The final field sets the unit of a lone number, and drops smaller units.
+SET TIME ZONE INTERVAL '2' HOUR TO MINUTE;
+SHOW TIME ZONE;
+    TimeZone    
+----------------
+ <+00:02>-00:02
+(1 row)
+
+SET TIME ZONE INTERVAL '2:30' HOUR;
+SHOW TIME ZONE;
+ TimeZone 
+----------
+ <+02>-02
+(1 row)
+
+SET TIME ZONE INTERVAL '-1:02:03' HOUR TO MINUTE;
+SHOW TIME ZONE;
+    TimeZone    
+----------------
+ <-01:02>+01:02
+(1 row)
+
+SET TIME ZONE INTERVAL '-2' MINUTE;
+SHOW TIME ZONE;
+    TimeZone    
+----------------
+ <-00:02>+00:02
+(1 row)
+
+SET TIME ZONE INTERVAL '2';
+SHOW TIME ZONE;
+       TimeZone       
+----------------------
+ <+00:00:02>-00:00:02
+(1 row)
+
+SET TIME ZONE INTERVAL '5.5' HOUR;
+SHOW TIME ZONE;
+ TimeZone 
+----------
+ <+05>-05
+(1 row)
+
+SET TIME ZONE INTERVAL '1 minute';
+SHOW TIME ZONE;
+    TimeZone    
+----------------
+ <+00:01>-00:01
+(1 row)
+
+SET TIME ZONE INTERVAL '1 day';
+ERROR:  22023: invalid value for parameter "TimeZone": "INTERVAL '1 day'"
+DETAIL:  Cannot specify days in time zone interval.
+SET TIME ZONE INTERVAL '1 month';
+ERROR:  22023: invalid value for parameter "TimeZone": "INTERVAL '1 mon'"
+DETAIL:  Cannot specify months in time zone interval.
+SET TIME ZONE INTERVAL '168:00';
+ERROR:  22023: invalid value for parameter "TimeZone": "INTERVAL '168:00:00'"
+DETAIL:  UTC timezone offset is out of range.
+SET TIME ZONE INTERVAL '2:70' HOUR;
+ERROR:  22015: interval field value out of range: "2:70"
+SET TIME ZONE INTERVAL '2' DAY;
+ERROR:  42601: time zone interval must be HOUR or HOUR TO MINUTE
+LINE 1: SET TIME ZONE INTERVAL '2' DAY;
+                                   ^
+SET TIME ZONE INTERVAL '1:20' HOUR TO SECOND;
+ERROR:  42601: time zone interval must be HOUR or HOUR TO MINUTE
+LINE 1: SET TIME ZONE INTERVAL '1:20' HOUR TO SECOND;
+                                      ^
+SHOW TIME ZONE;
+    TimeZone    
+----------------
+ <+00:01>-00:01
+(1 row)
+
+RESET TIME ZONE;

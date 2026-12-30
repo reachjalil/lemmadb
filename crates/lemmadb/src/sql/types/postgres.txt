@@ -4,7 +4,6 @@
 # type | text | the error, and its DETAIL if it has one
 #
 # For varchar(3) and char(3) it is what an INSERT stores. A tab, a line end and the like are written as their pictures: ␉ ␊ ␋ ␌ ␍.
-# LemmaDB refuses the lines with a !, with the error 22007, for forms of dates, times and intervals it cannot read.
 
 bool | t | t | \x01
 bool | true | t | \x01
@@ -486,7 +485,7 @@ date | 2024-Jan-05 | 2024-01-05 | \x00002242
 date | J2451545 | 2000-01-01 | \x00000000
 date | 2024-01-05 AD | 2024-01-05 | \x00002242
 date | 2024-01-05BC | 2024-01-05 BC | \xffe9944a
-!date | - infinity | -infinity | \x80000000
+date | - infinity | -infinity | \x80000000
 date | January 8, 1999 | 1999-01-08 | \xfffffe9a
 date | 1/18/1999 | 1999-01-18 | \xfffffea4
 date | 01/02/03 | 2003-01-02 | \x00000449
@@ -516,8 +515,8 @@ date | 2024.Feb-29 | 22007 invalid input syntax for type date: "2024.Feb-29"
 date | 2024 02-29 | 2024-02-29 | \x00002279
 date | Feb/29-2024 | 2024-02-29 | \x00002279
 date | 2024 29/Feb | 2024-02-29 | \x00002279
-!date | 2024-Feb29 | 2024-02-09 | \x00002265
-!date | 2024--02-29 | 2024-02-29 | \x00002279
+date | 2024-Feb29 | 2024-02-09 | \x00002265
+date | 2024--02-29 | 2024-02-29 | \x00002279
 date | January 8, 99 BC | 0099-01-08 BC | \xfff44ec0
 date | 8 Jan 0099 BC | 0099-01-08 BC | \xfff44ec0
 date | J2451187 | 1999-01-08 | \xfffffe9a
@@ -608,7 +607,7 @@ timestamp | x | 22007 invalid input syntax for type timestamp: "x"
 timestamp | 12:30:45 | 22007 invalid input syntax for type timestamp: "12:30:45"
 timestamp | 2024-02-29 12:30:45 x | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45 x"
 timestamp | 2024-02-29 12:30:4a | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:4a"
-!timestamp | 2024-02-29 12::45 | 2024-02-29 12:00:45 | \x0002b582c726b540
+timestamp | 2024-02-29 12::45 | 2024-02-29 12:00:45 | \x0002b582c726b540
 timestamp | 2024-02-29 12:30:45:10 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45:10"
 timestamp | 2024-02-29 12:30:45.1.2 | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45.1.2"
 timestamp | 2024-02-29 12:30:45.1a | 22007 invalid input syntax for type timestamp: "2024-02-29 12:30:45.1a"
@@ -810,11 +809,11 @@ time | +10:00 | 22007 invalid input syntax for type time: "+10:00"
 time | 10:00:00:00 | 22007 invalid input syntax for type time: "10:00:00:00"
 time | 10:00,5 | 22007 invalid input syntax for type time: "10:00,5"
 time | 10:00 é | 22007 invalid input syntax for type time: "10:00 é"
-!time | 04::06 | 04:00:06 | \x000000035aaa1d80
-!time | 04:05: | 04:05:00 | \x000000036c303300
-!time | 2026.12.23 10:00 | 10:00:00 | \x0000000861c46800
-!time | 2026-12-23 10:00 BC | 10:00:00 | \x0000000861c46800
-!time | 10:00:00 UTC+2 | 10:00:00 | \x0000000861c46800
+time | 04::06 | 04:00:06 | \x000000035aaa1d80
+time | 04:05: | 04:05:00 | \x000000036c303300
+time | 2026.12.23 10:00 | 10:00:00 | \x0000000861c46800
+time | 2026-12-23 10:00 BC | 10:00:00 | \x0000000861c46800
+time | 10:00:00 UTC+2 | 10:00:00 | \x0000000861c46800
 interval | 1 day 02:03:04 | 1 day 02:03:04 | \x00000001b81ee6000000000100000000
 interval | 1 year 2 mons -3 days +04:05:06.789 | 1 year 2 mons -3 days +04:05:06.789 | \x000000036c97ca88fffffffd0000000e
 interval | 1-2 | 1 year 2 mons | \x0000000000000000000000000000000e
@@ -845,11 +844,11 @@ interval | P-.5D | -12:00:00 | \xfffffff5f11450000000000000000000
 interval | PT+23H | 22007 invalid input syntax for type interval: "PT+23H"
 interval | PT.S | 22007 invalid input syntax for type interval: "PT.S"
 interval | PT1000000000000001S | 22015 interval field value out of range: "PT1000000000000001S"
-!interval | P0001-02-03T04:05:06 | 1 year 2 mons 3 days 04:05:06 | \x000000036c8bc080000000030000000e
-!interval | P20010203T040506 | 2001 years 2 mons 3 days 04:05:06 | \x000000036c8bc0800000000300005dce
-!interval | P1-2 | 1 year 2 mons | \x0000000000000000000000000000000e
-!interval | P1 | 1 year | \x0000000000000000000000000000000c
-!interval | P1e2D | 100 days | \x00000000000000000000006400000000
+interval | P0001-02-03T04:05:06 | 1 year 2 mons 3 days 04:05:06 | \x000000036c8bc080000000030000000e
+interval | P20010203T040506 | 2001 years 2 mons 3 days 04:05:06 | \x000000036c8bc0800000000300005dce
+interval | P1-2 | 1 year 2 mons | \x0000000000000000000000000000000e
+interval | P1 | 1 year | \x0000000000000000000000000000000c
+interval | P1e2D | 100 days | \x00000000000000000000006400000000
 interval | @ 1 hour ago | -01:00:00 | \xffffffff296c5c000000000000000000
 interval | @ 1 hour | 01:00:00 | \x00000000d693a4000000000000000000
 interval | @ @ 1 day | 1 day | \x00000000000000000000000100000000

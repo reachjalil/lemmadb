@@ -76,15 +76,10 @@ fn as_postgres() {
         let kind = match name {
             "varchar(3)" => Type::Varchar(Some(3)),
             "char(3)" => Type::Char(Some(3)),
-            _ => Type::named(name.trim_matches('!')).unwrap(),
+            _ => Type::named(name).unwrap(),
         };
         let (text, shown) = (plain(text), plain(shown));
-        if name.starts_with('!') {
-            let error = kind.parse(&text).err().unwrap_or_else(|| panic!("{line}"));
-            assert!(error.code == "22007" && (error.hint.is_some() || kind != Type::Interval), "{line}");
-        } else {
-            assert_eq!(show(kind, &text), shown, "{line}");
-        }
+        assert_eq!(show(kind, &text), shown, "{line}");
         lines += 1;
     }
     assert!(lines > 500);

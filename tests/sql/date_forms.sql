@@ -51,3 +51,14 @@ SELECT '20260229'::date;
 SELECT '10:00 2026-12-23'::timestamp;
 SELECT '+010000-01-01T00:00:00Z'::timestamptz;
 SELECT 'Wed Dec 23 2026 10:00:00 GMT+0100 (CET)'::timestamptz;
+
+-- PostgreSQL skips the character after a month name inside a delimited date.
+SELECT '2024-Feb29'::date, '2024-Feb-29'::date, '2024--02-29'::date, '2024/Feb11'::date, '2024-02--29'::date;
+SELECT '2024-Feb2'::date;
+SELECT '- infinity'::date, '+ infinity'::timestamp, '-   Infinity'::timestamptz;
+SELECT '2026.12.23 10:00'::time, '2026-12-23 10:00 BC'::time, '10:00:00 UTC+2'::time, ':3:5'::time;
+SELECT '10:00:00 America/New_York'::time;
+SELECT '10:00 Etc/UTC'::time, '10:00 Etc/GMT+3'::time, '10:00 UTC+02:10'::time;
+SELECT '10:00 EST5EDT'::time;
+SELECT '10:00 Japan'::time;
+SELECT '10:00 America/Unknown'::time;

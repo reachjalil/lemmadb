@@ -139,3 +139,17 @@ SELECT pg_typeof(interval '1 day'), '1 day'::interval::text || '!', CAST(NULL AS
 SELECT coalesce(NULL, interval '1 day') AS a, CASE WHEN true THEN '2 days' ELSE interval '1 day' END AS b;
 SELECT 5::interval;
 SELECT interval '1 day'::int;
+
+-- ISO 8601 calendar and clock fields also have compact and separated forms.
+SELECT 'P1-2'::interval, 'P1-2-3T4:5:6'::interval, 'P00010203T040506'::interval;
+SELECT 'P1.5'::interval, 'P1-13'::interval, 'P-1-2'::interval, 'P1-2--3'::interval;
+SELECT 'P1Y2MT03:04:05.25'::interval, 'P00010203T4H'::interval, 'P00010203.5'::interval;
+SELECT 'PT12'::interval, 'PT1234'::interval, 'PT123456.7'::interval, 'PT-1:2:3'::interval;
+SELECT 'PT1:60'::interval, 'P1.5-2.5-3.5'::interval, 'P1e2Y'::interval, 'PT1.2e+3S'::interval;
+SELECT '1-1.2'::interval, '1-1.5 days'::interval, '1-1.5 02:00'::interval, '1::2'::interval;
+SELECT 'P1-2-'::interval;
+SELECT 'P1Y2'::interval;
+SELECT 'PT1:2:3:4'::interval;
+SELECT 'PT12:'::interval;
+SELECT '-1-1.2'::interval;
+SELECT '1-12.3'::interval;

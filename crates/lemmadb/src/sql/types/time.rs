@@ -53,8 +53,9 @@ impl Type {
     pub(super) fn parse_time(self, text: &str, style: Style) -> Result<i64, Error> {
         let (word, has_day) = (trim(text), self.is_time());
         let (days, micros, zone) = match word.to_ascii_lowercase().as_str() {
-            "infinity" | "+infinity" if has_day => return Ok(self.infinity()),
-            "-infinity" if has_day => return Ok(!self.infinity()),
+            value if has_day && trim(value.strip_prefix(['+', '-']).unwrap_or(value)) == "infinity" => {
+                return Ok(if value.starts_with('-') { !self.infinity() } else { self.infinity() });
+            }
             "now" | "now()" if style.now != 0 => return TIMESTAMPTZ.turn(self, style.now, style.zone),
             "epoch" if has_day => (EPOCH, 0, Some(Said::Ahead(0))),
             _ => {

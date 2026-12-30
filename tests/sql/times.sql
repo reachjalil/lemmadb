@@ -87,3 +87,9 @@ EXECUTE later (interval '3 hours');
 EXECUTE later (5);
 PREPARE each AS SELECT $1::time, $2 + time '10:00', time '10:00' - $3;
 EXECUTE each ('11:00', '1 hour', '09:00');
+
+-- Empty minutes and seconds between clock separators mean zero.
+SELECT '2024-02-29 12::45'::timestamp, '12:'::time, '12::'::time, '12:05:'::time;
+SELECT '12::45.5'::time, '01:02:.5'::time, '12:.5'::time, '24::00'::time;
+SELECT '12::61'::time;
+SELECT '12:::45'::time;

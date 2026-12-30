@@ -47,15 +47,22 @@ pub(super) fn read(text: &str, style: Style) -> Read<(i64, i64, Option<Said<'_>>
 /// place, whose clocks go by the date.
 pub(super) fn read_time(text: &str, style: Style) -> Read<(i64, i64, Option<Said<'_>>)> {
     let has_colon = |text: &str| split(text.trim_start(), |it| it.is_ascii_digit()).1.starts_with(':');
-    let is_divided = |(date, time): &(&str, &str)| date.contains(['-', '/']) && !date.contains(':') && has_colon(time);
+    let is_divided =
+        |(date, time): &(&str, &str)| date.contains(['-', '/', '.']) && !date.contains(':') && has_colon(time);
     let (date, time) = text.split_once(' ').filter(is_divided).map_or((None, text), |(date, time)| (Some(date), time));
     let day = date.map_or(Ok(0), |date| Ok(read(date, style)?.0))?;
     let it = pieces(time, style, Some(day))?;
-    let is_place = matches!(it.zone, Some(Said::Name(name)) if !name.bytes().all(|byte| byte.is_ascii_alphabetic()));
-    if it.clock.is_none() || it.has_weekday || is_place && date.is_none() {
+    if date.is_none()
+        && let Some(Said::Name(name)) = it.zone
+        && style.zone.named(name, style.now).is_ok_and(|zone| zone.needs_date())
+    {
         return Err(SYNTAX);
     }
-    Ok((it.day()?, it.since_midnight()?, it.zone))
+    // A time discards the era, but rejects another date after the clock.
+    if it.clock.is_none() || it.has_weekday || it.month.is_some() || !it.numbers.is_empty() {
+        return Err(SYNTAX);
+    }
+    Ok((day, it.since_midnight()?, it.zone))
 }
 
 /// What the pieces of a text say, where the day may be known before
@@ -68,7 +75,7 @@ fn pieces(text: &str, style: Style, day: Option<i64>) -> Read<Reader<'_>> {
             '0'..='9' => it.number(rest)?,
             'a'..='z' | 'A'..='Z' => it.word(rest)?,
             '+' | '-' => it.distance(rest)?,
-            '.' | ':' | '/' => return Err(SYNTAX),
+            '.' | '/' => return Err(SYNTAX),
             // Other signs only divide the pieces.
             _ if first.is_ascii() && (first.is_whitespace() || first.is_ascii_punctuation()) => &rest[1..],
             _ => return Err(SYNTAX),
@@ -125,7 +132,7 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// `2026-12-23`, `23.Dec.2026` or `2026/357`: the parts of a date with one sign between them, always the same and
+    /// `2026-12-23`, `23.Dec.2026` or `2026/357`: the parts of a date with a separator that may repeat but stays the same,
     /// without a blank. Behind them nothing of the date is missing.
     fn divided(&mut self, text: &'a str, sign: char) -> Read<&'a str> {
         // PostgreSQL takes `12/23/2026` for the name of a time zone if there is a time or a weekday before it.
@@ -138,6 +145,11 @@ impl<'a> Reader<'a> {
             let month = named(MONTHS, &word.to_ascii_lowercase()).filter(|_| place == 1);
             rest = if let Some(month) = month {
                 put(&mut self.month, month + 1)?;
+                // PostgreSQL consumes one separator after the name, even the 2 in 2024-Feb29.
+                if next.starts_with(|ch: char| ch.is_ascii_digit()) {
+                    rest = &next[1..];
+                    continue;
+                }
                 next
             } else {
                 let (digits, next) = split(rest, |it| it.is_ascii_digit());
@@ -145,7 +157,7 @@ impl<'a> Reader<'a> {
                 next
             };
             match rest.strip_prefix(sign) {
-                Some(next) if !self.has_date() => rest = next,
+                Some(next) if !self.has_date() => rest = next.trim_start_matches(sign),
                 None if self.has_date() => return Ok(rest),
                 _ => return Err(SYNTAX),
             }
@@ -184,7 +196,7 @@ impl<'a> Reader<'a> {
             put(&mut self.day, today + place as i64 - 1)?;
         } else if word == "j" && has_digit {
             let (digits, rest) = split(rest.trim_start(), |it| it.is_ascii_digit());
-            put(&mut self.day, numbers(digits, 9)?[0] - JULIAN)?;
+            put(&mut self.day, numbers(digits, 9, false)?[0] - JULIAN)?;
             return Ok(rest);
         } else if word == "allballs" {
             put(&mut self.clock, (0, 0))?;
@@ -211,7 +223,7 @@ impl<'a> Reader<'a> {
     /// `+01`, `-0800` or `+05:30`
     fn distance(&mut self, text: &'a str) -> Read<&'a str> {
         let (digits, rest) = split(text[1..].trim_start(), |it| it.is_ascii_digit() || it == ':');
-        let mut parts = numbers(digits.strip_suffix(':').unwrap_or(digits), 9)?;
+        let mut parts = numbers(digits.strip_suffix(':').unwrap_or(digits), 9, false)?;
         if digits.len() > 2 && !digits.contains(':') {
             parts = vec![parts[0] / 100, parts[0] % 100];
         }
@@ -292,7 +304,7 @@ fn read_clock(text: &str) -> Read<(i64, i64)> {
 /// and seconds.
 pub(super) fn clock(text: &str) -> Read<(i64, i64)> {
     let (clock, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let (hour, minute, second) = match numbers(clock, 18)?[..] {
+    let (hour, minute, second) = match numbers(clock, 18, true)?[..] {
         [hour, minute, second] => (hour, minute, second),
         [minute, second] if clock != text => (0, minute, second),
         [hour, minute] => (hour, minute, 0),
@@ -310,7 +322,10 @@ pub(super) fn clock(text: &str) -> Read<(i64, i64)> {
 }
 
 /// The numbers between colons, each with at most this many digits
-fn numbers(text: &str, most: usize) -> Read<Vec<i64>> {
+fn numbers(text: &str, most: usize, on_clock: bool) -> Read<Vec<i64>> {
     let is_number = |part: &&str| part.len() <= most && part.bytes().all(|byte| byte.is_ascii_digit());
-    text.split(':').map(|part| Some(part).filter(is_number)?.parse().ok()).collect::<Option<_>>().ok_or(SYNTAX)
+    let field = |(index, part): (usize, &str)| {
+        if on_clock && index > 0 && part.is_empty() { Some(0) } else { Some(part).filter(is_number)?.parse().ok() }
+    };
+    text.splitn(4, ':').enumerate().map(field).collect::<Option<_>>().ok_or(SYNTAX)
 }

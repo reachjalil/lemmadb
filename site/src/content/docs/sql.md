@@ -1024,6 +1024,7 @@ SELECT date '2026-12-23' AS iso, date '20261223T101500Z' AS compact, date '23 De
 | `20261223`, `20261223T101530` | The same with nothing between the numbers |
 | `23 Dec 2026`, `December 23, 2026`, `23-Dec-2026` | The month has its English name, or three letters of it. The name of a weekday can stand in front, and isn't checked |
 | `'12/23/2026'`, `'12.23.2026'` | The month comes first, unless `DateStyle` says otherwise. After `SET datestyle = 'ISO, DMY'` it is `'23/12/2026'`. A year with two digits is one from 1970 to 2069 |
+| `12::45`, `04:05:` | A missing minute or second counts as zero |
 | `10:15 PM`, `10:15:30 pm` | The time on a clock with twelve hours |
 | `now`, `today`, `yesterday`, `tomorrow` | When the transaction began, and the beginning of a day in the session's zone. As a default they mean the moment when the table was made, so write `DEFAULT now()` for the time of each row |
 | `epoch`, `infinity`, `-infinity` | 1970-01-01 in UTC, and what is later or earlier than every other date |
@@ -1069,7 +1070,7 @@ The months count first, then the days. A day that a month doesn't have becomes i
 | Written as | What it means |
 |---|---|
 | `'1 year 2 months 3 days 04:05:06'`, `'1.5 hours'`, `'3 days ago'` | Numbers with units, from `microseconds` to `millennia`, and one time of hours, minutes and seconds |
-| `'P1Y2M3DT4H5M6S'` | The same in ISO 8601. It needs a letter behind each number, so `'P0001-02-03'` is an error |
+| `'P1Y2M3DT4H5M6S'` | The same in ISO 8601. You can also write `'P0001-02-03T04:05:06'` or `'P00010203T040506'` |
 | `'1-2'` | A year and two months |
 | `INTERVAL '90' MINUTE`, `INTERVAL '1-2' YEAR TO MONTH` | The unit stands behind the text |
 

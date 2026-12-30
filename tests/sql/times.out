@@ -359,3 +359,24 @@ EXECUTE each ('11:00', '1 hour', '09:00');
  11:00:00 | 11:00:00 | 01:00:00
 (1 row)
 
+-- Empty minutes and seconds between clock separators mean zero.
+SELECT '2024-02-29 12::45'::timestamp, '12:'::time, '12::'::time, '12:05:'::time;
+      timestamp      |   time   |   time   |   time   
+---------------------+----------+----------+----------
+ 2024-02-29 12:00:45 | 12:00:00 | 12:00:00 | 12:05:00
+(1 row)
+
+SELECT '12::45.5'::time, '01:02:.5'::time, '12:.5'::time, '24::00'::time;
+    time    |    time    |    time    |   time   
+------------+------------+------------+----------
+ 12:00:45.5 | 01:02:00.5 | 00:12:00.5 | 24:00:00
+(1 row)
+
+SELECT '12::61'::time;
+ERROR:  22008: date/time field value out of range: "12::61"
+LINE 1: SELECT '12::61'::time;
+               ^
+SELECT '12:::45'::time;
+ERROR:  22007: invalid input syntax for type time: "12:::45"
+LINE 1: SELECT '12:::45'::time;
+               ^

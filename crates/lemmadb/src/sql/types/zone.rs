@@ -4,6 +4,7 @@
 //! somebody names its zone, and what it says stays in memory.
 
 use super::TIMESTAMP;
+use super::interval::Interval;
 use super::time::{EPOCH, MOMENTS, SECOND, date_of, days_of};
 use crate::Error;
 use std::collections::BTreeMap;
@@ -321,10 +322,21 @@ fn fixed_name(ahead: i64) -> String {
 }
 
 impl Zone {
-    /// The name of the zone that is so far ahead of UTC, such as `-08:00` or `5`
-    pub fn ahead_by(mut text: &str) -> Option<String> {
-        let ahead = clock(&mut text)?;
-        text.is_empty().then(|| fixed_name(ahead))
+    /// SET TIME ZONE accepts a fixed offset shorter than a week, in whole seconds.
+    pub fn from_interval(span: Interval) -> Result<String, Error> {
+        let seconds = span.micros / SECOND;
+        let reason = if span.months != 0 {
+            "Cannot specify months in time zone interval."
+        } else if span.days != 0 {
+            "Cannot specify days in time zone interval."
+        } else if seconds.abs() >= 7 * DAY {
+            "UTC timezone offset is out of range."
+        } else {
+            return Ok(fixed_name(seconds));
+        };
+        let value = span.print(Default::default());
+        let message = format!("invalid value for parameter \"TimeZone\": \"INTERVAL '{value}'\"");
+        Err(Error::new("22023", message).detail(reason))
     }
 
     /// How many seconds the clocks are ahead of UTC at a moment
@@ -369,6 +381,11 @@ impl Zone {
         let zone = own().or_else(known).map(fixed).or_else(|| is_in(UTC).then_some(fixed(0)));
         let zone = zone.or_else(|| Some(in_file(name)?.1)).or_else(|| posix(name));
         zone.ok_or_else(|| explained(Error::new("22023", format!("time zone \"{name}\" not recognized"))))
+    }
+
+    /// A time without a date can name a zone only when the offset never changes.
+    pub(super) fn needs_date(self) -> bool {
+        matches!(self, Zone::Rules(rules) if rules.kinds.iter().any(|kind| kind.0 != rules.kinds[0].0))
     }
 
     /// The zone by which `date_trunc` cuts. As in PostgreSQL, an abbreviation that has stood for several kinds of time in

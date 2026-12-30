@@ -887,7 +887,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Values are read, printed and sent as PostgreSQL 18 does it, with the same error messages.",
-      "means": "For the texts in the test's table of PostgreSQL's own answers, and for random values that have to come back from their text and their bytes; dates and times are read in the forms of PostgreSQL's manual, and what it also takes, such as 12::45, is refused, intervals in all forms but those of ISO 8601 without letters, time zones have the rules of the system's files, and text sorts by its bytes.",
+      "means": "The tests compare every recorded input with PostgreSQL's text, bytes or error, including 12::45 and compact ISO 8601 intervals. Random values also have to round-trip through text and bytes. Time zones use the system's files. Text sorts by its bytes.",
       "theorems": [],
       "tests": ["crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/src/sql/types/postgres.txt"]
     },
