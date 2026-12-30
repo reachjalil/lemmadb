@@ -857,17 +857,21 @@ pub fn count(text: &str) -> Result<usize, Error> {
     Ok(count)
 }
 
-/// How many entries of the array with which a text begins come before the one that a step names, or -1 if it names none
-fn before(step: &Value, text: &str) -> Result<i64, Error> {
+/// For json, PostgreSQL resolves a negative index once at the first array long enough at that depth.
+/// This includes arrays outside the selected path. A jsonb lookup instead follows the path directly.
+fn resolve(step: &Value, text: &str, limits: &Limits) -> Result<Option<i64>, Error> {
     let place = match step {
         Value::Int(place) => Some(*place),
         Value::Text(text) => place_of(text),
         _ => None,
     };
-    Ok(match place {
-        Some(place) if place < 0 => place_in(count(text)?, place).map_or(-1, |place| place as i64),
-        _ => place.unwrap_or(-1),
-    })
+    match place {
+        Some(place) if place < 0 => {
+            limits.check()?;
+            Ok(place_in(count(text)?, place).map(|index| index as i64))
+        }
+        _ => Ok(place.or(Some(-1))),
+    }
 }
 
 /// The part of a `json` to which a path leads. PostgreSQL reads all of the text for that, with each escape. If a key is
@@ -877,6 +881,7 @@ pub fn find<'a>(text: &'a str, path: &[Value], limits: &Limits) -> Result<Option
     // Of each array on the path that is open: how many entries come before the one where the path goes on. An object
     // has a number here too.
     let mut ahead: Vec<i64> = Vec::new();
+    let mut indexes = Vec::new();
     // Whether the path goes on behind the last key, and where the part begins that is being read
     let (mut is_key, mut start) = (false, None);
     loop {
@@ -885,6 +890,15 @@ pub fn find<'a>(text: &'a str, path: &[Value], limits: &Limits) -> Result<Option
         if token.is_empty() {
             return Ok(found);
         }
+        let at = reader.at - token.len();
+        if token == "[" && depth < path.len() {
+            if depth >= indexes.len() {
+                indexes.resize(depth + 1, None);
+            }
+            if indexes[depth].is_none() {
+                indexes[depth] = resolve(&path[depth], &text[at..], limits)?;
+            }
+        }
         if depth == ahead.len() && matches!(place, Place::Value | Place::First) && token != "]" {
             // A value begins, and all that is around it is on the path.
             let is_next = match ahead.last_mut() {
@@ -892,13 +906,12 @@ pub fn find<'a>(text: &'a str, path: &[Value], limits: &Limits) -> Result<Option
                 Some(_) => is_key,
                 None => true,
             };
-            let at = reader.at - token.len();
             match (path.get(depth), token) {
                 _ if !is_next => {}
                 (None, _) => start = Some(at),
-                (Some(step), "[") => {
+                (Some(_), "[") => {
                     limits.check()?;
-                    ahead.push(before(step, &text[at..])?);
+                    ahead.push(indexes[depth].unwrap_or(-1));
                 }
                 (Some(_), "{") => ahead.push(0),
                 _ => {}

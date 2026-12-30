@@ -735,6 +735,8 @@ Use `|/` for the square root, `||/` for the cube root and `@` for the absolute v
 
 `->` gives what is at a key or at a place, and `->>` gives it as a text. `#>` and `#>>` do the same for a path. The first place is 0 and the last one -1, and what isn't there is `NULL`. All four work with both types.
 
+For `jsonb`, a negative index counts from the end of the selected array. For `json`, PostgreSQL turns it into a position using the first array at that depth long enough to have that index. In `{"a":[1,2,3],"b":[4,5]}`, the path `{b,-1}` gives `5` for `jsonb`. For `json` it gives `NULL` because position 2 is past the end of `b`.
+
 The rest is for `jsonb`. `@>` asks whether a value has all that is in another, and `<@` the same the other way round. `?` asks for one key, `?|` for one of several and `?&` for all of them. `||` puts two values together, `-` takes out a key, several keys or a place, and `#-` what is at a path. A `jsonb` can also be compared and sorted, and `1.0` and `1` are equal in it. `jsonb_set` puts another value at a path, `jsonb_insert` adds one to an array or an object, and `jsonb_pretty` prints a value with a line for each part.
 
 The other functions that take a value apart have a form for each type, such as `json_typeof` and `jsonb_typeof`. In `FROM`, some of them make rows of an array or an object:
@@ -1144,7 +1146,6 @@ These behaviors can differ from PostgreSQL.
 | The last digits of `stddev`, `variance` and their kin, for a `double precision` | Depend on the processor. On ARM, its compiler can round one step less: there the `stddev_pop` of four times `0.1` is `5.665583147960493e-18` | Are the same on each processor: here `0` |
 | `lower`, `upper`, `initcap`, `ILIKE` | They know the letters of all languages, unless the database has the locale `C` | They know the letters from A to Z |
 | `-0` in a stored `real` or `double precision` column or an array, or a `NaN` with bits of its own, which a driver can send and some processors make | Is stored, and `-0` is shown | Is stored as `0`, or as the usual `NaN`, which it is equal to |
-| A place from the end in a path into a `json`, as in `'{"a": [1, 2, 3], "b": [4, 5]}'::json #> '{b,-1}'` | Is counted in the first array at that depth, so this is `NULL` | Is counted in the array that the path leads to, so this is `5`, as it is with `jsonb` in both |
 | The rows of a table that was made with `CREATE UNLOGGED TABLE`, after a crash | Are gone | Are there, as in any other table |
 | `DROP INDEX` by itself, while other transactions are open | Waits for those that use the table, and new ones that use it wait behind it | Waits until no other transaction is open, but not for one under `READ COMMITTED` that has only read so far. New ones wait for a second at most, and then `DROP INDEX` tries it again later |
 | `DROP TABLE`, `TRUNCATE` and `ALTER TABLE`, and transactions that only read the table | Whoever comes later waits for the other | Neither waits. Until the change is committed, others read the table as it was, and a `REPEATABLE READ` transaction does so until it ends |

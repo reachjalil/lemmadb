@@ -110,3 +110,12 @@ DELETE FROM docs WHERE j -> 0 -> 'a' = '1' RETURNING id;
 SELECT 1 - '1'::jsonb;
 SELECT 5 - 3 -> 'a';
 SELECT '{"a": 7}'::jsonb -> 'a' = '7', '{"a": "b"}'::jsonb ->> 'a' || 'c', 'x' || '{"a": "b"}'::jsonb ->> 'a';
+
+-- For json, the first array long enough at a level resolves the negative subscript for that level.
+SELECT '{"a":[1,2,3],"b":[4,5]}'::json #> '{b,-1}' AS json, '{"a":[1,2,3],"b":[4,5]}'::jsonb #> '{b,-1}' AS jsonb;
+SELECT '{"a":[1],"b":[4,5]}'::json #>> '{b,-1}', '{"a":[1],"b":[4,5]}'::json #> '{b,-2}';
+SELECT '{"a":[],"b":[4,5]}'::json #> '{b,-1}', '{"a":[1],"b":{"-1":"v"}}'::json #> '{b,-1}';
+SELECT '[[1],[4,5]]'::json #> '{1,-1}', '[[1],[4,5]]'::jsonb #> '{1,-1}';
+SELECT json_extract_path('{"a":{"a":[1,2]},"b":{"b":[4,5,6]}}'::json,'b','b','-1');
+SELECT json_extract_path_text('{"a":[1],"b":[4,5],"b":[6,7,8]}'::json,'b','-1');
+SELECT '{"a":[1],"c":[3,4,5],"b":[4,5]}'::json #> '{b,-2}', '{"a":[1],"b":[4,5]}'::json #> '{b,1}';
