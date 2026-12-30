@@ -145,3 +145,26 @@ SELECT pg_catalog.length('one'), "pg_catalog"."abs"(s) FROM pg_catalog.generate_
 SELECT * FROM generate_series(1, 3, 0);
 SELECT * FROM generate_series(9223372036854775806, 9223372036854775807);
 SELECT v.id, n FROM vote v JOIN generate_series(1, 2) AS n ON n <= v.id AND v.id < 3 ORDER BY v.id, n;
+
+-- These prefix operators bind less tightly than addition and multiplication.
+SELECT |/ 9, ||/ 8, ||/ -8, |/ '9', |/ NULL, ||/ '-0'::float8;
+SELECT pg_typeof(|/ 9::numeric), pg_typeof(||/ 2::real), pg_typeof(@ '-3'), pg_typeof(@ '-3'::int2);
+SELECT |/ 9 + 7, (|/ 9) + 7, ||/ 8 * 8, 2 * |/ 4, |/ |/ 16, ||/ |/ 64;
+SELECT @ -3.45, @ '-3', @ 0::real, @ NULL, @ -1 + 2, (@ -1) + 2;
+SELECT OPERATOR(pg_catalog.|/) 9, OPERATOR(pg_catalog.||/) 8, OPERATOR(pg_catalog.@) -5;
+SELECT |/ -1;
+SELECT |/ true;
+SELECT ||/ '8'::text;
+SELECT |/ 'abc';
+SELECT @ interval '-1 day';
+SELECT @ (-2147483648)::int;
+SELECT dsqrt(4), dcbrt(8), dlog1(1), dlog10(10), dexp(0), dpow(2,3), dtrunc(2.7), dround(1.2);
+SELECT pg_typeof(dsqrt(4.0)), pg_typeof(dround(2.5)), dround(2.5), dround(3.5);
+SELECT dcbrt(NULL), dsqrt('Infinity'), dpow(-2,3);
+SELECT dlog1(-1);
+CREATE VIEW roots AS SELECT (|/ 4) + 2 AS s, ||/ (-8) AS c, @ (-5) AS a;
+SELECT * FROM roots;
+DROP VIEW roots;
+SELECT OPERATOR(pg_catalog.|/) true;
+SELECT OPERATOR(pg_catalog.||/) '8'::text;
+SELECT OPERATOR(pg_catalog.@) true;

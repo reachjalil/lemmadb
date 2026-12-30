@@ -2972,9 +2972,21 @@ impl Parser<'_> {
 
     /// Each form has its own function, so that the way through many levels of them takes little stack.
     fn operand(&mut self) -> Parsed<Expr> {
-        let value = match self.phrase("not|~|-|+|(|case|cast (|array") {
+        let (word, size) = self.sign();
+        if word.kind == Kind::Sign {
+            let math = match &*word.text {
+                "~" => Some(Math::Not),
+                "|/" => Some(Math::Sqrt),
+                "||/" => Some(Math::Cbrt),
+                "@" => Some(Math::Abs),
+                _ => None,
+            };
+            if let Some(math) = math {
+                return self.prefix_operator(math, size);
+            }
+        }
+        let value = match self.phrase("not|-|+|(|case|cast (|array") {
             Some("not") => return self.not(),
-            Some("~") => return self.invert(),
             Some("-") => return self.minus(),
             Some("+") => return self.plus(),
             Some("(") => self.parentheses(false)?,
@@ -2997,11 +3009,12 @@ impl Parser<'_> {
         self.node(at, Node::Not(inner))
     }
 
-    fn invert(&mut self) -> Parsed<Expr> {
+    fn prefix_operator(&mut self, math: Math, size: usize) -> Parsed<Expr> {
         let at = self.at();
-        self.expect("~")?;
+        self.next += size;
         let inner = Box::new(self.operators(ADD)?);
-        self.node(at, Node::Prefix(Math::Not, inner))
+        let node = if size == 1 { Node::Prefix(math, inner) } else { Node::QualifiedPrefix(math, inner) };
+        self.node(at, node)
     }
 
     /// A number behind a minus is one literal, as in PostgreSQL. Even `-(5)` is.

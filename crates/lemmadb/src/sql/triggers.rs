@@ -93,7 +93,11 @@ impl Work<'_> {
             let mut allowed = integer(definition.kind) && definition.domain.is_none();
             expr.clone().each(&mut |part| {
                 allowed &= match &part.node {
-                    Node::Int(_) | Node::Null | Node::Binary(Binary::Math(_), _, _) | Node::Prefix(_, _) => true,
+                    Node::Int(_)
+                    | Node::Null
+                    | Node::Binary(Binary::Math(_), _, _)
+                    | Node::Prefix(_, _)
+                    | Node::QualifiedPrefix(_, _) => true,
                     Node::Column(None, name) => table
                         .columns
                         .iter()

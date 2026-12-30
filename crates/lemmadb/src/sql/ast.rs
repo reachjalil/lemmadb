@@ -818,7 +818,11 @@ impl Expr {
     pub fn each(&mut self, show: &mut dyn FnMut(&mut Expr)) {
         show(self);
         let parts: Vec<&mut Expr> = match &mut self.node {
-            Node::Not(one) | Node::Prefix(_, one) | Node::IsNull(one, _) | Node::IsBool(one, ..) => vec![one],
+            Node::Not(one)
+            | Node::Prefix(_, one)
+            | Node::QualifiedPrefix(_, one)
+            | Node::IsNull(one, _)
+            | Node::IsBool(one, ..) => vec![one],
             Node::NamedCast(one, _)
             | Node::Cast(one, _)
             | Node::InQuery(one, ..)
@@ -879,8 +883,10 @@ pub enum Node {
     /// A column, with its table if that was written
     Column(Option<Box<Name>>, Name),
     Not(Box<Expr>),
-    /// `-x` or `~x`
+    /// A prefix operator such as `-x`, `~x` or `|/ x`
     Prefix(Math, Box<Expr>),
+    /// A prefix operator written as `OPERATOR(pg_catalog.|/) x`
+    QualifiedPrefix(Math, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     /// `IS NULL`, or `IS NOT NULL` if the flag is set
     IsNull(Box<Expr>, bool),

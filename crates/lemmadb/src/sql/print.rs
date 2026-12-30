@@ -722,11 +722,23 @@ impl Display for Operand<'_> {
     }
 }
 
+impl Math {
+    pub(super) fn prefix_sign(self) -> &'static str {
+        match self {
+            Math::Not => "~",
+            Math::Abs => "@",
+            Math::Cbrt => "||/",
+            Math::Sqrt => "|/",
+            _ => "-",
+        }
+    }
+}
+
 fn level(expr: &Expr) -> u8 {
     match &expr.node {
         Node::Binary(Binary::Like(..) | Binary::Similar(_), ..) => MATCH,
         Node::Binary(operator, ..) | Node::Any(operator, ..) => operator.written().1,
-        Node::Prefix(Math::Not, _) => OTHER,
+        Node::QualifiedPrefix(..) | Node::Prefix(Math::Not | Math::Abs | Math::Cbrt | Math::Sqrt, _) => OTHER,
         Node::Not(_) => NOT,
         Node::IsNull(..) | Node::IsBool(..) | Node::IsDistinct(..) => IS,
         Node::In(..) | Node::InQuery(..) | Node::Between(..) => MATCH,
@@ -760,8 +772,9 @@ impl Display for Expr {
             Node::Param(number) => write!(out, "${number}"),
             Node::Column(None, name) => name.fmt(out),
             Node::Column(Some(table), name) => write!(out, "{table}.{name}"),
-            Node::Prefix(math, inner) => {
-                write!(out, "{}{}", if *math == Math::Not { "~" } else { "-" }, Operand(inner, CAST))
+            Node::Prefix(math, inner) => write!(out, "{}{}", math.prefix_sign(), Operand(inner, CAST)),
+            Node::QualifiedPrefix(math, inner) => {
+                write!(out, "OPERATOR(pg_catalog.{}) {}", math.prefix_sign(), Operand(inner, CAST))
             }
             Node::NamedCast(inner, name) => write!(out, "{}::{name}", Operand(inner, CAST)),
             Node::Cast(inner, kind) => write!(out, "{}::{kind}", Operand(inner, CAST)),

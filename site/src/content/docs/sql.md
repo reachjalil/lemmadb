@@ -665,6 +665,8 @@ A number with a point or an exponent is a `numeric`, and so is one that is too l
 
 ## Operators
 
+Use `|/` for the square root, `||/` for the cube root and `@` for the absolute value. These operators apply after addition and multiplication. For example, `|/ 9 + 7` gives `4` and `(|/ 9) + 7` gives `10`.
+
 | Example | Result |
 |---|---|
 | `7 / 2` | `3` |

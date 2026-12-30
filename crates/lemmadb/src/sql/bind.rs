@@ -573,8 +573,16 @@ const MATH: &[(&str, Math, usize, &[Type])] = &[
     ("ceiling", Math::Ceil, 1, BROKEN),
     ("cos", Math::Cos, 1, FLOAT),
     ("cot", Math::Cot, 1, FLOAT),
+    ("dcbrt", Math::Cbrt, 1, FLOAT),
     ("degrees", Math::Degrees, 1, FLOAT),
+    ("dexp", Math::Exp, 1, FLOAT),
     ("div", Math::Div, 2, EXACT),
+    ("dlog1", Math::Ln, 1, FLOAT),
+    ("dlog10", Math::Log10, 1, FLOAT),
+    ("dpow", Math::Power, 2, FLOAT),
+    ("dround", Math::Round, 1, FLOAT),
+    ("dsqrt", Math::Sqrt, 1, FLOAT),
+    ("dtrunc", Math::Trunc, 1, FLOAT),
     ("exp", Math::Exp, 1, BROKEN),
     ("floor", Math::Floor, 1, BROKEN),
     ("gcd", Math::Gcd, 2, WHOLE),
@@ -1264,7 +1272,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Text(text) => Ok(Typed::new(Exp::value(Value::Text(text.clone().into())), Unknown, at)),
             Node::Param(number) => self.param(*number, at),
             Node::Column(table, name) => self.column(table.as_deref(), name),
-            Node::Prefix(math, inner) => self.prefix(*math, inner, at),
+            Node::Prefix(math, inner) => self.prefix(*math, inner, at, false),
+            Node::QualifiedPrefix(math, inner) => self.prefix(*math, inner, at, true),
             Node::Binary(how, left, right) if !matches!(how, Binary::And | Binary::Or) => {
                 let (left, right) = (self.expr(left)?, self.expr(right)?);
                 self.binary(*how, left, right, at)
@@ -1572,18 +1581,30 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
     }
 
-    fn prefix(&mut self, math: Math, inner: &Expr, at: usize) -> Result<Typed, Error> {
+    fn prefix(&mut self, math: Math, inner: &Expr, at: usize, qualified: bool) -> Result<Typed, Error> {
         let inner = self.expr(inner)?;
         let kind = if inner.kind.plain() == TIME { Interval } else { inner.kind.plain() };
-        let (sign, is_there) = match math {
-            Math::Not => ("~", INTEGERS.contains(&kind)),
-            _ => ("-", kind.is_number() || kind == Interval),
+        let sign = || {
+            let sign = math.prefix_sign();
+            if qualified { format!("pg_catalog.{sign}") } else { sign.to_string() }
+        };
+        if matches!(math, Math::Sqrt | Math::Cbrt) || math == Math::Abs && kind == Unknown {
+            if kind != Unknown && !widens(kind, Float8) {
+                return Err(no_operator(None, &sign(), &inner, at));
+            }
+            let value = self.convert(inner, Float8)?.exp;
+            return Ok(Typed::call(Op::Math(math, Float8), vec![value], Float8, at));
+        }
+        let is_there = match math {
+            Math::Abs => kind.is_number(),
+            Math::Not => INTEGERS.contains(&kind),
+            _ => kind.is_number() || kind == Interval,
         };
         if inner.kind == Unknown {
-            return Err(unclear_operator("", sign, "unknown", at));
+            return Err(unclear_operator("", &sign(), "unknown", at));
         }
         if !is_there {
-            return Err(no_operator(None, sign, &inner, at));
+            return Err(no_operator(None, &sign(), &inner, at));
         }
         Ok(Typed::call(Op::Math(math, kind), vec![inner.cast(kind, false).exp], kind, at))
     }

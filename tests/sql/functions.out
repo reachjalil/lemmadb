@@ -594,3 +594,106 @@ SELECT v.id, n FROM vote v JOIN generate_series(1, 2) AS n ON n <= v.id AND v.id
   2 | 2
 (3 rows)
 
+-- These prefix operators bind less tightly than addition and multiplication.
+SELECT |/ 9, ||/ 8, ||/ -8, |/ '9', |/ NULL, ||/ '-0'::float8;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+        3 |        2 |       -2 |        3 |          |       -0
+(1 row)
+
+SELECT pg_typeof(|/ 9::numeric), pg_typeof(||/ 2::real), pg_typeof(@ '-3'), pg_typeof(@ '-3'::int2);
+    pg_typeof     |    pg_typeof     |    pg_typeof     | pg_typeof 
+------------------+------------------+------------------+-----------
+ double precision | double precision | double precision | smallint
+(1 row)
+
+SELECT |/ 9 + 7, (|/ 9) + 7, ||/ 8 * 8, 2 * |/ 4, |/ |/ 16, ||/ |/ 64;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+        4 |       10 |        4 |        4 |        2 |        2
+(1 row)
+
+SELECT @ -3.45, @ '-3', @ 0::real, @ NULL, @ -1 + 2, (@ -1) + 2;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+     3.45 |        3 |        0 |          |        1 |        3
+(1 row)
+
+SELECT OPERATOR(pg_catalog.|/) 9, OPERATOR(pg_catalog.||/) 8, OPERATOR(pg_catalog.@) -5;
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+        3 |        2 |        5
+(1 row)
+
+SELECT |/ -1;
+ERROR:  2201F: cannot take square root of a negative number
+SELECT |/ true;
+ERROR:  42883: operator does not exist: |/ boolean
+LINE 1: SELECT |/ true;
+               ^
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
+SELECT ||/ '8'::text;
+ERROR:  42883: operator does not exist: ||/ text
+LINE 1: SELECT ||/ '8'::text;
+               ^
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
+SELECT |/ 'abc';
+ERROR:  22P02: invalid input syntax for type double precision: "abc"
+LINE 1: SELECT |/ 'abc';
+                  ^
+SELECT @ interval '-1 day';
+ERROR:  42883: operator does not exist: @ interval
+LINE 1: SELECT @ interval '-1 day';
+               ^
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
+SELECT @ (-2147483648)::int;
+ERROR:  22003: integer out of range
+SELECT dsqrt(4), dcbrt(8), dlog1(1), dlog10(10), dexp(0), dpow(2,3), dtrunc(2.7), dround(1.2);
+ dsqrt | dcbrt | dlog1 | dlog10 | dexp | dpow | dtrunc | dround 
+-------+-------+-------+--------+------+------+--------+--------
+     2 |     2 |     0 |      1 |    1 |    8 |      2 |      1
+(1 row)
+
+SELECT pg_typeof(dsqrt(4.0)), pg_typeof(dround(2.5)), dround(2.5), dround(3.5);
+    pg_typeof     |    pg_typeof     | dround | dround 
+------------------+------------------+--------+--------
+ double precision | double precision |      2 |      4
+(1 row)
+
+SELECT dcbrt(NULL), dsqrt('Infinity'), dpow(-2,3);
+ dcbrt |  dsqrt   | dpow 
+-------+----------+------
+       | Infinity |   -8
+(1 row)
+
+SELECT dlog1(-1);
+ERROR:  2201E: cannot take logarithm of a negative number
+CREATE VIEW roots AS SELECT (|/ 4) + 2 AS s, ||/ (-8) AS c, @ (-5) AS a;
+SELECT * FROM roots;
+ s | c  | a 
+---+----+---
+ 4 | -2 | 5
+(1 row)
+
+DROP VIEW roots;
+SELECT OPERATOR(pg_catalog.|/) true;
+ERROR:  42883: operator does not exist: pg_catalog.|/ boolean
+LINE 1: SELECT OPERATOR(pg_catalog.|/) true;
+               ^
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
+SELECT OPERATOR(pg_catalog.||/) '8'::text;
+ERROR:  42883: operator does not exist: pg_catalog.||/ text
+LINE 1: SELECT OPERATOR(pg_catalog.||/) '8'::text;
+               ^
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
+SELECT OPERATOR(pg_catalog.@) true;
+ERROR:  42883: operator does not exist: pg_catalog.@ boolean
+LINE 1: SELECT OPERATOR(pg_catalog.@) true;
+               ^
+DETAIL:  No operator of that name accepts the given argument type.
+HINT:  You might need to add an explicit type cast.
