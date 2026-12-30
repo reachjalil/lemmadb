@@ -62,3 +62,9 @@ SELECT '10:00 Etc/UTC'::time, '10:00 Etc/GMT+3'::time, '10:00 UTC+02:10'::time;
 SELECT '10:00 EST5EDT'::time;
 SELECT '10:00 Japan'::time;
 SELECT '10:00 America/Unknown'::time;
+-- Seasonal rules also work as POSIX names without a matching time zone file.
+SELECT '10:00 ABC5XYZ'::time;
+SELECT '10:00 ABC5XYZ4'::time;
+SELECT '10:00 ABC5XYZ5'::time, '10:00 ABC5:30XYZ5:30'::time;
+SELECT '10:00 ABC5XYZ4z'::time;
+SELECT '10:00 ABC5XYZ+168'::time;

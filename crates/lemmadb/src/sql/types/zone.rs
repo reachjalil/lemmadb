@@ -295,6 +295,20 @@ fn posix(mut text: &str) -> Option<Zone> {
     text.is_empty().then_some(Zone::Fixed(-behind, own))
 }
 
+/// A POSIX zone such as EST5EDT can specify two offsets even without a zone file.
+/// The default daylight offset is one hour ahead of standard time.
+pub(super) fn seasonal_offsets(mut text: &str) -> Option<(i64, i64)> {
+    if name(&mut text)?.is_empty() {
+        return None;
+    }
+    let standard = -clock(&mut text)?;
+    if name(&mut text)?.is_empty() {
+        return None;
+    }
+    let daylight = if text.is_empty() { standard + 3600 } else { -clock(&mut text)? };
+    text.is_empty().then_some((standard, daylight))
+}
+
 /// Says why nobody finds a zone if the files are missing.
 fn explained(error: Error) -> Error {
     let folder = folder();

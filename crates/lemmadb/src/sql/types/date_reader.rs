@@ -51,12 +51,18 @@ pub(super) fn read_time(text: &str, style: Style) -> Read<(i64, i64, Option<Said
         |(date, time): &(&str, &str)| date.contains(['-', '/', '.']) && !date.contains(':') && has_colon(time);
     let (date, time) = text.split_once(' ').filter(is_divided).map_or((None, text), |(date, time)| (Some(date), time));
     let day = date.map_or(Ok(0), |date| Ok(read(date, style)?.0))?;
-    let it = pieces(time, style, Some(day))?;
+    let mut it = pieces(time, style, Some(day))?;
     if date.is_none()
         && let Some(Said::Name(name)) = it.zone
-        && style.zone.named(name, style.now).is_ok_and(|zone| zone.needs_date())
     {
-        return Err(SYNTAX);
+        if let Some((standard, daylight)) = super::zone::seasonal_offsets(name) {
+            if standard != daylight {
+                return Err(SYNTAX);
+            }
+            it.zone = Some(Said::Ahead(standard * SECOND));
+        } else if style.zone.named(name, style.now).is_ok_and(|zone| zone.needs_date()) {
+            return Err(SYNTAX);
+        }
     }
     // A time discards the era, but rejects another date after the clock.
     if it.clock.is_none() || it.has_weekday || it.month.is_some() || !it.numbers.is_empty() {

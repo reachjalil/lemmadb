@@ -209,3 +209,26 @@ SELECT '10:00 America/Unknown'::time;
 ERROR:  22023: time zone "america/unknown" not recognized
 LINE 1: SELECT '10:00 America/Unknown'::time;
                ^
+-- Seasonal rules also work as POSIX names without a matching time zone file.
+SELECT '10:00 ABC5XYZ'::time;
+ERROR:  22007: invalid input syntax for type time: "10:00 ABC5XYZ"
+LINE 1: SELECT '10:00 ABC5XYZ'::time;
+               ^
+SELECT '10:00 ABC5XYZ4'::time;
+ERROR:  22007: invalid input syntax for type time: "10:00 ABC5XYZ4"
+LINE 1: SELECT '10:00 ABC5XYZ4'::time;
+               ^
+SELECT '10:00 ABC5XYZ5'::time, '10:00 ABC5:30XYZ5:30'::time;
+   time   |   time   
+----------+----------
+ 10:00:00 | 10:00:00
+(1 row)
+
+SELECT '10:00 ABC5XYZ4z'::time;
+ERROR:  22023: time zone "abc5xyz4z" not recognized
+LINE 1: SELECT '10:00 ABC5XYZ4z'::time;
+               ^
+SELECT '10:00 ABC5XYZ+168'::time;
+ERROR:  22023: time zone "abc5xyz+168" not recognized
+LINE 1: SELECT '10:00 ABC5XYZ+168'::time;
+               ^
