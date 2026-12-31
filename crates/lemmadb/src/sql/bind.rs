@@ -886,7 +886,7 @@ const LENGTHS: [&str; 7] = ["years", "months", "weeks", "days", "hours", "mins",
 /// refused where PostgreSQL has some too, and that is in few functions.
 fn in_order(call: &Call, args: Vec<Typed>, at: usize) -> Result<Vec<Typed>, Error> {
     let (name, first, mut shown) = (&call.name.text[..], args.len() - call.names.len(), Vec::new());
-    let is_there = !call.name.is_in("public");
+    let is_there = call.name.schema.is_none() || call.name.is_in("pg_catalog");
     let has_names = ["json", "make_", "regexp_"].iter().any(|start| name.starts_with(start));
     let mut is_known = is_there && name == "make_interval";
     if is_there && !is_known && (has_names || ["array_sort", "random", "unnest"].contains(&name)) {
@@ -2153,7 +2153,7 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// A call, which can give many rows. Only in FROM they have a place.
     pub fn call(&mut self, call: &Call, at: usize) -> Result<Typed, Error> {
         let name = &call.name.text[..];
-        let is_there = !call.name.is_in("public");
+        let is_there = call.name.schema.is_none() || call.name.is_in("pg_catalog");
         let is_named = !call.names.is_empty();
         if is_there && (call.over.is_some() || call.ignore_nulls.is_some() || super::window::known(name)) {
             return self.window(call, at);
@@ -2174,33 +2174,16 @@ impl<'a, 'w> Binder<'a, 'w> {
             if (!is_there || !is_function(name))
                 && !matches!(name, "nullif" | "greatest" | "least" | "coalesce")
                 && self.place != "a function body"
-                && let Some((_, routine)) = self.work.routine(&call.name)?
             {
-                if routine.trigger {
-                    return Err(Error::new("0A000", "trigger functions can only be called as triggers"));
+                let routines = self.work.routines(&call.name)?;
+                if !routines.is_empty() {
+                    return self.user_function(call, args, at, routines);
                 }
-                if is_named || call.distinct || call.star || !call.order.is_empty() || call.filter.is_some() {
-                    return Err(Error::unsupported("this function call syntax").at(at));
-                }
-                if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
-                    return Err(Error::unsupported("a user function in a stored expression").at(at));
-                }
-                if routine.params.len() != args.len()
-                    || routine
-                        .params
-                        .iter()
-                        .zip(&args)
-                        .any(|((_, kind), arg)| arg.kind != Unknown && !can_store(arg.kind, *kind))
+                if call.name.schema.is_none() && self.work.listed()?.functions.iter().any(|(_, r)| r.name.text == name)
                 {
-                    return Err(no_function(&call.name.shown(), &args, at));
+                    return Err(missing_call(name, &names(&args), at)
+                        .detail("A function of that name exists, but it is not in the search_path."));
                 }
-                let args = args
-                    .into_iter()
-                    .zip(routine.types())
-                    .map(|(arg, kind)| self.convert(arg, kind).map(|it| it.exp))
-                    .collect::<Result<_, _>>()?;
-                let program = routine.compile(self.work)?;
-                return Ok(Typed::new(Exp::Routine(std::rc::Rc::new(program), args), routine.result, at));
             }
             if !is_there {
                 return Err(no_function(&call.name.shown(), &args, at));
@@ -2221,6 +2204,46 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(Error::new("42809", message).at(at));
         }
         Ok(it)
+    }
+
+    fn user_function(
+        &mut self,
+        call: &Call,
+        args: Vec<Typed>,
+        at: usize,
+        functions: Vec<(u64, super::routines::Routine)>,
+    ) -> Result<Typed, Error> {
+        if !call.names.is_empty() || call.distinct || call.star || !call.order.is_empty() || call.filter.is_some() {
+            return Err(Error::unsupported("this function call syntax").at(at));
+        }
+        if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
+            return Err(Error::unsupported("a user function in a stored expression").at(at));
+        }
+        let name = call.name.shown();
+        let ways = functions.into_iter().map(|(_, r)| (r.types(), r)).collect::<Vec<_>>();
+        let same_count = ways.iter().any(|(types, _)| types.len() == args.len());
+        let mut ways = Self::candidates(ways, &args, |way| &way.0);
+        let Some((types, routine)) = ways.pop() else {
+            let error = missing_call(&name, &names(&args), at);
+            return Err(if same_count {
+                wrong_types(error)
+            } else {
+                error.detail("No function of that name accepts the given number of arguments.")
+            });
+        };
+        if !ways.is_empty() {
+            return Err(unclear_function(&name, &args, at));
+        }
+        if routine.trigger {
+            return Err(Error::new("0A000", "trigger functions can only be called as triggers"));
+        }
+        let args = args
+            .into_iter()
+            .zip(types)
+            .map(|(arg, kind)| self.convert(arg, kind).map(|it| it.exp))
+            .collect::<Result<_, _>>()?;
+        let program = routine.compile(self.work)?;
+        Ok(Typed::new(Exp::Routine(std::rc::Rc::new(program), args), routine.result, at))
     }
 
     fn function(&mut self, name: &Name, args: Vec<Typed>, at: usize) -> Result<Typed, Error> {
@@ -2488,13 +2511,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// Finds the function for these arguments as PostgreSQL does: the most types that are right already, and
     /// then text, double precision and timestamptz before others of their kind.
-    fn choose(
-        &mut self,
-        mut ways: Vec<Way>,
-        name: &str,
-        args: Vec<Typed>,
-        at: usize,
-    ) -> Result<(Vec<Exp>, Way), Error> {
+    fn candidates<T>(mut ways: Vec<T>, args: &[Typed], types: impl Fn(&T) -> &[Type]) -> Vec<T> {
         let score = |wanted: &[Type]| {
             let exact = args.iter().zip(wanted).filter(|(arg, kind)| arg.kind.plain() == **kind).count();
             (exact, wanted.iter().filter(|kind| matches!(**kind, Text | Float8 | TIMESTAMPTZ)).count())
@@ -2502,9 +2519,14 @@ impl<'a, 'w> Binder<'a, 'w> {
         // A text can be the name of a table, for a function that wants one.
         let names = |from: Type, to| from.is_text() && to == Regclass;
         let fits = |(arg, to): (&Typed, &Type)| arg.kind == Unknown || widens(arg.kind, *to) || names(arg.kind, *to);
-        ways.retain(|(wanted, ..)| wanted.len() == args.len() && args.iter().zip(wanted).all(fits));
-        let best = ways.iter().map(|(wanted, ..)| score(wanted)).max();
-        ways.retain(|(wanted, ..)| Some(score(wanted)) == best);
+        ways.retain(|way| types(way).len() == args.len() && args.iter().zip(types(way)).all(fits));
+        let best = ways.iter().map(|way| score(types(way))).max();
+        ways.retain(|way| Some(score(types(way))) == best);
+        ways
+    }
+
+    fn choose(&mut self, ways: Vec<Way>, name: &str, args: Vec<Typed>, at: usize) -> Result<(Vec<Exp>, Way), Error> {
+        let mut ways = Self::candidates(ways, &args, |way| &way.0);
         let Some(way) = ways.pop() else { return Err(no_function(name, &args, at)) };
         if !ways.is_empty() {
             return Err(unclear_function(name, &args, at));

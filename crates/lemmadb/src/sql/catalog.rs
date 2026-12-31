@@ -308,6 +308,11 @@ impl Kept {
                 _ => None,
             })
             .collect::<Result<Vec<_>, _>>();
+        let functions = rows
+            .iter()
+            .filter(|(_, row)| super::routines::is_function(text_at(row, 0)))
+            .map(|(id, row)| super::routines::definition(row).map(|routine| (*id, routine)))
+            .collect();
         let namespaces = rows
             .iter()
             .filter(|(_, row)| text_at(row, 0) == "namespace")
@@ -332,6 +337,7 @@ impl Kept {
                     | "schema-enum"
                     | "schema-ordered-enum"
                     | "function"
+                    | "function-signature"
                     | "domain"
                     | "schema-domain"
                     | "role"
@@ -359,6 +365,7 @@ impl Kept {
         tables.sort_unstable_by_key(|table| table.number);
         Arc::new(
             Listing::new(tables, unread)
+                .with_functions(functions)
                 .with_roles(roles, memberships)
                 .with_namespaces(namespaces, owners)
                 .with_types(types),

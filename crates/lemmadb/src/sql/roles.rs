@@ -417,6 +417,17 @@ impl Work<'_> {
                         if text_at(&row, 0) == "schema-owner" { "owner of" } else { "privileges for" }
                     )));
                 }
+                if super::routines::is_function(text_at(&row, 0))
+                    && let function = super::routines::definition(&row)?
+                    && function.owner.as_ref() == Some(role)
+                {
+                    let object = self.function_display(&function)?;
+                    return Err(Error::new(
+                        "2BP01",
+                        format!("role \"{role}\" cannot be dropped because some objects depend on it"),
+                    )
+                    .detail(format!("owner of function {object}")));
+                }
                 if text_at(&row, 0) == "relation-owner" && text_at(&row, 4) == role {
                     let name = text_at(&row, 2);
                     let kind =
@@ -710,12 +721,16 @@ impl Work<'_> {
         if table.temp_owner.as_deref() == Some(who) {
             return Ok(true);
         }
-        let Some(owner) = &table.owner else { return Ok(false) };
+        self.has_owner(table.owner.as_deref(), who)
+    }
+
+    pub(super) fn has_owner(&self, owner: Option<&str>, who: &str) -> Result<bool, Error> {
+        let Some(owner) = owner else { return Ok(false) };
         if owner == who {
             return Ok(true);
         }
         let links = memberships(self.turn.view(), self.transaction.xid)?;
-        Ok(reachable(links.iter().map(|(_, l)| l), who, "USAGE").contains(owner.as_str()))
+        Ok(reachable(links.iter().map(|(_, l)| l), who, "USAGE").contains(owner))
     }
 
     pub(super) fn require_owner(&self, table: &Table) -> Result<(), Error> {

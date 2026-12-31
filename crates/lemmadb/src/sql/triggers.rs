@@ -287,16 +287,17 @@ impl Table {
 
 impl Work<'_> {
     fn trigger_action(&mut self, trigger: &Trigger) -> Result<Action, Error> {
-        if trigger.function.schema.is_some() && !trigger.function.is_in("public") {
-            return Err(Error::unsupported("trigger functions outside the public schema"));
-        }
-        let Some((_, routine)) = self.routine(&trigger.function)? else {
-            return Err(Error::new("42883", format!("function {}() does not exist", trigger.function)));
-        };
+        // A trigger keeps the function it was created with, even if the caller's path changes.
+        self.list();
+        let routine = self
+            .listed()?
+            .trigger_function(&trigger.function)
+            .map(|(_, routine)| routine)
+            .ok_or_else(|| misfit("missing trigger function"))?;
         if !routine.trigger {
             return Err(Error::new("42P17", format!("function {} must return type trigger", routine.name)));
         }
-        let action = super::parse::trigger_body(&routine)?;
+        let action = super::parse::trigger_body(routine)?;
         if (trigger.row && trigger.before) != matches!(action, Action::Assign(..)) {
             return Err(Error::unsupported("this function for the trigger level"));
         }
@@ -492,7 +493,10 @@ impl Work<'_> {
                 ));
             }
             add.validate_columns(&old.name, &old.columns)?;
-            triggers.push((add.clone(), true));
+            let mut add = add.clone();
+            let (_, routine) = self.exact_function(&add.function, &[])?;
+            add.function = routine.name;
+            triggers.push((add, true));
             triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
             "CREATE TRIGGER"
         } else {
@@ -519,18 +523,34 @@ impl Work<'_> {
         self.tagged(tag)
     }
 
-    pub fn check_trigger_users(&mut self, name: &Name) -> Result<(), Error> {
-        self.guard_objects()?;
+    pub(super) fn trigger_users(&self, name: &Name) -> Result<Vec<(String, Name)>, Error> {
+        let mut users = Vec::new();
         for (_, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
-            if matches!(text_at(&row, 0), "after-row" | "before-row" | "statement-trigger" | "column-trigger")
-                && read(&row)?.0.function.text == name.text
-            {
-                return Err(Error::new(
-                    "2BP01",
-                    format!("cannot drop function {name}() because other objects depend on it"),
-                ));
+            if matches!(text_at(&row, 0), "after-row" | "before-row" | "statement-trigger" | "column-trigger") {
+                let trigger = read(&row)?.0;
+                if super::schema::physical(&trigger.function) == super::schema::physical(name) {
+                    users.push((text_at(&row, 2).to_string(), trigger.name));
+                }
             }
         }
-        Ok(())
+        Ok(users)
+    }
+
+    pub(super) fn check_trigger_users(&mut self, function: &super::routines::Routine) -> Result<(), Error> {
+        let users = self.trigger_users(&function.name)?;
+        if users.is_empty() {
+            return Ok(());
+        }
+        let name = self.function_display(function)?;
+        let details = users
+            .into_iter()
+            .map(|(table, trigger)| {
+                format!("trigger {trigger} on table {} depends on function {name}", self.described(&table))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(Error::new("2BP01", format!("cannot drop function {name} because other objects depend on it"))
+            .detail(details)
+            .hint("Use DROP ... CASCADE to drop the dependent objects too."))
     }
 }

@@ -3598,6 +3598,62 @@ fn scalar_functions_survive_restart_and_reject_statement_bodies() {
 }
 
 #[test]
+fn functions_keep_their_signatures_and_trigger_bindings_through_vacuum() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(
+        &mut me,
+        "CREATE ROLE developer;
+         CREATE SCHEMA tools AUTHORIZATION developer;
+         CREATE TABLE tally(n int);
+         CREATE VIEW totals AS SELECT n FROM tally;
+         SET ROLE developer;
+         CREATE FUNCTION tools.step(int) RETURNS int LANGUAGE sql AS 'SELECT $1+1';
+         CREATE FUNCTION tools.step(text) RETURNS text LANGUAGE sql AS 'SELECT upper($1)';
+         CREATE FUNCTION tools.step() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.n := NEW.n+3; RETURN NEW; END';
+         RESET ROLE;
+         SET search_path=tools,public;
+         CREATE TRIGGER first BEFORE INSERT ON tally FOR EACH ROW EXECUTE FUNCTION step();
+         RESET search_path;
+         ALTER SCHEMA tools RENAME TO counting",
+    );
+    for db in [reopened(&db), {
+        run(&mut me, "VACUUM");
+        reopened(&db)
+    }] {
+        let mut me = db.connect();
+        assert_eq!(rows(&mut me, "SELECT count(*) FROM pg_proc WHERE proname='step'"), "3");
+        assert_eq!(rows(&mut me, "SELECT counting.step(4),counting.step('abc')"), "5|ABC");
+        assert_eq!(rows(&mut me, "INSERT INTO tally VALUES(7) RETURNING n"), "10");
+        run(&mut me, "SET ROLE developer; DROP FUNCTION counting.step(int); RESET ROLE");
+        assert!(error(&mut me, "DROP FUNCTION counting.step()").starts_with("2BP01 "));
+        run(&mut me, "BEGIN; DROP SCHEMA counting CASCADE");
+        assert_eq!(rows(&mut me, "INSERT INTO tally VALUES(7) RETURNING n"), "7");
+        run(&mut me, "ROLLBACK");
+        assert_eq!(rows(&mut me, "INSERT INTO tally VALUES(7) RETURNING n"), "10");
+    }
+}
+
+#[test]
+fn function_replacement_is_visible_only_after_commit() {
+    let db = fresh();
+    let (mut writer, mut reader) = (db.connect(), db.connect());
+    run(
+        &mut writer,
+        "CREATE SCHEMA calc; CREATE FUNCTION calc.multiply_input(int) RETURNS int LANGUAGE sql AS 'SELECT $1*2'",
+    );
+    assert_eq!(rows(&mut reader, "SELECT calc.multiply_input(1)"), "2");
+    run(
+        &mut writer,
+        "BEGIN; CREATE OR REPLACE FUNCTION calc.multiply_input(int) RETURNS int LANGUAGE sql AS 'SELECT $1*3'",
+    );
+    assert_eq!(rows(&mut reader, "SELECT calc.multiply_input(1)"), "2");
+    assert_eq!(rows(&mut writer, "SELECT calc.multiply_input(1)"), "3");
+    run(&mut writer, "COMMIT");
+    assert_eq!(rows(&mut reader, "SELECT calc.multiply_input(1)"), "3");
+}
+
+#[test]
 fn triggers_survive_restart_and_protect_the_function() {
     let db = fresh();
     let mut me = db.connect();
@@ -3743,7 +3799,7 @@ fn unsupported_statement_triggers_cannot_leave_partial_writes() {
         "CREATE TRIGGER x AFTER UPDATE ON counts REFERENCING NEW TABLE AS changed EXECUTE FUNCTION record_event()";
     assert!(error(&mut me, unsupported).starts_with("0A000 "));
     let qualified = "CREATE TRIGGER x AFTER UPDATE ON counts EXECUTE FUNCTION missing.record_event()";
-    assert!(error(&mut me, qualified).starts_with("0A000 "));
+    assert_eq!(error(&mut me, qualified), "3F000 schema \"missing\" does not exist");
 }
 
 #[test]

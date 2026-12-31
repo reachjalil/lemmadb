@@ -1492,6 +1492,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Trigger(table, trigger)) => self.trigger(table, &trigger.name, Some(trigger), None),
             Ready::Other(Statement::ChangeTrigger(table, name, enabled)) => self.trigger(table, name, None, *enabled),
             Ready::Other(Statement::Function(create, replace)) => self.create_function(create, *replace),
+            Ready::Other(Statement::FunctionOwner(name, types, owner)) => self.function_owner(name, types, owner),
             Ready::Other(Statement::DropFunction(name, types)) => self.drop_function(name, types),
             Ready::Other(Statement::Notice(message)) => {
                 self.notices.push(Error::new("00000", message.clone()));

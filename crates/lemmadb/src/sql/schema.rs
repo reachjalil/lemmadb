@@ -485,6 +485,9 @@ impl Rename<'_> {
         if let Some((_, bounds)) = &mut table.bound {
             self.physical(&mut bounds.parent.text);
         }
+        for (trigger, _) in &mut table.triggers {
+            self.qualified(&mut trigger.function);
+        }
         for key in &mut table.foreign {
             self.physical(&mut key.parent.text);
         }
@@ -583,11 +586,18 @@ impl Work<'_> {
     }
 
     /// Preserve each type's catalog row number. Expressions use it to find the enum labels.
-    fn rename_types(&mut self, old: &str, new: &str) -> Result<(), Error> {
+    fn rename_types_and_functions(&mut self, old: &str, new: &str) -> Result<(), Error> {
         let xid = self.transaction.xid;
         for (id, row) in self.turn.view().scan(xid, SCHEMA).ok_or_else(|| misfit("missing catalog"))? {
             let kind = text_at(&row, 0);
-            let row = if super::enums::is_enum(kind) {
+            let row = if super::routines::is_function(kind) {
+                let mut function = super::routines::definition(&row)?;
+                if function.schema() != old {
+                    continue;
+                }
+                function.name.schema = Some(new.to_owned());
+                function.row()
+            } else if super::enums::is_enum(kind) {
                 let mut labels = super::enums::definition(id, &row)?;
                 if labels.name.schema.as_deref() != Some(old) {
                     continue;
@@ -654,7 +664,7 @@ impl Work<'_> {
             return Err(Error::new("42501", format!("permission denied for database {}", self.context.login.database)));
         }
         self.rename_relations(old, new)?;
-        self.rename_types(old, new)?;
+        self.rename_types_and_functions(old, new)?;
         self.rename_privileges(old, new)?;
         self.tagged("ALTER SCHEMA")
     }

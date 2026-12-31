@@ -13,6 +13,7 @@ use super::define::{free_name, no_relation, unplaced};
 use super::eval::{Op, internal, is_null};
 use super::parse::{BARE, asks_sequence, kind_of, names_in, parse};
 use super::print::quoted_name;
+use super::routines::Routine;
 use super::run::{Row, Work, column_of};
 use super::select::{self, Query, bind};
 use super::sequence::next_of;
@@ -562,9 +563,76 @@ fn name_arrays(types: &mut [UserType]) {
     }
 }
 
+fn routine_oid(id: u64) -> u32 {
+    FIRST + id as u32
+}
+
+impl Routine {
+    fn procedure(&self, id: u64, system: &System) -> Row {
+        let args = self.types().iter().map(|kind| int(kind.oid())).collect();
+        let mut row = system.row([
+            int(routine_oid(id)),
+            text(&self.name.text),
+            named_number(0, "-"),
+            text(if self.immutable { "i" } else { "v" }),
+            int(self.params.len()),
+            int(if self.trigger { 2279 } else { self.result.oid() }),
+            vector(args),
+            text(&self.body),
+        ]);
+        // system.txt takes these values from the built-in procedures.
+        row[2] = int(namespace_oid(self.schema()));
+        row[3] = int(self.owner.as_deref().map_or(OWNER, role_oid));
+        row[4] = int(if self.pl { 14053 } else { 14 });
+        row[5] = int(super::types::from_float(100.0));
+        row[12] = Value::Flag(false);
+        row[15] = text("u");
+        if self.params.iter().any(|(name, _)| name.is_some()) {
+            let names =
+                self.params.iter().map(|(name, _)| name.as_ref().map_or_else(|| text(""), |name| text(&name.text)));
+            row[22] = Array::list(names).map_or(Value::Null, |a| a.keep(Type::Text));
+        }
+        row
+    }
+
+    fn information(&self, id: u64, login: &Login, system: &System, owner: bool) -> Row {
+        let kind = self.result;
+        let short = super::bind::short_name(kind);
+        system
+            .columns
+            .iter()
+            .map(|column| match column.name.as_str() {
+                "specific_catalog" | "routine_catalog" | "type_udt_catalog" => text(&login.database),
+                "specific_schema" | "routine_schema" => text(self.schema()),
+                "specific_name" => text(&format!("{}_{}", self.name.text, routine_oid(id))),
+                "routine_name" => text(&self.name.text),
+                "routine_type" => text("FUNCTION"),
+                "data_type" if kind.element().is_some() => text("ARRAY"),
+                "data_type" => text(if self.trigger { "trigger" } else { kind.name() }),
+                "type_udt_schema" => text("pg_catalog"),
+                "type_udt_name" if kind.element().is_some() => text(&format!("_{short}")),
+                "type_udt_name" => text(if self.trigger { "trigger" } else { short }),
+                "dtd_identifier" => text("0"),
+                "routine_body" => text(if self.pl { "EXTERNAL" } else { "SQL" }),
+                "routine_definition" if owner => text(&self.body),
+                "external_language" => text(if self.pl { "PLPGSQL" } else { "SQL" }),
+                "parameter_style" => text("GENERAL"),
+                "is_deterministic" => text(if self.immutable { "YES" } else { "NO" }),
+                "sql_data_access" => text("MODIFIES"),
+                "is_null_call" | "is_udt_dependent" | "as_locator" => text("NO"),
+                "schema_level_routine" => text("YES"),
+                "max_dynamic_result_sets" => int(0),
+                "security_type" => text("INVOKER"),
+                _ => Value::Null,
+            })
+            .collect()
+    }
+}
+
 /// All tables that a transaction sees, and the numbers of all that they consist of
 #[derive(Clone)]
 pub struct Listing {
+    pub(super) functions: Vec<(u64, Routine)>,
     types: Vec<UserType>,
     row_types: HashMap<u32, u32>,
     namespaces: Vec<String>,
@@ -729,6 +797,7 @@ impl Listing {
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
         Listing {
+            functions: Vec::new(),
             types: Vec::new(),
             row_types: HashMap::new(),
             namespaces: Vec::new(),
@@ -812,6 +881,24 @@ impl Listing {
             self.types[at].labels[n].0 = number;
         }
         name_arrays(&mut self.types);
+        self
+    }
+
+    pub(super) fn trigger_function(&self, name: &Name) -> Option<&(u64, Routine)> {
+        self.functions.iter().find(|(_, routine)| {
+            routine.name.text == name.text
+                && routine.schema() == name.schema.as_deref().unwrap_or("public")
+                && routine.params.is_empty()
+        })
+    }
+
+    pub(super) fn with_functions(mut self, functions: Result<Vec<(u64, Routine)>, Error>) -> Self {
+        match functions {
+            Ok(rows) => self.functions = rows,
+            Err(error) => {
+                self.unread.get_or_insert(error);
+            }
+        }
         self
     }
 
@@ -985,6 +1072,27 @@ impl Listing {
         let parts = |what| parts_of(self.tables_of(system, preds), what);
         let index = &[What::Index];
         let made: Box<dyn Iterator<Item = Row>> = match system.name {
+            "pg_proc" => {
+                let builtin = system.rows.iter().map(|row| row.iter().map(copy_value).collect());
+                return Ok(Box::new(builtin.chain(self.functions.iter().map(|(id, r)| r.procedure(*id, system)))));
+            }
+            "information_schema.routines" => {
+                let settings = context.settings.borrow();
+                let roles = settings
+                    .selected_role()
+                    .map(|role| super::roles::reachable(self.memberships.iter(), role, "USAGE"));
+                let rows = self
+                    .functions
+                    .iter()
+                    .map(|(id, r)| {
+                        let owner = roles
+                            .as_ref()
+                            .is_none_or(|roles| r.owner.as_deref().is_some_and(|owner| roles.contains(owner)));
+                        r.information(*id, login, system, owner)
+                    })
+                    .collect::<Vec<_>>();
+                return Ok(Box::new(rows.into_iter()));
+            }
             "pg_enum" => Box::new(self.types.iter().flat_map(|it| {
                 it.labels.iter().map(|(oid, label, position)| {
                     vec![int(*oid), int(it.oid), int(super::types::from_float(f64::from(*position))), text(label)]
@@ -1147,10 +1255,10 @@ impl Listing {
                 }
                 Box::new(rows.into_iter())
             }
-            "pg_trigger" => Box::new(parts(&[What::Table]).flat_map(|(it, part)| {
+            "pg_trigger" => Box::new(parts(&[What::Table]).flat_map(move |(it, part)| {
                 it.table.triggers.iter().map(move |(trigger, enabled)| {
                     let number = wanted(What::Table, "", &trigger.key(&it.table.name));
-                    let function = wanted(What::Table, "", &format!("routine\\0{}", trigger.function.text));
+                    let function = self.trigger_function(&trigger.function).map_or(0, |(id, _)| routine_oid(*id));
                     let flags = trigger.flags();
                     vec![
                         int(number),
@@ -1760,6 +1868,7 @@ impl Work<'_> {
         }
         let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
+        let functions = listing.functions.clone();
         let schema_owners = listing.schema_owners.clone();
         let namespaces = listing.namespaces.clone();
         let types = listing.types.clone();
@@ -1782,6 +1891,7 @@ impl Work<'_> {
         settled?;
         self.keep_listing(Arc::new(Listing {
             is_settled: true,
+            functions,
             schema_owners,
             types,
             row_types,
@@ -1803,7 +1913,7 @@ impl Work<'_> {
     }
 
     /// All tables. If one of them can't be read, whoever asks what tables there are has to know that.
-    fn listed(&self) -> Result<&Listing, Error> {
+    pub(super) fn listed(&self) -> Result<&Listing, Error> {
         let permanent = self.permanent_listing()?;
         if self.known.temporary.is_empty() {
             return Ok(permanent);
@@ -2102,6 +2212,18 @@ impl Work<'_> {
             Fact::Visible("pg_class") => {
                 return Ok(self.relation(first)?.map_or(Value::Null, |it| Value::Flag(self.is_visible(it.0, it.1))));
             }
+            Fact::Visible("pg_proc") if first >= FIRST => {
+                let functions = &self.listed()?.functions;
+                let Some((_, routine)) = functions.iter().find(|(id, _)| routine_oid(*id) == first) else {
+                    return Ok(Value::Null);
+                };
+                let visible = self.path_names().iter().find_map(|schema| {
+                    functions.iter().find(|(_, r)| {
+                        r.schema() == schema && r.name.text == routine.name.text && r.types() == routine.types()
+                    })
+                });
+                return Ok(Value::Flag(visible.is_some_and(|(id, _)| routine_oid(*id) == first)));
+            }
             Fact::Visible(table) => {
                 if table == "pg_type" {
                     let name = if first < FIRST {
@@ -2130,7 +2252,17 @@ impl Work<'_> {
                     .iter()
                     .find(|(trigger, _)| wanted(What::Table, "", &trigger.key(name)) == first)?;
                 let mut trigger = trigger.clone();
-                trigger.function.schema = (!self.context.settings.borrow().is_open()).then(|| "public".into());
+                let visible = self.path_names().iter().find_map(|schema| {
+                    self.listed().ok()?.trigger_function(&Name::new(&trigger.function.text, 0).of(Name::new(schema, 0)))
+                });
+                let same = visible.is_some_and(|(_, r)| {
+                    super::schema::physical(&r.name) == super::schema::physical(&trigger.function)
+                });
+                trigger.function = if same {
+                    Name::new(&trigger.function.text, 0)
+                } else {
+                    super::schema::qualified(&super::schema::physical(&trigger.function))
+                };
                 let bare = super::schema::bare(name);
                 let table = if flag(1) && self.is_visible(it.namespace(), bare) {
                     Name::new(bare, 0)

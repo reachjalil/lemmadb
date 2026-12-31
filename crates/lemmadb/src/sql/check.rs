@@ -95,6 +95,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
     let rows = db.scan(xid, SCHEMA).unwrap_or_default();
     // Nothing else can have the name of the catalog, or the number of one of its two tables.
     let (mut names, mut numbers) = (HashSet::from([SCHEMA_NAME]), HashSet::from([SCHEMA, COUNTERS]));
+    let mut functions = HashSet::new();
     for (id, row) in &rows {
         let name = text_at(row, 1);
         if !has_right_kinds(row) || !names.insert(name) {
@@ -200,8 +201,15 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 return Err(misfit("column domain base type changed"));
             }
         }
-        if text_at(row, 0) == "function" {
-            super::routines::definition(row)?;
+        if super::routines::is_function(text_at(row, 0)) {
+            let function = super::routines::definition(row)?;
+            check_schema(&function.name)?;
+            if !functions.insert(function.key()) {
+                return Err(misfit("duplicate function signature"));
+            }
+            if function.owner.is_some_and(|owner| super::roles::find(db, xid, &owner).is_none()) {
+                return Err(misfit("missing function owner"));
+            }
             continue;
         }
         if super::enums::is_enum(text_at(row, 0)) {
@@ -240,6 +248,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "schema-enum"
                         | "schema-ordered-enum"
                         | "function"
+                        | "function-signature"
                         | "domain"
                         | "schema-domain"
                         | "role"

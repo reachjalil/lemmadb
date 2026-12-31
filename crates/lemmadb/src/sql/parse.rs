@@ -498,10 +498,8 @@ impl<'a> Parser<'a> {
         if schemas.split('|').all(|schema| schema != name.text)
             && !is_expanding
             && !matches!(what, Qualified::Table | Qualified::Type)
+            && (!matches!(what, Qualified::Function) || matches!(name.text.as_str(), "information_schema" | "pg_toast"))
         {
-            if matches!(what, Qualified::Function) && !matches!(name.text.as_str(), "information_schema" | "pg_toast") {
-                return stop(Error::new("3F000", format!("schema \"{}\" does not exist", name.text)).at(at));
-            }
             return stop(Error::unsupported("a schema other than public").at(at));
         }
         Ok(self.take_name(Class::Reserved)?.of(name))
@@ -742,6 +740,14 @@ impl Parser<'_> {
         if self.eat("refresh materialized view") {
             self.without("concurrently")?;
             return self.table().map(Statement::Refresh);
+        }
+        if self.eat("alter function") {
+            let name = self.table()?;
+            let types = if self.eat("( )") { vec![] } else { self.tuple(Self::kind)? };
+            if !self.eat("owner to") {
+                return self.refuse("this ALTER FUNCTION");
+            }
+            return Ok(Statement::FunctionOwner(name, types, self.name()?));
         }
         if self.eat("alter schema") {
             let schema = self.name()?;
@@ -4011,7 +4017,7 @@ impl Parser<'_> {
         self.expect("as")?;
         let body = self.string_literal()?;
         Ok(Statement::Function(
-            Box::new(super::routines::Routine { name, params, result, pl, immutable, body, trigger }),
+            Box::new(super::routines::Routine { name, params, result, pl, immutable, body, trigger, owner: None }),
             replace,
         ))
     }

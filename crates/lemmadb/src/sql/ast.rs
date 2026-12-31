@@ -113,6 +113,7 @@ pub enum Statement {
     Reindex(Name),
     Function(Box<super::routines::Routine>, bool),
     DropFunction(Name, Vec<Type>),
+    FunctionOwner(Name, Vec<Type>, Name),
     Notice(String),
     Trigger(Name, super::triggers::Trigger),
     ChangeTrigger(Name, Name, Option<bool>),
@@ -225,6 +226,7 @@ impl Statement {
             Statement::ChangeTrigger(.., None) => ("DROP", "trigger"),
             Statement::ChangeTrigger(.., Some(_)) => ("ALTER", "table"),
             Statement::Function(..) => ("CREATE", "function"),
+            Statement::FunctionOwner(..) => ("ALTER", "function"),
             Statement::DropFunction(..) => ("DROP", "function"),
             Statement::Domain(_, super::domains::Change::Create(_)) => ("CREATE", "domain"),
             Statement::Domain(_, super::domains::Change::Add(_) | super::domains::Change::Move(_)) => {

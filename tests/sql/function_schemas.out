@@ -1,0 +1,122 @@
+CREATE SCHEMA first_set;
+CREATE SCHEMA second_set;
+CREATE FUNCTION absent.bump(int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';
+ERROR:  3F000: schema "absent" does not exist
+CREATE FUNCTION first_set.bump(int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';
+SELECT first_set.bump(3), first_set.bump(NULL);
+ bump | bump 
+------+------
+    4 |     
+(1 row)
+
+SELECT bump(3);
+ERROR:  42883: function bump(integer) does not exist
+LINE 1: SELECT bump(3);
+               ^
+DETAIL:  A function of that name exists, but it is not in the search_path.
+SET search_path = second_set,first_set,public;
+CREATE FUNCTION bump(text) RETURNS text LANGUAGE sql AS 'SELECT upper($1)';
+CREATE FUNCTION bump(bigint) RETURNS bigint LANGUAGE sql AS 'SELECT $1 + 10';
+SELECT bump(2), bump(2::bigint), bump('ok');
+ bump | bump | bump 
+------+------+------
+    3 |   12 | OK
+(1 row)
+
+CREATE FUNCTION bump(int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 100';
+CREATE FUNCTION bump(int) RETURNS int LANGUAGE sql AS 'SELECT 7';
+ERROR:  42723: function "bump" already exists with same argument types
+SELECT bump(3), first_set.bump(3), second_set.bump(3);
+ bump | bump | bump 
+------+------+------
+  103 |    4 |  103
+(1 row)
+
+SELECT n.nspname,p.proname,p.pronargs,p.proargtypes,p.prorettype,p.provolatile FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid WHERE p.proname='bump' ORDER BY 1,4;
+  nspname   | proname | pronargs | proargtypes | prorettype | provolatile 
+------------+---------+----------+-------------+------------+-------------
+ first_set  | bump    |        1 | 23          |         23 | v
+ second_set | bump    |        1 | 20          |         20 | v
+ second_set | bump    |        1 | 23          |         23 | v
+ second_set | bump    |        1 | 25          |         25 | v
+(4 rows)
+
+SELECT routine_schema,routine_name,data_type,routine_body,external_language,is_deterministic FROM information_schema.routines WHERE routine_name='bump' ORDER BY 1,3;
+ routine_schema | routine_name | data_type | routine_body | external_language | is_deterministic 
+----------------+--------------+-----------+--------------+-------------------+------------------
+ first_set      | bump         | integer   | SQL          | SQL               | NO
+ second_set     | bump         | bigint    | SQL          | SQL               | NO
+ second_set     | bump         | integer   | SQL          | SQL               | NO
+ second_set     | bump         | text      | SQL          | SQL               | NO
+(4 rows)
+
+SELECT bump(false);
+ERROR:  42883: function bump(boolean) does not exist
+LINE 1: SELECT bump(false);
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT first_set.bump('one','two');
+ERROR:  42883: function first_set.bump(unknown, unknown) does not exist
+LINE 1: SELECT first_set.bump('one','two');
+               ^
+DETAIL:  No function of that name accepts the given number of arguments.
+SELECT first_set.abs(1);
+ERROR:  42883: function first_set.abs(integer) does not exist
+LINE 1: SELECT first_set.abs(1);
+               ^
+BEGIN;
+DROP FUNCTION bump(int);
+SELECT bump(1);
+ bump 
+------
+    2
+(1 row)
+
+ALTER SCHEMA first_set RENAME TO alternate;
+SELECT alternate.bump(3);
+ bump 
+------
+    4
+(1 row)
+
+ROLLBACK;
+SELECT bump(1);
+ bump 
+------
+  101
+(1 row)
+
+CREATE OR REPLACE FUNCTION second_set.bump(int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 200';
+SELECT bump(5);
+ bump 
+------
+  205
+(1 row)
+
+ALTER SCHEMA second_set RENAME TO "Work";
+SELECT bump(5), "Work".bump(5), "Work".bump('test');
+ bump | bump | bump 
+------+------+------
+    6 |  205 | TEST
+(1 row)
+
+DROP FUNCTION "Work".bump(int);
+DROP SCHEMA "Work";
+ERROR:  2BP01: cannot drop schema Work because other objects depend on it
+DETAIL:  function "Work".bump(text) depends on schema Work
+function "Work".bump(bigint) depends on schema Work
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP SCHEMA "Work" CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to function "Work".bump(text)
+drop cascades to function "Work".bump(bigint)
+SELECT count(*) FROM pg_proc WHERE proname='bump';
+ count 
+-------
+     1
+(1 row)
+
+DROP FUNCTION bump(int);
+DROP SCHEMA first_set;
+RESET search_path;

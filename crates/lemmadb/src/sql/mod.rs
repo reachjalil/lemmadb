@@ -618,6 +618,8 @@ impl Connection {
                         | Statement::AttachPartition(..)
                         | Statement::CreateSequence(..)
                         | Statement::CreateView(..)
+                        | Statement::Function(..)
+                        | Statement::DropFunction(..)
                         | Statement::SchemaGrant(..)
                         | Statement::AlterSchemaOwner(..)
                         | Statement::RenameSchema(..)

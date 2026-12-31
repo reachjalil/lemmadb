@@ -54,6 +54,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let rows = turn.view().scan(xid, SCHEMA).ok_or_else(|| Error::new("XX001", "missing catalog"))?;
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
+    let mut functions = Vec::new();
     let mut memberships = Vec::new();
     let mut schema_grants = BTreeMap::new();
     let mut links = Vec::new();
@@ -75,9 +76,17 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
             links.push((super::roles::membership(&row)?, text_at(&row, 4).to_owned()));
         } else if super::enums::is_enum(text_at(&row, 0)) {
             objects.push(super::enums::definition(id, &row)?.sql());
+        } else if super::routines::is_function(text_at(&row, 0)) {
+            let function = super::routines::definition(&row)?;
+            functions.push(text_at(&row, 4).to_string());
+            if let Some(owner) = &function.owner {
+                memberships.push(
+                    Statement::FunctionOwner(function.name.clone(), function.types(), Name::new(owner, 0)).to_string(),
+                );
+            }
         } else if matches!(
             text_at(&row, 0),
-            "function" | "domain" | "schema-domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
+            "domain" | "schema-domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
         ) {
             objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {
@@ -90,6 +99,8 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     // A qualified domain can only be restored after its namespace.
     objects
         .sort_by(|a, b| b.starts_with("CREATE SCHEMA ").cmp(&a.starts_with("CREATE SCHEMA ")).then_with(|| a.cmp(b)));
+    // Keep creation order for DROP SCHEMA dependency messages.
+    objects.extend(functions);
     memberships.sort();
     objects.extend(memberships);
     for (schema, grants) in schema_grants {

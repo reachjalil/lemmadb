@@ -743,6 +743,7 @@ impl Work<'_> {
         let owned = self.owned_sequences();
         all.retain(|(_, name)| !owned.contains(name));
         let mut types = Vec::new();
+        let mut triggers = Vec::new();
         let mut details = Vec::new();
         let mut shown = Vec::new();
         for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
@@ -771,11 +772,27 @@ impl Work<'_> {
                 }
                 shown.push(object);
                 continue;
-            } else if kind == "function" && schema == "public" {
+            } else if super::routines::is_function(kind) {
                 let function = super::routines::definition(&row)?;
-                let args = function.types().iter().map(|kind| kind.name()).collect::<Vec<_>>().join(",");
+                if function.schema() != schema {
+                    continue;
+                }
                 types.push(id);
-                format!("function {}({args})", self.described(&function.name.text))
+                let object = format!("function {}", self.function_display(&function)?);
+                details.push(format!("{object} depends on schema {schema}"));
+                shown.push(object.clone());
+                if function.trigger {
+                    for (table, trigger) in self.trigger_users(&function.name)? {
+                        if super::schema::of(&table) == schema {
+                            continue;
+                        }
+                        let dependent = format!("trigger {trigger} on table {}", self.described(&table));
+                        details.push(format!("{dependent} depends on {object}"));
+                        shown.push(dependent);
+                        triggers.push((table, trigger));
+                    }
+                }
+                continue;
             } else if kind == "table" {
                 let name = text_at(&row, 1);
                 if super::schema::of(name) != schema || owned.contains(name) {
@@ -806,6 +823,13 @@ impl Work<'_> {
         for what in ["view", "table", "sequence"] {
             let names = all.iter().filter(|(sort, _)| *sort == what).map(|(_, name)| Name::known(name)).collect();
             self.drop_relations(&Drop { what, names, if_exists: true, cascades })?;
+        }
+        for (table, trigger) in triggers {
+            if let Some((before, entries)) = self.close(&table)? {
+                let mut after = Table::clone(&before);
+                after.triggers.retain(|(item, _)| item.name != trigger);
+                self.write_definition(entries, &after)?;
+            }
         }
         for id in types {
             self.drop_entry(id)?;

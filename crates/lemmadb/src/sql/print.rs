@@ -277,6 +277,9 @@ impl Display for Statement {
                     literal(&create.body)
                 )
             }
+            Statement::FunctionOwner(name, types, owner) => {
+                write!(out, "ALTER FUNCTION {name}({}) OWNER TO {owner}", list(types))
+            }
             Statement::DropFunction(name, types) => write!(out, "DROP FUNCTION {name}({})", list(types)),
             Statement::Notice(message) => {
                 write!(out, "DO {}", literal(&format!("BEGIN RAISE NOTICE {}; END", literal(message))))

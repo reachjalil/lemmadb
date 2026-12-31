@@ -1,0 +1,18 @@
+CREATE SCHEMA callbacks;
+CREATE TABLE numbers(n int);
+CREATE TRIGGER bad BEFORE INSERT ON numbers FOR EACH ROW EXECUTE FUNCTION missing.step_up();
+CREATE FUNCTION callbacks.step_up() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.n := NEW.n + 1; RETURN NEW; END';
+SET search_path = callbacks,public;
+CREATE TRIGGER adjust BEFORE INSERT ON numbers FOR EACH ROW EXECUTE FUNCTION step_up();
+RESET search_path;
+CREATE FUNCTION step_up() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.n := NEW.n + 2; RETURN NEW; END';
+INSERT INTO numbers VALUES (1) RETURNING n;
+DROP FUNCTION step_up();
+ALTER SCHEMA callbacks RENAME TO actions;
+INSERT INTO numbers VALUES (1) RETURNING n;
+SELECT t.tgname,p.proname,n.nspname FROM pg_trigger t JOIN pg_proc p ON t.tgfoid=p.oid JOIN pg_namespace n ON n.oid=p.pronamespace WHERE t.tgname='adjust';
+DROP FUNCTION actions.step_up();
+DROP SCHEMA actions;
+DROP SCHEMA actions CASCADE;
+INSERT INTO numbers VALUES (1) RETURNING n;
+DROP TABLE numbers;

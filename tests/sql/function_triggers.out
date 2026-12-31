@@ -1,0 +1,49 @@
+CREATE SCHEMA callbacks;
+CREATE TABLE numbers(n int);
+CREATE TRIGGER bad BEFORE INSERT ON numbers FOR EACH ROW EXECUTE FUNCTION missing.step_up();
+ERROR:  3F000: schema "missing" does not exist
+CREATE FUNCTION callbacks.step_up() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.n := NEW.n + 1; RETURN NEW; END';
+SET search_path = callbacks,public;
+CREATE TRIGGER adjust BEFORE INSERT ON numbers FOR EACH ROW EXECUTE FUNCTION step_up();
+RESET search_path;
+CREATE FUNCTION step_up() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.n := NEW.n + 2; RETURN NEW; END';
+INSERT INTO numbers VALUES (1) RETURNING n;
+ n 
+---
+ 2
+(1 row)
+
+DROP FUNCTION step_up();
+ALTER SCHEMA callbacks RENAME TO actions;
+INSERT INTO numbers VALUES (1) RETURNING n;
+ n 
+---
+ 2
+(1 row)
+
+SELECT t.tgname,p.proname,n.nspname FROM pg_trigger t JOIN pg_proc p ON t.tgfoid=p.oid JOIN pg_namespace n ON n.oid=p.pronamespace WHERE t.tgname='adjust';
+ tgname | proname | nspname 
+--------+---------+---------
+ adjust | step_up | actions
+(1 row)
+
+DROP FUNCTION actions.step_up();
+ERROR:  2BP01: cannot drop function actions.step_up() because other objects depend on it
+DETAIL:  trigger adjust on table numbers depends on function actions.step_up()
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP SCHEMA actions;
+ERROR:  2BP01: cannot drop schema actions because other objects depend on it
+DETAIL:  function actions.step_up() depends on schema actions
+trigger adjust on table numbers depends on function actions.step_up()
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP SCHEMA actions CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to function actions.step_up()
+drop cascades to trigger adjust on table numbers
+INSERT INTO numbers VALUES (1) RETURNING n;
+ n 
+---
+ 1
+(1 row)
+
+DROP TABLE numbers;
