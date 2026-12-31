@@ -599,12 +599,28 @@ impl Parser<'_> {
         })
     }
 
+    fn grant_action(&mut self, grant: bool, option_only: bool) -> Parsed<(Grantor, GrantAction)> {
+        let option = grant && self.eat("with grant option");
+        let by = self.grantor()?;
+        let action = if grant {
+            GrantAction::Grant { option }
+        } else {
+            let cascade = self.eat("cascade");
+            if !cascade {
+                self.eat("restrict");
+            }
+            GrantAction::Revoke { option_only, cascade }
+        };
+        Ok((by, action))
+    }
+
     fn grant(&mut self) -> Parsed<Statement> {
         let grant = self.eat("grant");
         if !grant {
             self.expect("revoke")?;
         }
         let direction = if grant { "to" } else { "from" };
+        let option_only = !grant && self.eat("grant option for");
         let schema_rights = if self.eat("usage on schema") {
             Some(SchemaRights::Usage)
         } else if self.eat("create on schema") {
@@ -618,8 +634,8 @@ impl Parser<'_> {
             let schemas = self.list(Self::name)?;
             self.expect(direction)?;
             let roles = self.list(Self::name)?;
-            self.without("with grant option|granted by|cascade|restrict")?;
-            return Ok(Statement::SchemaGrant(schemas, roles, rights, grant));
+            let (by, action) = self.grant_action(grant, option_only)?;
+            return Ok(Statement::SchemaGrant(schemas, roles, rights, by, action));
         }
         let mut options = MembershipOptions::default();
         if !grant && self.eat("admin option for") {
@@ -629,7 +645,6 @@ impl Parser<'_> {
         } else if !grant && self.eat("set option for") {
             options.set = Some(false);
         }
-        let option_only = !grant && self.eat("grant option for");
         let start = self.next;
         let rights = self.table_rights()?;
         if options == MembershipOptions::default() && !rights.is_empty() && self.eat("on") {
@@ -641,17 +656,7 @@ impl Parser<'_> {
             let tables = self.list(Self::table)?;
             self.expect(direction)?;
             let members = self.list(Self::name)?;
-            let option = grant && self.eat("with grant option");
-            let by = self.grantor()?;
-            let action = if grant {
-                GrantAction::Grant { option }
-            } else {
-                let cascade = self.eat("cascade");
-                if !cascade {
-                    self.eat("restrict");
-                }
-                GrantAction::Revoke { option_only, cascade }
-            };
+            let (by, action) = self.grant_action(grant, option_only)?;
             return Ok(Statement::TableGrant(tables, members, rights, sequence, by, action));
         }
         if option_only {

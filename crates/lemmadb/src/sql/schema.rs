@@ -1,8 +1,12 @@
 //! Public relations keep their original catalog keys. A qualified key separates
 //! the two SQL identifiers with a byte that neither identifier may contain.
-use super::ast::{Name, SchemaRights};
+use super::ast::{GrantAction, Grantor, Name, SchemaRights, Statement};
 use super::catalog::{SCHEMA_NAME, entry, row_named};
+use super::catalog::{misfit, rows_of, statement, text_at};
+use super::roles::Permission;
+use super::run::Row;
 use super::run::Work;
+use crate::Value;
 use crate::{Answer, Error};
 
 pub(super) const SEP: char = '\u{1f}';
@@ -38,6 +42,83 @@ pub fn stored(name: &str) -> Name {
     if name.contains(SEP) { qualified(name) } else { Name::new(name, 0) }
 }
 
+fn grant_sql(schema: &str, grant: &Permission) -> Statement {
+    Statement::SchemaGrant(
+        vec![Name::new(schema, 0)],
+        vec![Name::new(&grant.role, 0)],
+        if grant.right == "CREATE" { SchemaRights::Create } else { SchemaRights::Usage },
+        grant.grantor.as_ref().map_or(Grantor::Implicit, |by| Grantor::Named(Name::new(by, 0))),
+        GrantAction::Grant { option: grant.option },
+    )
+}
+
+fn grant_row(schema: &str, grant: &Permission) -> Row {
+    if grant.grantor.is_none() && !grant.option {
+        let kind = if grant.right == "CREATE" { "schema-create" } else { "schema-usage" };
+        return entry(kind, &metadata_key(kind, schema, &grant.role), &key(schema), 0, Some(grant.role.clone()));
+    }
+    let sql = grant_sql(schema, grant).to_string();
+    entry("schema-grant", &format!("{:64}{sql}", "schema-grant:"), &key(schema), 0, Some(sql))
+}
+
+pub(super) fn read_grant(row: &[Value]) -> Result<Permission, Error> {
+    let bad = || misfit("invalid schema grant");
+    let schema = text_at(row, 2).get(64..).ok_or_else(bad)?;
+    let (role, right, grantor, option) = match text_at(row, 0) {
+        kind @ ("schema-usage" | "schema-create") => {
+            (text_at(row, 4).to_string(), if kind == "schema-create" { "CREATE" } else { "USAGE" }, None, false)
+        }
+        "schema-grant" => {
+            let Some(Statement::SchemaGrant(_, roles, rights, by, GrantAction::Grant { option })) = statement(row)?
+            else {
+                return Err(bad());
+            };
+            let right = match rights {
+                SchemaRights::Usage => "USAGE",
+                SchemaRights::Create => "CREATE",
+                _ => return Err(bad()),
+            };
+            let by = match by {
+                Grantor::Implicit => None,
+                Grantor::Named(by) => Some(by.text),
+                _ => return Err(bad()),
+            };
+            (roles.into_iter().next().ok_or_else(bad)?.text, right, by, option)
+        }
+        _ => return Err(bad()),
+    };
+    let grant = Permission { role, right, grantor, option, column: None, sequence: false };
+    let expected = grant_row(schema, &grant);
+    if [0, 1, 2, 4].iter().any(|&at| text_at(&expected, at) != text_at(row, at))
+        || super::catalog::number_at(row, 3) != 0
+        || grant.role == "public" && option
+    {
+        return Err(bad());
+    }
+    Ok(grant)
+}
+
+pub(super) fn restore_grants(
+    schema: &str,
+    mut pending: Vec<Permission>,
+    objects: &mut Vec<String>,
+) -> Result<(), Error> {
+    pending.sort();
+    let mut options = std::collections::BTreeSet::new();
+    while !pending.is_empty() {
+        let next = pending
+            .iter()
+            .position(|g| g.grantor.as_ref().is_none_or(|by| options.contains(&(by.clone(), g.right))))
+            .ok_or_else(|| misfit("missing grant option on schema"))?;
+        let grant = pending.remove(next);
+        objects.push(grant_sql(schema, &grant).to_string());
+        if grant.option {
+            options.insert((grant.role, grant.right));
+        }
+    }
+    Ok(())
+}
+
 impl Work<'_> {
     pub(super) fn has_schema(&self, schema: &str) -> bool {
         row_named(self.turn.view(), self.transaction.xid, &key(schema)).is_some()
@@ -71,28 +152,29 @@ impl Work<'_> {
     }
 
     pub(super) fn schema_access(&self, schema: &str, who: &str) -> bool {
-        self.schema_right(schema, who, "schema-usage")
+        self.schema_privilege(schema, who, "USAGE", false)
     }
 
-    pub(super) fn schema_right(&self, schema: &str, who: &str, kind: &str) -> bool {
-        if schema == "public" && kind == "schema-usage" {
+    pub(super) fn schema_privilege(&self, schema: &str, who: &str, right: &str, option: bool) -> bool {
+        if schema == "public" && right == "USAGE" && !option || self.owns_schema(schema, who) {
             return true;
         }
         let (db, xid) = (self.turn.view(), self.transaction.xid);
-        let owner = self.schema_owner(schema);
-        let allowed = |role: &str| {
-            owner.as_deref() == Some(role) || row_named(db, xid, &metadata_key(kind, schema, role)).is_some()
-        };
-        if allowed("public") || allowed(who) {
-            return true;
-        }
         let Ok(links) = super::roles::memberships(db, xid) else { return false };
-        super::roles::reachable(links.iter().map(|(_, link)| link), who, "USAGE").into_iter().any(allowed)
+        let groups = super::roles::reachable(links.iter().map(|(_, link)| link), who, "USAGE");
+        rows_of(db, xid, &key(schema)).into_iter().any(|(_, row)| {
+            matches!(text_at(&row, 0), "schema-grant" | "schema-usage" | "schema-create")
+                && read_grant(&row).is_ok_and(|g| {
+                    g.right == right
+                        && (!option || g.option)
+                        && (g.role == "public" || g.role == who || groups.contains(g.role.as_str()))
+                })
+        })
     }
 
     pub(super) fn require_create(&self, schema: &str) -> Result<(), Error> {
         if let Some(who) = self.context.settings.borrow().selected_role()
-            && !self.schema_right(schema, who, "schema-create")
+            && !self.schema_privilege(schema, who, "CREATE", false)
         {
             return Err(Error::new("42501", format!("permission denied for schema {schema}")));
         }
@@ -104,47 +186,106 @@ impl Work<'_> {
         schemas: &[Name],
         roles: &[Name],
         rights: SchemaRights,
-        grant: bool,
+        by: &Grantor,
+        action: GrantAction,
     ) -> Result<Answer, Error> {
         self.guard_objects()?;
-        let kinds: &[&str] = match rights {
-            SchemaRights::All => &["schema-usage", "schema-create"],
-            SchemaRights::Usage => &["schema-usage"],
-            SchemaRights::Create => &["schema-create"],
+        let source = self.grant_source(by, None)?;
+        let grant = matches!(action, GrantAction::Grant { .. });
+        let option = matches!(action, GrantAction::Grant { option: true });
+        let rights: &[&str] = match rights {
+            SchemaRights::Usage => &["USAGE"],
+            SchemaRights::Create => &["CREATE"],
+            SchemaRights::All => &["USAGE", "CREATE"],
         };
         for name in schemas {
             let schema = &name.text;
             if matches!(schema.as_str(), "pg_catalog" | "information_schema") {
-                return Err(Error::unsupported("changing system schema permissions"));
+                return Err(Error::unsupported("changing system schema permissions").at(name.at));
             }
             if schema != "public" && !self.has_schema(schema) {
                 return Err(Error::new("3F000", format!("schema \"{schema}\" does not exist")));
             }
-            self.require_schema_owner(schema)?;
-            for role in roles {
-                let who = &role.text;
-                if who != "public" && super::roles::find(self.turn.view(), self.transaction.xid, who).is_none() {
-                    return Err(Error::new("42704", format!("role \"{who}\" does not exist")));
+            let owner = self.schema_owner(schema);
+            let is_owner = source.role.as_deref().is_none_or(|who| {
+                if source.explicit { owner.as_deref() == Some(who) } else { self.owns_schema(schema, who) }
+            });
+            let mut original = Vec::new();
+            for (id, row) in rows_of(self.turn.view(), self.transaction.xid, &key(schema)) {
+                if matches!(text_at(&row, 0), "schema-grant" | "schema-create" | "schema-usage") {
+                    original.push((id, read_grant(&row)?));
                 }
-                for &kind in kinds {
-                    if schema == "public" && kind == "schema-usage" {
-                        if !grant && who == "public" {
-                            return Err(Error::unsupported("revoking PUBLIC access to the public schema"));
+            }
+            let mut grants: Vec<_> = original.iter().map(|(_, g)| g.clone()).collect();
+            let links = super::roles::memberships(self.turn.view(), self.transaction.xid)?;
+            let actor = source.role.as_deref().unwrap_or("postgres");
+            let groups = super::roles::reachable(links.iter().map(|(_, l)| l), actor, "USAGE");
+            let available = |g: &Permission| g.role == actor || !source.explicit && groups.contains(g.role.as_str());
+            let mut skipped = 0;
+            for &right in rights {
+                let grantor = if is_owner {
+                    None
+                } else {
+                    let best = original
+                        .iter()
+                        .map(|(_, g)| g)
+                        .filter(|g| g.right == right && g.option && available(g))
+                        .min_by_key(|g| g.role != actor);
+                    let Some(found) = best else {
+                        if schema != "public" && !original.iter().any(|(_, g)| g.role == "public" || available(g)) {
+                            return Err(Error::new("42501", format!("permission denied for schema {schema}")));
                         }
+                        skipped += 1;
                         continue;
+                    };
+                    Some(found.role.clone())
+                };
+                for role in roles {
+                    let who = &role.text;
+                    if who != "public" && super::roles::find(self.turn.view(), self.transaction.xid, who).is_none() {
+                        return Err(Error::new("42704", format!("role \"{who}\" does not exist")));
                     }
-                    if self.schema_owner(schema).as_ref() == Some(who) {
+                    if owner.as_ref() == Some(who) {
                         if !grant {
                             return Err(Error::unsupported("revoking the schema owner's own privileges"));
                         }
                         continue;
                     }
-                    let record = metadata_key(kind, schema, who);
-                    match (row_named(self.turn.view(), self.transaction.xid, &record), grant) {
-                        (Some((id, _)), false) => self.drop_entry(id)?,
-                        (None, true) => self.add_entry(entry(kind, &record, &key(schema), 0, Some(who.clone())))?,
-                        _ => {}
+                    if schema == "public" && right == "USAGE" && who == "public" && !option {
+                        if !grant {
+                            return Err(Error::unsupported("revoking PUBLIC access to the public schema"));
+                        }
+                        continue;
                     }
+                    let next = Permission {
+                        role: who.clone(),
+                        right,
+                        grantor: grantor.clone(),
+                        option,
+                        column: None,
+                        sequence: false,
+                    };
+                    match action {
+                        GrantAction::Grant { .. } => Permission::grant(&mut grants, next)?,
+                        GrantAction::Revoke { option_only, cascade } => {
+                            Permission::revoke(&mut grants, &next, option_only, cascade)?
+                        }
+                    }
+                }
+            }
+            if skipped > 0 {
+                let (code, verb) = if grant { ("01007", "were granted") } else { ("01006", "could be revoked") };
+                let count = if skipped == rights.len() { "no" } else { "not all" };
+                self.notices.push(Error::new(code, format!("{count} privileges {verb} for \"{schema}\"")));
+            }
+            for (id, g) in &original {
+                if !grants.contains(g) {
+                    self.drop_entry(*id)?;
+                }
+            }
+            for g in &grants {
+                if !original.iter().any(|(_, old)| old == g) {
+                    self.add_entry(grant_row(schema, g))?;
                 }
             }
         }
@@ -184,13 +325,28 @@ impl Work<'_> {
                 let target = new.as_deref().unwrap_or("postgres");
                 return Err(Error::new("42501", format!("must be able to SET ROLE \"{target}\"")));
             }
-            for (id, row) in super::catalog::rows_of(self.turn.view(), self.transaction.xid, &key(schema)) {
-                if super::catalog::text_at(&row, 0) == "schema-owner"
-                    || new.as_deref() == Some(super::catalog::text_at(&row, 4))
-                        && super::catalog::text_at(&row, 0) != "namespace"
-                {
-                    self.drop_entry(id)?;
+            // The owner is implicit in grants. A former delegate who takes ownership
+            // now grants as owner, and its old grants can overlap the owner's.
+            let mut grants = Vec::new();
+            for (id, row) in rows_of(self.turn.view(), self.transaction.xid, &key(schema)) {
+                match text_at(&row, 0) {
+                    "schema-owner" => self.drop_entry(id)?,
+                    "schema-grant" | "schema-usage" | "schema-create" => {
+                        let mut grant = read_grant(&row)?;
+                        self.drop_entry(id)?;
+                        if new.as_ref() == Some(&grant.role) {
+                            continue;
+                        }
+                        if grant.grantor == new {
+                            grant.grantor = None;
+                        }
+                        Permission::grant(&mut grants, grant)?;
+                    }
+                    _ => {}
                 }
+            }
+            for grant in grants {
+                self.add_entry(grant_row(schema, &grant))?;
             }
             if let Some(role) = new {
                 self.put_schema_owner(schema, role)?;

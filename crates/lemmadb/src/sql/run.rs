@@ -1421,8 +1421,8 @@ impl<'a> Work<'a> {
                 self.alter_role(name, *inherit, *login, password.as_ref())
             }
             Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
-            Ready::Other(Statement::SchemaGrant(schemas, roles, rights, grant)) => {
-                self.schema_grant(schemas, roles, *rights, *grant)
+            Ready::Other(Statement::SchemaGrant(schemas, roles, rights, by, action)) => {
+                self.schema_grant(schemas, roles, *rights, by, *action)
             }
             Ready::Other(Statement::TableGrant(tables, roles, rights, sequence, by, grant)) => {
                 self.grant_tables(tables, roles, rights, *sequence, by, *grant)

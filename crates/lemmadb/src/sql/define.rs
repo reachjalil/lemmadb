@@ -703,7 +703,7 @@ impl Work<'_> {
                 self.require_schema_owner(&name.text)?;
                 self.drop_everything(&name.text, drop.cascades)?;
                 for (entry, row) in rows_of(self.turn.view(), self.transaction.xid, &super::schema::key(&name.text)) {
-                    if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner") {
+                    if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner" | "schema-grant") {
                         self.drop_entry(entry)?;
                     }
                 }

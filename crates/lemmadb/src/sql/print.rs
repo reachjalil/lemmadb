@@ -142,25 +142,17 @@ impl Display for Statement {
                 out.write_str(when(password.is_some(), " PASSWORD NULL"))
             }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
-            Statement::SchemaGrant(schemas, roles, rights, grant) => {
+            Statement::SchemaGrant(schemas, roles, rights, by, action) => {
                 let right = match rights {
                     SchemaRights::Usage => "USAGE",
                     SchemaRights::Create => "CREATE",
                     SchemaRights::All => "ALL",
                 };
-                let (verb, to) = if *grant { ("GRANT", "TO") } else { ("REVOKE", "FROM") };
-                write!(out, "{verb} {right} ON SCHEMA {} {to} {}", list(schemas), list(roles))
+                let (verb, to, option, cascade) = grant_words(action);
+                write!(out, "{verb} {right} ON SCHEMA {} {to} {}{option}{by}{cascade}", list(schemas), list(roles))
             }
             Statement::TableGrant(tables, roles, rights, sequence, by, action) => {
-                let (verb, to, option, cascade) = match action {
-                    GrantAction::Grant { option } => ("GRANT", "TO", when(*option, " WITH GRANT OPTION"), ""),
-                    GrantAction::Revoke { option_only, cascade } => (
-                        if *option_only { "REVOKE GRANT OPTION FOR" } else { "REVOKE" },
-                        "FROM",
-                        "",
-                        when(*cascade, " CASCADE"),
-                    ),
-                };
+                let (verb, to, option, cascade) = grant_words(action);
                 let kind = if *sequence { "SEQUENCE" } else { "TABLE" };
                 let rights = rights
                     .iter()
@@ -1098,5 +1090,14 @@ impl Display for Bound<Expr> {
         };
         let n = offset.as_ref().map_or_else(|| "UNBOUNDED".to_string(), Expr::to_string);
         write!(out, "{n} {side}")
+    }
+}
+
+fn grant_words(action: &GrantAction) -> (&'static str, &'static str, &'static str, &'static str) {
+    match action {
+        GrantAction::Grant { option } => ("GRANT", "TO", when(*option, " WITH GRANT OPTION"), ""),
+        GrantAction::Revoke { option_only, cascade } => {
+            (if *option_only { "REVOKE GRANT OPTION FOR" } else { "REVOKE" }, "FROM", "", when(*cascade, " CASCADE"))
+        }
     }
 }

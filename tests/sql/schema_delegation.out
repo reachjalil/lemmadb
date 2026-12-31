@@ -1,0 +1,61 @@
+CREATE ROLE supervisor;
+CREATE ROLE planner;
+CREATE ROLE builder;
+CREATE ROLE observer;
+CREATE SCHEMA project AUTHORIZATION supervisor;
+GRANT USAGE ON SCHEMA project TO PUBLIC WITH GRANT OPTION;
+ERROR:  0LP01: grant options can only be granted to roles
+GRANT USAGE,CREATE ON SCHEMA project TO planner WITH GRANT OPTION GRANTED BY supervisor;
+SELECT has_schema_privilege('planner','project','CREATE WITH GRANT OPTION'),has_schema_privilege('planner','project','USAGE');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ t                    | t
+(1 row)
+
+SET ROLE planner;
+GRANT ALL ON SCHEMA project TO builder WITH GRANT OPTION;
+GRANT CREATE ON SCHEMA project TO observer GRANTED BY supervisor;
+ERROR:  42501: must inherit privileges of role "supervisor"
+RESET ROLE;
+SET ROLE builder;
+GRANT USAGE ON SCHEMA project TO observer GRANTED BY CURRENT_ROLE;
+GRANT CREATE ON SCHEMA project TO planner WITH GRANT OPTION;
+ERROR:  0LP01: grant options cannot be granted back to your own grantor
+CREATE TABLE project.tasks(id int);
+RESET ROLE;
+SELECT has_schema_privilege('observer','project','USAGE'),has_schema_privilege('observer','project','USAGE WITH GRANT OPTION');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ t                    | f
+(1 row)
+
+REVOKE GRANT OPTION FOR USAGE ON SCHEMA project FROM planner RESTRICT;
+ERROR:  2BP01: dependent privileges exist
+HINT:  Use CASCADE to revoke them too.
+BEGIN;
+REVOKE GRANT OPTION FOR USAGE ON SCHEMA project FROM planner CASCADE;
+SELECT has_schema_privilege('planner','project','USAGE'),has_schema_privilege('builder','project','USAGE'),has_schema_privilege('observer','project','USAGE');
+ has_schema_privilege | has_schema_privilege | has_schema_privilege 
+----------------------+----------------------+----------------------
+ t                    | f                    | f
+(1 row)
+
+ROLLBACK;
+SELECT has_schema_privilege('planner','project','USAGE WITH GRANT OPTION'),has_schema_privilege('builder','project','USAGE'),has_schema_privilege('observer','project','USAGE');
+ has_schema_privilege | has_schema_privilege | has_schema_privilege 
+----------------------+----------------------+----------------------
+ t                    | t                    | t
+(1 row)
+
+GRANT USAGE ON SCHEMA project TO observer;
+REVOKE ALL ON SCHEMA project FROM planner GRANTED BY supervisor CASCADE;
+SELECT has_schema_privilege('builder','project','CREATE'),has_schema_privilege('observer','project','USAGE');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ f                    | t
+(1 row)
+
+DROP ROLE planner;
+DROP SCHEMA project CASCADE;
+NOTICE:  00000: drop cascades to table project.tasks
+DROP ROLE builder,observer,supervisor;

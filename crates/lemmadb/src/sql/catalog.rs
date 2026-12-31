@@ -314,6 +314,7 @@ impl Kept {
                     | "schema-usage"
                     | "schema-create"
                     | "schema-owner"
+                    | "schema-grant"
             )
         });
         rows.sort_unstable_by(in_order);

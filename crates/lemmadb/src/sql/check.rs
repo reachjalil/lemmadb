@@ -110,19 +110,28 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             }
             continue;
         }
-        if matches!(text_at(row, 0), "schema-usage" | "schema-create" | "schema-owner") {
-            let kind = text_at(row, 0);
+        if matches!(text_at(row, 0), "schema-owner" | "schema-usage" | "schema-create" | "schema-grant") {
             let invalid = || misfit("invalid schema privilege");
             let schema = text_at(row, 2).get(64..).ok_or_else(invalid)?;
-            let role = text_at(row, 4);
-            if name != super::schema::metadata_key(kind, schema, role)
-                || text_at(row, 2) != super::schema::key(schema)
-                || (schema != "public" || kind != "schema-create")
-                    && super::catalog::row_named(db, xid, text_at(row, 2)).is_none()
-                || (role != "public" || kind == "schema-owner") && super::roles::find(db, xid, role).is_none()
-                || number_at(row, 3) != 0
+            if text_at(row, 2) != super::schema::key(schema)
+                || schema != "public" && super::catalog::row_named(db, xid, text_at(row, 2)).is_none()
             {
                 return Err(invalid());
+            }
+            let missing = |who: &str| super::roles::find(db, xid, who).is_none();
+            if text_at(row, 0) == "schema-owner" {
+                if schema == "public"
+                    || name != super::schema::metadata_key("schema-owner", schema, "")
+                    || number_at(row, 3) != 0
+                    || missing(text_at(row, 4))
+                {
+                    return Err(invalid());
+                }
+            } else {
+                let grant = super::schema::read_grant(row)?;
+                if grant.role != "public" && missing(&grant.role) || grant.grantor.as_deref().is_some_and(missing) {
+                    return Err(invalid());
+                }
             }
             continue;
         }
@@ -218,6 +227,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "schema-usage"
                         | "schema-create"
                         | "schema-owner"
+                        | "schema-grant"
                 )
             })
             .count(),

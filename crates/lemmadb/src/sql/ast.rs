@@ -94,7 +94,7 @@ pub enum Statement {
     CreateRole(Name, bool, bool, Option<Password>),
     AlterRole(Name, Option<bool>, Option<bool>, Option<Password>),
     DropRoles(Vec<Name>, bool),
-    SchemaGrant(Vec<Name>, Vec<Name>, SchemaRights, bool),
+    SchemaGrant(Vec<Name>, Vec<Name>, SchemaRights, Grantor, GrantAction),
     TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, Grantor, GrantAction),
     Membership(Vec<Name>, Vec<Name>, MembershipOptions, Grantor, bool),
     PublicUsage,
@@ -206,13 +206,13 @@ impl Statement {
             Statement::DropRoles(..) => ("DROP", "role"),
             Statement::TableGrant(.., GrantAction::Revoke { .. })
             | Statement::Membership(.., false)
-            | Statement::SchemaGrant(.., false) => {
+            | Statement::SchemaGrant(.., GrantAction::Revoke { .. }) => {
                 return Some("REVOKE".into());
             }
             Statement::TableGrant(..)
             | Statement::Membership(..)
             | Statement::PublicUsage
-            | Statement::SchemaGrant(.., true) => {
+            | Statement::SchemaGrant(..) => {
                 return Some("GRANT".into());
             }
             Statement::Reindex(_) => return Some("REINDEX".into()),

@@ -1984,27 +1984,17 @@ impl Work<'_> {
             ));
         }
         if *kind == Type::Regnamespace {
-            if let Some(schema) = self.listed()?.namespaces.iter().find(|n| namespace_oid(n) == object) {
+            let user_schema = self.listed()?.namespaces.iter().find(|n| namespace_oid(n) == object).map(String::as_str);
+            if let Some(schema) = user_schema.or_else(|| (object == namespace_oid("public")).then_some("public")) {
                 return Ok(Value::Flag(who.is_none_or(|role| {
-                    self.owns_schema(schema, role)
-                        || requested.iter().any(|r| match r.as_str() {
-                            "CREATE" => self.schema_right(schema, role, "schema-create"),
-                            "USAGE" => self.schema_access(schema, role),
-                            _ => false,
-                        })
+                    requested.iter().any(|right| self.schema_privilege(schema, role, right, false))
+                        || delegable.iter().any(|right| self.schema_privilege(schema, role, right, true))
                 })));
             }
             let exists =
                 (object == TEMP_SCHEMA && !self.known.temporary.is_empty()) || SCHEMAS.iter().any(|it| it.0 == object);
             return Ok(if exists {
-                Value::Flag(who.is_none_or(|role| {
-                    requested.iter().any(|right| {
-                        right == "USAGE"
-                            || right == "CREATE"
-                                && object == namespace_oid("public")
-                                && self.schema_right("public", role, "schema-create")
-                    })
-                }))
+                Value::Flag(who.is_none() || requested.iter().any(|r| r == "USAGE"))
             } else {
                 Value::Null
             });

@@ -92,9 +92,9 @@ pub fn definition(row: &[Value]) -> Result<(Name, bool, bool), Error> {
     Err(misfit("invalid role definition"))
 }
 
-struct GrantSource {
-    role: Option<String>,
-    explicit: bool,
+pub(super) struct GrantSource {
+    pub role: Option<String>,
+    pub explicit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -398,9 +398,15 @@ impl Work<'_> {
                 continue;
             };
             for (entry_id, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
-                if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner")
-                    && text_at(&row, 4) == role
-                {
+                let schema_dependency = match text_at(&row, 0) {
+                    "schema-owner" | "schema-create" | "schema-usage" => text_at(&row, 4) == role,
+                    "schema-grant" => {
+                        let g = super::schema::read_grant(&row)?;
+                        g.role == *role || g.grantor.as_ref() == Some(role)
+                    }
+                    _ => false,
+                };
+                if schema_dependency {
                     let schema = &text_at(&row, 2)[64..];
                     return Err(Error::new(
                         "2BP01",
@@ -511,7 +517,7 @@ impl Work<'_> {
 
     // The owner has no role row. Check the caller before mapping an explicit
     // owner name to that representation, including after SET ROLE.
-    fn grant_source(&self, by: &Grantor, membership: Option<bool>) -> Result<GrantSource, Error> {
+    pub(super) fn grant_source(&self, by: &Grantor, membership: Option<bool>) -> Result<GrantSource, Error> {
         let settings = self.context.settings.borrow();
         let caller = settings.selected_role();
         let login = &self.context.login.user;
@@ -832,45 +838,6 @@ impl Table {
         }
         Ok(())
     }
-
-    /// A revoke follows the edges that lost their last source of grant authority.
-    fn revoke(&mut self, target: &Permission, only: bool, cascade: bool) -> Result<(), Error> {
-        let mut lost = Vec::new();
-        self.grants.retain_mut(|g| {
-            if g.grantor != target.grantor
-                || g.role != target.role
-                || g.right != target.right
-                || target.column.is_some() && g.column != target.column
-            {
-                return true;
-            }
-            if g.option {
-                lost.push((g.role.clone(), g.column.clone()));
-            }
-            g.option = false;
-            only
-        });
-        while let Some((who, column)) = lost.pop() {
-            if self.grants.iter().any(|g| g.role == who && g.option && g.right == target.right && g.column == column) {
-                continue;
-            }
-            let dependent =
-                |g: &Permission| g.grantor.as_ref() == Some(&who) && g.right == target.right && g.column == column;
-            if !cascade && self.grants.iter().any(dependent) {
-                return Err(Error::new("2BP01", "dependent privileges exist").hint("Use CASCADE to revoke them too."));
-            }
-            self.grants.retain(|g| {
-                if !dependent(g) {
-                    return true;
-                }
-                if g.option {
-                    lost.push((g.role.clone(), g.column.clone()));
-                }
-                false
-            });
-        }
-        Ok(())
-    }
 }
 
 impl Work<'_> {
@@ -941,8 +908,10 @@ impl Work<'_> {
                 option,
             };
             match action {
-                GrantAction::Grant { .. } => table.grant(next)?,
-                GrantAction::Revoke { option_only, cascade } => table.revoke(&next, option_only, cascade)?,
+                GrantAction::Grant { .. } => Permission::grant(&mut table.grants, next)?,
+                GrantAction::Revoke { option_only, cascade } => {
+                    Permission::revoke(&mut table.grants, &next, option_only, cascade)?
+                }
             }
         }
         Ok(())
@@ -953,8 +922,47 @@ fn circular() -> Error {
     Error::new("0LP01", "grant options cannot be granted back to your own grantor")
 }
 
-impl Table {
-    fn grant(&mut self, next: Permission) -> Result<(), Error> {
+impl Permission {
+    /// A revoke follows the edges that lost their last source of grant authority.
+    pub(super) fn revoke(grants: &mut Vec<Self>, target: &Permission, only: bool, cascade: bool) -> Result<(), Error> {
+        let mut lost = Vec::new();
+        grants.retain_mut(|g| {
+            if g.grantor != target.grantor
+                || g.role != target.role
+                || g.right != target.right
+                || target.column.is_some() && g.column != target.column
+            {
+                return true;
+            }
+            if g.option {
+                lost.push((g.role.clone(), g.column.clone()));
+            }
+            g.option = false;
+            only
+        });
+        while let Some((who, column)) = lost.pop() {
+            if grants.iter().any(|g| g.role == who && g.option && g.right == target.right && g.column == column) {
+                continue;
+            }
+            let dependent =
+                |g: &Permission| g.grantor.as_ref() == Some(&who) && g.right == target.right && g.column == column;
+            if !cascade && grants.iter().any(dependent) {
+                return Err(Error::new("2BP01", "dependent privileges exist").hint("Use CASCADE to revoke them too."));
+            }
+            grants.retain(|g| {
+                if !dependent(g) {
+                    return true;
+                }
+                if g.option {
+                    lost.push((g.role.clone(), g.column.clone()));
+                }
+                false
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn grant(grants: &mut Vec<Self>, next: Permission) -> Result<(), Error> {
         if next.option {
             if next.role == "public" {
                 return Err(Error::new("0LP01", "grant options can only be granted to roles"));
@@ -967,7 +975,7 @@ impl Table {
                 }
                 if seen.insert(who) {
                     todo.extend(
-                        self.grants
+                        grants
                             .iter()
                             .filter(|g| g.role == *who && g.right == next.right && g.column == next.column && g.option)
                             .filter_map(|g| g.grantor.as_ref()),
@@ -975,12 +983,12 @@ impl Table {
                 }
             }
         }
-        if let Some(existing) = self.grants.iter_mut().find(|g| {
+        if let Some(existing) = grants.iter_mut().find(|g| {
             g.role == next.role && g.grantor == next.grantor && g.right == next.right && g.column == next.column
         }) {
             existing.option |= next.option;
         } else {
-            self.grants.push(next);
+            grants.push(next);
         }
         Ok(())
     }

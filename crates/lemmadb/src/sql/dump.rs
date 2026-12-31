@@ -55,16 +55,16 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
     let mut memberships = Vec::new();
+    let mut schema_grants = BTreeMap::new();
     let mut links = Vec::new();
     for (id, row) in rows {
-        if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner") {
+        if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-grant") {
+            let schema = text_at(&row, 2)[64..].to_string();
+            schema_grants.entry(schema).or_insert_with(Vec::new).push(super::schema::read_grant(&row)?);
+        } else if text_at(&row, 0) == "schema-owner" {
             let schema = Name::new(&text_at(&row, 2)[64..], 0);
             let role = Name::new(text_at(&row, 4), 0);
-            memberships.push(match text_at(&row, 0) {
-                "schema-owner" => format!("ALTER SCHEMA {schema} OWNER TO {role}"),
-                "schema-create" => format!("GRANT CREATE ON SCHEMA {schema} TO {role}"),
-                _ => format!("GRANT USAGE ON SCHEMA {schema} TO {role}"),
-            });
+            memberships.push(format!("ALTER SCHEMA {schema} OWNER TO {role}"));
         } else if text_at(&row, 0) == "namespace" {
             objects.push(format!("CREATE SCHEMA {}", Name::new(text_at(&row, 4), 0)));
         } else if text_at(&row, 0) == "role-password" {
@@ -90,6 +90,9 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     objects.sort();
     memberships.sort();
     objects.extend(memberships);
+    for (schema, grants) in schema_grants {
+        super::schema::restore_grants(&schema, grants, objects)?;
+    }
     links.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.grantor.cmp(&b.0.grantor)));
     // A grant can be replayed only after its grantor has obtained ADMIN.
     let mut admins = BTreeSet::new();
