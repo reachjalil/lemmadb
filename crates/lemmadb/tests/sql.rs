@@ -4863,3 +4863,17 @@ fn hash_partitions_preserve_mixed_moduli_and_check_membership_after_restart() {
     run(&mut a, "UPDATE bins.items SET k=4 WHERE k=1");
     assert_eq!(rows(&mut a, "SELECT k FROM bins.high ORDER BY k"), "-10\n4");
 }
+
+#[test]
+fn array_writes_check_bounds_before_extending_and_rollback_on_error() {
+    let db = fresh();
+    let mut c = db.connect();
+    run(&mut c, "CREATE TABLE marks(id int PRIMARY KEY, scores int[])");
+    run(&mut c, "INSERT INTO marks VALUES(1,'{1,2}'),(2,'{{3,4},{5,6}}')");
+    assert!(error(&mut c, "UPDATE marks SET scores[2147483647]=1 WHERE id=1").starts_with("54000 "));
+    assert!(error(&mut c, "UPDATE marks SET scores[-2147483648:2147483647]='{1}'").starts_with("54000 "));
+    assert!(error(&mut c, "UPDATE marks SET scores[4]=1").starts_with("2202E "));
+    assert_eq!(rows(&mut c, "SELECT scores FROM marks WHERE id=1"), "{1,2}");
+    run(&mut c, "UPDATE marks SET scores[-1:0]='{4,5}' WHERE id=1");
+    assert_eq!(rows(&mut c, "SELECT scores FROM marks WHERE id=1"), "[-1:2]={4,5,1,2}");
+}

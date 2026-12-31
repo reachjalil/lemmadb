@@ -1,0 +1,186 @@
+CREATE TABLE slots(id int PRIMARY KEY, marks int[], notes text[]);
+INSERT INTO slots VALUES (1,NULL,ARRAY['a','b']),(2,ARRAY[1,2,3],NULL),(3,'[0:1]={2,3}',NULL),(4,'{{1,2},{3,4}}',NULL);
+UPDATE slots SET marks[3]=9 WHERE id=1 RETURNING marks;
+   marks   
+-----------
+ [3:3]={9}
+(1 row)
+
+UPDATE slots SET marks[1]=1, marks[6]=6 WHERE id=1 RETURNING marks;
+         marks          
+------------------------
+ {1,NULL,9,NULL,NULL,6}
+(1 row)
+
+UPDATE slots SET marks[0]=0, marks[-2]=-2 WHERE id=2 RETURNING marks;
+          marks           
+--------------------------
+ [-2:3]={-2,NULL,0,1,2,3}
+(1 row)
+
+UPDATE slots SET marks[-2]=marks[2],marks[2]=marks[-2] WHERE id=2 RETURNING marks;
+          marks           
+--------------------------
+ [-2:3]={2,NULL,0,1,-2,3}
+(1 row)
+
+UPDATE slots SET marks[1]=NULL WHERE id=3 RETURNING marks;
+     marks      
+----------------
+ [0:1]={2,NULL}
+(1 row)
+
+UPDATE slots SET marks[0]=id WHERE id=3 RETURNING marks;
+     marks      
+----------------
+ [0:1]={3,NULL}
+(1 row)
+
+UPDATE slots SET marks[1][2]=9 WHERE id=4 RETURNING marks;
+     marks     
+---------------
+ {{1,9},{3,4}}
+(1 row)
+
+UPDATE slots SET marks[3][1]=0 WHERE id=4;
+ERROR:  2202E: array subscript out of range
+UPDATE slots SET marks[1]=1 WHERE id=4;
+ERROR:  2202E: wrong number of array subscripts
+UPDATE slots SET marks[1][2]=0 WHERE id=2;
+ERROR:  2202E: wrong number of array subscripts
+UPDATE slots SET notes[-2][-1]='value' WHERE id=3 RETURNING notes;
+          notes           
+--------------------------
+ [-2:-2][-1:-1]={{value}}
+(1 row)
+
+UPDATE slots SET marks[NULL]=42 WHERE id=1;
+ERROR:  22004: array subscript in assignment must not be null
+UPDATE slots SET marks['x']=42 WHERE id=1;
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: UPDATE slots SET marks['x']=42 WHERE id=1;
+                               ^
+UPDATE slots SET marks[true]=42 WHERE id=1;
+ERROR:  42804: array subscript must have type integer
+LINE 1: UPDATE slots SET marks[true]=42 WHERE id=1;
+                               ^
+UPDATE slots SET marks[2]='x'::text WHERE id=1;
+ERROR:  42804: subscripted assignment to "marks" requires type integer but expression is of type text
+LINE 1: UPDATE slots SET marks[2]='x'::text WHERE id=1;
+                         ^
+HINT:  You will need to rewrite or cast the expression.
+UPDATE slots SET marks[2]=DEFAULT WHERE id=1;
+ERROR:  0A000: cannot set an array element to DEFAULT
+LINE 1: UPDATE slots SET marks[2]=DEFAULT WHERE id=1;
+                         ^
+UPDATE slots SET notes[2]=upper(notes[2]) WHERE id=1 RETURNING notes;
+ notes 
+-------
+ {a,B}
+(1 row)
+
+UPDATE slots SET marks[2:4]=ARRAY[4,5,6] WHERE id=1 RETURNING marks;
+      marks       
+------------------
+ {1,4,5,6,NULL,6}
+(1 row)
+
+UPDATE slots SET marks[:3]=ARRAY[10,11,12,13] WHERE id=1 RETURNING marks;
+        marks        
+---------------------
+ {10,11,12,6,NULL,6}
+(1 row)
+
+UPDATE slots SET marks[3:]=ARRAY[7,8,9,10] WHERE id=1 RETURNING marks;
+      marks       
+------------------
+ {10,11,7,8,9,10}
+(1 row)
+
+UPDATE slots SET marks[2:4]=ARRAY[4,6] WHERE id=1;
+ERROR:  2202E: source array too small
+UPDATE slots SET marks[3:1]=ARRAY[7,8,9] WHERE id=1;
+ERROR:  2202E: upper bound cannot be less than lower bound
+UPDATE slots SET marks[1:2]=NULL WHERE id=1 RETURNING marks;
+      marks       
+------------------
+ {10,11,7,8,9,10}
+(1 row)
+
+UPDATE slots SET notes[5:6]=ARRAY['x','y'] WHERE id=1 RETURNING notes;
+        notes        
+---------------------
+ {a,B,NULL,NULL,x,y}
+(1 row)
+
+UPDATE slots SET notes[:2]=ARRAY['a','b'] WHERE id=2;
+ERROR:  2202E: array slice subscript must provide both boundaries
+DETAIL:  When assigning to a slice of an empty array value, slice boundaries must be fully specified.
+UPDATE slots SET notes[2:1]=ARRAY['empty'] WHERE id=2 RETURNING notes;
+ notes 
+-------
+ {}
+(1 row)
+
+UPDATE slots SET notes[2:3]=NULL WHERE id=2 RETURNING notes;
+ notes 
+-------
+ {}
+(1 row)
+
+UPDATE slots SET notes[1:2]=ARRAY['a','b'] WHERE id=2 RETURNING notes;
+ notes 
+-------
+ {a,b}
+(1 row)
+
+UPDATE slots SET marks[1:2][2:2]='{{7},{8}}' WHERE id=4 RETURNING marks;
+     marks     
+---------------
+ {{1,7},{3,8}}
+(1 row)
+
+UPDATE slots SET marks[2:2]=ARRAY[11,12] WHERE id=4 RETURNING marks;
+      marks      
+-----------------
+ {{1,7},{11,12}}
+(1 row)
+
+UPDATE slots SET marks[2][1:1]=ARRAY[13,14] WHERE id=4 RETURNING marks;
+      marks       
+------------------
+ {{13,7},{14,12}}
+(1 row)
+
+UPDATE slots SET marks[1:1][3:3]=ARRAY[99] WHERE id=4;
+ERROR:  2202E: array subscript out of range
+UPDATE slots SET marks[0:2]=ARRAY[10,20,30] WHERE id=1 RETURNING marks;
+           marks           
+---------------------------
+ [0:6]={10,20,30,7,8,9,10}
+(1 row)
+
+PREPARE put(int,int,int) AS UPDATE slots SET marks[$2]=$3 WHERE id=$1 RETURNING marks;
+EXECUTE put(3,3,44);
+         marks          
+------------------------
+ [0:3]={3,NULL,NULL,44}
+(1 row)
+
+DEALLOCATE put;
+INSERT INTO slots VALUES(1,ARRAY[10],NULL) ON CONFLICT(id) DO UPDATE SET marks[2]=excluded.marks[1] RETURNING marks;
+           marks           
+---------------------------
+ [0:6]={10,20,10,7,8,9,10}
+(1 row)
+
+SELECT * FROM slots ORDER BY id;
+ id |           marks           |          notes           
+----+---------------------------+--------------------------
+  1 | [0:6]={10,20,10,7,8,9,10} | {a,B,NULL,NULL,x,y}
+  2 | [-2:3]={2,NULL,0,1,-2,3}  | {a,b}
+  3 | [0:3]={3,NULL,NULL,44}    | [-2:-2][-1:-1]={{value}}
+  4 | {{13,7},{14,12}}          | 
+(4 rows)
+
+DROP TABLE slots;

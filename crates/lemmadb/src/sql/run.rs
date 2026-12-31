@@ -1244,10 +1244,10 @@ impl<'a> Work<'a> {
             let definition = &table.columns[column];
             let previous = all.iter_mut().find(|(other, _)| *other == column);
             if !path.is_empty() && definition.generated.is_none() {
-                if matches!(definition.kind, Type::Array(_)) {
-                    return Err(Error::unsupported("an entry of an array as a column").at(name.at));
+                if definition.kind.is_vector() {
+                    return Err(Error::unsupported("an entry of a vector as a column").at(name.at));
                 }
-                if definition.kind != Type::Jsonb {
+                if !matches!(definition.kind, Type::Array(_) | Type::Jsonb) {
                     let message = format!(
                         "cannot subscript type {} because it does not support subscripting",
                         definition.kind.name()
@@ -1258,13 +1258,13 @@ impl<'a> Work<'a> {
                     value.ok_or_else(|| Error::new("0A000", "cannot set an array element to DEFAULT").at(name.at))?;
                 let mut binder = Binder::new(sources, self, "UPDATE");
                 binder.phase = Phase::Writes;
-                let update = binder.json_assignment(name, path, it)?;
+                let (op, update) = binder.subscript_assignment(name, definition.kind, path, it)?;
                 match previous {
-                    Some((_, Exp::Call(Op::AssignJson, args))) => args.extend(update),
+                    Some((_, Exp::Call(previous, args))) if *previous == op => args.extend(update),
                     None => {
                         let mut args = vec![Exp::Column(column)];
                         args.extend(update);
-                        all.push((column, Exp::Call(Op::AssignJson, args)));
+                        all.push((column, Exp::Call(op, args)));
                     }
                     _ => {
                         return Err(Error::new(
