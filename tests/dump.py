@@ -145,7 +145,13 @@ def stored_expressions(program, args):
             CREATE TABLE item (price numeric REFERENCES price DEFERRABLE INITIALLY DEFERRED);
             INSERT INTO price VALUES (1.00);
             CREATE ROLE editors NOINHERIT;
-            CREATE USER uploader;
+            CREATE USER uploader PASSWORD NULL;
+            CREATE ROLE archive_group;
+            GRANT archive_group TO editors WITH ADMIN OPTION;
+            SET ROLE editors;
+            GRANT archive_group TO uploader WITH SET FALSE;
+            RESET ROLE;
+            GRANT archive_group TO editors WITH INHERIT FALSE;
             CREATE TABLE labels(id serial PRIMARY KEY, title text, hidden text);
             GRANT INSERT(title), SELECT(id,title) ON labels TO uploader;
             GRANT USAGE ON SEQUENCE labels_id_seq TO uploader;
@@ -182,6 +188,7 @@ def stored_expressions(program, args):
                 INSERT INTO price VALUES (2.0);
                 COMMIT;
                 SELECT rolcanlogin FROM pg_roles WHERE rolname='uploader';
+                SELECT grantor::regrole,admin_option,set_option FROM pg_auth_members WHERE roleid='archive_group'::regrole AND member='uploader'::regrole;
                 SET ROLE uploader;
                 INSERT INTO labels(title) VALUES ('sent') RETURNING id, title;
                 SELECT has_column_privilege('labels','hidden','SELECT'), nextval('batch');
@@ -203,7 +210,7 @@ def stored_expressions(program, args):
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
                 "3", "first_range_label_idx", "first_range_pkey", "local_id",
-                "12", "12", "t", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
+                "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
             ], said
 
 

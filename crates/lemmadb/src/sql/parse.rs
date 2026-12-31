@@ -593,7 +593,9 @@ impl Parser<'_> {
         }
         let direction = if grant { "to" } else { "from" };
         let mut options = MembershipOptions::default();
-        if !grant && self.eat("inherit option for") {
+        if !grant && self.eat("admin option for") {
+            options.admin = Some(false);
+        } else if !grant && self.eat("inherit option for") {
             options.inherit = Some(false);
         } else if !grant && self.eat("set option for") {
             options.set = Some(false);
@@ -632,14 +634,16 @@ impl Parser<'_> {
         let members = self.list(Self::name)?;
         if grant && self.eat("with") {
             loop {
-                let option = if self.eat("inherit") {
+                let option = if self.eat("admin") {
+                    &mut options.admin
+                } else if self.eat("inherit") {
                     &mut options.inherit
                 } else if self.eat("set") {
                     &mut options.set
                 } else {
                     return self.refuse("this membership option");
                 };
-                let yes = self.eat("true");
+                let yes = self.eat("true|option");
                 if !yes {
                     self.expect("false")?;
                 }
@@ -650,6 +654,12 @@ impl Parser<'_> {
             }
         }
         self.without("granted by")?;
+        if !grant {
+            options.cascade = self.eat("cascade");
+            if !options.cascade {
+                self.eat("restrict");
+            }
+        }
         Ok(Statement::Membership(roles, members, options, grant))
     }
 

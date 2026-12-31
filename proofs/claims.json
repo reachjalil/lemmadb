@@ -1098,9 +1098,9 @@
       "area": "sql",
       "label": "tested",
       "says": "Foreign keys can wait for commit. Foreign keys and checks can validate old rows later. Local login roles and groups can inherit and delegate table, column and sequence privileges.",
-      "means": "PostgreSQL 19 comparisons cover deferred checks, MATCH FULL, NOT VALID, validation, rollback, nested memberships, grant options and cascading revocation between sessions. RESET ROLE restores the login. Strict password-file mode requires a LOGIN role in the target database except for postgres.",
+      "means": "PostgreSQL 19 comparisons cover deferred checks, MATCH FULL, NOT VALID, validation, rollback, nested memberships, ADMIN and GRANT options, independent grantors and cascading revocation between sessions. RESET ROLE restores the login. Strict password-file mode requires a LOGIN role in the target database except for postgres.",
       "theorems": [],
-      "tests": ["tests/sql/foreign_keys.sql", "tests/sql/roles.sql", "tests/sql/grants.sql", "tests/sql/column_rights.sql", "tests/sql/sequence_rights.sql", "tests/sql/login_roles.sql", "tests/sql/grant_options.sql", "tests/sql/role_password.sql", "tests/sql/public_rights.sql", "tests/login.py", "tests/sql/validate_fk.sql", "tests/sql/validate_check.sql", "tests/dump.py", "tests/session_recovery.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/foreign_keys.sql", "tests/sql/roles.sql", "tests/sql/grants.sql", "tests/sql/column_rights.sql", "tests/sql/sequence_rights.sql", "tests/sql/login_roles.sql", "tests/sql/grant_options.sql", "tests/sql/role_admin.sql", "tests/sql/admin_cases.sql", "tests/sql/role_password.sql", "tests/sql/public_rights.sql", "tests/login.py", "tests/sql/validate_fk.sql", "tests/sql/validate_check.sql", "tests/dump.py", "tests/session_recovery.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-partition-temp-keys",
@@ -1115,7 +1115,7 @@
       "id": "sql-schemas",
       "area": "sql",
       "label": "missing",
-      "says": "Statement triggers, functions with subqueries, user-defined schemas and role membership delegation are missing.",
+      "says": "Statement triggers, functions with subqueries, user-defined schemas and explicit GRANTED BY clauses are missing.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]

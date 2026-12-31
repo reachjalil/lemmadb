@@ -55,13 +55,14 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
     let mut memberships = Vec::new();
+    let mut links = Vec::new();
     for (_, row) in rows {
         if text_at(&row, 0) == "role-password" {
             // Restoring a dump must not reactivate a superseded password from a file.
             let role = text_at(&row, 1).get(64..).ok_or_else(|| Error::new("XX001", "invalid password record"))?;
             memberships.push(format!("ALTER ROLE {} PASSWORD NULL", Name::new(role, 0)));
-        } else if text_at(&row, 0) == "membership" {
-            memberships.push(text_at(&row, 4).to_string());
+        } else if matches!(text_at(&row, 0), "membership" | "admin-membership") {
+            links.push((super::roles::membership(&row)?, text_at(&row, 4).to_owned()));
         } else if matches!(
             text_at(&row, 0),
             "enum" | "function" | "domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
@@ -73,7 +74,32 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
             tables.insert(name.to_string(), (*table).clone());
         }
     }
+    // Role creation must precede password resets and each SET ROLE.
+    objects.sort();
+    memberships.sort();
     objects.extend(memberships);
+    links.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.grantor.cmp(&b.0.grantor)));
+    // A grant can be replayed only after its grantor has obtained ADMIN.
+    let mut admins = BTreeSet::new();
+    while !links.is_empty() {
+        let at = links
+            .iter()
+            .position(|(link, _)| {
+                link.grantor.as_ref().is_none_or(|by| admins.contains(&(link.group.clone(), by.clone())))
+            })
+            .ok_or_else(|| Error::unsupported("restoring a membership after its grantor lost ADMIN"))?;
+        let (link, sql) = links.remove(at);
+        if let Some(grantor) = link.grantor {
+            objects.push(format!("SET ROLE {}", Name::new(grantor, 0)));
+            objects.push(sql);
+            objects.push("RESET ROLE".into());
+        } else {
+            objects.push(sql);
+        }
+        if link.admin {
+            admins.insert((link.group, link.member));
+        }
+    }
     Ok(tables)
 }
 
@@ -350,7 +376,6 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     let standalone = || all.values().filter(|seq| !identities.contains(&seq.name));
     let ordinary = || tables.values().filter(|it| it.view.is_none() && it.sequence.is_none());
     writeln!(out, "{HEADER}")?;
-    objects.sort();
     for sql in objects {
         writeln!(out, "{sql};")?;
     }

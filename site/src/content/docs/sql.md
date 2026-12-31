@@ -1057,8 +1057,15 @@ another role. Use `REVOKE GRANT OPTION FOR SELECT ON city FROM contributor` to
 withdraw that right while keeping read access. If other grants depend on it, the
 command fails unless you add `CASCADE`. Independent grants still apply.
 
-Roles belong to one database. Changing ownership and delegating role membership
-with `ADMIN OPTION` remain unsupported.
+Roles belong to one database. Use `GRANT editors TO reporter WITH ADMIN OPTION`
+to let `reporter` grant membership in `editors`. Use
+`REVOKE ADMIN OPTION FOR editors FROM reporter CASCADE` to remove that ability
+and grants that rely on it. The role keeps its membership. `pg_auth_members`
+shows who issued each grant and the separate `ADMIN`, `INHERIT` and `SET` flags.
+An explicit `GRANTED BY` clause and ownership changes remain unsupported.
+A dump cannot replay a dependent membership if the grantor lost its last
+`ADMIN` option through `GRANT ... WITH ADMIN FALSE`. Use `REVOKE` with
+`CASCADE` to remove dependent grants together.
 
 ## Settings
 

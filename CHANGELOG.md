@@ -29,7 +29,8 @@ of those before it, from 0.1.0 on.
   Use `--password-file users --login-roles` to require a password and a matching
   login role in each database. The `postgres` account remains the owner.
 - Delegate table, column and sequence privileges with `WITH GRANT OPTION`.
-  Revoke dependent grants with `CASCADE`.
+  Delegate role memberships with `WITH ADMIN OPTION`. Use `REVOKE ... CASCADE`
+  to remove dependent grants.
 - Set login passwords with `CREATE ROLE` or `ALTER ROLE` on a trusted local connection.
   An SQL password overrides the file in its database. Dumps reset it to `NULL`.
 - Build indexes on range partitions. Unique keys must include the partition key.

@@ -252,7 +252,7 @@ impl Kept {
             .collect();
         let memberships = rows
             .iter()
-            .filter(|(_, row)| text_at(row, 0) == "membership")
+            .filter(|(_, row)| matches!(text_at(row, 0), "membership" | "admin-membership"))
             .filter_map(|(_, row)| super::roles::membership(row).ok())
             .collect();
         rows.retain(|(_, row)| {
@@ -266,6 +266,7 @@ impl Kept {
                     | "login-role"
                     | "login-noinherit"
                     | "membership"
+                    | "admin-membership"
                     | "role-password"
             )
         });

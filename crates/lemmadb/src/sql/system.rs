@@ -689,8 +689,8 @@ impl Listing {
                     int(20000 + at),
                     int(role_oid(&link.group)),
                     int(role_oid(&link.member)),
-                    int(OWNER),
-                    Value::Flag(false),
+                    int(link.grantor.as_deref().map_or(OWNER, role_oid)),
+                    Value::Flag(link.admin),
                     Value::Flag(link.inherit),
                     Value::Flag(link.set),
                 ]
@@ -1542,10 +1542,13 @@ impl Work<'_> {
             let Some(target) = self.role_name(object) else { return Ok(Value::Flag(false)) };
             let Some(who) = who else { return Ok(Value::Flag(true)) };
             let links = &self.listed()?.memberships;
+            let admin =
+                !delegable.is_empty() && super::roles::administrator(links.iter(), who, &target, "MEMBER").is_some();
             return Ok(Value::Flag(
-                requested
-                    .iter()
-                    .any(|right| super::roles::reachable(links.iter(), who, right).contains(target.as_str())),
+                admin
+                    || requested
+                        .iter()
+                        .any(|right| super::roles::reachable(links.iter(), who, right).contains(target.as_str())),
             ));
         }
         if *kind == Type::Regnamespace {

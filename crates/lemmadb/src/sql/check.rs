@@ -110,9 +110,13 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::roles::check_password(db, xid, row)?;
             continue;
         }
-        if text_at(row, 0) == "membership" {
+        if matches!(text_at(row, 0), "membership" | "admin-membership") {
             let link = super::roles::membership(row)?;
-            if [&link.group, &link.member].iter().any(|name| super::roles::find(db, xid, name).is_none()) {
+            if [&link.group, &link.member]
+                .into_iter()
+                .chain(link.grantor.as_ref())
+                .any(|name| super::roles::find(db, xid, name).is_none())
+            {
                 return Err(misfit("a membership has a missing role"));
             }
             continue;
@@ -167,6 +171,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "login-role"
                         | "login-noinherit"
                         | "membership"
+                        | "admin-membership"
                         | "role-password"
                 )
             })

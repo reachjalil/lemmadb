@@ -1,0 +1,90 @@
+CREATE ROLE publishers;
+CREATE ROLE editor;
+CREATE ROLE organizer;
+CREATE ROLE producer;
+CREATE ROLE reader;
+CREATE ROLE junior;
+GRANT publishers TO editor WITH ADMIN OPTION;
+GRANT publishers TO organizer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+GRANT editor TO junior WITH INHERIT FALSE, SET TRUE;
+SELECT pg_has_role('editor','publishers','MEMBER WITH ADMIN OPTION'),pg_has_role('junior','publishers','MEMBER WITH ADMIN OPTION'),pg_has_role('reader','publishers','USAGE WITH ADMIN OPTION');
+ pg_has_role | pg_has_role | pg_has_role 
+-------------+-------------+-------------
+ t           | t           | f
+(1 row)
+
+SET ROLE reader;
+GRANT publishers TO producer;
+ERROR:  42501: permission denied to grant role "publishers"
+DETAIL:  Only roles with the ADMIN option on role "publishers" may grant this role.
+REVOKE publishers FROM producer;
+ERROR:  42501: permission denied to revoke role "publishers"
+DETAIL:  Only roles with the ADMIN option on role "publishers" may revoke this role.
+RESET ROLE;
+SET ROLE editor;
+GRANT publishers TO producer WITH ADMIN OPTION;
+GRANT publishers TO producer WITH ADMIN OPTION;
+NOTICE:  00000: role "producer" has already been granted membership in role "publishers" by role "editor"
+RESET ROLE;
+SET ROLE producer;
+GRANT publishers TO reader;
+RESET ROLE;
+SELECT roleid::regrole,member::regrole,grantor::regrole,admin_option,inherit_option,set_option FROM pg_auth_members WHERE roleid='publishers'::regrole ORDER BY member::regrole::text,grantor::regrole::text;
+   roleid   |  member   | grantor  | admin_option | inherit_option | set_option 
+------------+-----------+----------+--------------+----------------+------------
+ publishers | editor    | postgres | t            | t              | t
+ publishers | organizer | postgres | t            | f              | f
+ publishers | producer  | editor   | t            | t              | t
+ publishers | reader    | producer | f            | t              | t
+(4 rows)
+
+REVOKE ADMIN OPTION FOR publishers FROM editor;
+ERROR:  2BP01: dependent privileges exist
+HINT:  Use CASCADE to revoke them too.
+REVOKE publishers FROM editor;
+ERROR:  2BP01: dependent privileges exist
+HINT:  Use CASCADE to revoke them too.
+BEGIN;
+REVOKE ADMIN OPTION FOR publishers FROM editor CASCADE;
+SELECT pg_has_role('editor','publishers','MEMBER'), pg_has_role('producer','publishers','MEMBER'),pg_has_role('reader','publishers','MEMBER');
+ pg_has_role | pg_has_role | pg_has_role 
+-------------+-------------+-------------
+ t           | f           | f
+(1 row)
+
+ROLLBACK;
+SET ROLE organizer;
+GRANT publishers TO producer WITH ADMIN OPTION;
+RESET ROLE;
+REVOKE ADMIN OPTION FOR publishers FROM editor;
+ERROR:  2BP01: dependent privileges exist
+HINT:  Use CASCADE to revoke them too.
+SELECT roleid::regrole,member::regrole,grantor::regrole,admin_option,inherit_option,set_option FROM pg_auth_members WHERE roleid='publishers'::regrole ORDER BY member::regrole::text,grantor::regrole::text;
+   roleid   |  member   |  grantor  | admin_option | inherit_option | set_option 
+------------+-----------+-----------+--------------+----------------+------------
+ publishers | editor    | postgres  | t            | t              | t
+ publishers | organizer | postgres  | t            | f              | f
+ publishers | producer  | editor    | t            | t              | t
+ publishers | producer  | organizer | t            | t              | t
+ publishers | reader    | producer  | f            | t              | t
+(5 rows)
+
+SET ROLE organizer;
+REVOKE ADMIN OPTION FOR publishers FROM producer CASCADE;
+RESET ROLE;
+SELECT pg_has_role('producer','publishers','MEMBER'),pg_has_role('producer','publishers','SET WITH ADMIN OPTION'),pg_has_role('reader','publishers','MEMBER');
+ pg_has_role | pg_has_role | pg_has_role 
+-------------+-------------+-------------
+ t           | t           | t
+(1 row)
+
+GRANT publishers TO editor WITH ADMIN TRUE;
+NOTICE:  00000: role "editor" has already been granted membership in role "publishers" by role "postgres"
+GRANT publishers TO editor WITH ADMIN FALSE;
+SELECT pg_has_role('editor','publishers','MEMBER WITH ADMIN OPTION');
+ pg_has_role 
+-------------
+ f
+(1 row)
+
+DROP ROLE reader,producer,junior,organizer,editor,publishers;

@@ -410,6 +410,19 @@ def delegated_rights(server):
         ]):
             yield ("delegation", step, sql), result(client.ask(sql)[0])
 
+        owner.rows("CREATE ROLE editors_group; GRANT SELECT(note) ON shared_values TO editors_group; "
+                   "GRANT editors_group TO first_login WITH ADMIN OPTION")
+        grant = "GRANT editors_group TO next_login"
+        revoke = "REVOKE ADMIN OPTION FOR editors_group FROM first_login"
+        read = "SELECT note FROM shared_values"
+        for step, (client, sql) in enumerate([
+            (grantor, grant), (reader, read), (reader, "GRANT editors_group TO member_login"),
+            (owner, revoke), (reader, read), (owner, "BEGIN"), (owner, revoke + " CASCADE"),
+            (owner, "ROLLBACK"), (reader, read), (owner, revoke + " CASCADE"),
+            (reader, read), (grantor, read), (grantor, grant), (reader, read),
+        ]):
+            yield ("membership", step, sql), result(client.ask(sql)[0])
+
 
 def deferred_keys(server):
     """Check the final committed rows across two sessions and a lost transaction."""

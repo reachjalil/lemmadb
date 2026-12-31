@@ -248,6 +248,8 @@ pub enum GrantAction {
 /// Omitted options leave an existing grant unchanged.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MembershipOptions {
+    pub admin: Option<bool>,
+    pub cascade: bool,
     pub inherit: Option<bool>,
     pub set: Option<bool>,
 }

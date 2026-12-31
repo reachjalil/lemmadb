@@ -153,7 +153,8 @@ impl Display for Statement {
                 if *grant {
                     write!(out, "GRANT {} TO {}", list(roles), list(members))?;
                     let mut sep = " WITH ";
-                    for (what, value) in [("INHERIT", options.inherit), ("SET", options.set)] {
+                    for (what, value) in [("ADMIN", options.admin), ("INHERIT", options.inherit), ("SET", options.set)]
+                    {
                         if let Some(value) = value {
                             write!(out, "{sep}{what} {}", if value { "TRUE" } else { "FALSE" })?;
                             sep = ", ";
@@ -161,14 +162,22 @@ impl Display for Statement {
                     }
                     Ok(())
                 } else {
-                    let option = if options.inherit.is_some() {
+                    let option = if options.admin.is_some() {
+                        "ADMIN OPTION FOR "
+                    } else if options.inherit.is_some() {
                         "INHERIT OPTION FOR "
                     } else if options.set.is_some() {
                         "SET OPTION FOR "
                     } else {
                         ""
                     };
-                    write!(out, "REVOKE {option}{} FROM {}", list(roles), list(members))
+                    write!(
+                        out,
+                        "REVOKE {option}{} FROM {}{}",
+                        list(roles),
+                        list(members),
+                        if options.cascade { " CASCADE" } else { "" }
+                    )
                 }
             }
             Statement::PublicUsage => out.write_str("GRANT USAGE ON SCHEMA public TO PUBLIC"),

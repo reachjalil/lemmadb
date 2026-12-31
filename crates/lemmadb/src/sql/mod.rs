@@ -596,7 +596,10 @@ impl Connection {
                 && !self.known.temporary.owns(who, statement)
                 && !matches!(
                     statement,
-                    Statement::Truncate(..) | Statement::TableGrant(..) | Statement::AlterRole(_, None, None, Some(_))
+                    Statement::Truncate(..)
+                        | Statement::TableGrant(..)
+                        | Statement::Membership(..)
+                        | Statement::AlterRole(_, None, None, Some(_))
                 )
             {
                 if let Statement::CreateTable(create) = statement {

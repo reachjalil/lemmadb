@@ -178,6 +178,8 @@ pub fn permission(row: &[Value]) -> Result<Permission, Error> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Membership {
+    pub grantor: Option<String>,
+    pub admin: bool,
     pub group: String,
     pub member: String,
     pub inherit: bool,
@@ -187,10 +189,21 @@ pub struct Membership {
 impl Membership {
     fn row(&self) -> Row {
         let key = format!("{:64}{}:{}{}", "membership:", self.group.len(), self.group, self.member);
-        let options = MembershipOptions { inherit: Some(self.inherit), set: Some(self.set) };
+        let (tag, key) = if self.admin || self.grantor.is_some() {
+            let by = self.grantor.as_deref().unwrap_or_default();
+            ("admin-membership", format!("{:64}{}:{by}{key}", "admin:", by.len()))
+        } else {
+            ("membership", key)
+        };
+        let options = MembershipOptions {
+            admin: self.admin.then_some(true),
+            cascade: false,
+            inherit: Some(self.inherit),
+            set: Some(self.set),
+        };
         let sql =
             Statement::Membership(vec![Name::new(&self.group, 0)], vec![Name::new(&self.member, 0)], options, true);
-        entry("membership", &key, &key, 0, Some(sql.to_string()))
+        entry(tag, &key, &key, 0, Some(sql.to_string()))
     }
 }
 
@@ -198,7 +211,22 @@ pub fn membership(row: &[Value]) -> Result<Membership, Error> {
     if let Some(Statement::Membership(groups, members, options, true)) = statement(row)?
         && let ([group], [member], Some(inherit), Some(set)) = (&groups[..], &members[..], options.inherit, options.set)
     {
-        let link = Membership { group: group.text.clone(), member: member.text.clone(), inherit, set };
+        let grantor = if text_at(row, 0) == "admin-membership" {
+            let bad = || misfit("invalid membership grantor");
+            let (size, rest) = text_at(row, 1).get(64..).and_then(|s| s.split_once(':')).ok_or_else(bad)?;
+            let name = rest.get(..size.parse::<usize>().map_err(|_| bad())?).ok_or_else(bad)?;
+            (!name.is_empty()).then(|| name.to_owned())
+        } else {
+            None
+        };
+        let link = Membership {
+            grantor,
+            admin: options.admin.unwrap_or(false),
+            group: group.text.clone(),
+            member: member.text.clone(),
+            inherit,
+            set,
+        };
         if lemmadb_core::lemma_row::compare_rows(row, &link.row()) == 1 {
             return Ok(link);
         }
@@ -210,7 +238,7 @@ fn memberships(db: &Db, xid: u64) -> Result<Vec<(u64, Membership)>, Error> {
     db.scan(xid, SCHEMA)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(_, row)| text_at(row, 0) == "membership")
+        .filter(|(_, row)| matches!(text_at(row, 0), "membership" | "admin-membership"))
         .map(|(id, row)| Ok((id, membership(&row)?)))
         .collect()
 }
@@ -237,6 +265,47 @@ pub fn reachable<'a>(
         }
     }
     seen
+}
+
+/// PostgreSQL records the closest role with ADMIN as grantor. Granting follows
+/// inherited privileges, while pg_has_role also considers non-inheriting members.
+pub(super) fn administrator<'a>(
+    links: impl Clone + Iterator<Item = &'a Membership>,
+    who: &str,
+    group: &str,
+    kind: &str,
+) -> Option<String> {
+    let mut seen = HashSet::from([who]);
+    let mut pending = std::collections::VecDeque::from([who]);
+    while let Some(role) = pending.pop_front() {
+        for link in links.clone().filter(|l| l.member == role) {
+            if link.group == group && link.admin {
+                return Some(role.to_owned());
+            }
+            if (kind == "MEMBER" || link.inherit) && seen.insert(&link.group) {
+                pending.push_back(&link.group);
+            }
+        }
+    }
+    None
+}
+
+fn back_to_grantor(links: &[(u64, Membership)], group: &str, by: &str, member: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut pending = vec![by];
+    while let Some(role) = pending.pop() {
+        if role == member {
+            return true;
+        }
+        if seen.insert(role) {
+            for (_, link) in links.iter().filter(|(_, l)| l.group == group && l.member == role && l.admin) {
+                if let Some(parent) = link.grantor.as_deref() {
+                    pending.push(parent);
+                }
+            }
+        }
+    }
+    false
 }
 
 pub fn denied(table: &str) -> Error {
@@ -311,8 +380,15 @@ impl Work<'_> {
                 continue;
             };
             for (entry_id, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
-                if text_at(&row, 0) == "membership" {
+                if matches!(text_at(&row, 0), "membership" | "admin-membership") {
                     let link = membership(&row)?;
+                    if link.grantor.as_ref() == Some(role) && link.member != *role {
+                        return Err(Error::new(
+                            "2BP01",
+                            format!("role \"{role}\" cannot be dropped because some objects depend on it"),
+                        )
+                        .detail(format!("privileges for membership of role {} in role {}", link.member, link.group)));
+                    }
                     if link.group == *role || link.member == *role {
                         self.drop_entry(entry_id)?;
                     }
@@ -361,6 +437,37 @@ impl Work<'_> {
         Ok(definition(&row)?.1)
     }
 
+    /// Propagate a lost ADMIN option only if no independent grant still supplies it.
+    fn revoke_dependents(
+        &mut self,
+        links: &mut Vec<(u64, Membership)>,
+        group: &str,
+        member: &str,
+        cascade: bool,
+    ) -> Result<(), Error> {
+        let mut pending = vec![member.to_owned()];
+        while let Some(grantor) = pending.pop() {
+            if links.iter().any(|(_, l)| l.group == group && l.member == grantor && l.admin) {
+                continue;
+            }
+            while let Some(at) =
+                links.iter().position(|(_, l)| l.group == group && l.grantor.as_ref() == Some(&grantor))
+            {
+                if !cascade {
+                    return Err(
+                        Error::new("2BP01", "dependent privileges exist").hint("Use CASCADE to revoke them too.")
+                    );
+                }
+                let (id, link) = links.remove(at);
+                self.drop_entry(id)?;
+                if link.admin {
+                    pending.push(link.member);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn grant_roles(
         &mut self,
         groups: &[Name],
@@ -370,18 +477,39 @@ impl Work<'_> {
     ) -> Result<Answer, Error> {
         self.guard_objects()?;
         let mut links = memberships(self.turn.view(), self.transaction.xid)?;
+        let caller = self.context.settings.borrow().selected_role().map(str::to_owned);
         for group in groups {
             let group = &group.text;
             self.role_inherits(group)?;
+            let grantor = if let Some(caller) = &caller {
+                let verb = if grant { "grant" } else { "revoke" };
+                Some(administrator(links.iter().map(|(_, l)| l), caller, group, "USAGE").ok_or_else(|| {
+                    Error::new("42501", format!("permission denied to {verb} role \"{group}\""))
+                        .detail(format!("Only roles with the ADMIN option on role \"{group}\" may {verb} this role."))
+                })?)
+            } else {
+                None
+            };
             for member in members {
                 let member = &member.text;
                 let default = self.role_inherits(member)?;
                 if grant && reachable(links.iter().map(|(_, link)| link), group, "MEMBER").contains(member.as_str()) {
                     return Err(Error::new("0LP01", format!("role \"{group}\" is a member of role \"{member}\"")));
                 }
-                let at = links.iter().position(|(_, link)| link.group == *group && link.member == *member);
+                if options.admin == Some(true)
+                    && let Some(by) = &grantor
+                    && back_to_grantor(&links, group, by, member)
+                {
+                    return Err(Error::new("0LP01", "ADMIN option cannot be granted back to your own grantor"));
+                }
+                let at = links
+                    .iter()
+                    .position(|(_, link)| link.group == *group && link.member == *member && link.grantor == grantor);
                 let old = at.map(|i| &links[i].1);
+                let had_admin = old.is_some_and(|l| l.admin);
                 let next = Membership {
+                    grantor: grantor.clone(),
+                    admin: options.admin.unwrap_or(had_admin),
                     group: group.clone(),
                     member: member.clone(),
                     inherit: options.inherit.unwrap_or_else(|| old.map_or(default, |link| link.inherit)),
@@ -393,7 +521,7 @@ impl Work<'_> {
                         code,
                         format!(
                             "role \"{member}\" has {word} been granted membership in role \"{group}\" by role \"{}\"",
-                            self.context.login.user
+                            grantor.as_ref().unwrap_or(&self.context.login.user)
                         ),
                     ));
                     continue;
@@ -401,7 +529,11 @@ impl Work<'_> {
                 if let Some(i) = at {
                     self.drop_entry(links.swap_remove(i).0)?;
                 }
-                if grant || options.inherit.is_some() || options.set.is_some() {
+                let keep = grant || options.admin.is_some() || options.inherit.is_some() || options.set.is_some();
+                if !grant && had_admin && (!keep || !next.admin) {
+                    self.revoke_dependents(&mut links, group, member, options.cascade)?;
+                }
+                if keep {
                     let row = next.row();
                     let name = text_at(&row, 1).to_string();
                     self.add_entry(row)?;

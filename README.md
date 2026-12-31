@@ -64,11 +64,11 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 
 | | |
 |---|---|
-| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, advisory locks, unique and multi-column indexes, decimal primary keys, deferrable foreign keys, `NOT VALID` and `VALIDATE CONSTRAINT`, login roles with local SQL passwords, role memberships, delegated grants on tables, columns and sequences, indexed range partitions and temporary tables with keys, `CHECK`, identity columns, sequences, views, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `row_number`, `rank`, `dense_rank`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
+| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, advisory locks, unique and multi-column indexes, decimal primary keys, deferrable foreign keys, `NOT VALID` and `VALIDATE CONSTRAINT`, login roles with local SQL passwords, role memberships with `ADMIN OPTION`, delegated grants on tables, columns and sequences, indexed range partitions and temporary tables with keys, `CHECK`, identity columns, sequences, views, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `row_number`, `rank`, `dense_rank`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, arrays of these types, `int4range`, `int8range`, `daterange`, `numrange` and `int4multirange` |
 | **Isolation** | `READ COMMITTED`, `REPEATABLE READ` and `SERIALIZABLE`. A serializable writer may need to retry after an unrelated commit |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
-| **Not yet** | Some window functions, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), role administration with `ADMIN OPTION`, ownership changes and TLS |
+| **Not yet** | Some window functions, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), explicit `GRANTED BY`, ownership changes and TLS |
 
 Error codes and messages follow PostgreSQL 19, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
