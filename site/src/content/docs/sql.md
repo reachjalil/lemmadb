@@ -839,6 +839,7 @@ ranges and the repetitions `*`, `+` and `?`. Backreferences and counted repetiti
 | `int4range`, `int8range`, `daterange`, `numrange` | | Ranges of integers, dates or decimal numbers |
 | `int4multirange` | | A sorted set of integer ranges. Touching ranges merge. |
 | `date` | | Days, from 24 November 4714 BC to the end of the year 5874897, and `infinity` of both signs |
+| `timetz(p)` | `time(p) with time zone` | A time of day and its UTC offset, with up to six fractional digits. Use `CURRENT_TIME` for the transaction start time with its offset. |
 | `time(p)` | `time(p) without time zone` | A time of day, from `00:00` to `24:00`, with `p` digits of a second as below |
 | `timestamp(p)` | `timestamp(p) without time zone` | A day and a time, up to the end of the year 294276. It keeps `p` digits of a second, from 0 to 6, and all six without `(p)` |
 | `timestamptz(p)` | `timestamp(p) with time zone` | The same, as a moment. It is shown in the [time zone](#time-zones) of the session |
@@ -1415,7 +1416,6 @@ Each of these is refused by name:
 | `CREATE TABLE a (b interval PRIMARY KEY)` | Use a separate key. Indexes also exclude `bpchar` without a length and arrays of these types |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
-| `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |
 | `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
 | `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) VIRTUAL)` | Use `STORED` with integer arithmetic or work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |

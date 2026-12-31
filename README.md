@@ -65,7 +65,7 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 | | |
 |---|---|
 | **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, text, CSV and binary `COPY`, transactions with savepoints, `LISTEN`, `NOTIFY`, advisory locks, partial and multi-column unique indexes, mixed indexes on columns and `lower` or `upper`, schema renames, enum columns, domains and overloaded functions in named schemas, row and statement triggers with transition tables on ordinary tables, decimal primary keys, delegated schema privileges, ownership of schemas, tables, sequences and views, deferrable foreign keys, `NOT VALID` and `VALIDATE CONSTRAINT`, login roles with local SQL passwords, role memberships with `ADMIN OPTION`, delegated grants with `GRANTED BY`, indexed range partitions and temporary tables with foreign keys, `CHECK`, identity columns, sequences, persistent and temporary views, nested `jsonb` updates, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `row_number`, `rank`, `dense_rank`, `GROUPS` window frames and frame exclusions, `RETURNING`, `ON CONFLICT` and `PREPARE` |
-| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `bit`, `varbit`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, arrays of these types, `int4range`, `int8range`, `daterange`, `numrange` and `int4multirange` |
+| **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `bit`, `varbit`, `uuid`, `date`, `time`, `timetz`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, arrays of these types, `int4range`, `int8range`, `daterange`, `numrange` and `int4multirange` |
 | **Isolation** | `READ COMMITTED`, `REPEATABLE READ` and `SERIALIZABLE`. A serializable writer may need to retry after an unrelated commit |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
 | **Not yet** | Some window functions, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), standalone composite types and TLS |
@@ -151,7 +151,7 @@ Run `python3 site/scripts/parts.py --check` to check these numbers against the s
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 431 lines are about a small model of the disk and the [proof for a batch of commits](engine/lemma_core/specs/Lemmas/Batch.antt).
 The engine decides which operation comes next, how many bytes a flush confirms and when a reply can leave.
-The ordinary Rust around the engine has about 41,700 lines, and no proof covers those. We test how it supplies the bytes,
+The ordinary Rust around the engine has about 41,900 lines, and no proof covers those. We test how it supplies the bytes,
 performs the calls and checks the position needed by each reply.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of

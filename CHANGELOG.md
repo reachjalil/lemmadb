@@ -6,6 +6,7 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Keep the UTC offset with `time with time zone` and use `CURRENT_TIME`.
 - Create temporary views over constants, temporary tables and other temporary views.
 - Update nested `jsonb` fields in place with subscripts. An assignment can create a
   missing object or fill gaps in an array with JSON nulls.

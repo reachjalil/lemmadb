@@ -1321,13 +1321,13 @@
       "tests": ["tests/sql/bit_strings.sql", "crates/lemmadb/tests/wire.rs", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
-      "id": "sql-more-types",
+      "id": "sql-timetz",
       "area": "sql",
-      "label": "missing",
-      "says": "The time with time zone type is missing.",
-      "means": "The server refuses timetz with SQLSTATE 0A000.",
+      "label": "tested",
+      "says": "A time with time zone keeps its UTC offset across storage and binary transfer.",
+      "means": "Tests cover precision, ordering, casts, zone changes and interval arithmetic. Precision is limited to six fractional digits. RANGE frame offsets on timetz are unsupported.",
       "theorems": [],
-      "tests": ["crates/lemmadb/tests/missing.rs"]
+      "tests": ["tests/sql/time_with_zone.sql", "crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/tests/wire.rs", "sql-scripts"]
     },
     {
       "id": "sql-json",
