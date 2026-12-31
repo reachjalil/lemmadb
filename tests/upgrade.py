@@ -187,7 +187,7 @@ def play(seed, old, new):
     probe.rows("SELECT 1")
     probe.close()
     files = new.files()
-    decimal = [name for kind, name, _, _ in content["what there is"][0].rows if kind == "decimal-index"]
+    decimal = [name for kind, name, _, _ in content["what there is"][0].rows if kind in ("decimal-index", "decimal-unique")]
     if decimal:
         # This catalog entry prevents older readers from opening the whole database.
         try:
@@ -262,6 +262,26 @@ def decimal_indexes(old, new):
     print("The old version refused the decimal index and left the log intact")
 
 
+def new_catalog_entries(old, new):
+    """Old readers must refuse the log without changing it, including when only the parent is queried."""
+    cases = [
+        ("CREATE TABLE p (n numeric PRIMARY KEY); INSERT INTO p VALUES (1.00)", "p_pkey"),
+        ("CREATE TABLE p (n int PRIMARY KEY); CREATE TABLE c (n int REFERENCES p DEFERRABLE)", "deferred-key:"),
+        ("CREATE TABLE p (n int); CREATE ROLE reader; GRANT SELECT ON p TO reader", "role:"),
+    ]
+    for setup, marker in cases:
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([new, folder, "-c", setup], check=True, capture_output=True)
+            log = Path(folder) / "log"
+            before = log.read_bytes()
+            query = [folder, "-c", "SELECT * FROM p"]
+            found = subprocess.run([old, *query], capture_output=True, text=True)
+            if not found.returncode or marker not in found.stderr or log.read_bytes() != before:
+                sys.exit(f"Earlier reader did not safely refuse {marker}: {found.stderr}")
+            subprocess.run([new, *query], check=True, capture_output=True)
+    print("Unique decimals, deferred keys and roles survived refusal by the earlier reader")
+
+
 def keep(old, version):
     """Writes two logs, one without the script's VACUUM and one with it."""
     script = (LOGS / f"{version}.sql").read_text()
@@ -285,6 +305,7 @@ def main():
         return keep(args.old.resolve(), args.keep)
     program = lemmadb_program(args.program)
     decimal_indexes(args.old.resolve(), program)
+    new_catalog_entries(args.old.resolve(), program)
     until, answers = time.monotonic() + args.seconds, 0
     with Earlier("the old one", args.old.resolve()) as old, Side("this one", program) as new:
         foreign_keys(old, new)

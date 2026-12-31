@@ -11,7 +11,7 @@ use crate::tables::RowAction;
 use crate::{Error, Value};
 use lemmadb_core::lemma_core::{Outcome, rowlock::RowMode};
 use lemmadb_core::lemma_row::{compare, copy_row, copy_value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 fn columns(table: &Table, names: &[Name]) -> Result<Vec<usize>, Error> {
@@ -173,9 +173,10 @@ impl Work<'_> {
             .iter()
             .map(|at| {
                 let pos = remote.iter().position(|place| place == at).expect("the matching index");
-                copy_value(&row[local[pos]])
+                child.columns[local[pos]].kind.bare(&row[local[pos]])
             })
             .collect();
+        let values = parent.tree_key(index, values);
         loop {
             let rows = self.turn.db().index_scan(self.transaction.xid, parent.number, index.number, &values);
             let Some((id, _)) = rows.and_then(|mut rows| rows.pop()) else {
@@ -195,7 +196,7 @@ impl Work<'_> {
     /// Another row in this statement may now supply the same key.
     fn replaced(&self, parent: &Table, key: &ForeignKey, old: &Row) -> bool {
         let Some(index) = key.index(parent) else { return false };
-        let values: Row = index.columns.iter().map(|at| copy_value(&old[*at])).collect();
+        let values = parent.tree_key(index, parent.parts_of(index, old));
         self.turn
             .view()
             .index_scan(self.transaction.xid, parent.number, index.number, &values)
@@ -255,18 +256,25 @@ impl Work<'_> {
         key: &ForeignKey,
         old: &Row,
         new: Option<&Row>,
+        can_defer: bool,
     ) -> Result<(), Error> {
         use ReferenceAction::{NoAction, Restrict, SetDefault};
         let remote = columns(parent, &key.referenced)?;
-        if remote.iter().any(|at| is_null(&old[*at])) || new.is_some_and(|row| same(&remote, row, &remote, old)) {
+        if remote.iter().any(|at| is_null(&old[*at]))
+            || new.is_some_and(|row| same(parent, &remote, row, parent, &remote, old))
+        {
             return Ok(());
         }
         let action = if new.is_some() { key.on_update } else { key.on_delete };
+        if action == NoAction && can_defer && self.transaction.constraints.deferred(child, key) {
+            self.transaction.constraints.push(child, key, Event::Parent(copy_row(old), new.map(|row| copy_row(row))));
+            return Ok(());
+        }
         if action == NoAction && self.replaced(parent, key, old) {
             return Ok(());
         }
         let local = columns(child, &key.columns)?;
-        let fits = |row: &Row| same(&local, row, &remote, old);
+        let fits = |row: &Row| same(child, &local, row, parent, &remote, old);
         let mode = if matches!(action, NoAction | Restrict) { RowMode::KeyShare } else { RowMode::Update };
         let subset = columns(child, &key.delete_columns)?;
         let changed = if new.is_none() && !subset.is_empty() { &subset } else { &local };
@@ -280,7 +288,7 @@ impl Work<'_> {
             if matches!(action, NoAction | Restrict) {
                 return Err(error(self));
             }
-            let next = self.referencing_row(child, &row, changed, action, new.map(|row| (&remote[..], row)))?;
+            let next = self.referencing_row(child, &row, changed, action, new.map(|row| (parent, &remote[..], row)))?;
             self.cascade_row(child, id, &row, next.as_ref())?;
             if action == SetDefault && next.as_ref().is_some_and(fits) && !self.replaced(parent, key, old) {
                 return Err(error(self));
@@ -295,7 +303,7 @@ impl Work<'_> {
         row: &Row,
         local: &[usize],
         action: ReferenceAction,
-        parent: Option<(&[usize], &Row)>,
+        parent: Option<(&Table, &[usize], &Row)>,
     ) -> Result<Option<Row>, Error> {
         let mut next = copy_row(row);
         for (pos, &at) in local.iter().enumerate() {
@@ -303,8 +311,16 @@ impl Work<'_> {
                 ReferenceAction::SetNull => Value::Null,
                 ReferenceAction::SetDefault => self.default(table, at)?.eval(&[], self)?,
                 ReferenceAction::Cascade => {
-                    let Some((places, values)) = parent else { return Ok(None) };
-                    table.columns[at].kind.fits(copy_value(&values[places[pos]]))?
+                    let Some((source, places, values)) = parent else { return Ok(None) };
+                    let place = places[pos];
+                    let (from, to) = (source.columns[place].kind, table.columns[at].kind);
+                    if is_null(&values[place]) {
+                        Value::Null
+                    } else if from != to && matches!(from.each(), Type::Numeric(_)) {
+                        super::eval::cast(&values[place], from, to, false, self.context.style.get())?
+                    } else {
+                        to.fits(copy_value(&values[place]))?
+                    }
                 }
                 _ => return Err(internal("a foreign key has no action to apply")),
             };
@@ -324,8 +340,116 @@ fn blocked(parent: &Table, child: &Table, key: &ForeignKey, shown: &str, restric
     Error::new(code, msg).detail(detail).constraint(&child.name, name)
 }
 
-fn same(left: &[usize], a: &Row, right: &[usize], b: &Row) -> bool {
-    left.iter().zip(right).all(|(i, j)| compare(&a[*i], &b[*j]) == 1)
+fn same(one: &Table, left: &[usize], a: &Row, other: &Table, right: &[usize], b: &Row) -> bool {
+    left.iter().zip(right).all(|(&i, &j)| {
+        let (x, y) = (one.columns[i].kind, other.columns[j].kind);
+        if x == y { x.compare(&a[i], &b[j]) == 1 } else { compare(&x.bare(&a[i]), &y.bare(&b[j])) == 1 }
+    })
+}
+
+/// Savepoints keep the modes and the queue together. The row versions behind a savepoint never change.
+#[derive(Clone, Default)]
+pub(super) struct Constraints {
+    all: Option<bool>,
+    named: HashMap<String, HashMap<String, bool>>,
+    events: Vec<Arc<Pending>>,
+}
+
+struct Pending {
+    child: Arc<Table>,
+    key: ForeignKey,
+    event: Event,
+}
+
+enum Event {
+    Child(u64),
+    Parent(Row, Option<Row>),
+}
+
+impl Constraints {
+    pub fn has_modes(&self) -> bool {
+        self.all.is_some() || !self.named.is_empty()
+    }
+
+    pub fn pending(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    fn deferred(&self, table: &Table, key: &ForeignKey) -> bool {
+        let Some(initial) = key.initially_deferred else { return false };
+        let named = self.named.get(&table.name).and_then(|keys| keys.get(&key.name.text));
+        named.copied().or(self.all).unwrap_or(initial)
+    }
+
+    fn push(&mut self, child: &Arc<Table>, key: &ForeignKey, event: Event) {
+        self.events.push(Arc::new(Pending { child: child.clone(), key: key.clone(), event }));
+    }
+
+    pub fn check_change(&self, table: &Table) -> Result<(), Error> {
+        if self.events.iter().any(|e| e.child.number == table.number || e.key.parent.text == table.name) {
+            let msg = format!("cannot ALTER TABLE \"{}\" because it has pending trigger events", table.name);
+            return Err(Error::new("55006", msg));
+        }
+        Ok(())
+    }
+}
+
+impl Work<'_> {
+    pub fn set_constraints(&mut self, names: &[Name], deferred: bool) -> Result<crate::Answer, Error> {
+        if self.is_alone {
+            self.notices.push(Error::new("25P01", "SET CONSTRAINTS can only be used in transaction blocks"));
+        }
+        if names.is_empty() {
+            self.transaction.constraints.all = Some(deferred);
+            self.transaction.constraints.named.clear();
+        } else {
+            let tables = self.relations("CREATE TABLE");
+            for name in names {
+                let mut found = false;
+                let name = self.sought(name);
+                for table in tables.iter().filter(|table| table.has_constraint(name)) {
+                    found = true;
+                    if table.foreign.iter().any(|key| key.name.text == name && key.initially_deferred.is_some()) {
+                        let keys = self.transaction.constraints.named.entry(table.name.clone()).or_default();
+                        keys.insert(name.to_string(), deferred);
+                    } else if deferred {
+                        return Err(Error::new("42809", format!("constraint \"{name}\" is not deferrable")));
+                    }
+                }
+                if !found {
+                    return Err(Error::new("42704", format!("constraint \"{name}\" does not exist")));
+                }
+            }
+        }
+        if !deferred {
+            self.check_pending(false)?;
+        }
+        self.tagged("SET CONSTRAINTS")
+    }
+
+    /// Check the final child row, or the old parent key if no replacement supplies it.
+    pub fn check_pending(&mut self, all: bool) -> Result<(), Error> {
+        for pending in std::mem::take(&mut self.transaction.constraints.events) {
+            self.limits.check()?;
+            let Pending { child, key, event } = &*pending;
+            if !all && self.transaction.constraints.deferred(child, key) {
+                self.transaction.constraints.events.push(pending);
+                continue;
+            }
+            match event {
+                Event::Child(id) => {
+                    if let Some(row) = self.turn.view().get(self.transaction.xid, child.number, *id) {
+                        self.check_parent(child, key, &row)?;
+                    }
+                }
+                Event::Parent(old, new) => {
+                    let parent = self.related(&key.parent.text)?;
+                    self.check_children(&parent, child, key, old, new.as_ref(), false)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The rows of one statement. A failed write leaves no checks for the next statement.
@@ -372,7 +496,7 @@ impl Work<'_> {
                     for name in self.child_names(&table.name) {
                         let child = self.related(&name)?;
                         for key in child.foreign.iter().filter(|key| key.parent.text == table.name) {
-                            self.check_children(&table, &child, key, old, new.as_ref())?;
+                            self.check_children(&table, &child, key, old, new.as_ref(), true)?;
                         }
                     }
                 }
@@ -385,7 +509,12 @@ impl Work<'_> {
         for (table, id) in pending {
             if let Some(row) = self.turn.view().get(self.transaction.xid, table.number, id) {
                 for key in &table.foreign {
-                    self.check_parent(&table, key, &row)?;
+                    if self.transaction.constraints.deferred(&table, key) {
+                        self.related(&key.parent.text)?;
+                        self.transaction.constraints.push(&table, key, Event::Child(id));
+                    } else {
+                        self.check_parent(&table, key, &row)?;
+                    }
                 }
             }
         }

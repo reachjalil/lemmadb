@@ -76,6 +76,11 @@ pub enum Statement {
     Begin(&'static str, Vec<Mode>),
     /// `SET TRANSACTION`, or `SET SESSION CHARACTERISTICS AS TRANSACTION` if the flag is set
     SetModes(Vec<Mode>, bool),
+    SetConstraints(Vec<Name>, bool),
+    CreateRole(Name),
+    DropRoles(Vec<Name>, bool),
+    ReadGrant(Name, Name, bool),
+    PublicUsage,
     Commit,
     Rollback,
     Savepoint(Name),
@@ -178,6 +183,10 @@ impl Statement {
                 ("CREATE", "table")
             }
             Statement::AttachPartition(..) => ("ALTER", "table"),
+            Statement::CreateRole(_) => ("CREATE", "role"),
+            Statement::DropRoles(..) => ("DROP", "role"),
+            Statement::ReadGrant(_, _, false) => return Some("REVOKE".into()),
+            Statement::ReadGrant(..) | Statement::PublicUsage => return Some("GRANT".into()),
             Statement::Reindex(_) => return Some("REINDEX".into()),
             Statement::CreateIndex(_) => ("CREATE", "index"),
             Statement::Trigger(..) => ("CREATE", "trigger"),
@@ -281,6 +290,8 @@ pub struct ForeignKey {
     pub on_delete: ReferenceAction,
     pub delete_columns: Vec<Name>,
     pub on_update: ReferenceAction,
+    /// None for NOT DEFERRABLE, otherwise whether checks start deferred.
+    pub initially_deferred: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -448,6 +459,7 @@ pub struct CreateIndex {
     pub name: Option<Name>,
     pub if_not_exists: bool,
     pub unique: bool,
+    pub nulls_equal: bool,
     pub table: Name,
     pub columns: Vec<Name>,
 }
@@ -488,6 +500,7 @@ pub enum Action {
     Owner(Option<Name>),
     RenameColumn(Name, Name),
     RenameConstraint(Name, Name),
+    AlterConstraint(Name, Option<bool>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2055,3 +2055,16 @@ fn copy_frames_and_rollback() {
     c.query("ROLLBACK");
     c.query("DROP TABLE incoming");
 }
+
+#[test]
+fn a_nologin_role_can_be_selected_but_cannot_open_a_session() {
+    let address = server();
+    let mut owner = Client::connect(address);
+    assert_eq!(owner.query("CREATE ROLE report_reader NOLOGIN"), ["C CREATE ROLE", "Z I"]);
+    let mut client = Client::dial(address);
+    client.send(&startup(3 << 16, &["user", "report_reader"]));
+    assert_eq!(client.answers(), ["E FATAL 28000 role \"report_reader\" is not permitted to log in"]);
+    assert_eq!(owner.query("SET ROLE report_reader"), ["C SET", "Z I"]);
+    assert_eq!(owner.query("SELECT current_user, session_user")[1], "D report_reader|postgres");
+    assert_eq!(owner.query("RESET ROLE; DROP ROLE report_reader"), ["C RESET", "C DROP ROLE", "Z I"]);
+}

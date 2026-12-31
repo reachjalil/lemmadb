@@ -55,7 +55,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
     for (_, row) in rows {
-        if matches!(text_at(&row, 0), "enum" | "function" | "domain") {
+        if matches!(text_at(&row, 0), "enum" | "function" | "domain" | "role") {
             objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {
             let name = text_at(&row, 1);
@@ -108,7 +108,7 @@ fn missing() -> Error {
 
 fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
     for row in table.entries() {
-        if matches!(text_at(&row, 0), "before-row" | "domain-column") {
+        if matches!(text_at(&row, 0), "before-row" | "domain-column" | "reader" | "deferred-key") {
             continue;
         }
         let sql = text_at(&row, 4);
@@ -318,6 +318,10 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     counters(out, &db, &all)?;
     views(out, &tables)?;
     for table in ordinary() {
+        for reader in &table.readers {
+            let grant = Statement::ReadGrant(Name::known(&table.name), Name::new(reader, 0), true);
+            writeln!(out, "{grant};")?;
+        }
         for (trigger, enabled) in &table.triggers {
             writeln!(out, "{};", trigger.sql(&table.name))?;
             if !enabled {

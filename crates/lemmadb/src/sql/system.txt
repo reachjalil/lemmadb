@@ -253,7 +253,7 @@ pg_collation 3456
 | 951 POSIX c -1 POSIX POSIX
 
 pg_constraint 2606
-  oid oid, conname name, connamespace oid=2200, contype "char", condeferrable boolean=f, condeferred boolean=f,
+  oid oid, conname name, connamespace oid=2200, contype "char", condeferrable boolean, condeferred boolean,
   conenforced boolean=t, convalidated boolean=t, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0,
   confrelid oid, confupdtype "char", confdeltype "char", confmatchtype "char", conislocal boolean=t, coninhcount
   smallint=0, connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[], conpfeqop oid[]=NULL,

@@ -135,6 +135,11 @@ def stored_expressions(program, args):
               $$ BEGIN NEW.n := NEW.n + 1; RETURN NEW; END $$;
             CREATE TRIGGER advance BEFORE INSERT ON counter FOR EACH ROW EXECUTE FUNCTION advance();
             INSERT INTO counter VALUES (1);
+            CREATE ROLE report_reader NOLOGIN;
+            CREATE TABLE price (id numeric PRIMARY KEY);
+            CREATE TABLE item (price numeric REFERENCES price DEFERRABLE INITIALLY DEFERRED);
+            INSERT INTO price VALUES (1.00);
+            GRANT SELECT ON price TO report_reader;
             VACUUM;
         """)
         sql, _ = dump(program, source.data)
@@ -143,11 +148,18 @@ def stored_expressions(program, args):
             query = """
                 SELECT doubled FROM multiples;
                 SELECT doubled FROM summary;
+                BEGIN;
+                INSERT INTO item VALUES (2.000);
+                INSERT INTO price VALUES (2.0);
+                COMMIT;
+                SET ROLE report_reader;
+                SELECT current_user, id FROM price WHERE id=1;
+                RESET ROLE;
                 INSERT INTO counter VALUES (3);
                 SELECT n, twice(n), enum_last(NULL::phase) FROM counter ORDER BY n;
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
-            assert ok and said.strip().splitlines() == ["12", "12", "2|4|done", "4|8|done"], said
+            assert ok and said.strip().splitlines() == ["12", "12", "report_reader|1.00", "2|4|done", "4|8|done"], said
 
 
 def damaged(program):

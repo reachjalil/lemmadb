@@ -614,3 +614,125 @@ SELECT count(*) FROM pg_constraint WHERE conrelid='hierarchy'::regclass AND cont
      0
 (1 row)
 
+CREATE TABLE ledger (id int PRIMARY KEY);
+CREATE TABLE line_item (id int PRIMARY KEY, owner int CONSTRAINT fk_line REFERENCES ledger DEFERRABLE INITIALLY DEFERRED);
+SELECT conname, condeferrable, condeferred, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'fk_line';
+ conname | condeferrable | condeferred |                          pg_get_constraintdef                           
+---------+---------------+-------------+-------------------------------------------------------------------------
+ fk_line | t             | t           | FOREIGN KEY (owner) REFERENCES ledger(id) DEFERRABLE INITIALLY DEFERRED
+(1 row)
+
+BEGIN;
+INSERT INTO line_item VALUES (1, 7);
+INSERT INTO ledger VALUES (7);
+COMMIT;
+BEGIN;
+DELETE FROM ledger;
+INSERT INTO ledger VALUES (7);
+COMMIT;
+BEGIN;
+INSERT INTO line_item VALUES (2, 9);
+SAVEPOINT before_check;
+SET CONSTRAINTS fk_line IMMEDIATE;
+ERROR:  23503: insert or update on table "line_item" violates foreign key constraint "fk_line"
+DETAIL:  Key (owner)=(9) is not present in table "ledger".
+SCHEMA NAME:  public
+TABLE NAME:  line_item
+CONSTRAINT NAME:  fk_line
+ROLLBACK TO before_check;
+UPDATE line_item SET owner = 7 WHERE id = 2;
+SET CONSTRAINTS ALL IMMEDIATE;
+INSERT INTO line_item VALUES (3, 42);
+ERROR:  23503: insert or update on table "line_item" violates foreign key constraint "fk_line"
+DETAIL:  Key (owner)=(42) is not present in table "ledger".
+SCHEMA NAME:  public
+TABLE NAME:  line_item
+CONSTRAINT NAME:  fk_line
+ROLLBACK;
+BEGIN;
+DELETE FROM ledger;
+COMMIT;
+ERROR:  23503: update or delete on table "ledger" violates foreign key constraint "fk_line" on table "line_item"
+DETAIL:  Key (id)=(7) is still referenced from table "line_item".
+SCHEMA NAME:  public
+TABLE NAME:  line_item
+CONSTRAINT NAME:  fk_line
+SELECT * FROM ledger;
+ id 
+----
+  7
+(1 row)
+
+BEGIN;
+INSERT INTO line_item VALUES (2, 33);
+COMMIT;
+ERROR:  23503: insert or update on table "line_item" violates foreign key constraint "fk_line"
+DETAIL:  Key (owner)=(33) is not present in table "ledger".
+SCHEMA NAME:  public
+TABLE NAME:  line_item
+CONSTRAINT NAME:  fk_line
+SELECT * FROM line_item;
+ id | owner 
+----+-------
+  1 |     7
+(1 row)
+
+INSERT INTO line_item VALUES (3, 33);
+ERROR:  23503: insert or update on table "line_item" violates foreign key constraint "fk_line"
+DETAIL:  Key (owner)=(33) is not present in table "ledger".
+SCHEMA NAME:  public
+TABLE NAME:  line_item
+CONSTRAINT NAME:  fk_line
+BEGIN;
+INSERT INTO line_item VALUES (4, 99);
+DELETE FROM line_item WHERE id = 4;
+COMMIT;
+ALTER TABLE line_item ADD COLUMN second int REFERENCES ledger DEFERRABLE;
+BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+UPDATE line_item SET second = 20;
+INSERT INTO ledger VALUES (20);
+SET CONSTRAINTS ALL IMMEDIATE;
+COMMIT;
+BEGIN;
+SET CONSTRAINTS does_not_exist DEFERRED;
+ERROR:  42704: constraint "does_not_exist" does not exist
+ROLLBACK;
+BEGIN;
+SET CONSTRAINTS line_item_pkey DEFERRED;
+ERROR:  42809: constraint "line_item_pkey" is not deferrable
+ROLLBACK;
+CREATE TABLE audit_line (owner int REFERENCES ledger ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO audit_line VALUES (7);
+BEGIN;
+DELETE FROM ledger WHERE id=7;
+ERROR:  23001: update or delete on table "ledger" violates RESTRICT setting of foreign key constraint "audit_line_owner_fkey" on table "audit_line"
+DETAIL:  Key (id)=(7) is referenced from table "audit_line".
+SCHEMA NAME:  public
+TABLE NAME:  audit_line
+CONSTRAINT NAME:  audit_line_owner_fkey
+ROLLBACK;
+DROP TABLE audit_line, line_item, ledger;
+CREATE TABLE tree (id int PRIMARY KEY, parent int CONSTRAINT root REFERENCES tree);
+ALTER TABLE tree ALTER CONSTRAINT root DEFERRABLE INITIALLY DEFERRED;
+BEGIN;
+INSERT INTO tree VALUES (1, 2);
+INSERT INTO tree VALUES (2, 1);
+COMMIT;
+SELECT * FROM tree ORDER BY id;
+ id | parent 
+----+--------
+  1 |      2
+  2 |      1
+(2 rows)
+
+ALTER TABLE tree ALTER CONSTRAINT root NOT DEFERRABLE;
+BEGIN;
+SET CONSTRAINTS root DEFERRED;
+ERROR:  42809: constraint "root" is not deferrable
+ROLLBACK;
+ALTER TABLE tree ALTER CONSTRAINT missing DEFERRABLE;
+ERROR:  42704: constraint "missing" of relation "tree" does not exist
+ALTER TABLE tree ALTER CONSTRAINT tree_pkey DEFERRABLE;
+ERROR:  42809: constraint "tree_pkey" of relation "tree" is not a foreign key constraint
+DROP TABLE tree;

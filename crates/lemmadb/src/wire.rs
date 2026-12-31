@@ -295,6 +295,7 @@ impl Client {
             self.authenticate(&hello.user, passwords)?;
         }
         let sql = hello.connect(connect, &self.input.get_ref().stream, place.number as i32)?;
+        sql.check_login()?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
         self.welcome(&hello, sql.settings(), listed.key);

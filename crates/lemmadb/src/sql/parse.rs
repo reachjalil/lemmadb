@@ -144,15 +144,14 @@ const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
     with (|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|current_role|current_time|grouping (|json (|json_array (|\
+const VALUES: &str = "all (|any (|current_time|grouping (|json (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
     json_value (|merge_action (|normalize (|operator (|row (|some (|\
-    system_user|treat (|user|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
+    system_user|treat (|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
     xmlserialize (";
 
 /// Functions without brackets. `current_schema` takes both.
-pub(super) const BARE: &str =
-    "current_date|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_user|session_user";
+pub(super) const BARE: &str = "current_date|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_role|current_user|session_user|user";
 
 const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|\
     inet|int8multirange|jsonpath|line|lseg|\
@@ -526,6 +525,31 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
+        if self.eat("create role") {
+            let name = self.name()?;
+            if (self.eat("with") || !self.at_end() && !self.is(";")) && !self.eat("nologin") {
+                return self.refuse("these role options");
+            }
+            return Ok(Statement::CreateRole(name));
+        }
+        if self.eat("drop role") {
+            let skip = self.eat("if exists");
+            return Ok(Statement::DropRoles(self.list(Self::name)?, skip));
+        }
+        if self.eat("grant usage on schema public to public") {
+            return Ok(Statement::PublicUsage);
+        }
+        if self.is("grant select on|revoke select on") {
+            let grant = self.eat("grant");
+            if !grant {
+                self.expect("revoke")?;
+            }
+            self.expect("select on")?;
+            self.eat("table");
+            let table = self.table()?;
+            self.expect(if grant { "to" } else { "from" })?;
+            return Ok(Statement::ReadGrant(table, self.name()?, grant));
+        }
         if self.eat("refresh materialized view") {
             self.without("concurrently")?;
             return self.table().map(Statement::Refresh);
@@ -730,6 +754,14 @@ impl Parser<'_> {
 
     fn set(&mut self) -> Parsed<Statement> {
         self.expect("set")?;
+        if self.eat("constraints") {
+            let names = if self.eat("all") { Vec::new() } else { self.list(Self::table)? };
+            let deferred = self.eat("deferred");
+            if !deferred {
+                self.expect("immediate")?;
+            }
+            return Ok(Statement::SetConstraints(names, deferred));
+        }
         let is_local = !self.is_setting() && self.eat("local");
         if is_local && self.is("session characteristics") {
             return self.refuse("SET LOCAL SESSION CHARACTERISTICS");
@@ -1355,8 +1387,11 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        self.eat("nulls distinct");
-        self.without("nulls not distinct")?;
+        let nulls_equal = unique && self.eat("nulls not distinct");
+        if !nulls_equal {
+            self.eat("nulls distinct");
+            self.without("nulls not distinct")?;
+        }
         self.fill_factor()?;
         let wrapped = self.is("where (");
         if self.is("where")
@@ -1382,6 +1417,7 @@ impl Parser<'_> {
             name,
             if_not_exists,
             unique,
+            nulls_equal,
             table,
             columns,
             include,
@@ -1666,7 +1702,13 @@ impl Parser<'_> {
         if self.is("owner") {
             return self.new_owner();
         }
-        self.without("alter constraint")?;
+        if self.eat("alter constraint") {
+            let name = self.name()?;
+            if !self.is("deferrable|not deferrable|initially") {
+                return self.refuse("this ALTER CONSTRAINT action");
+            }
+            return Ok(Action::AlterConstraint(name, self.foreign_timing()?));
+        }
         if !self.eat("alter") {
             return self.without(ACTIONS).and(Err(self.unexpected()));
         }
@@ -1783,10 +1825,36 @@ impl Parser<'_> {
             }
             actions[at] = Some(action);
         }
-        self.without("deferrable|initially|not valid|not enforced")?;
-        self.eat("not deferrable");
+        let initially_deferred = self.foreign_timing()?;
         let [on_delete, on_update] = actions.map(Option::unwrap_or_default);
-        Ok(ForeignKey { name, columns, parent, referenced, on_delete, on_update, delete_columns })
+        Ok(ForeignKey { name, columns, parent, referenced, on_delete, on_update, delete_columns, initially_deferred })
+    }
+
+    fn foreign_timing(&mut self) -> Parsed<Option<bool>> {
+        let (mut deferrable, mut initially) = (None, None);
+        let mut timing = self.at();
+        loop {
+            if deferrable.is_none() && self.is("deferrable|not deferrable") {
+                deferrable = Some(!self.eat("not"));
+                self.expect("deferrable")?;
+            } else if initially.is_none() && self.is("initially") {
+                timing = self.at();
+                self.expect("initially")?;
+                let deferred = self.eat("deferred");
+                if !deferred {
+                    self.expect("immediate")?;
+                }
+                initially = Some(deferred);
+            } else {
+                break;
+            }
+        }
+        self.without("not valid|not enforced")?;
+        let deferred = initially.unwrap_or(false);
+        if deferred && deferrable == Some(false) {
+            return stop(Error::new("42601", "constraint declared INITIALLY DEFERRED must be DEFERRABLE").at(timing));
+        }
+        Ok(deferrable.unwrap_or(deferred).then_some(deferred))
     }
 
     fn reference_action(&mut self) -> Parsed<ReferenceAction> {

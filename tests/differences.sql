@@ -7,11 +7,9 @@ INSERT INTO stored_float VALUES ('-0');
 SELECT n, n = 0 AS same FROM stored_float;
 DROP TABLE stored_float;
 
--- A unique index still needs a fixed scale to treat 1.0 and 1.00 as the same key.
+-- A table for the catalog and transaction checks below.
 CREATE TABLE much (small int, exact numeric);
 INSERT INTO much VALUES (1, 1.0), (2, 1.00);
-CREATE INDEX much_exact ON much (exact);
-CREATE UNIQUE INDEX only_one ON much (exact);
 
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);

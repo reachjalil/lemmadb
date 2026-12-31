@@ -97,6 +97,7 @@ impl Work<'_> {
         }
         let local = |name: &Name| self.known.temporary.find(name).is_some();
         let unsupported = match statement {
+            Statement::ReadGrant(name, ..) => local(name),
             Statement::CreateIndex(index) => local(&index.table),
             Statement::AlterTable(alter) => local(&alter.name),
             Statement::Trigger(name, ..)

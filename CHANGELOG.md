@@ -6,9 +6,15 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
-- Nonunique indexes support equality searches on `numeric` and `numeric[]` without
-  a fixed scale. Both `1.0` and `1.00` match a search for `1` and keep their original
-  digits. Older versions refuse a database with one of these indexes.
+- Primary keys and unique and nonunique indexes compare `numeric` and `numeric[]`
+  by value. A unique key rejects `1.00` after `1.0`. Queries keep the original digits.
+  `CREATE UNIQUE INDEX` also accepts `NULLS NOT DISTINCT`.
+- Foreign keys can wait for `COMMIT` or `SET CONSTRAINTS ... IMMEDIATE`.
+  Savepoints restore pending checks and their timing.
+- Trusted logins can create database-local `NOLOGIN` roles, grant and revoke `SELECT`
+  on tables, and use `SET ROLE` or `SET LOCAL ROLE`. Every login retains full access
+  after `RESET ROLE`. Older readers refuse logs with new decimal key formats,
+  deferrable foreign keys or local roles.
 - For `<@` and `@>`, an untyped container beside a scalar can mean a range or a
   multirange. LemmaDB now reports the ambiguity with SQLSTATE `42725`.
 

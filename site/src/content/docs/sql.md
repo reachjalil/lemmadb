@@ -30,9 +30,11 @@ A nonunique B-tree can store extra columns with `INCLUDE`. LemmaDB puts those va
 after the search keys in ordinary indexes. Scans still visit the table to check row visibility.
 The same restrictions on column types apply to both parts of the index.
 
-When a nonunique index includes `numeric` or `numeric[]` without a fixed scale, it stores
+When an index includes `numeric` or `numeric[]` without a fixed scale, it stores
 one extra field per row for equality searches. A lookup must supply every search key.
 For example, a search for `1` finds both `1.0` and `1.00` and preserves the digits of each.
+A primary key or unique index treats `1.0` and `1.00` as duplicates. Use
+`CREATE UNIQUE INDEX … NULLS NOT DISTINCT` to treat two nulls as equal too.
 Creating or dropping this index rewrites the table in one transaction, up to 64 MiB.
 Older versions refuse to open a database with this index.
 
@@ -77,6 +79,14 @@ DROP INDEX folded, populated, exact_name;
 | `CHECK` | On a column or on the table. The condition can use each column of the row |
 | `DEFAULT` | Any expression without columns |
 | `serial`, `GENERATED … AS IDENTITY` | Numbers from 1 on, `BY DEFAULT` or `ALWAYS`. An identity can have the options of a [sequence](#sequences), as in `GENERATED ALWAYS AS IDENTITY (START WITH 100)` |
+
+Use `REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED` to insert a child before
+its parent in one transaction. The parent must exist by `COMMIT`. With just
+`DEFERRABLE`, checks start at the end of each statement. `SET CONSTRAINTS ALL DEFERRED`
+postpones them. Use `ALTER TABLE child ALTER CONSTRAINT name DEFERRABLE`
+to change the rule for an existing foreign key. To check one constraint early, run `SET CONSTRAINTS name IMMEDIATE`.
+A missing parent gives SQLSTATE `23503`. A failed commit rolls back the transaction.
+`RESTRICT`, `CASCADE`, `SET NULL` and `SET DEFAULT` still act during the statement.
 
 A server can have [several databases](/docs/connect#several-databases), each with tables of its own.
 
@@ -931,7 +941,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists the login and the system owner `postgres`. `pg_roles` also lists `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. User tables still show the current login as their owner. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists the login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. User tables still show the current login as their owner. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -969,6 +979,20 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 
 JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. `pg_partition_ancestors` gives no rows, since no table is a part of another one.
 
+## Roles
+
+Every accepted login has full access. Use roles to run queries with fewer privileges
+inside a trusted session. Anyone who can issue `RESET ROLE` can return to full access.
+
+`CREATE ROLE reader` creates a local role that cannot log in. It starts with no access
+to application tables. Run `GRANT SELECT ON city TO reader`, then `SET ROLE reader`.
+`SELECT current_user, session_user` shows the active role and original login.
+`SET LOCAL ROLE reader` lasts until the transaction ends. `RESET ROLE` returns to
+the login. Use `REVOKE SELECT ON city FROM reader` before `DROP ROLE reader`.
+
+Roles belong to one database. Server passwords, login roles, membership, ownership
+changes, column grants and write grants are outside this SQL interface.
+
 ## Settings
 
 `SHOW`, `SET` and `RESET` work, and `SHOW ALL` lists the settings. What a transaction has set is undone by its `ROLLBACK`, and by a `ROLLBACK TO` a savepoint from before. LemmaDB has only one encoding, one way to write a date and so on, so many settings take only the value that they already have, and the rest is an error:
@@ -987,7 +1011,7 @@ JDBC asks for the columns of a key or an index with `information_schema._pg_expa
 | `IntervalStyle` | `postgres`, `postgres_verbose`, `sql_standard` or `iso_8601`: how an [interval](#intervals) is shown |
 | `work_mem` | Defaults to `4MB`. Limits the answers cached for repeated subqueries in a read, up to 256 MiB. Sorts and joins stay in memory under the existing query limits. Writes keep the answers they need for a consistent view |
 | `synchronous_commit` | `on`, `off`, `local`, `remote_write` and `remote_apply`. A commit waits for the disk with each of them |
-| `role`, `session_authorization` | The name with which you connected, since nobody can be somebody else here. `role` can also be `none` |
+| `role`, `session_authorization` | The login for `session_authorization`. For `role`, the login, a [local role](#roles) or `none` |
 | `check_function_bodies`, `default_table_access_method`, `default_tablespace`, `jit`, `plan_cache_mode`, `row_security`, `synchronize_seqscans`, `transaction_timeout`, `xmloption` | What the files of pg_dump and some drivers set. None of the values changes anything here, and those that would are errors |
 | `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, `idle_session_timeout` | A time such as `5s` or `2min`, or a number of milliseconds. `0` means no limit, and is what each starts with. `CREATE INDEX`, `DROP INDEX`, a key that `ALTER TABLE` adds, `VACUUM` and a `COMMIT` go on until they are done. A statement that has to wait while another one reads or writes hears of its limit, or of a cancel, only when it gets its turn |
 
@@ -1119,7 +1143,7 @@ Each of these is refused by name:
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE INDEX ON city (upper(name))` | A column of its own for the value in upper case |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. `INCLUDE` on unique indexes, other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
-| `CREATE TABLE a (b numeric PRIMARY KEY)` | `numeric(20, 6)`, or another number of digits, for each decimal column of a primary key or unique index. A unique index looks at the bytes that a value is kept as, and those of `1.0` and `1.00` differ if the column doesn't say how many digits there are. The same goes for the blanks at the end of a `bpchar` without a length, for an `interval`, and for arrays of these |
+| `CREATE TABLE a (b interval PRIMARY KEY)` | Use a separate key. Indexes also exclude `bpchar` without a length and arrays of these types |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
 | `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |
@@ -1130,12 +1154,11 @@ Each of these is refused by name:
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` | `SET LOCAL default_transaction_read_only = on` |
-| `SELECT current_role`, `SELECT user` | `SELECT current_user` |
 | `CREATE SCHEMA shop` | A part of each table's name, as in `shop_city` |
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and `SET CONSTRAINTS` or a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no statement triggers, no roles and grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no statement triggers, no login roles or write grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 
@@ -1197,7 +1220,7 @@ These behaviors can differ from PostgreSQL.
 | The file, the line and the routine of PostgreSQL's source in an error | Are there | Are missing. Only the error for a prepared statement whose columns have changed names the routine, since some drivers go by it |
 | The context of an error | Says which parameter it was, or which row a statement was waiting for | Only says which parameter it was |
 | The detail and the hint of a deadlock, and the hint that guesses a column behind `ON CONFLICT` | Come | Don't come |
-| `SHOW is_superuser` | Is `on` for a superuser | Is `off`, though everybody may do everything |
+| `SHOW is_superuser` | Is `on` for a superuser | Is `off`. A trusted login still has full access |
 | `EXPLAIN` | Has costs, unless you write `COSTS OFF`, and doesn't run the statement | Never has costs, and its plans are LemmaDB's own. It reads all that the statement would read, so it can take as long and meet the same errors, but it changes nothing |
 
 Rows come in no certain order unless you write `ORDER BY`. That is so in both, and the order you happen to get can differ. So can what follows from it, such as the last digit of a `sum` of `double precision`, or whether `UPDATE t SET id = id + 1` meets a key that is still taken.

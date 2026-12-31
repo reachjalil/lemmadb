@@ -365,6 +365,16 @@ impl Settings {
         self.now.get(name).map_or(first, |value| value)
     }
 
+    /// The trusted login keeps its own access. A selected role starts with no table privileges.
+    pub(super) fn selected_role(&self) -> Option<&str> {
+        let role = self.now.get(ROLE)?;
+        (role != "none" && Some(role) != self.start.get(USER)).then_some(role)
+    }
+
+    pub(super) fn select_role(&mut self, role: &str, local: bool) {
+        self.put(ROLE, Some(role.into()), local);
+    }
+
     /// Takes each setting back to what it was at the start. In PostgreSQL, RESET ALL leaves the role alone.
     pub fn reset(&mut self, with_role: bool) {
         for name in self.now.keys().filter(|name| with_role || *name != ROLE).cloned().collect::<Vec<_>>() {
@@ -395,7 +405,7 @@ impl Settings {
         } else {
             value
         };
-        // Nobody can be somebody else here, so there is no role but one's own.
+        // A different role needs a catalog lookup in the transaction that runs SET ROLE.
         let is_none = |role: &str| entry.0 == ROLE && role == "none";
         if let Some(role) = value.filter(|role| entry.2 == "user" && *role != own && !is_none(role)) {
             return Err(Error::new("22023", format!("role \"{role}\" does not exist")));

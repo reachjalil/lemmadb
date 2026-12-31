@@ -56,7 +56,8 @@ shop=> SELECT name, cents FROM item ORDER BY cents DESC;
 shop=> \q
 ```
 
-Any user name will do. Nobody looks at it, and `current_user` gives it back. The name of the database, here `shop`, says [which tables you get](#several-databases).
+Without a password file, you can connect under any name except a [local `NOLOGIN` role](/docs/sql#roles).
+Every login has full access. Use the server only with trusted clients. `session_user` shows the login and `current_user` shows the active role. The name of the database, here `shop`, says [which tables you get](#several-databases).
 
 What `psql` does by itself works: files with `-f`, variables, `\gset`, `\if`, `\x`, `\bind`, `\watch` and every format of its output. The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
 

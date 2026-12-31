@@ -167,7 +167,8 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
     let mut tables = Vec::new();
     let mut catalog = old.scan(xid, SCHEMA).unwrap_or_default();
     // They keep their order, in which messages name views that depend on each other.
-    for (_, row) in catalog.iter().filter(|(_, row)| matches!(text_at(row, 0), "enum" | "function" | "domain")) {
+    for (_, row) in catalog.iter().filter(|(_, row)| matches!(text_at(row, 0), "enum" | "function" | "domain" | "role"))
+    {
         copy.put(SCHEMA, lemmadb_core::lemma_row::copy_row(row))?;
     }
     catalog.sort_unstable_by_key(|(_, row)| number_at(row, 3));
@@ -182,7 +183,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         }
         // The first row is the table's own, and then the indexes come in the order in which they were just made.
         for (at, (_, row)) in rows_of(old, xid, name).into_iter().enumerate() {
-            if matches!(text_at(&row, 0), "before-row" | "domain-column" | "range-child") {
+            if matches!(text_at(&row, 0), "before-row" | "domain-column" | "range-child" | "reader" | "deferred-key") {
                 copy.put(SCHEMA, row)?;
                 continue;
             }
@@ -247,7 +248,7 @@ pub fn drop_index(
                     if let Some((_, parent)) = row_named(db, xid, text_at(&row, 2)) {
                         parents.push(number_at(&parent, 3));
                     }
-                    text_at(&row, 0) == super::catalog::DECIMAL_INDEX
+                    matches!(text_at(&row, 0), super::catalog::DECIMAL_INDEX | super::catalog::DECIMAL_UNIQUE)
                         || matches!(super::catalog::statement(&row),
                     Ok(Some(super::ast::Statement::CreateIndex(index))) if index.key != super::ast::IndexKey::Direct)
                 })

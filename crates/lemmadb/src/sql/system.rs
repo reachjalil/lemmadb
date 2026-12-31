@@ -391,6 +391,7 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
 /// All tables that a transaction sees, and the numbers of all that they consist of
 #[derive(Clone)]
 pub struct Listing {
+    roles: Vec<String>,
     tables: Vec<Listed>,
     /// The place of a table and of one of its parts, by the number of that
     places: HashMap<u32, (usize, usize)>,
@@ -484,11 +485,15 @@ fn numbered<T: Ord>(mut all: Vec<(u32, T)>) -> HashMap<u32, T> {
     numbered
 }
 
+fn role_oid(name: &str) -> u32 {
+    wanted(What::Table, name, name)
+}
+
 fn login_oid(login: &Login) -> u32 {
     match login.user.as_str() {
         "postgres" => OWNER,
         "pg_database_owner" => PUBLIC_OWNER,
-        name => wanted(What::Table, name, name),
+        name => role_oid(name),
     }
 }
 
@@ -540,7 +545,12 @@ impl Listing {
         let places = numbered(all).into_iter().map(|(number, (.., at, part))| (number, (at, part)));
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
-        Listing { tables, places, unread, is_settled }
+        Listing { tables, places, unread, is_settled, roles: Vec::new() }
+    }
+
+    pub fn with_roles(mut self, roles: Vec<String>) -> Self {
+        self.roles = roles;
+        self
     }
 
     pub fn references<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a Arc<Table>> {
@@ -656,10 +666,19 @@ impl Listing {
             "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
             "pg_depend" => Box::new(parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
-            "pg_roles" => Box::new(roles(login).map(|(oid, name)| {
-                let can_login = oid != PUBLIC_OWNER;
-                vec![text(name), Value::Flag(can_login), Value::Flag(can_login), int(oid)]
-            })),
+            "pg_roles" => Box::new(
+                roles(login)
+                    .map(|(oid, name)| {
+                        let can_login = oid != PUBLIC_OWNER;
+                        vec![text(name), Value::Flag(can_login), Value::Flag(can_login), int(oid)]
+                    })
+                    .chain(
+                        self.roles
+                            .iter()
+                            .filter(move |name| **name != login.user)
+                            .map(|name| vec![text(name), Value::Flag(false), Value::Flag(false), int(role_oid(name))]),
+                    ),
+            ),
             "pg_user" => {
                 Box::new(roles(login).filter(|(id, _)| *id != PUBLIC_OWNER).map(|(id, name)| vec![text(name), int(id)]))
             }
@@ -923,6 +942,7 @@ impl Listed {
             _ => "u",
         };
         let mut index = self.index_of(part).map_or(0, |index| index.number);
+        let timing = (part.what == What::Foreign).then(|| self.table.foreign[part.at].initially_deferred).flatten();
         let (mut parent, mut remote, mut subset) = (int(0), Value::Null, Value::Null);
         let (mut update, mut delete, mut matched) = (" ", " ", " ");
         if part.what == What::Foreign {
@@ -950,6 +970,8 @@ impl Listed {
             int(part.number),
             text(&part.name),
             text(letter),
+            Value::Flag(timing.is_some()),
+            Value::Flag(timing == Some(true)),
             self.number(),
             int(index),
             parent,
@@ -1126,6 +1148,7 @@ impl Work<'_> {
         }
         let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
+        let roles = listing.roles.clone();
         let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
         // To say which columns a view has is no use of its tables. So the database gets no name by it, and the session
         // remembers none of them, since each still has to give it one.
@@ -1140,7 +1163,7 @@ impl Work<'_> {
         self.listing = unsettled;
         self.local_listing.take();
         settled?;
-        self.keep_listing(Arc::new(Listing { is_settled: true, ..Listing::new(tables, None) }));
+        self.keep_listing(Arc::new(Listing { is_settled: true, roles, ..Listing::new(tables, None) }));
         Ok(())
     }
 
@@ -1212,9 +1235,7 @@ impl Work<'_> {
             }),
             Type::Regnamespace if number == TEMP_SCHEMA && !self.known.temporary.is_empty() => Some("pg_temp".into()),
             Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()),
-            Type::Regrole => {
-                roles(&self.context.login).find(|(id, _)| *id == number).map(|(_, name)| quoted_name(name))
-            }
+            Type::Regrole => self.role_name(number).map(|name| quoted_name(&name)),
             _ => PROCEDURES.get(&number).map(|name| name.to_string()),
         };
         Ok(found.unwrap_or_else(|| number.to_string()))
@@ -1257,6 +1278,7 @@ impl Work<'_> {
             (Type::Regrole, [name]) => roles(&self.context.login)
                 .find(|(_, role)| role == name)
                 .map(|(id, _)| id)
+                .or_else(|| super::roles::find(self.turn.view(), self.transaction.xid, name).map(|_| role_oid(name)))
                 .ok_or_else(|| none("42704", "role", name)),
             (Type::Regproc, [.., name]) => match PROCEDURES.iter().find(|it| it.1 == name) {
                 Some((number, _)) => Ok(*number),
@@ -1399,13 +1421,23 @@ impl Work<'_> {
         Ok(found.map_or(Value::Null, |found| text(&found)))
     }
 
-    /// The user may do everything, so this only finds out what isn't there.
+    /// Check the requested role, or the effective role when the caller leaves it out.
     fn may(&self, (_, kind, rights, has_column): &Right, args: &[Value]) -> Result<Value, Error> {
         let words = args.iter().map(word).collect::<Result<Vec<_>, _>>()?;
         let at = args.len() - 2 - usize::from(*has_column);
-        if let Some(who) = words[..at].first().copied().flatten().filter(|who| *who != self.context.login.user) {
+        let settings = self.context.settings.borrow();
+        let who = words[..at]
+            .first()
+            .copied()
+            .flatten()
+            .or_else(|| settings.selected_role())
+            .filter(|who| *who != self.context.login.user);
+        if let Some(who) = who
+            && super::roles::find(self.turn.view(), self.transaction.xid, who).is_none()
+        {
             return Err(Error::new("42704", format!("role \"{who}\" does not exist")));
         }
+        let (mut read, mut usage) = (false, false);
         let object = match words[at] {
             Some(name) if *kind == Type::Regnamespace => self.number_of(&quoted_name(name), *kind)?,
             Some(name) => self.number_of(name, *kind)?,
@@ -1413,22 +1445,26 @@ impl Work<'_> {
         };
         for word in words[args.len() - 1].unwrap_or_default().split(',').map(str::trim) {
             let plain = word.to_ascii_uppercase();
+            read |= plain == "SELECT";
+            usage |= plain == "USAGE";
             let plain = plain.strip_suffix(" WITH GRANT OPTION").unwrap_or(&plain);
             if !rights.split(' ').any(|right| right == plain) {
                 return Err(Error::new("22023", format!("unrecognized privilege type: \"{word}\"")));
             }
         }
         if *kind == Type::Regnamespace {
-            return Ok(if_there(
-                (object == TEMP_SCHEMA && !self.known.temporary.is_empty()) || SCHEMAS.iter().any(|it| it.0 == object),
-            ));
+            let exists =
+                (object == TEMP_SCHEMA && !self.known.temporary.is_empty()) || SCHEMAS.iter().any(|it| it.0 == object);
+            return Ok(if exists { Value::Flag(who.is_none() || usage) } else { Value::Null });
         }
         let Some((it, _)) = self.listed()?.part(object) else { return Ok(Value::Null) };
-        Ok(if_there(match words[at + 1] {
+        let allowed = who.is_none_or(|who| read && it.table.readers.iter().any(|role| role == who));
+        let exists = match words[at + 1] {
             _ if !has_column => true,
             Some(name) => column_of(&it.table, &Name::new(name, 0)).map_err(unplaced).map(|_| true)?,
             None => (1..=it.table.columns.len() as i64).contains(&number(&args[at + 1])),
-        }))
+        };
+        Ok(if exists { Value::Flag(allowed) } else { Value::Null })
     }
 
     /// The name of the sequence that is dropped with a column
@@ -1447,10 +1483,23 @@ impl Work<'_> {
 
     /// The role that owns an object, as shown by pg_get_userbyid.
     fn role(&self, number: u32) -> String {
-        roles(&self.context.login)
-            .find(|(id, _)| *id == number)
-            .map(|(_, name)| name.to_string())
-            .unwrap_or_else(|| format!("unknown (OID={number})"))
+        self.role_name(number).unwrap_or_else(|| format!("unknown (OID={number})"))
+    }
+
+    fn role_name(&self, number: u32) -> Option<String> {
+        roles(&self.context.login).find(|(id, _)| *id == number).map(|(_, name)| name.to_owned()).or_else(|| {
+            if let Some(listing) = &self.listing {
+                return listing.roles.iter().find(|name| role_oid(name) == number).cloned();
+            }
+            self.turn
+                .view()
+                .scan(self.transaction.xid, super::catalog::SCHEMA)?
+                .iter()
+                .filter(|(_, row)| super::catalog::text_at(row, 0) == "role")
+                .filter_map(|(_, row)| super::roles::definition(row).ok())
+                .map(|name| name.text)
+                .find(|name| role_oid(name) == number)
+        })
     }
 
     /// `format_type`. Without a modifier it says `character` for what is `bpchar` with the modifier -1.

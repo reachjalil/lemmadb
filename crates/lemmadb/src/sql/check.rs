@@ -4,7 +4,7 @@
 //! thing and the engine does another. All that `sql` does rests on the two being the same, so such a log is refused.
 
 use super::catalog::{
-    COUNTERS, DECIMAL_INDEX, SCHEMA, SCHEMA_NAME, Table, is_index, misfit, number_at, rows_of, text_at,
+    COUNTERS, DECIMAL_INDEX, DECIMAL_UNIQUE, SCHEMA, SCHEMA_NAME, Table, is_index, misfit, number_at, rows_of, text_at,
 };
 use super::run::Row;
 use crate::log::BEFORE_COMMIT;
@@ -102,6 +102,17 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         if !has_right_kinds(row) || !names.insert(name) {
             return Err(misfit(&format!("\"{name}\" is there twice, or its row has the wrong kinds of values")));
         }
+        if text_at(row, 0) == "role" {
+            super::roles::definition(row)?;
+            continue;
+        }
+        if text_at(row, 0) == "reader" {
+            let role = super::roles::reader(row)?;
+            if super::roles::find(db, xid, &role).is_none() {
+                return Err(misfit("a SELECT grant has no role"));
+            }
+            continue;
+        }
         if text_at(row, 0) == "domain" {
             super::domains::definition(row)?;
             continue;
@@ -116,13 +127,22 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         }
         if !matches!(
             text_at(row, 0),
-            "table" | "index" | DECIMAL_INDEX | "before-row" | "domain-column" | "range-child"
+            "table"
+                | "index"
+                | DECIMAL_INDEX
+                | DECIMAL_UNIQUE
+                | "before-row"
+                | "domain-column"
+                | "range-child"
+                | "deferred-key"
         ) {
             return Err(unknown(name));
         }
     }
-    let (mut named, mut has_nameless) =
-        (rows.iter().filter(|(_, row)| matches!(text_at(row, 0), "enum" | "function" | "domain")).count(), false);
+    let (mut named, mut has_nameless) = (
+        rows.iter().filter(|(_, row)| matches!(text_at(row, 0), "enum" | "function" | "domain" | "role")).count(),
+        false,
+    );
     for (_, row) in rows.iter().filter(|(_, row)| text_at(row, 0) == "table") {
         let (name, number) = (text_at(row, 1), number_at(row, 3));
         let own = rows_of(db, xid, name);
@@ -160,7 +180,9 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     let Some(((_, own), indexes)) = rows.split_first() else { return false };
     let n = indexes.partition_point(|(_, row)| is_index(row));
     let (indexes, triggers) = indexes.split_at(n);
-    if triggers.iter().any(|(_, row)| !matches!(text_at(row, 0), "before-row" | "domain-column" | "range-child")) {
+    if triggers.iter().any(|(_, row)| {
+        !matches!(text_at(row, 0), "before-row" | "domain-column" | "range-child" | "reader" | "deferred-key")
+    }) {
         return false;
     }
     let is_next = |(at, (_, row)): (usize, &(u64, Row))| number_at(row, 3) == at;
@@ -170,10 +192,8 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     match Table::read(rows) {
         Ok(table) => {
             let (width, said) = (table.width(), table.trees());
-            let marked = indexes
-                .iter()
-                .zip(&table.indexes)
-                .all(|((_, row), index)| (text_at(row, 0) == DECIMAL_INDEX) == table.decimal_index(index));
+            let marked =
+                indexes.iter().zip(&table.indexes).all(|((_, row), index)| text_at(row, 0) == table.index_kind(index));
             marked && width == shape.columns && said.eq(shape.indexes[..indexes.len()].iter().cloned())
         }
         // A newer version can have written this. Then only those who use the table get an error.

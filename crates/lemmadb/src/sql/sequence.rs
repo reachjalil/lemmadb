@@ -366,6 +366,9 @@ impl Work<'_> {
         let mut claimed = String::new();
         loop {
             let table = self.table(name)?;
+            if self.context.settings.borrow().selected_role().is_some() {
+                return Err(Error::new("42501", format!("permission denied for sequence {}", name.text)));
+            }
             let sequence = table.sequence.clone().ok_or_else(|| not_sequence(&name.text))?;
             if !takes || sequence.table == claimed {
                 return Ok(sequence);

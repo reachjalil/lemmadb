@@ -148,6 +148,7 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         return Ok((from, system.columns.clone()));
     }
     let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
+    work.check_read(&table)?;
     let columns = columns_of(&table, work.number(&table));
     Ok(match &table.sequence {
         Some(_) if work.context.views.is_making() => {

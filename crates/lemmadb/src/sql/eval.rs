@@ -895,7 +895,7 @@ pub(super) fn holds(how: Binary, order: u8) -> bool {
 }
 
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
-fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Result<Value, Error> {
+pub(super) fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Result<Value, Error> {
     use Type::{Bool, Float4, Float8, Int2, Int4, Int8, Numeric, Oid};
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };

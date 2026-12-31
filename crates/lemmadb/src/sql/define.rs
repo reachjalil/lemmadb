@@ -24,7 +24,7 @@ use super::view::Used;
 use crate::tables::Mode;
 use crate::{Answer, Column, Error, Value};
 use lemmadb_core::lemma_core::{Db, Outcome};
-use lemmadb_core::lemma_row::{compare_rows, copy_row, copy_value, encode_row};
+use lemmadb_core::lemma_row::{compare_rows, copy_row, encode_row};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -77,15 +77,19 @@ fn joined(table: &Table, columns: &[usize]) -> String {
     columns.iter().map(|at| &table.columns[*at].name.text[..]).collect::<Vec<_>>().join("_")
 }
 
-/// A key that two of the rows have, if there is one. NULLs are never the same.
-fn twice<'r>(rows: &'r [Row], index: &Index) -> Option<&'r Row> {
-    let mut seen = HashSet::new();
-    let columns = &index.columns;
-    let mut keys = rows.iter().filter(|row| index.nulls_equal || columns.iter().all(|column| !is_null(&row[*column])));
-    keys.find(|row| {
-        let key: Row = columns.iter().map(|column| copy_value(&row[*column])).collect();
-        !encode_row(&key).is_some_and(|key| seen.insert(key))
-    })
+/// Report the first spelling of the repeated key, including its decimal places.
+fn twice<'r>(table: &Table, rows: &'r [Row], index: &Index) -> Option<&'r Row> {
+    let mut seen = std::collections::HashMap::new();
+    for row in rows {
+        if !index.nulls_equal && index.columns.iter().any(|at| is_null(&row[*at])) {
+            continue;
+        }
+        let Some(key) = encode_row(&table.parts_of(index, row)) else { return Some(row) };
+        if let Some(first) = seen.insert(key, row) {
+            return Some(first);
+        }
+    }
+    None
 }
 
 /// Refuses rows with the same key in a unique index.
@@ -96,7 +100,7 @@ fn check_unique<'i>(
     style: Style,
 ) -> Result<(), Error> {
     for index in indexes.into_iter().filter(|index| index.unique) {
-        if let Some(row) = twice(rows, index) {
+        if let Some(row) = twice(table, rows, index) {
             if index.exclusion {
                 let shown = key_text(table, &index.columns, row, style);
                 return Err(Error::new("23P01", format!("could not create exclusion constraint \"{}\"", index.name))
@@ -112,7 +116,7 @@ fn check_unique<'i>(
     Ok(())
 }
 
-/// A nonunique decimal index has its own comparison key. Unique checks still use the stored values.
+/// A direct decimal index has its own comparison key.
 fn check_scales(table: &Table, columns: &[usize], decimals: bool, at: Option<usize>) -> Result<(), Error> {
     if let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.each() == Type::Json) {
         let message = format!("data type {} has no default operator class", column.kind.name());
@@ -475,6 +479,7 @@ impl Work<'_> {
             if entries.iter().any(|(_, row)| text_at(row, 1) == name) {
                 let table = self.kept().read(&entries)?;
                 self.check_snapshot(&table)?;
+                self.transaction.constraints.check_change(&table)?;
                 return Ok(Some((table, entries)));
             }
             // After a wait the name can belong to something else, but a snapshot goes on showing who had it.
@@ -965,7 +970,7 @@ impl Work<'_> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
-        let decimals = !create.unique && create.key == IndexKey::Direct;
+        let decimals = create.key == IndexKey::Direct;
         check_scales(&old, &columns, decimals, Some(create.columns[0].at))?;
         let name = match &create.name {
             Some(name) if !self.is_taken(&old, &name.text) => name.text.clone(),
@@ -997,6 +1002,7 @@ impl Work<'_> {
             descending: create.descending,
             included: create.include.len(),
             unique: create.unique,
+            nulls_equal: create.nulls_equal,
             ..Index::default()
         });
         self.put(&old, entries, draft)?;
@@ -1138,7 +1144,7 @@ impl Work<'_> {
             return Err(Error::new("42P16", message));
         }
         check_keys(columns.len())?;
-        check_scales(table, &columns, false, Some(key.name.at))?;
+        check_scales(table, &columns, !key.exclusion, Some(key.name.at))?;
         let mut name = key.name.text.clone();
         match own.map(|at| table.indexes[at].name.clone()) {
             Some(own) if name.is_empty() || name == own => name = own,
@@ -1394,6 +1400,17 @@ impl Work<'_> {
                 Action::Tell(name, identity, options) => {
                     self.change_identity(&mut draft.table, name, *identity, options)?;
                 }
+                Action::AlterConstraint(name, timing) => {
+                    let table = &mut draft.table;
+                    let what = format!("constraint \"{}\" of relation \"{}\"", name.text, table.name);
+                    if !table.has_constraint(&name.text) {
+                        return Err(Error::new("42704", format!("{what} does not exist")));
+                    }
+                    let Some(key) = table.foreign.iter_mut().find(|key| key.name == *name) else {
+                        return Err(Error::new("42809", format!("{what} is not a foreign key constraint")));
+                    };
+                    key.initially_deferred = *timing;
+                }
                 Action::Owner(role) => self.check_owner(role.as_ref())?,
                 _ => {}
             }
@@ -1401,7 +1418,7 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The user of the session is the only role that there is, and owns everything.
+    /// Ownership stays with the trusted login.
     fn check_owner(&self, role: Option<&Name>) -> Result<(), Error> {
         match role.filter(|role| role.text != self.context.login.user) {
             Some(role) => Err(Error::new("42704", format!("role \"{}\" does not exist", role.text))),

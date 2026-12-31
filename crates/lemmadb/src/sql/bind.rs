@@ -307,12 +307,14 @@ const FUNCTIONS: &[Function] = &[
     ("current_catalog", &[], Type::Name, Op::Known),
     ("current_database", &[], Type::Name, Op::Known),
     ("current_date", &[], Date, Op::Known),
+    ("current_role", &[], Type::Name, Op::Known),
     ("current_schema", &[], Type::Name, Op::Schema),
     ("current_schemas", &[Bool], NAMES, Op::System(Fact::Path)),
     ("current_setting", &[Text], Text, Op::Setting),
     ("current_setting", &[Text, Bool], Text, Op::Setting),
     ("current_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
+    ("user", &[], Type::Name, Op::Known),
     ("currval", &[Text], Int8, Op::Count(Ask::Current)),
     ("date_part", &[Text, Date], Float8, Op::Part(Date)),
     ("date_part", &[Text, TIME], Float8, Op::Part(TIME)),
@@ -2378,6 +2380,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             "pg_is_in_recovery" => Value::Flag(false),
             "pg_backend_pid" => Value::Int(login.pid.into()),
             "current_database" | "current_catalog" => Value::Text(login.database.clone().into()),
+            "current_role" | "current_user" | "user" => {
+                let settings = self.work.context.settings.borrow();
+                Value::Text(settings.selected_role().unwrap_or(&login.user).into())
+            }
             _ => Value::Text(login.user.clone().into()),
         }
     }

@@ -50,6 +50,7 @@ pub mod parse;
 mod partition;
 mod pattern;
 mod print;
+mod roles;
 mod routines;
 mod run;
 mod savepoint;
@@ -511,6 +512,15 @@ impl Connection {
         Ok(())
     }
 
+    pub(crate) fn check_login(&self) -> Result<(), Error> {
+        let turn = self.store.look()?;
+        let role = &self.login.user;
+        if roles::find(turn.view(), turn.reader(), role).is_some() {
+            return Err(Error::new("28000", format!("role \"{role}\" is not permitted to log in")));
+        }
+        Ok(())
+    }
+
     /// Whether the session still has its database, or why it has to end.
     pub(crate) fn check_seat(&self) -> Result<(), Error> {
         self.login.seat.as_ref().map_or(Ok(()), |seat| seat.check())
@@ -556,6 +566,12 @@ impl Connection {
             self.start();
         }
         if let Some(what) = statement.definition() {
+            if self.settings.selected_role().is_some() {
+                if let Statement::CreateTable(create) = statement {
+                    return Err(Error::new("42501", "permission denied for schema public").at(create.name.at));
+                }
+                return Err(Error::new("42501", format!("permission denied for {what}")));
+            }
             self.settings.check_writes(&what)?;
         }
         let mut answer = match statement {
@@ -579,8 +595,14 @@ impl Connection {
                     self.tell(vec![Error::new("25P01", "SET LOCAL can only be used in transaction blocks")]);
                 }
                 let value = values.as_ref().map(|values| settings::joined(&name.text, values)).transpose()?;
-                self.set(&name.text, value.as_deref(), *is_local)?;
-                tagged("SET", None)
+                if name.text.eq_ignore_ascii_case("role")
+                    && value.as_deref().is_some_and(|v| v != "none" && v != self.login.user)
+                {
+                    self.work(statement, call)?
+                } else {
+                    self.set(&name.text, value.as_deref(), *is_local)?;
+                    tagged("SET", None)
+                }
             }
             Statement::Reset(name) => {
                 match name {
@@ -826,8 +848,25 @@ impl Connection {
     }
 
     /// Commits, and lets go of the engine once that is durable.
-    fn close(&mut self, store: &Store, mut turn: Turn, transaction: Transaction) -> Result<(), Error> {
+    fn close<'a>(&mut self, store: &'a Store, mut turn: Turn<'a>, mut transaction: Transaction) -> Result<(), Error> {
         self.transaction = None;
+        // Both an explicit COMMIT and the last statement of an implicit transaction come through here.
+        if transaction.constraints.pending() {
+            let context = self.context(Vec::new(), None);
+            let known = mem::take(&mut self.known);
+            let mut work = Work::new(store, turn, (transaction, known), context, self.limits.clone(), false);
+            let result = work.check_pending(true);
+            (turn, transaction, self.known) = (work.turn, work.transaction, work.known);
+            if let Err(error) = result {
+                turn.abort(transaction.xid, transaction.written);
+                turn.rest_on_all();
+                self.settings = self.settings.back_to(&self.before);
+                self.known.temporary = self.committed_temp.clone();
+                turn.answer()?;
+                self.unlock(0)?;
+                return Err(error);
+            }
+        }
         // Validation and commit share the exclusive turn. Readers can be ordered at their snapshot.
         // A writer retries even for an unrelated commit, since this check covers every table and predicate.
         if self.isolation == Isolation::Serializable

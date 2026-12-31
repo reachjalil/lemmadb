@@ -3786,3 +3786,105 @@ fn decimal_indexes_compare_values_and_keep_the_written_scale() {
     run(&mut a, "VACUUM");
     assert!(Database::on(Memory(db.log_bytes().unwrap())).is_ok());
 }
+
+#[test]
+fn unique_decimal_keys_survive_waits_rollback_and_recovery() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE amounts (id int, a numeric PRIMARY KEY, parts numeric[])");
+    run(&mut a, "CREATE UNIQUE INDEX one_parts ON amounts (parts) NULLS NOT DISTINCT");
+    run(&mut a, "BEGIN; INSERT INTO amounts VALUES (1, 1.00, '{1.20,NULL}')");
+    run(&mut b, "SET lock_timeout = '10ms'");
+    assert!(error(&mut b, "INSERT INTO amounts VALUES (2, 1.0, NULL)").starts_with("55P03"));
+    run(&mut a, "ROLLBACK");
+    run(&mut b, "INSERT INTO amounts VALUES (2, 1.0, NULL), (3, 3.0, '{1.20,NULL}')");
+    run(&mut a, "BEGIN; SAVEPOINT s; UPDATE amounts SET a = 4.0 WHERE id = 2; ROLLBACK TO s; COMMIT");
+    let check = |a: &mut Connection| {
+        for statement in [
+            "INSERT INTO amounts VALUES (5,1.000,'{}')",
+            "UPDATE amounts SET a=1.00 WHERE id=3",
+            "INSERT INTO amounts VALUES (5,2.00,'{1.2,NULL}')",
+            "INSERT INTO amounts VALUES (5,2.00,NULL)",
+        ] {
+            assert!(error(a, statement).starts_with("23505"));
+        }
+        assert_eq!(rows(a, "SELECT a,parts FROM amounts ORDER BY id"), "1.0|\n3.0|{1.20,NULL}");
+    };
+    check(&mut a);
+    run(&mut a, "VACUUM");
+    let db = reopened(&db);
+    let mut a = db.connect();
+    check(&mut a);
+    run(&mut a, "DROP INDEX one_parts; INSERT INTO amounts VALUES (4, 4, NULL)");
+    assert!(error(&mut a, "INSERT INTO amounts VALUES (5, 4.00, NULL)").starts_with("23505"));
+}
+
+#[test]
+fn deferred_foreign_keys_recheck_rows_and_restore_savepoints() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE parent (id numeric PRIMARY KEY)");
+    run(
+        &mut a,
+        "CREATE TABLE child (id int PRIMARY KEY, p numeric CONSTRAINT parent_exists REFERENCES parent DEFERRABLE INITIALLY DEFERRED)",
+    );
+    run(
+        &mut a,
+        "BEGIN; INSERT INTO child VALUES (1, 1.0); SAVEPOINT s; INSERT INTO parent VALUES (1.00); SET CONSTRAINTS ALL IMMEDIATE; ROLLBACK TO s",
+    );
+    assert!(error(&mut a, "COMMIT").starts_with("23503"));
+    assert_eq!(rows(&mut b, "SELECT count(*) FROM child"), "0");
+    run(&mut a, "BEGIN; INSERT INTO child VALUES (1,1.0)");
+    run(&mut b, "INSERT INTO parent VALUES (1.00)");
+    run(&mut a, "COMMIT");
+    run(&mut a, "BEGIN; DELETE FROM parent; INSERT INTO parent VALUES (1.0000); COMMIT");
+    run(&mut a, "BEGIN; DELETE FROM parent; SAVEPOINT s");
+    assert!(error(&mut a, "SET CONSTRAINTS parent_exists IMMEDIATE").starts_with("23503"));
+    run(&mut a, "ROLLBACK TO s; DELETE FROM child; COMMIT");
+    run(&mut a, "BEGIN; INSERT INTO parent VALUES (2); INSERT INTO child VALUES (2,3)");
+    drop(a);
+    assert_eq!(rows(&mut b, "SELECT count(*) FROM parent"), "0");
+    run(&mut b, "VACUUM");
+    let db = reopened(&db);
+    let mut a = db.connect();
+    assert!(error(&mut a, "INSERT INTO child VALUES (2,3)").starts_with("23503"));
+    run(&mut a, "BEGIN; INSERT INTO child VALUES (2,2); INSERT INTO parent VALUES (2.0); COMMIT");
+    let db = reopened(&db);
+    assert_eq!(rows(&mut db.connect(), "SELECT p FROM child"), "2");
+}
+
+#[test]
+fn role_grants_survive_restart_and_revoke_invalidates_prepared_reads() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE ROLE reader; CREATE TABLE invoices (id int); INSERT INTO invoices VALUES (1)");
+    run(&mut a, "GRANT SELECT ON invoices TO reader; ALTER TABLE invoices RENAME TO bills");
+    run(&mut a, "CREATE TABLE notes (id int); CREATE SEQUENCE ids");
+    assert!(error(&mut a, "DROP ROLE reader").starts_with("2BP01"));
+    run(&mut a, "VACUUM");
+    let db = reopened(&db);
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut b, "PREPARE read_bills AS SELECT * FROM bills; SET ROLE reader");
+    assert_eq!(rows(&mut b, "EXECUTE read_bills"), "1");
+    for sql in [
+        "SELECT * FROM notes",
+        "WITH n AS (SELECT * FROM notes) SELECT * FROM n",
+        "SELECT (SELECT id FROM notes)",
+        "SELECT * FROM bills FOR KEY SHARE",
+        "WITH n AS (DELETE FROM bills RETURNING id) SELECT * FROM n",
+        "UPDATE bills SET id=2",
+        "SELECT nextval('ids')",
+        "CREATE ROLE unexpected",
+        "DROP TABLE bills",
+        "GRANT SELECT ON notes TO reader",
+    ] {
+        assert!(error(&mut b, sql).starts_with("42501"), "{sql}");
+    }
+    run(&mut a, "REVOKE SELECT ON bills FROM reader");
+    assert!(error(&mut b, "EXECUTE read_bills").starts_with("42501"));
+    run(&mut b, "RESET ROLE");
+    assert_eq!(rows(&mut b, "EXECUTE read_bills"), "1");
+    run(&mut a, "DROP ROLE reader");
+    let db = reopened(&db);
+    assert!(error(&mut db.connect(), "SET ROLE reader").starts_with("22023"));
+}

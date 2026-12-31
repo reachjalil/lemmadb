@@ -574,7 +574,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
         ("SELECT (a[1]).*", 14, "all fields of a value"),
         ("SELECT a OPERATOR(mine.=) b", 9, "OPERATOR"),
-        ("CREATE TABLE t (a int REFERENCES u DEFERRABLE)", 35, "DEFERRABLE"),
         ("CREATE TABLE t (a timetz(3))", 18, "the type timetz"),
         ("CREATE TABLE t (a time(3) with time zone)", 26, "a time with a time zone"),
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
@@ -1160,6 +1159,7 @@ impl Random {
             if_not_exists: name.is_some() && self.flag(),
             name,
             unique: self.flag(),
+            nulls_equal: false,
             table: self.table_name(),
             columns: self.some(1, Random::name),
         };

@@ -22,9 +22,7 @@ fn bucket(value: &Value) -> Value {
 impl Table {
     /// A decimal key keeps the comparison bytes of its columns together in one hidden column.
     pub(super) fn decimal_index(&self, index: &Index) -> bool {
-        index.key == IndexKey::Direct
-            && !index.unique
-            && index.columns.iter().any(|&at| self.columns[at].kind.each() == NUMERIC)
+        index.key == IndexKey::Direct && index.columns.iter().any(|&at| self.columns[at].kind.each() == NUMERIC)
     }
 
     pub(super) fn computed(&self) -> impl Iterator<Item = &Index> {
@@ -38,7 +36,7 @@ impl Table {
                 return (index.columns.clone(), index.unique);
             }
             next += 1;
-            (vec![next - 1], false)
+            (vec![next - 1], index.unique)
         })
     }
 
@@ -58,6 +56,15 @@ impl Table {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn parts_of(&self, index: &Index, row: &[Value]) -> Row {
+        index.parts().iter().map(|&at| self.columns[at].kind.bare(&row[at])).collect()
+    }
+
+    /// A foreign key supplies comparison values in index order, even if its columns have another scale.
+    pub(super) fn tree_key(&self, index: &Index, parts: Row) -> Row {
+        if self.decimal_index(index) { vec![index.decimal_key(&parts)] } else { parts }
     }
 
     pub(super) fn stored(&self, row: &[Value]) -> Row {
@@ -83,10 +90,7 @@ impl Table {
                     }
                 }
                 IndexKey::Hash => bucket(value),
-                IndexKey::Direct => {
-                    let parts = index.parts().iter().map(|&at| self.columns[at].kind.bare(&row[at])).collect::<Row>();
-                    encode_row(&parts).map_or(Value::Null, Value::Text)
-                }
+                IndexKey::Direct => index.decimal_key(&self.parts_of(index, row)),
             };
             row.push(key);
         }
@@ -101,6 +105,14 @@ impl Table {
 }
 
 impl Index {
+    fn decimal_key(&self, parts: &[Value]) -> Value {
+        // A SQL NULL exempts the row from uniqueness. A NULL inside an array is part of the value.
+        if self.unique && !self.nulls_equal && parts.iter().any(super::eval::is_null) {
+            return Value::Null;
+        }
+        encode_row(parts).map_or(Value::Null, Value::Text)
+    }
+
     fn parts(&self) -> &[usize] {
         &self.columns[..self.columns.len() - self.included]
     }

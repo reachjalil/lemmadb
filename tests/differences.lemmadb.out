@@ -10,15 +10,9 @@ SELECT n, n = 0 AS same FROM stored_float;
 (1 row)
 
 DROP TABLE stored_float;
--- A unique index still needs a fixed scale to treat 1.0 and 1.00 as the same key.
+-- A table for the catalog and transaction checks below.
 CREATE TABLE much (small int, exact numeric);
 INSERT INTO much VALUES (1, 1.0), (2, 1.00);
-CREATE INDEX much_exact ON much (exact);
-CREATE UNIQUE INDEX only_one ON much (exact);
-ERROR:  0A000: an index on column "exact", a numeric without a scale, is not supported by LemmaDB yet
-LINE 1: CREATE UNIQUE INDEX only_one ON much (exact);
-                                              ^
-HINT:  Say how many digits it can have, such as numeric(20, 6).
 -- The last second of all has a fraction, and PostgreSQL rounds it to a time that it can't read again.
 SELECT '294276-12-31 23:59:59.999999'::timestamp(0);
 ERROR:  22008: timestamp out of range

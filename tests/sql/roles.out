@@ -1,0 +1,143 @@
+-- A role can read a table only while its SELECT grant is in force.
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE TABLE report (id int PRIMARY KEY);
+INSERT INTO report VALUES (1);
+CREATE ROLE reader;
+CREATE ROLE reviewer WITH NOLOGIN;
+CREATE ROLE reader;
+ERROR:  42710: role "reader" already exists
+SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolinherit FROM pg_roles WHERE rolname IN ('reader', 'reviewer') ORDER BY rolname;
+ rolname  | rolcanlogin | rolsuper | rolcreatedb | rolinherit 
+----------+-------------+----------+-------------+------------
+ reader   | f           | f        | f           | t
+ reviewer | f           | f        | f           | t
+(2 rows)
+
+SELECT pg_get_userbyid(oid), oid::regrole FROM pg_roles WHERE rolname = 'reader';
+ pg_get_userbyid |  oid   
+-----------------+--------
+ reader          | reader
+(1 row)
+
+SELECT 'reader'::regrole, to_regrole('reader') IS NOT NULL;
+ regrole | ?column? 
+---------+----------
+ reader  | t
+(1 row)
+
+PREPARE report_query AS SELECT id FROM report;
+SET ROLE reader;
+SELECT current_user, session_user, current_role, user;
+ current_user | session_user | current_role |  user  
+--------------+--------------+--------------+--------
+ reader       | postgres     | reader       | reader
+(1 row)
+
+SHOW role;
+  role  
+--------
+ reader
+(1 row)
+
+SELECT * FROM report;
+ERROR:  42501: permission denied for table report
+EXECUTE report_query;
+ERROR:  42501: permission denied for table report
+RESET ROLE;
+GRANT SELECT ON TABLE report TO reader;
+SELECT has_table_privilege('reader', 'report', 'SELECT'), has_table_privilege('reader', 'report', 'UPDATE');
+ has_table_privilege | has_table_privilege 
+---------------------+---------------------
+ t                   | f
+(1 row)
+
+BEGIN;
+SET LOCAL ROLE reader;
+SELECT current_user, session_user;
+ current_user | session_user 
+--------------+--------------
+ reader       | postgres
+(1 row)
+
+EXECUTE report_query;
+ id 
+----
+  1
+(1 row)
+
+SAVEPOINT check_role;
+SET LOCAL ROLE reviewer;
+SELECT current_user;
+ current_user 
+--------------
+ reviewer
+(1 row)
+
+ROLLBACK TO check_role;
+SELECT current_user;
+ current_user 
+--------------
+ reader
+(1 row)
+
+COMMIT;
+SELECT current_user;
+ current_user 
+--------------
+ postgres
+(1 row)
+
+SET ROLE reader;
+INSERT INTO report VALUES (2);
+ERROR:  42501: permission denied for table report
+SELECT id FROM report FOR UPDATE;
+ERROR:  42501: permission denied for table report
+SELECT has_schema_privilege('public', 'CREATE'), has_schema_privilege('public', 'USAGE');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ f                    | t
+(1 row)
+
+SELECT * FROM report;
+ id 
+----
+  1
+(1 row)
+
+CREATE TABLE not_allowed (id int);
+ERROR:  42501: permission denied for schema public
+LINE 1: CREATE TABLE not_allowed (id int);
+                     ^
+RESET ROLE;
+BEGIN;
+REVOKE SELECT ON report FROM reader;
+ROLLBACK;
+SET ROLE reader;
+SELECT * FROM report;
+ id 
+----
+  1
+(1 row)
+
+RESET ROLE;
+REVOKE SELECT ON report FROM reader;
+SET ROLE reader;
+EXECUTE report_query;
+ERROR:  42501: permission denied for table report
+RESET ROLE;
+DEALLOCATE report_query;
+DROP ROLE reader, reviewer;
+SELECT count(*) FROM pg_roles WHERE rolname IN ('reader', 'reviewer');
+ count 
+-------
+     0
+(1 row)
+
+BEGIN;
+CREATE ROLE transient;
+ROLLBACK;
+SET ROLE transient;
+ERROR:  22023: role "transient" does not exist
+DROP ROLE IF EXISTS transient;
+NOTICE:  00000: role "transient" does not exist, skipping
+DROP TABLE report;

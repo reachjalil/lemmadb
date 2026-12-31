@@ -226,6 +226,31 @@ def updated_twice(server):
             writer.rows("ROLLBACK")
 
 
+def deferred_keys(server):
+    """Check the final committed rows across two sessions and a lost transaction."""
+    with closing(server.connect()) as a, closing(server.connect()) as b:
+        a.rows("CREATE ROLE report_reader NOLOGIN; CREATE TABLE prices(id numeric PRIMARY KEY); "
+               "CREATE TABLE lines(price numeric REFERENCES prices DEFERRABLE INITIALLY DEFERRED); "
+               "GRANT SELECT ON prices TO report_reader")
+        a.rows("BEGIN; INSERT INTO lines VALUES (1.00)")
+        b.rows("INSERT INTO prices VALUES (1.0)")
+        yield "late parent", result(a.ask("COMMIT")[0])
+        b.rows("SET ROLE report_reader; PREPARE read_prices AS SELECT id FROM prices")
+        yield "granted", result(b.ask("EXECUTE read_prices")[0])
+        a.rows("REVOKE SELECT ON prices FROM report_reader")
+        yield "revoked", result(b.ask("EXECUTE read_prices")[0])
+        b.rows("RESET ROLE")
+        a.rows("BEGIN; DELETE FROM prices")
+        yield "referenced at commit", result(a.ask("COMMIT")[0])
+        b.rows("BEGIN; INSERT INTO lines VALUES (3.00); INSERT INTO prices VALUES (4.0)")
+        server.kill()
+    server.start()
+    with closing(server.connect()) as fresh:
+        for sql in ("SELECT * FROM lines", "SELECT * FROM prices", "INSERT INTO prices VALUES (1.000)",
+                    "INSERT INTO lines VALUES (3)", "SET ROLE report_reader", "SELECT id FROM prices"):
+            yield ("deferred after restart", sql), result(fresh.ask(sql)[0])
+
+
 def recover(server):
     workers, rounds = 4, 12
     start = Barrier(workers)
@@ -307,6 +332,7 @@ def check(server):
         results.update(related(server))
         results.update(changed_rows(server))
         results.update(updated_twice(server))
+        results.update(deferred_keys(server))
         recover(server)
         lost_reply(server)
         print(f"{server.name} recovered 48 concurrent commits and a later write. The transfer was atomic.")

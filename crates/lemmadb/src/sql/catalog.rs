@@ -77,6 +77,7 @@ pub struct Table {
     /// By name, which is the order in which PostgreSQL checks them
     pub checks: Vec<Check>,
     pub foreign: Vec<ForeignKey>,
+    pub readers: Vec<String>,
     pub triggers: Vec<(super::triggers::Trigger, bool)>,
     /// In the engine's order
     pub indexes: Vec<Index>,
@@ -136,8 +137,22 @@ pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Row)> {
 /// Older readers refuse a decimal index before they can use its hidden column as an ordinary key.
 pub(super) const DECIMAL_INDEX: &str = "decimal-index";
 
+pub(super) const DECIMAL_UNIQUE: &str = "decimal-unique";
+
+impl Table {
+    pub(super) fn index_kind(&self, index: &Index) -> &'static str {
+        if !self.decimal_index(index) {
+            "index"
+        } else if index.unique {
+            DECIMAL_UNIQUE
+        } else {
+            DECIMAL_INDEX
+        }
+    }
+}
+
 pub(super) fn is_index(row: &[Value]) -> bool {
-    matches!(text_at(row, 0), "index" | DECIMAL_INDEX)
+    matches!(text_at(row, 0), "index" | DECIMAL_INDEX | DECIMAL_UNIQUE)
 }
 
 /// The order of rows of the catalog: by table, and there its own first
@@ -147,7 +162,7 @@ fn in_order((_, one): &(u64, Row), (_, other): &(u64, Row)) -> Ordering {
             text_at(row, 2),
             match text_at(row, 0) {
                 "table" => 0,
-                "index" | DECIMAL_INDEX => 1,
+                "index" | DECIMAL_INDEX | DECIMAL_UNIQUE => 1,
                 _ => 2,
             },
             number_at(row, 3),
@@ -226,7 +241,13 @@ impl Kept {
     /// All tables, sequences and views that this transaction sees, the oldest first
     pub fn list(&mut self, db: &Db, xid: u64) -> Arc<Listing> {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
-        rows.retain(|(_, row)| !matches!(text_at(row, 0), "enum" | "function" | "domain"));
+        let roles = rows
+            .iter()
+            .filter(|(_, row)| text_at(row, 0) == "role")
+            .filter_map(|(_, row)| super::roles::definition(row).ok())
+            .map(|name| name.text)
+            .collect();
+        rows.retain(|(_, row)| !matches!(text_at(row, 0), "enum" | "function" | "domain" | "role"));
         rows.sort_unstable_by(in_order);
         let (mut tables, mut unread) = (Vec::new(), None);
         for rows in rows.chunk_by(|(_, one), (_, other)| text_at(one, 2) == text_at(other, 2)) {
@@ -236,7 +257,7 @@ impl Kept {
             }
         }
         tables.sort_unstable_by_key(|table| table.number);
-        Arc::new(Listing::new(tables, unread))
+        Arc::new(Listing::new(tables, unread).with_roles(roles))
     }
 
     /// The table that these rows of the catalog define, its own first
@@ -254,6 +275,10 @@ impl Kept {
         self.tables.insert(key, table.clone());
         Ok(table)
     }
+}
+
+fn deferred_marker(name: &str) -> String {
+    format!("{:64}{name}", "deferred-key:")
 }
 
 fn index_on(column: &str, unique: &str) -> String {
@@ -309,8 +334,21 @@ impl Table {
         let mut bound = None;
         let mut indexes = Vec::new();
         let mut triggers = Vec::new();
+        let mut readers = Vec::new();
+        let mut deferred = false;
         for (_, row) in &rows[1..] {
             if text_at(row, 0) == "domain-column" {
+                continue;
+            }
+            if text_at(row, 0) == "deferred-key" {
+                if deferred || text_at(row, 1) != deferred_marker(name) {
+                    return Err(wrong());
+                }
+                deferred = true;
+                continue;
+            }
+            if text_at(row, 0) == "reader" {
+                readers.push(super::roles::reader(row)?);
                 continue;
             }
             if text_at(row, 0) == "range-child" {
@@ -335,8 +373,8 @@ impl Table {
             }
             let index = text_at(row, 1);
             let key = create.keys.iter().find(|key| key.name.text == index);
-            let (columns, unique, descending, included, key_kind) = match (key, statement(row)?) {
-                (Some(key), None) => (key.columns.clone(), true, false, 0, IndexKey::Direct),
+            let (columns, unique, descending, included, key_kind, nulls_equal) = match (key, statement(row)?) {
+                (Some(key), None) => (key.columns.clone(), true, false, 0, IndexKey::Direct, key.nulls_equal),
                 (None, Some(Statement::CreateIndex(mut made))) if made.table.text == name => {
                     let count = made.include.len();
                     made.columns.extend(made.include);
@@ -346,7 +384,7 @@ impl Table {
                         IndexKey::Hash => IndexKey::Hash,
                         IndexKey::Partial(column, op, n) => IndexKey::Partial(place(&column).ok_or_else(wrong)?, op, n),
                     };
-                    (made.columns, made.unique, made.descending, count, key)
+                    (made.columns, made.unique, made.descending, count, key, made.nulls_equal)
                 }
                 _ => return Err(wrong()),
             };
@@ -354,7 +392,6 @@ impl Table {
             let (is_key, primary) = (key.is_some(), key.is_some_and(|key| key.primary));
             let (name, number) = (index.to_string(), number_at(row, 3));
             let exclusion = key.is_some_and(|key| key.exclusion);
-            let nulls_equal = key.is_some_and(|key| key.nulls_equal);
             indexes.push(Index {
                 key: key_kind,
                 name,
@@ -374,6 +411,9 @@ impl Table {
         }
         let mut checks = create.checks;
         checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
+        if deferred != create.foreign.iter().any(|k| k.initially_deferred.is_some()) {
+            return Err(wrong());
+        }
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
         triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
         Ok(Table {
@@ -384,6 +424,7 @@ impl Table {
             columns,
             checks,
             foreign: create.foreign,
+            readers,
             indexes,
             triggers,
             ..Table::default()
@@ -454,6 +495,7 @@ impl Table {
                     include,
                     descending: index.descending,
                     unique: index.unique,
+                    nulls_equal: index.nulls_equal,
                     name,
                     if_not_exists: false,
                     table,
@@ -461,7 +503,7 @@ impl Table {
                 };
                 Some(Statement::CreateIndex(index).to_string())
             };
-            let kind = if self.decimal_index(index) { DECIMAL_INDEX } else { "index" };
+            let kind = self.index_kind(index);
             entries.push(entry(kind, &index.name, &self.name, at, text));
         }
         for (at, column) in self.columns.iter().enumerate() {
@@ -469,6 +511,11 @@ impl Table {
                 entries.push(super::domains::binding(&self.name, at, name, column.kind));
             }
         }
+        if self.foreign.iter().any(|key| key.initially_deferred.is_some()) {
+            // A reader that cannot parse the child definition must never delete the parent.
+            entries.push(entry("deferred-key", &deferred_marker(&self.name), &self.name, 0, None));
+        }
+        entries.extend(self.readers.iter().map(|role| super::roles::permission(&self.name, role)));
         entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
         if let Some((at, bounds)) = &self.bound {
             let key = format!("{:64}{}", "range-child:", self.name);

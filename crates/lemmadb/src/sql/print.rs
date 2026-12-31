@@ -98,6 +98,10 @@ impl Display for Statement {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match self {
             Statement::Begin(words, modes) => write!(out, "{words}{}{}", when(!modes.is_empty(), " "), list(modes)),
+            Statement::SetConstraints(names, deferred) => {
+                let names = if names.is_empty() { "ALL".into() } else { list(names) };
+                write!(out, "SET CONSTRAINTS {names} {}", if *deferred { "DEFERRED" } else { "IMMEDIATE" })
+            }
             Statement::SetModes(modes, is_session) => {
                 write!(out, "SET {}TRANSACTION {}", when(*is_session, "SESSION CHARACTERISTICS AS "), list(modes))
             }
@@ -106,6 +110,11 @@ impl Display for Statement {
             Statement::Savepoint(name) => write!(out, "SAVEPOINT {name}"),
             Statement::RollbackTo(name) => write!(out, "ROLLBACK TO SAVEPOINT {name}"),
             Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
+            Statement::CreateRole(name) => write!(out, "CREATE ROLE {name} NOLOGIN"),
+            Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
+            Statement::ReadGrant(table, role, true) => write!(out, "GRANT SELECT ON TABLE {table} TO {role}"),
+            Statement::ReadGrant(table, role, false) => write!(out, "REVOKE SELECT ON TABLE {table} FROM {role}"),
+            Statement::PublicUsage => out.write_str("GRANT USAGE ON SCHEMA public TO PUBLIC"),
             Statement::CreateTable(create) => create.fmt(out),
             Statement::CreatePartition(name, skip, bounds) => write!(
                 out,
@@ -361,6 +370,9 @@ impl Display for ForeignKey {
                 out.write_str(&tuple(&self.delete_columns))?;
             }
         }
+        if let Some(deferred) = self.initially_deferred {
+            out.write_str(if deferred { " DEFERRABLE INITIALLY DEFERRED" } else { " DEFERRABLE" })?;
+        }
         Ok(())
     }
 }
@@ -413,6 +425,14 @@ impl Display for Action {
             Action::Rename(new) => write!(out, "RENAME TO {new}"),
             Action::Count(options) => out.write_str(told(options).trim_start()),
             Action::RenameColumn(name, new) => write!(out, "RENAME COLUMN {name} TO {new}"),
+            Action::AlterConstraint(name, timing) => {
+                let words = match timing {
+                    None => "NOT DEFERRABLE",
+                    Some(false) => "DEFERRABLE",
+                    Some(true) => "DEFERRABLE INITIALLY DEFERRED",
+                };
+                write!(out, "ALTER CONSTRAINT {name} {words}")
+            }
             Action::RenameConstraint(name, new) => write!(out, "RENAME CONSTRAINT {name} TO {new}"),
         }
     }
@@ -497,6 +517,9 @@ impl Display for CreateIndex {
         }
         if !self.include.is_empty() {
             write!(out, " INCLUDE ({})", list(&self.include))?;
+        }
+        if self.nulls_equal {
+            out.write_str(" NULLS NOT DISTINCT")?;
         }
         Ok(())
     }

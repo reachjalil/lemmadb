@@ -841,3 +841,99 @@ DROP TABLE amounts;
 CREATE TABLE exact (a numeric, b int);
 CREATE INDEX ON exact (b, a);
 DROP TABLE exact;
+CREATE TABLE decimal_parent (a numeric PRIMARY KEY, label text);
+INSERT INTO decimal_parent VALUES (1.0, 'first'), (2.00, 'second');
+INSERT INTO decimal_parent VALUES (1.00, 'duplicate');
+ERROR:  23505: duplicate key value violates unique constraint "decimal_parent_pkey"
+DETAIL:  Key (a)=(1.00) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  decimal_parent
+CONSTRAINT NAME:  decimal_parent_pkey
+UPDATE decimal_parent SET a = 1.000 WHERE a = 2;
+ERROR:  23505: duplicate key value violates unique constraint "decimal_parent_pkey"
+DETAIL:  Key (a)=(1.000) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  decimal_parent
+CONSTRAINT NAME:  decimal_parent_pkey
+INSERT INTO decimal_parent VALUES (1.00, 'updated') ON CONFLICT (a) DO UPDATE SET label = excluded.label;
+SELECT * FROM decimal_parent ORDER BY a;
+  a   |  label  
+------+---------
+  1.0 | updated
+ 2.00 | second
+(2 rows)
+
+CREATE TABLE decimal_child (a numeric REFERENCES decimal_parent(a) ON DELETE CASCADE);
+INSERT INTO decimal_child VALUES (1.000), (2);
+INSERT INTO decimal_child VALUES (3);
+ERROR:  23503: insert or update on table "decimal_child" violates foreign key constraint "decimal_child_a_fkey"
+DETAIL:  Key (a)=(3) is not present in table "decimal_parent".
+SCHEMA NAME:  public
+TABLE NAME:  decimal_child
+CONSTRAINT NAME:  decimal_child_a_fkey
+DELETE FROM decimal_parent WHERE a = 1;
+SELECT * FROM decimal_child;
+ a 
+---
+ 2
+(1 row)
+
+DROP TABLE decimal_child, decimal_parent;
+CREATE TABLE price (item int, amount decimal, parts numeric[], UNIQUE (item, amount));
+INSERT INTO price VALUES (1, 1.0, '{1.0,NULL}'), (2, 1.00, '{1.00,NULL}');
+INSERT INTO price VALUES (1, 1.00, NULL);
+ERROR:  23505: duplicate key value violates unique constraint "price_item_amount_key"
+DETAIL:  Key (item, amount)=(1, 1.00) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  price
+CONSTRAINT NAME:  price_item_amount_key
+CREATE UNIQUE INDEX amounts_unique ON price (amount);
+ERROR:  23505: could not create unique index "amounts_unique"
+DETAIL:  Key (amount)=(1.0) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  price
+CONSTRAINT NAME:  amounts_unique
+CREATE UNIQUE INDEX parts_unique ON price (parts);
+ERROR:  23505: could not create unique index "parts_unique"
+DETAIL:  Key (parts)=({1.0,NULL}) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  price
+CONSTRAINT NAME:  parts_unique
+DELETE FROM price WHERE item = 2;
+CREATE UNIQUE INDEX parts_unique ON price (parts);
+INSERT INTO price VALUES (3, 2, '{1,NULL}');
+ERROR:  23505: duplicate key value violates unique constraint "parts_unique"
+DETAIL:  Key (parts)=({1,NULL}) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  price
+CONSTRAINT NAME:  parts_unique
+INSERT INTO price VALUES (3, 2, '[0:1]={1,NULL}');
+INSERT INTO price VALUES (3, NULL, NULL), (3, NULL, NULL);
+CREATE UNIQUE INDEX amounts_unique ON price (amount) NULLS NOT DISTINCT;
+ERROR:  23505: could not create unique index "amounts_unique"
+DETAIL:  Key (amount)=(null) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  price
+CONSTRAINT NAME:  amounts_unique
+SELECT * FROM price ORDER BY item, amount;
+ item | amount |     parts      
+------+--------+----------------
+    1 |    1.0 | {1.0,NULL}
+    3 |      2 | [0:1]={1,NULL}
+    3 |        | 
+    3 |        | 
+(4 rows)
+
+DROP TABLE price;
+CREATE TABLE fixed_price (n numeric(8,2) PRIMARY KEY);
+CREATE TABLE open_price (n numeric REFERENCES fixed_price ON UPDATE CASCADE);
+INSERT INTO fixed_price VALUES (1);
+INSERT INTO open_price VALUES (1.0);
+UPDATE fixed_price SET n = 2;
+SELECT * FROM open_price;
+  n   
+------
+ 2.00
+(1 row)
+
+DROP TABLE open_price, fixed_price;

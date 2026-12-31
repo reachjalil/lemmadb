@@ -73,6 +73,7 @@ pub struct Transaction {
     pub made: Vec<usize>,
     /// Child rows this transaction changed, which a separate look at committed rows cannot see.
     pub own_children: HashSet<(usize, u64)>,
+    pub(super) constraints: super::foreign::Constraints,
     pub new_labels: HashSet<(u64, String)>,
     pub new_enums: HashSet<u64>,
     /// The counters that it has moved to a new table, each with the one before. That one moves along.
@@ -103,6 +104,7 @@ impl Transaction {
             size: 0,
             made,
             own_children: HashSet::new(),
+            constraints: Default::default(),
             new_labels: HashSet::new(),
             new_enums: HashSet::new(),
             moved,
@@ -119,7 +121,7 @@ impl Transaction {
     /// Whether the next statement of the session needs this one. READ COMMITTED looks at everything anew for each
     /// statement, so after one that only reads a new transaction does as well.
     pub fn is_needed(&self) -> bool {
-        self.repeatable || self.claims || self.written > 0
+        self.repeatable || self.claims || self.written > 0 || self.constraints.has_modes()
     }
 
     /// Begins one in the engine.
@@ -365,7 +367,7 @@ impl Table {
         self.indexes
             .iter()
             .filter(|index| index.unique)
-            .all(|index| index.columns.iter().all(|&at| lemmadb_core::lemma_row::compare(&old[at], &new[at]) == 1))
+            .all(|index| index.columns.iter().all(|&at| self.columns[at].kind.compare(&old[at], &new[at]) == 1))
     }
 }
 
@@ -375,16 +377,17 @@ fn null_key(index: &Index, row: &[Value]) -> bool {
 
 /// The rows of a unique index that have the key of this row, other than the row itself
 fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: Option<u64>) -> Option<(u64, Row)> {
-    let key: Row = index.columns.iter().map(|column| copy_value(&row[*column])).collect();
+    let key = table.parts_of(index, row);
     if null_key(index, row) {
         return db.scan(xid, table.number)?.into_iter().find(|(id, other)| {
             if Some(*id) == own {
                 return false;
             }
-            let candidate: Row = index.columns.iter().map(|at| copy_value(&other[*at])).collect();
+            let candidate = table.parts_of(index, other);
             compare_rows(&candidate, &key) == 1
         });
     }
+    let key = table.tree_key(index, key);
     let rows = db.index_scan(xid, table.number, index.number, &key).filter(|_| index.unique)?;
     rows.into_iter().find(|(id, _)| Some(*id) != own)
 }
@@ -802,6 +805,14 @@ impl<'a> Work<'a> {
 
     pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
         self.check_temp_target(statement)?;
+        if self.context.settings.borrow().selected_role().is_some() {
+            if let Some(name) = statement.target() {
+                return Err(super::roles::denied(&name.text));
+            }
+            if matches!(statement, Statement::CreateTableAs(_) | Statement::Lock(..) | Statement::Vacuum(_)) {
+                return Err(Error::new("42501", "permission denied for schema public"));
+            }
+        }
         let writes = statement.target().is_some() || matches!(statement, Statement::CreateTableAs(_));
         self.is_refused |= writes && self.context.settings.borrow().read_only;
         Ok(match statement {
@@ -1323,6 +1334,15 @@ impl<'a> Work<'a> {
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }
+            Ready::Other(Statement::CreateRole(name)) => self.create_role(name),
+            Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
+            Ready::Other(Statement::ReadGrant(name, role, grant)) => self.grant_read(name, role, *grant),
+            // USAGE on the only application schema already belongs to every role.
+            Ready::Other(Statement::PublicUsage) => self.tagged("GRANT"),
+            Ready::Other(Statement::Set(name, Some(values), local)) if name.text.eq_ignore_ascii_case("role") => {
+                self.select_role(&super::settings::joined(&name.text, values)?, *local)
+            }
+            Ready::Other(Statement::SetConstraints(names, deferred)) => self.set_constraints(names, *deferred),
             Ready::Other(Statement::CreateTemp(create)) => self.create_temp(create),
             Ready::Other(Statement::AttachPartition(name, bounds)) => self.attach_partition(name, bounds),
             Ready::Other(Statement::CreatePartition(name, skip, bounds)) => self.create_partition(name, *skip, bounds),
@@ -1946,7 +1966,7 @@ impl<'a> Work<'a> {
         let (db, readers) = (self.turn.view(), self.turn.readers());
         let is_new = |index: &&Index| {
             old.is_none_or(|(_, old)| {
-                let key = |row: &Row| index.columns.iter().map(|at| copy_value(&row[*at])).collect::<Row>();
+                let key = |row: &Row| table.parts_of(index, row);
                 compare_rows(&key(old), &key(row)) != 1
             })
         };

@@ -1094,10 +1094,19 @@
       "tests": ["crates/lemmadb/tests/sql.rs", "crates/lemmadb/tests/missing.rs"]
     },
     {
+      "id": "sql-deferred-roles",
+      "area": "sql",
+      "label": "tested",
+      "says": "Foreign keys can wait for commit. A session can select a local NOLOGIN role and read tables with SELECT grants.",
+      "means": "PostgreSQL 19 comparisons cover SET CONSTRAINTS, rollback to a savepoint, rejected commits, role changes, grants and revocation. Trusted logins can regain full access with RESET ROLE.",
+      "theorems": [],
+      "tests": ["tests/sql/foreign_keys.sql", "tests/sql/roles.sql", "tests/session_recovery.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+    },
+    {
       "id": "sql-schemas",
       "area": "sql",
       "label": "missing",
-      "says": "There are no deferrable foreign keys, statement triggers, functions with subqueries, schemas besides public, users or permissions.",
+      "says": "Statement triggers, functions with subqueries, schemas besides public, CREATE USER and table UPDATE grants are missing.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
@@ -1181,7 +1190,7 @@
       "area": "sql",
       "label": "tested",
       "says": "Arithmetic with numeric gives every digit that PostgreSQL 18 gives, and as many of them.",
-      "means": "For the numbers in the tests and random ones, with + - * / and %, rounding, sums, means, roots, powers, exp and logarithms. Separate PostgreSQL 19 cases cover binary, octal and hexadecimal integer input. Nonunique equality indexes on numeric and numeric arrays compare values without their display scale. Unique keys still require a declared scale.",
+      "means": "For the numbers in the tests and random ones, with + - * / and %, rounding, sums, means, roots, powers, exp and logarithms. Separate PostgreSQL 19 cases cover binary, octal and hexadecimal integer input. Primary keys and unique and nonunique equality indexes compare numeric and numeric arrays without their display scale. Rows retain that scale.",
       "theorems": [],
       "tests": ["tests/sql/numeric.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
     },

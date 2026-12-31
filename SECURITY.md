@@ -33,7 +33,9 @@ vulnerability**, or write to hello@lemmadb.com. Say what you did, what happened,
 
 What doesn't count, because it is known:
 
-- There are no roles, permissions or encryption.
+- Every accepted login has full database access. A session can use a local `NOLOGIN` role to limit
+  reads and can return to its original privileges with `RESET ROLE`. Only give trusted users a login.
+  Connections still lack encryption.
 - Whoever can write to a database's folder can change what is in it. The checksums find accidents, and not
   somebody who computes new ones.
 - A large query can use up the memory. It can also take long, and everybody else waits until it has ended. There is no
