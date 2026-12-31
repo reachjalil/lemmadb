@@ -736,3 +736,30 @@ ERROR:  42704: constraint "missing" of relation "tree" does not exist
 ALTER TABLE tree ALTER CONSTRAINT tree_pkey DEFERRABLE;
 ERROR:  42809: constraint "tree_pkey" of relation "tree" is not a foreign key constraint
 DROP TABLE tree;
+-- A pending row check must survive until it fires or rolls back.
+CREATE TABLE parent_record (id int PRIMARY KEY);
+CREATE TABLE detail_record (p int REFERENCES parent_record DEFERRABLE INITIALLY DEFERRED);
+BEGIN;
+INSERT INTO detail_record VALUES (9);
+SAVEPOINT s;
+TRUNCATE detail_record;
+ERROR:  55006: cannot TRUNCATE "detail_record" because it has pending trigger events
+ROLLBACK TO s;
+DROP TABLE detail_record;
+ERROR:  55006: cannot DROP TABLE "detail_record" because it has pending trigger events
+ROLLBACK TO s;
+CREATE INDEX detail_p ON detail_record (p);
+ERROR:  55006: cannot CREATE INDEX "detail_record" because it has pending trigger events
+ROLLBACK TO s;
+ALTER TABLE parent_record ADD COLUMN label text;
+INSERT INTO parent_record VALUES (9, 'nine');
+SET CONSTRAINTS ALL IMMEDIATE;
+CREATE INDEX detail_p ON detail_record (p);
+COMMIT;
+SELECT * FROM detail_record;
+ p 
+---
+ 9
+(1 row)
+
+DROP TABLE detail_record, parent_record;

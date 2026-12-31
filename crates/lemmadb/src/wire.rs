@@ -295,10 +295,11 @@ impl Client {
             self.authenticate(&hello.user, passwords)?;
         }
         let sql = hello.connect(connect, &self.input.get_ref().stream, place.number as i32)?;
+        self.authenticated(&hello);
         sql.check_login()?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
-        self.welcome(&hello, sql.settings(), listed.key);
+        self.welcome(sql.settings(), listed.key);
         Ok(Some((sql, listed)))
     }
 
@@ -362,7 +363,7 @@ impl Client {
         }
     }
 
-    fn welcome(&mut self, hello: &Hello, settings: &Settings, key: (i32, i32)) {
+    fn authenticated(&mut self, hello: &Hello) {
         let out = &mut self.out;
         if hello.version > NEWEST || !hello.unknown.is_empty() {
             // NegotiateProtocolVersion
@@ -374,6 +375,10 @@ impl Client {
         }
         // AuthenticationOk
         message(out, b'R', |out| put_int32(out, 0));
+    }
+
+    fn welcome(&mut self, settings: &Settings, key: (i32, i32)) {
+        let out = &mut self.out;
         put_settings(out, settings, None);
         // What the client sends to cancel a statement
         message(out, b'K', |out| {

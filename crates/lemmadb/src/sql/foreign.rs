@@ -385,9 +385,13 @@ impl Constraints {
         self.events.push(Arc::new(Pending { child: child.clone(), key: key.clone(), event }));
     }
 
-    pub fn check_change(&self, table: &Table) -> Result<(), Error> {
-        if self.events.iter().any(|e| e.child.number == table.number || e.key.parent.text == table.name) {
-            let msg = format!("cannot ALTER TABLE \"{}\" because it has pending trigger events", table.name);
+    pub fn check_change(&self, name: &str, operation: &str) -> Result<(), Error> {
+        // Child events re-read the parent by name. Parent events also need the old parent key.
+        let pending = |e: &Arc<Pending>| {
+            e.child.name == name || matches!(e.event, Event::Parent(..)) && e.key.parent.text == name
+        };
+        if self.events.iter().any(pending) {
+            let msg = format!("cannot {operation} \"{name}\" because it has pending trigger events");
             return Err(Error::new("55006", msg));
         }
         Ok(())

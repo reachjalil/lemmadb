@@ -280,3 +280,23 @@ ROLLBACK;
 ALTER TABLE tree ALTER CONSTRAINT missing DEFERRABLE;
 ALTER TABLE tree ALTER CONSTRAINT tree_pkey DEFERRABLE;
 DROP TABLE tree;
+
+-- A pending row check must survive until it fires or rolls back.
+CREATE TABLE parent_record (id int PRIMARY KEY);
+CREATE TABLE detail_record (p int REFERENCES parent_record DEFERRABLE INITIALLY DEFERRED);
+BEGIN;
+INSERT INTO detail_record VALUES (9);
+SAVEPOINT s;
+TRUNCATE detail_record;
+ROLLBACK TO s;
+DROP TABLE detail_record;
+ROLLBACK TO s;
+CREATE INDEX detail_p ON detail_record (p);
+ROLLBACK TO s;
+ALTER TABLE parent_record ADD COLUMN label text;
+INSERT INTO parent_record VALUES (9, 'nine');
+SET CONSTRAINTS ALL IMMEDIATE;
+CREATE INDEX detail_p ON detail_record (p);
+COMMIT;
+SELECT * FROM detail_record;
+DROP TABLE detail_record, parent_record;

@@ -479,7 +479,12 @@ impl Work<'_> {
             if entries.iter().any(|(_, row)| text_at(row, 1) == name) {
                 let table = self.kept().read(&entries)?;
                 self.check_snapshot(&table)?;
-                self.transaction.constraints.check_change(&table)?;
+                let operation = match mode {
+                    Mode::Build => "CREATE INDEX",
+                    Mode::Reindex => "REINDEX",
+                    _ => "ALTER TABLE",
+                };
+                self.transaction.constraints.check_change(&table.name, operation)?;
                 return Ok(Some((table, entries)));
             }
             // After a wait the name can belong to something else, but a snapshot goes on showing who had it.
@@ -1052,6 +1057,7 @@ impl Work<'_> {
                 self.check_unlinked(name)?;
                 sequences.push(name.to_string());
             } else {
+                self.transaction.constraints.check_change(name, "DROP TABLE")?;
                 self.transaction.made.push(number_at(&rows[0].1, 3));
                 rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
                 sequences.extend(self.close_owned(name, None)?);
@@ -1097,6 +1103,7 @@ impl Work<'_> {
                 let other = Error::new("42809", format!("\"{name}\" is not a table"));
                 return Err(if self.sort(name).is_some() { other } else { no_relation(&own.shown()) });
             }
+            self.transaction.constraints.check_change(name, "TRUNCATE")?;
             let old = self.kept().read(&entries)?;
             let mut draft = Draft::of(&old);
             self.make(&mut draft.table)?;
