@@ -1134,8 +1134,18 @@ impl Display for Window {
         clauses += &clause_of("PARTITION BY", &self.partition);
         clauses += &clause_of("ORDER BY", &self.order);
         if let Some(frame) = &self.frame {
-            let mode = if frame.rows { "ROWS" } else { "RANGE" };
+            let mode = match frame.mode {
+                FrameMode::Rows => "ROWS",
+                FrameMode::Range => "RANGE",
+                FrameMode::Groups => "GROUPS",
+            };
             clauses += &format!(" {mode} BETWEEN {} AND {}", frame.start, frame.end);
+            clauses += match frame.exclude {
+                Exclude::Current => " EXCLUDE CURRENT ROW",
+                Exclude::Ties => " EXCLUDE TIES",
+                Exclude::Group => " EXCLUDE GROUP",
+                Exclude::NoOthers => "",
+            };
         }
         write!(out, "({})", clauses.trim_start())
     }

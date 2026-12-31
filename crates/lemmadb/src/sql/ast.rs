@@ -1126,9 +1126,25 @@ impl PartialEq for Window {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame<T> {
-    pub rows: bool,
+    pub mode: FrameMode,
+    pub exclude: Exclude,
     pub start: Bound<T>,
     pub end: Bound<T>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FrameMode {
+    Rows,
+    Range,
+    Groups,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Exclude {
+    NoOthers,
+    Current,
+    Group,
+    Ties,
 }
 
 #[derive(Clone, Debug, PartialEq)]

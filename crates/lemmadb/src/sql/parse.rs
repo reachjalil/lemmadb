@@ -2867,18 +2867,21 @@ impl Parser<'_> {
         };
         let partition = if self.begins("partition by")? { self.list(Self::expr)? } else { Vec::new() };
         let order = if self.begins("order by")? { self.list(Self::order)? } else { Vec::new() };
-        self.without("groups")?;
-        let frame = if self.is("rows|range") { Some(Box::new(self.frame()?)) } else { None };
+        let frame = if self.is("rows|range|groups") { Some(Box::new(self.frame()?)) } else { None };
         self.without("exclude")?;
         self.expect(")")?;
         Ok(Window { at, base, direct: false, partition, order, frame })
     }
 
     fn frame(&mut self) -> Parsed<Frame<Expr>> {
-        let rows = self.eat("rows");
-        if !rows {
+        let mode = if self.eat("rows") {
+            FrameMode::Rows
+        } else if self.eat("groups") {
+            FrameMode::Groups
+        } else {
             self.expect("range")?;
-        }
+            FrameMode::Range
+        };
         let between = self.eat("between");
         let at = self.at();
         let start = self.bound()?;
@@ -2887,7 +2890,17 @@ impl Parser<'_> {
         }
         let end_at = if between { self.at() } else { at };
         let end = if between { self.bound()? } else { Bound::Current };
-        let frame = Frame { rows, start, end };
+        let exclude = if !self.eat("exclude") || self.eat("no others") {
+            Exclude::NoOthers
+        } else if self.eat("current row") {
+            Exclude::Current
+        } else if self.eat("group") {
+            Exclude::Group
+        } else {
+            self.expect("ties")?;
+            Exclude::Ties
+        };
+        let frame = Frame { mode, exclude, start, end };
         super::window::check_bounds(&frame, at, end_at, between)?;
         Ok(frame)
     }

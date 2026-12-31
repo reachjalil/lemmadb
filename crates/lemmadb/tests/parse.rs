@@ -602,7 +602,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
-        ("SELECT sum(a) OVER (ORDER BY b GROUPS CURRENT ROW)", 31, "GROUPS"),
         ("UPDATE t SET a[1] = 1", 14, "an entry of an array as a column"),
         ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
         ("SELECT (a[1]).*", 14, "all fields of a value"),
@@ -1307,5 +1306,19 @@ fn row_locks_print_as_the_same_query() {
                 assert_eq!(one(&printed), statement);
             }
         }
+    }
+}
+
+#[test]
+fn window_groups_and_exclusions_round_trip() {
+    for clause in [
+        "GROUPS CURRENT ROW",
+        "ROWS CURRENT ROW EXCLUDE TIES",
+        "RANGE CURRENT ROW EXCLUDE GROUP",
+        "GROUPS BETWEEN 2 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW",
+        "GROUPS UNBOUNDED PRECEDING EXCLUDE NO OTHERS",
+    ] {
+        let statement = one(&format!("SELECT sum(a) OVER (ORDER BY b {clause}) FROM t"));
+        assert_eq!(one(&statement.to_string()), statement);
     }
 }

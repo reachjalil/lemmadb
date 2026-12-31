@@ -1,6 +1,6 @@
 //! Window functions see the rows left by HAVING, before DISTINCT and LIMIT.
 
-use super::ast::{Bound, Call, Expr, Frame, Name, Window};
+use super::ast::{Bound, Call, Exclude, Expr, Frame, FrameMode, Name, Window};
 use super::bind::{Aggregate, Binder, ORDERING, Total, Typed, check_compared, no_function};
 use super::eval::{Exp, Op, is_null, is_random, is_true, size};
 use super::run::{Row, Work};
@@ -79,7 +79,9 @@ impl Binder<'_, '_> {
             Err("window functions") if self.place.is_empty() => {
                 return Err(Error::new("42P20", "window function calls cannot be nested").at(at));
             }
-            Err("window definitions") if matches!(self.place, "" | "window ROWS" | "window RANGE") => {
+            Err("window definitions")
+                if matches!(self.place, "" | "window ROWS" | "window RANGE" | "window GROUPS") =>
+            {
                 "window definitions"
             }
             _ => self.place,
@@ -233,9 +235,12 @@ impl Binder<'_, '_> {
         }
         if let Some(frame) = &spec.frame {
             let order = &def.keys[def.partition..];
-            let offset = |binder: &mut Self, expr: &Expr| binder.offset(expr, frame.rows, order, spec.at);
+            if frame.mode == FrameMode::Groups && order.is_empty() {
+                return Err(Error::new("42P20", "GROUPS mode requires an ORDER BY clause").at(spec.at));
+            }
+            let offset = |binder: &mut Self, expr: &Expr| binder.offset(expr, frame.mode, order, spec.at);
             let bound = frame.map(|expr| offset(self, expr))?;
-            if !frame.rows && frame.has_offset() {
+            if frame.mode == FrameMode::Range && frame.has_offset() {
                 let key = &mut def.keys[def.partition];
                 if key.kind == Type::Date {
                     key.exp = Exp::Call(Op::Cast(Type::Date, TIMESTAMP, false), vec![key.exp.clone()]);
@@ -253,11 +258,15 @@ impl Binder<'_, '_> {
         Ok(Key { exp: it.exp, kind: it.kind, down, nulls_first })
     }
 
-    fn offset(&mut self, expr: &Expr, rows: bool, order: &[Key], at: usize) -> Result<Exp, Error> {
+    fn offset(&mut self, expr: &Expr, mode: FrameMode, order: &[Key], at: usize) -> Result<Exp, Error> {
         let outside = self.place;
-        self.place = if rows { "window ROWS" } else { "window RANGE" };
-        let result = if rows {
-            self.count(expr, "ROWS")
+        self.place = match mode {
+            FrameMode::Rows => "window ROWS",
+            FrameMode::Groups => "window GROUPS",
+            FrameMode::Range => "window RANGE",
+        };
+        let result = if mode != FrameMode::Range {
+            self.count(expr, if mode == FrameMode::Rows { "ROWS" } else { "GROUPS" })
         } else if let [key] = order {
             self.range_offset(expr, key.kind)
         } else {
@@ -421,15 +430,34 @@ impl Function {
                 end += 1;
             }
             let (partition, tail) = rest.split_at_mut(end);
+            let mut groups = Vec::new();
+            if frames.iter().flatten().any(|frame| frame.mode == FrameMode::Groups && frame.has_offset()) {
+                work.makes((partition.len() + 1) * size_of::<usize>())?;
+                groups.reserve_exact(partition.len() + 1);
+                groups.push(0);
+                for i in 1..partition.len() {
+                    work.limits.check()?;
+                    if self.compare(&partition[i - 1], &partition[i]).is_ne() {
+                        groups.push(i);
+                    }
+                }
+                groups.push(partition.len());
+            }
             for (window, frame) in ordered.iter().zip(&frames) {
-                window.fill(partition, frame.as_ref(), work)?;
+                window.fill(partition, frame.as_ref(), &groups, work)?;
             }
             rest = tail;
         }
         Ok(members.into_iter().map(|member| member.row).collect())
     }
 
-    fn fill(&self, rows: &mut [Member], bounds: Option<&Frame<Value>>, work: &Work) -> Result<(), Error> {
+    fn fill(
+        &self,
+        rows: &mut [Member],
+        bounds: Option<&Frame<Value>>,
+        groups: &[usize],
+        work: &Work,
+    ) -> Result<(), Error> {
         let mut running = Running::default();
         let (mut first, mut dense, mut tiles) = (0, 0, None);
         while first < rows.len() {
@@ -443,8 +471,12 @@ impl Function {
             for i in first..end {
                 work.limits.check()?;
                 let frame = match bounds {
-                    Some(bounds) => self.spec.frame_for(bounds, rows, first..end, i, work)?,
-                    None => 0..end,
+                    Some(bounds) => {
+                        let span =
+                            self.spec.frame_for(bounds, rows, first..end, i, (dense as usize - 1, groups), work)?;
+                        portions(span, first..end, i, bounds.exclude)
+                    }
+                    None => [0..end, 0..0, 0..0],
                 };
                 let value = match self.what {
                     What::Number => Value::Int(i as i64 + 1),
@@ -506,29 +538,28 @@ impl Function {
         }
     }
 
-    fn in_frame(&self, rows: &[Member], i: usize, frame: std::ops::Range<usize>, work: &Work) -> Result<Value, Error> {
-        let index = match self.what {
-            What::First => frame.start,
-            What::Last => frame.end.saturating_sub(1),
-            What::Nth => {
-                let Value::Int(n) = self.args[1].eval(&rows[i].row, work)? else { return Ok(Value::Null) };
-                if n <= 0 {
-                    return Err(Error::new("22016", "argument of nth_value must be greater than zero"));
-                }
-                frame.start + n as usize - 1
+    fn in_frame(&self, rows: &[Member], i: usize, frame: Portions, work: &Work) -> Result<Value, Error> {
+        let n = if self.what == What::Nth {
+            let Value::Int(n) = self.args[1].eval(&rows[i].row, work)? else { return Ok(Value::Null) };
+            if n <= 0 {
+                return Err(Error::new("22016", "argument of nth_value must be greater than zero"));
             }
-            _ => unreachable!(),
+            n as usize
+        } else {
+            1
         };
+        let mut indices = frame.into_iter().flatten();
+        let last = self.what == What::Last;
         if self.ignore_nulls {
-            let found = if self.what == What::Last {
-                self.non_null(rows, frame.rev(), 1, work)?
+            let found = if last {
+                self.non_null(rows, indices.rev(), n, work)?
             } else {
-                let n = index - frame.start + 1;
-                self.non_null(rows, frame, n, work)?
+                self.non_null(rows, indices, n, work)?
             };
             return Ok(found.unwrap_or(Value::Null));
         }
-        if frame.contains(&index) { self.args[0].eval(&rows[index].row, work) } else { Ok(Value::Null) }
+        let index = if last { indices.next_back() } else { indices.nth(n - 1) };
+        index.map_or(Ok(Value::Null), |index| self.args[0].eval(&rows[index].row, work))
     }
 
     fn tile(&self, rows: &[Member], i: usize, tiles: &mut Option<(usize, usize)>, work: &Work) -> Result<Value, Error> {
@@ -552,10 +583,28 @@ impl Function {
     }
 }
 
+/// EXCLUDE TIES can leave three pieces: earlier groups, the current row and later groups.
+type Portions = [Range<usize>; 3];
+
+fn portions(span: Range<usize>, peers: Range<usize>, i: usize, exclude: Exclude) -> Portions {
+    let omit = match exclude {
+        Exclude::NoOthers => return [span, 0..0, 0..0],
+        Exclude::Current => i..i + 1,
+        Exclude::Ties | Exclude::Group => peers,
+    };
+    if omit.end <= span.start || omit.start >= span.end {
+        return [span, 0..0, 0..0];
+    }
+    let keep = if exclude == Exclude::Ties && span.contains(&i) { i..i + 1 } else { 0..0 };
+    // A running sum that excludes the current row can still extend its previous result.
+    let tail = if omit.end < span.end { omit.end..span.end } else { 0..0 };
+    [span.start..span.start.max(omit.start), keep, tail]
+}
+
 /// Tied rows share a result. As the frame grows, only new rows need their arguments evaluated.
 #[derive(Default)]
 struct Running {
-    frame: Range<usize>,
+    frame: Portions,
     result: Option<Value>,
     inputs: Vec<Row>,
     count: u64,
@@ -568,7 +617,7 @@ impl Running {
         total: &Aggregate,
         filter: Option<&Exp>,
         rows: &[Member],
-        frame: Range<usize>,
+        frame: Portions,
         work: &Work,
     ) -> Result<Value, Error> {
         if frame == self.frame
@@ -576,10 +625,17 @@ impl Running {
         {
             return Ok(copy_value(result));
         }
-        if frame.start != self.frame.start || frame.end < self.frame.end {
-            *self = Self { frame: frame.start..frame.start, ..Self::default() };
+        let mut added = frame.clone();
+        if frame[0].start == self.frame[0].start
+            && frame[0].end >= self.frame[0].end
+            && frame[1..] == self.frame[1..]
+            && frame[1..].iter().all(Range::is_empty)
+        {
+            added[0].start = self.frame[0].end;
+        } else {
+            *self = Self::default();
         }
-        for member in &rows[self.frame.end..frame.end] {
+        for member in added.into_iter().flat_map(|range| &rows[range]) {
             work.limits.check()?;
             if let Some(condition) = filter
                 && !is_true(&condition.eval(&member.row, work)?)
@@ -687,7 +743,12 @@ impl<T> Frame<T> {
     }
 
     fn map<U>(&self, mut convert: impl FnMut(&T) -> Result<U, Error>) -> Result<Frame<U>, Error> {
-        Ok(Frame { rows: self.rows, start: self.start.map(&mut convert)?, end: self.end.map(convert)? })
+        Ok(Frame {
+            mode: self.mode,
+            exclude: self.exclude,
+            start: self.start.map(&mut convert)?,
+            end: self.end.map(convert)?,
+        })
     }
 }
 
@@ -699,14 +760,14 @@ impl Definition {
             if is_null(&value) {
                 return Err(Error::new("22004", format!("frame {side} offset must not be null")));
             }
-            if frame.rows && matches!(value,Value::Int(n) if n < 0) {
+            if frame.mode != FrameMode::Range && matches!(value,Value::Int(n) if n < 0) {
                 return Err(Error::new("22013", format!("frame {side} offset must not be negative")));
             }
             Ok(value)
         };
         let start = frame.start.map(|exp| offset(exp, "starting"))?;
         let end = frame.end.map(|exp| offset(exp, "ending"))?;
-        Ok(Some(Frame { rows: frame.rows, start, end }))
+        Ok(Some(Frame { mode: frame.mode, exclude: frame.exclude, start, end }))
     }
 
     fn frame_for(
@@ -715,20 +776,28 @@ impl Definition {
         rows: &[Member],
         peers: Range<usize>,
         i: usize,
+        (group, groups): (usize, &[usize]),
         work: &Work,
     ) -> Result<Range<usize>, Error> {
         let position = |bound: &Bound<Value>, end: bool| {
-            let here = i + usize::from(end);
+            let here = if frame.mode == FrameMode::Groups { group } else { i } + usize::from(end);
+            let boundary = |at: usize| {
+                if frame.mode == FrameMode::Groups {
+                    groups.get(at).copied().unwrap_or(rows.len())
+                } else {
+                    at.min(rows.len())
+                }
+            };
             match bound {
                 Bound::Preceding(None) => Ok(0),
                 Bound::Following(None) => Ok(rows.len()),
-                Bound::Current if frame.rows => Ok(here),
+                Bound::Current if frame.mode == FrameMode::Rows => Ok(here),
                 Bound::Current => Ok(if end { peers.end } else { peers.start }),
-                Bound::Preceding(Some(Value::Int(n))) if frame.rows => {
-                    Ok(here.saturating_sub(usize::try_from(*n).unwrap_or(usize::MAX)))
+                Bound::Preceding(Some(Value::Int(n))) if frame.mode != FrameMode::Range => {
+                    Ok(boundary(here.saturating_sub(usize::try_from(*n).unwrap_or(usize::MAX))))
                 }
-                Bound::Following(Some(Value::Int(n))) if frame.rows => {
-                    Ok(here.saturating_add(usize::try_from(*n).unwrap_or(usize::MAX)).min(rows.len()))
+                Bound::Following(Some(Value::Int(n))) if frame.mode != FrameMode::Range => {
+                    Ok(boundary(here.saturating_add(usize::try_from(*n).unwrap_or(usize::MAX))))
                 }
                 _ => self.range_position(rows, i, bound, end, work),
             }

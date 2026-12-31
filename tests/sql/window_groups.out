@@ -1,0 +1,163 @@
+CREATE TABLE readings(id int PRIMARY KEY, site text, k int, v int);
+INSERT INTO readings VALUES (1,'a',1,2),(2,'a',1,5),(3,'a',3,NULL),(4,'a',7,9),(5,'a',7,8),(6,'a',NULL,6),(7,'b',1,4),(8,'b',2,8);
+SELECT id, count(*) OVER w, sum(v) OVER w, min(v) OVER w, max(v) OVER w
+FROM readings WINDOW w AS (PARTITION BY site ORDER BY k GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id;
+ id | count | sum | min | max 
+----+-------+-----+-----+-----
+  1 |     3 |   7 |   2 |   5
+  2 |     3 |   7 |   2 |   5
+  3 |     5 |  24 |   2 |   9
+  4 |     4 |  23 |   6 |   9
+  5 |     4 |  23 |   6 |   9
+  6 |     3 |  23 |   6 |   9
+  7 |     2 |  12 |   4 |   8
+  8 |     2 |  12 |   4 |   8
+(8 rows)
+
+SELECT id, sum(v) OVER (w GROUPS 1 PRECEDING), count(*) OVER (w GROUPS BETWEEN 2 PRECEDING AND 1 PRECEDING),
+       sum(v) OVER (w GROUPS BETWEEN 1 FOLLOWING AND 2 FOLLOWING),
+       count(*) OVER (w GROUPS BETWEEN 2 FOLLOWING AND 1 FOLLOWING)
+FROM readings WINDOW w AS (PARTITION BY site ORDER BY k DESC NULLS LAST) ORDER BY id;
+ id | sum | count | sum | count 
+----+-----+-------+-----+-------
+  1 |   7 |     3 |   6 |     0
+  2 |   7 |     3 |   6 |     0
+  3 |  17 |     2 |  13 |     0
+  4 |  17 |     0 |   7 |     0
+  5 |  17 |     0 |   7 |     0
+  6 |  13 |     3 |     |     0
+  7 |  12 |     1 |     |     0
+  8 |   8 |     0 |   4 |     0
+(8 rows)
+
+SELECT id, sum(v) OVER (w GROUPS CURRENT ROW EXCLUDE CURRENT ROW),
+       sum(v) OVER (w GROUPS CURRENT ROW EXCLUDE TIES),
+       count(*) OVER (w GROUPS CURRENT ROW EXCLUDE GROUP),
+       sum(v) OVER (w GROUPS CURRENT ROW EXCLUDE NO OTHERS)
+FROM readings WINDOW w AS (PARTITION BY site ORDER BY k) ORDER BY id;
+ id | sum | sum | count | sum 
+----+-----+-----+-------+-----
+  1 |   5 |   2 |     0 |   7
+  2 |   2 |   5 |     0 |   7
+  3 |     |     |     0 |    
+  4 |   8 |   9 |     0 |  17
+  5 |   9 |   8 |     0 |  17
+  6 |     |   6 |     0 |   6
+  7 |     |   4 |     0 |   4
+  8 |     |   8 |     0 |   8
+(8 rows)
+
+SELECT id, sum(v) FILTER (WHERE v>3) OVER (w RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES),
+       count(*) OVER (w RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE GROUP),
+       sum(v) OVER (w RANGE 2 PRECEDING EXCLUDE CURRENT ROW)
+FROM readings WINDOW w AS (PARTITION BY site ORDER BY k) ORDER BY id;
+ id | sum | count | sum 
+----+-----+-------+-----
+  1 |  23 |     4 |   5
+  2 |  28 |     4 |   2
+  3 |  28 |     3 |   7
+  4 |  20 |     1 |   8
+  5 |  19 |     1 |   9
+  6 |  28 |     0 |    
+  7 |  12 |     1 |    
+  8 |  12 |     0 |   4
+(8 rows)
+
+SELECT id, first_value(v) OVER w, last_value(v) OVER w, nth_value(v,2) OVER w,
+       first_value(v) IGNORE NULLS OVER w, last_value(v) IGNORE NULLS OVER w,
+       nth_value(v,2) IGNORE NULLS OVER w, lag(v) OVER w, lead(v) OVER w
+FROM readings WINDOW w AS (PARTITION BY site ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY id;
+ id | first_value | last_value | nth_value | first_value | last_value | nth_value | lag | lead 
+----+-------------+------------+-----------+-------------+------------+-----------+-----+------
+  1 |           5 |            |           |           5 |          5 |           |     |    5
+  2 |           2 |          9 |           |           2 |          9 |         9 |   2 |     
+  3 |           5 |          8 |         9 |           5 |          8 |         9 |   5 |    9
+  4 |             |          6 |         8 |           8 |          6 |         6 |     |    8
+  5 |           9 |          6 |         6 |           9 |          6 |         6 |   9 |    6
+  6 |           8 |          8 |           |           8 |          8 |           |   8 |     
+  7 |           8 |          8 |           |           8 |          8 |           |     |    8
+  8 |           4 |          4 |           |           4 |          4 |           |   4 |     
+(8 rows)
+
+SELECT id, count(*) OVER (PARTITION BY site ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP),
+       sum(v) OVER (PARTITION BY site ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES),
+       count(*) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING EXCLUDE CURRENT ROW)
+FROM readings ORDER BY id;
+ id | count | sum | count 
+----+-------+-----+-------
+  1 |     0 |   2 |     0
+  2 |     0 |   5 |     1
+  3 |     0 |     |     2
+  4 |     0 |   9 |     2
+  5 |     0 |   8 |     2
+  6 |     0 |   6 |     2
+  7 |     0 |   4 |     2
+  8 |     0 |   8 |     2
+(8 rows)
+
+SELECT id, count(*) OVER (ORDER BY site,k GROUPS BETWEEN 9223372036854775807 PRECEDING AND 9223372036854775807 FOLLOWING),
+       first_value(k) OVER w, last_value(k) OVER w, nth_value(k,2) OVER w
+FROM readings WINDOW w AS (ORDER BY site,k GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE GROUP) ORDER BY id;
+ id | count | first_value | last_value | nth_value 
+----+-------+-------------+------------+-----------
+  1 |     8 |           3 |          3 |          
+  2 |     8 |           3 |          3 |          
+  3 |     8 |           1 |          7 |         1
+  4 |     8 |           3 |            |          
+  5 |     8 |           3 |            |          
+  6 |     8 |           7 |          1 |         7
+  7 |     8 |             |          2 |         2
+  8 |     8 |           1 |          1 |          
+(8 rows)
+
+SELECT id, array_agg(v) OVER (ORDER BY id GROUPS BETWEEN 1 PRECEDING AND 2 FOLLOWING EXCLUDE CURRENT ROW)
+FROM readings ORDER BY id;
+ id | array_agg  
+----+------------
+  1 | {5,NULL}
+  2 | {2,NULL,9}
+  3 | {5,9,8}
+  4 | {NULL,8,6}
+  5 | {9,6,4}
+  6 | {8,4,8}
+  7 | {6,8}
+  8 | {4}
+(8 rows)
+
+SELECT sum(v) OVER (GROUPS CURRENT ROW) FROM readings;
+ERROR:  42P20: GROUPS mode requires an ORDER BY clause
+LINE 1: SELECT sum(v) OVER (GROUPS CURRENT ROW) FROM readings;
+                           ^
+SELECT sum(v) OVER (ORDER BY k GROUPS k PRECEDING) FROM readings;
+ERROR:  42P10: argument of GROUPS must not contain variables
+LINE 1: SELECT sum(v) OVER (ORDER BY k GROUPS k PRECEDING) FROM read...
+                                              ^
+SELECT sum(v) OVER (ORDER BY k GROUPS -1 PRECEDING) FROM readings;
+ERROR:  22013: frame starting offset must not be negative
+SELECT sum(v) OVER (ORDER BY k GROUPS BETWEEN CURRENT ROW AND NULL FOLLOWING) FROM readings;
+ERROR:  22004: frame ending offset must not be null
+SELECT sum(v) OVER (ORDER BY k GROUPS BETWEEN CURRENT ROW AND -1 FOLLOWING) FROM readings;
+ERROR:  22013: frame ending offset must not be negative
+SELECT sum(v) OVER (ORDER BY k GROUPS true PRECEDING) FROM readings;
+ERROR:  42804: argument of GROUPS must be type bigint, not type boolean
+LINE 1: SELECT sum(v) OVER (ORDER BY k GROUPS true PRECEDING) FROM r...
+                                              ^
+SELECT id, row_number() OVER (ORDER BY id GROUPS CURRENT ROW),
+       rank() OVER (ORDER BY k ROWS CURRENT ROW EXCLUDE TIES),
+       sum(v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW),
+       sum(v) OVER (ORDER BY k GROUPS UNBOUNDED PRECEDING EXCLUDE GROUP)
+FROM readings ORDER BY id;
+ id | row_number | rank | sum | sum 
+----+------------+------+-----+-----
+  1 |          1 |    1 |     |    
+  2 |          2 |    1 |   2 |    
+  3 |          3 |    5 |   7 |  19
+  4 |          4 |    6 |   7 |  19
+  5 |          5 |    6 |  16 |  19
+  6 |          6 |    8 |  24 |  36
+  7 |          7 |    1 |  30 |    
+  8 |          8 |    4 |  34 |  11
+(8 rows)
+
+DROP TABLE readings;
