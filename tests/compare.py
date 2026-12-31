@@ -16,6 +16,7 @@ import difflib
 import re
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from servers import ENVIRONMENT, LemmaDB, Postgres, lemmadb_program, postgres_program
@@ -46,10 +47,13 @@ def out_file(script, name):
 
 
 def record(psql, folder, scripts):
-    with Postgres(folder) as server:
+    with Postgres(folder) as shared:
         for script in scripts:
-            server.connect().rows("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-            out_file(script, server.name).write_text(printed(psql, server, script))
+            # A concurrent refresh can leave pg_temp schemas after the session closes.
+            # Inspect the initial set of schemas in a fresh cluster.
+            with (Postgres(folder) if script.stem == "information_schema" else nullcontext(shared)) as server:
+                server.connect().rows("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+                out_file(script, server.name).write_text(printed(psql, server, script))
             print(f"wrote {out_file(script, server.name).relative_to(HERE)}")
 
 
