@@ -600,15 +600,17 @@ impl Connection {
                     Statement::Truncate(..)
                         | Statement::AlterTable(..)
                         | Statement::CreateIndex(..)
-                        | Statement::Drop(ast::Drop { what: "table" | "sequence" | "view", .. })
+                        | Statement::CreateTable(..)
+                        | Statement::CreateSequence(..)
+                        | Statement::CreateView(..)
+                        | Statement::SchemaGrant(..)
+                        | Statement::AlterSchemaOwner(..)
+                        | Statement::Drop(ast::Drop { what: "table" | "sequence" | "view" | "schema" | "index", .. })
                         | Statement::TableGrant(..)
                         | Statement::Membership(..)
                         | Statement::AlterRole(_, None, None, Some(_))
                 )
             {
-                if let Statement::CreateTable(create) = statement {
-                    return Err(Error::new("42501", "permission denied for schema public").at(create.name.at));
-                }
                 return Err(Error::new("42501", format!("permission denied for {what}")));
             }
             self.settings.check_writes(&what)?;

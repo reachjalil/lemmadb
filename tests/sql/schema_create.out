@@ -1,0 +1,115 @@
+CREATE ROLE writer;
+CREATE ROLE editors;
+CREATE ROLE outsider;
+GRANT editors TO writer;
+CREATE SCHEMA docs;
+CREATE TABLE docs.old_doc(id int);
+GRANT USAGE ON SCHEMA docs TO editors;
+SET ROLE writer;
+SET search_path=docs,public;
+CREATE TABLE denied(id int);
+ERROR:  42501: permission denied for schema docs
+LINE 1: CREATE TABLE denied(id int);
+                     ^
+CREATE SEQUENCE denied;
+ERROR:  42501: permission denied for schema docs
+RESET ROLE;
+GRANT CREATE ON SCHEMA docs TO editors;
+SET ROLE writer;
+SELECT has_schema_privilege('docs','CREATE'),has_schema_privilege('docs','USAGE');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ t                    | t
+(1 row)
+
+CREATE TABLE draft(id int PRIMARY KEY,n text);
+INSERT INTO draft VALUES(1,'one');
+CREATE TABLE copy AS SELECT * FROM draft;
+CREATE INDEX by_name ON draft(n);
+CREATE SEQUENCE numbers;
+SELECT nextval('numbers');
+ nextval 
+---------
+       1
+(1 row)
+
+CREATE VIEW current_draft AS SELECT n FROM draft;
+SELECT * FROM current_draft;
+  n  
+-----
+ one
+(1 row)
+
+SELECT * FROM old_doc;
+ERROR:  42501: permission denied for table old_doc
+GRANT SELECT ON draft TO outsider;
+RESET ROLE;
+SELECT tablename,tableowner FROM pg_tables WHERE schemaname='docs' ORDER BY 1;
+ tablename | tableowner 
+-----------+------------
+ copy      | writer
+ draft     | writer
+ old_doc   | postgres
+(3 rows)
+
+REVOKE CREATE ON SCHEMA docs FROM editors;
+SET ROLE writer;
+CREATE INDEX blocked ON draft(id);
+ERROR:  42501: permission denied for schema docs
+CREATE TABLE another(id int);
+ERROR:  42501: permission denied for schema docs
+LINE 1: CREATE TABLE another(id int);
+                     ^
+UPDATE draft SET n='two' RETURNING *;
+ id |  n  
+----+-----
+  1 | two
+(1 row)
+
+RESET ROLE;
+BEGIN;
+GRANT ALL PRIVILEGES ON SCHEMA docs TO outsider;
+SET LOCAL ROLE outsider;
+SELECT has_schema_privilege('docs','CREATE'),has_schema_privilege('docs','USAGE');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ t                    | t
+(1 row)
+
+CREATE TABLE scratch(id int);
+SELECT * FROM docs.draft;
+ id |  n  
+----+-----
+  1 | two
+(1 row)
+
+ROLLBACK;
+SELECT has_schema_privilege('outsider','docs','CREATE'),has_schema_privilege('outsider','docs','USAGE');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ f                    | f
+(1 row)
+
+GRANT CREATE,USAGE ON SCHEMA docs TO outsider;
+SET ROLE outsider;
+SELECT * FROM docs.draft;
+ id |  n  
+----+-----
+  1 | two
+(1 row)
+
+CREATE TABLE scratch(id int);
+DROP TABLE scratch;
+RESET ROLE;
+REVOKE ALL ON SCHEMA docs FROM outsider;
+SET ROLE writer;
+DROP TABLE copy;
+DROP VIEW current_draft;
+DROP SEQUENCE numbers;
+DROP TABLE draft;
+RESET ROLE;
+DROP TABLE docs.old_doc;
+REVOKE USAGE ON SCHEMA docs FROM editors;
+DROP SCHEMA docs;
+RESET search_path;
+DROP ROLE writer,editors,outsider;

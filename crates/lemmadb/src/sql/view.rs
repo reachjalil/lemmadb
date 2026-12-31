@@ -324,6 +324,7 @@ impl Work<'_> {
                 return Err(Error { hint: None, ..is_not(&create.name.text, "view", "") });
             }
             Some((old, entries)) => {
+                self.require_owner(&old)?;
                 check_columns(&self.only_named(|work| work.open(&old))?.columns, &columns)?;
                 view.owner.clone_from(&old.owner);
                 view.number = old.number;
@@ -331,6 +332,7 @@ impl Work<'_> {
             }
             None => {
                 self.is_there(&create.name, false)?;
+                view.owner = self.creator();
                 self.make(&mut view)?;
                 Vec::new()
             }

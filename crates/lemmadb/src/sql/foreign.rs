@@ -122,7 +122,7 @@ impl Work<'_> {
             let kind = if table.temporary() { "temporary" } else { "permanent" };
             return Err(Error::new("42P16", format!("constraints on {kind} tables may reference only {kind} tables")));
         }
-        if parent.temporary() && !temp_self {
+        if !temp_self && parent.name != table.name {
             self.require(parent, "REFERENCES")?;
         }
         if parent.name != name || parent.view.is_some() || parent.sequence.is_some() {

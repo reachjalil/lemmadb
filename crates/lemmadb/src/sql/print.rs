@@ -142,9 +142,14 @@ impl Display for Statement {
                 out.write_str(when(password.is_some(), " PASSWORD NULL"))
             }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
-            Statement::SchemaUsage(schemas, roles, grant) => {
+            Statement::SchemaGrant(schemas, roles, rights, grant) => {
+                let right = match rights {
+                    SchemaRights::Usage => "USAGE",
+                    SchemaRights::Create => "CREATE",
+                    SchemaRights::All => "ALL",
+                };
                 let (verb, to) = if *grant { ("GRANT", "TO") } else { ("REVOKE", "FROM") };
-                write!(out, "{verb} USAGE ON SCHEMA {} {to} {}", list(schemas), list(roles))
+                write!(out, "{verb} {right} ON SCHEMA {} {to} {}", list(schemas), list(roles))
             }
             Statement::TableGrant(tables, roles, rights, sequence, by, action) => {
                 let (verb, to, option, cascade) = match action {
@@ -316,8 +321,17 @@ impl Display for Statement {
             ),
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::Drop(drop) => drop.fmt(out),
-            Statement::CreateSchema(name, lenient) => {
-                write!(out, "CREATE SCHEMA {}{name}", when(*lenient, "IF NOT EXISTS "))
+            Statement::CreateSchema(name, lenient, owner) => {
+                write!(
+                    out,
+                    "CREATE SCHEMA {}{name}{}",
+                    when(*lenient, "IF NOT EXISTS "),
+                    clause("AUTHORIZATION", owner)
+                )
+            }
+            Statement::AlterSchemaOwner(name, owner) => {
+                let target = owner.as_ref().map_or_else(|| "CURRENT_USER".to_string(), Name::to_string);
+                write!(out, "ALTER SCHEMA {name} OWNER TO {target}")
             }
             Statement::CreateExtension(lenient) => {
                 write!(out, "CREATE EXTENSION {}plpgsql", when(*lenient, "IF NOT EXISTS "))

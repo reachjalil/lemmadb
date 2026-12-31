@@ -76,6 +76,13 @@ pub enum OnCommit {
     Drop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SchemaRights {
+    Usage,
+    Create,
+    All,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
     /// With the words that it begins with, `BEGIN` or `START TRANSACTION`, which are its answer too. What it doesn't say
@@ -87,7 +94,7 @@ pub enum Statement {
     CreateRole(Name, bool, bool, Option<Password>),
     AlterRole(Name, Option<bool>, Option<bool>, Option<Password>),
     DropRoles(Vec<Name>, bool),
-    SchemaUsage(Vec<Name>, Vec<Name>, bool),
+    SchemaGrant(Vec<Name>, Vec<Name>, SchemaRights, bool),
     TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, Grantor, GrantAction),
     Membership(Vec<Name>, Vec<Name>, MembershipOptions, Grantor, bool),
     PublicUsage,
@@ -117,7 +124,8 @@ pub enum Statement {
     AlterTable(AlterTable),
     Drop(Drop),
     /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
-    CreateSchema(Name, bool),
+    CreateSchema(Name, bool, Option<Name>),
+    AlterSchemaOwner(Name, Option<Name>),
     /// `CREATE EXTENSION plpgsql`, with IF NOT EXISTS if the flag is set
     CreateExtension(bool),
     /// Whether to restart identity columns and cascade to referencing tables
@@ -198,13 +206,13 @@ impl Statement {
             Statement::DropRoles(..) => ("DROP", "role"),
             Statement::TableGrant(.., GrantAction::Revoke { .. })
             | Statement::Membership(.., false)
-            | Statement::SchemaUsage(.., false) => {
+            | Statement::SchemaGrant(.., false) => {
                 return Some("REVOKE".into());
             }
             Statement::TableGrant(..)
             | Statement::Membership(..)
             | Statement::PublicUsage
-            | Statement::SchemaUsage(.., true) => {
+            | Statement::SchemaGrant(.., true) => {
                 return Some("GRANT".into());
             }
             Statement::Reindex(_) => return Some("REINDEX".into()),
@@ -225,6 +233,7 @@ impl Statement {
             Statement::Refresh(_) => ("REFRESH", "materialized view"),
             Statement::CreateView(_) => ("CREATE", "view"),
             Statement::CreateSchema(..) => ("CREATE", "schema"),
+            Statement::AlterSchemaOwner(..) => ("ALTER", "schema"),
             Statement::AlterTable(alter) => ("ALTER", alter.what),
             Statement::Drop(drop) => ("DROP", drop.what),
             Statement::Truncate(..) => ("TRUNCATE", "table"),

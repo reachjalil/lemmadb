@@ -57,10 +57,14 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut memberships = Vec::new();
     let mut links = Vec::new();
     for (_, row) in rows {
-        if text_at(&row, 0) == "schema-usage" {
+        if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner") {
             let schema = Name::new(&text_at(&row, 2)[64..], 0);
             let role = Name::new(text_at(&row, 4), 0);
-            memberships.push(format!("GRANT USAGE ON SCHEMA {schema} TO {role}"));
+            memberships.push(match text_at(&row, 0) {
+                "schema-owner" => format!("ALTER SCHEMA {schema} OWNER TO {role}"),
+                "schema-create" => format!("GRANT CREATE ON SCHEMA {schema} TO {role}"),
+                _ => format!("GRANT USAGE ON SCHEMA {schema} TO {role}"),
+            });
         } else if text_at(&row, 0) == "namespace" {
             objects.push(format!("CREATE SCHEMA {}", Name::new(text_at(&row, 4), 0)));
         } else if text_at(&row, 0) == "role-password" {

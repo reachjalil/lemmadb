@@ -112,14 +112,17 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             }
             continue;
         }
-        if text_at(row, 0) == "schema-usage" {
+        if matches!(text_at(row, 0), "schema-usage" | "schema-create" | "schema-owner") {
+            let kind = text_at(row, 0);
             let invalid = || misfit("invalid schema privilege");
             let schema = text_at(row, 2).get(64..).ok_or_else(invalid)?;
             let role = text_at(row, 4);
-            if name != super::schema::usage_key(schema, role)
+            if name != super::schema::metadata_key(kind, schema, role)
                 || text_at(row, 2) != super::schema::key(schema)
-                || super::catalog::row_named(db, xid, text_at(row, 2)).is_none()
-                || role != "public" && super::roles::find(db, xid, role).is_none()
+                || (schema != "public" || kind != "schema-create")
+                    && super::catalog::row_named(db, xid, text_at(row, 2)).is_none()
+                || (role != "public" || kind == "schema-owner") && super::roles::find(db, xid, role).is_none()
+                || number_at(row, 3) != 0
             {
                 return Err(invalid());
             }
@@ -214,6 +217,8 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "role-password"
                         | "namespace"
                         | "schema-usage"
+                        | "schema-create"
+                        | "schema-owner"
                 )
             })
             .count(),

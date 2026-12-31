@@ -398,13 +398,18 @@ impl Work<'_> {
                 continue;
             };
             for (entry_id, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
-                if text_at(&row, 0) == "schema-usage" && text_at(&row, 4) == role {
+                if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner")
+                    && text_at(&row, 4) == role
+                {
                     let schema = &text_at(&row, 2)[64..];
                     return Err(Error::new(
                         "2BP01",
                         format!("role \"{role}\" cannot be dropped because some objects depend on it"),
                     )
-                    .detail(format!("privileges for schema {schema}")));
+                    .detail(format!(
+                        "{} schema {schema}",
+                        if text_at(&row, 0) == "schema-owner" { "owner of" } else { "privileges for" }
+                    )));
                 }
                 if text_at(&row, 0) == "relation-owner" && text_at(&row, 4) == role {
                     let name = text_at(&row, 2);

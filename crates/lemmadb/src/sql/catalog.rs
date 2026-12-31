@@ -246,6 +246,11 @@ impl Kept {
     /// All tables, sequences and views that this transaction sees, the oldest first
     pub fn list(&mut self, db: &Db, xid: u64) -> Arc<Listing> {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
+        let owners = rows
+            .iter()
+            .filter(|(_, row)| text_at(row, 0) == "schema-owner")
+            .map(|(_, row)| (text_at(row, 2)[64..].to_string(), text_at(row, 4).to_string()))
+            .collect();
         let namespaces = rows
             .iter()
             .filter(|(_, row)| text_at(row, 0) == "namespace")
@@ -277,6 +282,8 @@ impl Kept {
                     | "role-password"
                     | "namespace"
                     | "schema-usage"
+                    | "schema-create"
+                    | "schema-owner"
             )
         });
         rows.sort_unstable_by(in_order);
@@ -288,7 +295,7 @@ impl Kept {
             }
         }
         tables.sort_unstable_by_key(|table| table.number);
-        Arc::new(Listing::new(tables, unread).with_roles(roles, memberships).with_namespaces(namespaces))
+        Arc::new(Listing::new(tables, unread).with_roles(roles, memberships).with_namespaces(namespaces, owners))
     }
 
     /// The table that these rows of the catalog define, its own first

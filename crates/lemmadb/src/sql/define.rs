@@ -700,9 +700,10 @@ impl Work<'_> {
                 return Err(Error::unsupported(format!("DROP SCHEMA {}", name.text)).at(name.at));
             }
             if let Some((id, _)) = row_named(self.turn.view(), self.transaction.xid, &super::schema::key(&name.text)) {
+                self.require_schema_owner(&name.text)?;
                 self.drop_everything(&name.text, drop.cascades)?;
                 for (entry, row) in rows_of(self.turn.view(), self.transaction.xid, &super::schema::key(&name.text)) {
-                    if text_at(&row, 0) == "schema-usage" {
+                    if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner") {
                         self.drop_entry(entry)?;
                     }
                 }
@@ -716,6 +717,7 @@ impl Work<'_> {
             self.skipped(Error { code: "00000", ..none });
         }
         if drop.names.iter().any(|name| name.text == "public") {
+            self.require_schema_owner("public")?;
             self.drop_everything("public", drop.cascades)?;
         }
         self.tagged("DROP SCHEMA")
@@ -824,7 +826,12 @@ impl Work<'_> {
     }
 
     pub fn create_table(&mut self, create: &CreateTable) -> Result<Answer, Error> {
-        let create = &CreateTable { name: self.for_create(&create.name)?, ..create.clone() };
+        let create = &CreateTable {
+            name: self
+                .for_create(&create.name)
+                .map_err(|e| if e.code == "42501" { e.at(create.name.at) } else { e })?,
+            ..create.clone()
+        };
         if create.name.text.contains(super::schema::SEP) && create.range.is_some() {
             return Err(Error::unsupported("partitioned tables in user schemas"));
         }
@@ -873,6 +880,9 @@ impl Work<'_> {
         check_width(create.columns.len())?;
         let (name, columns) = (create.name.text.clone(), create.columns.clone());
         let mut table = Table { name, columns, ..Table::default() };
+        if !temporary {
+            table.owner = self.creator();
+        }
         if temporary {
             table.number = usize::MAX;
         }
@@ -1024,8 +1034,8 @@ impl Work<'_> {
                 .ok_or_else(|| no_relation(&create.table.shown()))?
         };
         self.require_owner(&old)?;
-        if !old.temporary() && self.context.settings.borrow().selected_role().is_some() {
-            return Err(Error::new("42501", "permission denied for schema public"));
+        if !old.temporary() {
+            self.require_create(super::schema::of(&old.name))?;
         }
         if old.sorts() != "tables" {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
@@ -1151,7 +1161,10 @@ impl Work<'_> {
             }
             self.unfold_named(name, "")?;
             let rows = self.claim_mode(name, Mode::Change)?;
-            if !rows.is_empty() && self.context.settings.borrow().selected_role().is_some() {
+            if !rows.is_empty()
+                && let Some(who) = self.creator()
+                && !self.owns_schema(super::schema::of(name), &who)
+            {
                 let table = self.kept().read(&rows)?;
                 self.require_owner(&table)?;
             }

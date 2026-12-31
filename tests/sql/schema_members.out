@@ -1,0 +1,67 @@
+CREATE ROLE steward;
+CREATE ROLE maker;
+CREATE SCHEMA books AUTHORIZATION steward;
+DROP ROLE steward;
+ERROR:  2BP01: role "steward" cannot be dropped because some objects depend on it
+DETAIL:  owner of schema books
+SET ROLE steward;
+GRANT CREATE, USAGE ON SCHEMA books TO maker;
+RESET ROLE;
+SET ROLE maker;
+CREATE TABLE books.notes(id serial PRIMARY KEY, n text);
+INSERT INTO books.notes(n) VALUES('first') RETURNING *;
+ id |   n   
+----+-------
+  1 | first
+(1 row)
+
+SELECT nextval('books.notes_id_seq');
+ nextval 
+---------
+       2
+(1 row)
+
+RESET ROLE;
+GRANT USAGE ON SEQUENCE books.notes_id_seq TO steward;
+SELECT relname,relowner::regrole FROM pg_class WHERE relname IN ('notes','notes_pkey','notes_id_seq') ORDER BY 1;
+   relname    | relowner 
+--------------+----------
+ notes        | maker
+ notes_id_seq | maker
+ notes_pkey   | maker
+(3 rows)
+
+SET ROLE maker;
+INSERT INTO books.notes(n) VALUES('second') RETURNING *;
+ id |   n    
+----+--------
+  3 | second
+(1 row)
+
+RESET ROLE;
+SET ROLE steward;
+REVOKE CREATE ON SCHEMA books FROM maker;
+DROP TABLE books.notes;
+DROP SCHEMA books;
+RESET ROLE;
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+GRANT CREATE ON SCHEMA public TO maker;
+SET ROLE maker;
+CREATE TABLE draft(id int);
+INSERT INTO draft VALUES(4);
+RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM maker;
+SET ROLE maker;
+CREATE TABLE another(id int);
+ERROR:  42501: permission denied for schema public
+LINE 1: CREATE TABLE another(id int);
+                     ^
+SELECT * FROM draft;
+ id 
+----
+  4
+(1 row)
+
+DROP TABLE draft;
+RESET ROLE;
+DROP ROLE maker,steward;

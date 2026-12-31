@@ -351,6 +351,10 @@ REVOKE USAGE, SELECT ON SEQUENCE s FROM editor
 CREATE SCHEMA public
 CREATE SCHEMA IF NOT EXISTS public
 CREATE SCHEMA IF NOT EXISTS s
+CREATE SCHEMA IF NOT EXISTS ledger AUTHORIZATION keeper
+ALTER SCHEMA ledger OWNER TO manager
+GRANT CREATE ON SCHEMA ledger TO keeper
+REVOKE ALL ON SCHEMA ledger FROM keeper
 SELECT * FROM other.t
 CREATE EXTENSION plpgsql
 CREATE EXTENSION IF NOT EXISTS plpgsql
@@ -566,7 +570,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE TABLE t (a) WITH (user_catalog_table) AS SELECT 1", 19, "WITH"),
         ("EXPLAIN CREATE TABLE t AS SELECT 1", 8, "EXPLAIN CREATE"),
         ("SELECT 1 INTO t", 9, "SELECT INTO"),
-        ("CREATE SCHEMA IF NOT EXISTS AUTHORIZATION u", 28, "AUTHORIZATION"),
         ("CREATE SCHEMA public CREATE TABLE t (a int)", 21, "CREATE SCHEMA with more than a name"),
         ("DROP ACCESS METHOD m", 5, "ACCESS METHOD"),
         ("EXPLAIN EXECUTE s", 8, "EXPLAIN EXECUTE"),
@@ -1205,7 +1208,7 @@ impl Random {
             3 => {
                 let truncate = Statement::Truncate(drop.names.clone(), self.flag(), self.flag(), Vec::new());
                 let schemas = Drop { what: "schema", names: self.names(), ..drop.clone() };
-                let create = Statement::CreateSchema(Name::new("public", 0), drop.if_exists);
+                let create = Statement::CreateSchema(Name::new("public", 0), drop.if_exists, None);
                 self.one_of(&[Statement::Drop(drop), Statement::Drop(schemas), truncate, create])
             }
             4 => Statement::CreateIndex(index),

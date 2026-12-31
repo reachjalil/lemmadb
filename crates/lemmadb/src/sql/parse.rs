@@ -605,12 +605,21 @@ impl Parser<'_> {
             self.expect("revoke")?;
         }
         let direction = if grant { "to" } else { "from" };
-        if self.eat("usage on schema") {
+        let schema_rights = if self.eat("usage on schema") {
+            Some(SchemaRights::Usage)
+        } else if self.eat("create on schema") {
+            Some(SchemaRights::Create)
+        } else if self.eat("all privileges on schema|all on schema|usage , create on schema|create , usage on schema") {
+            Some(SchemaRights::All)
+        } else {
+            None
+        };
+        if let Some(rights) = schema_rights {
             let schemas = self.list(Self::name)?;
             self.expect(direction)?;
             let roles = self.list(Self::name)?;
             self.without("with grant option|granted by|cascade|restrict")?;
-            return Ok(Statement::SchemaUsage(schemas, roles, grant));
+            return Ok(Statement::SchemaGrant(schemas, roles, rights, grant));
         }
         let mut options = MembershipOptions::default();
         if !grant && self.eat("admin option for") {
@@ -732,6 +741,13 @@ impl Parser<'_> {
         if self.eat("refresh materialized view") {
             self.without("concurrently")?;
             return self.table().map(Statement::Refresh);
+        }
+        if self.eat("alter schema") {
+            let schema = self.name()?;
+            self.without("rename")?;
+            self.expect("owner to")?;
+            let owner = if self.eat("current_role|current_user|session_user") { None } else { Some(self.name()?) };
+            return Ok(Statement::AlterSchemaOwner(schema, owner));
         }
         if self.eat("alter domain") {
             let name = self.table()?;
@@ -1346,12 +1362,18 @@ impl Parser<'_> {
 
     fn create_schema(&mut self) -> Parsed<Statement> {
         let if_not_exists = self.eat("if not exists");
-        self.without("authorization")?;
-        let name = self.name()?;
+        let (name, owner) = if self.eat("authorization") {
+            let role = self.name()?;
+            (role.clone(), Some(role))
+        } else {
+            let name = self.name()?;
+            let owner = if self.eat("authorization") { Some(self.name()?) } else { None };
+            (name, owner)
+        };
         if self.is("authorization|create|grant") {
             return self.refuse("CREATE SCHEMA with more than a name");
         }
-        Ok(Statement::CreateSchema(name, if_not_exists))
+        Ok(Statement::CreateSchema(name, if_not_exists, owner))
     }
 
     fn create_extension(&mut self) -> Parsed<Statement> {

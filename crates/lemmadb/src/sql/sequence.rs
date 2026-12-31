@@ -382,7 +382,7 @@ impl Work<'_> {
         if allowed {
             Ok(())
         } else {
-            Err(Error::new("42501", format!("permission denied for sequence {}", table.name)))
+            Err(Error::new("42501", format!("permission denied for sequence {}", super::schema::bare(&table.name))))
         }
     }
 
@@ -484,12 +484,13 @@ impl Work<'_> {
             _ => return Err(internal("a column counts without a sequence")),
         };
         if table.counting(at).is_some()
-            && self.context.settings.borrow().selected_role().is_some()
             && !table.columns[at].is_identity()
+            && let Some(who) = self.context.settings.borrow().selected_role()
+            && !self.owns_relation(table, who)?
         {
             return Ok(Exp::Failed(Box::new(Error::new(
                 "42501",
-                format!("permission denied for sequence {}", sequence.name),
+                format!("permission denied for sequence {}", super::schema::bare(&sequence.name)),
             ))));
         }
         let (is_same, column) = (sequence.range.kind == table.columns[at].kind, &table.columns[at]);
@@ -655,19 +656,32 @@ impl Work<'_> {
         range.check("RESTART", first)?;
         self.known.given.get_mut().forget(name);
         let (name, table) = (name.to_string(), name.to_string());
-        self.put_sequence(Vec::new(), Sequence { name, table, counter: (SCHEMA, 0), range, owner }, (first, true))?;
+        self.put_sequence(
+            Vec::new(),
+            Sequence { name, table, counter: (SCHEMA, 0), range, owner },
+            (first, true),
+            self.creator(),
+        )?;
         Ok(())
     }
 
     /// Writes the definition of a sequence in the place of these rows, with a new counter that begins like this.
-    fn put_sequence(&mut self, old: Entries, sequence: Sequence, state: State) -> Result<Counter, Error> {
+    fn put_sequence(
+        &mut self,
+        old: Entries,
+        sequence: Sequence,
+        state: State,
+        creator: Option<String>,
+    ) -> Result<Counter, Error> {
         if let Some((table, _)) = &sequence.owner
             && super::schema::of(&table.text) != super::schema::of(&sequence.name)
         {
             return Err(Error::new("55000", "sequence must be in same schema as table it is linked to"));
         }
         let mut table = Table::of(sequence.clone());
-        if !old.is_empty() {
+        if old.is_empty() {
+            table.owner = creator;
+        } else {
             let previous = self.kept().read(&old)?;
             table.owner = previous.owner.clone();
             table.grants = previous.grants.clone();
@@ -695,6 +709,7 @@ impl Work<'_> {
             let error = Error::new("42809", format!("sequence cannot be owned by relation \"{}\"", found.name));
             return Err(error.detail(not_for("sequences")));
         }
+        self.require_owner(&found)?;
         column_of(&found, &column).map_err(unplaced)?;
         Ok(Some((Name::new(&found.name, 0), Name::new(column.text, 0))))
     }
@@ -741,7 +756,7 @@ impl Work<'_> {
             }
             None => old.owner.clone(),
         };
-        let counter = self.put_sequence(entries, Sequence { range, owner, ..old.clone() }, state)?;
+        let counter = self.put_sequence(entries, Sequence { range, owner, ..old.clone() }, state, None)?;
         if options.iter().all(|option| matches!(option, Counting::Owner(_))) {
             // It counts as before, so a ROLLBACK doesn't change that.
             self.transaction.moved.push((counter, old.counter));
@@ -760,7 +775,7 @@ impl Work<'_> {
         let old = if is_new { None } else { self.implied(&name) };
         let old = old.and_then(|old| old.counting(old.counts_with(&name)?));
         let state = old.as_ref().map_or((sequence.range.start, true), |old| self.state(old));
-        let counter = self.put_sequence(Vec::new(), Sequence { owner, ..sequence }, state)?;
+        let counter = self.put_sequence(Vec::new(), Sequence { owner, ..sequence }, state, table.owner.clone())?;
         self.transaction.moved.extend(old.map(|old| (counter, old.counter)));
         let column = &mut table.columns[at];
         column.label = None;

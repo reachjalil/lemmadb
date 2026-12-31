@@ -582,7 +582,11 @@ impl<'a> Work<'a> {
         let found = self.kept().table(self.turn.view(), self.transaction.xid, sought)?;
         let implied = |work: &mut Self| {
             let table = work.implied(sought)?;
-            table.counting(table.counts_with(sought)?).map(|sequence| Arc::new(Table::of(sequence)))
+            table.counting(table.counts_with(sought)?).map(|sequence| {
+                let mut owned = Table::of(sequence);
+                owned.owner = table.owner.clone();
+                Arc::new(owned)
+            })
         };
         let table = found.or_else(|| implied(self)).ok_or_else(|| no_relation(name))?;
         if name.text != SCHEMA_NAME {
@@ -840,7 +844,7 @@ impl<'a> Work<'a> {
     pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
         self.check_temp_target(statement)?;
         if self.context.settings.borrow().selected_role().is_some()
-            && matches!(statement, Statement::CreateTableAs(_) | Statement::Lock(..) | Statement::Vacuum(_))
+            && matches!(statement, Statement::Lock(..) | Statement::Vacuum(_))
         {
             return Err(Error::new("42501", "permission denied for schema public"));
         }
@@ -1399,7 +1403,9 @@ impl<'a> Work<'a> {
                 self.alter_role(name, *inherit, *login, password.as_ref())
             }
             Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
-            Ready::Other(Statement::SchemaUsage(schemas, roles, grant)) => self.schema_usage(schemas, roles, *grant),
+            Ready::Other(Statement::SchemaGrant(schemas, roles, rights, grant)) => {
+                self.schema_grant(schemas, roles, *rights, *grant)
+            }
             Ready::Other(Statement::TableGrant(tables, roles, rights, sequence, by, grant)) => {
                 self.grant_tables(tables, roles, rights, *sequence, by, *grant)
             }
@@ -1432,7 +1438,10 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Refresh(name)) => self.refresh(name),
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
-            Ready::Other(Statement::CreateSchema(name, if_not_exists)) => self.create_schema(name, *if_not_exists),
+            Ready::Other(Statement::CreateSchema(name, if_not_exists, owner)) => {
+                self.create_schema(name, *if_not_exists, owner.as_ref())
+            }
+            Ready::Other(Statement::AlterSchemaOwner(name, owner)) => self.alter_schema_owner(name, owner.as_ref()),
             Ready::Other(Statement::CreateExtension(if_not_exists)) => self.create_extension(*if_not_exists),
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
             Ready::Other(Statement::Drop(drop)) if drop.what == "schema" => self.drop_schema(drop),

@@ -404,6 +404,7 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
 #[derive(Clone)]
 pub struct Listing {
     namespaces: Vec<String>,
+    schema_owners: HashMap<String, String>,
     roles: Vec<(String, bool, bool)>,
     memberships: Vec<super::roles::Membership>,
     tables: Vec<Listed>,
@@ -565,6 +566,7 @@ impl Listing {
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
         Listing {
             namespaces: Vec::new(),
+            schema_owners: HashMap::new(),
             tables,
             places,
             unread,
@@ -574,7 +576,8 @@ impl Listing {
         }
     }
 
-    pub fn with_namespaces(mut self, namespaces: Vec<String>) -> Self {
+    pub fn with_namespaces(mut self, namespaces: Vec<String>, owners: HashMap<String, String>) -> Self {
+        self.schema_owners = owners;
         self.namespaces = namespaces;
         self
     }
@@ -820,7 +823,13 @@ impl Listing {
                     SCHEMAS
                         .into_iter()
                         .chain(temp)
-                        .chain(self.namespaces.iter().map(move |n| (namespace_oid(n), n.as_str(), login_oid(login))))
+                        .chain(self.namespaces.iter().map(move |n| {
+                            (
+                                namespace_oid(n),
+                                n.as_str(),
+                                self.schema_owners.get(n).map_or_else(|| login_oid(login), |owner| role_oid(owner)),
+                            )
+                        }))
                         .map(|(number, name, owner)| vec![int(number), text(name), int(owner)]),
                 )
             }
@@ -1319,6 +1328,7 @@ impl Work<'_> {
         }
         let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
+        let schema_owners = listing.schema_owners.clone();
         let namespaces = listing.namespaces.clone();
         let roles = listing.roles.clone();
         let memberships = listing.memberships.clone();
@@ -1338,6 +1348,7 @@ impl Work<'_> {
         settled?;
         self.keep_listing(Arc::new(Listing {
             is_settled: true,
+            schema_owners,
             namespaces,
             roles,
             memberships,
@@ -1675,14 +1686,26 @@ impl Work<'_> {
         }
         if *kind == Type::Regnamespace {
             if let Some(schema) = self.listed()?.namespaces.iter().find(|n| namespace_oid(n) == object) {
-                return Ok(Value::Flag(
-                    who.is_none_or(|role| requested.iter().any(|r| r == "USAGE") && self.schema_access(schema, role)),
-                ));
+                return Ok(Value::Flag(who.is_none_or(|role| {
+                    self.owns_schema(schema, role)
+                        || requested.iter().any(|r| match r.as_str() {
+                            "CREATE" => self.schema_right(schema, role, "schema-create"),
+                            "USAGE" => self.schema_access(schema, role),
+                            _ => false,
+                        })
+                })));
             }
             let exists =
                 (object == TEMP_SCHEMA && !self.known.temporary.is_empty()) || SCHEMAS.iter().any(|it| it.0 == object);
             return Ok(if exists {
-                Value::Flag(who.is_none() || requested.iter().any(|right| right == "USAGE"))
+                Value::Flag(who.is_none_or(|role| {
+                    requested.iter().any(|right| {
+                        right == "USAGE"
+                            || right == "CREATE"
+                                && object == namespace_oid("public")
+                                && self.schema_right("public", role, "schema-create")
+                    })
+                }))
             } else {
                 Value::Null
             });
