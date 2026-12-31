@@ -21,12 +21,14 @@
 //! | `interval` | bytes | [`interval`] has the length first, and then the months and the days |
 //! | `oid` | an integer | the same order |
 //! | `regclass` and its kind | the 4 bytes of the number, and the name behind them | the number decides |
+//! | bit, bit varying | a byte per digit | the first unequal digit decides, then the length |
 //! | enum | 4 bytes of rank followed by the label | changing the order rewrites affected rows and indexes |
 //! | `json` | its bytes | nothing compares it, in PostgreSQL either |
 //! | `jsonb` | bytes | [`mod@json`] has for each value what it is, how large it is, and what is in it |
 //! | an array of any of these | bytes | [`mod@array`] has the entries first, and then the dimensions |
 
 pub mod array;
+pub(crate) mod bits;
 mod date_reader;
 pub mod float;
 pub mod interval;
@@ -72,6 +74,8 @@ pub enum Type {
     /// The name of a user, a table and the like, which has at most 63 bytes
     Name,
     Bytea,
+    Bit(Option<u32>),
+    Varbit(Option<u32>),
     Uuid,
     /// Catalog row of a named enum in this database.
     Enum(u32),
@@ -150,7 +154,7 @@ const fn list(oid: u32, modifier: i32) -> Type {
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 35] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 37] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
     (Type::Letter, 18, 1002, 1, &["\"char\""]),
@@ -187,6 +191,8 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 35] = [
     (Type::DateRange, 3912, 3913, -1, &["daterange"]),
     (Type::Int8Range, 3926, 3927, -1, &["int8range"]),
     (Type::Int4MultiRange, 4451, 6150, -1, &["int4multirange"]),
+    (Type::Bit(None), 1560, 1561, -1, &["bit"]),
+    (Type::Varbit(None), 1562, 1563, -1, &["bit varying", "varbit"]),
 ];
 
 /// What messages call an array of each type in the table
@@ -235,6 +241,8 @@ impl Type {
             Type::Time(_) | Type::Timestamp(_) | Type::Timestamptz(_) if (0..=6).contains(&modifier) => {
                 self.keeping(modifier as u8)
             }
+            Type::Bit(_) if modifier > 0 => Type::Bit(Some(modifier as u32)),
+            Type::Varbit(_) if modifier > 0 => Type::Varbit(Some(modifier as u32)),
             Type::Varchar(_) if modifier > 4 => Type::Varchar(Some(modifier as u32 - 4)),
             Type::Char(_) if modifier > 4 => Type::Char(Some(modifier as u32 - 4)),
             // The scale has the last 11 bits, and a sign among them.
@@ -264,6 +272,7 @@ impl Type {
     /// The length or the digits as the one number that PostgreSQL makes of them, or -1. An array has that of its entries.
     pub fn modifier(self) -> i32 {
         match self {
+            Type::Bit(Some(length)) | Type::Varbit(Some(length)) => length as i32,
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
             Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
             Type::Array(element) if element.place == u8::MAX => -1,
@@ -342,6 +351,10 @@ impl Type {
         }
     }
 
+    pub fn is_bits(self) -> bool {
+        matches!(self, Type::Bit(_) | Type::Varbit(_))
+    }
+
     /// Whether the values are characters
     pub fn is_text(self) -> bool {
         matches!(self, Type::Text | Type::Varchar(_) | Type::Char(_) | Type::Name | Type::Letter)
@@ -405,6 +418,7 @@ impl Type {
             | Type::Void
             | Type::Record => self.fits(Value::Text(text.into()))?,
             Type::Enum(_) => return Err(Error::unsupported("enum input without a catalog")),
+            Type::Bit(_) | Type::Varbit(_) => self.fits(bits::parse(text)?)?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
             _ if self.bound().is_some() => ranges::parse(self, text, style)?,
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
@@ -580,6 +594,7 @@ impl Type {
             _ if self.bound().is_some() => ranges::receive(self, bytes)?,
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Interval => Interval::receive(exactly(bytes)?).keep(),
+            Type::Bit(_) | Type::Varbit(_) => bits::receive(bytes)?,
             Type::Bytea => Value::Text(bytes.to_vec()),
             Type::Json => return self.parse(check_text(bytes)?),
             // The first byte says which way of writing it this is, and there is only one.
@@ -608,6 +623,7 @@ impl Type {
             (Type::Enum(_) | Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
             (Type::Jsonb, Value::Text(_)) => ["\u{1}", &self.print(value)?].concat().into(),
             (Type::Array(_), _) => Array::of(value).send(self.each()),
+            (Type::Bit(_) | Type::Varbit(_), Value::Text(bytes)) => bits::send(bytes),
             (Type::Interval, _) => Interval::of(value).send(),
             (Type::Letter, Value::Text(bytes)) => vec![bytes.first().copied().unwrap_or(0)],
             (_, Value::Text(bytes)) if self.bound().is_some() => ranges::send(bytes)?.to_vec(),
@@ -701,6 +717,12 @@ impl Type {
                 }
                 Ok(self.cut(value))
             }
+            (Type::Bit(Some(length)), Value::Text(bits)) if bits.len() != length as usize => {
+                Err(Error::new("22026", format!("bit string length {} does not match type {self}", bits.len())))
+            }
+            (Type::Varbit(Some(length)), Value::Text(bits)) if bits.len() > length as usize => {
+                Err(Error::new("22001", format!("bit string too long for type {self}")))
+            }
             (Type::Name, _) => Ok(self.cut(value)),
             (Type::Letter, Value::Text(text)) => Ok(Value::Text(letter(text)?)),
             _ => Ok(value),
@@ -717,6 +739,14 @@ impl Type {
                     bytes.truncate(without_blanks(&bytes).len());
                 }
                 Value::Text(bytes)
+            }
+            (Type::Bit(Some(length)), Value::Text(mut bits)) => {
+                bits.resize(length as usize, b'0');
+                Value::Text(bits)
+            }
+            (Type::Varbit(Some(length)), Value::Text(mut bits)) => {
+                bits.truncate(length as usize);
+                Value::Text(bits)
             }
             (Type::Name, Value::Text(mut bytes)) => {
                 // The longest one of at most 63 bytes that ends where a character does
@@ -736,7 +766,10 @@ impl fmt::Display for Type {
             return write!(out, "{word}({places}) {rest}");
         }
         match self {
-            Type::Varchar(Some(most)) | Type::Char(Some(most)) => write!(out, "{}({most})", self.name()),
+            Type::Bit(None) => out.write_str("\"bit\""),
+            Type::Bit(Some(most)) | Type::Varbit(Some(most)) | Type::Varchar(Some(most)) | Type::Char(Some(most)) => {
+                write!(out, "{}({most})", self.name())
+            }
             // A `character` alone has a length of 1.
             Type::Char(None) => out.write_str("bpchar"),
             Type::Array(_) if !self.is_vector() => write!(out, "{}[]", self.each()),

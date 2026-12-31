@@ -1007,7 +1007,7 @@ impl Expr {
                 });
                 iter::once(&mut **array).chain(bounds.flatten()).collect()
             }
-            Node::Null | Node::Bool(_) | Node::Int(_) | Node::Decimal(_) | Node::Text(_) => Vec::new(),
+            Node::Null | Node::Bool(_) | Node::Int(_) | Node::Decimal(_) | Node::Bits(_) | Node::Text(_) => Vec::new(),
             Node::Param(_) | Node::Column(..) | Node::Query(_) | Node::Exists(_) | Node::ArrayQuery(_) => Vec::new(),
         };
         parts.into_iter().for_each(|part| part.each(show));
@@ -1034,6 +1034,8 @@ pub enum Node {
     Int(i64),
     /// A literal with a point or an exponent, as it was written but without `_`. It can have a minus too.
     Decimal(String),
+    /// A bit string with its binary or hexadecimal prefix.
+    Bits(String),
     /// A quoted literal, whose type depends on where it stands
     Text(String),
     /// `$1` is 1.

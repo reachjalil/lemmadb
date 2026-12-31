@@ -28,8 +28,8 @@ use crate::databases::Seat;
 use crate::{Column, Error, Value};
 use Slot::{Entry, List, Of, Whole};
 use Type::{
-    Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Interval, Letter, Numeric, Oid, Regclass, Text,
-    Timestamp, Timestamptz, Unknown, Uuid, Varchar, Void,
+    Bit, Bool, Bytea, Char, Date, Float4, Float8, Int2, Int4, Int8, Interval, Letter, Numeric, Oid, Regclass, Text,
+    Timestamp, Timestamptz, Unknown, Uuid, Varbit, Varchar, Void,
 };
 use lemmadb_core::lemma_row::{compare, copy_value};
 use std::cell::{Cell, RefCell};
@@ -299,6 +299,23 @@ const FUNCTIONS: &[Function] = &[
     ("age", &[TIMESTAMPTZ], Interval, Op::Age(TIMESTAMPTZ)),
     ("age", &[TIMESTAMPTZ, TIMESTAMPTZ], Interval, Op::Age(TIMESTAMPTZ)),
     ("ascii", &[Text], Int4, Op::Ascii),
+    ("bit_count", &[Bit(None)], Int8, Op::BitCount),
+    ("bit_count", &[Bytea], Int8, Op::BitCountBytes),
+    ("biteq", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::Equal)),
+    ("bitge", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::GreaterEqual)),
+    ("bitgt", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::Greater)),
+    ("bitle", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::LessEqual)),
+    ("bitlt", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::Less)),
+    ("bitne", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::NotEqual)),
+    ("bit_send", &[Bit(None)], Bytea, Op::BitSend),
+    ("bitand", &[Bit(None), Bit(None)], Bit(None), Op::Math(Math::And, Bit(None))),
+    ("bitcat", &[Varbit(None), Varbit(None)], Varbit(None), Op::Join),
+    ("bitnot", &[Bit(None)], Bit(None), Op::Math(Math::Not, Bit(None))),
+    ("bitor", &[Bit(None), Bit(None)], Bit(None), Op::Math(Math::Or, Bit(None))),
+    ("bitshiftleft", &[Bit(None), Int4], Bit(None), Op::Math(Math::Left, Bit(None))),
+    ("bitshiftright", &[Bit(None), Int4], Bit(None), Op::Math(Math::Right, Bit(None))),
+    ("bitxor", &[Bit(None), Bit(None)], Bit(None), Op::Math(Math::Xor, Bit(None))),
+    ("bit_length", &[Bit(None)], Int4, Op::Size(1)),
     ("bit_length", &[Text], Int4, Op::Size(8)),
     ("bit_length", &[Bytea], Int4, Op::Size(8)),
     ("btrim", &[Text], Text, Op::Trim(true, true)),
@@ -351,8 +368,7 @@ const FUNCTIONS: &[Function] = &[
     ("generate_series", &[TIMESTAMP, TIMESTAMP, Interval], TIMESTAMP, Op::Steps(TIMESTAMP)),
     ("generate_series", &[TIMESTAMPTZ, TIMESTAMPTZ, Interval], TIMESTAMPTZ, Op::Steps(TIMESTAMPTZ)),
     ("generate_series", &[TIMESTAMPTZ, TIMESTAMPTZ, Interval, Text], TIMESTAMPTZ, Op::Missing),
-    // A text without a type is a bit string for PostgreSQL here.
-    ("get_bit", &[Unknown, Int4], Int4, Op::Missing),
+    ("get_bit", &[Bit(None), Int4], Int4, Op::BitPlace),
     ("get_bit", &[Bytea, Int8], Int4, Op::Place(1)),
     ("get_byte", &[Bytea, Int4], Int4, Op::Place(8)),
     ("hashtext", &[Text], Int4, Op::Hash),
@@ -363,6 +379,7 @@ const FUNCTIONS: &[Function] = &[
     ("justify_interval", &[Interval], Interval, Op::Justify(true, true)),
     ("lastval", &[], Int8, Op::Count(Ask::Last)),
     ("left", &[Text, Int4], Text, Op::Left),
+    ("length", &[Bit(None)], Int4, Op::Size(1)),
     ("length", &[Text], Int4, Op::Length),
     ("length", &[Bytea], Int4, Op::Size(1)),
     ("length", &[Bytea, Text], Int4, Op::Missing),
@@ -395,11 +412,14 @@ const FUNCTIONS: &[Function] = &[
     ("now", &[], TIMESTAMPTZ, Op::Known),
     ("obj_description", &[Oid], Text, Op::System(Fact::Nothing)),
     ("obj_description", &[Oid, Type::Name], Text, Op::System(Fact::Nothing)),
+    ("octet_length", &[Bit(None)], Int4, Op::BitOctets),
     ("octet_length", &[Text], Int4, Op::Size(1)),
     ("octet_length", &[Char(None)], Int4, Op::Size(1)),
     ("octet_length", &[Bytea], Int4, Op::Size(1)),
     ("overlay", &[Text, Text, Int4], Text, Op::Overlay),
+    ("overlay", &[Bit(None), Bit(None), Int4], Bit(None), Op::Overlay),
     ("overlay", &[Text, Text, Int4, Int4], Text, Op::Overlay),
+    ("overlay", &[Bit(None), Bit(None), Int4, Int4], Bit(None), Op::Overlay),
     ("overlay", &[Bytea, Bytea, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("overlay", &[Bytea, Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Overlay)),
     ("oidvectortypes", &[OIDS], Text, Op::System(Fact::Types)),
@@ -451,6 +471,7 @@ const FUNCTIONS: &[Function] = &[
     ("pg_type_is_visible", &[Oid], Bool, Op::System(Fact::Visible("pg_type"))),
     ("pi", &[], Float8, Op::Known),
     ("position", &[Text, Text], Int4, Op::Find),
+    ("position", &[Bit(None), Bit(None)], Int4, Op::Find),
     ("position", &[Bytea, Bytea], Int4, Op::Bytes(&Op::Find)),
     ("quote_ident", &[Text], Text, Op::QuoteName),
     ("random", &[], Float8, Op::Random),
@@ -470,7 +491,7 @@ const FUNCTIONS: &[Function] = &[
     ("rtrim", &[Text, Text], Text, Op::Trim(false, true)),
     ("rtrim", &[Bytea, Bytea], Bytea, Op::Bytes(&Op::Trim(false, true))),
     ("session_user", &[], Type::Name, Op::Known),
-    ("set_bit", &[Unknown, Int4, Int4], Bytea, Op::Missing),
+    ("set_bit", &[Bit(None), Int4, Int4], Bit(None), Op::BitPlace),
     ("set_bit", &[Bytea, Int8, Int4], Bytea, Op::Place(1)),
     ("set_byte", &[Bytea, Int4, Int4], Bytea, Op::Place(8)),
     ("set_config", &[Text, Text, Bool], Text, Op::Configure),
@@ -490,7 +511,9 @@ const FUNCTIONS: &[Function] = &[
     ("substr", &[Bytea, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("substr", &[Bytea, Int4, Int4], Bytea, Op::Bytes(&Op::Substring)),
     ("substring", &[Text, Int4], Text, Op::Substring),
+    ("substring", &[Bit(None), Int4], Bit(None), Op::Substring),
     ("substring", &[Text, Int4, Int4], Text, Op::Substring),
+    ("substring", &[Bit(None), Int4, Int4], Bit(None), Op::Substring),
     ("substring", &[Text, Text], Text, Op::Pattern(Pattern::Substring)),
     ("regexp_substr", &[Text, Text], Text, Op::Pattern(Pattern::First)),
     ("regexp_count", &[Text, Text], Int4, Op::Pattern(Pattern::Count)),
@@ -522,6 +545,14 @@ const FUNCTIONS: &[Function] = &[
     ("transaction_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("translate", &[Text, Text, Text], Text, Op::Translate),
     ("trunc", &[NUMERIC, Int4], NUMERIC, Op::Math(Math::Trunc, NUMERIC)),
+    ("varbiteq", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::Equal)),
+    ("varbitge", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::GreaterEqual)),
+    ("varbitgt", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::Greater)),
+    ("varbitle", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::LessEqual)),
+    ("varbitlt", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::Less)),
+    ("varbitne", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::NotEqual)),
+    ("varbit", &[Varbit(None), Int4, Bool], Varbit(None), Op::Missing),
+    ("varbit_send", &[Varbit(None)], Bytea, Op::BitSend),
     ("upper", &[Text], Text, Op::Upper),
     ("version", &[], Text, Op::Known),
     ("width_bucket", &[Float8, Float8, Float8, Int4], Int4, Op::Bucket(Float8)),
@@ -704,7 +735,7 @@ fn widens(from: Type, to: Type) -> bool {
         let place = |kind: Type| order.iter().position(|it| *it == kind.plain());
         place(from).zip(place(to)).is_some_and(|(from, to)| from <= to)
     };
-    let is_same = from == to || from.is_text() && to.is_text() && to != Letter;
+    let is_same = from == to || from.is_bits() && to.is_bits() || from.is_text() && to.is_text() && to != Letter;
     let is_for_key = is_key(to) && (INTEGERS.contains(&from) || from == Oid || is_key(from) && to == Oid);
     let orders: [&[Type]; 3] =
         [&[Int2, Int4, Int8, NUMERIC, Float4, Float8], &[Date, TIMESTAMP, TIMESTAMPTZ], &[TIME, Interval]];
@@ -775,7 +806,7 @@ fn can_cast(from: Type, to: Type) -> bool {
     let is_scalar = to.is_number() || to == Bool;
     can_store(from, to)
         || from.is_text() && from != Letter
-        || matches!((from, to), (Int4, Bool) | (Bool, Int4))
+        || matches!((from, to), (Int4, Bool) | (Bool, Int4) | (Int4 | Int8, Bit(_)) | (Bit(_), Int4 | Int8))
         || from == Type::Jsonb && is_scalar
 }
 
@@ -808,7 +839,8 @@ impl Typed {
 
     /// The same as another type, where a cast is known to be possible. `asked` is for a cast in the text.
     fn cast(self, to: Type, asked: bool) -> Typed {
-        let has_length = matches!(to.each(), Varchar(Some(_)) | Char(Some(_))) || to.each().places().is_some();
+        let has_length = matches!(to.each(), Bit(Some(_)) | Varbit(Some(_)) | Varchar(Some(_)) | Char(Some(_)))
+            || to.each().places().is_some();
         let is_same = match self.exp {
             Exp::Column(_) => self.kind == to,
             // A length is always checked, since not every operation sees to it.
@@ -830,7 +862,12 @@ fn keeps(from: Type, to: Type) -> bool {
     // A bpchar loses its blanks at the end.
     let is_same_text = from.is_text() && from != Char(None) && matches!(to, Text | Varchar(None));
     let is_same_time = from.places().is_some() && from.plain() == to;
-    from == to || is_wider_integer || is_same_text || is_same_time || from.is_float() && to == Float8
+    from == to
+        || from.is_bits() && to.is_bits() && to.modifier() == -1
+        || is_wider_integer
+        || is_same_text
+        || is_same_time
+        || from.is_float() && to == Float8
 }
 
 /// Only consider syntax that can give a constant NULL. The bound types decide whether it does.
@@ -1338,6 +1375,11 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Decimal(text) => {
                 Ok(Typed::new(Exp::value(NUMERIC.parse(text).map_err(|error| error.at(at))?), NUMERIC, at))
             }
+            Node::Bits(text) => {
+                let kind = Bit(None);
+                let value = kind.parse(text).map_err(|error| error.at(at))?;
+                Ok(Typed::new(Exp::value(value), kind, at))
+            }
             Node::Text(text) => Ok(Typed::new(Exp::value(Value::Text(text.clone().into())), Unknown, at)),
             Node::Param(number) => self.param(*number, at),
             Node::Column(table, name) => self.column(table.as_deref(), name),
@@ -1666,6 +1708,10 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let is_there = match math {
             Math::Abs => kind.is_number(),
+            Math::Not if kind.is_bits() => {
+                let bits = Bit(None);
+                return Ok(Typed::call(Op::Math(math, bits), vec![inner.cast(bits, false).exp], bits, at));
+            }
             Math::Not => INTEGERS.contains(&kind),
             _ => kind.is_number() || kind == Interval,
         };
@@ -1854,6 +1900,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             _ if math == Math::Power => BROKEN,
             // An operator is first tried with one type on both sides.
             (Unknown, Int4) if is_shift => &[Int4],
+            (a, b) if a.is_bits() || !is_shift && b.is_bits() => &[Bit(None)],
             _ => INTEGERS,
         };
         let ways = kinds.iter().map(|kind| {
@@ -1885,6 +1932,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let both = self.convert_all([left, right], Type::Jsonb)?;
                 return Ok(Typed::call(Op::Json(json::Act::Join, Type::Jsonb), both, Type::Jsonb, at));
             }
+            (a, b) if a.is_bits() && (b.is_bits() || b == Unknown) || a == Unknown && b.is_bits() => Varbit(None),
             (Bytea, Bytea | Unknown) | (Unknown, Bytea) => Bytea,
             _ if is_open(&left) || is_open(&right) => Text,
             _ => return Err(no_operator(Some(&left), "||", &right, at)),
@@ -2696,6 +2744,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let kinds: Vec<Type> = args.iter().map(|arg| if arg.kind.is_text() { Text } else { arg.kind }).collect();
         if let (Some((_, what)), [kind]) = (SUMS.iter().find(|(own, _)| *own == name), &kinds[..]) {
             let (wanted, kind) = match (what, *kind) {
+                (Total::Bits(_), kind) if kind.is_bits() => (Bit(None), Bit(None)),
                 (Total::Bits(_), kind) if INTEGERS.contains(&kind) => (kind, kind),
                 (Total::Bits(_), kind) if kind != Unknown => return Err(no_function(shown, &args, at)),
                 (Total::Sum, kind @ (Int2 | Int4)) => (kind, Int8),
@@ -2710,7 +2759,8 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let (what, wanted, kind) = match (name, &kinds[..]) {
             ("min" | "max", [kind])
-                if kind.bound().is_none() && !matches!(kind, Bool | Uuid | Type::Json | Type::Jsonb) =>
+                if kind.bound().is_none()
+                    && !matches!(kind, Bool | Uuid | Bit(_) | Varbit(_) | Type::Json | Type::Jsonb) =>
             {
                 let kind = match args[0].kind {
                     Unknown => Text,
@@ -2926,6 +2976,7 @@ pub fn short_name(kind: Type) -> &'static str {
         Int8 => "int8",
         Float4 => "float4",
         Float8 => "float8",
+        Varbit(_) => "varbit",
         Varchar(_) => "varchar",
         Char(_) => "bpchar",
         Letter => "char",

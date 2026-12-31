@@ -1,0 +1,280 @@
+SELECT B'011', X'b6', B'', bit '101', bit varying '1010';
+ ?column? | ?column? | ?column? | bit | varbit 
+----------+----------+----------+-----+--------
+ 011      | 10110110 |          | 101 | 1010
+(1 row)
+
+SELECT pg_typeof(B'100'), pg_typeof(X'12'), pg_typeof('11'::varbit), pg_typeof('11'::bit);
+ pg_typeof | pg_typeof |  pg_typeof  | pg_typeof 
+-----------+-----------+-------------+-----------
+ bit       | bit       | bit varying | bit
+(1 row)
+
+SELECT '1011'::bit, '101'::bit(5), '101'::bit(2), '101'::varbit(5), '101'::bit varying(2), 'xAf'::varbit;
+ bit |  bit  | bit | varbit | varbit |  varbit  
+-----+-------+-----+--------+--------+----------
+ 1   | 10100 | 10  | 101    | 10     | 10101111
+(1 row)
+
+SELECT '010'::text::bit(4), B'011'::varbit::text, B'011'::bit(2)::int, B'101'::bigint;
+ bit  | text | int4 | int8 
+------+------+------+------
+ 0100 | 011  |    1 |    5
+(1 row)
+
+SELECT 13::bit(5), (-3)::bit(7), 3::bigint::bit(70), (-1)::int::bit(36), B'11111111111111111111111111111111'::int;
+  bit  |   bit   |                                  bit                                   |                 bit                  | int4 
+-------+---------+------------------------------------------------------------------------+--------------------------------------+------
+ 01101 | 1111101 | 0000000000000000000000000000000000000000000000000000000000000000000011 | 111111111111111111111111111111111111 |   -1
+(1 row)
+
+SELECT B''::int;
+ int4 
+------
+    0
+(1 row)
+
+SELECT B'0101111111111111111111111111111111'::int;
+ERROR:  22003: integer out of range
+SELECT 45::varbit;
+ERROR:  42846: cannot cast type integer to bit varying
+LINE 1: SELECT 45::varbit;
+                 ^
+SELECT B'00' < B'000', B'100' > B'0111', B'10'::varbit = B'10', B'1' <> B'10';
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ t        | t        | t        | t
+(1 row)
+
+SELECT B'0101' & B'0011', B'0101' | B'0011', B'0101' # B'0011', ~B'0011', B'0101' << 1, B'0101' >> -2;
+ ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------+----------+----------
+ 0001     | 0111     | 0110     | 1100     | 1010     | 0100
+(1 row)
+
+SELECT B'10' || B'001', pg_typeof(B'10' || B'001'), B'01'::varbit & B'10'::varbit, B'1' << 3, B'010' >> 0;
+ ?column? |  pg_typeof  | ?column? | ?column? | ?column? 
+----------+-------------+----------+----------+----------
+ 10001    | bit varying | 00       | 0        | 010
+(1 row)
+
+SELECT B'10' & B'1';
+ERROR:  22026: cannot AND bit strings of different sizes
+SELECT B'10' | B'1';
+ERROR:  22026: cannot OR bit strings of different sizes
+SELECT B'10' # B'1';
+ERROR:  22026: cannot XOR bit strings of different sizes
+SELECT length(B'01010'), octet_length(B'01010'), bit_length(B'01010'), bit_count(B'01010'), get_bit(B'01010',1), set_bit(B'01010',4,1);
+ length | octet_length | bit_length | bit_count | get_bit | set_bit 
+--------+--------------+------------+-----------+---------+---------
+      5 |            1 |          5 |         2 |       1 | 01011
+(1 row)
+
+SELECT get_bit(B'1',1);
+ERROR:  2202E: bit index 1 out of valid range (0..0)
+SELECT set_bit(B'1',0,3);
+ERROR:  22023: new bit must be 0 or 1
+SELECT bit_send(B'101'), varbit_send('101010101'::varbit);
+   bit_send   |  varbit_send   
+--------------+----------------
+ \x00000003a0 | \x00000009aa80
+(1 row)
+
+SELECT B'201';
+ERROR:  22P02: "2" is not a valid binary digit
+LINE 1: SELECT B'201';
+               ^
+SELECT X'01g';
+ERROR:  22P02: "g" is not a valid hexadecimal digit
+LINE 1: SELECT X'01g';
+               ^
+SELECT '1102'::varbit;
+ERROR:  22P02: "2" is not a valid binary digit
+LINE 1: SELECT '1102'::varbit;
+               ^
+SELECT 'xz'::bit(4);
+ERROR:  22P02: "z" is not a valid hexadecimal digit
+LINE 1: SELECT 'xz'::bit(4);
+               ^
+SELECT '10'::bit(0);
+ERROR:  22023: length for type bit must be at least 1
+LINE 1: SELECT '10'::bit(0);
+                     ^
+SELECT '10'::bit varying(0);
+ERROR:  22023: length for type varbit must be at least 1
+LINE 1: SELECT '10'::bit varying(0);
+                     ^
+SELECT '10'::bit(83886081);
+ERROR:  22023: length for type bit cannot exceed 83886080
+LINE 1: SELECT '10'::bit(83886081);
+                     ^
+CREATE TABLE masks (k bit(4) PRIMARY KEY, v varbit(8) DEFAULT B'01', flag bit, all_bits bit varying);
+INSERT INTO masks VALUES (X'b',B'101',B'1',B''),(B'0011',X'Af',B'0',X'f'),(B'0000',DEFAULT,NULL,NULL);
+INSERT INTO masks (k) VALUES ('010');
+ERROR:  22026: bit string length 3 does not match type bit(4)
+INSERT INTO masks (k) VALUES ('01111');
+ERROR:  22026: bit string length 5 does not match type bit(4)
+INSERT INTO masks (k,v) VALUES ('0001','101010101');
+ERROR:  22001: bit string too long for type bit varying(8)
+INSERT INTO masks (k) VALUES (B'011000');
+ERROR:  22026: bit string length 6 does not match type bit(4)
+INSERT INTO masks (k) VALUES (B'1011');
+ERROR:  23505: duplicate key value violates unique constraint "masks_pkey"
+DETAIL:  Key (k)=(1011) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  masks
+CONSTRAINT NAME:  masks_pkey
+SELECT k,v,flag,all_bits,k::integer AS numeric_key FROM masks ORDER BY k;
+  k   |    v     | flag | all_bits | numeric_key 
+------+----------+------+----------+-------------
+ 0000 | 01       |      |          |           0
+ 0011 | 10101111 | 0    | 1111     |           3
+ 1011 | 101      | 1    |          |          11
+(3 rows)
+
+SELECT k FROM masks WHERE k > B'0000' ORDER BY k;
+  k   
+------
+ 0011
+ 1011
+(2 rows)
+
+UPDATE masks SET k = k # B'1111' WHERE k=B'0011' RETURNING k;
+  k   
+------
+ 1100
+(1 row)
+
+SELECT bit_and(k), bit_or(k), bit_xor(k) FROM masks;
+ bit_and | bit_or | bit_xor 
+---------+--------+---------
+ 0000    | 1111   | 0111
+(1 row)
+
+SELECT attname,format_type(atttypid,atttypmod),atttypmod FROM pg_attribute WHERE attrelid='masks'::regclass AND attnum>0 ORDER BY attnum;
+ attname  |  format_type   | atttypmod 
+----------+----------------+-----------
+ k        | bit(4)         |         4
+ v        | bit varying(8) |         8
+ flag     | bit(1)         |         1
+ all_bits | bit varying    |        -1
+(4 rows)
+
+SELECT column_name,data_type,character_maximum_length,udt_name,column_default FROM information_schema.columns WHERE table_name='masks' ORDER BY ordinal_position;
+ column_name |  data_type  | character_maximum_length | udt_name | column_default 
+-------------+-------------+--------------------------+----------+----------------
+ k           | bit         |                        4 | bit      | 
+ v           | bit varying |                        8 | varbit   | '01'::"bit"
+ flag        | bit         |                        1 | bit      | 
+ all_bits    | bit varying |                          | varbit   | 
+(4 rows)
+
+DROP TABLE masks;
+SELECT position(B'10' IN B'0110'), substring(B'10101' FROM 2 FOR 2), overlay(B'011' PLACING B'11' FROM 1);
+ position | substring | overlay 
+----------+-----------+---------
+        3 | 01        | 111
+(1 row)
+
+SELECT length('101'::varbit), bit_count('1110'::varbit), bit_length('1110'::varbit), octet_length(B''), bit_count(X'f00'::bit(12));
+ length | bit_count | bit_length | octet_length | bit_count 
+--------+-----------+------------+--------------+-----------
+      3 |         3 |          4 |            0 |         4
+(1 row)
+
+SELECT bit_count('\x810fac'::bytea), get_bit('101',1), set_bit('101',1,1);
+ bit_count | get_bit | set_bit 
+-----------+---------+---------
+        10 |       0 | 111
+(1 row)
+
+SELECT B'0' || '01', '01' || B'0', B'001' # '100';
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ 001      | 010      | 101
+(1 row)
+
+SELECT '101'::"bit", '101'::pg_catalog.bit, X'a'::bit varying(3);
+ bit | bit | varbit 
+-----+-----+--------
+ 101 | 101 | 101
+(1 row)
+
+SELECT ARRAY[B'101',B'0'], ARRAY[B'101',B'0']::bit(2)[], ARRAY[B'',B'111']::varbit(2)[];
+  array  |  array  |  array  
+---------+---------+---------
+ {101,0} | {10,00} | {"",11}
+(1 row)
+
+SELECT B'111'::varbit::int;
+ERROR:  42846: cannot cast type bit varying to integer
+LINE 1: SELECT B'111'::varbit::int;
+                             ^
+SELECT min(B'10');
+ERROR:  42883: function min(bit) does not exist
+LINE 1: SELECT min(B'10');
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT bit_count('110');
+ERROR:  42725: function bit_count(unknown) is not unique
+LINE 1: SELECT bit_count('110');
+               ^
+DETAIL:  Could not choose a best candidate function.
+HINT:  You might need to add explicit type casts.
+SELECT B'1' = 1;
+ERROR:  42883: operator does not exist: bit = integer
+LINE 1: SELECT B'1' = 1;
+                    ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT B'1'::int2;
+ERROR:  42846: cannot cast type bit to smallint
+LINE 1: SELECT B'1'::int2;
+                   ^
+SELECT '1'::int2::bit(4);
+ERROR:  42846: cannot cast type smallint to bit
+LINE 1: SELECT '1'::int2::bit(4);
+                        ^
+SELECT B'1000000000000000000000000000000000000000000000000000000000000000'::bigint;
+         int8         
+----------------------
+ -9223372036854775808
+(1 row)
+
+SELECT B'101' >> -2147483648, B'101' << 2147483647;
+ ?column? | ?column? 
+----------+----------
+ 000      | 000
+(1 row)
+
+SELECT '1010'::bit(3)::varbit::bit(7);
+   bit   
+---------
+ 1010000
+(1 row)
+
+SELECT B'1010' << 0, B'100' >> 1, B'010' << -1;
+ ?column? | ?column? | ?column? 
+----------+----------+----------
+ 1010     | 010      | 001
+(1 row)
+
+SELECT bit_or(a) FROM (VALUES (B'010'),(B'10')) t(a);
+ERROR:  22026: cannot OR bit strings of different sizes
+SELECT bitand(B'011',B'110'), bitor(B'011',B'110'), bitxor(B'011',B'110'), bitnot(B'101'), bitshiftleft(B'011',1), bitshiftright(B'101',1), bitcat(B'01',B'001');
+ bitand | bitor | bitxor | bitnot | bitshiftleft | bitshiftright | bitcat 
+--------+-------+--------+--------+--------------+---------------+--------
+ 010    | 111   | 101    | 010    | 110          | 010           | 01001
+(1 row)
+
+SELECT biteq(B'10',B'10'), bitne(B'10',B'1'), bitlt(B'1',B'10'), bitge(B'1',B'01'), varbitle(B'10',B'1'), varbitgt(B'10',B'011');
+ biteq | bitne | bitlt | bitge | varbitle | varbitgt 
+-------+-------+-------+-------+----------+----------
+ t     | t     | t     | t     | f        | t
+(1 row)
+
+SELECT set_bit(B'',3,3);
+ERROR:  2202E: bit index 3 out of valid range (0..-1)
+SELECT substring(B'10' FROM 1 FOR -1);
+ERROR:  22011: negative substring length not allowed

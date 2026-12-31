@@ -196,6 +196,11 @@ pub enum Op {
     Length,
     /// How many bytes a text or a `bytea` has, times this number
     Size(i64),
+    BitCount,
+    BitCountBytes,
+    BitOctets,
+    BitPlace,
+    BitSend,
     Substring,
     Left,
     Right,
@@ -357,6 +362,7 @@ impl Exp {
             | Op::Lock(_) => true,
             Op::Show(_) | Op::Pattern(_) => true,
             Op::Cast(_, Type::Enum(_), _) => true,
+            Op::Cast(_, to, _) if matches!(to.each(), Type::Bit(Some(_))) => true,
             Op::Cast(from, to, _) if to.is_text() && (from.each().is_time() || from.each() == Type::Bytea) => true,
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
             Op::Moment(kind) => is_moment(kind),
@@ -619,6 +625,16 @@ impl Op {
             (Op::Clock, []) => Int(now()),
             (Op::Ascii, [Text(it)]) => Int(check_text(it)?.chars().next().map_or(0, |c| c as i64)),
             (Op::Chr, [Int(code)]) => Text(character(*code)?.to_string().into()),
+            (Op::Math(Math::Not, Type::Bit(_)), [Text(bits)]) => Text(bits.iter().map(|x| x ^ 1).collect()),
+            (Op::Math(math, Type::Bit(_)), [Text(a), Text(b)]) => super::types::bits::combine(math, a, b)?,
+            (Op::Math(math, Type::Bit(_)), [Text(bits), Int(count)]) => {
+                super::types::bits::shift(bits, if math == Math::Right { -*count } else { *count })
+            }
+            (Op::BitCount, [Text(bits)]) => Int(bits.iter().filter(|&&bit| bit == b'1').count() as i64),
+            (Op::BitCountBytes, [Text(bytes)]) => Int(bytes.iter().map(|byte| i64::from(byte.count_ones())).sum()),
+            (Op::BitOctets, [Text(bits)]) => Int(bits.len().div_ceil(8) as i64),
+            (Op::BitPlace, [Text(bits), Int(index), new @ ..]) => super::types::bits::at(bits, *index, new)?,
+            (Op::BitSend, [Text(bits)]) => Text(super::types::bits::send(bits)),
             (Op::Size(unit), [Text(it)]) => Int(it.len() as i64 * unit),
             (Op::Bucket(kind), _) => bucket(kind, args)?,
             (Op::Hex(Type::Int4), [Int(it)]) => Text(format!("{:x}", *it as i32).into()),
@@ -913,14 +929,30 @@ pub(super) fn holds(how: Binary, order: u8) -> bool {
 /// A value of one type as another. `bind` only asks for what PostgreSQL has a cast for.
 pub(super) fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Style) -> Result<Value, Error> {
     use Type::{Bool, Float4, Float8, Int2, Int4, Int8, Numeric, Oid};
+    if let Type::Bit(Some(length)) = to {
+        check_size(length as usize)?;
+    }
     // Without the request for a cast, a text that is too long is an error.
     let text = |text: Value| if asked { Ok(to.cut(text)) } else { to.fits(text) };
     match (value, from, to) {
         _ if to.each().is_reg() => Err(internal("a name wasn't looked up")),
         (_, Type::Array(_), Type::Array(_)) => {
             let (from, to) = (from.each(), to.each());
-            Ok(Array::of(value).map(|entry| cast(entry, from, to, asked, style))?.keep(to))
+            let array = Array::of(value);
+            if let Type::Bit(Some(length)) = to {
+                let count = array.entries.iter().filter(|entry| !matches!(entry, Value::Null)).count();
+                check_size(count.saturating_mul(length as usize))?;
+            }
+            Ok(array.map(|entry| cast(entry, from, to, asked, style))?.keep(to))
         }
+        (Value::Text(bits), ..) if from.is_bits() && to.is_bits() => text(Value::Text(bits.clone())),
+        (Value::Text(_), ..) if from.is_text() && to.is_bits() => {
+            text(super::types::bits::parse(&from.print(value).unwrap_or_default())?)
+        }
+        (Value::Int(n), Int4 | Int8, Type::Bit(length)) => {
+            Ok(super::types::bits::from_integer(*n, length.unwrap_or(1)))
+        }
+        (Value::Text(bits), Type::Bit(_), Int4 | Int8) => super::types::bits::to_integer(bits, to),
         // Only a name gets the letter that is shown. The others have a cast of their own.
         (Value::Flag(it), ..) if to.is_text() && to != Type::Name => text(Value::Text(it.to_string().into())),
         // The blanks at the end of a char(n) only stay in another one, and where something else is read from it.

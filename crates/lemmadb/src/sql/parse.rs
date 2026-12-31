@@ -152,12 +152,12 @@ const VALUES: &str = "all (|any (|current_time|grouping (|json (|json_array (|\
 /// Functions without brackets. `current_schema` takes both.
 pub(super) const BARE: &str = "current_date|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_role|current_user|session_user|user";
 
-const TYPES: &str = "aclitem|bit|box|cid|cidr|circle|datemultirange|\
+const TYPES: &str = "aclitem|box|cid|cidr|circle|datemultirange|\
     inet|int8multirange|jsonpath|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
     regprocedure|tid|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
-    tsvector|txid_snapshot|varbit|void|xid|xid8|xml";
+    tsvector|txid_snapshot|void|xid|xid8|xml";
 
 /// The fields that an interval can have
 const SPANS: &str = "year to month|day to hour|day to minute|day to second|hour to minute|hour to second|\
@@ -191,7 +191,7 @@ pub(super) const SCHEMAS: &str = "public|pg_catalog|information_schema|pg_temp";
 /// The names of the order that every text has here
 const ORDERS: [&str; 4] = ["C", "POSIX", "default", "ucs_basic"];
 
-const LONG_TYPES: [&str; 3] = ["character varying", "char varying", "double precision"];
+const LONG_TYPES: [&str; 4] = ["bit varying", "character varying", "char varying", "double precision"];
 
 pub(super) const SERIALS: [(&str, Type); 3] =
     [("serial|serial4", Type::Int4), ("bigserial|serial8", Type::Int8), ("smallserial|serial2", Type::Int2)];
@@ -2388,7 +2388,11 @@ impl Parser<'_> {
             return self.refuse("an interval type with fields or digits");
         }
         if !self.is("(") {
-            return Ok(if kind == Type::Char(None) && name != "bpchar" { Type::Char(Some(1)) } else { kind });
+            return Ok(match kind {
+                Type::Char(None) if name != "bpchar" => Type::Char(Some(1)),
+                Type::Bit(None) if is_word => Type::Bit(Some(1)),
+                _ => kind,
+            });
         }
         if [TIME, TIMESTAMP, TIMESTAMPTZ].contains(&kind) {
             return Ok(kind.keeping(self.places()?));
@@ -2399,7 +2403,12 @@ impl Parser<'_> {
         if name == "float" {
             return self.bits();
         }
-        let of: fn(Option<u32>) -> Type = if kind == Type::Char(None) { Type::Char } else { Type::Varchar };
+        let of: fn(Option<u32>) -> Type = match kind {
+            Type::Bit(_) => Type::Bit,
+            Type::Varbit(_) => Type::Varbit,
+            Type::Char(_) => Type::Char,
+            _ => Type::Varchar,
+        };
         if kind != of(None) {
             return match name {
                 // These are words of PostgreSQL's grammar, which has no place for one behind them.
@@ -2415,11 +2424,13 @@ impl Parser<'_> {
         let length = self.size()?;
         self.expect(")")?;
         let wrong = match length {
+            1..=83_886_080 if kind.is_bits() => return Ok(of(Some(length as u32))),
+            83_886_081.. if kind.is_bits() => "cannot exceed 83886080",
             ..=0 => "must be at least 1",
             1..=10_485_760 => return Ok(of(Some(length as u32))),
             _ => "cannot exceed 10485760",
         };
-        let what = if kind == Type::Char(None) { "char" } else { "varchar" };
+        let what = if kind == Type::Char(None) { "char" } else { short_name(kind) };
         stop(Error::new("22023", format!("length for type {what} {wrong}")).at(at))
     }
 
@@ -3603,6 +3614,7 @@ impl Parser<'_> {
         let at = word.at;
         let node = match (word.kind, &word.text[..]) {
             (Kind::Number, text) => number(text.to_string()),
+            (Kind::Bits, text) => Node::Bits(text.to_string()),
             (Kind::Text, text) => Node::Text(text.to_string()),
             (Kind::Param, text) => Node::Param(text.parse().expect("the lexer has checked the number")),
             (Kind::Word, "null") => Node::Null,
@@ -3660,7 +3672,11 @@ impl Parser<'_> {
         let has_length = self.is_sign(1, "(");
         let kind = self.kind()?;
         // In front of a literal, a `char` that says no length has any.
-        let kind = if kind == Type::Char(Some(1)) && !has_length { Type::Char(None) } else { kind };
+        let kind = match kind {
+            Type::Char(Some(1)) if !has_length => Type::Char(None),
+            Type::Bit(Some(1)) if !has_length => Type::Bit(None),
+            _ => kind,
+        };
         let mut literal = self.value_or_name()?;
         if kind == Type::Interval {
             self.fields(&mut literal)?;

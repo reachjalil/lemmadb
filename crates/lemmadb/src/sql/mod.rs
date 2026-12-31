@@ -1262,6 +1262,7 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
         let is_right = match value {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
+            Value::Text(bytes) if kind.is_bits() => bytes.iter().all(|b| matches!(b, b'0' | b'1')),
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
             // Only one string of bytes stands for each of these, and that is what its text gives.
             Value::Text(_)

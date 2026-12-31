@@ -4554,3 +4554,25 @@ fn an_older_transaction_cannot_write_an_obsolete_enum_rank() {
     run(&mut other, "ROLLBACK");
     assert_eq!(rows(&mut other, "INSERT INTO job VALUES ('a') RETURNING p>'b'"), "t");
 }
+
+#[test]
+fn bit_columns_keep_width_defaults_and_indexes_on_reopen() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE masks (k varbit(5) PRIMARY KEY, b bit(4) DEFAULT X'a', v bit(2)[])");
+    run(&mut me, "INSERT INTO masks VALUES (B'011',DEFAULT,ARRAY[B'01',B'11']),(B'01',X'7',NULL)");
+    run(&mut me, "BEGIN; UPDATE masks SET b = ~b; ROLLBACK");
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        assert_eq!(rows(&mut other, "SELECT * FROM masks ORDER BY k"), "01|0111|\n011|1010|{01,11}");
+        assert_eq!(rows(&mut other, "INSERT INTO masks(k) VALUES (B'11') RETURNING b"), "1010");
+        assert!(error(&mut other, "INSERT INTO masks(k) VALUES ('01')").starts_with("23505 "));
+        assert!(error(&mut other, "INSERT INTO masks(k) VALUES ('111111')").starts_with("22001 "));
+        assert!(error(&mut other, "UPDATE masks SET b = B'111'").starts_with("22026 "));
+        assert_eq!(rows(&mut other, "SELECT b FROM masks WHERE k=B'011'"), "1010");
+    }
+}

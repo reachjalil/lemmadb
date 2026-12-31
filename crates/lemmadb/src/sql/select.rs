@@ -776,7 +776,7 @@ fn place_named(outputs: &[(String, Typed)], expr: &Expr, clause: &str) -> Result
                 Err(Error::new("42P10", message).at(expr.at))
             }
         },
-        Node::Int(_) | Node::Text(_) | Node::Decimal(_) | Node::Null | Node::Bool(_) => {
+        Node::Int(_) | Node::Bits(_) | Node::Text(_) | Node::Decimal(_) | Node::Null | Node::Bool(_) => {
             Err(Error::new("42601", format!("non-integer constant in {clause}")).at(expr.at))
         }
         Node::Column(None, name) => {
@@ -1981,6 +1981,7 @@ pub(super) fn summarize(aggregate: &Aggregate, rows: &[Row], first: usize, limit
             let mut all = Value::Null;
             for row in known() {
                 all = match (&all, &row[first]) {
+                    (Value::Text(all), Value::Text(next)) => super::types::bits::combine(math, all, next)?,
                     (Value::Int(all), Value::Int(next)) => on_integers(math, aggregate.kind, *all, *next)?,
                     (_, next) => copy_value(next),
                 };

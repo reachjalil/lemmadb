@@ -146,8 +146,8 @@ impl Reader<'_> {
             (_, -5) => String::new(),
             // How many digits, and how many of them are behind the point
             (1231 | 1700, most) => format!("({},{})", most >> 16, most & 0x7ff),
-            // How many digits of a second there are is the only number without 4 in it.
-            (1114 | 1115 | 1184 | 1185, most) => format!("({})", most + 4),
+            // Time precision and bit string length use the number as it stands.
+            (1114 | 1115 | 1184 | 1185 | 1560..=1563, most) => format!("({})", most + 4),
             (_, most) => format!("({most})"),
         };
         format!("{name}:{kind}{most}{}", if format == 1 { ":binary" } else { "" })
@@ -2131,4 +2131,21 @@ fn binary_copy_frames_can_split_anywhere_in_a_field_or_header() {
     assert_eq!(c.message(), Some((b'c', vec![])));
     assert_eq!(c.answers(), ["C COPY 0", "Z I"]);
     c.query("DROP TABLE pieces");
+}
+
+#[test]
+fn binary_bit_strings_pack_high_bits_first() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE bit_masks (k bit(3), v varbit(9))");
+    let ask = [
+        parse("", "INSERT INTO bit_masks VALUES ($1,$2) RETURNING k,v", &[]),
+        describe(b'S', ""),
+        bind("", "", &[1], &[Some(&[0, 0, 0, 3, 0xa0]), Some(&[0, 0, 0, 9, 0xaa, 0x80])], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    let row = "D [0, 0, 0, 3, 160]|[0, 0, 0, 9, 170, 128]";
+    assert_eq!(client.ask(&ask), ["1", "t 1560 1562", "T k:1560(3) v:1562(9)", "2", row, "C INSERT 0 1", "Z I"]);
+    assert_eq!(client.query("SELECT * FROM bit_masks")[1], "D 101|101010101");
+    client.query("DROP TABLE bit_masks");
 }

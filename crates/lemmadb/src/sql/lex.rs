@@ -13,6 +13,7 @@ pub enum Kind {
     Quoted,
     /// A quoted literal
     Text,
+    Bits,
     Number,
     /// `$1`
     Param,
@@ -259,7 +260,12 @@ impl<'a> Lexer<'a> {
             (b'\'', _) => (Kind::Text, self.text(1)?.into()),
             (b'e' | b'E', b'\'') => (Kind::Text, self.text(2)?.into()),
             (b'u' | b'U', b'&') if self.byte(2) == b'\'' => (Kind::Text, self.text(3)?.into()),
-            (b'b' | b'B' | b'n' | b'N' | b'x' | b'X', b'\'') | (b'u' | b'U', b'&') => {
+            (marker @ (b'b' | b'B' | b'x' | b'X'), b'\'') => {
+                self.at += 1;
+                let digits = self.text(1)?;
+                (Kind::Bits, format!("{}{digits}", char::from(marker.to_ascii_uppercase())).into())
+            }
+            (b'n' | b'N', b'\'') | (b'u' | b'U', b'&') => {
                 return Err(Error::unsupported(self.sql[start..start + 2].to_uppercase()).at(start));
             }
             (b'"', _) => (Kind::Quoted, self.quoted()?.into()),

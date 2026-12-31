@@ -9,7 +9,6 @@ const MISSING: &str = "
 SELECT * FROM generate_series(1.5, 3)
 SELECT 1::money
 CREATE TABLE n (a bpchar UNIQUE)
-CREATE TABLE n (a bit(3))
 CREATE TABLE n (a regclass)
 CREATE TABLE n (a interval PRIMARY KEY)
 CREATE TABLE n (a interval day to second)

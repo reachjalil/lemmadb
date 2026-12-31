@@ -94,7 +94,11 @@ fn types() -> impl Iterator<Item = (Type, u32, u32, i16, &'static [&'static str]
 fn names_and_numbers() {
     for (kind, oid, of_array, _, names) in types() {
         assert_eq!(Type::from_oid(oid), Some(kind));
-        let shown = if kind == Type::Char(None) { "bpchar" } else { names[0] };
+        let shown = match kind {
+            Type::Char(None) => "bpchar",
+            Type::Bit(None) => "\"bit\"",
+            _ => names[0],
+        };
         assert_eq!((kind.oid(), kind.name(), kind.to_string()), (oid, names[0], shown.to_string()));
         for name in names {
             assert_eq!(Type::named(name), Some(kind).filter(|kind| *kind != Type::Unknown));
@@ -106,7 +110,7 @@ fn names_and_numbers() {
         assert_eq!((array.oid(), array.size()), (of_array, -1));
         assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
-    for name in ["bit", "jsonpath", "timetz", "", "INT"] {
+    for name in ["circle", "jsonpath", "timetz", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in [
@@ -445,14 +449,22 @@ fn any_bytes() {
                     assert!(same(&value, &Value::Text(number.to_string().into())));
                 }
                 // Two zeros become one, and all NaNs do. A jsonb goes out without the blanks in it.
-                Ok(value) if kind == NUMERIC || kind.is_float() || kind == Type::Jsonb || kind.bound().is_some() => {
+                Ok(value)
+                    if kind == NUMERIC
+                        || kind.is_float()
+                        || kind == Type::Jsonb
+                        || kind.bound().is_some()
+                        || kind.is_bits() =>
+                {
                     check(kind, &[((), value)])
                 }
                 Ok(value) => assert_eq!(kind.send(&value), Some(bytes)),
                 Err(error) if kind.bound().is_some() => {
                     assert!(["08P01", "22P03", "22000", "22003", "22008"].contains(&error.code), "{kind} {error}")
                 }
-                Err(error) if kind == NUMERIC => assert!(["08P01", "22P03"].contains(&error.code), "{error}"),
+                Err(error) if kind == NUMERIC || kind.is_bits() => {
+                    assert!(["08P01", "22P03"].contains(&error.code), "{error}")
+                }
                 Err(error) if kind == Type::Letter => assert_eq!((error.code, bytes[0].is_ascii()), ("0A000", false)),
                 Err(error) if [Type::Json, Type::Jsonb].contains(&kind) => {
                     assert!(["08P01", "22021", "22P02", "XX000"].contains(&error.code), "{kind} {error}");
@@ -505,6 +517,7 @@ fn arrays_sort_by_their_entries() {
     for (kind, ..) in types().filter(|(kind, ..)| *kind != Type::Unknown && !kind.is_reg()) {
         let words: &[&str] = match kind {
             Type::Bool => &["f", "t"],
+            Type::Bit(_) | Type::Varbit(_) => &["", "0", "00", "001", "01", "1", "111111111"],
             Type::Bytea => &["\\x", "\\x00", "\\x0000", "\\x00ff", "\\x0001", "\\x01", "\\xff", "\\xffff", "\\x61"],
             Type::Int4Range | Type::Int8Range => &["empty", "(,)", "(,-5)", "[-4,5]", "[0,1)"],
             Type::NumRange => &["empty", "(,)", "[0.0,2.30]", "[0.00,2.3]", "(-2,5)"],
@@ -679,4 +692,23 @@ fn files_of_zones() {
         assert_eq!(read(name), None, "{name}");
     }
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn bit_strings_keep_prefix_order_and_exact_bit_counts() {
+    let mut dice = Dice(52);
+    for kind in [Type::Bit(None), Type::Varbit(None)] {
+        let mut values = Vec::new();
+        for length in 0..=160 {
+            let digits: String = (0..length).map(|_| if dice.next() & 1 == 0 { '0' } else { '1' }).collect();
+            let value = exact(kind, &digits);
+            values.push((digits, value));
+        }
+        check(kind, &values);
+        let dirty = kind.receive(&[0, 0, 0, 3, 0xbf]).unwrap();
+        assert_eq!(kind.send(&dirty).unwrap(), [0, 0, 0, 3, 0xa0]);
+        for bad in [&[0xff; 4][..], &[0, 0, 0, 9, 1], &[0, 0, 0, 0, 1]] {
+            assert!(kind.receive(bad).is_err());
+        }
+    }
 }

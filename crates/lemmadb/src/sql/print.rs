@@ -1000,6 +1000,7 @@ impl Display for Expr {
             Node::Bool(yes) => write!(out, "{yes}"),
             Node::Int(number) => write!(out, "{number}"),
             Node::Decimal(number) => out.write_str(number),
+            Node::Bits(text) => write!(out, "{}{}", &text[..1], literal(&text[1..])),
             Node::Text(text) => out.write_str(&literal(text)),
             Node::Param(number) => write!(out, "${number}"),
             Node::Column(None, name) => name.fmt(out),

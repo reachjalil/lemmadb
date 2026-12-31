@@ -1828,6 +1828,7 @@ fn written(expr: &Expr, kind: Type) -> String {
     };
     match &expr.node {
         Node::Null => format!("NULL::{}", kind.plain()),
+        Node::Bits(text) => literal(text, Type::Bit(None)),
         Node::Text(text) => literal(text, kind.plain()),
         Node::Cast(inner, kind) if matches!(inner.node, Node::Text(_)) => written(inner, *kind),
         Node::Int(number) if i32::try_from(*number).is_err() => literal(&number.to_string(), Type::Int8),
