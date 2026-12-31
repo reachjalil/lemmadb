@@ -436,6 +436,7 @@ pub struct CreateView {
 pub struct ColumnDef {
     /// Calculated on each write after BEFORE triggers, then stored like any other column.
     pub generated: Option<Expr>,
+    /// The declared name of a domain or an enum, resolved when the table is created.
     pub domain: Option<Name>,
     pub name: Name,
     pub kind: Type,

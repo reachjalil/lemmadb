@@ -224,6 +224,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                     | "before-row"
                     | "statement-trigger"
                     | "column-trigger"
+                    | "enum-column"
                     | "domain-column"
                     | "schema-domain-column"
                     | "partition-index"
@@ -274,6 +275,9 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         let Some(shape) = shapes.get(number).filter(|shape| numbers.insert(number) && fits(name, &own, shape)) else {
             return Err(misfit(&format!("\"{name}\" has other columns or indexes than its definition")));
         };
+        if own.iter().any(|(_, row)| text_at(row, 0) == "enum-column") {
+            super::enums::check_columns(db, xid, &Table::read(&own)?)?;
+        }
         named += own.len();
         has_nameless |= own.iter().filter(|(_, row)| is_index(row)).count() < shape.indexes.len();
     }
@@ -312,6 +316,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
                 | "before-row"
                 | "statement-trigger"
                 | "column-trigger"
+                | "enum-column"
                 | "domain-column"
                 | "schema-domain-column"
                 | "partition-index"

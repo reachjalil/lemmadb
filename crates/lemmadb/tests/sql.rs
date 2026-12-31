@@ -4393,3 +4393,77 @@ fn a_filtered_unique_index_survives_recovery_and_stays_out_of_unfiltered_reads()
     run(&mut c, "ROLLBACK");
     assert_eq!(rows(&mut c, q), "1");
 }
+
+#[test]
+fn enum_columns_follow_label_identity_across_rollback_and_compaction() {
+    let db = fresh();
+    let mut me = db.connect();
+    // A gap in the catalog forces VACUUM to renumber both types.
+    run(&mut me, "CREATE TABLE gone(n int); DROP TABLE gone");
+    run(&mut me, "CREATE SCHEMA stock; CREATE TYPE stock.phase AS ENUM ('z','a')");
+    run(&mut me, "CREATE TYPE phase AS ENUM ('a','z')");
+    run(&mut me, "SET search_path = stock, public; CREATE TABLE public.job (p phase PRIMARY KEY, q public.phase)");
+    run(&mut me, "RESET search_path; CREATE TABLE log (p stock.phase DEFAULT 'z'::stock.phase)");
+    run(&mut me, "INSERT INTO job VALUES ('z','z'), ('a','a'); INSERT INTO log DEFAULT VALUES");
+    run(&mut me, "BEGIN; SAVEPOINT s; ALTER TYPE stock.phase ADD VALUE 'b' BEFORE 'a'");
+    run(&mut me, "ALTER TYPE stock.phase RENAME VALUE 'z' TO 'started'; ROLLBACK TO s; COMMIT");
+    assert_eq!(rows(&mut me, "SELECT p,q FROM job ORDER BY p"), "z|z\na|a");
+    run(&mut me, "ALTER TYPE stock.phase ADD VALUE 'b' BEFORE 'a'");
+    run(&mut me, "INSERT INTO job VALUES ('b', NULL)");
+    run(&mut me, "ALTER TYPE stock.phase RENAME VALUE 'z' TO 'started'");
+    run(&mut me, "ALTER SCHEMA stock RENAME TO inventory");
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        assert_eq!(rows(&mut other, "SELECT p,q FROM job ORDER BY p"), "started|z\nb|\na|a");
+        assert_eq!(rows(&mut other, "SELECT p FROM job WHERE p='a'"), "a");
+        assert_eq!(rows(&mut other, "SELECT p,pg_typeof(p) FROM log"), "started|inventory.phase");
+        assert_eq!(rows(&mut other, "INSERT INTO log DEFAULT VALUES RETURNING p"), "started");
+        assert!(error(&mut other, "INSERT INTO job VALUES ('a','z')").starts_with("23505 "));
+        assert!(error(&mut other, "DROP TYPE inventory.phase").starts_with("2BP01 "));
+        assert!(error(&mut other, "DROP SCHEMA inventory CASCADE").starts_with("0A000 "));
+    }
+}
+
+#[test]
+fn an_enum_rewrite_refuses_to_leave_old_labels_in_stored_expressions() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TYPE phase AS ENUM ('z','a'); CREATE TABLE job(p phase)");
+    run(&mut me, "INSERT INTO job VALUES ('a'); CREATE TABLE checked(p phase CHECK (p <> 'z'))");
+    assert!(error(&mut me, "ALTER TYPE phase RENAME VALUE 'a' TO 'b'").starts_with("0A000 "));
+    assert_eq!(rows(&mut me, "SELECT p FROM job WHERE p='a'"), "a");
+    run(&mut me, "DROP TABLE checked; CREATE MATERIALIZED VIEW current_job AS SELECT p FROM job");
+    assert!(error(&mut me, "ALTER TYPE phase ADD VALUE 'm' BEFORE 'a'").starts_with("0A000 "));
+    assert_eq!(rows(&mut me, "SELECT p FROM current_job WHERE p='a'"), "a");
+}
+
+#[test]
+fn an_enum_rank_must_agree_with_its_label_after_restart() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TYPE phase AS ENUM ('z','a'); CREATE TABLE job(p phase)");
+    let number = rows(&mut me, "SELECT number FROM lemma_schema WHERE name = 'job'").parse().unwrap();
+    let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
+    let xid = engine.begin(false);
+    let wrong = Value::Text(vec![0, 0, 0, 0, b'a']);
+    assert!(matches!(engine.insert(xid, number, vec![wrong]), Outcome::Row(_)));
+    assert_eq!(engine.commit(xid), Outcome::Done);
+    assert!(Database::on(Memory(engine.log().to_vec())).is_err_and(|e| e.code == "XX001"));
+}
+
+#[test]
+fn an_older_transaction_cannot_write_an_obsolete_enum_rank() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TYPE phase AS ENUM ('z','a'); CREATE TABLE job(p phase)");
+    let mut other = db.connect();
+    run(&mut other, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 'a'::phase");
+    run(&mut me, "ALTER TYPE phase ADD VALUE 'b' BEFORE 'a'");
+    assert!(error(&mut other, "INSERT INTO job VALUES ('a')").starts_with("40001 "));
+    run(&mut other, "ROLLBACK");
+    assert_eq!(rows(&mut other, "INSERT INTO job VALUES ('a') RETURNING p>'b'"), "t");
+}

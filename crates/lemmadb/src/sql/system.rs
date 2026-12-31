@@ -1052,11 +1052,14 @@ impl Listing {
             })
     }
 
-    fn domain_links(&self) -> impl Iterator<Item = Row> {
+    fn type_links(&self) -> impl Iterator<Item = Row> {
         self.tables.iter().flat_map(move |it| {
             it.table.columns.iter().enumerate().filter_map(move |(at, column)| {
-                let domain = self.domain_of(column)?;
-                Some(vec![int(1259), it.number(), int(at + 1), int(1247), int(domain.oid), int(0), text("n")])
+                let oid = match column.kind {
+                    Type::Enum(_) => column.kind.oid(),
+                    _ => self.domain_of(column)?.oid,
+                };
+                Some(vec![int(1259), it.number(), int(at + 1), int(1247), int(oid), int(0), text("n")])
             })
         })
     }
@@ -1108,7 +1111,7 @@ impl Listing {
                 parts(&[What::Key, What::Sequence])
                     .filter_map(|it| self.links(it))
                     .chain(self.types.iter().flat_map(UserType::links))
-                    .chain(self.domain_links()),
+                    .chain(self.type_links()),
             ),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
             "pg_auth_members" => Box::new(self.memberships.iter().enumerate().map(|(at, link)| {
@@ -1352,6 +1355,9 @@ fn numbers(places: &[usize]) -> Vec<Value> {
 }
 
 fn traits(kind: Type) -> [Value; 4] {
+    if matches!(kind, Type::Enum(_)) {
+        return [Value::Flag(true), text("i"), text("p"), int(0)];
+    }
     TRAITS.get(&kind.oid().into()).map_or([const { Value::Null }; 4], |found| found.each_ref().map(copy_value))
 }
 
@@ -1658,7 +1664,11 @@ impl Listed {
                 *name = Expr { at: 0, node: Node::Cast(Box::new(name.clone()), Type::Regclass) };
             }
         });
-        vec![int(part.number), self.number(), int(part.at + 1), text(&written(&default, column.kind))]
+        let sql = match (&column.domain, column.kind) {
+            (Some(name), Type::Enum(_)) => format!("{default}::{name}"),
+            _ => written(&default, column.kind),
+        };
+        vec![int(part.number), self.number(), int(part.at + 1), text(&sql)]
     }
 
     // ---- As SQL

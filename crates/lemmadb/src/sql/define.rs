@@ -760,14 +760,12 @@ impl Work<'_> {
                 types.push(id);
                 let object = format!("type {}", self.type_display(&name));
                 details.push(format!("{object} depends on schema {schema}"));
-                if super::domains::is_domain(kind) {
-                    for (table, at) in self.domain_columns(&name)? {
-                        if super::schema::of(&table) != schema {
-                            if cascades {
-                                return Err(Error::unsupported("dropping a domain column in another schema"));
-                            }
-                            details.push(self.domain_dependency(&name, &table, at)?);
+                for (table, at) in self.type_columns(&name)? {
+                    if super::schema::of(&table) != schema {
+                        if cascades {
+                            return Err(Error::unsupported("dropping a typed column in another schema"));
                         }
+                        details.push(self.type_dependency(&name, &table, at)?);
                     }
                 }
                 shown.push(object);
@@ -903,7 +901,14 @@ impl Work<'_> {
             return self.tagged("CREATE TABLE AS");
         }
         let too_many = "too many column names were specified";
-        let columns = named_columns(&create.columns, &query.columns, too_many)?;
+        let mut columns = named_columns(&create.columns, &query.columns, too_many)?;
+        for column in &mut columns {
+            if let Type::Enum(id) = column.kind {
+                let name = self.labels(id)?.name;
+                column.domain = Some(super::schema::qualified(&super::schema::physical(&name)));
+                column.kind = Type::Unknown;
+            }
+        }
         let (name, keys, checks) = (create.name.clone(), Vec::new(), Vec::new());
         let table = self.checked(
             &CreateTable { range: None, name, if_not_exists: false, columns, keys, checks, foreign: Vec::new() },
@@ -977,6 +982,9 @@ impl Work<'_> {
 
     /// Settles what the default of a column says, if that is new.
     pub fn new_default(&mut self, table: &mut Table, column: usize) -> Result<(), Error> {
+        if matches!(table.columns[column].kind, Type::Enum(_)) {
+            self.enum_default(&mut table.columns[column])?;
+        }
         let rewritten = self.rewritten(|work| work.default(table, column).map(|_| ()))?;
         table.columns[column].default.iter_mut().for_each(|default| rewrite(default, &rewritten));
         Ok(())
@@ -1010,19 +1018,17 @@ impl Work<'_> {
                 return Err(Error::unsupported("identity on a domain column"));
             }
             self.guard_objects()?;
-            let Some((_, resolved, domain)) = self.domain(name)? else {
-                if self.type_entry(name)?.is_some_and(|(_, row)| super::enums::is_enum(text_at(&row, 0))) {
-                    return Err(Error::unsupported("an enum column").at(name.at));
+            if let Some((_, resolved, domain)) = self.domain(name)? {
+                new.kind = domain.base;
+                check_kind(&column.name, new.kind)?;
+                // Older readers need the inherited default stored on public domain columns.
+                if new.default.is_none() && !super::enums::in_schema(&resolved) {
+                    new.default = domain.default;
                 }
-                return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at));
-            };
-            new.kind = domain.base;
-            check_kind(&column.name, new.kind)?;
-            // Older readers need the inherited default stored on public domain columns.
-            if new.default.is_none() && !super::enums::in_schema(&resolved) {
-                new.default = domain.default;
+                new.domain = Some(resolved);
+            } else {
+                self.enum_column(&mut new, name)?;
             }
-            new.domain = Some(resolved);
         }
         if column.identity.is_some() {
             let kind = (!column.options.is_empty()).then_some(Counting::As(column.kind));
@@ -1532,6 +1538,9 @@ impl Work<'_> {
                 && let Some(name) = part.columns.iter().find_map(|c| c.domain.as_ref())
             {
                 if self.domain(name)?.is_none() {
+                    if self.type_entry(name)?.is_some_and(|(_, row)| super::enums::is_enum(text_at(&row, 0))) {
+                        continue;
+                    }
                     return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at));
                 }
                 return Err(Error::unsupported("ALTER TABLE with domain columns"));
@@ -1548,7 +1557,13 @@ impl Work<'_> {
         {
             return Err(Error::unsupported("ALTER TABLE with generated columns"));
         }
-        if old.columns.iter().any(|c| c.domain.is_some()) {
+        if old.columns.iter().any(|c| matches!(c.kind, Type::Enum(_))) {
+            self.guard_objects()?;
+            if alter.actions.iter().any(|action| matches!(action, Action::Type(..))) {
+                return Err(Error::unsupported("changing column types on a table with enum columns"));
+            }
+        }
+        if old.columns.iter().any(|c| c.domain.is_some() && !matches!(c.kind, Type::Enum(_))) {
             return Err(Error::unsupported("ALTER TABLE with domain columns"));
         }
         self.protect_references(&old, &alter.actions)?;

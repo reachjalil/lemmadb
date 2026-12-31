@@ -499,3 +499,30 @@ fn only_its_user_can_read_a_database() {
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&path), mode(&path.join("log")), mode(&path.join("lock"))), (0o700, 0o600, 0o600));
 }
+
+#[test]
+fn an_enum_dump_restores_rows_defaults_and_order() {
+    let source = folder("enum-source");
+    let target = folder("enum-target");
+    let db = Database::open(&source).unwrap();
+    let mut me = db.connect();
+    me.run("CREATE SCHEMA stock; CREATE TYPE stock.phase AS ENUM ('z','a')").unwrap();
+    me.run("CREATE TABLE task(id int PRIMARY KEY, p stock.phase DEFAULT 'z'); CREATE INDEX by_phase ON task(p)")
+        .unwrap();
+    me.run("INSERT INTO task VALUES (1,DEFAULT), (2,'a'), (3,NULL)").unwrap();
+    me.run("ALTER TYPE stock.phase ADD VALUE 'm' AFTER 'z'").unwrap();
+    me.run("ALTER TYPE stock.phase RENAME VALUE 'z' TO 'it''s new'; INSERT INTO task VALUES (4,'m')").unwrap();
+    me.run("VACUUM").unwrap();
+    let mut sql = Vec::new();
+    lemmadb::sql::dump(&source, &mut sql).unwrap();
+    let (_, errors, status) = run(&[target.to_str().unwrap()], sql);
+    assert_eq!(status, 0, "{errors}");
+    let db = Database::open(target).unwrap();
+    let mut other = db.connect();
+    other.run("INSERT INTO task (id) VALUES (5)").unwrap();
+    let answer = &other.run("SELECT p FROM task ORDER BY p,id").unwrap()[0];
+    assert_eq!(answer.rows.len(), 5);
+    for (row, label) in [Some("it's new"), Some("it's new"), Some("m"), Some("a"), None].into_iter().enumerate() {
+        assert_eq!(answer.text(row, 0).as_deref(), label);
+    }
+}

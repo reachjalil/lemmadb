@@ -991,7 +991,7 @@ impl<'a> Work<'a> {
             return self.next_number(table, column);
         }
         let inherited = match (&definition.default, &definition.domain) {
-            (None, Some(name)) => self.stored_domain(name)?.default,
+            (None, Some(name)) if !matches!(definition.kind, Type::Enum(_)) => self.stored_domain(name)?.default,
             _ => None,
         };
         let Some(default) = definition.default.as_ref().or(inherited.as_ref()) else {

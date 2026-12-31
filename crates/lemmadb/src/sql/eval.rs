@@ -356,6 +356,7 @@ impl Exp {
             | Op::Count(_)
             | Op::Lock(_) => true,
             Op::Show(_) | Op::Pattern(_) => true,
+            Op::Cast(_, Type::Enum(_), _) => true,
             Op::Cast(from, to, _) if to.is_text() && (from.each().is_time() || from.each() == Type::Bytea) => true,
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
             Op::Moment(kind) => is_moment(kind),
@@ -496,6 +497,10 @@ impl Op {
             Op::Lock(hold) => room.work.hold(hold, values)?,
             Op::System(fact) => room.work.asked(fact, values)?,
             Op::Cast(from, to, _) if to.each().is_reg() => room.work.looked_up(&values[0], from, to)?,
+            Op::Cast(from, Type::Enum(id), _) => match from.print(&values[0]) {
+                Some(label) => room.work.read_labels(id)?.value(&label, room.work)?,
+                None => Value::Null,
+            },
             _ => self.apply(values, &room.work.limits, room.work.context.style.get())?,
         };
         // A bytea is twice as long when it is a text.

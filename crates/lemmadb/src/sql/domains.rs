@@ -140,15 +140,20 @@ impl Work<'_> {
         Ok(Some((id, name, domain)))
     }
 
-    pub(super) fn domain_columns(&self, name: &Name) -> Result<Vec<(String, usize)>, Error> {
+    pub(super) fn type_columns(&self, name: &Name) -> Result<Vec<(String, usize)>, Error> {
         let mut dependents = Vec::new();
         let xid = self.transaction.xid;
         let key = physical(name);
         for (_, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
-            if is_binding(text_at(&row, 0)) && physical(&definition(&row)?.0) == key {
+            let bound = match text_at(&row, 0) {
+                "enum-column" => super::enums::bound(&row)?.0,
+                kind if is_binding(kind) => definition(&row)?.0,
+                _ => continue,
+            };
+            if physical(&bound) == key {
                 let table = text_at(&row, 2);
                 let (_, relation) =
-                    row_named(self.turn.view(), xid, table).ok_or_else(|| misfit("missing table for domain column"))?;
+                    row_named(self.turn.view(), xid, table).ok_or_else(|| misfit("missing table for typed column"))?;
                 dependents.push((number_at(&relation, 3), table.to_string(), number_at(&row, 3)));
             }
         }
@@ -157,18 +162,34 @@ impl Work<'_> {
         Ok(dependents.into_iter().map(|(_, table, at)| (table, at)).collect())
     }
 
-    pub(super) fn domain_dependency(&self, name: &Name, table: &str, at: usize) -> Result<String, Error> {
+    pub(super) fn type_dependency(&self, name: &Name, table: &str, at: usize) -> Result<String, Error> {
         let table = self
             .kept()
             .table(self.turn.view(), self.transaction.xid, table)?
-            .ok_or_else(|| misfit("missing table for domain column"))?;
-        let column = table.columns.get(at).ok_or_else(|| misfit("missing domain column"))?;
+            .ok_or_else(|| misfit("missing table for typed column"))?;
+        let column = table.columns.get(at).ok_or_else(|| misfit("missing typed column"))?;
         Ok(format!(
             "column {} of table {} depends on type {}",
             column.name,
             self.described(&table.name),
             self.type_display(name)
         ))
+    }
+
+    pub(super) fn drop_type(&mut self, id: u64, name: &Name) -> Result<(), Error> {
+        let dependents = self.type_columns(name)?;
+        if !dependents.is_empty() {
+            let detail = dependents
+                .iter()
+                .map(|(table, at)| self.type_dependency(name, table, *at))
+                .collect::<Result<Vec<_>, _>>()?
+                .join("\n");
+            let shown = self.type_display(name);
+            return Err(Error::new("2BP01", format!("cannot drop type {shown} because other objects depend on it"))
+                .detail(detail)
+                .hint("Use DROP ... CASCADE to drop the dependent objects too."));
+        }
+        self.drop_entry(id)
     }
 
     pub(super) fn stored_domain(&mut self, name: &Name) -> Result<Domain, Error> {
@@ -187,7 +208,12 @@ impl Work<'_> {
     pub fn domain_rules(&mut self, table: &Table) -> Result<Vec<(usize, Rule)>, Error> {
         let mut rules = Vec::new();
         for (at, column) in table.columns.iter().enumerate() {
-            if let Some(name) = &column.domain {
+            if matches!(column.kind, Type::Enum(_)) {
+                // An old snapshot must never put back an obsolete rank or label.
+                if self.turn.changed_after(self.transaction.sees) {
+                    return Err(failure(Outcome::Conflict));
+                }
+            } else if let Some(name) = &column.domain {
                 let domain = self.stored_domain(name)?;
                 if domain.base != column.kind {
                     return Err(misfit("domain type mismatch"));
@@ -198,16 +224,19 @@ impl Work<'_> {
         Ok(rules)
     }
 
-    /// Retarget all bindings under the table claims without converting stored values.
-    pub(super) fn move_domain_columns(&mut self, old: &Name, new: &Name, domain: &Domain) -> Result<(), Error> {
-        let tables = self.close_each(|work| {
-            let mut tables: Vec<_> = work.domain_columns(old)?.into_iter().map(|(table, _)| table).collect();
+    pub(super) fn close_type_tables(&mut self, old: &Name) -> Result<Vec<String>, Error> {
+        self.close_each(|work| {
+            let mut tables: Vec<_> = work.type_columns(old)?.into_iter().map(|(table, _)| table).collect();
             tables.sort();
             tables.dedup();
             Ok(tables)
-        })?;
+        })
+    }
+
+    /// Retarget all bindings under the table claims without converting stored values.
+    pub(super) fn move_type_columns(&mut self, old: &Name, new: &Name, domain: Option<&Domain>) -> Result<(), Error> {
         let old_key = physical(old);
-        for table in tables {
+        for table in self.close_type_tables(old)? {
             self.limits.check()?;
             let (before, entries) = self.close(&table)?.ok_or_else(|| failure(Outcome::Conflict))?;
             let mut after = Table::clone(&before);
@@ -215,7 +244,10 @@ impl Work<'_> {
                 if column.domain.as_ref().is_some_and(|n| physical(n) == old_key) {
                     column.domain = Some(new.clone());
                     // Older readers take the default from the column for a public domain.
-                    if !in_schema(new) && column.default.is_none() {
+                    if let Some(domain) = domain
+                        && !in_schema(new)
+                        && column.default.is_none()
+                    {
                         column.default.clone_from(&domain.default);
                     }
                 }
@@ -249,25 +281,11 @@ impl Work<'_> {
         let (id, name, mut domain) = self
             .domain(name)?
             .ok_or_else(|| Error::new("42704", format!("type \"{}\" does not exist", name.shown())))?;
-        let mut dependents = self.domain_columns(&name)?;
         let Change::Add(test) = action else {
-            if !dependents.is_empty() {
-                let detail = dependents
-                    .iter()
-                    .map(|(table, at)| self.domain_dependency(&name, table, *at))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .join("\n");
-                let shown = self.type_display(&name);
-                return Err(Error::new(
-                    "2BP01",
-                    format!("cannot drop type {shown} because other objects depend on it"),
-                )
-                .detail(detail)
-                .hint("Use DROP ... CASCADE to drop the dependent objects too."));
-            }
-            self.drop_entry(id)?;
+            self.drop_type(id, &name)?;
             return self.tagged("DROP DOMAIN");
         };
+        let mut dependents = self.type_columns(&name)?;
         domain.checks.push((domain.unused_name(&name, "check"), *test.clone()));
         let rules = domain.compile(&name, self)?;
         dependents.sort();

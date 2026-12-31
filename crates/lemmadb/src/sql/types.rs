@@ -21,6 +21,7 @@
 //! | `interval` | bytes | [`interval`] has the length first, and then the months and the days |
 //! | `oid` | an integer | the same order |
 //! | `regclass` and its kind | the 4 bytes of the number, and the name behind them | the number decides |
+//! | enum | 4 bytes of rank followed by the label | changing the order rewrites affected rows and indexes |
 //! | `json` | its bytes | nothing compares it, in PostgreSQL either |
 //! | `jsonb` | bytes | [`mod@json`] has for each value what it is, how large it is, and what is in it |
 //! | an array of any of these | bytes | [`mod@array`] has the entries first, and then the dimensions |
@@ -325,6 +326,7 @@ impl Type {
     /// kind, and until then they are texts.
     pub fn outside(self) -> Type {
         match self {
+            Type::Enum(_) => Type::Text,
             _ if !self.each().is_reg() => self,
             Type::Array(_) => Type::Text.array(),
             _ => Type::Text,

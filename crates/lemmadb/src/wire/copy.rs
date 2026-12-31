@@ -430,7 +430,7 @@ impl Session<'_> {
             for (field, kind) in fields.iter().zip(&write.params) {
                 row.push(match field {
                     None => Value::Null,
-                    Some(bytes) => kind.parse_in(check_text(bytes)?, style)?,
+                    Some(bytes) => kind.outside().parse_in(check_text(bytes)?, style)?,
                 });
             }
             self.sql.execute(&write, &row).map_err(Stop::Sql)?;

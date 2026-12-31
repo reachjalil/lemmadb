@@ -931,8 +931,12 @@ fn names(args: &[Typed]) -> String {
 fn no_operator(before: Option<&Typed>, operator: &str, after: &Typed, at: usize) -> Error {
     let left = before.map_or(String::new(), |before| format!("{} ", before.kind.name()));
     let what = format!("{left}{operator} {}", after.kind.name());
-    let types = if before.is_some() { "types" } else { "type" };
-    let casts = if before.is_some() { "explicit type casts" } else { "an explicit type cast" };
+    missing_operator(&what, before.is_some(), at)
+}
+
+fn missing_operator(what: &str, binary: bool, at: usize) -> Error {
+    let types = if binary { "types" } else { "type" };
+    let casts = if binary { "explicit type casts" } else { "an explicit type cast" };
     let hint = format!("You might need to add {casts}.");
     Error::new("42883", format!("operator does not exist: {what}"))
         .detail(format!("No operator of that name accepts the given argument {types}."))
@@ -1185,7 +1189,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Ok(it);
         }
         let kind = kind.plain();
-        if let Type::Enum(id) = kind {
+        if let Type::Enum(id) = kind
+            && !matches!(it.exp, Exp::Param(_))
+        {
             let value = match &it.exp {
                 Exp::Const(Const(Value::Text(text))) => {
                     self.work.labels(id)?.value(check_text(text)?, self.work).map_err(|error| error.at(it.at))?
@@ -1231,6 +1237,17 @@ impl<'a, 'w> Binder<'a, 'w> {
         if from == kind {
             return Ok(it);
         }
+        if let Type::Enum(id) = kind {
+            let labels = self.work.labels(id)?;
+            if let Exp::Const(Const(value)) = &it.exp {
+                let value = match value {
+                    Value::Null => Value::Null,
+                    Value::Text(bytes) => labels.value(check_text(bytes)?, self.work)?,
+                    _ => return Err(Error::unsupported("an enum parameter without a label")),
+                };
+                return Ok(Typed::new(Exp::value(value), kind, at));
+            }
+        }
         self.recast(Typed { kind: from, ..it }, kind, true).map_err(|error| error.at(at))
     }
 
@@ -1259,7 +1276,8 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// A value on its way into a column. `what` is "expression", or "default expression" for its definition.
     pub fn assign(&mut self, it: Typed, column: &str, kind: Type, what: &str) -> Result<Exp, Error> {
         if it.kind != Unknown && !can_store(it.kind, kind) {
-            let types = format!("{} but {what} is of type {}", kind.name(), it.kind.name());
+            let types =
+                format!("{} but {what} is of type {}", self.work.type_label(kind), self.work.type_label(it.kind));
             let error = Error::new("42804", format!("column \"{column}\" is of type {types}"))
                 .hint("You will need to rewrite or cast the expression.");
             return Err(if what == "expression" { error.at(it.at) } else { error });
@@ -1348,9 +1366,6 @@ impl<'a, 'w> Binder<'a, 'w> {
                     return Err(Error::unsupported("an enum in a stored expression").at(at));
                 }
                 let arg = self.expr(inner)?;
-                if arg.kind != Unknown && arg.kind != kind {
-                    return Err(Error::unsupported("a nonliteral enum cast").at(at));
-                }
                 self.cast_to(arg, kind, at)
             }
             Node::Cast(inner, kind) => self.cast(inner, *kind, at),
@@ -1503,7 +1518,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(Error::new("42809", "op ANY/ALL (array) requires array on right side").at(at));
         }
         let both = [left, Typed::new(Exp::Column(0), array.kind.each(), at)];
-        let kind = common_type(&both, sign, at)?;
+        let kind = common_type(&both, sign, at, self.work)?;
         if kind.element().is_some() {
             return Err(no_array(kind).at(at));
         }
@@ -1663,7 +1678,7 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// Values that are compared with each other, all as one type
     fn alike(&mut self, args: Vec<Typed>, operator: &str, at: usize) -> Result<(Vec<Exp>, Type), Error> {
-        let kind = common_type(&args, operator, at)?;
+        let kind = common_type(&args, operator, at, self.work)?;
         let exps = args.into_iter().map(|arg| self.comparable(arg, kind));
         Ok((exps.collect::<Result<_, Error>>()?, kind))
     }
@@ -2038,7 +2053,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             {
                 return Err(Error::unsupported(format!("a cast between {} and an integer", it.name())).at(at));
             }
-            let message = format!("cannot cast type {} to {}", inner.kind.name(), kind.name());
+            let message =
+                format!("cannot cast type {} to {}", self.work.type_label(inner.kind), self.work.type_label(kind));
             return Err(Error::new("42846", message).at(at));
         }
         Ok(Typed { at, ..self.recast(inner, kind, true)? })
@@ -2252,8 +2268,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             && let Type::Enum(id) = arg.kind
             && matches!(name, "enum_first" | "enum_last" | "enum_range")
         {
-            if !matches!(arg.exp, Exp::Const(_)) {
-                return Err(Error::unsupported("a nonliteral enum function argument").at(at));
+            if !matches!(arg.exp, Exp::Const(_) | Exp::Column(_)) {
+                return Err(Error::unsupported("a computed enum function argument").at(at));
             }
             let def = self.work.labels(id)?;
             let value = |label: &String| def.value(label, self.work);
@@ -2723,7 +2739,7 @@ fn only_column(query: &Query, at: usize) -> Result<Column, Error> {
 }
 
 /// The type as which values are compared with each other
-fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error> {
+fn common_type(args: &[Typed], operator: &str, at: usize, work: &Work) -> Result<Type, Error> {
     let mut kind = Unknown;
     for arg in args {
         kind = match (kind, arg.kind) {
@@ -2731,7 +2747,9 @@ fn common_type(args: &[Typed], operator: &str, at: usize) -> Result<Type, Error>
             (Unknown, other) => other.plain(),
             (one, other) => common(one, other).ok_or_else(|| {
                 let first = args.iter().find(|arg| arg.kind != Unknown).unwrap_or(arg);
-                no_operator(Some(first), operator, arg, at)
+                let left = work.type_label(first.kind);
+                let right = work.type_label(arg.kind);
+                missing_operator(&format!("{left} {operator} {right}"), true, at)
             })?,
         };
     }

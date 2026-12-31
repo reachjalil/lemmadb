@@ -2074,3 +2074,28 @@ fn a_nologin_role_can_be_selected_but_cannot_open_a_session() {
     assert_eq!(owner.query("RESET ROLE"), expected);
     assert_eq!(owner.query("DROP ROLE report_reader"), ["C DROP ROLE", "Z I"]);
 }
+
+#[test]
+fn enum_parameters_use_the_label_in_both_formats() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TYPE lane AS ENUM ('z','a'); CREATE TABLE lanes(p lane)");
+    let sql = "INSERT INTO lanes VALUES ($1) RETURNING p";
+    let ask = [
+        parse("push", sql, &[]),
+        bind("", "push", &[1], &[Some(b"a")], &[1]),
+        execute("", 0),
+        bind("", "push", &[0], &[Some(b"z")], &[0]),
+        execute("", 0),
+        sync(),
+    ];
+    assert_eq!(client.ask(&ask), ["1", "2", "D a", "C INSERT 0 1", "2", "D z", "C INSERT 0 1", "Z I"]);
+    client.query("ALTER TYPE lane ADD VALUE 'b' BEFORE 'a'");
+    let ask = [
+        parse("find", "SELECT p FROM lanes WHERE p = $1", &[]),
+        bind("", "find", &[1], &[Some(b"a")], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    assert_eq!(client.ask(&ask), ["1", "2", "D a", "C SELECT 1", "Z I"]);
+    client.query("DROP TABLE lanes; DROP TYPE lane");
+}

@@ -208,6 +208,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
                 | "before-row"
                 | "statement-trigger"
                 | "column-trigger"
+                | "enum-column"
                 | "domain-column"
                 | "schema-domain-column"
                 | "partition-index"

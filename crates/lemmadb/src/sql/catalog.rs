@@ -453,15 +453,25 @@ impl Table {
             }
             _ => return Err(wrong()),
         };
-        for (_, row) in rows.iter().filter(|(_, row)| super::domains::is_binding(text_at(row, 0))) {
-            let (name, domain) = super::domains::definition(row)?;
+        for (_, row) in &rows[1..] {
+            let (name, kind) = match text_at(row, 0) {
+                "enum-column" => {
+                    let (name, id) = super::enums::bound(row)?;
+                    (name, Type::Enum(id))
+                }
+                kind if super::domains::is_binding(kind) => {
+                    let (name, domain) = super::domains::definition(row)?;
+                    (name, domain.base)
+                }
+                _ => continue,
+            };
             let column = create.columns.get_mut(number_at(row, 3)).ok_or_else(wrong)?;
             if column.kind != Type::Unknown
                 || column.domain.as_ref().is_none_or(|d| super::schema::physical(d) != super::schema::physical(&name))
             {
                 return Err(wrong());
             }
-            column.kind = domain.base;
+            column.kind = kind;
         }
         if let Some(column) = create.columns.iter().find(|c| c.kind == Type::Unknown) {
             let Some(domain) = &column.domain else { return Err(wrong()) };
@@ -513,7 +523,7 @@ impl Table {
                 index.parent = (!parent.is_empty()).then(|| parent.to_owned());
                 continue;
             }
-            if super::domains::is_binding(text_at(row, 0)) {
+            if text_at(row, 0) == "enum-column" || super::domains::is_binding(text_at(row, 0)) {
                 continue;
             }
             if text_at(row, 0) == "partition-fk" {
@@ -779,7 +789,10 @@ impl Table {
         }
         for (at, column) in self.columns.iter().enumerate() {
             if let Some(name) = &column.domain {
-                entries.push(super::domains::binding(&self.name, at, name, column.kind));
+                entries.push(match column.kind {
+                    Type::Enum(id) => super::enums::binding(&self.name, at, name, id),
+                    kind => super::domains::binding(&self.name, at, name, kind),
+                });
             }
         }
         // Earlier readers must not enforce a reference against an empty root.

@@ -207,6 +207,14 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         }
         // The first row is the table's own, and then the indexes come in the order in which they were just made.
         for (at, (_, row)) in rows_of(old, xid, name).into_iter().enumerate() {
+            if text_at(&row, 0) == "enum-column" {
+                // Copying the catalog assigns fresh row numbers to the type definitions.
+                let (kind, _) = super::enums::bound(&row)?;
+                let key = super::enums::key(&super::schema::physical(&kind));
+                let (id, _) = row_named(&copy.db, copy.xid, &key).ok_or_else(|| internal("missing enum"))?;
+                copy.put(SCHEMA, super::enums::binding(name, number_at(&row, 3), &kind, id as u32))?;
+                continue;
+            }
             if matches!(
                 text_at(&row, 0),
                 "after-row"

@@ -1,0 +1,208 @@
+CREATE SCHEMA stock;
+CREATE TYPE stock.stage AS ENUM ('waiting','active','done');
+CREATE TABLE task (id int PRIMARY KEY, phase stock.stage NOT NULL DEFAULT 'waiting', previous stock.stage DEFAULT 'done'::stock.stage);
+CREATE INDEX phase_index ON task (phase);
+INSERT INTO task (id) VALUES (1);
+INSERT INTO task VALUES (2,'done',NULL), (3,'active','waiting') RETURNING id,phase,previous;
+ id | phase  | previous 
+----+--------+----------
+  2 | done   | 
+  3 | active | waiting
+(2 rows)
+
+SELECT id,phase,phase::text AS label,pg_typeof(phase),previous FROM task ORDER BY phase;
+ id |  phase  |  label  |  pg_typeof  | previous 
+----+---------+---------+-------------+----------
+  1 | waiting | waiting | stock.stage | done
+  3 | active  | active  | stock.stage | waiting
+  2 | done    | done    | stock.stage | 
+(3 rows)
+
+SELECT min(phase),max(phase),count(DISTINCT phase) FROM task;
+   min   | max  | count 
+---------+------+-------
+ waiting | done |     3
+(1 row)
+
+SELECT id FROM task WHERE phase < 'done' ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+INSERT INTO task VALUES (4,'unknown');
+ERROR:  22P02: invalid input value for enum stock.stage: "unknown"
+LINE 1: INSERT INTO task VALUES (4,'unknown');
+                                   ^
+INSERT INTO task VALUES (4,NULL);
+ERROR:  23502: null value in column "phase" of relation "task" violates not-null constraint
+DETAIL:  Failing row contains (4, null, done).
+SCHEMA NAME:  public
+TABLE NAME:  task
+COLUMN NAME:  phase
+UPDATE task SET phase = 'done'::stock.stage, previous = phase WHERE id=3 RETURNING id,phase,previous;
+ id | phase | previous 
+----+-------+----------
+  3 | done  | active
+(1 row)
+
+SELECT attname,atttypid::regtype FROM pg_attribute WHERE attrelid='task'::regclass AND attnum>0 ORDER BY attnum;
+ attname  |  atttypid   
+----------+-------------
+ id       | integer
+ phase    | stock.stage
+ previous | stock.stage
+(3 rows)
+
+SELECT objsubid,refobjid::regtype,deptype FROM pg_depend WHERE classid='pg_class'::regclass AND objid='task'::regclass AND refclassid='pg_type'::regclass ORDER BY 1;
+ objsubid |  refobjid   | deptype 
+----------+-------------+---------
+        2 | stock.stage | n
+        3 | stock.stage | n
+(2 rows)
+
+DROP TYPE stock.stage;
+ERROR:  2BP01: cannot drop type stock.stage because other objects depend on it
+DETAIL:  column previous of table task depends on type stock.stage
+column phase of table task depends on type stock.stage
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+BEGIN;
+ALTER TYPE stock.stage ADD VALUE 'draft' BEFORE 'waiting';
+INSERT INTO task VALUES (4,'draft');
+ERROR:  55P04: unsafe use of new value "draft" of enum type stock.stage
+LINE 1: INSERT INTO task VALUES (4,'draft');
+                                   ^
+HINT:  New enum values must be committed before they can be used.
+ROLLBACK;
+BEGIN;
+ALTER TYPE stock.stage RENAME VALUE 'done' TO 'closed';
+SELECT id,phase,previous FROM task ORDER BY id;
+ id |  phase  | previous 
+----+---------+----------
+  1 | waiting | closed
+  2 | closed  | 
+  3 | closed  | active
+(3 rows)
+
+ROLLBACK;
+ALTER TYPE stock.stage ADD VALUE 'paused' AFTER 'active';
+ALTER TYPE stock.stage RENAME VALUE 'waiting' TO 'new';
+ALTER TYPE stock.stage RENAME VALUE 'done' TO 'finished';
+INSERT INTO task (id) VALUES (4);
+INSERT INTO task VALUES (5,'paused','active');
+SELECT id,phase,previous FROM task WHERE phase >= 'new' ORDER BY phase,id;
+ id |  phase   | previous 
+----+----------+----------
+  1 | new      | finished
+  4 | new      | finished
+  5 | paused   | active
+  2 | finished | 
+  3 | finished | active
+(5 rows)
+
+ALTER TYPE stock.stage RENAME TO status;
+ALTER TYPE stock.status SET SCHEMA public;
+INSERT INTO task (id) VALUES (6);
+SELECT id,phase,previous,pg_typeof(phase) FROM task WHERE phase='new' ORDER BY id;
+ id | phase | previous | pg_typeof 
+----+-------+----------+-----------
+  1 | new   | finished | status
+  4 | new   | finished | status
+  6 | new   | finished | status
+(3 rows)
+
+DROP TABLE task;
+DROP TYPE status;
+DROP SCHEMA stock;
+CREATE TYPE phase AS ENUM ('z','a');
+CREATE TYPE other AS ENUM ('a','z');
+CREATE TABLE job (p phase PRIMARY KEY);
+INSERT INTO job VALUES ('z'),('a');
+INSERT INTO job VALUES ('a'::other);
+ERROR:  42804: column "p" is of type phase but expression is of type other
+LINE 1: INSERT INTO job VALUES ('a'::other);
+                                ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO job VALUES ('z'::text);
+ERROR:  42804: column "p" is of type phase but expression is of type text
+LINE 1: INSERT INTO job VALUES ('z'::text);
+                                ^
+HINT:  You will need to rewrite or cast the expression.
+SELECT p FROM job WHERE p='z'::other;
+ERROR:  42883: operator does not exist: phase = other
+LINE 1: SELECT p FROM job WHERE p='z'::other;
+                                 ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT p FROM job WHERE p='z'::text;
+ERROR:  42883: operator does not exist: phase = text
+LINE 1: SELECT p FROM job WHERE p='z'::text;
+                                 ^
+DETAIL:  No operator of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT p, enum_first(p), enum_last(p), enum_range(p) FROM job ORDER BY p;
+ p | enum_first | enum_last | enum_range 
+---+------------+-----------+------------
+ z | z          | a         | {z,a}
+ a | z          | a         | {z,a}
+(2 rows)
+
+SELECT p::text::phase AS again FROM job ORDER BY again;
+ again 
+-------
+ z
+ a
+(2 rows)
+
+SELECT 'missing'::text::phase;
+ERROR:  22P02: invalid input value for enum phase: "missing"
+DELETE FROM job WHERE p='a' RETURNING p;
+ p 
+---
+ a
+(1 row)
+
+DROP TABLE job;
+DROP TYPE other;
+DROP TYPE phase;
+CREATE TYPE phase AS ENUM ('still','moving');
+CREATE TABLE queue (id int PRIMARY KEY);
+INSERT INTO queue VALUES (1);
+ALTER TABLE queue ADD COLUMN p phase DEFAULT 'still';
+PREPARE push AS INSERT INTO queue VALUES ($1,$2) RETURNING id,p;
+EXECUTE push(2,'moving');
+ id |   p    
+----+--------
+  2 | moving
+(1 row)
+
+DEALLOCATE push;
+COPY queue (id,p) FROM STDIN CSV;
+ALTER TABLE queue ALTER COLUMN p SET DEFAULT 'moving'::phase;
+INSERT INTO queue (id) VALUES (5);
+SELECT column_name,column_default,is_nullable,data_type,udt_schema,udt_name FROM information_schema.columns
+WHERE table_name='queue' AND column_name='p';
+ column_name | column_default  | is_nullable |  data_type   | udt_schema | udt_name 
+-------------+-----------------+-------------+--------------+------------+----------
+ p           | 'moving'::phase | YES         | USER-DEFINED | public     | phase
+(1 row)
+
+CREATE TABLE snapshot AS SELECT id,p FROM queue;
+ALTER TABLE queue DROP COLUMN p;
+DROP TYPE phase;
+ERROR:  2BP01: cannot drop type phase because other objects depend on it
+DETAIL:  column p of table snapshot depends on type phase
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TYPE phase ADD VALUE 'slow' BEFORE 'moving';
+ALTER TYPE phase RENAME VALUE 'still' TO 'stopped';
+SELECT p, array_agg(id ORDER BY id) FROM snapshot GROUP BY p ORDER BY p;
+    p    | array_agg 
+---------+-----------
+ stopped | {1,3}
+ moving  | {2,4,5}
+(2 rows)
+
+DROP TABLE snapshot;
+DROP TYPE phase;
+DROP TABLE queue;

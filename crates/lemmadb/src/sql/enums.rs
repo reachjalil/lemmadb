@@ -1,13 +1,13 @@
 //! Enum definitions live in the transactional catalog. An expression compares the rank first
-//! and keeps the label after it for output. Ranks are local to a statement, never stored in rows.
+//! and keeps the label after it for output. An order or label change replaces those bytes in the same transaction.
 
-use super::ast::{EnumAction, Name, Statement, TypeMove};
-use super::catalog::{SCHEMA, entry, misfit, row_named, statement, text_at};
+use super::ast::{ColumnDef, EnumAction, Expr, Name, Node, Statement, TypeMove};
+use super::catalog::{SCHEMA, Table, entry, misfit, number_at, row_named, statement, text_at};
 use super::run::{Row, Work, failure, size_in_log};
 use super::schema::{physical, stored};
 use super::types::Type;
 use crate::{Answer, Error, Value};
-use lemmadb_core::lemma_core::Outcome;
+use lemmadb_core::lemma_core::{Db, Outcome};
 use std::collections::HashSet;
 
 // Longer than a SQL identifier. Relation lookups cannot find this namespace.
@@ -21,6 +21,25 @@ pub(super) fn is_enum(kind: &str) -> bool {
 
 pub(super) fn in_schema(name: &Name) -> bool {
     name.schema.is_some() && !name.is_in("public")
+}
+
+/// Store both the catalog identity used in expressions and the name that must still resolve to it.
+pub(super) fn binding(table: &str, at: usize, name: &Name, id: u32) -> Row {
+    let key = format!("{:64}{at}:{table}", "enum-column:");
+    entry("enum-column", &key, table, at, Some(format!("{id}:{}", physical(name))))
+}
+
+pub(super) fn bound(row: &[Value]) -> Result<(Name, u32), Error> {
+    if let Some((id, full)) = text_at(row, 4).split_once(':')
+        && let Ok(id @ 1..=1_000_000_000) = id.parse::<u32>()
+    {
+        let name = stored(full);
+        let expected = binding(text_at(row, 2), number_at(row, 3), &name, id);
+        if [1, 4].iter().all(|&i| text_at(row, i) == text_at(&expected, i)) {
+            return Ok((name, id));
+        }
+    }
+    Err(misfit("invalid enum column binding"))
 }
 
 pub struct Labels {
@@ -79,7 +98,46 @@ pub(super) fn definition(id: u64, row: &[Value]) -> Result<Labels, Error> {
     Err(misfit("invalid enum definition"))
 }
 
+/// A label and its rank form one index key. A mismatch would also give a wrong comparison on a scan.
+pub(super) fn check_columns(db: &Db, xid: u64, table: &Table) -> Result<(), Error> {
+    let mut columns = Vec::new();
+    for (at, column) in table.columns.iter().enumerate() {
+        let Type::Enum(id) = column.kind else { continue };
+        let row = db.get(xid, SCHEMA, id.into()).ok_or_else(|| misfit("missing enum type"))?;
+        let labels = definition(id.into(), &row)?;
+        if column.domain.as_ref().map(physical) != Some(physical(&labels.name)) {
+            return Err(misfit("enum column refers to another type"));
+        }
+        columns.push((at, labels));
+    }
+    for (_, row) in db.scan(xid, table.number).ok_or_else(|| misfit("missing enum table"))? {
+        for (at, labels) in &columns {
+            labels.rank(&row[*at])?;
+        }
+    }
+    Ok(())
+}
+
 impl Labels {
+    fn rank(&self, value: &Value) -> Result<Option<usize>, Error> {
+        if matches!(value, Value::Null) {
+            return Ok(None);
+        }
+        if let Value::Text(bytes) = value
+            && let Some((rank, text)) = bytes.split_first_chunk::<4>()
+        {
+            let rank = u32::from_be_bytes(*rank) as usize;
+            if self.labels.get(rank).is_some_and(|label| label.as_bytes() == text) {
+                return Ok(Some(rank));
+            }
+        }
+        Err(misfit("invalid stored enum value"))
+    }
+
+    fn image(&self, rank: usize) -> Value {
+        Value::Text([&(rank as u32).to_be_bytes()[..], self.labels[rank].as_bytes()].concat())
+    }
+
     pub(super) fn sql(&self) -> String {
         Statement::Enum(self.name.clone(), EnumAction::Create(self.labels.clone())).to_string()
     }
@@ -139,7 +197,7 @@ impl Labels {
             )
             .hint("New enum values must be committed before they can be used."));
         }
-        Ok(Value::Text([&(rank as u32).to_be_bytes()[..], label.as_bytes()].concat()))
+        Ok(self.image(rank))
     }
 }
 
@@ -210,8 +268,44 @@ impl Work<'_> {
         Ok(Type::Enum(id as u32))
     }
 
+    pub(super) fn enum_column(&mut self, column: &mut ColumnDef, name: &Name) -> Result<(), Error> {
+        column.kind = self.enum_type(name)?;
+        let Type::Enum(id) = column.kind else { unreachable!() };
+        column.domain = Some(self.labels(id)?.name);
+        Ok(())
+    }
+
+    pub(super) fn enum_default(&mut self, column: &mut ColumnDef) -> Result<(), Error> {
+        if let Some(default) = &mut column.default {
+            // The column already identifies the type, even under a different search path.
+            if let Node::NamedCast(inner, target) = &default.node
+                && self.enum_type(target)? == column.kind
+            {
+                *default = *inner.clone();
+            }
+            if !matches!(default.node, Node::Null | Node::Text(_)) {
+                return Err(Error::unsupported("a nonliteral enum default").at(default.at));
+            }
+        }
+        Ok(())
+    }
+
     pub fn labels(&mut self, id: u32) -> Result<Labels, Error> {
         self.turn.read_definition(self.transaction.view());
+        self.read_labels(id)
+    }
+
+    pub(super) fn type_label(&self, kind: Type) -> String {
+        if let Type::Enum(id) = kind.each()
+            && let Ok(labels) = self.read_labels(id)
+        {
+            let suffix = if kind.element().is_some() { "[]" } else { "" };
+            return format!("{}{suffix}", self.type_display(&labels.name));
+        }
+        kind.name().into()
+    }
+
+    pub(super) fn read_labels(&self, id: u32) -> Result<Labels, Error> {
         let id = u64::from(id);
         let row = self
             .turn
@@ -249,12 +343,13 @@ impl Work<'_> {
         })?;
         let row = if is_domain {
             let (_, domain) = super::domains::definition(&row)?;
-            self.move_domain_columns(&old, &new, &domain)?;
+            self.move_type_columns(&old, &new, Some(&domain))?;
             let row = domain.row(&new);
             super::domains::definition(&row)?;
             row
         } else {
             let mut labels = definition(id, &row)?;
+            self.move_type_columns(&old, &new, None)?;
             labels.name = new;
             let row = labels.row();
             definition(id, &row)?;
@@ -267,6 +362,79 @@ impl Work<'_> {
             other => return Err(failure(other)),
         }
         self.tagged(tag)
+    }
+
+    /// The creation index identifies the same label before and after either kind of edit.
+    fn rewrite_enum(&mut self, old: &Labels, new: &Labels) -> Result<(), Error> {
+        if new.labels.starts_with(&old.labels) {
+            return Ok(());
+        }
+        let mut ranks = vec![0; new.labels.len()];
+        for (rank, &(index, _)) in new.order.iter().enumerate() {
+            ranks[index] = rank;
+        }
+        let ranks: Vec<_> = old.order.iter().map(|&(index, _)| ranks[index]).collect();
+        let tables = self.close_type_tables(&old.name)?;
+        for name in tables {
+            let (before, entries) = self.close(&name)?.ok_or_else(|| failure(Outcome::Conflict))?;
+            let mut table = Table::clone(&before);
+            let mut columns = Vec::new();
+            for (at, column) in table.columns.iter_mut().enumerate() {
+                if column.kind != Type::Enum(old.id as u32) {
+                    continue;
+                }
+                self.check_unread(&name, at, &column.name.text)?;
+                if let Some(Expr { node: Node::Text(label), .. }) = &mut column.default {
+                    let at =
+                        old.labels.iter().position(|v| v == label).ok_or_else(|| misfit("invalid enum default"))?;
+                    label.clone_from(&new.labels[ranks[at]]);
+                }
+                columns.push(at);
+            }
+            if !table.checks.is_empty()
+                || !table.triggers.is_empty()
+                || table.columns.iter().any(|c| c.generated.is_some())
+            {
+                return Err(Error::unsupported("rewriting enums with stored expressions"));
+            }
+            self.rewrite_enum_rows(&table, &columns, old, new, &ranks)?;
+            self.write_definition(entries, &table)?;
+        }
+        Ok(())
+    }
+
+    fn rewrite_enum_rows(
+        &mut self,
+        table: &Table,
+        columns: &[usize],
+        old: &Labels,
+        new: &Labels,
+        ranks: &[usize],
+    ) -> Result<(), Error> {
+        let xid = self.transaction.xid;
+        let rows = self.turn.view().scan(xid, table.number).ok_or_else(|| misfit("missing enum table"))?;
+        for (id, mut row) in rows {
+            self.limits.check()?;
+            let mut changed = false;
+            for &at in columns {
+                let Some(rank) = old.rank(&row[at])? else { continue };
+                let target = ranks[rank];
+                if target != rank || new.labels[target] != old.labels[rank] {
+                    row[at] = new.image(target);
+                    changed = true;
+                }
+            }
+            if changed {
+                row.truncate(table.columns.len());
+                table.append_keys(&mut row);
+                self.wrote(size_in_log(&row))?;
+                match self.turn.update(xid, table.number, id, row) {
+                    Outcome::Done => {}
+                    other => return Err(failure(other)),
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn change_enum(&mut self, name: &Name, action: &EnumAction) -> Result<Answer, Error> {
@@ -307,7 +475,7 @@ impl Work<'_> {
         };
         match action {
             EnumAction::Drop(_) => {
-                self.drop_entry(id)?;
+                self.drop_type(id, &found.name)?;
                 return self.tagged("DROP TYPE");
             }
             EnumAction::Add(label, place) => {
@@ -330,6 +498,7 @@ impl Work<'_> {
             EnumAction::Move(_) | EnumAction::Create(_) => unreachable!(),
         }
         validate(&found.labels)?;
+        self.rewrite_enum(&definition(id, &row)?, &found)?;
         let row = found.row();
         definition(id, &row)?;
         let size = size_in_log(&row);
