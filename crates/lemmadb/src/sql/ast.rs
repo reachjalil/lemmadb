@@ -77,9 +77,10 @@ pub enum Statement {
     /// `SET TRANSACTION`, or `SET SESSION CHARACTERISTICS AS TRANSACTION` if the flag is set
     SetModes(Vec<Mode>, bool),
     SetConstraints(Vec<Name>, bool),
-    CreateRole(Name),
+    CreateRole(Name, bool),
     DropRoles(Vec<Name>, bool),
-    ReadGrant(Name, Name, bool),
+    TableGrant(Vec<Name>, Vec<Name>, Vec<&'static str>, bool),
+    Membership(Vec<Name>, Vec<Name>, MembershipOptions, bool),
     PublicUsage,
     Commit,
     Rollback,
@@ -183,10 +184,14 @@ impl Statement {
                 ("CREATE", "table")
             }
             Statement::AttachPartition(..) => ("ALTER", "table"),
-            Statement::CreateRole(_) => ("CREATE", "role"),
+            Statement::CreateRole(..) => ("CREATE", "role"),
             Statement::DropRoles(..) => ("DROP", "role"),
-            Statement::ReadGrant(_, _, false) => return Some("REVOKE".into()),
-            Statement::ReadGrant(..) | Statement::PublicUsage => return Some("GRANT".into()),
+            Statement::TableGrant(_, _, _, false) | Statement::Membership(_, _, _, false) => {
+                return Some("REVOKE".into());
+            }
+            Statement::TableGrant(..) | Statement::Membership(..) | Statement::PublicUsage => {
+                return Some("GRANT".into());
+            }
             Statement::Reindex(_) => return Some("REINDEX".into()),
             Statement::CreateIndex(_) => ("CREATE", "index"),
             Statement::Trigger(..) => ("CREATE", "trigger"),
@@ -214,6 +219,16 @@ impl Statement {
         Some(format!("{verb} {}", what.to_uppercase()))
     }
 }
+
+/// Omitted options leave an existing grant unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MembershipOptions {
+    pub inherit: Option<bool>,
+    pub set: Option<bool>,
+}
+
+pub const TABLE_RIGHTS: [&str; 8] =
+    ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
 
 /// What is done with a whole database
 #[derive(Clone, Debug, PartialEq)]
@@ -292,6 +307,8 @@ pub struct ForeignKey {
     pub on_update: ReferenceAction,
     /// None for NOT DEFERRABLE, otherwise whether checks start deferred.
     pub initially_deferred: Option<bool>,
+    pub match_full: bool,
+    pub not_valid: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -438,6 +455,7 @@ pub struct Check {
     /// Empty if the text has none
     pub name: Name,
     pub expr: Expr,
+    pub not_valid: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -501,6 +519,7 @@ pub enum Action {
     RenameColumn(Name, Name),
     RenameConstraint(Name, Name),
     AlterConstraint(Name, Option<bool>),
+    ValidateConstraint(Name),
 }
 
 #[derive(Clone, Debug, PartialEq)]

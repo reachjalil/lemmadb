@@ -369,6 +369,10 @@ impl Work<'_> {
     /// The sequence with this name. If the statement `takes` a number, nobody can change it before the transaction ends.
     /// One that is refused gets none, and doesn't wait for whoever changes it.
     fn sequence(&mut self, name: &Name, takes: bool) -> Result<Sequence, Error> {
+        self.resolve_sequence(name, takes, false)
+    }
+
+    fn resolve_sequence(&mut self, name: &Name, takes: bool, identity: bool) -> Result<Sequence, Error> {
         let takes = takes && !self.is_refused;
         let known = self.asked.iter().filter(|it| it.takes >= takes).filter_map(|it| it.sequence.as_ref());
         if let Some(known) = known.into_iter().find(|it| it.name == self.sought(name)) {
@@ -377,7 +381,7 @@ impl Work<'_> {
         let mut claimed = String::new();
         loop {
             let table = self.table(name)?;
-            if self.context.settings.borrow().selected_role().is_some() {
+            if !identity && self.context.settings.borrow().selected_role().is_some() {
                 return Err(Error::new("42501", format!("permission denied for sequence {}", name.text)));
             }
             let sequence = table.sequence.clone().ok_or_else(|| not_sequence(&name.text))?;
@@ -451,9 +455,12 @@ impl Work<'_> {
     pub fn next_number(&mut self, table: &Table, at: usize) -> Result<Exp, Error> {
         let sequence = match (table.counting(at), table.columns[at].called()) {
             (Some(sequence), _) => sequence,
-            (None, Some(name)) => self.sequence(&Name::known(name), true)?,
+            (None, Some(name)) => self.resolve_sequence(&Name::known(name), true, table.columns[at].is_identity())?,
             _ => return Err(internal("a column counts without a sequence")),
         };
+        if self.context.settings.borrow().selected_role().is_some() && !table.columns[at].is_identity() {
+            return Err(Error::new("42501", format!("permission denied for sequence {}", sequence.name)));
+        }
         let (is_same, column) = (sequence.range.kind == table.columns[at].kind, &table.columns[at]);
         let place = Exp::value(self.place(Some(sequence), Phase::Writes, true)?);
         let next = Exp::Call(Op::Count(Ask::Next), vec![place]);

@@ -102,14 +102,21 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         if !has_right_kinds(row) || !names.insert(name) {
             return Err(misfit(&format!("\"{name}\" is there twice, or its row has the wrong kinds of values")));
         }
-        if text_at(row, 0) == "role" {
+        if matches!(text_at(row, 0), "role" | "role-noinherit") {
             super::roles::definition(row)?;
             continue;
         }
-        if text_at(row, 0) == "reader" {
-            let role = super::roles::reader(row)?;
-            if super::roles::find(db, xid, &role).is_none() {
-                return Err(misfit("a SELECT grant has no role"));
+        if text_at(row, 0) == "membership" {
+            let link = super::roles::membership(row)?;
+            if [&link.group, &link.member].iter().any(|name| super::roles::find(db, xid, name).is_none()) {
+                return Err(misfit("a membership has a missing role"));
+            }
+            continue;
+        }
+        if matches!(text_at(row, 0), "reader" | "table-grant") {
+            let grant = super::roles::permission(row)?;
+            if super::roles::find(db, xid, &grant.role).is_none() {
+                return Err(misfit("a table grant has no role"));
             }
             continue;
         }
@@ -135,12 +142,17 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 | "domain-column"
                 | "range-child"
                 | "deferred-key"
+                | "constraint-options"
         ) {
             return Err(unknown(name));
         }
     }
     let (mut named, mut has_nameless) = (
-        rows.iter().filter(|(_, row)| matches!(text_at(row, 0), "enum" | "function" | "domain" | "role")).count(),
+        rows.iter()
+            .filter(|(_, row)| {
+                matches!(text_at(row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit" | "membership")
+            })
+            .count(),
         false,
     );
     for (_, row) in rows.iter().filter(|(_, row)| text_at(row, 0) == "table") {
@@ -181,7 +193,16 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     let n = indexes.partition_point(|(_, row)| is_index(row));
     let (indexes, triggers) = indexes.split_at(n);
     if triggers.iter().any(|(_, row)| {
-        !matches!(text_at(row, 0), "before-row" | "domain-column" | "range-child" | "reader" | "deferred-key")
+        !matches!(
+            text_at(row, 0),
+            "before-row"
+                | "domain-column"
+                | "range-child"
+                | "reader"
+                | "table-grant"
+                | "deferred-key"
+                | "constraint-options"
+        )
     }) {
         return false;
     }

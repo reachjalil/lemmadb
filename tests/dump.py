@@ -139,7 +139,13 @@ def stored_expressions(program, args):
             CREATE TABLE price (id numeric PRIMARY KEY);
             CREATE TABLE item (price numeric REFERENCES price DEFERRABLE INITIALLY DEFERRED);
             INSERT INTO price VALUES (1.00);
-            GRANT SELECT ON price TO report_reader;
+            CREATE ROLE editors NOINHERIT;
+            GRANT editors TO report_reader WITH SET FALSE;
+            GRANT SELECT, INSERT ON price TO editors;
+            CREATE TABLE legacy(price numeric);
+            INSERT INTO legacy VALUES (5);
+            ALTER TABLE legacy ADD CONSTRAINT legacy_fk FOREIGN KEY (price) REFERENCES price NOT VALID;
+            ALTER TABLE legacy ADD CONSTRAINT low_price CHECK (price < 5) NOT VALID;
             VACUUM;
         """)
         sql, _ = dump(program, source.data)
@@ -154,12 +160,20 @@ def stored_expressions(program, args):
                 COMMIT;
                 SET ROLE report_reader;
                 SELECT current_user, id FROM price WHERE id=1;
+                SELECT pg_has_role('editors','SET'), pg_has_role('editors','USAGE');
+                INSERT INTO price VALUES (5);
                 RESET ROLE;
+                SELECT convalidated FROM pg_constraint WHERE conname='legacy_fk';
+                SELECT convalidated FROM pg_constraint WHERE conname='low_price';
+                ALTER TABLE legacy VALIDATE CONSTRAINT legacy_fk;
+                SELECT convalidated FROM pg_constraint WHERE conname='legacy_fk';
                 INSERT INTO counter VALUES (3);
                 SELECT n, twice(n), enum_last(NULL::phase) FROM counter ORDER BY n;
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
-            assert ok and said.strip().splitlines() == ["12", "12", "report_reader|1.00", "2|4|done", "4|8|done"], said
+            assert ok and said.strip().splitlines() == [
+                "12", "12", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
+            ], said
 
 
 def damaged(program):

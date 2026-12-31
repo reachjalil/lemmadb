@@ -110,10 +110,36 @@ impl Display for Statement {
             Statement::Savepoint(name) => write!(out, "SAVEPOINT {name}"),
             Statement::RollbackTo(name) => write!(out, "ROLLBACK TO SAVEPOINT {name}"),
             Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
-            Statement::CreateRole(name) => write!(out, "CREATE ROLE {name} NOLOGIN"),
+            Statement::CreateRole(name, inherit) => {
+                write!(out, "CREATE ROLE {name} NOLOGIN{}", when(!inherit, " NOINHERIT"))
+            }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
-            Statement::ReadGrant(table, role, true) => write!(out, "GRANT SELECT ON TABLE {table} TO {role}"),
-            Statement::ReadGrant(table, role, false) => write!(out, "REVOKE SELECT ON TABLE {table} FROM {role}"),
+            Statement::TableGrant(tables, roles, rights, grant) => {
+                let (verb, to) = if *grant { ("GRANT", "TO") } else { ("REVOKE", "FROM") };
+                write!(out, "{verb} {} ON TABLE {} {to} {}", rights.join(", "), list(tables), list(roles))
+            }
+            Statement::Membership(roles, members, options, grant) => {
+                if *grant {
+                    write!(out, "GRANT {} TO {}", list(roles), list(members))?;
+                    let mut sep = " WITH ";
+                    for (what, value) in [("INHERIT", options.inherit), ("SET", options.set)] {
+                        if let Some(value) = value {
+                            write!(out, "{sep}{what} {}", if value { "TRUE" } else { "FALSE" })?;
+                            sep = ", ";
+                        }
+                    }
+                    Ok(())
+                } else {
+                    let option = if options.inherit.is_some() {
+                        "INHERIT OPTION FOR "
+                    } else if options.set.is_some() {
+                        "SET OPTION FOR "
+                    } else {
+                        ""
+                    };
+                    write!(out, "REVOKE {option}{} FROM {}", list(roles), list(members))
+                }
+            }
             Statement::PublicUsage => out.write_str("GRANT USAGE ON SCHEMA public TO PUBLIC"),
             Statement::CreateTable(create) => create.fmt(out),
             Statement::CreatePartition(name, skip, bounds) => write!(
@@ -342,7 +368,9 @@ impl CreateTable {
             };
             format!("{}{kind}{of}", named(&key.name))
         });
-        let checks = self.checks.iter().map(move |check| format!("{}CHECK ({})", named(&check.name), check.expr));
+        let checks = self.checks.iter().map(move |check| {
+            format!("{}CHECK ({}){}", named(&check.name), check.expr, when(check.not_valid, " NOT VALID"))
+        });
         let foreign = self.foreign.iter().map(move |key| {
             let columns = if of_column { String::new() } else { format!("FOREIGN KEY ({}) ", list(&key.columns)) };
             format!("{}{columns}{}", named(&key.name), key)
@@ -356,6 +384,9 @@ impl Display for ForeignKey {
         write!(out, "REFERENCES {}", self.parent)?;
         if !self.referenced.is_empty() {
             write!(out, "({})", list(&self.referenced))?;
+        }
+        if self.match_full {
+            out.write_str(" MATCH FULL")?;
         }
         for (when, action) in [("UPDATE", self.on_update), ("DELETE", self.on_delete)] {
             let words = match action {
@@ -372,6 +403,9 @@ impl Display for ForeignKey {
         }
         if let Some(deferred) = self.initially_deferred {
             out.write_str(if deferred { " DEFERRABLE INITIALLY DEFERRED" } else { " DEFERRABLE" })?;
+        }
+        if self.not_valid {
+            out.write_str(" NOT VALID")?;
         }
         Ok(())
     }
@@ -425,6 +459,7 @@ impl Display for Action {
             Action::Rename(new) => write!(out, "RENAME TO {new}"),
             Action::Count(options) => out.write_str(told(options).trim_start()),
             Action::RenameColumn(name, new) => write!(out, "RENAME COLUMN {name} TO {new}"),
+            Action::ValidateConstraint(name) => write!(out, "VALIDATE CONSTRAINT {name}"),
             Action::AlterConstraint(name, timing) => {
                 let words = match timing {
                     None => "NOT DEFERRABLE",

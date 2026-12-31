@@ -1,0 +1,158 @@
+CREATE TABLE accounts(id int PRIMARY KEY);
+CREATE TABLE entries(id int PRIMARY KEY, owner_id int, note text);
+INSERT INTO accounts VALUES (1);
+INSERT INTO entries VALUES (1,1,'ok'), (2,2,'orphan');
+ALTER TABLE entries ADD CONSTRAINT link FOREIGN KEY (owner_id) REFERENCES accounts NOT VALID;
+SELECT convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'link';
+ convalidated |                   pg_get_constraintdef                   
+--------------+----------------------------------------------------------
+ f            | FOREIGN KEY (owner_id) REFERENCES accounts(id) NOT VALID
+(1 row)
+
+INSERT INTO entries VALUES (3, 3, 'new orphan');
+ERROR:  23503: insert or update on table "entries" violates foreign key constraint "link"
+DETAIL:  Key (owner_id)=(3) is not present in table "accounts".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  link
+UPDATE entries SET owner_id = 3 WHERE id = 2;
+ERROR:  23503: insert or update on table "entries" violates foreign key constraint "link"
+DETAIL:  Key (owner_id)=(3) is not present in table "accounts".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  link
+UPDATE entries SET note = 'legacy' WHERE id = 2;
+UPDATE entries SET owner_id = owner_id WHERE id = 2;
+DELETE FROM accounts WHERE id = 1;
+ERROR:  23503: update or delete on table "accounts" violates foreign key constraint "link" on table "entries"
+DETAIL:  Key (id)=(1) is still referenced from table "entries".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  link
+ALTER TABLE entries VALIDATE CONSTRAINT link;
+ERROR:  23503: insert or update on table "entries" violates foreign key constraint "link"
+DETAIL:  Key (owner_id)=(2) is not present in table "accounts".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  link
+SELECT convalidated FROM pg_constraint WHERE conname = 'link';
+ convalidated 
+--------------
+ f
+(1 row)
+
+ALTER TABLE entries ADD CONSTRAINT also_link FOREIGN KEY (id) REFERENCES accounts;
+ERROR:  23503: insert or update on table "entries" violates foreign key constraint "also_link"
+DETAIL:  Key (id)=(2) is not present in table "accounts".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  also_link
+ALTER TABLE entries VALIDATE CONSTRAINT missing;
+ERROR:  42704: constraint "missing" of relation "entries" does not exist
+ALTER TABLE entries VALIDATE CONSTRAINT entries_pkey;
+ERROR:  42809: cannot validate constraint "entries_pkey" of relation "entries"
+DETAIL:  This operation is not supported for this type of constraint.
+BEGIN;
+INSERT INTO accounts VALUES (2);
+ALTER TABLE entries VALIDATE CONSTRAINT link;
+SELECT convalidated FROM pg_constraint WHERE conname = 'link';
+ convalidated 
+--------------
+ t
+(1 row)
+
+ROLLBACK;
+SELECT convalidated FROM pg_constraint WHERE conname = 'link';
+ convalidated 
+--------------
+ f
+(1 row)
+
+ALTER TABLE entries ALTER CONSTRAINT link DEFERRABLE INITIALLY DEFERRED;
+BEGIN;
+INSERT INTO entries VALUES (3,3,'deferred');
+INSERT INTO accounts VALUES (3);
+COMMIT;
+SELECT convalidated, condeferrable, condeferred, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'link';
+ convalidated | condeferrable | condeferred |                                  pg_get_constraintdef                                  
+--------------+---------------+-------------+----------------------------------------------------------------------------------------
+ f            | t             | t           | FOREIGN KEY (owner_id) REFERENCES accounts(id) DEFERRABLE INITIALLY DEFERRED NOT VALID
+(1 row)
+
+ALTER TABLE entries VALIDATE CONSTRAINT link;
+ERROR:  23503: insert or update on table "entries" violates foreign key constraint "link"
+DETAIL:  Key (owner_id)=(2) is not present in table "accounts".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  link
+INSERT INTO accounts VALUES (2);
+ALTER TABLE entries VALIDATE CONSTRAINT link;
+ALTER TABLE entries VALIDATE CONSTRAINT link;
+SELECT convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'link';
+ convalidated |                             pg_get_constraintdef                             
+--------------+------------------------------------------------------------------------------
+ t            | FOREIGN KEY (owner_id) REFERENCES accounts(id) DEFERRABLE INITIALLY DEFERRED
+(1 row)
+
+SELECT * FROM entries ORDER BY id;
+ id | owner_id |   note   
+----+----------+----------
+  1 |        1 | ok
+  2 |        2 | legacy
+  3 |        3 | deferred
+(3 rows)
+
+CREATE TABLE empty_child(id int, FOREIGN KEY (id) REFERENCES accounts NOT VALID);
+SELECT convalidated FROM pg_constraint WHERE conrelid = 'empty_child'::regclass AND contype = 'f';
+ convalidated 
+--------------
+ t
+(1 row)
+
+DROP TABLE empty_child, entries, accounts;
+-- Composite keys can require every part to be present or every part to be null.
+CREATE TABLE parents(a int, b int, PRIMARY KEY(a,b));
+INSERT INTO parents VALUES (1,1);
+CREATE TABLE dependents(a int, b int, note text);
+INSERT INTO dependents VALUES (1,NULL,'old'), (NULL,NULL,'empty');
+ALTER TABLE dependents ADD CONSTRAINT both_parts FOREIGN KEY(a,b) REFERENCES parents MATCH FULL NOT VALID;
+SELECT confmatchtype, convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='both_parts';
+ confmatchtype | convalidated |                       pg_get_constraintdef                       
+---------------+--------------+------------------------------------------------------------------
+ f             | f            | FOREIGN KEY (a, b) REFERENCES parents(a, b) MATCH FULL NOT VALID
+(1 row)
+
+ALTER TABLE dependents VALIDATE CONSTRAINT both_parts;
+ERROR:  23503: insert or update on table "dependents" violates foreign key constraint "both_parts"
+DETAIL:  MATCH FULL does not allow mixing of null and nonnull key values.
+SCHEMA NAME:  public
+TABLE NAME:  dependents
+CONSTRAINT NAME:  both_parts
+INSERT INTO dependents VALUES (1,NULL,'new');
+ERROR:  23503: insert or update on table "dependents" violates foreign key constraint "both_parts"
+DETAIL:  MATCH FULL does not allow mixing of null and nonnull key values.
+SCHEMA NAME:  public
+TABLE NAME:  dependents
+CONSTRAINT NAME:  both_parts
+UPDATE dependents SET note='still old' WHERE a=1;
+ERROR:  23503: insert or update on table "dependents" violates foreign key constraint "both_parts"
+DETAIL:  MATCH FULL does not allow mixing of null and nonnull key values.
+SCHEMA NAME:  public
+TABLE NAME:  dependents
+CONSTRAINT NAME:  both_parts
+UPDATE dependents SET b=1 WHERE a=1;
+ALTER TABLE dependents VALIDATE CONSTRAINT both_parts;
+UPDATE dependents SET a=NULL WHERE a=1;
+ERROR:  23503: insert or update on table "dependents" violates foreign key constraint "both_parts"
+DETAIL:  MATCH FULL does not allow mixing of null and nonnull key values.
+SCHEMA NAME:  public
+TABLE NAME:  dependents
+CONSTRAINT NAME:  both_parts
+SELECT * FROM dependents ORDER BY note;
+ a | b | note  
+---+---+-------
+   |   | empty
+ 1 | 1 | old
+(2 rows)
+
+DROP TABLE dependents, parents;

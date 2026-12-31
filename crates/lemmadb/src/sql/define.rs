@@ -862,10 +862,14 @@ impl Work<'_> {
             let twice = || Error::new("42710", format!("check constraint \"{}\" already exists", check.name.text));
             add_check(&mut table, check).map_err(|_| twice())?;
         }
-        (0..table.checks.len()).try_for_each(|at| self.new_check(&mut table, at))?;
+        for at in 0..table.checks.len() {
+            table.checks[at].not_valid = false;
+            self.new_check(&mut table, at)?;
+        }
         keys.iter().try_for_each(|key| self.add_key(&mut table, key))?;
         for key in &create.foreign {
-            self.add_foreign(&mut table, key.clone())?;
+            // A new table has no old rows to validate.
+            self.add_foreign(&mut table, super::ast::ForeignKey { not_valid: false, ..key.clone() })?;
         }
         Ok(table)
     }
@@ -1088,6 +1092,12 @@ impl Work<'_> {
         cascades: bool,
         only: &[usize],
     ) -> Result<Answer, Error> {
+        if self.context.settings.borrow().selected_role().is_some() {
+            for name in names {
+                let table = self.table(name)?;
+                self.require(&table, "TRUNCATE")?;
+            }
+        }
         if self.known.temporary.remove(names, true)? {
             return self.tagged("TRUNCATE TABLE");
         }
@@ -1105,10 +1115,17 @@ impl Work<'_> {
             }
             self.transaction.constraints.check_change(name, "TRUNCATE")?;
             let old = self.kept().read(&entries)?;
+            self.require(&old, "TRUNCATE")?;
             let mut draft = Draft::of(&old);
             self.make(&mut draft.table)?;
             if restarts {
                 let sequences = self.close_owned(name, None)?;
+                if self.context.settings.borrow().selected_role().is_some() {
+                    let inline = old.columns.iter().find_map(|column| column.sequence(name).map(|name| name.text));
+                    if let Some(seq) = inline.as_ref().or_else(|| sequences.first()) {
+                        return Err(Error::new("42501", format!("must be owner of sequence {seq}")));
+                    }
+                }
                 sequences.iter().try_for_each(|sequence| self.tell(sequence, &[Counting::Restart(None)]))?;
             } else {
                 self.move_counters(&old, &draft);
@@ -1296,9 +1313,16 @@ impl Work<'_> {
             self.follow(&old, &mut draft.table)?;
         }
         let new = draft.table.name.clone();
+        let validate: Vec<_> = draft
+            .table
+            .foreign
+            .iter()
+            .filter(|key| draft.fresh.contains(&key.name.text))
+            .map(|key| key.name.text.clone())
+            .collect();
         self.put(&old, entries, draft)?;
-        if alter.actions.iter().any(|action| matches!(action, Action::Add(part) if !part.foreign.is_empty())) {
-            self.validate_foreign(&new)?;
+        if !validate.is_empty() {
+            self.validate_foreign(&new, &validate)?;
         }
         let gone =
             |action: &Action| if let Action::DropColumn(name, ..) = action { old.column(&name.text) } else { None };
@@ -1381,12 +1405,17 @@ impl Work<'_> {
         }
         for key in foreign {
             self.add_foreign(&mut draft.table, key)?;
+            if let Some(key) = draft.table.foreign.last().filter(|key| !key.not_valid) {
+                draft.fresh.insert(key.name.text.clone());
+            }
         }
         for check in checks {
             add_check(&mut draft.table, check)?;
             let last = draft.table.checks.len() - 1;
             self.new_check(&mut draft.table, last).map_err(unplaced)?;
-            draft.fresh.extend(draft.table.checks.last().map(|check| check.name.text.clone()));
+            if !check.not_valid {
+                draft.fresh.insert(draft.table.checks[last].name.text.clone());
+            }
         }
         for action in actions {
             match action {
@@ -1406,6 +1435,32 @@ impl Work<'_> {
             match action {
                 Action::Tell(name, identity, options) => {
                     self.change_identity(&mut draft.table, name, *identity, options)?;
+                }
+                Action::ValidateConstraint(name) => {
+                    let table = &mut draft.table;
+                    if let Some(key) = table.foreign.iter_mut().find(|key| key.name == *name) {
+                        if key.not_valid {
+                            draft.fresh.insert(name.text.clone());
+                        }
+                        key.not_valid = false;
+                    } else if let Some(check) = table.checks.iter_mut().find(|check| check.name == *name) {
+                        if check.not_valid {
+                            draft.fresh.insert(name.text.clone());
+                        }
+                        check.not_valid = false;
+                    } else if table.indexes.iter().any(|index| index.is_key && index.name == name.text) {
+                        let msg =
+                            format!("cannot validate constraint \"{}\" of relation \"{}\"", name.text, table.name);
+                        return Err(Error::new("42809", msg)
+                            .detail("This operation is not supported for this type of constraint."));
+                    } else if !table.has_constraint(&name.text)
+                        && !super::system::not_null_constraint(table, &name.text)
+                    {
+                        return Err(Error::new(
+                            "42704",
+                            format!("constraint \"{}\" of relation \"{}\" does not exist", name.text, table.name),
+                        ));
+                    }
                 }
                 Action::AlterConstraint(name, timing) => {
                     let table = &mut draft.table;

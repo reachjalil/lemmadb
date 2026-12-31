@@ -88,6 +88,16 @@ to change the rule for an existing foreign key. To check one constraint early, r
 A missing parent gives SQLSTATE `23503`. A failed commit rolls back the transaction.
 `RESTRICT`, `CASCADE`, `SET NULL` and `SET DEFAULT` still act during the statement.
 
+To start enforcing a foreign key before cleaning up old rows, run
+`ALTER TABLE child ADD CONSTRAINT link FOREIGN KEY (parent_id) REFERENCES parent(id) NOT VALID`.
+New references must match. Updating a different column can leave an old reference
+unchanged. After fixing old rows, run `ALTER TABLE child VALIDATE CONSTRAINT link`.
+If validation fails, `pg_constraint.convalidated` stays false. With `MATCH FULL`,
+a composite key must have either all its values or none.
+
+You can also add a `CHECK` with `NOT VALID`. Each insert or update must pass
+the check, even if it changes only a column outside the condition.
+
 A server can have [several databases](/docs/connect#several-databases), each with tables of its own.
 
 A table can also be made of a query. It has the columns of that with their types, and no keys, checks or defaults:
@@ -966,6 +976,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `to_regclass`, `to_regtype`, `to_regnamespace`, `to_regrole`, `to_regproc` | `to_regtype('int')` | `integer` |
 | `pg_table_is_visible`, `pg_type_is_visible`, `pg_collation_is_visible`, `pg_function_is_visible` | `pg_table_is_visible('pg_class'::regclass)` | `t` |
 | `has_table_privilege`, `has_schema_privilege`, `has_sequence_privilege`, `has_column_privilege`, `has_any_column_privilege` | `has_schema_privilege('public', 'CREATE')` | `t` |
+| `pg_has_role` | `pg_has_role(current_user, 'USAGE')` | `t` |
 | `pg_get_userbyid` | `pg_get_userbyid(10) = 'postgres'` | `t` |
 | `current_schemas` | `current_schemas(true)` | `{pg_catalog,public}` |
 | `oidvectortypes` | `oidvectortypes('23 25')` | `integer, text` |
@@ -990,8 +1001,30 @@ to application tables. Run `GRANT SELECT ON city TO reader`, then `SET ROLE read
 `SET LOCAL ROLE reader` lasts until the transaction ends. `RESET ROLE` returns to
 the login. Use `REVOKE SELECT ON city FROM reader` before `DROP ROLE reader`.
 
-Roles belong to one database. Server passwords, login roles, membership, ownership
-changes, column grants and write grants are outside this SQL interface.
+To give several roles the same permissions, grant them membership in a group.
+
+```sql
+CREATE ROLE editors;
+CREATE ROLE contributor;
+GRANT SELECT, INSERT, UPDATE, DELETE ON city TO editors;
+GRANT editors TO contributor;
+SET ROLE contributor;
+UPDATE city SET people = people + 1 WHERE id = 1;
+RESET ROLE;
+REVOKE editors FROM contributor;
+```
+
+Each link in a membership chain must allow inheritance for the member to use the
+group's privileges. A new link takes its default from the member's `INHERIT` or
+`NOINHERIT` setting. Use `WITH INHERIT FALSE, SET TRUE` to set those options
+separately. Inspect them in `pg_auth_members` or with `pg_has_role`.
+
+A write that reads a target column in a filter, assignment or `RETURNING` needs
+`SELECT` too. `TRUNCATE` has its own grant. A table grant gives no rights over a
+`serial` sequence. Use an identity column for automatic numbering.
+
+Roles belong to one database. Server passwords, login roles, ownership changes,
+column grants, sequence grants and delegation of grants remain unsupported.
 
 ## Settings
 
@@ -1114,7 +1147,6 @@ Each of these is refused by name:
 
 | Refused | What to do instead |
 |---|---|
-| `ALTER TABLE city ADD CHECK (people > 0) NOT VALID` | Leave out `NOT VALID`. Then all rows have to pass |
 | `CREATE TABLE a (LIKE city INCLUDING ALL)` | `CREATE TABLE a AS SELECT * FROM city WITH NO DATA`, and `ALTER TABLE` for its keys, checks and defaults |
 | `CREATE TEMP TABLE a AS SELECT 1` | Create the temporary table first, then use `INSERT INTO a SELECT 1` |
 | `SELECT name INTO a FROM city` | `CREATE TABLE a AS SELECT name FROM city` |
@@ -1156,9 +1188,9 @@ Each of these is refused by name:
 | `SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` | `SET LOCAL default_transaction_read_only = on` |
 | `CREATE SCHEMA shop` | A part of each table's name, as in `shop_city` |
 | `DO $$ BEGIN END $$` | Send the statements from your program |
-| `COMMENT ON TABLE city IS 'All cities'`, and `SET CONSTRAINTS` or a `COLLATE` in `CREATE TABLE` | Leave it out |
+| `COMMENT ON TABLE city IS 'All cities'`, and a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no statement triggers, no login roles or write grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no statement triggers, no login roles or column grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

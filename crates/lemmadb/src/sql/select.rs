@@ -421,7 +421,8 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
             return Err(Error::unsupported(format!("{clause} here")).at(name.at));
         }
         if work.context.settings.borrow().selected_role().is_some() {
-            return Err(super::roles::denied(&name.text));
+            let table = work.table(name)?;
+            work.require(&table, "UPDATE")?;
         }
         if work.claim_mode(work.sought(name), crate::tables::Mode::Rows)?.is_empty() {
             work.table(name)?;

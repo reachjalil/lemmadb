@@ -129,12 +129,12 @@ impl Work<'_> {
     }
 
     /// Read the new definition and rows together, including defaults and any references to the table itself.
-    pub fn validate_foreign(&mut self, name: &str) -> Result<(), Error> {
+    pub fn validate_foreign(&mut self, name: &str, names: &[String]) -> Result<(), Error> {
         let table = self.related(name)?;
         let rows = self.turn.view().scan(self.transaction.xid, table.number).unwrap_or_default();
         for (_, row) in rows {
             self.limits.check()?;
-            for key in &table.foreign {
+            for key in table.foreign.iter().filter(|key| names.contains(&key.name.text)) {
                 self.check_parent(&table, key, &row)?;
             }
         }
@@ -161,7 +161,16 @@ impl Work<'_> {
 
     pub fn check_parent(&mut self, child: &Table, key: &ForeignKey, row: &Row) -> Result<(), Error> {
         let local = columns(child, &key.columns)?;
+        let violation = |detail: String| {
+            let name = &key.name.text;
+            let msg =
+                format!("insert or update on table \"{}\" violates foreign key constraint \"{name}\"", child.name);
+            Error::new("23503", msg).detail(detail).constraint(&child.name, name)
+        };
         if local.iter().any(|at| is_null(&row[*at])) {
+            if key.match_full && local.iter().any(|at| !is_null(&row[*at])) {
+                return Err(violation("MATCH FULL does not allow mixing of null and nonnull key values.".into()));
+            }
             return Ok(());
         }
         let parent = self.related(&key.parent.text)?;
@@ -180,12 +189,9 @@ impl Work<'_> {
         loop {
             let rows = self.turn.db().index_scan(self.transaction.xid, parent.number, index.number, &values);
             let Some((id, _)) = rows.and_then(|mut rows| rows.pop()) else {
-                let name = &key.name.text;
-                let msg =
-                    format!("insert or update on table \"{}\" violates foreign key constraint \"{name}\"", child.name);
                 let shown = key_text(child, &local, row, self.context.style.get());
                 let detail = format!("Key {shown} is not present in table \"{}\".", parent.name);
-                return Err(Error::new("23503", msg).detail(detail).constraint(&child.name, name));
+                return Err(violation(detail));
             };
             if self.lock_reference(&parent, id, RowMode::KeyShare)? {
                 return Ok(());
@@ -505,14 +511,25 @@ impl Work<'_> {
                     }
                 }
                 if new.is_some() && !table.foreign.is_empty() {
-                    pending.push((table, id));
+                    pending.push((table, id, old));
                 }
             }
         }
         // A later cascade can change a self-reference again or delete the row.
-        for (table, id) in pending {
+        for (table, id, old) in pending {
             if let Some(row) = self.turn.view().get(self.transaction.xid, table.number, id) {
                 for key in &table.foreign {
+                    // An unchanged legacy reference is allowed until VALIDATE scans the table.
+                    if key.not_valid
+                        && let Some(old) = &old
+                    {
+                        let places = columns(&table, &key.columns)?;
+                        if (!key.match_full || places.iter().all(|at| !is_null(&row[*at])))
+                            && same(&table, &places, old, &table, &places, &row)
+                        {
+                            continue;
+                        }
+                    }
                     if self.transaction.constraints.deferred(&table, key) {
                         self.related(&key.parent.text)?;
                         self.transaction.constraints.push(&table, key, Event::Child(id));

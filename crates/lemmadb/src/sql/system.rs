@@ -147,7 +147,8 @@ pub enum Fact {
 /// If the flag is set, a column stands behind the object.
 type Right = (&'static str, Type, &'static str, bool);
 
-const RIGHTS: [Right; 5] = [
+const RIGHTS: [Right; 6] = [
+    ("pg_has_role", Type::Regrole, "MEMBER USAGE SET", false),
     ("has_any_column_privilege", Type::Regclass, "SELECT INSERT UPDATE REFERENCES", false),
     ("has_column_privilege", Type::Regclass, "SELECT INSERT UPDATE REFERENCES", true),
     ("has_schema_privilege", Type::Regnamespace, "CREATE USAGE", false),
@@ -157,9 +158,12 @@ const RIGHTS: [Right; 5] = [
 
 /// The ways to call such a function. A user can stand in front, and everything else has a name or a number.
 pub fn ways(name: &str, count: usize) -> Vec<Way> {
-    let found = RIGHTS.iter().find(|right| right.0 == name).filter(|right| count >= 2 + usize::from(right.3));
+    let found = RIGHTS
+        .iter()
+        .find(|right| right.0 == name)
+        .filter(|right| (2..=3).contains(&count.saturating_sub(usize::from(right.3))));
     let way = |right: &'static Right, object: Type, column: Type| {
-        let mut kinds = vec![Type::Name; count - 2 - usize::from(right.3)];
+        let mut kinds = vec![Type::Text; count - 2 - usize::from(right.3)];
         kinds.push(object);
         kinds.extend(right.3.then_some(column));
         kinds.push(Type::Text);
@@ -169,7 +173,15 @@ pub fn ways(name: &str, count: usize) -> Vec<Way> {
     let both = |right| {
         [Type::Text, Type::Oid].map(|object| columns(right).iter().map(move |column| way(right, object, *column)))
     };
-    found.into_iter().flat_map(both).flatten().collect()
+    let mut ways: Vec<_> = found.into_iter().flat_map(both).flatten().collect();
+    if found.is_some_and(|right| count == 3 + usize::from(right.3)) {
+        for i in 0..ways.len() {
+            let (mut args, kind, op) = ways[i].clone();
+            args[0] = Type::Oid;
+            ways.push((args, kind, op));
+        }
+    }
+    ways
 }
 
 /// The names of PostgreSQL's encodings, of which the first has the number 0. A database here always has UTF8.
@@ -391,7 +403,8 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
 /// All tables that a transaction sees, and the numbers of all that they consist of
 #[derive(Clone)]
 pub struct Listing {
-    roles: Vec<String>,
+    roles: Vec<(String, bool)>,
+    memberships: Vec<super::roles::Membership>,
     tables: Vec<Listed>,
     /// The place of a table and of one of its parts, by the number of that
     places: HashMap<u32, (usize, usize)>,
@@ -453,6 +466,10 @@ fn parts(table: &Table) -> Vec<Part> {
         }
     }
     parts
+}
+
+pub fn not_null_constraint(table: &Table, name: &str) -> bool {
+    parts(table).iter().any(|part| part.what == What::NotNull && part.name == name)
 }
 
 /// All values that a column can have if a condition is true. `None` if that doesn't say it
@@ -545,10 +562,11 @@ impl Listing {
         let places = numbered(all).into_iter().map(|(number, (.., at, part))| (number, (at, part)));
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
-        Listing { tables, places, unread, is_settled, roles: Vec::new() }
+        Listing { tables, places, unread, is_settled, roles: Vec::new(), memberships: Vec::new() }
     }
 
-    pub fn with_roles(mut self, roles: Vec<String>) -> Self {
+    pub fn with_roles(mut self, roles: Vec<(String, bool)>, memberships: Vec<super::roles::Membership>) -> Self {
+        self.memberships = memberships;
         self.roles = roles;
         self
     }
@@ -666,18 +684,32 @@ impl Listing {
             "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
             "pg_depend" => Box::new(parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
+            "pg_auth_members" => Box::new(self.memberships.iter().enumerate().map(|(at, link)| {
+                vec![
+                    int(20000 + at),
+                    int(role_oid(&link.group)),
+                    int(role_oid(&link.member)),
+                    int(OWNER),
+                    Value::Flag(false),
+                    Value::Flag(link.inherit),
+                    Value::Flag(link.set),
+                ]
+            })),
             "pg_roles" => Box::new(
                 roles(login)
                     .map(|(oid, name)| {
                         let can_login = oid != PUBLIC_OWNER;
-                        vec![text(name), Value::Flag(can_login), Value::Flag(can_login), int(oid)]
+                        vec![text(name), Value::Flag(true), Value::Flag(can_login), Value::Flag(can_login), int(oid)]
                     })
-                    .chain(
-                        self.roles
-                            .iter()
-                            .filter(move |name| **name != login.user)
-                            .map(|name| vec![text(name), Value::Flag(false), Value::Flag(false), int(role_oid(name))]),
-                    ),
+                    .chain(self.roles.iter().filter(move |(name, _)| *name != login.user).map(|(name, inherit)| {
+                        vec![
+                            text(name),
+                            Value::Flag(*inherit),
+                            Value::Flag(false),
+                            Value::Flag(false),
+                            int(role_oid(name)),
+                        ]
+                    })),
             ),
             "pg_user" => {
                 Box::new(roles(login).filter(|(id, _)| *id != PUBLIC_OWNER).map(|(id, name)| vec![text(name), int(id)]))
@@ -957,7 +989,8 @@ impl Listed {
                 let places: Vec<_> = key.referenced.iter().filter_map(|name| other.table.column(&name.text)).collect();
                 remote = Array::list(numbers(&places)).map_or(Value::Null, |array| array.keep(Type::Int2));
                 index = key.index(&other.table).and_then(|it| listing.named(&it.name)).map_or(0, |(_, it)| it.number);
-                (update, delete, matched) = (key.on_update.code(), key.on_delete.code(), "s");
+                (update, delete, matched) =
+                    (key.on_update.code(), key.on_delete.code(), if key.match_full { "f" } else { "s" });
             }
         }
         let places = numbers(&self.places(part));
@@ -972,6 +1005,11 @@ impl Listed {
             text(letter),
             Value::Flag(timing.is_some()),
             Value::Flag(timing == Some(true)),
+            Value::Flag(match part.what {
+                What::Foreign => !self.table.foreign[part.at].not_valid,
+                What::Check => !self.table.checks[part.at].not_valid,
+                _ => true,
+            }),
             self.number(),
             int(index),
             parent,
@@ -1064,8 +1102,11 @@ impl Listed {
         let names = self.names(&self.places(part));
         match part.what {
             What::Foreign => format!("FOREIGN KEY ({names}) {}", self.table.foreign[part.at]),
-            What::Check if is_pretty => format!("CHECK ({})", self.table.checks[part.at].expr),
-            What::Check => format!("CHECK ({})", condition(&self.table.checks[part.at].expr)),
+            What::Check => {
+                let check = &self.table.checks[part.at];
+                let expr = if is_pretty { check.expr.to_string() } else { condition(&check.expr) };
+                format!("CHECK ({expr}){}", if check.not_valid { " NOT VALID" } else { "" })
+            }
             What::NotNull => format!("NOT NULL {names}"),
             _ if self.table.indexes[part.at].primary => format!("PRIMARY KEY ({names})"),
             _ if self.table.indexes[part.at].exclusion => {
@@ -1149,6 +1190,7 @@ impl Work<'_> {
         let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
         let roles = listing.roles.clone();
+        let memberships = listing.memberships.clone();
         let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
         // To say which columns a view has is no use of its tables. So the database gets no name by it, and the session
         // remembers none of them, since each still has to give it one.
@@ -1163,7 +1205,7 @@ impl Work<'_> {
         self.listing = unsettled;
         self.local_listing.take();
         settled?;
-        self.keep_listing(Arc::new(Listing { is_settled: true, roles, ..Listing::new(tables, None) }));
+        self.keep_listing(Arc::new(Listing { is_settled: true, roles, memberships, ..Listing::new(tables, None) }));
         Ok(())
     }
 
@@ -1426,18 +1468,25 @@ impl Work<'_> {
         let words = args.iter().map(word).collect::<Result<Vec<_>, _>>()?;
         let at = args.len() - 2 - usize::from(*has_column);
         let settings = self.context.settings.borrow();
-        let who = words[..at]
-            .first()
-            .copied()
-            .flatten()
-            .or_else(|| settings.selected_role())
-            .filter(|who| *who != self.context.login.user);
+        let oid_name;
+        let who = if at == 0 {
+            settings.selected_role()
+        } else if let Some(name) = words[0] {
+            Some(name)
+        } else {
+            let Some(name) = self.role_name(number(&args[0]) as u32) else {
+                return Ok(Value::Flag(false));
+            };
+            oid_name = name;
+            Some(oid_name.as_str())
+        }
+        .filter(|who| *who != self.context.login.user);
         if let Some(who) = who
             && super::roles::find(self.turn.view(), self.transaction.xid, who).is_none()
         {
             return Err(Error::new("42704", format!("role \"{who}\" does not exist")));
         }
-        let (mut read, mut usage) = (false, false);
+        let mut requested = Vec::new();
         let object = match words[at] {
             Some(name) if *kind == Type::Regnamespace => self.number_of(&quoted_name(name), *kind)?,
             Some(name) => self.number_of(name, *kind)?,
@@ -1445,20 +1494,42 @@ impl Work<'_> {
         };
         for word in words[args.len() - 1].unwrap_or_default().split(',').map(str::trim) {
             let plain = word.to_ascii_uppercase();
-            read |= plain == "SELECT";
-            usage |= plain == "USAGE";
-            let plain = plain.strip_suffix(" WITH GRANT OPTION").unwrap_or(&plain);
+            let option = plain
+                .strip_suffix(" WITH GRANT OPTION")
+                .or_else(|| (*kind == Type::Regrole).then(|| plain.strip_suffix(" WITH ADMIN OPTION")).flatten());
+            if option.is_none() {
+                requested.push(plain.clone());
+            }
+            let plain = option.unwrap_or(&plain);
             if !rights.split(' ').any(|right| right == plain) {
                 return Err(Error::new("22023", format!("unrecognized privilege type: \"{word}\"")));
             }
         }
+        if *kind == Type::Regrole {
+            let Some(target) = self.role_name(object) else { return Ok(Value::Flag(false)) };
+            let Some(who) = who else { return Ok(Value::Flag(true)) };
+            let links = &self.listed()?.memberships;
+            return Ok(Value::Flag(
+                requested
+                    .iter()
+                    .any(|right| super::roles::reachable(links.iter(), who, right).contains(target.as_str())),
+            ));
+        }
         if *kind == Type::Regnamespace {
             let exists =
                 (object == TEMP_SCHEMA && !self.known.temporary.is_empty()) || SCHEMAS.iter().any(|it| it.0 == object);
-            return Ok(if exists { Value::Flag(who.is_none() || usage) } else { Value::Null });
+            return Ok(if exists {
+                Value::Flag(who.is_none() || requested.iter().any(|right| right == "USAGE"))
+            } else {
+                Value::Null
+            });
         }
         let Some((it, _)) = self.listed()?.part(object) else { return Ok(Value::Null) };
-        let allowed = who.is_none_or(|who| read && it.table.readers.iter().any(|role| role == who));
+        let allowed = if let Some(who) = who {
+            self.allows(who, &it.table, |right| requested.iter().any(|r| r == right))?
+        } else {
+            true
+        };
         let exists = match words[at + 1] {
             _ if !has_column => true,
             Some(name) => column_of(&it.table, &Name::new(name, 0)).map_err(unplaced).map(|_| true)?,
@@ -1489,15 +1560,15 @@ impl Work<'_> {
     fn role_name(&self, number: u32) -> Option<String> {
         roles(&self.context.login).find(|(id, _)| *id == number).map(|(_, name)| name.to_owned()).or_else(|| {
             if let Some(listing) = &self.listing {
-                return listing.roles.iter().find(|name| role_oid(name) == number).cloned();
+                return listing.roles.iter().find(|(name, _)| role_oid(name) == number).map(|(name, _)| name.clone());
             }
             self.turn
                 .view()
                 .scan(self.transaction.xid, super::catalog::SCHEMA)?
                 .iter()
-                .filter(|(_, row)| super::catalog::text_at(row, 0) == "role")
+                .filter(|(_, row)| matches!(super::catalog::text_at(row, 0), "role" | "role-noinherit"))
                 .filter_map(|(_, row)| super::roles::definition(row).ok())
-                .map(|name| name.text)
+                .map(|(name, _)| name.text)
                 .find(|name| role_oid(name) == number)
         })
     }

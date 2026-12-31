@@ -54,8 +54,11 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let rows = turn.view().scan(xid, SCHEMA).ok_or_else(|| Error::new("XX001", "missing catalog"))?;
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
+    let mut memberships = Vec::new();
     for (_, row) in rows {
-        if matches!(text_at(&row, 0), "enum" | "function" | "domain" | "role") {
+        if text_at(&row, 0) == "membership" {
+            memberships.push(text_at(&row, 4).to_string());
+        } else if matches!(text_at(&row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit") {
             objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {
             let name = text_at(&row, 1);
@@ -63,6 +66,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
             tables.insert(name.to_string(), (*table).clone());
         }
     }
+    objects.extend(memberships);
     Ok(tables)
 }
 
@@ -108,7 +112,10 @@ fn missing() -> Error {
 
 fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
     for row in table.entries() {
-        if matches!(text_at(&row, 0), "before-row" | "domain-column" | "reader" | "deferred-key") {
+        if matches!(
+            text_at(&row, 0),
+            "before-row" | "domain-column" | "reader" | "table-grant" | "deferred-key" | "constraint-options"
+        ) {
             continue;
         }
         let sql = text_at(&row, 4);
@@ -259,6 +266,7 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
         }
         let mut create = table.clone();
         create.foreign.clear();
+        create.checks.retain(|check| !check.not_valid);
         for column in &mut create.columns {
             let mut counts = false;
             if let Some(expr) = &mut column.default {
@@ -310,6 +318,9 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     // Cyclic references need all the rows on both sides before either constraint can be added.
     for table in ordinary() {
         let name = Name::known(&table.name);
+        for check in table.checks.iter().filter(|check| check.not_valid) {
+            writeln!(out, "ALTER TABLE {name} ADD CONSTRAINT {} CHECK ({}) NOT VALID;", check.name, check.expr)?;
+        }
         for key in &table.foreign {
             let columns = key.columns.iter().map(Name::to_string).collect::<Vec<_>>().join(", ");
             writeln!(out, "ALTER TABLE {name} ADD CONSTRAINT {} FOREIGN KEY ({columns}) {key};", key.name)?;
@@ -318,8 +329,8 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     counters(out, &db, &all)?;
     views(out, &tables)?;
     for table in ordinary() {
-        for reader in &table.readers {
-            let grant = Statement::ReadGrant(Name::known(&table.name), Name::new(reader, 0), true);
+        for permission in &table.grants {
+            let grant = permission.sql(Name::known(&table.name));
             writeln!(out, "{grant};")?;
         }
         for (trigger, enabled) in &table.triggers {

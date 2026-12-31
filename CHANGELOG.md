@@ -15,10 +15,13 @@ of those before it, from 0.1.0 on.
   `CREATE UNIQUE INDEX` also accepts `NULLS NOT DISTINCT`.
 - Foreign keys can wait for `COMMIT` or `SET CONSTRAINTS ... IMMEDIATE`.
   Savepoints restore pending checks and their timing.
-- Trusted logins can create database-local `NOLOGIN` roles, grant and revoke `SELECT`
-  on tables, and use `SET ROLE` or `SET LOCAL ROLE`. Every login retains full access
-  after `RESET ROLE`. Older readers refuse logs with new decimal key formats,
-  deferrable foreign keys or local roles.
+- Add a foreign key or `CHECK` with `NOT VALID` to enforce it on new writes.
+  Run `VALIDATE CONSTRAINT` once older rows meet the rule. Composite foreign
+  keys accept `MATCH FULL`.
+- Database-local `NOLOGIN` roles can inherit table read and write privileges.
+  Memberships track `INHERIT` and `SET` separately. Trusted logins can use
+  `SET ROLE` or `SET LOCAL ROLE` and regain full access with `RESET ROLE`.
+  Older readers refuse logs with new decimal keys, constraint options or grants.
 - For `<@` and `@>`, an untyped container beside a scalar can mean a range or a
   multirange. LemmaDB now reports the ambiguity with SQLSTATE `42725`.
 

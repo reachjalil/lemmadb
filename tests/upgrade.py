@@ -268,6 +268,8 @@ def new_catalog_entries(old, new):
         ("CREATE TABLE p (n numeric PRIMARY KEY); INSERT INTO p VALUES (1.00)", "p_pkey"),
         ("CREATE TABLE p (n int PRIMARY KEY); CREATE TABLE c (n int REFERENCES p DEFERRABLE)", "deferred-key:"),
         ("CREATE TABLE p (n int); CREATE ROLE reader; GRANT SELECT ON p TO reader", "role:"),
+        ("CREATE TABLE p (n int PRIMARY KEY); CREATE TABLE c (n int); "
+         "ALTER TABLE c ADD FOREIGN KEY (n) REFERENCES p NOT VALID", "constraint-options:"),
     ]
     for setup, marker in cases:
         with tempfile.TemporaryDirectory() as folder:
@@ -279,7 +281,7 @@ def new_catalog_entries(old, new):
             if not found.returncode or marker not in found.stderr or log.read_bytes() != before:
                 sys.exit(f"Earlier reader did not safely refuse {marker}: {found.stderr}")
             subprocess.run([new, *query], check=True, capture_output=True)
-    print("Unique decimals, deferred keys and roles survived refusal by the earlier reader")
+    print("Unique decimals, deferred and unvalidated keys and roles survived refusal by the earlier reader")
 
 
 def keep(old, version):

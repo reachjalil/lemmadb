@@ -543,7 +543,7 @@ fn what_is_missing_is_refused_by_its_name() {
     let missing = [
         ("ALTER TABLE t DISABLE TRIGGER ALL", 14, "DISABLE"),
         ("ALTER TABLE t ALTER a SET STORAGE plain", 22, "SET STORAGE"),
-        ("ALTER TABLE t ADD CHECK (a > 0) NOT VALID", 32, "NOT VALID"),
+        ("ALTER TABLE t ADD CHECK (a > 0) NOT ENFORCED", 32, "NOT ENFORCED"),
         ("ALTER INDEX i SET (fillfactor = 70)", 14, "ALTER INDEX with anything but RENAME TO"),
         ("ALTER SEQUENCE s SET LOGGED", 17, "SET"),
         ("CREATE TABLE t (a int GENERATED ALWAYS AS IDENTITY (OWNED BY t.a))", 52, "another owner of an identity"),
@@ -885,7 +885,8 @@ impl Random {
         if let [_, second, ..] = &columns[..] {
             keys.push(self.key(false, vec![second.name.clone()]));
         }
-        let checks = self.names().into_iter().map(|name| Check { name, expr: self.expr(3) }).collect();
+        let checks =
+            self.names().into_iter().map(|name| Check { name, expr: self.expr(3), not_valid: false }).collect();
         CreateTable {
             range: None,
             name: self.name(),

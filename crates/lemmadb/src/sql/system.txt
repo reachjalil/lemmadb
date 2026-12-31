@@ -254,7 +254,7 @@ pg_collation 3456
 
 pg_constraint 2606
   oid oid, conname name, connamespace oid=2200, contype "char", condeferrable boolean, condeferred boolean,
-  conenforced boolean=t, convalidated boolean=t, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0,
+  conenforced boolean=t, convalidated boolean, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0,
   confrelid oid, confupdtype "char", confdeltype "char", confmatchtype "char", conislocal boolean=t, coninhcount
   smallint=0, connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[], conpfeqop oid[]=NULL,
   conppeqop oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[], conexclop oid[]=NULL, conbin pg_node_tree
@@ -631,7 +631,7 @@ pg_rewrite 2618
   ev_action pg_node_tree
 
 pg_roles 12000
-  rolname name, rolsuper boolean=f, rolinherit boolean=t, rolcreaterole boolean=f, rolcreatedb boolean, rolcanlogin
+  rolname name, rolsuper boolean=f, rolinherit boolean, rolcreaterole boolean=f, rolcreatedb boolean, rolcanlogin
   boolean, rolreplication boolean=f, rolconnlimit integer=-1, rolpassword text=********, rolvaliduntil timestamp with
   time zone=NULL, rolbypassrls boolean=f, rolconfig text[]=NULL, oid oid
 

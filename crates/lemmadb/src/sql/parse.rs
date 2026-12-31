@@ -117,7 +117,7 @@ const NOTHING: [(&str, &str); 6] = [
 
 /// What ALTER TABLE could do
 const ACTIONS: &str = "attach partition|cluster on|detach partition|disable|enable|force|inherit|no force|no inherit|not of|\
-    of|options (|replica identity|reset (|set|validate constraint";
+    of|options (|replica identity|reset (|set";
 
 /// Behind ALTER COLUMN and its name
 const OF_COLUMNS: &str = "set default|drop default|set not null|drop not null|set data type|type|add generated|\
@@ -554,13 +554,99 @@ impl Parser<'_> {
         }
     }
 
+    fn table_rights(&mut self) -> Parsed<Vec<&'static str>> {
+        let rights = if self.eat("all") {
+            self.eat("privileges");
+            TABLE_RIGHTS.to_vec()
+        } else {
+            let mut rights = Vec::new();
+            while let Some(right) = TABLE_RIGHTS.iter().find(|word| self.eat(&word.to_ascii_lowercase())) {
+                self.without("(")?;
+                rights.push(*right);
+                if !self.eat(",") {
+                    break;
+                }
+                if self.is("on") {
+                    return Err(self.unexpected());
+                }
+            }
+            rights
+        };
+        Ok(rights)
+    }
+
+    fn grant(&mut self) -> Parsed<Statement> {
+        let grant = self.eat("grant");
+        if !grant {
+            self.expect("revoke")?;
+        }
+        let direction = if grant { "to" } else { "from" };
+        let mut options = MembershipOptions::default();
+        if !grant && self.eat("inherit option for") {
+            options.inherit = Some(false);
+        } else if !grant && self.eat("set option for") {
+            options.set = Some(false);
+        }
+        let start = self.next;
+        let rights = self.table_rights()?;
+        if options == MembershipOptions::default() && !rights.is_empty() && self.eat("on") {
+            self.without("schema|sequence|function|database|all tables")?;
+            self.eat("table");
+            let tables = self.list(Self::table)?;
+            self.expect(direction)?;
+            let members = self.list(Self::name)?;
+            self.without("with grant option|granted by")?;
+            return Ok(Statement::TableGrant(tables, members, rights, grant));
+        }
+        self.next = start;
+        self.without("grant option for|admin option for|usage on|execute on|create on")?;
+        let roles = self.list(Self::name)?;
+        self.expect(direction)?;
+        let members = self.list(Self::name)?;
+        if grant && self.eat("with") {
+            loop {
+                let option = if self.eat("inherit") {
+                    &mut options.inherit
+                } else if self.eat("set") {
+                    &mut options.set
+                } else {
+                    return self.refuse("this membership option");
+                };
+                let yes = self.eat("true");
+                if !yes {
+                    self.expect("false")?;
+                }
+                *option = Some(yes);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        self.without("granted by")?;
+        Ok(Statement::Membership(roles, members, options, grant))
+    }
+
     fn statement(&mut self) -> Parsed<Statement> {
         if self.eat("create role") {
             let name = self.name()?;
-            if (self.eat("with") || !self.at_end() && !self.is(";")) && !self.eat("nologin") {
-                return self.refuse("these role options");
+            self.eat("with");
+            let (mut inherit, mut login) = (None, None);
+            while !self.at_end() && !self.is(";") {
+                let at = self.at();
+                let old = if self.eat("inherit") {
+                    inherit.replace(true)
+                } else if self.eat("noinherit") {
+                    inherit.replace(false)
+                } else if self.eat("nologin") {
+                    login.replace(false)
+                } else {
+                    return self.refuse("these role options");
+                };
+                if old.is_some() {
+                    return stop(Error::new("42601", "conflicting or redundant options").at(at));
+                }
             }
-            return Ok(Statement::CreateRole(name));
+            return Ok(Statement::CreateRole(name, inherit.unwrap_or(true)));
         }
         if self.eat("drop role") {
             let skip = self.eat("if exists");
@@ -569,16 +655,8 @@ impl Parser<'_> {
         if self.eat("grant usage on schema public to public") {
             return Ok(Statement::PublicUsage);
         }
-        if self.is("grant select on|revoke select on") {
-            let grant = self.eat("grant");
-            if !grant {
-                self.expect("revoke")?;
-            }
-            self.expect("select on")?;
-            self.eat("table");
-            let table = self.table()?;
-            self.expect(if grant { "to" } else { "from" })?;
-            return Ok(Statement::ReadGrant(table, self.name()?, grant));
+        if self.is("grant|revoke") {
+            return self.grant();
         }
         if self.eat("refresh materialized view") {
             self.without("concurrently")?;
@@ -1732,6 +1810,9 @@ impl Parser<'_> {
         if self.is("owner") {
             return self.new_owner();
         }
+        if self.eat("validate constraint") {
+            return self.name().map(Action::ValidateConstraint);
+        }
         if self.eat("alter constraint") {
             let name = self.name()?;
             if !self.is("deferrable|not deferrable|initially") {
@@ -1818,8 +1899,8 @@ impl Parser<'_> {
             self.expect("(")?;
             let expr = self.expr()?;
             self.expect(")")?;
-            self.without("enforced|not enforced|not valid")?;
-            table.checks.push(Check { name, expr });
+            self.without("enforced|not enforced")?;
+            table.checks.push(Check { name, expr, not_valid: self.eat("not valid") });
         } else {
             return if name.text.is_empty() { Ok(false) } else { Err(self.unexpected()) };
         }
@@ -1833,8 +1914,11 @@ impl Parser<'_> {
         self.expect("references")?;
         let parent = self.table()?;
         let referenced = if self.is("(") { self.tuple(Self::name)? } else { Vec::new() };
-        self.without("match full|match partial")?;
-        self.eat("match simple");
+        self.without("match partial")?;
+        let match_full = self.eat("match full");
+        if !match_full {
+            self.eat("match simple");
+        }
         let mut actions = [None; 2];
         let mut delete_columns = Vec::new();
         while self.is("on") {
@@ -1855,9 +1939,22 @@ impl Parser<'_> {
             }
             actions[at] = Some(action);
         }
+        let before = self.eat("not valid");
         let initially_deferred = self.foreign_timing()?;
+        let not_valid = before || self.eat("not valid");
         let [on_delete, on_update] = actions.map(Option::unwrap_or_default);
-        Ok(ForeignKey { name, columns, parent, referenced, on_delete, on_update, delete_columns, initially_deferred })
+        Ok(ForeignKey {
+            name,
+            columns,
+            parent,
+            referenced,
+            on_delete,
+            on_update,
+            delete_columns,
+            initially_deferred,
+            match_full,
+            not_valid,
+        })
     }
 
     fn foreign_timing(&mut self) -> Parsed<Option<bool>> {
@@ -1879,7 +1976,7 @@ impl Parser<'_> {
                 break;
             }
         }
-        self.without("not valid|not enforced")?;
+        self.without("not enforced")?;
         let deferred = initially.unwrap_or(false);
         if deferred && deferrable == Some(false) {
             return stop(Error::new("42601", "constraint declared INITIALLY DEFERRED must be DEFERRABLE").at(timing));

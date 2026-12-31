@@ -77,7 +77,7 @@ pub struct Table {
     /// By name, which is the order in which PostgreSQL checks them
     pub checks: Vec<Check>,
     pub foreign: Vec<ForeignKey>,
-    pub readers: Vec<String>,
+    pub grants: Vec<super::roles::Permission>,
     pub triggers: Vec<(super::triggers::Trigger, bool)>,
     /// In the engine's order
     pub indexes: Vec<Index>,
@@ -243,11 +243,18 @@ impl Kept {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
         let roles = rows
             .iter()
-            .filter(|(_, row)| text_at(row, 0) == "role")
+            .filter(|(_, row)| matches!(text_at(row, 0), "role" | "role-noinherit"))
             .filter_map(|(_, row)| super::roles::definition(row).ok())
-            .map(|name| name.text)
+            .map(|(name, inherit)| (name.text, inherit))
             .collect();
-        rows.retain(|(_, row)| !matches!(text_at(row, 0), "enum" | "function" | "domain" | "role"));
+        let memberships = rows
+            .iter()
+            .filter(|(_, row)| text_at(row, 0) == "membership")
+            .filter_map(|(_, row)| super::roles::membership(row).ok())
+            .collect();
+        rows.retain(|(_, row)| {
+            !matches!(text_at(row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit" | "membership")
+        });
         rows.sort_unstable_by(in_order);
         let (mut tables, mut unread) = (Vec::new(), None);
         for rows in rows.chunk_by(|(_, one), (_, other)| text_at(one, 2) == text_at(other, 2)) {
@@ -257,7 +264,7 @@ impl Kept {
             }
         }
         tables.sort_unstable_by_key(|table| table.number);
-        Arc::new(Listing::new(tables, unread).with_roles(roles))
+        Arc::new(Listing::new(tables, unread).with_roles(roles, memberships))
     }
 
     /// The table that these rows of the catalog define, its own first
@@ -275,6 +282,10 @@ impl Kept {
         self.tables.insert(key, table.clone());
         Ok(table)
     }
+}
+
+fn options_marker(name: &str) -> String {
+    format!("{:64}{name}", "constraint-options:")
 }
 
 fn deferred_marker(name: &str) -> String {
@@ -334,10 +345,18 @@ impl Table {
         let mut bound = None;
         let mut indexes = Vec::new();
         let mut triggers = Vec::new();
-        let mut readers = Vec::new();
+        let mut grants = Vec::new();
         let mut deferred = false;
+        let mut has_options = false;
         for (_, row) in &rows[1..] {
             if text_at(row, 0) == "domain-column" {
+                continue;
+            }
+            if text_at(row, 0) == "constraint-options" {
+                if has_options || text_at(row, 1) != options_marker(name) {
+                    return Err(wrong());
+                }
+                has_options = true;
                 continue;
             }
             if text_at(row, 0) == "deferred-key" {
@@ -347,8 +366,8 @@ impl Table {
                 deferred = true;
                 continue;
             }
-            if text_at(row, 0) == "reader" {
-                readers.push(super::roles::reader(row)?);
+            if matches!(text_at(row, 0), "reader" | "table-grant") {
+                grants.push(super::roles::permission(row)?);
                 continue;
             }
             if text_at(row, 0) == "range-child" {
@@ -411,7 +430,10 @@ impl Table {
         }
         let mut checks = create.checks;
         checks.sort_unstable_by(|one, other| one.name.text.cmp(&other.name.text));
-        if deferred != create.foreign.iter().any(|k| k.initially_deferred.is_some()) {
+        if deferred != create.foreign.iter().any(|k| k.initially_deferred.is_some())
+            || has_options
+                != (create.foreign.iter().any(|k| k.not_valid || k.match_full) || checks.iter().any(|c| c.not_valid))
+        {
             return Err(wrong());
         }
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
@@ -424,7 +446,7 @@ impl Table {
             columns,
             checks,
             foreign: create.foreign,
-            readers,
+            grants,
             indexes,
             triggers,
             ..Table::default()
@@ -515,7 +537,10 @@ impl Table {
             // A reader that cannot parse the child definition must never delete the parent.
             entries.push(entry("deferred-key", &deferred_marker(&self.name), &self.name, 0, None));
         }
-        entries.extend(self.readers.iter().map(|role| super::roles::permission(&self.name, role)));
+        if self.foreign.iter().any(|key| key.not_valid || key.match_full) || self.checks.iter().any(|c| c.not_valid) {
+            entries.push(entry("constraint-options", &options_marker(&self.name), &self.name, 0, None));
+        }
+        entries.extend(self.grants.iter().map(|grant| grant.row(&self.name)));
         entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
         if let Some((at, bounds)) = &self.bound {
             let key = format!("{:64}{}", "range-child:", self.name);

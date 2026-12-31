@@ -9,6 +9,7 @@ The separate power tests cover loss of unflushed writes.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from itertools import compress, product
 from threading import Barrier
 
 from servers import LemmaDB, Postgres, lemmadb_program
@@ -226,6 +227,42 @@ def updated_twice(server):
             writer.rows("ROLLBACK")
 
 
+def table_privileges(server):
+    """Compare every subset of five rights through two levels of membership."""
+    rights = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"]
+    writes = [
+        "SELECT * FROM grant_items", "SELECT * FROM grant_items FOR UPDATE", "SELECT * FROM grant_items FOR SHARE",
+        "INSERT INTO grant_items VALUES (2,3)", "INSERT INTO grant_items VALUES (2,3) RETURNING id",
+        "INSERT INTO grant_items VALUES (2,3) RETURNING 7", "INSERT INTO grant_items VALUES (1,2) ON CONFLICT DO NOTHING",
+        "INSERT INTO grant_items VALUES (1,1) ON CONFLICT (id) DO UPDATE SET n=excluded.n",
+        "UPDATE grant_items SET n=4", "UPDATE grant_items SET n=4 WHERE id=1", "UPDATE grant_items SET n=n+1",
+        "UPDATE grant_items SET n=4 RETURNING 1", "UPDATE grant_items SET n=4 RETURNING n",
+        "DELETE FROM grant_items", "DELETE FROM grant_items WHERE id=1", "DELETE FROM grant_items RETURNING n",
+        "DELETE FROM grant_items RETURNING 1", "TRUNCATE grant_items",
+    ]
+    with closing(server.connect()) as client:
+        client.rows("CREATE TABLE grant_items(id int PRIMARY KEY, n int); INSERT INTO grant_items VALUES (1,1); "
+                    "CREATE ROLE lead; CREATE ROLE assistants; CREATE ROLE clerk; "
+                    "GRANT lead TO assistants; GRANT assistants TO clerk")
+        for choices in product([False, True], repeat=len(rights)):
+            picked = ", ".join(compress(rights, choices))
+            client.rows("REVOKE ALL ON grant_items FROM lead")
+            if picked:
+                client.rows(f"GRANT {picked} ON grant_items TO lead")
+            client.rows("SET ROLE clerk")
+            for sql in writes:
+                client.rows("BEGIN")
+                yield ("rights", picked, sql), result(client.ask(sql)[0])
+                client.rows("ROLLBACK")
+            client.rows("RESET ROLE")
+        for inherit1, set1, inherit2, set2 in product(["TRUE", "FALSE"], repeat=4):
+            client.rows(f"GRANT lead TO assistants WITH INHERIT {inherit1}, SET {set1}; "
+                        f"GRANT assistants TO clerk WITH INHERIT {inherit2}, SET {set2}")
+            for mode in ["MEMBER", "SET", "USAGE"]:
+                sql = f"SELECT pg_has_role('clerk','lead','{mode}')"
+                yield (inherit1, set1, inherit2, set2, mode), result(client.ask(sql)[0])
+
+
 def deferred_keys(server):
     """Check the final committed rows across two sessions and a lost transaction."""
     with closing(server.connect()) as a, closing(server.connect()) as b:
@@ -242,12 +279,30 @@ def deferred_keys(server):
         b.rows("RESET ROLE")
         a.rows("BEGIN; DELETE FROM prices")
         yield "referenced at commit", result(a.ask("COMMIT")[0])
-        b.rows("BEGIN; INSERT INTO lines VALUES (3.00); INSERT INTO prices VALUES (4.0)")
+        a.rows("CREATE ROLE editors; GRANT editors TO report_reader; "
+               "CREATE TABLE legacy(price numeric, note text); INSERT INTO legacy VALUES (8, 'old'); "
+               "ALTER TABLE legacy ADD CONSTRAINT legacy_price FOREIGN KEY (price) REFERENCES prices NOT VALID; "
+               "GRANT SELECT, INSERT, UPDATE ON legacy TO editors")
+        b.rows("SET ROLE report_reader; PREPARE revise AS UPDATE legacy SET note='edited' RETURNING price")
+        yield "inherited write", result(b.ask("EXECUTE revise")[0])
+        a.rows("REVOKE editors FROM report_reader")
+        yield "revoked membership", result(b.ask("EXECUTE revise")[0])
+        a.rows("GRANT editors TO report_reader WITH SET FALSE; REVOKE UPDATE ON legacy FROM editors")
+        yield "revoked write", result(b.ask("EXECUTE revise")[0])
+        b.rows("RESET ROLE; BEGIN; INSERT INTO lines VALUES (3.00); INSERT INTO prices VALUES (4.0); "
+               "REVOKE editors FROM report_reader; INSERT INTO prices VALUES (8); "
+               "ALTER TABLE legacy VALIDATE CONSTRAINT legacy_price")
         server.kill()
     server.start()
     with closing(server.connect()) as fresh:
         for sql in ("SELECT * FROM lines", "SELECT * FROM prices", "INSERT INTO prices VALUES (1.000)",
-                    "INSERT INTO lines VALUES (3)", "SET ROLE report_reader", "SELECT id FROM prices"):
+                    "INSERT INTO lines VALUES (3)", "SET ROLE report_reader", "SELECT id FROM prices",
+                    "SELECT * FROM legacy", "UPDATE legacy SET note='lost'", "INSERT INTO legacy VALUES (9,'bad')",
+                    "INSERT INTO legacy VALUES (1,'ok')", "SELECT * FROM legacy ORDER BY price", "RESET ROLE",
+                    "SELECT convalidated FROM pg_constraint WHERE conname='legacy_price'",
+                    "ALTER TABLE legacy VALIDATE CONSTRAINT legacy_price", "INSERT INTO prices VALUES (8)",
+                    "ALTER TABLE legacy VALIDATE CONSTRAINT legacy_price",
+                    "SELECT convalidated, condeferrable FROM pg_constraint WHERE conname='legacy_price'"):
             yield ("deferred after restart", sql), result(fresh.ask(sql)[0])
 
 
@@ -332,6 +387,7 @@ def check(server):
         results.update(related(server))
         results.update(changed_rows(server))
         results.update(updated_twice(server))
+        results.update(table_privileges(server))
         results.update(deferred_keys(server))
         recover(server)
         lost_reply(server)

@@ -805,13 +805,10 @@ impl<'a> Work<'a> {
 
     pub fn bind<'q>(&mut self, statement: &'q Statement) -> Result<Ready<'q>, Error> {
         self.check_temp_target(statement)?;
-        if self.context.settings.borrow().selected_role().is_some() {
-            if let Some(name) = statement.target() {
-                return Err(super::roles::denied(&name.text));
-            }
-            if matches!(statement, Statement::CreateTableAs(_) | Statement::Lock(..) | Statement::Vacuum(_)) {
-                return Err(Error::new("42501", "permission denied for schema public"));
-            }
+        if self.context.settings.borrow().selected_role().is_some()
+            && matches!(statement, Statement::CreateTableAs(_) | Statement::Lock(..) | Statement::Vacuum(_))
+        {
+            return Err(Error::new("42501", "permission denied for schema public"));
         }
         let writes = statement.target().is_some() || matches!(statement, Statement::CreateTableAs(_));
         self.is_refused |= writes && self.context.settings.borrow().read_only;
@@ -940,6 +937,15 @@ impl<'a> Work<'a> {
 
     fn bind_insert(&mut self, insert: &ast::Insert) -> Result<Insert, Error> {
         let target = self.claimed_table(&insert.table)?;
+        self.require(&target, "INSERT")?;
+        if let Some(conflict) = &insert.conflict {
+            if conflict.update.is_some() {
+                self.require(&target, "UPDATE")?;
+            }
+            if conflict.constraint.is_some() || !conflict.columns.is_empty() {
+                self.check_read(&target)?;
+            }
+        }
         if target.view.is_some() {
             return Err(self.cannot_write(&insert.table, &target, "insert into"));
         }
@@ -1016,7 +1022,7 @@ impl<'a> Work<'a> {
         let returning = self.bind_returning(table, alias, &insert.returning)?;
         let update = conflict.iter().filter_map(|conflict| conflict.update.as_ref());
         let update = update.flat_map(|(set, filter)| values(set).chain(filter));
-        let asks = asks(update.chain(returning.iter().flat_map(|(_, items)| items)))?;
+        let asks = self.write_reads(table, update.chain(returning.iter().flat_map(|(_, items)| items)))?;
         self.work_out(&mut fills)?;
         if let Some(Conflict { update: Some((set, _)), .. }) = &mut conflict {
             self.work_out(set)?;
@@ -1173,6 +1179,7 @@ impl<'a> Work<'a> {
         returning: &[Item],
     ) -> Result<Change, Error> {
         let target = self.claimed_table(name)?;
+        self.require(&target, if set.is_some() { "UPDATE" } else { "DELETE" })?;
         let mut conditions = Vec::new();
         let mut mapped;
         let mut set = set;
@@ -1219,6 +1226,7 @@ impl<'a> Work<'a> {
         let mut sources = vec![visible];
         let joined = if let Some((name, alias)) = joined {
             let other = self.table(name)?;
+            self.check_read(&other)?;
             if other.view.is_some() || other.sequence.is_some() || name.text == SCHEMA_NAME {
                 return Err(Error::unsupported("a joined write from a view, sequence or catalog"));
             }
@@ -1245,13 +1253,28 @@ impl<'a> Work<'a> {
         let mut set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
         let filters = conditions.iter().map(|it| &it.exp);
         let new = set.iter().flat_map(values).chain(returning.iter().flat_map(|(_, items)| items));
-        let asks = asks(filters.chain(new))?;
+        let asks = self.write_reads(table, filters.chain(new))?;
         set.iter_mut().try_for_each(|set| self.work_out(set))?;
         let label = labelled(&table.name, &sources[0].name);
         if joined.is_some() && asks {
             return Err(Error::unsupported("a correlated subquery in a joined write"));
         }
         Ok(Change { rules, label, conditions, set, returning, asks, joined })
+    }
+
+    /// Reading a target column in a filter, assignment or RETURNING needs SELECT.
+    fn write_reads<'e>(&self, table: &Table, items: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
+        let mut reads = false;
+        let check = self.context.settings.borrow().selected_role().is_some();
+        let result = asks(items.inspect(|item| {
+            if check && !reads {
+                reads = item.has(&|part| matches!(part,Exp::Column(i) if *i<table.columns.len()));
+            }
+        }))?;
+        if reads {
+            self.check_read(table)?;
+        }
+        Ok(result)
     }
 
     fn bind_returning(&mut self, table: &Table, alias: Option<&Name>, items: &[Item]) -> Result<Returning, Error> {
@@ -1334,9 +1357,14 @@ impl<'a> Work<'a> {
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }
-            Ready::Other(Statement::CreateRole(name)) => self.create_role(name),
+            Ready::Other(Statement::CreateRole(name, inherit)) => self.create_role(name, *inherit),
             Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
-            Ready::Other(Statement::ReadGrant(name, role, grant)) => self.grant_read(name, role, *grant),
+            Ready::Other(Statement::TableGrant(tables, roles, rights, grant)) => {
+                self.grant_tables(tables, roles, rights, *grant)
+            }
+            Ready::Other(Statement::Membership(roles, members, options, grant)) => {
+                self.grant_roles(roles, members, *options, *grant)
+            }
             // USAGE on the only application schema already belongs to every role.
             Ready::Other(Statement::PublicUsage) => self.tagged("GRANT"),
             Ready::Other(Statement::Set(name, Some(values), local)) if name.text.eq_ignore_ascii_case("role") => {

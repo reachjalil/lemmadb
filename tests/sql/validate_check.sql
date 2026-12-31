@@ -1,0 +1,24 @@
+-- A new write must pass a NOT VALID check, even when it changes another column.
+CREATE TABLE payments(id int PRIMARY KEY, amount int, note text);
+INSERT INTO payments VALUES (1,-1,'old'), (2,1,'ok');
+ALTER TABLE payments ADD CONSTRAINT positive CHECK (amount > 0) NOT VALID;
+SELECT convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='positive';
+ALTER TABLE payments VALIDATE CONSTRAINT positive;
+UPDATE payments SET note='test' WHERE id=1;
+INSERT INTO payments VALUES (3,-5,'bad');
+INSERT INTO payments VALUES (4,NULL,'unknown');
+BEGIN;
+UPDATE payments SET amount=2 WHERE id=1;
+ALTER TABLE payments VALIDATE CONSTRAINT positive;
+SELECT convalidated FROM pg_constraint WHERE conname='positive';
+ROLLBACK;
+SELECT convalidated FROM pg_constraint WHERE conname='positive';
+ALTER TABLE payments RENAME CONSTRAINT positive TO allowed;
+UPDATE payments SET amount=2 WHERE id=1;
+ALTER TABLE payments VALIDATE CONSTRAINT allowed;
+ALTER TABLE payments VALIDATE CONSTRAINT allowed;
+SELECT convalidated, pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='allowed';
+SELECT * FROM payments ORDER BY id;
+CREATE TABLE empty_check(n int, CONSTRAINT nonzero CHECK(n<>0) NOT VALID);
+SELECT convalidated FROM pg_constraint WHERE conname='nonzero';
+DROP TABLE payments, empty_check;

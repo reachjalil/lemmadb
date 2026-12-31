@@ -167,8 +167,9 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
     let mut tables = Vec::new();
     let mut catalog = old.scan(xid, SCHEMA).unwrap_or_default();
     // They keep their order, in which messages name views that depend on each other.
-    for (_, row) in catalog.iter().filter(|(_, row)| matches!(text_at(row, 0), "enum" | "function" | "domain" | "role"))
-    {
+    for (_, row) in catalog.iter().filter(|(_, row)| {
+        matches!(text_at(row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit" | "membership")
+    }) {
         copy.put(SCHEMA, lemmadb_core::lemma_row::copy_row(row))?;
     }
     catalog.sort_unstable_by_key(|(_, row)| number_at(row, 3));
@@ -183,7 +184,16 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         }
         // The first row is the table's own, and then the indexes come in the order in which they were just made.
         for (at, (_, row)) in rows_of(old, xid, name).into_iter().enumerate() {
-            if matches!(text_at(&row, 0), "before-row" | "domain-column" | "range-child" | "reader" | "deferred-key") {
+            if matches!(
+                text_at(&row, 0),
+                "before-row"
+                    | "domain-column"
+                    | "range-child"
+                    | "reader"
+                    | "table-grant"
+                    | "deferred-key"
+                    | "constraint-options"
+            ) {
                 copy.put(SCHEMA, row)?;
                 continue;
             }
