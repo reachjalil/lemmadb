@@ -97,7 +97,7 @@ pub struct Index {
     /// An attached index follows its parent through DROP INDEX and recovery.
     pub parent: Option<String>,
     pub key: IndexKey<usize>,
-    /// INCLUDE values follow the search columns in a nonunique tree.
+    /// Number of trailing columns named by INCLUDE in the index definition.
     pub included: usize,
     /// A descending index reads the same tree backwards. All its keys reverse together.
     pub descending: bool,
@@ -147,6 +147,9 @@ pub(super) const DECIMAL_UNIQUE: &str = "decimal-unique";
 /// Older readers know only non-unique ascending indexes on lower(text).
 pub(super) const EXPRESSION_INDEX: &str = "expression-index";
 
+/// Earlier readers cannot reconstruct a unique tree from only the leading columns.
+pub(super) const INCLUDE_UNIQUE: &str = "include-unique";
+
 pub(super) const FILTERED_EXPRESSION: &str = "filtered-expression-index";
 
 impl Table {
@@ -159,6 +162,8 @@ impl Table {
             } else {
                 "index"
             }
+        } else if index.unique && index.included != 0 {
+            INCLUDE_UNIQUE
         } else if !self.decimal_index(index) {
             "index"
         } else if index.unique {
@@ -170,7 +175,10 @@ impl Table {
 }
 
 pub(super) fn is_index(row: &[Value]) -> bool {
-    matches!(text_at(row, 0), "index" | DECIMAL_INDEX | DECIMAL_UNIQUE | EXPRESSION_INDEX | FILTERED_EXPRESSION)
+    matches!(
+        text_at(row, 0),
+        "index" | DECIMAL_INDEX | DECIMAL_UNIQUE | EXPRESSION_INDEX | FILTERED_EXPRESSION | INCLUDE_UNIQUE
+    )
 }
 
 /// The order of rows of the catalog: by table, and there its own first

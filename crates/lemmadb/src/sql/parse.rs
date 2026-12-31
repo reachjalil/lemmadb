@@ -1610,20 +1610,16 @@ impl Parser<'_> {
             parser.without("nulls first|nulls last")?;
             if parser.is_name(Class::Name) { parser.refuse("an operator class") } else { Ok(name) }
         })?;
-        let include = if self.eat("include") {
-            if unique {
-                return self.refuse("INCLUDE on a unique index");
-            }
-            self.tuple(Self::name)?
-        } else {
-            Vec::new()
-        };
+        let include = if self.eat("include") { self.tuple(Self::name)? } else { Vec::new() };
         let nulls_equal = unique && self.eat("nulls not distinct");
         if !nulls_equal {
             self.eat("nulls distinct");
             self.without("nulls not distinct")?;
         }
         self.fill_factor()?;
+        if unique && !include.is_empty() && self.is("where") {
+            return self.refuse("INCLUDE on a partial unique index");
+        }
         if let IndexKey::Expression(_, tests) = &mut key
             && self.eat("where")
         {

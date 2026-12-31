@@ -87,7 +87,7 @@ fn twice<'r>(table: &Table, rows: &'r [Row], index: &Index) -> Option<&'r Row> {
         if !index.includes(row) {
             continue;
         }
-        if !index.nulls_equal && index.columns.iter().any(|at| is_null(&row[*at])) {
+        if !index.nulls_equal && index.parts().iter().any(|at| is_null(&row[*at])) {
             continue;
         }
         let Some(key) = encode_row(&table.parts_of(index, row)) else { return Some(row) };
@@ -582,7 +582,7 @@ impl Work<'_> {
         // The index and its name are two commits. After a crash between them a start cuts the first one off if it is the
         // last of the log. Otherwise it needs room for a shorter log. So the counters that others have moved go before.
         self.write_counters()?;
-        match self.turn.db().create_index(table.number, index.columns.clone(), index.unique) {
+        match self.turn.db().create_index(table.number, index.tree_columns().to_vec(), index.unique) {
             Outcome::Done => Ok(()),
             Outcome::Duplicate => check_unique(table, new, &self.rows(table), self.context.style.get())
                 .and(Err(failure(Outcome::Duplicate))),
@@ -1057,7 +1057,8 @@ impl Work<'_> {
             function.check(old.columns[columns[0]].kind)?;
         }
         let decimals = matches!(create.key, IndexKey::Direct | IndexKey::Filter(_));
-        check_scales(&old, &columns, decimals, Some(create.columns[0].at))?;
+        let compared = if create.unique { &columns[..create.columns.len()] } else { &columns };
+        check_scales(&old, compared, decimals, Some(create.columns[0].at))?;
         let index_name =
             create.name.as_ref().map(|n| Name::new(super::schema::join(super::schema::of(&old.name), &n.text), n.at));
         let name = match &index_name {
@@ -1368,6 +1369,9 @@ impl Work<'_> {
             Some(index) if index.is_key => is_taken(),
             Some(index) if !index.unique => Error::new("42809", format!("\"{name}\" is not a unique index"))
                 .detail("Cannot create a primary key or unique constraint using such an index."),
+            Some(index) if index.included != 0 => {
+                return Err(Error::unsupported("a constraint using an index with INCLUDE"));
+            }
             Some(index) if index.key.function().is_some() => {
                 Error::new("42809", format!("index \"{name}\" contains expressions"))
                     .detail("Cannot create a primary key or unique constraint using such an index.")
@@ -1931,12 +1935,9 @@ impl Work<'_> {
             })?;
         }
         let is_there = |index: &&Index| index.columns.contains(&at);
-        draft
-            .table
-            .indexes
-            .iter()
-            .filter(is_there)
-            .try_for_each(|index| check_scales(&draft.table, &index.columns, draft.table.decimal_index(index), None))?;
+        draft.table.indexes.iter().filter(is_there).try_for_each(|index| {
+            check_scales(&draft.table, index.tree_columns(), draft.table.decimal_index(index), None)
+        })?;
         Ok(at)
     }
 }

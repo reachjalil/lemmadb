@@ -306,8 +306,10 @@ pub fn drop_index(
                     if let Some((_, parent)) = row_named(db, xid, text_at(&row, 2)) {
                         parents.push(number_at(&parent, 3));
                     }
-                    matches!(text_at(&row, 0), super::catalog::DECIMAL_INDEX | super::catalog::DECIMAL_UNIQUE)
-                        || matches!(super::catalog::statement(&row),
+                    matches!(
+                        text_at(&row, 0),
+                        super::catalog::DECIMAL_INDEX | super::catalog::DECIMAL_UNIQUE | super::catalog::INCLUDE_UNIQUE
+                    ) || matches!(super::catalog::statement(&row),
                     Ok(Some(super::ast::Statement::CreateIndex(index))) if index.key != super::ast::IndexKey::Direct)
                 })
             });

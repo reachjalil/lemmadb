@@ -1087,7 +1087,7 @@ fn in_bounds<'c>(
     work: &Work,
 ) -> (Vec<&'c Condition>, Vec<&'c Condition>) {
     let (mut key, mut rest) = (Vec::new(), conditions.to_vec());
-    for column in index.map_or(&[][..], |index| &index.columns) {
+    for column in index.map_or(&[][..], Index::tree_columns) {
         let says = |it: &&Condition| limit(&pred(&shifted(&it.exp, first), work)?, *column);
         let has_value = rest.iter().any(|it| says(it) == Some(true));
         let (more, others): (Vec<_>, Vec<_>) = rest.iter().partition(|it| says(it) == Some(has_value));
@@ -1107,9 +1107,11 @@ fn ordered<'t>(table: &'t Table, pred: &Pred, column: usize) -> Option<&'t Index
         let is_given = |(last, before): (&usize, &[usize])| {
             *last == column && before.iter().all(|at| limit(pred, *at) == Some(true))
         };
-        index.key == IndexKey::Direct && !table.decimal_index(index) && index.columns.split_last().is_some_and(is_given)
+        index.key == IndexKey::Direct
+            && !table.decimal_index(index)
+            && index.tree_columns().split_last().is_some_and(is_given)
     };
-    table.indexes.iter().filter(has_order).rev().max_by_key(|index| index.columns.len())
+    table.indexes.iter().filter(has_order).rev().max_by_key(|index| index.tree_columns().len())
 }
 
 /// The two sides of an equation, if one uses only the columns before this one and the other only those from it on
@@ -1791,7 +1793,7 @@ impl Work<'_> {
         let Some(index) = index else { return Ok(None) };
         self.step(|| {
             let has_value = |at: &&usize| given.iter().any(|(it, _)| it == *at);
-            let key: Vec<usize> = index.columns.iter().take_while(has_value).map(|at| first + at).collect();
+            let key: Vec<usize> = index.tree_columns().iter().take_while(has_value).map(|at| first + at).collect();
             let is_key = |it: &&&Condition| {
                 sides(&it.exp, *first).is_some_and(|(_, it)| matches!(it, Exp::Column(at) if key.contains(at)))
             };

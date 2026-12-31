@@ -291,6 +291,27 @@ fn an_index_is_built_from_the_rows_that_are_there() {
     assert_eq!(error(&mut me, "DROP INDEX i"), "42704 index \"i\" does not exist");
 }
 
+#[test]
+fn included_values_do_not_distinguish_unique_keys_after_a_wait_or_restart() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE goods (id int, cost numeric)");
+    run(&mut a, "CREATE UNIQUE INDEX one_id ON goods (id) INCLUDE (cost)");
+    run(&mut a, "BEGIN; INSERT INTO goods VALUES (1,NULL)");
+    let upsert = "INSERT INTO goods VALUES (1,2.50) ON CONFLICT(id) DO UPDATE SET cost=excluded.cost";
+    assert_eq!(waits(&mut b, upsert, || drop(run(&mut a, "COMMIT"))), Ok("INSERT 0 1".into()));
+    run(&mut a, "VACUUM");
+    let again = reopened(&db);
+    let mut c = again.connect();
+    assert_eq!(rows(&mut c, "SELECT * FROM goods WHERE id=1"), "1|2.50");
+    let tables = c.tables().unwrap();
+    assert_eq!(tables[0].1[0].to_string(), "CREATE UNIQUE INDEX one_id ON goods (id) INCLUDE (cost)");
+    assert!(error(&mut c, "ALTER TABLE goods ADD UNIQUE USING INDEX one_id").starts_with("0A000 "));
+    assert!(error(&mut c, "INSERT INTO goods VALUES (1,3.00)").starts_with("23505 "));
+    run(&mut c, "DROP INDEX one_id; INSERT INTO goods VALUES (1,3.00)");
+    assert_eq!(rows(&mut c, "SELECT cost FROM goods ORDER BY cost"), "2.50\n3.00");
+}
+
 /// The engine makes an index at once and for everybody. So in a block the rows go into a new table, which nobody else
 /// can see before the end.
 #[test]

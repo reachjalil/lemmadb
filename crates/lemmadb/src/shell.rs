@@ -256,7 +256,9 @@ fn describe(table: &CreateTable, indexes: &[CreateIndex]) -> String {
             Some(function) => format!("{}({keys})", function.name()),
             None => keys,
         };
-        found.push((true, name, format!("{unique}btree ({keys})")));
+        let include =
+            if index.include.is_empty() { String::new() } else { format!(" INCLUDE ({})", names(&index.include)) };
+        found.push((true, name, format!("{unique}btree ({keys}){include}")));
     }
     let mut checks: Vec<_> =
         table.checks.iter().map(|check| (true, &check.name.text, format!("CHECK ({})", check.expr))).collect();

@@ -99,7 +99,7 @@ impl Table {
 
     /// A decimal key keeps the comparison bytes of its columns together in one hidden column.
     pub(super) fn decimal_index(&self, index: &Index) -> bool {
-        index.key == IndexKey::Direct && index.columns.iter().any(|&at| self.columns[at].kind.each() == NUMERIC)
+        index.key == IndexKey::Direct && index.tree_columns().iter().any(|&at| self.columns[at].kind.each() == NUMERIC)
     }
 
     pub(super) fn computed(&self) -> impl Iterator<Item = &Index> {
@@ -110,7 +110,7 @@ impl Table {
         let mut next = self.columns.len();
         self.indexes.iter().map(move |index| {
             if index.key == IndexKey::Direct && !self.decimal_index(index) {
-                return (index.columns.clone(), index.unique);
+                return (index.tree_columns().to_vec(), index.unique);
             }
             next += 1;
             (vec![next - 1], index.unique)
@@ -201,7 +201,12 @@ impl Index {
         encode_row(parts).map_or(Value::Null, Value::Text)
     }
 
-    fn parts(&self) -> &[usize] {
+    /// The engine compares every column of a unique tree, so its INCLUDE values stay in the row.
+    pub(super) fn tree_columns(&self) -> &[usize] {
+        if self.unique { self.parts() } else { &self.columns }
+    }
+
+    pub(super) fn parts(&self) -> &[usize] {
         &self.columns[..self.columns.len() - self.included]
     }
 

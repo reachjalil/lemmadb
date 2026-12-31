@@ -374,13 +374,13 @@ impl Table {
     pub(super) fn keeps_keys(&self, old: &[Value], new: &[Value]) -> bool {
         self.indexes.iter().filter(|index| index.unique).all(|index| {
             index.includes(old) == index.includes(new)
-                && index.columns.iter().all(|&at| self.columns[at].kind.compare(&old[at], &new[at]) == 1)
+                && index.parts().iter().all(|&at| self.columns[at].kind.compare(&old[at], &new[at]) == 1)
         })
     }
 }
 
 fn null_key(index: &Index, row: &[Value]) -> bool {
-    index.nulls_equal && index.columns.iter().any(|at| is_null(&row[*at]))
+    index.nulls_equal && index.parts().iter().any(|at| is_null(&row[*at]))
 }
 
 /// The rows of a unique index that have the key of this row, other than the row itself
@@ -408,7 +408,7 @@ fn only_keys(indexes: &[&Index], row: &[Value]) -> Row {
     let is_key = |column| {
         indexes
             .iter()
-            .any(|index| index.columns.contains(&column) || index.key.tests().iter().any(|(at, _)| *at == column))
+            .any(|index| index.parts().contains(&column) || index.key.tests().iter().any(|(at, _)| *at == column))
     };
     (0..row.len()).map(|column| if is_key(column) { copy_value(&row[column]) } else { Value::Null }).collect()
 }
@@ -423,7 +423,7 @@ pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -
 
 impl Index {
     pub(super) fn detail(&self, table: &Table, row: &[Value], style: Style) -> String {
-        let Some(function) = self.key.function() else { return key_text(table, &self.columns, row, style) };
+        let Some(function) = self.key.function() else { return key_text(table, self.parts(), row, style) };
         let name = quoted_name(&table.columns[self.columns[0]].name.text);
         let value = Type::Text.print_in(&table.parts_of(self, row)[0], style).unwrap_or("null".into());
         format!("({}({name}))=({value})", function.name())
@@ -1147,8 +1147,8 @@ impl<'a> Work<'a> {
                 && !index.exclusion
                 && index.key.function() == conflict.function
                 && index.key.tests().iter().all(|test| tests.contains(test))
-                && index.columns.iter().all(|column| columns.contains(column))
-                && columns.iter().all(|column| index.columns.contains(column))
+                && index.parts().iter().all(|column| columns.contains(column))
+                && columns.iter().all(|column| index.parts().contains(column))
         };
         let matches: Vec<&Index> = if let Some(name) = &conflict.constraint {
             let named =
@@ -1169,7 +1169,7 @@ impl<'a> Work<'a> {
             table.indexes.iter().filter(same).collect()
         };
         if let Some(key) = matches.first() {
-            self.require_columns(table, "SELECT", &key.columns)?;
+            self.require_columns(table, "SELECT", key.parts())?;
             if !tests.is_empty() {
                 self.require_columns(table, "SELECT", &tests.iter().map(|(at, _)| *at).collect::<Vec<_>>())?;
             }
