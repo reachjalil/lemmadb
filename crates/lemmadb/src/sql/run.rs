@@ -1222,7 +1222,7 @@ impl<'a> Work<'a> {
         binder.phase = Phase::Writes;
         let values = binder.all(set.iter().map(|it| it.value.as_ref()))?;
         let mut all = Set::new();
-        for (Assign { column: name, field, .. }, value) in set.iter().zip(values) {
+        for (Assign { column: name, path, field, .. }, value) in set.iter().zip(values) {
             let is_table = field.is_some() && sources[0].name == name.text;
             let hint = "SET target columns cannot be qualified with the relation name.";
             let column = column_of(table, name).map_err(|error| if is_table { error.hint(hint) } else { error })?;
@@ -1232,10 +1232,43 @@ impl<'a> Work<'a> {
                 let message = format!("{what} because its type {kind} is not a composite type");
                 return Err(Error::new("42804", message).at(name.at));
             }
-            if all.iter().any(|(other, _)| *other == column) {
+            let definition = &table.columns[column];
+            let previous = all.iter_mut().find(|(other, _)| *other == column);
+            if !path.is_empty() && definition.generated.is_none() {
+                if matches!(definition.kind, Type::Array(_)) {
+                    return Err(Error::unsupported("an entry of an array as a column").at(name.at));
+                }
+                if definition.kind != Type::Jsonb {
+                    let message = format!(
+                        "cannot subscript type {} because it does not support subscripting",
+                        definition.kind.name()
+                    );
+                    return Err(Error::new("42804", message).at(name.at));
+                }
+                let it =
+                    value.ok_or_else(|| Error::new("0A000", "cannot set an array element to DEFAULT").at(name.at))?;
+                let mut binder = Binder::new(sources, self, "UPDATE");
+                binder.phase = Phase::Writes;
+                let update = binder.json_assignment(name, path, it)?;
+                match previous {
+                    Some((_, Exp::Call(Op::AssignJson, args))) => args.extend(update),
+                    None => {
+                        let mut args = vec![Exp::Column(column)];
+                        args.extend(update);
+                        all.push((column, Exp::Call(Op::AssignJson, args)));
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            "42601",
+                            format!("multiple assignments to same column \"{}\"", name.text),
+                        ));
+                    }
+                }
+                continue;
+            }
+            if previous.is_some() {
                 return Err(Error::new("42601", format!("multiple assignments to same column \"{}\"", name.text)));
             }
-            let definition = &table.columns[column];
             let fill = match value {
                 None => self.default(table, column)?,
                 Some(_) if definition.generated.is_some() => {

@@ -2175,6 +2175,13 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// `j['a'][0]`, which gives the same as `j #> '{a,0}'`
     fn json_part(&mut self, it: Typed, all: &[Subscript], at: usize) -> Result<Typed, Error> {
         let mut args = vec![it.exp];
+        args.extend(self.json_steps(all)?.1);
+        Ok(Typed::call(Op::Json(json::Act::Subscript(false), Type::Jsonb), args, Type::Jsonb, at))
+    }
+
+    fn json_steps(&mut self, all: &[Subscript]) -> Result<(bool, Vec<Exp>), Error> {
+        let mut args = Vec::new();
+        let mut array = false;
         for step in all {
             let step = match step {
                 Subscript::Entry(step) => self.expr(step)?,
@@ -2187,9 +2194,28 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let error = Error::new("42804", format!("subscript type {} is not supported", step.kind.name()));
                 return Err(error.hint("jsonb subscript must be coercible to either integer or text.").at(step.at));
             }
+            if args.is_empty() {
+                array = step.kind != Unknown && widens(step.kind, Int4);
+            }
             args.push(self.convert(step, Text)?.exp);
         }
-        Ok(Typed::call(Op::Json(json::Act::Subscript(false), Type::Jsonb), args, Type::Jsonb, at))
+        Ok((array, args))
+    }
+
+    pub fn json_assignment(&mut self, name: &Name, path: &[Subscript], it: Typed) -> Result<[Exp; 3], Error> {
+        let (array, steps) = self.json_steps(path)?;
+        if it.kind != Unknown && !can_store(it.kind, Type::Jsonb) {
+            let message = format!(
+                "subscripted assignment to \"{}\" requires type jsonb but expression is of type {}",
+                name.text,
+                self.work.type_label(it.kind)
+            );
+            return Err(Error::new("42804", message)
+                .hint("You will need to rewrite or cast the expression.")
+                .at(name.at));
+        }
+        let value = self.assign(it, &name.text, Type::Jsonb, "expression")?;
+        Ok([Exp::value(Value::Flag(array)), Exp::Call(Op::Array(Act::Make, Text), steps), value])
     }
 
     fn subscript(&mut self, expr: &Expr) -> Result<Exp, Error> {

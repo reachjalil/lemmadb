@@ -767,6 +767,9 @@ impl Display for Insert {
 impl Display for Assign {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         self.column.fmt(out)?;
+        for step in &self.path {
+            step.fmt(out)?;
+        }
         if let Some(field) = &self.field {
             write!(out, ".{field}")?;
         }

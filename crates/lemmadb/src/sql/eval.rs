@@ -139,6 +139,7 @@ pub enum Op {
     Array(Act, Type),
     /// On a JSON of this type
     Json(json::Act, Type),
+    AssignJson,
     /// A value of this type as JSON
     ToJson(Type),
     /// What stands at a key of a JSON of the first type, as a value of the second one
@@ -355,6 +356,7 @@ impl Exp {
             | Op::Setting
             | Op::Configure
             | Op::Schema
+            | Op::AssignJson
             | Op::Notify
             | Op::Channels
             | Op::QueueUsage
@@ -527,6 +529,7 @@ impl Op {
             )?,
             (Op::Format, [Text(format), values @ ..]) => Text(formatted(check_text(format)?, values)?.into()),
             (Op::Entry(how), [it, array]) if !is_null(array) => Set::new(Array::of(array).entries).has(how, it),
+            (Op::AssignJson, _) => json::assign(args, limits)?,
             (Op::Array(act, kind), _) => act.call(kind, args, style)?,
             (Op::Made(shape, kind), _) => shape.call(kind, args)?,
             _ if args.iter().any(is_null) => Null,

@@ -3104,6 +3104,7 @@ impl Parser<'_> {
                 }
                 items.extend(columns.into_iter().zip(values).map(|(column, value)| Assign {
                     column,
+                    path: Vec::new(),
                     field: None,
                     value,
                 }));
@@ -3118,16 +3119,14 @@ impl Parser<'_> {
 
     fn assign(&mut self) -> Parsed<Assign> {
         let column = self.name()?;
-        if self.is("[") {
-            return self.refuse("an entry of an array as a column");
-        }
+        let path = self.path_steps()?;
         let mut field = None;
         while self.eat(".") {
             let name = self.take_name(Class::Reserved)?;
             field = field.or(Some(name));
         }
         self.expect("=")?;
-        Ok(Assign { column, field, value: self.value()? })
+        Ok(Assign { column, path, field, value: self.value()? })
     }
 
     fn update(&mut self) -> Parsed<Update> {
@@ -3547,8 +3546,7 @@ impl Parser<'_> {
         Ok(inner)
     }
 
-    /// An array with the subscripts that stand behind it
-    fn subscripts(&mut self, array: Expr) -> Parsed<Expr> {
+    fn path_steps(&mut self) -> Parsed<Vec<Subscript>> {
         let mut all = Vec::new();
         while self.eat("[") {
             let first = if self.is(":") { None } else { Some(self.expr()?) };
@@ -3561,6 +3559,12 @@ impl Parser<'_> {
             });
             self.expect("]")?;
         }
+        Ok(all)
+    }
+
+    /// An array with the subscripts that stand behind it
+    fn subscripts(&mut self, array: Expr) -> Parsed<Expr> {
+        let all = self.path_steps()?;
         let value = if all.is_empty() { array } else { self.node(array.at, Node::At(Box::new(array), all))? };
         if !self.eat(".") {
             return Ok(value);

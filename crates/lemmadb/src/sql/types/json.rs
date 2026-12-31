@@ -372,6 +372,15 @@ impl Image {
         Ok(())
     }
 
+    fn pad(&mut self, count: usize) -> Result<(), Error> {
+        let size = self.bytes.len() + count;
+        if size > LARGEST {
+            return Err(Error::new("54000", "a jsonb can't have more than 64 MiB in LemmaDB"));
+        }
+        self.bytes.resize(size, NULL);
+        Ok(())
+    }
+
     /// Adds a string, or a key.
     fn string(&mut self, text: &[u8]) {
         self.bytes.push(STRING);
@@ -675,6 +684,78 @@ impl<'a> Kept<'a> {
         }
         image.run(to)?;
         Ok(image.keep())
+    }
+
+    pub fn null() -> Self {
+        Self { bytes: &[NULL], places: &[] }
+    }
+
+    /// Walk the existing path once. At the first absent key, build the missing suffix inside the new value.
+    pub fn assigned(self, path: &[&[u8]], value: Kept) -> Result<Value, Error> {
+        if path.len() > DEEPEST {
+            return Err(too_deep());
+        }
+        let mut rest = self;
+        for (depth, &step) in path.iter().enumerate() {
+            let outer = rest;
+            let (object, count, exists, gap) = match rest.step() {
+                Some(Node::Object(n)) => (true, n, rest.seek_key(step, n), 0),
+                Some(Node::Array(n)) => {
+                    let i = place_of(step).ok_or_else(|| {
+                        Error::new(
+                            "22P02",
+                            format!(
+                                "path element at position {} is not an integer: \"{}\"",
+                                depth + 1,
+                                String::from_utf8_lossy(step)
+                            ),
+                        )
+                    })?;
+                    if i < -(n as i64) {
+                        return Err(out_of_range(i, depth + 1));
+                    }
+                    (false, n, rest.seek_place(i, n), (i.max(0) as usize).saturating_sub(n))
+                }
+                _ => {
+                    return Err(Error::new("22023", "cannot replace existing key")
+                        .detail("The path assumes key is a composite object, but it is a scalar value."));
+                }
+            };
+            if object && exists {
+                rest.step();
+            }
+            if exists && depth + 1 < path.len() {
+                continue;
+            }
+            let mut image = Image::default();
+            let before = |it: Kept| self.bytes.len() - it.bytes.len();
+            image.run(Kept { bytes: &self.bytes[..before(rest)], ..self })?;
+            if exists {
+                rest.take();
+            } else {
+                image.set_count(before(outer), count + gap + 1);
+                if object {
+                    image.string(step);
+                } else {
+                    image.pad(gap)?;
+                }
+            }
+            for key in &path[depth + 1..] {
+                if let Some(n) = place_of(key) {
+                    // In a new subtree a negative index creates a single entry without padding.
+                    let n = n.max(0);
+                    image.begin(ARRAY, n as usize + 1);
+                    image.pad(n as usize)?;
+                } else {
+                    image.begin(OBJECT, 1);
+                    image.string(key);
+                }
+            }
+            image.add(value, path.len())?;
+            image.run(rest)?;
+            return Ok(image.keep());
+        }
+        Ok(self.keep())
     }
 
     /// The text that PostgreSQL shows, or the one of `jsonb_pretty`, which has a line for each entry. With all its blanks
@@ -1020,4 +1101,8 @@ fn with_letter(text: String) -> String {
     let (time, era) = time.split_at(time.find(' ').unwrap_or(time.len()));
     let is_short = time.len() > 3 && time[time.len() - 3..].starts_with(['+', '-']);
     format!("{day}T{time}{}{era}", if is_short { ":00" } else { "" })
+}
+
+fn out_of_range(n: i64, level: usize) -> Error {
+    Error::new("22023", format!("path element at position {level} is out of range: {n}"))
 }

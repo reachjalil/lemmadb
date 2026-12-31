@@ -1,0 +1,145 @@
+CREATE TABLE packets (id int PRIMARY KEY, info jsonb);
+INSERT INTO packets VALUES (1,NULL),(2,'{"city":"blue","a":[3,4],"z":1.400}'),(3,'[1,2,3]'),(4,'false');
+UPDATE packets SET info['route'][2]['city']='"red"' WHERE id=1 RETURNING info;
+                   info                   
+------------------------------------------
+ {"route": [null, null, {"city": "red"}]}
+(1 row)
+
+UPDATE packets SET info['route'][0]=NULL, info['route'][-1]['id']='1.20' WHERE id=1 RETURNING info;
+                         info                         
+------------------------------------------------------
+ {"route": [null, null, {"id": 1.20, "city": "red"}]}
+(1 row)
+
+UPDATE packets SET info['city']='"green"', info['a'][4]='6' WHERE id=2 RETURNING info;
+                           info                            
+-----------------------------------------------------------
+ {"a": [3, 4, null, null, 6], "z": 1.400, "city": "green"}
+(1 row)
+
+UPDATE packets SET info[1]=to_jsonb(id),info['nested']['0']['name']='"new"' WHERE id=2 RETURNING info;
+                                              info                                              
+------------------------------------------------------------------------------------------------
+ {"1": 2, "a": [3, 4, null, null, 6], "z": 1.400, "city": "green", "nested": [{"name": "new"}]}
+(1 row)
+
+UPDATE packets SET info[1]='null', info[4]='[1,2]' WHERE id=3 RETURNING info;
+            info            
+----------------------------
+ [1, null, 3, null, [1, 2]]
+(1 row)
+
+UPDATE packets SET info[-1][1]='{"n":1}' WHERE id=3 RETURNING info;
+               info                
+-----------------------------------
+ [1, null, 3, null, [1, {"n": 1}]]
+(1 row)
+
+UPDATE packets SET info[-6]='1' WHERE id=3;
+ERROR:  22023: path element at position 1 is out of range: -6
+UPDATE packets SET info['invalid']='1' WHERE id=3;
+ERROR:  22P02: path element at position 1 is not an integer: "invalid"
+UPDATE packets SET info['x']='1' WHERE id=4;
+ERROR:  22023: cannot replace existing key
+DETAIL:  The path assumes key is a composite object, but it is a scalar value.
+UPDATE packets SET info['city']['name']='1' WHERE id=2;
+ERROR:  22023: cannot replace existing key
+DETAIL:  The path assumes key is a composite object, but it is a scalar value.
+UPDATE packets SET info[null]='1' WHERE id=2;
+ERROR:  22004: jsonb subscript in assignment must not be null
+UPDATE packets SET info[0:2]='2' WHERE id=3;
+ERROR:  42804: jsonb subscript does not support slices
+LINE 1: UPDATE packets SET info[0:2]='2' WHERE id=3;
+                                  ^
+UPDATE packets SET info[true]='1' WHERE id=1;
+ERROR:  42804: subscript type boolean is not supported
+LINE 1: UPDATE packets SET info[true]='1' WHERE id=1;
+                                ^
+HINT:  jsonb subscript must be coercible to either integer or text.
+UPDATE packets SET info['a']=DEFAULT WHERE id=2;
+ERROR:  0A000: cannot set an array element to DEFAULT
+LINE 1: UPDATE packets SET info['a']=DEFAULT WHERE id=2;
+                           ^
+UPDATE packets SET info['a']=2 WHERE id=2;
+ERROR:  42804: subscripted assignment to "info" requires type jsonb but expression is of type integer
+LINE 1: UPDATE packets SET info['a']=2 WHERE id=2;
+                           ^
+HINT:  You will need to rewrite or cast the expression.
+UPDATE packets SET id[1]=2 WHERE id=2;
+ERROR:  42804: cannot subscript type integer because it does not support subscripting
+LINE 1: UPDATE packets SET id[1]=2 WHERE id=2;
+                           ^
+UPDATE packets SET info['a']='1',info='{}' WHERE id=2;
+ERROR:  42601: multiple assignments to same column "info"
+UPDATE packets SET info='{}',info['a']='1' WHERE id=2;
+ERROR:  42601: multiple assignments to same column "info"
+UPDATE packets SET info=NULL WHERE id IN (3,4);
+UPDATE packets SET info[2]['v']='1' WHERE id=3 RETURNING info;
+          info          
+------------------------
+ [null, null, {"v": 1}]
+(1 row)
+
+UPDATE packets SET info['2'][1]='true' WHERE id=4 RETURNING info;
+        info         
+---------------------
+ {"2": [null, true]}
+(1 row)
+
+PREPARE change_field(text, jsonb) AS UPDATE packets SET info[$1]=$2 WHERE id=2 RETURNING info;
+EXECUTE change_field('city','"gold"');
+                                             info                                              
+-----------------------------------------------------------------------------------------------
+ {"1": 2, "a": [3, 4, null, null, 6], "z": 1.400, "city": "gold", "nested": [{"name": "new"}]}
+(1 row)
+
+DEALLOCATE change_field;
+INSERT INTO packets VALUES(1,'true') ON CONFLICT(id) DO UPDATE SET info['ok']=excluded.info RETURNING info;
+                               info                               
+------------------------------------------------------------------
+ {"ok": true, "route": [null, null, {"id": 1.20, "city": "red"}]}
+(1 row)
+
+BEGIN;
+UPDATE packets SET info[0]='1' WHERE id=3;
+ROLLBACK;
+SELECT * FROM packets ORDER BY id;
+ id |                                             info                                              
+----+-----------------------------------------------------------------------------------------------
+  1 | {"ok": true, "route": [null, null, {"id": 1.20, "city": "red"}]}
+  2 | {"1": 2, "a": [3, 4, null, null, 6], "z": 1.400, "city": "gold", "nested": [{"name": "new"}]}
+  3 | [null, null, {"v": 1}]
+  4 | {"2": [null, true]}
+(4 rows)
+
+UPDATE packets SET info['add'][-3]['key']='2' WHERE id=2 RETURNING info;
+                                                        info                                                        
+--------------------------------------------------------------------------------------------------------------------
+ {"1": 2, "a": [3, 4, null, null, 6], "z": 1.400, "add": [{"key": 2}], "city": "gold", "nested": [{"name": "new"}]}
+(1 row)
+
+UPDATE packets SET info['add'][-2]='3' WHERE id=2;
+ERROR:  22023: path element at position 2 is out of range: -2
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE ROLE writer;
+GRANT UPDATE(info) ON packets TO writer;
+SET ROLE writer;
+UPDATE packets SET info='{}';
+UPDATE packets SET info['k']='2';
+UPDATE packets SET info['v']=info['k'];
+ERROR:  42501: permission denied for table packets
+UPDATE packets SET info['k']='3' WHERE id=2;
+ERROR:  42501: permission denied for table packets
+RESET ROLE;
+SELECT id,info FROM packets ORDER BY id;
+ id |   info   
+----+----------
+  1 | {"k": 2}
+  2 | {"k": 2}
+  3 | {"k": 2}
+  4 | {"k": 2}
+(4 rows)
+
+DROP TABLE packets;
+DROP ROLE writer;

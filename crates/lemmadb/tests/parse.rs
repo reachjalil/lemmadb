@@ -343,6 +343,7 @@ NOTIFY news
 NOTIFY \"Order\", 'it''s done'
 UNLISTEN news
 UNLISTEN *
+UPDATE docs SET j['key'][1] = '42'
 DROP TABLE IF EXISTS a, \"B\"
 DROP INDEX i
 CREATE ROLE editor LOGIN NOINHERIT
@@ -602,7 +603,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
-        ("UPDATE t SET a[1] = 1", 14, "an entry of an array as a column"),
         ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
         ("SELECT (a[1]).*", 14, "all fields of a value"),
         ("SELECT a OPERATOR(mine.=) b", 9, "OPERATOR"),
@@ -1102,7 +1102,12 @@ impl Random {
     }
 
     fn assign(&mut self) -> Assign {
-        Assign { column: self.name(), field: self.maybe(Self::name), value: self.maybe(|random| random.expr(3)) }
+        Assign {
+            column: self.name(),
+            path: Vec::new(),
+            field: self.maybe(Self::name),
+            value: self.maybe(|random| random.expr(3)),
+        }
     }
 
     fn insert(&mut self) -> Insert {

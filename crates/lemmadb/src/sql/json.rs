@@ -109,6 +109,33 @@ fn wrong(message: &str) -> Error {
     Error::new("22023", message)
 }
 
+// The subscript expressions and right hand sides all see the old row. Apply the changes in order.
+pub(super) fn assign(args: &[Value], limits: &Limits) -> Result<Value, Error> {
+    let [original, edits @ ..] = args else { return Err(internal("no JSON assignment target")) };
+    let mut value = lemmadb_core::lemma_row::copy_value(original);
+    for edit in edits.as_chunks::<3>().0 {
+        limits.check()?;
+        let [Value::Flag(array), path, new] = edit else { return Err(internal("invalid JSON assignment")) };
+        let root = match value {
+            Value::Null => Type::Jsonb.parse(if *array { "[]" } else { "{}" })?,
+            _ => value,
+        };
+        let Value::Text(bytes) = &root else { return Err(internal("invalid JSON assignment target")) };
+        let path = Array::of(path);
+        let steps = path
+            .entries
+            .iter()
+            .map(|step| match step {
+                Value::Text(key) => Ok(key.as_slice()),
+                _ => Err(Error::new("22004", "jsonb subscript in assignment must not be null")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let replacement = if let Value::Text(bytes) = new { Kept::of(bytes) } else { Kept::null() };
+        value = Kept::of(bytes).assigned(&steps, replacement)?;
+    }
+    Ok(value)
+}
+
 fn is_scalar(it: Part) -> bool {
     !matches!(it.sort(), "array" | "object")
 }
