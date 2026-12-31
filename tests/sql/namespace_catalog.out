@@ -1,0 +1,130 @@
+CREATE SCHEMA shop;
+CREATE SCHEMA "New Stock";
+CREATE TABLE shop.orders(id int PRIMARY KEY, label text, active boolean);
+CREATE UNIQUE INDEX live ON shop.orders(label) NULLS NOT DISTINCT WHERE active;
+CREATE SEQUENCE shop.tickets START 202;
+INSERT INTO shop.orders VALUES (1, 'one', true);
+SET search_path = shop, public;
+CREATE VIEW latest AS SELECT id, label FROM orders WHERE active;
+SELECT shop.orders.label FROM shop.orders;
+ label 
+-------
+ one
+(1 row)
+
+SELECT current_schema(), current_schemas(true);
+ current_schema |     current_schemas      
+----------------+--------------------------
+ shop           | {pg_catalog,shop,public}
+(1 row)
+
+SELECT 'shop.orders'::regclass, 'shop'::regnamespace;
+ regclass | regnamespace 
+----------+--------------
+ orders   | shop
+(1 row)
+
+SELECT to_regclass('shop.live'), to_regnamespace('shop');
+ to_regclass | to_regnamespace 
+-------------+-----------------
+ live        | shop
+(1 row)
+
+SELECT table_schema,table_name,table_type FROM information_schema.tables WHERE table_schema='shop' ORDER BY 2;
+ table_schema | table_name | table_type 
+--------------+------------+------------
+ shop         | latest     | VIEW
+ shop         | orders     | BASE TABLE
+(2 rows)
+
+SELECT table_schema,table_name,column_name,data_type FROM information_schema.columns WHERE table_schema='shop' ORDER BY 2,ordinal_position;
+ table_schema | table_name | column_name | data_type 
+--------------+------------+-------------+-----------
+ shop         | latest     | id          | integer
+ shop         | latest     | label       | text
+ shop         | orders     | id          | integer
+ shop         | orders     | label       | text
+ shop         | orders     | active      | boolean
+(5 rows)
+
+SELECT table_schema,table_name,constraint_name FROM information_schema.table_constraints WHERE table_schema='shop' ORDER BY 2,3;
+ table_schema | table_name |  constraint_name   
+--------------+------------+--------------------
+ shop         | orders     | orders_id_not_null
+ shop         | orders     | orders_pkey
+(2 rows)
+
+SELECT nspname, conname, contype FROM pg_constraint JOIN pg_namespace ON connamespace=pg_namespace.oid WHERE nspname='shop' ORDER BY 2;
+ nspname |      conname       | contype 
+---------+--------------------+---------
+ shop    | orders_id_not_null | n
+ shop    | orders_pkey        | p
+(2 rows)
+
+SELECT indexrelid::regclass, indisunique, indnullsnotdistinct, indisprimary, indisexclusion, pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid='shop.orders'::regclass ORDER BY 2,3;
+ indexrelid  | indisunique | indnullsnotdistinct | indisprimary | indisexclusion |                                       pg_get_indexdef                                       
+-------------+-------------+---------------------+--------------+----------------+---------------------------------------------------------------------------------------------
+ orders_pkey | t           | f                   | t            | f              | CREATE UNIQUE INDEX orders_pkey ON shop.orders USING btree (id)
+ live        | t           | t                   | f            | f              | CREATE UNIQUE INDEX live ON shop.orders USING btree (label) NULLS NOT DISTINCT WHERE active
+(2 rows)
+
+SELECT schemaname,indexname,indexdef FROM pg_indexes WHERE schemaname='shop' ORDER BY 2;
+ schemaname |  indexname  |                                          indexdef                                           
+------------+-------------+---------------------------------------------------------------------------------------------
+ shop       | live        | CREATE UNIQUE INDEX live ON shop.orders USING btree (label) NULLS NOT DISTINCT WHERE active
+ shop       | orders_pkey | CREATE UNIQUE INDEX orders_pkey ON shop.orders USING btree (id)
+(2 rows)
+
+SELECT schemaname,sequencename,start_value,last_value FROM pg_sequences WHERE schemaname='shop';
+ schemaname | sequencename | start_value | last_value 
+------------+--------------+-------------+------------
+ shop       | tickets      |         202 |           
+(1 row)
+
+SELECT nextval('tickets');
+ nextval 
+---------
+     202
+(1 row)
+
+SELECT nextval('shop.tickets');
+ nextval 
+---------
+     203
+(1 row)
+
+SET search_path=public;
+SELECT * FROM shop.latest;
+ id | label 
+----+-------
+  1 | one
+(1 row)
+
+SELECT 'shop.orders'::regclass, 'shop'::regnamespace;
+  regclass   | regnamespace 
+-------------+--------------
+ shop.orders | shop
+(1 row)
+
+CREATE TABLE "New Stock".orders(id int PRIMARY KEY);
+SET search_path="New Stock", shop, public;
+SELECT current_schema(), current_schemas(false);
+ current_schema |      current_schemas      
+----------------+---------------------------
+ New Stock      | {"New Stock",shop,public}
+(1 row)
+
+SELECT c.oid::regclass,pg_table_is_visible(c.oid) FROM pg_class c WHERE c.relname='orders' ORDER BY 2;
+     oid     | pg_table_is_visible 
+-------------+---------------------
+ shop.orders | f
+ orders      | t
+(2 rows)
+
+DROP TABLE "New Stock".orders;
+DROP SCHEMA "New Stock";
+DROP VIEW shop.latest;
+DROP SEQUENCE shop.tickets;
+DROP TABLE shop.orders;
+DROP SCHEMA shop;
+RESET search_path;

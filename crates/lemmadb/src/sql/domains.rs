@@ -113,6 +113,9 @@ impl Work<'_> {
     }
 
     pub fn change_domain(&mut self, name: &Name, action: &Change) -> Result<Answer, Error> {
+        if name.schema.is_some() && !name.is_in("public") {
+            return Err(Error::unsupported("functions and types in user schemas"));
+        }
         self.settle(false)?;
         self.guard_objects()?;
         self.turn.rest_on_all();

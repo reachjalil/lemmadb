@@ -246,6 +246,11 @@ impl Kept {
     /// All tables, sequences and views that this transaction sees, the oldest first
     pub fn list(&mut self, db: &Db, xid: u64) -> Arc<Listing> {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
+        let namespaces = rows
+            .iter()
+            .filter(|(_, row)| text_at(row, 0) == "namespace")
+            .map(|(_, row)| text_at(row, 4).to_string())
+            .collect();
         let roles = rows
             .iter()
             .filter(|(_, row)| matches!(text_at(row, 0), "role" | "role-noinherit" | "login-role" | "login-noinherit"))
@@ -270,6 +275,8 @@ impl Kept {
                     | "membership"
                     | "admin-membership"
                     | "role-password"
+                    | "namespace"
+                    | "schema-usage"
             )
         });
         rows.sort_unstable_by(in_order);
@@ -281,7 +288,7 @@ impl Kept {
             }
         }
         tables.sort_unstable_by_key(|table| table.number);
-        Arc::new(Listing::new(tables, unread).with_roles(roles, memberships))
+        Arc::new(Listing::new(tables, unread).with_roles(roles, memberships).with_namespaces(namespaces))
     }
 
     /// The table that these rows of the catalog define, its own first
@@ -339,8 +346,8 @@ impl Table {
         let name = text_at(own, 1);
         let wrong = || misfit(&format!("\"{name}\" has an index or a definition of another one"));
         let mut create = match statement(own)? {
-            Some(Statement::CreateTable(create)) if create.name.text == name => create,
-            Some(Statement::CreateSequence(create)) if create.name.text == name => {
+            Some(Statement::CreateTable(create)) if super::schema::physical(&create.name) == name => create,
+            Some(Statement::CreateSequence(create)) if super::schema::physical(&create.name) == name => {
                 let mut table = Table::of(Sequence::read(&create, number_at(own, 3))?);
                 for (_, row) in &rows[1..] {
                     let grant = super::roles::permission(row)?;
@@ -351,7 +358,7 @@ impl Table {
                 }
                 return Ok(table);
             }
-            Some(Statement::CreateView(create)) if create.name.text == name => {
+            Some(Statement::CreateView(create)) if super::schema::physical(&create.name) == name => {
                 let columns = create.columns.into_iter().map(|name| ColumnDef::new(name, Type::Unknown)).collect();
                 let (name, number, view) = (name.to_string(), number_at(own, 3), Some(create.select));
                 return Ok(Table {
@@ -383,6 +390,9 @@ impl Table {
                 "A newer version may have written it. This one says: type \"{}\" does not exist",
                 domain.shown()
             )));
+        }
+        for key in &mut create.foreign {
+            key.parent = Name::new(super::schema::physical(&key.parent), 0);
         }
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
         let range = create.range.as_ref().map(|key| place(key).ok_or_else(wrong)).transpose()?;
@@ -472,10 +482,15 @@ impl Table {
                 continue;
             }
             let index = text_at(row, 1);
-            let key = create.keys.iter().find(|key| key.name.text == index);
+            let key = create.keys.iter().find(|key| {
+                key.name.text == super::schema::bare(index) && super::schema::of(name) == super::schema::of(index)
+            });
             let (columns, unique, descending, included, key_kind, nulls_equal) = match (key, statement(row)?) {
                 (Some(key), None) => (key.columns.clone(), true, false, 0, IndexKey::Direct, key.nulls_equal),
-                (None, Some(Statement::CreateIndex(mut made))) if made.table.text == name => {
+                (None, Some(Statement::CreateIndex(mut made)))
+                    if super::schema::physical(&made.table) == name
+                        && super::schema::of(index) == super::schema::of(name) =>
+                {
                     let count = made.include.len();
                     made.columns.extend(made.include);
                     let key = match made.key {
@@ -518,7 +533,7 @@ impl Table {
         {
             return Err(wrong());
         }
-        if create.keys.iter().any(|key| indexes.iter().all(|index| index.name != key.name.text)) {
+        if create.keys.iter().any(|key| indexes.iter().all(|index| super::schema::bare(&index.name) != key.name.text)) {
             return Err(wrong());
         }
         let mut checks = create.checks;
@@ -565,7 +580,7 @@ impl Table {
             entries.extend(self.grants.iter().map(|grant| grant.row(&self.name)));
             return entries;
         }
-        let named = |text: &str| Name::new(text, 0);
+        let named = super::schema::stored;
         if let Some(select) = &self.view {
             let columns = self.columns.iter().map(|column| column.name.clone()).collect();
             let (name, select) = (named(&self.name), select.clone());
@@ -595,12 +610,15 @@ impl Table {
             checks,
             foreign: self.foreign.clone(),
         };
+        for key in &mut create.foreign {
+            key.parent = super::schema::stored(&key.parent.text);
+        }
         let mut entries = Vec::new();
         for (at, index) in self.indexes.iter().enumerate() {
             let mut columns: Vec<_> = index.columns.iter().map(|at| self.columns[*at].name.clone()).collect();
             let text = if index.is_key {
                 create.keys.push(Key {
-                    name: named(&index.name),
+                    name: Name::new(super::schema::bare(&index.name), 0),
                     columns,
                     primary: index.primary,
                     exclusion: index.exclusion,
@@ -609,7 +627,7 @@ impl Table {
                 });
                 None
             } else {
-                let (name, table) = (Some(named(&index.name)), named(&self.name));
+                let (name, table) = (Some(Name::new(super::schema::bare(&index.name), 0)), named(&self.name));
                 let include = columns.split_off(columns.len() - index.included);
                 let key = match index.key {
                     IndexKey::Direct => IndexKey::Direct,
@@ -687,7 +705,8 @@ impl Table {
 
     /// Whether a key or a check of it has this name
     pub fn has_constraint(&self, name: &str) -> bool {
-        let is_key = self.indexes.iter().any(|index| index.is_key && index.name == name);
+        let name = super::schema::bare(name);
+        let is_key = self.indexes.iter().any(|index| index.is_key && super::schema::bare(&index.name) == name);
         is_key
             || self.foreign.iter().any(|key| key.name.text == name)
             || self.checks.iter().any(|check| check.name.text == name)

@@ -142,6 +142,10 @@ impl Display for Statement {
                 out.write_str(when(password.is_some(), " PASSWORD NULL"))
             }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
+            Statement::SchemaUsage(schemas, roles, grant) => {
+                let (verb, to) = if *grant { ("GRANT", "TO") } else { ("REVOKE", "FROM") };
+                write!(out, "{verb} USAGE ON SCHEMA {} {to} {}", list(schemas), list(roles))
+            }
             Statement::TableGrant(tables, roles, rights, sequence, by, action) => {
                 let (verb, to, option, cascade) = match action {
                     GrantAction::Grant { option } => ("GRANT", "TO", when(*option, " WITH GRANT OPTION"), ""),
@@ -312,8 +316,8 @@ impl Display for Statement {
             ),
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::Drop(drop) => drop.fmt(out),
-            Statement::CreateSchema(lenient) => {
-                write!(out, "CREATE SCHEMA {}public", when(*lenient, "IF NOT EXISTS "))
+            Statement::CreateSchema(name, lenient) => {
+                write!(out, "CREATE SCHEMA {}{name}", when(*lenient, "IF NOT EXISTS "))
             }
             Statement::CreateExtension(lenient) => {
                 write!(out, "CREATE EXTENSION {}plpgsql", when(*lenient, "IF NOT EXISTS "))

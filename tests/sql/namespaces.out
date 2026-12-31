@@ -1,0 +1,116 @@
+CREATE SCHEMA inventory;
+CREATE SCHEMA inventory;
+ERROR:  42P06: schema "inventory" already exists
+CREATE SCHEMA IF NOT EXISTS inventory;
+NOTICE:  42P06: schema "inventory" already exists, skipping
+CREATE SCHEMA warehouse;
+CREATE TABLE public.items(id int PRIMARY KEY, name text);
+CREATE TABLE inventory.items(id int PRIMARY KEY, name text);
+CREATE TABLE warehouse.items(id int PRIMARY KEY, name text);
+INSERT INTO public.items VALUES(0,'root');
+INSERT INTO inventory.items VALUES(1,'apple');
+INSERT INTO warehouse.items VALUES(2,'pear');
+SELECT * FROM inventory.items;
+ id | name  
+----+-------
+  1 | apple
+(1 row)
+
+SELECT * FROM warehouse.items;
+ id | name 
+----+------
+  2 | pear
+(1 row)
+
+SET search_path=warehouse,inventory,public;
+SELECT current_schema(),current_schemas(false);
+ current_schema |       current_schemas        
+----------------+------------------------------
+ warehouse      | {warehouse,inventory,public}
+(1 row)
+
+SELECT * FROM items;
+ id | name 
+----+------
+  2 | pear
+(1 row)
+
+CREATE TABLE shelves(id int);
+INSERT INTO shelves VALUES(3);
+SELECT * FROM warehouse.shelves;
+ id 
+----
+  3
+(1 row)
+
+CREATE INDEX by_name ON inventory.items(name);
+SELECT schemaname,tablename FROM pg_tables WHERE tablename IN ('items','shelves') ORDER BY 1,2;
+ schemaname | tablename 
+------------+-----------
+ inventory  | items
+ public     | items
+ warehouse  | items
+ warehouse  | shelves
+(4 rows)
+
+SELECT schemaname,indexname FROM pg_indexes WHERE tablename='items' ORDER BY 1,2;
+ schemaname | indexname  
+------------+------------
+ inventory  | by_name
+ inventory  | items_pkey
+ public     | items_pkey
+ warehouse  | items_pkey
+(4 rows)
+
+SELECT nspname FROM pg_namespace WHERE nspname IN ('inventory','warehouse') ORDER BY 1;
+  nspname  
+-----------
+ inventory
+ warehouse
+(2 rows)
+
+SELECT n.nspname,c.relname,c.relkind FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid WHERE c.relname='items' ORDER BY 1;
+  nspname  | relname | relkind 
+-----------+---------+---------
+ inventory | items   | r
+ public    | items   | r
+ warehouse | items   | r
+(3 rows)
+
+BEGIN;
+DROP TABLE warehouse.items;
+SELECT * FROM items;
+ id | name  
+----+-------
+  1 | apple
+(1 row)
+
+ROLLBACK;
+SELECT * FROM items;
+ id | name 
+----+------
+  2 | pear
+(1 row)
+
+DROP TABLE warehouse.shelves,warehouse.items;
+DROP SCHEMA warehouse;
+SELECT * FROM items;
+ id | name  
+----+-------
+  1 | apple
+(1 row)
+
+DROP SCHEMA inventory;
+ERROR:  2BP01: cannot drop schema inventory because other objects depend on it
+DETAIL:  table items depends on schema inventory
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP SCHEMA inventory CASCADE;
+NOTICE:  00000: drop cascades to table items
+SELECT * FROM items;
+ id | name 
+----+------
+  0 | root
+(1 row)
+
+DROP TABLE public.items;
+RESET search_path;

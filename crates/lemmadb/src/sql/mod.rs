@@ -54,6 +54,7 @@ mod roles;
 mod routines;
 mod run;
 mod savepoint;
+pub(crate) mod schema;
 mod select;
 mod sequence;
 mod settings;
@@ -698,13 +699,14 @@ impl Connection {
             // Whoever waits for a lock of this session can have a transaction open, and this would wait for all of them.
             Statement::Drop(drop)
                 if drop.what == "index"
+                    && self.settings.selected_role().is_none()
                     && is_alone
                     && is_last
                     && !self.has_locks
                     && self.known.temporary.is_empty() =>
             {
-                let is_open = self.settings.is_open();
-                match compact::drop_index(&self.store, drop, &self.login, is_open, &self.limits)? {
+                let path = self.settings.path();
+                match compact::drop_index(&self.store, drop, &self.login, &path, &self.limits)? {
                     Some(notices) => Answer { notices, ..tagged("DROP INDEX", None) },
                     None => self.work(statement, call)?,
                 }

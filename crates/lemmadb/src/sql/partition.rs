@@ -219,6 +219,9 @@ impl Work<'_> {
     }
 
     pub(super) fn create_partition(&mut self, name: &Name, skip: bool, bounds: &Bounds) -> Result<Answer, Error> {
+        if self.for_create(name)?.text.contains(super::schema::SEP) {
+            return Err(Error::unsupported("partitions in user schemas"));
+        }
         if self.is_there(name, skip)? {
             return self.tagged("CREATE TABLE");
         }
@@ -242,7 +245,8 @@ impl Work<'_> {
         if self.known.temporary.find(&bounds.parent).is_some() {
             return Err(Error::unsupported("temporary partitions"));
         }
-        let target = self.sought(&bounds.parent);
+        let resolved = self.sought(&bounds.parent);
+        let target = resolved.as_str();
         let (parent, _) =
             self.close(target)?.filter(|(t, _)| t.name == target).ok_or_else(|| no_relation(&bounds.parent.shown()))?;
         let Some(at) = parent.range else {
@@ -275,7 +279,8 @@ impl Work<'_> {
             return Err(Error::unsupported("temporary partitions"));
         }
         let (parent, at) = self.partition_parent(name, bounds)?;
-        let sought = self.sought(name);
+        let resolved = self.sought(name);
+        let sought = resolved.as_str();
         let (child, entries) =
             self.close(sought)?.filter(|(t, _)| t.name == sought).ok_or_else(|| no_relation(&name.shown()))?;
         child.require_plain()?;
@@ -319,7 +324,8 @@ impl Work<'_> {
     pub(super) fn with_partitions(&mut self, names: &[Name], only: &[usize]) -> Result<Vec<Name>, Error> {
         let mut all = names.to_vec();
         for (i, name) in names.iter().enumerate() {
-            let target = self.sought(name);
+            let resolved = self.sought(name);
+            let target = resolved.as_str();
             if target == super::catalog::SCHEMA_NAME {
                 continue;
             }

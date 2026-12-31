@@ -437,6 +437,25 @@ def temporary_references(server):
             yield ("permanent reference", step, sql), result(owner.ask(sql)[0])
 
 
+def schema_sessions(server):
+    """Keep the search path local and recheck it when names and permissions change."""
+    with closing(server.connect()) as a, closing(server.connect()) as b, closing(server.connect(user="next_login")) as reader:
+        a.rows("CREATE SCHEMA cold; CREATE TABLE cold.stores(id int PRIMARY KEY); CREATE TABLE stores(id int PRIMARY KEY); "
+               "INSERT INTO cold.stores VALUES (12); INSERT INTO stores VALUES (15); "
+               "GRANT SELECT ON cold.stores, public.stores TO next_login")
+        read = "SELECT * FROM stores"
+        path = "SET search_path=cold,public"
+        for step, (client, sql) in enumerate([
+            (b, path), (a, read), (b, read), (reader, path), (reader, read), (reader, "SELECT * FROM cold.stores"),
+            (a, "GRANT USAGE ON SCHEMA cold TO next_login"), (reader, read), (reader, "SELECT * FROM cold.stores"),
+            (a, "BEGIN"), (a, "REVOKE USAGE ON SCHEMA cold FROM next_login"), (reader, read),
+            (a, "COMMIT"), (reader, read), (reader, "SELECT * FROM cold.stores"),
+            (b, "PREPARE inventory AS " + read), (b, "EXECUTE inventory"),
+            (a, "DROP SCHEMA cold CASCADE"), (b, "EXECUTE inventory"), (a, "DROP TABLE stores"),
+        ]):
+            yield ("schemas", step, sql), result(client.ask(sql)[0])
+
+
 def relation_owners(server):
     """Changes to owners and filtered keys must reach already connected users."""
     with closing(server.connect()) as owner, closing(server.connect(user="first_login")) as a, closing(server.connect(user="next_login")) as b:
@@ -638,6 +657,7 @@ def check(server):
         results.update(temporary_keys(server))
         results.update(temporary_references(server))
         results.update(relation_owners(server))
+        results.update(schema_sessions(server))
         results.update(delegated_rights(server))
         results.update(deferred_keys(server))
         recover(server)

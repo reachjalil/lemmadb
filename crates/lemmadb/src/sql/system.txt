@@ -184,7 +184,7 @@ information_schema.tables 0
   sql_identifier=NULL, is_insertable_into yes_or_no, is_typed yes_or_no=NO, commit_action character_data=NULL
 > SELECT current_database(), relnamespace::regnamespace, relname, CASE relkind WHEN 'v' THEN 'VIEW' ELSE 'BASE TABLE' END,
 >   CASE relkind WHEN 'v' THEN 'NO' ELSE 'YES' END
-> FROM pg_class WHERE relkind IN ('r', 'v')
+> FROM pg_class WHERE relkind IN ('r', 'v', 'p')
 
 information_schema.triggers 0
   trigger_catalog sql_identifier, trigger_schema sql_identifier, trigger_name sql_identifier, event_manipulation
@@ -239,10 +239,10 @@ pg_class 1259
   oid oid, relname name, relnamespace oid, reltype oid, reloftype oid=0, relowner oid, relam oid, relfilenode oid,
   reltablespace oid=0, relpages integer=0, reltuples real=-1, relallvisible integer=0, relallfrozen integer=0,
   reltoastrelid oid=0, relhasindex boolean, relisshared boolean=f, relpersistence "char", relkind "char", relnatts
-  smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean=f, relhassubclass boolean=f,
-  relrowsecurity boolean=f, relforcerowsecurity boolean=f, relispopulated boolean=t, relreplident "char",
-  relispartition boolean, relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions
-  text[]=NULL, relpartbound pg_node_tree=NULL
+  smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean, relhassubclass boolean, relrowsecurity
+  boolean=f, relforcerowsecurity boolean=f, relispopulated boolean=t, relreplident "char", relispartition boolean,
+  relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions text[]=NULL, relpartbound
+  pg_node_tree=NULL
 
 pg_collation 3456
   oid oid, collname name, collnamespace oid=11, collowner oid=10, collprovider "char", collisdeterministic boolean=t,
@@ -253,11 +253,11 @@ pg_collation 3456
 | 951 POSIX c -1 POSIX POSIX
 
 pg_constraint 2606
-  oid oid, conname name, connamespace oid=2200, contype "char", condeferrable boolean, condeferred boolean,
-  conenforced boolean=t, convalidated boolean, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0,
-  confrelid oid, confupdtype "char", confdeltype "char", confmatchtype "char", conislocal boolean=t, coninhcount
-  smallint=0, connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[], conpfeqop oid[]=NULL,
-  conppeqop oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[], conexclop oid[]=NULL, conbin pg_node_tree
+  oid oid, conname name, connamespace oid, contype "char", condeferrable boolean, condeferred boolean, conenforced
+  boolean=t, convalidated boolean, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0, confrelid oid,
+  confupdtype "char", confdeltype "char", confmatchtype "char", conislocal boolean=t, coninhcount smallint=0,
+  connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[], conpfeqop oid[]=NULL, conppeqop
+  oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[], conexclop oid[]=NULL, conbin pg_node_tree
 
 pg_conversion 2607
   oid oid, conname name, connamespace oid, conowner oid, conforencoding integer, contoencoding integer, conproc
@@ -355,13 +355,13 @@ pg_get_keywords() 1686
 
 pg_index 2610
   indexrelid oid, indrelid oid, indnatts smallint, indnkeyatts smallint, indisunique boolean, indnullsnotdistinct
-  boolean=f, indisprimary boolean, indisexclusion boolean=f, indimmediate boolean=t, indisclustered boolean=f,
-  indisvalid boolean=t, indcheckxmin boolean=f, indisready boolean=t, indislive boolean=t, indisreplident boolean=f,
-  indkey int2vector, indcollation oidvector, indclass oidvector, indoption int2vector, indexprs pg_node_tree, indpred
+  boolean, indisprimary boolean, indisexclusion boolean, indimmediate boolean=t, indisclustered boolean=f, indisvalid
+  boolean=t, indcheckxmin boolean=f, indisready boolean=t, indislive boolean=t, indisreplident boolean=f, indkey
+  int2vector, indcollation oidvector, indclass oidvector, indoption int2vector, indexprs pg_node_tree, indpred
   pg_node_tree
 
 pg_indexes 12043
-  schemaname name=public, tablename name, indexname name, tablespace name=NULL, indexdef text
+  schemaname name, tablename name, indexname name, tablespace name=NULL, indexdef text
 
 pg_inherits 2611
   inhrelid oid, inhparent oid, inhseqno integer, inhdetachpending boolean
@@ -695,7 +695,7 @@ pg_subscription_rel 6102
 
 pg_tables 12033
   schemaname name, tablename name, tableowner name, tablespace name=NULL, hasindexes boolean, hasrules boolean=f,
-  hastriggers boolean=f, rowsecurity boolean=f
+  hastriggers boolean, rowsecurity boolean=f
 
 pg_tablespace 1213
   oid oid, spcname name, spcowner oid=10, spcacl aclitem[]=NULL, spcoptions text[]=NULL

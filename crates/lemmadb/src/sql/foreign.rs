@@ -106,7 +106,7 @@ impl Work<'_> {
         let temp_self = table.temporary()
             && key.parent.text == table.name
             && (key.parent.schema.is_none() || key.parent.is_in("pg_temp"));
-        let name = if local.is_some() || temp_self { &key.parent.text } else { self.sought(&key.parent) };
+        let name = if local.is_some() || temp_self { &key.parent.text[..] } else { &self.sought(&key.parent)[..] };
         let other;
         let parent = if temp_self {
             &*table
@@ -131,7 +131,8 @@ impl Work<'_> {
         key.parent = Name::new(name, 0);
         if key.name.text.is_empty() {
             let names = key.columns.iter().map(|it| it.text.as_str()).collect::<Vec<_>>().join("_");
-            key.name.text = free_name(&table.name, &names, "fkey", |name| table.has_constraint(name));
+            key.name.text =
+                free_name(super::schema::bare(&table.name), &names, "fkey", |name| table.has_constraint(name));
         } else if table.has_constraint(&key.name.text) {
             return Err(has_constraint(table, &key.name.text));
         }
@@ -545,7 +546,7 @@ impl Work<'_> {
                 let mut found = false;
                 let local = name.is_in("pg_temp")
                     || name.schema.is_none() && tables.iter().any(|t| t.temporary() && t.has_constraint(&name.text));
-                let name = if local { &name.text } else { self.sought(name) };
+                let name = if local { &name.text[..] } else { &self.sought(name)[..] };
                 for table in tables.iter().filter(|table| table.temporary() == local && table.has_constraint(name)) {
                     found = true;
                     if table.foreign.iter().any(|key| key.name.text == name && key.initially_deferred.is_some()) {

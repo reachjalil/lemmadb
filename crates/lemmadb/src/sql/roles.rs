@@ -145,7 +145,7 @@ impl Permission {
         } else {
             (tag, key)
         };
-        entry(tag, &key, table, 0, Some(self.sql(Name::new(table, 0)).to_string()))
+        entry(tag, &key, table, 0, Some(self.sql(super::schema::stored(table)).to_string()))
     }
 }
 
@@ -182,7 +182,7 @@ pub fn permission(row: &[Value]) -> Result<Permission, Error> {
             column: item.column.as_ref().map(|c| c.text.clone()),
             sequence,
         };
-        if lemmadb_core::lemma_row::compare_rows(row, &grant.row(&table.text)) == 1 {
+        if lemmadb_core::lemma_row::compare_rows(row, &grant.row(&super::schema::physical(table))) == 1 {
             return Ok(grant);
         }
     }
@@ -252,7 +252,7 @@ pub fn membership(row: &[Value]) -> Result<Membership, Error> {
     Err(misfit("invalid role membership"))
 }
 
-fn memberships(db: &Db, xid: u64) -> Result<Vec<(u64, Membership)>, Error> {
+pub(super) fn memberships(db: &Db, xid: u64) -> Result<Vec<(u64, Membership)>, Error> {
     db.scan(xid, SCHEMA)
         .unwrap_or_default()
         .into_iter()
@@ -327,7 +327,7 @@ fn back_to_grantor(links: &[(u64, Membership)], group: &str, by: &str, member: &
 }
 
 pub fn denied(table: &str) -> Error {
-    Error::new("42501", format!("permission denied for table {table}"))
+    Error::new("42501", format!("permission denied for table {}", super::schema::bare(table)))
 }
 
 impl Work<'_> {
@@ -398,6 +398,14 @@ impl Work<'_> {
                 continue;
             };
             for (entry_id, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
+                if text_at(&row, 0) == "schema-usage" && text_at(&row, 4) == role {
+                    let schema = &text_at(&row, 2)[64..];
+                    return Err(Error::new(
+                        "2BP01",
+                        format!("role \"{role}\" cannot be dropped because some objects depend on it"),
+                    )
+                    .detail(format!("privileges for schema {schema}")));
+                }
                 if text_at(&row, 0) == "relation-owner" && text_at(&row, 4) == role {
                     let name = text_at(&row, 2);
                     let kind =
@@ -650,11 +658,12 @@ impl Work<'_> {
             }
         }
         for name in tables {
-            let sought = self.sought(name).to_string();
+            let resolved = self.sought(name);
+            let sought = resolved.as_str();
             // An implicit serial counter needs a catalog entry of its own before it can have grants.
-            self.unfold_named(&sought, "")?;
-            let (mut table, entries) = self.close(&sought)?.ok_or_else(|| super::define::no_relation(&name.text))?;
-            if table.view.is_some() || table.name != name.text {
+            self.unfold_named(sought, "")?;
+            let (mut table, entries) = self.close(sought)?.ok_or_else(|| super::define::no_relation(&name.text))?;
+            if table.view.is_some() || table.name != sought {
                 return Err(Error::unsupported("grants on views or indexes"));
             }
             if sequence && table.sequence.is_none() {
@@ -709,7 +718,7 @@ impl Work<'_> {
             } else {
                 "table"
             };
-            return Err(Error::new("42501", format!("must be owner of {kind} {}", table.name)));
+            return Err(Error::new("42501", format!("must be owner of {kind} {}", super::schema::bare(&table.name))));
         }
         Ok(())
     }

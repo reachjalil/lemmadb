@@ -139,7 +139,7 @@ fn reads(view: &Table, relation: &str) -> bool {
     let mut found = false;
     let mut show = |part: Part| {
         if let Part::Source(Source { from: From::Table(name), .. }) = part {
-            found |= name.is_in("public") && name.text == relation;
+            found |= super::schema::physical(name) == relation;
         }
     };
     view.view.clone().iter_mut().for_each(|select| select.each(&mut show));
@@ -210,7 +210,7 @@ impl Work<'_> {
     /// Does what views need with a relation in FROM, whose columns have so many names in the text. Nobody changes those of a
     /// table in PostgreSQL's catalog, so there are none.
     pub fn meet_views(&mut self, name: &Name, schema: &str, source: &mut bind::Source, names: usize) {
-        let (views, is_public) = (&mut self.context.views, schema == "public");
+        let (views, is_public) = (&mut self.context.views, !matches!(schema, "pg_catalog" | "information_schema"));
         if views.is_reading() && is_public {
             source.columns.truncate(names);
             // A key that came later says nothing about the columns that the view knows.
@@ -225,7 +225,11 @@ impl Work<'_> {
             let from = From::Table(Name { schema: Some(schema.to_string()), ..name.clone() });
             entries.push((name.at, Source { from, alias, columns }));
         }
-        let Some(watch) = views.watch.as_ref().filter(|it| is_public && it.relation == name.text) else { return };
+        let Some(watch) =
+            views.watch.as_ref().filter(|it| is_public && it.relation == super::schema::join(schema, &name.text))
+        else {
+            return;
+        };
         match watch.part {
             Used::Column(at) if at < source.columns.len() => {
                 source.columns[at].is_used = Some(watch.is_used.clone());
@@ -278,6 +282,7 @@ impl Work<'_> {
     }
 
     pub fn create_view(&mut self, create: &CreateView) -> Result<Answer, Error> {
+        let create = &CreateView { name: self.for_create(&create.name)?, ..create.clone() };
         let (mut select, mut relations, mut refused) = (create.select.clone(), Vec::new(), None);
         select.each(&mut |part| match part {
             Part::Source(Source { from: From::Table(name), .. }) => relations.push(name.clone()),
@@ -292,13 +297,13 @@ impl Work<'_> {
             _ => {}
         });
         refused.map_or(Ok(()), Err)?;
-        let named = row_named(self.turn.view(), self.transaction.xid, self.sought(&create.name));
+        let named = row_named(self.turn.view(), self.transaction.xid, &self.sought(&create.name));
         if create.replaces && named.is_some() {
             // The view that goes can't be the first thing that somebody uses here, and the tables come first below.
             self.settle(true)?;
         }
         // Until this transaction ends, nobody can change what it reads.
-        relations.iter().try_for_each(|name| self.claim(self.sought(name), false).map(|_| ()))?;
+        relations.iter().try_for_each(|name| self.claim(&self.sought(name), false).map(|_| ()))?;
         let mut columns = Vec::new();
         self.context.views.entries = Some(Vec::new());
         let read = |work: &mut Self| bind(work, &create.select, false).map(|(query, _)| columns = query.columns);
@@ -312,13 +317,14 @@ impl Work<'_> {
             Table { name, columns: named, view: Some(select), materialized: create.materialized, ..Table::default() };
         define::check_columns(&view)?;
         columns.iter_mut().zip(&view.columns).for_each(|(column, own)| column.name.clone_from(&own.name.text));
-        let old = if create.replaces { self.close(self.sought(&create.name))? } else { None };
+        let old = if create.replaces { self.close(&self.sought(&create.name))? } else { None };
         let entries = match old {
             Some((old, _)) if old.view.is_none() || old.materialized => {
                 return Err(Error { hint: None, ..is_not(&create.name.text, "view", "") });
             }
             Some((old, entries)) => {
                 check_columns(&self.only_named(|work| work.open(&old))?.columns, &columns)?;
+                view.owner.clone_from(&old.owner);
                 view.number = old.number;
                 entries
             }
@@ -349,7 +355,7 @@ impl Work<'_> {
     }
 
     pub fn refresh(&mut self, name: &Name) -> Result<Answer, Error> {
-        let Some((old, entries)) = self.close(self.sought(name))? else {
+        let Some((old, entries)) = self.close(&self.sought(name))? else {
             return Err(Error::new("42P01", format!("relation \"{}\" does not exist", name.text)));
         };
         if !old.materialized || old.name != name.text {
@@ -365,7 +371,7 @@ impl Work<'_> {
             });
         }
         for source in sources {
-            self.claim(self.sought(&source), false)?;
+            self.claim(&self.sought(&source), false)?;
         }
         // Keep the old rows visible until this transaction commits the replacement definition.
         self.make(&mut fresh)?;
@@ -468,7 +474,9 @@ impl Work<'_> {
                 select.each(&mut |part| {
                     let Part::Source(source) = part else { return };
                     match &mut source.from {
-                        From::Table(name) if name.is_in("public") && name.text == old => name.text = new.to_string(),
+                        From::Table(name) if super::schema::physical(name) == old => {
+                            *name = super::schema::qualified(new)
+                        }
                         _ => return,
                     }
                     let mut places = 0..;

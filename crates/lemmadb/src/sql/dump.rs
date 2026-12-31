@@ -57,7 +57,13 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut memberships = Vec::new();
     let mut links = Vec::new();
     for (_, row) in rows {
-        if text_at(&row, 0) == "role-password" {
+        if text_at(&row, 0) == "schema-usage" {
+            let schema = Name::new(&text_at(&row, 2)[64..], 0);
+            let role = Name::new(text_at(&row, 4), 0);
+            memberships.push(format!("GRANT USAGE ON SCHEMA {schema} TO {role}"));
+        } else if text_at(&row, 0) == "namespace" {
+            objects.push(format!("CREATE SCHEMA {}", Name::new(text_at(&row, 4), 0)));
+        } else if text_at(&row, 0) == "role-password" {
             // Restoring a dump must not reactivate a superseded password from a file.
             let role = text_at(&row, 1).get(64..).ok_or_else(|| Error::new("XX001", "invalid password record"))?;
             memberships.push(format!("ALTER ROLE {} PASSWORD NULL", Name::new(role, 0)));
@@ -161,7 +167,7 @@ fn grants(out: &mut dyn Write, table: &Table) -> Result<(), Error> {
         if let Some(by) = &grant.grantor {
             writeln!(out, "SET ROLE {};", Name::new(by, 0))?;
         }
-        writeln!(out, "{};", grant.sql(Name::known(&table.name)))?;
+        writeln!(out, "{};", grant.sql(super::schema::qualified(&table.name)))?;
         if grant.grantor.is_some() {
             writeln!(out, "RESET ROLE;")?;
         }
@@ -203,7 +209,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
 fn data(out: &mut dyn Write, db: &Database, table: &Table) -> Result<(), Error> {
     let turn = db.store.look()?;
     let rows = turn.view().scan(turn.reader(), table.number).ok_or_else(|| Error::new("XX001", "missing rows"))?;
-    let name = Name::known(&table.name);
+    let name = super::schema::qualified(&table.name);
     let always = table.columns.iter().any(|column| column.identity == Some(Identity::Always));
     let overriding = if always { " OVERRIDING SYSTEM VALUE" } else { "" };
     for (_, row) in rows {
@@ -318,7 +324,7 @@ fn views(out: &mut dyn Write, tables: &Tables) -> Result<(), Error> {
 fn counters(out: &mut dyn Write, db: &Database, all: &Sequences) -> Result<(), Error> {
     let mut me = db.connect();
     for name in all.keys() {
-        let name = Name::known(name);
+        let name = super::schema::qualified(name);
         let answer = me.run(&format!("SELECT last_value, is_called FROM {name}"))?;
         let Some([Value::Int(last), Value::Flag(called)]) = answer[0].rows.first().map(Vec::as_slice) else {
             return Err(missing());
@@ -335,7 +341,8 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
     for table in tables {
         if let Some((_, bounds)) = &table.bound {
             partitions.push(
-                super::ast::Statement::CreatePartition(Name::known(&table.name), false, bounds.clone()).to_string(),
+                super::ast::Statement::CreatePartition(super::schema::qualified(&table.name), false, bounds.clone())
+                    .to_string(),
             );
             for entry in table.entries() {
                 if super::catalog::is_index(&entry)
@@ -355,7 +362,7 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
                 expr.each(&mut |part| counts |= matches!(&part.node, Node::Call(call) if call.name.text == "nextval"));
             }
             if counts && let Some(default) = column.default.take() {
-                defaults.push((Name::known(&table.name), column.name.clone(), default));
+                defaults.push((super::schema::qualified(&table.name), column.name.clone(), default));
             }
         }
         definitions(out, &create)?;
@@ -389,7 +396,7 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     create_tables(out, ordinary())?;
     for sequence in standalone() {
         if let Some((table, column)) = &sequence.owner {
-            let name = Name::known(&sequence.name);
+            let name = super::schema::qualified(&sequence.name);
             writeln!(out, "ALTER SEQUENCE {name} OWNED BY {table}.{column};")?;
         }
     }
@@ -398,11 +405,13 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     }
     // Cyclic references need all the rows on both sides before either constraint can be added.
     for table in ordinary() {
-        let name = Name::known(&table.name);
+        let name = super::schema::qualified(&table.name);
         for check in table.checks.iter().filter(|check| check.not_valid) {
             writeln!(out, "ALTER TABLE {name} ADD CONSTRAINT {} CHECK ({}) NOT VALID;", check.name, check.expr)?;
         }
         for key in table.foreign.iter().filter(|_| table.bound.is_none()) {
+            let mut key = key.clone();
+            key.parent = super::schema::qualified(&key.parent.text);
             let columns = key.columns.iter().map(Name::to_string).collect::<Vec<_>>().join(", ");
             writeln!(out, "ALTER TABLE {name} ADD CONSTRAINT {} FOREIGN KEY ({columns}) {key};", key.name)?;
         }
@@ -418,7 +427,7 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
             } else {
                 "TABLE"
             };
-            writeln!(out, "ALTER {kind} {} OWNER TO {};", Name::known(&table.name), Name::new(owner, 0))?;
+            writeln!(out, "ALTER {kind} {} OWNER TO {};", super::schema::qualified(&table.name), Name::new(owner, 0))?;
         }
         grants(out, table)?;
         for (trigger, enabled) in &table.triggers {
@@ -427,7 +436,7 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
                 writeln!(
                     out,
                     "{};",
-                    Statement::ChangeTrigger(Name::known(&table.name), trigger.name.clone(), Some(false))
+                    Statement::ChangeTrigger(super::schema::qualified(&table.name), trigger.name.clone(), Some(false))
                 )?;
             }
         }

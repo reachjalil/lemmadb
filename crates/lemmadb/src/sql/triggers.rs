@@ -19,7 +19,7 @@ pub struct Trigger {
 
 impl Trigger {
     pub fn sql(&self, table: &str) -> Statement {
-        Statement::Trigger(Name::known(table), self.clone())
+        Statement::Trigger(super::schema::qualified(table), self.clone())
     }
 
     pub fn key(&self, table: &str) -> String {
@@ -33,8 +33,8 @@ impl Trigger {
 
 pub fn read(row: &[Value]) -> Result<(Trigger, bool), Error> {
     if let Some(Statement::Trigger(table, trigger)) = statement(row)?
-        && table.text == text_at(row, 2)
-        && trigger.key(&table.text) == text_at(row, 1)
+        && super::schema::physical(&table) == text_at(row, 2)
+        && trigger.key(text_at(row, 2)) == text_at(row, 1)
         && number_at(row, 3) <= 1
     {
         return Ok((trigger, number_at(row, 3) == 1));
@@ -124,7 +124,8 @@ impl Work<'_> {
         add: Option<&Trigger>,
         enabled: Option<bool>,
     ) -> Result<Answer, Error> {
-        let target = self.sought(relation);
+        let resolved = self.sought(relation);
+        let target = resolved.as_str();
         if target == super::catalog::SCHEMA_NAME {
             return Err(super::run::is_catalog(target));
         }

@@ -180,6 +180,8 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                 | "membership"
                 | "admin-membership"
                 | "role-password"
+                | "namespace"
+                | "schema-usage"
         )
     }) {
         copy.put(SCHEMA, lemmadb_core::lemma_row::copy_row(row))?;
@@ -244,12 +246,25 @@ pub fn drop_index(
     store: &Store,
     drop: &Drop,
     login: &Login,
-    is_open: bool,
+    path: &[String],
     limits: &Limits,
 ) -> Result<Option<Vec<Error>>, Error> {
     let look = |db: &mut Db| {
         let xid = db.begin(false);
-        let found = named(db, xid, drop, is_open);
+        let mut drop = drop.clone();
+        for name in &mut drop.names {
+            if name.schema.is_some() {
+                name.text = super::schema::physical(name);
+            } else if let Some(key) = path
+                .iter()
+                .map(|n| if n == "$user" { login.user.as_str() } else { n.as_str() })
+                .map(|schema| super::schema::join(schema, &name.text))
+                .find(|key| row_named(db, xid, key).is_some())
+            {
+                *name = Name::known(&key);
+            }
+        }
+        let found = named(db, xid, &drop, false);
         db.abort(xid);
         found
     };

@@ -91,6 +91,9 @@ impl Work<'_> {
     }
 
     pub fn change_enum(&mut self, name: &Name, action: &EnumAction) -> Result<Answer, Error> {
+        if name.schema.is_some() && !name.is_in("public") {
+            return Err(Error::unsupported("functions and types in user schemas"));
+        }
         let key = key(&name.text);
         let xid = self.transaction.xid;
         self.settle(false)?;

@@ -242,7 +242,7 @@ pub(super) fn names_in(text: &str) -> Option<Vec<String>> {
         let inner = part.strip_prefix('"').map(|part| part.strip_suffix('"').unwrap_or_default());
         let is_whole = inner.map_or(!part.contains(|sign: char| sign.is_ascii_whitespace()), |_| true);
         let name = inner.map_or(part.to_ascii_lowercase(), |inner| inner.replace("\"\"", "\""));
-        (is_whole && !name.is_empty()).then(|| clip(&name, LONGEST).to_string())
+        (is_whole && !name.is_empty() && !name.contains(super::schema::SEP)).then(|| clip(&name, LONGEST).to_string())
     };
     parts.map(name).collect()
 }
@@ -281,8 +281,7 @@ pub fn relation_name(text: &str, at: usize) -> Result<Name, Error> {
         [name] => Ok(Name::new(name, at)),
         [schema, name] => {
             let name = Name::new(name, at).of(Name::new(schema, at));
-            let none = || Error::new("42P01", format!("relation \"{}\" does not exist", name.shown())).at(at);
-            if name.is_in("public") { Ok(name) } else { Err(none()) }
+            Ok(name)
         }
         _ => Err(Error::unsupported("a database in front of a schema").at(at)),
     }
@@ -497,7 +496,7 @@ impl<'a> Parser<'a> {
         // The only function there that programs call
         let is_expanding =
             matches!(what, Qualified::Function) && name.text == "information_schema" && self.is("_pg_expandarray");
-        if schemas.split('|').all(|schema| schema != name.text) && !is_expanding {
+        if schemas.split('|').all(|schema| schema != name.text) && !is_expanding && !matches!(what, Qualified::Table) {
             if matches!(what, Qualified::Function | Qualified::Type) {
                 if !matches!(name.text.as_str(), "information_schema" | "pg_toast") {
                     return stop(Error::new("3F000", format!("schema \"{}\" does not exist", name.text)).at(at));
@@ -606,6 +605,13 @@ impl Parser<'_> {
             self.expect("revoke")?;
         }
         let direction = if grant { "to" } else { "from" };
+        if self.eat("usage on schema") {
+            let schemas = self.list(Self::name)?;
+            self.expect(direction)?;
+            let roles = self.list(Self::name)?;
+            self.without("with grant option|granted by|cascade|restrict")?;
+            return Ok(Statement::SchemaUsage(schemas, roles, grant));
+        }
         let mut options = MembershipOptions::default();
         if !grant && self.eat("admin option for") {
             options.admin = Some(false);
@@ -1342,13 +1348,10 @@ impl Parser<'_> {
         let if_not_exists = self.eat("if not exists");
         self.without("authorization")?;
         let name = self.name()?;
-        if name.text != "public" {
-            return stop(Error::unsupported("a schema other than public").at(name.at));
-        }
         if self.is("authorization|create|grant") {
             return self.refuse("CREATE SCHEMA with more than a name");
         }
-        Ok(Statement::CreateSchema(if_not_exists))
+        Ok(Statement::CreateSchema(name, if_not_exists))
     }
 
     fn create_extension(&mut self) -> Parsed<Statement> {

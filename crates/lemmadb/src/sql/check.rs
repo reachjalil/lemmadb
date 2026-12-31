@@ -112,6 +112,37 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             }
             continue;
         }
+        if text_at(row, 0) == "schema-usage" {
+            let invalid = || misfit("invalid schema privilege");
+            let schema = text_at(row, 2).get(64..).ok_or_else(invalid)?;
+            let role = text_at(row, 4);
+            if name != super::schema::usage_key(schema, role)
+                || text_at(row, 2) != super::schema::key(schema)
+                || super::catalog::row_named(db, xid, text_at(row, 2)).is_none()
+                || role != "public" && super::roles::find(db, xid, role).is_none()
+            {
+                return Err(invalid());
+            }
+            continue;
+        }
+        if text_at(row, 0) == "namespace" {
+            let n = text_at(row, 4);
+            if n.is_empty()
+                || n.contains(super::schema::SEP)
+                || name != super::schema::key(n)
+                || text_at(row, 2) != name
+                || number_at(row, 3) != 0
+            {
+                return Err(misfit("invalid namespace"));
+            }
+            continue;
+        }
+        if text_at(row, 0) == "table"
+            && name.contains(super::schema::SEP)
+            && super::catalog::row_named(db, xid, &super::schema::key(super::schema::of(name))).is_none()
+        {
+            return Err(misfit("missing namespace"));
+        }
         if text_at(row, 0) == "role-password" {
             super::roles::check_password(db, xid, row)?;
             continue;
@@ -181,6 +212,8 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "membership"
                         | "admin-membership"
                         | "role-password"
+                        | "namespace"
+                        | "schema-usage"
                 )
             })
             .count(),

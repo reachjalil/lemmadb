@@ -213,7 +213,7 @@ fn restart_in(options: &[Counting], range: Range) -> Option<i64> {
 impl Sequence {
     /// Reads the definition from the catalog, where the number of its table in the engine stands beside it.
     pub fn read(create: &CreateSequence, number: usize) -> Result<Sequence, Error> {
-        let (name, range) = (create.name.text.clone(), Range::told(None, &create.options)?);
+        let (name, range) = (super::schema::physical(&create.name), Range::told(None, &create.options)?);
         let owner = owner_in(&create.options).flatten();
         Ok(Sequence { table: name.clone(), name, counter: (number, 0), range, owner })
     }
@@ -221,7 +221,7 @@ impl Sequence {
     pub fn definition(&self) -> CreateSequence {
         let mut options = self.range.options();
         options.extend(self.owner.is_some().then(|| Counting::Owner(self.owner.clone())));
-        CreateSequence { name: Name::new(&self.name, 0), if_not_exists: false, options }
+        CreateSequence { name: super::schema::stored(&self.name), if_not_exists: false, options }
     }
 
     /// Its type, its start, its step, its greatest and its least number, and whether it begins again after the last one
@@ -634,6 +634,7 @@ impl Work<'_> {
 /// CREATE SEQUENCE, ALTER SEQUENCE, and what becomes of sequences when others change
 impl Work<'_> {
     pub fn create_sequence(&mut self, create: &CreateSequence) -> Result<Answer, Error> {
+        let create = &CreateSequence { name: self.for_create(&create.name)?, ..create.clone() };
         if !self.is_there(&create.name, create.if_not_exists)? {
             let owner = self.owner(owner_in(&create.options).flatten())?;
             self.new_sequence(&create.name.text, owner, &create.options)?;
@@ -674,7 +675,7 @@ impl Work<'_> {
     fn owner(&mut self, owner: Option<(Name, Name)>) -> Result<Option<(Name, Name)>, Error> {
         let Some((table, column)) = owner else { return Ok(None) };
         // Until this transaction ends, nobody can rename or drop the table.
-        self.claim(self.sought(&table), false)?;
+        self.claim(&self.sought(&table), false)?;
         let found = self.table(&table).map_err(unplaced)?;
         if found.number == SCHEMA {
             return Err(is_catalog(&found.name));

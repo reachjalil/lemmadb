@@ -167,7 +167,7 @@ pub struct Source {
     /// The table's own name, where an alias hides it, or what messages call something that has no name
     pub hidden: Option<String>,
     /// The schema that can stand in front of its name, which is none if it has an alias
-    pub schema: &'static str,
+    pub schema: String,
     /// Whether an outer join can have no row of it, and then has NULLs
     pub is_filled: bool,
     /// Whether it is a function that gives one value for each row. Then its name is that value, and not a row.
@@ -228,7 +228,7 @@ impl Source {
 
     /// Whether this name in front of a column means it
     pub fn is(&self, name: &Name) -> bool {
-        self.name == name.text && name.schema.as_ref().is_none_or(|schema| schema == self.schema)
+        self.name == name.text && name.schema.as_ref().is_none_or(|schema| schema == &self.schema)
     }
 
     /// Its name in a message

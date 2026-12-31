@@ -169,7 +169,7 @@ fn accepted((name, first, others): Entry, value: &str) -> Result<String, Error> 
         "encoding" => encoding(value),
         "zone" => Zone::setting(value).map(|(name, _)| name),
         "path" => {
-            let other = || Error::unsupported("a schema other than public in search_path");
+            let other = || Error::new("22023", "invalid value for parameter \"search_path\"");
             schemas(value).map(|_| value.to_string()).ok_or_else(other)
         }
         _ => one_of(name, &[first].into_iter().chain(others.split('|')).collect::<Vec<_>>(), value),
@@ -202,17 +202,43 @@ fn one_of(name: &str, all: &[&str], value: &str) -> Result<String, Error> {
 }
 
 /// The schemas that are there, in the order of a search_path, which has names as SQL does. `None` if it has another one.
-fn schemas(path: &str) -> Option<Vec<&'static str>> {
+fn schemas(path: &str) -> Option<Vec<String>> {
     let mut found = Vec::new();
-    for name in path.split(',').map(str::trim) {
-        let quoted = name.strip_prefix('"').and_then(|name| name.strip_suffix('"'));
-        let is = |own: &str| quoted.map_or(name.eq_ignore_ascii_case(own), |quoted| quoted == own);
-        match ["public", "pg_catalog"].into_iter().find(|own| is(own)) {
-            Some(own) if found.contains(&own) => {}
-            Some(own) => found.push(own),
-            // A user has no schema of his own, and nobody has one without a name.
-            None if is("$user") || quoted == Some("") || path.trim().is_empty() => {}
-            None => return None,
+    let mut rest = path.trim();
+    while !rest.is_empty() {
+        let name = if let Some(after) = rest.strip_prefix('"') {
+            let mut name = String::new();
+            rest = after;
+            loop {
+                let (before, next) = rest.split_once('"')?;
+                name.push_str(before);
+                rest = next.trim_start();
+                let Some(more) = next.strip_prefix('"') else { break };
+                name.push('"');
+                rest = more;
+            }
+            name
+        } else {
+            let end = rest.find(',').unwrap_or(rest.len());
+            let name = rest[..end].trim();
+            if name.is_empty() || name.contains(['"', ' ']) {
+                return None;
+            }
+            rest = &rest[end..];
+            name.to_ascii_lowercase()
+        };
+        if name.contains(super::schema::SEP) {
+            return None;
+        }
+        if !name.is_empty() && !found.contains(&name) {
+            found.push(name);
+        }
+        if rest.is_empty() {
+            break;
+        }
+        rest = rest.strip_prefix(',')?.trim_start();
+        if rest.is_empty() {
+            return None;
         }
     }
     Some(found)
@@ -513,13 +539,15 @@ impl Settings {
     }
 
     /// The schemas where a name without one is looked for. The first of them gets new tables.
-    pub fn path(&self) -> Vec<&'static str> {
-        self.now.get(PATH).map_or(vec!["public"], |path| schemas(path).unwrap_or_default())
+    pub fn path(&self) -> Vec<String> {
+        self.now
+            .get(PATH)
+            .map_or_else(|| vec!["$user".into(), "public".into()], |path| schemas(path).unwrap_or_default())
     }
 
     /// Whether a name without a schema can be that of a table
     pub fn is_open(&self) -> bool {
-        !self.now.contains_key(PATH) || self.path().contains(&"public")
+        !self.now.contains_key(PATH) || self.path().iter().any(|n| n == "public")
     }
 
     /// Space for optional subquery answers, in bytes.

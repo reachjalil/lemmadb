@@ -424,13 +424,19 @@ pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -
 fn duplicate(table: &Table, index: &Index, row: &[Value], style: Style) -> Error {
     if index.exclusion {
         let shown = key_text(table, &index.columns, row, style);
-        return Error::new("23P01", format!("conflicting key value violates exclusion constraint \"{}\"", index.name))
-            .detail(format!("Key {shown} conflicts with existing key {shown}."))
-            .constraint(&table.name, &index.name);
+        return Error::new(
+            "23P01",
+            format!("conflicting key value violates exclusion constraint \"{}\"", super::schema::bare(&index.name)),
+        )
+        .detail(format!("Key {shown} conflicts with existing key {shown}."))
+        .constraint(&table.name, &index.name);
     }
-    Error::new("23505", format!("duplicate key value violates unique constraint \"{}\"", index.name))
-        .detail(format!("Key {} already exists.", key_text(table, &index.columns, row, style)))
-        .constraint(&table.name, &index.name)
+    Error::new(
+        "23505",
+        format!("duplicate key value violates unique constraint \"{}\"", super::schema::bare(&index.name)),
+    )
+    .detail(format!("Key {} already exists.", key_text(table, &index.columns, row, style)))
+    .constraint(&table.name, &index.name)
 }
 
 impl Rules {
@@ -533,22 +539,6 @@ impl<'a> Work<'a> {
         self.store.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The name to look for in the catalog. Nothing has the empty one, which stands for a name without a schema if the
-    /// search_path leaves out `public`.
-    pub fn sought<'n>(&self, name: &'n Name) -> &'n str {
-        let is_here = match name.schema.as_deref() {
-            None => name.text == SCHEMA_NAME || self.context.settings.borrow().is_open(),
-            Some(schema) => schema == "public",
-        };
-        if is_here { &name.text } else { "" }
-    }
-
-    /// How a message shows the name of a relation that something depends on
-    pub fn described(&self, name: &str) -> String {
-        let is_open = self.context.settings.borrow().is_open();
-        if is_open { Name::new(name, 0).to_string() } else { Name::known(name).to_string() }
-    }
-
     /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
         if !self.context.views.is_reading()
@@ -575,7 +565,15 @@ impl<'a> Work<'a> {
     }
 
     fn read_table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
-        let sought = self.sought(name);
+        if let Some(schema) = &name.schema
+            && let Some(who) = self.context.settings.borrow().selected_role()
+            && self.has_schema(schema)
+            && !self.schema_access(schema, who)
+        {
+            return Err(Error::new("42501", format!("permission denied for schema {schema}")).at(name.at));
+        }
+        let resolved = self.sought(name);
+        let sought = resolved.as_str();
         self.turn.read_definition(self.transaction.view());
         let last = self.transaction.definitions(&self.turn);
         if let Some(table) = last.and_then(|last| self.known.since(last).get(sought)) {
@@ -592,7 +590,7 @@ impl<'a> Work<'a> {
         }
         let table = self.with_children(table, false)?;
         if let Some(last) = last {
-            self.known.since(last).insert(name.text.clone(), table.clone());
+            self.known.since(last).insert(sought.to_string(), table.clone());
         }
         Ok(table)
     }
@@ -729,7 +727,8 @@ impl<'a> Work<'a> {
     }
 
     fn lock_one(&mut self, name: &Name, only: bool, mode: Mode, nowait: bool) -> Result<Arc<Table>, Error> {
-        let sought = self.sought(name);
+        let resolved = self.sought(name);
+        let sought = resolved.as_str();
         let wrong = |kind: &str| {
             Error::new("42809", format!("cannot lock relation \"{}\"", name.text))
                 .detail(format!("This operation is not supported for {kind}."))
@@ -890,7 +889,7 @@ impl<'a> Work<'a> {
             Statement::With(with, inner) => {
                 // If somebody is changing that table, these queries have to read what comes of it, as the rest does.
                 if let Some(name) = inner.target() {
-                    self.claim(self.sought(name), false)?;
+                    self.claim(&self.sought(name), false)?;
                 }
                 self.name_queries(with)?;
                 self.bind(inner)?
@@ -919,7 +918,7 @@ impl<'a> Work<'a> {
         if name.text == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
-        let rows = self.claim(self.sought(name), false)?;
+        let rows = self.claim(&self.sought(name), false)?;
         let table = if rows.is_empty() { self.table(name)? } else { self.kept().read(&rows)? };
         if table.materialized {
             return Err(Error::new("42809", format!("cannot change materialized view \"{}\"", name.text)));
@@ -1133,7 +1132,8 @@ impl<'a> Work<'a> {
                 && columns.iter().all(|column| index.columns.contains(column))
         };
         let index = if let Some(name) = &conflict.constraint {
-            let named = table.indexes.iter().find(|index| index.is_key && index.name == name.text);
+            let named =
+                table.indexes.iter().find(|index| index.is_key && super::schema::bare(&index.name) == name.text);
             if !table.has_constraint(&name.text) {
                 return Err(Error::new(
                     "42704",
@@ -1159,7 +1159,7 @@ impl<'a> Work<'a> {
             return Ok(Conflict { parent, index, is_lost, update: None });
         };
         let excluded = source(table, None, table.columns.len());
-        let excluded = Source { name: "excluded".to_string(), schema: "", ..excluded };
+        let excluded = Source { name: "excluded".to_string(), schema: "".into(), ..excluded };
         let mut sources = [source(table, alias, 0), excluded];
         self.protect(table, &mut sources[0])?;
         self.protect(table, &mut sources[1])?;
@@ -1399,13 +1399,14 @@ impl<'a> Work<'a> {
                 self.alter_role(name, *inherit, *login, password.as_ref())
             }
             Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
+            Ready::Other(Statement::SchemaUsage(schemas, roles, grant)) => self.schema_usage(schemas, roles, *grant),
             Ready::Other(Statement::TableGrant(tables, roles, rights, sequence, by, grant)) => {
                 self.grant_tables(tables, roles, rights, *sequence, by, *grant)
             }
             Ready::Other(Statement::Membership(roles, members, options, by, grant)) => {
                 self.grant_roles(roles, members, *options, by, *grant)
             }
-            // USAGE on the only application schema already belongs to every role.
+            // USAGE on public already belongs to every role.
             Ready::Other(Statement::PublicUsage) => self.tagged("GRANT"),
             Ready::Other(Statement::Set(name, Some(values), local)) if name.text.eq_ignore_ascii_case("role") => {
                 self.select_role(&super::settings::joined(&name.text, values)?, *local)
@@ -1431,7 +1432,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Refresh(name)) => self.refresh(name),
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
-            Ready::Other(Statement::CreateSchema(if_not_exists)) => self.create_schema(*if_not_exists),
+            Ready::Other(Statement::CreateSchema(name, if_not_exists)) => self.create_schema(name, *if_not_exists),
             Ready::Other(Statement::CreateExtension(if_not_exists)) => self.create_extension(*if_not_exists),
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),
             Ready::Other(Statement::Drop(drop)) if drop.what == "schema" => self.drop_schema(drop),
@@ -2237,7 +2238,8 @@ impl Insert {
             let what = if conflict.update.is_some() { "UPDATE" } else { "NOTHING" };
             lines.push(format!("  Conflict Resolution: {what}"));
             let index = table.indexes.iter().find(|index| Some(index.number) == conflict.index);
-            lines.extend(index.map(|index| format!("  Conflict Arbiter Indexes: {}", index.name)));
+            lines
+                .extend(index.map(|index| format!("  Conflict Arbiter Indexes: {}", super::schema::bare(&index.name))));
         }
         lines
     }
@@ -2276,9 +2278,10 @@ fn asks<'e>(exps: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
 }
 
 pub fn source(table: &Table, alias: Option<&Name>, first: usize) -> Source {
-    let name = alias.map_or(&table.name, |alias| &alias.text).clone();
-    let hidden = alias.map(|_| table.name.clone());
-    let schema = if alias.is_none() { "public" } else { "" };
+    let bare = super::schema::bare(&table.name);
+    let name = alias.map_or(bare, |a| &a.text).to_string();
+    let hidden = alias.map(|_| bare.to_string());
+    let schema = if alias.is_none() { super::schema::of(&table.name) } else { "" }.to_string();
     let (key, columns) = (table.key().to_vec(), fields(columns_of(table, 0), first));
     Source { name, hidden, schema, key, columns, ..Source::default() }
 }

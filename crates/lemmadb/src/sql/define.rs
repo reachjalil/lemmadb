@@ -56,6 +56,8 @@ pub fn unplaced(error: Error) -> Error {
 /// The name that PostgreSQL gives to a key, a check or an index without one: the table, the columns and a
 /// label, with a number if that is taken. If it is too long, the longer of the first two gets shorter.
 pub fn free_name(table: &str, columns: &str, label: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+    let schema = super::schema::of(table);
+    let table = super::schema::bare(table);
     let gap = if columns.is_empty() { "" } else { "_" };
     let mut number = String::new();
     loop {
@@ -65,6 +67,7 @@ pub fn free_name(table: &str, columns: &str, label: &str, mut taken: impl FnMut(
             if left > right { left -= 1 } else { right -= 1 }
         }
         let name = format!("{}{gap}{}{ending}", clip(table, left), clip(columns, right));
+        let name = super::schema::join(schema, &name);
         if !taken(&name) {
             return name;
         }
@@ -106,11 +109,14 @@ fn check_unique<'i>(
         if let Some(row) = twice(table, rows, index) {
             if index.exclusion {
                 let shown = key_text(table, &index.columns, row, style);
-                return Err(Error::new("23P01", format!("could not create exclusion constraint \"{}\"", index.name))
-                    .detail(format!("Key {shown} conflicts with key {shown}."))
-                    .constraint(&table.name, &index.name));
+                return Err(Error::new(
+                    "23P01",
+                    format!("could not create exclusion constraint \"{}\"", super::schema::bare(&index.name)),
+                )
+                .detail(format!("Key {shown} conflicts with key {shown}."))
+                .constraint(&table.name, &index.name));
             }
-            let message = format!("could not create unique index \"{}\"", index.name);
+            let message = format!("could not create unique index \"{}\"", super::schema::bare(&index.name));
             return Err(Error::new("23505", message)
                 .detail(format!("Key {} is duplicated.", key_text(table, &index.columns, row, style)))
                 .constraint(&table.name, &index.name));
@@ -290,7 +296,8 @@ fn add_check(table: &mut Table, check: &Check) -> Result<(), Error> {
         });
         columns.dedup();
         let column = if let [column] = &columns[..] { column } else { "" };
-        check.name.text = free_name(&table.name, column, "check", |name| table.has_constraint(name));
+        check.name.text =
+            free_name(super::schema::bare(&table.name), column, "check", |name| table.has_constraint(name));
     } else if table.has_constraint(&check.name.text) {
         return Err(has_constraint(table, &check.name.text));
     }
@@ -370,7 +377,7 @@ impl Draft {
     }
 
     fn drop_constraint(&mut self, name: &str) -> Result<(), Error> {
-        let has_name = |own: &str| own == name;
+        let has_name = |own: &str| super::schema::bare(own) == name;
         if !self.table.has_constraint(name) {
             let message = format!("constraint \"{name}\" of relation \"{}\" does not exist", self.table.name);
             return Err(Error::new("42704", message));
@@ -674,19 +681,7 @@ fn skipping(error: Error) -> Error {
     Error { message: format!("{}, skipping", error.message), ..error }
 }
 
-/// The schema `public`. It is always there, since the catalog has no row that could say otherwise.
 impl Work<'_> {
-    /// CREATE SCHEMA public. If there is nothing in it, DROP SCHEMA can have been here just now, so that is fine.
-    pub fn create_schema(&mut self, if_not_exists: bool) -> Result<Answer, Error> {
-        let there = Error::new("42P06", "schema \"public\" already exists");
-        if if_not_exists {
-            self.skipped(there);
-        } else if !self.everything().is_empty() {
-            return Err(there);
-        }
-        self.tagged("CREATE SCHEMA")
-    }
-
     /// CREATE EXTENSION plpgsql. Every database of PostgreSQL has that one, so what was written down there asks for it.
     pub fn create_extension(&mut self, if_not_exists: bool) -> Result<Answer, Error> {
         let there = Error::new("42710", "extension \"plpgsql\" already exists");
@@ -699,9 +694,20 @@ impl Work<'_> {
 
     /// DROP SCHEMA. Of `public` it drops what is in it, and the schema itself stays.
     pub fn drop_schema(&mut self, drop: &Drop) -> Result<Answer, Error> {
+        self.guard_objects()?;
         for name in drop.names.iter().filter(|name| name.text != "public") {
             if SCHEMAS.split('|').any(|own| own == name.text) {
                 return Err(Error::unsupported(format!("DROP SCHEMA {}", name.text)).at(name.at));
+            }
+            if let Some((id, _)) = row_named(self.turn.view(), self.transaction.xid, &super::schema::key(&name.text)) {
+                self.drop_everything(&name.text, drop.cascades)?;
+                for (entry, row) in rows_of(self.turn.view(), self.transaction.xid, &super::schema::key(&name.text)) {
+                    if text_at(&row, 0) == "schema-usage" {
+                        self.drop_entry(entry)?;
+                    }
+                }
+                self.drop_entry(id)?;
+                continue;
             }
             let none = Error::new("3F000", format!("schema \"{}\" does not exist", name.text));
             if !drop.if_exists {
@@ -710,26 +716,26 @@ impl Work<'_> {
             self.skipped(Error { code: "00000", ..none });
         }
         if drop.names.iter().any(|name| name.text == "public") {
-            self.drop_everything(drop.cascades)?;
+            self.drop_everything("public", drop.cascades)?;
         }
         self.tagged("DROP SCHEMA")
     }
 
     /// The tables, sequences and views of the catalog, each with what it is, and the oldest one first
-    fn everything(&mut self) -> Vec<(&'static str, String)> {
+    pub(super) fn everything(&mut self, schema: &str) -> Vec<(&'static str, String)> {
         self.turn.read_definition((self.transaction.xid, u64::MAX));
         let mut rows = self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default();
-        rows.retain(|(_, row)| sort_of(row) != "index");
+        rows.retain(|(_, row)| sort_of(row) != "index" && super::schema::of(text_at(row, 1)) == schema);
         rows.sort_unstable_by_key(|(_, row)| number_at(row, 3));
         rows.iter().map(|(_, row)| (sort_of(row), text_at(row, 1).to_string())).collect()
     }
 
     /// Drops all of that with CASCADE, and says so as PostgreSQL does.
-    fn drop_everything(&mut self, cascades: bool) -> Result<(), Error> {
+    fn drop_everything(&mut self, schema: &str, cascades: bool) -> Result<(), Error> {
         if cascades {
-            self.close_each(|work| Ok(work.everything().into_iter().map(|(_, name)| name).collect()))?;
+            self.close_each(|work| Ok(work.everything(schema).into_iter().map(|(_, name)| name).collect()))?;
         }
-        let mut all = self.everything();
+        let mut all = self.everything(schema);
         // Each of these goes with its table, so nobody hears of it.
         let owned = self.owned_sequences();
         all.retain(|(_, name)| !owned.contains(name));
@@ -737,6 +743,9 @@ impl Work<'_> {
             all.iter().map(|(what, name)| format!("{what} {}", self.described(name))).collect();
         let mut types = Vec::new();
         for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
+            if schema != "public" {
+                break;
+            }
             if text_at(&row, 0) == "domain" {
                 let (name, _) = super::domains::definition(&row)?;
                 shown.push(format!("type {}", self.described(&name.text)));
@@ -755,8 +764,8 @@ impl Work<'_> {
             }
         }
         if !cascades && !shown.is_empty() {
-            let error = Error::new("2BP01", "cannot drop schema public because other objects depend on it");
-            let error = error.detail(listed(&shown, |one| format!("{one} depends on schema public")));
+            let error = Error::new("2BP01", format!("cannot drop schema {schema} because other objects depend on it"));
+            let error = error.detail(listed(&shown, |one| format!("{one} depends on schema {schema}")));
             return Err(error.hint("Use DROP ... CASCADE to drop the dependent objects too."));
         }
         // A view can be gone with another one by now, and PostgreSQL says nothing about that.
@@ -794,9 +803,9 @@ fn listed(all: &[String], line: impl Fn(&String) -> String) -> String {
 impl Work<'_> {
     /// Whether a relation has this name already, which is an error without IF NOT EXISTS
     pub fn is_there(&mut self, name: &Name, if_not_exists: bool) -> Result<bool, Error> {
-        match self.context.settings.borrow().path().first() {
+        match self.path_names().first().map(String::as_str) {
             _ if name.schema.is_some() => {}
-            Some(&"public") => {}
+            Some("public") => {}
             Some(other) => return Err(Error::unsupported(format!("a table in {other}")).at(name.at)),
             None => return Err(Error::new("3F000", "no schema has been selected to create in").at(name.at)),
         }
@@ -815,6 +824,10 @@ impl Work<'_> {
     }
 
     pub fn create_table(&mut self, create: &CreateTable) -> Result<Answer, Error> {
+        let create = &CreateTable { name: self.for_create(&create.name)?, ..create.clone() };
+        if create.name.text.contains(super::schema::SEP) && create.range.is_some() {
+            return Err(Error::unsupported("partitioned tables in user schemas"));
+        }
         if !self.is_there(&create.name, create.if_not_exists)? {
             let table = self.checked(create, false)?;
             self.put_new(table, Vec::new())?;
@@ -823,6 +836,7 @@ impl Work<'_> {
     }
 
     pub fn create_table_as(&mut self, create: &CreateTableAs, query: &Query) -> Result<Answer, Error> {
+        let create = &CreateTableAs { name: self.for_create(&create.name)?, ..create.clone() };
         if self.is_there(&create.name, create.if_not_exists)? {
             return self.tagged("CREATE TABLE AS");
         }
@@ -971,7 +985,8 @@ impl Work<'_> {
     /// The engine builds indexes on a fresh table. Reuse the transactional rewrite so rollback
     /// keeps the original rows, indexes and sequence counters together.
     pub fn reindex(&mut self, index: &Name) -> Result<Answer, Error> {
-        let name = self.sought(index);
+        let resolved = self.sought(index);
+        let name = resolved.as_str();
         if name == SCHEMA_NAME {
             return Err(is_catalog(name));
         }
@@ -984,7 +999,8 @@ impl Work<'_> {
     }
 
     pub fn create_index(&mut self, create: &CreateIndex) -> Result<Answer, Error> {
-        let name = self.sought(&create.table);
+        let resolved = self.sought(&create.table);
+        let name = resolved.as_str();
         if name == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
@@ -1014,7 +1030,9 @@ impl Work<'_> {
         }
         let decimals = matches!(create.key, IndexKey::Direct | IndexKey::Filter(_));
         check_scales(&old, &columns, decimals, Some(create.columns[0].at))?;
-        let name = match &create.name {
+        let index_name =
+            create.name.as_ref().map(|n| Name::new(super::schema::join(super::schema::of(&old.name), &n.text), n.at));
+        let name = match &index_name {
             Some(name) if !self.is_taken(&old, &name.text) => name.text.clone(),
             Some(name) if create.if_not_exists => {
                 self.skipped(exists(&name.text));
@@ -1064,21 +1082,29 @@ impl Work<'_> {
     }
 
     /// Each of these names once, with what to look for
-    fn once<'n>(&self, names: &'n [Name]) -> Vec<(&'n Name, &'n str)> {
+    fn once<'n>(&self, names: &'n [Name]) -> Vec<(&'n Name, String)> {
         let mut seen = HashSet::new();
-        let all = names.iter().map(|name| (name, self.sought(name)));
-        all.filter(|(name, sought)| seen.insert((&name.text, *sought))).collect()
+        names
+            .iter()
+            .map(|name| (name, self.sought(name)))
+            .filter(|(name, sought)| seen.insert((&name.text, sought.clone())))
+            .collect()
     }
 
     /// DROP INDEX in a transaction that does more. The rows go into a table without it.
     pub fn drop_index(&mut self, drop: &Drop) -> Result<Answer, Error> {
         let is_open = self.context.settings.borrow().is_open();
-        for (own, name) in self.once(&drop.names) {
+        for (own, resolved) in self.once(&drop.names) {
+            let name = resolved.as_str();
             if self.known.temporary.drop_index(own)? {
                 continue;
             }
             let found = self.for_change(name, Mode::Change)?;
-            let one = Drop { names: vec![own.clone()], ..drop.clone() };
+            if let Some((table, _)) = &found {
+                self.require_owner(table)?;
+            }
+            let target = if name.is_empty() { own.clone() } else { Name::known(name) };
+            let one = Drop { names: vec![target], ..drop.clone() };
             self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);
             let Some((old, entries)) = found else { continue };
             if let Some(index) = old.indexes.iter().find(|i| i.name == name) {
@@ -1107,7 +1133,9 @@ impl Work<'_> {
         let (mut sequences, mut gone, mut views) = (Vec::new(), Vec::new(), Vec::new());
         let names = if drop.what == "table" { self.with_partitions(&drop.names, &[])? } else { drop.names.clone() };
         let mut removed_leaves = Vec::new();
-        for (own, name) in self.once(&names) {
+        let resolved_names = self.once(&names);
+        for &(own, ref resolved) in &resolved_names {
+            let name = resolved.as_str();
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog(SCHEMA_NAME));
@@ -1177,7 +1205,8 @@ impl Work<'_> {
         }
         let names = self.with_partitions(names, only)?;
         let all = self.truncated(&names, cascades)?;
-        for (own, name) in self.once(&all) {
+        for (own, resolved) in self.once(&all) {
+            let name = resolved.as_str();
             self.limits.check()?;
             if name == SCHEMA_NAME {
                 return Err(is_catalog(SCHEMA_NAME));
@@ -1217,7 +1246,7 @@ impl Work<'_> {
 
     /// What DROP says about a name that no relation of its sort has
     fn no_such(&mut self, name: &Name, what: &str, if_exists: bool) -> Result<(), Error> {
-        let sort = self.sort(self.sought(name));
+        let sort = self.sort(&self.sought(name));
         let name = &name.text;
         if let Some(sort) = sort.filter(|sort| *sort != what) {
             return Err(is_not(name, what, sort));
@@ -1233,7 +1262,9 @@ impl Work<'_> {
     /// Adds a key, or makes one of an index that is there. Whether the rows fit is seen later.
     fn add_key(&mut self, table: &mut Table, key: &Key) -> Result<(), Error> {
         let own = match &key.index {
-            Some(index) => Some(self.index_for(table, key, &index.text)?),
+            Some(index) => {
+                Some(self.index_for(table, key, &super::schema::join(super::schema::of(&table.name), &index.text))?)
+            }
             None => None,
         };
         let columns = own.map_or_else(|| key_columns(table, key), |at| Ok(table.indexes[at].columns.clone()))?;
@@ -1244,6 +1275,9 @@ impl Work<'_> {
         check_keys(columns.len())?;
         check_scales(table, &columns, !key.exclusion, Some(key.name.at))?;
         let mut name = key.name.text.clone();
+        if !name.is_empty() {
+            name = super::schema::join(super::schema::of(&table.name), &name);
+        }
         match own.map(|at| table.indexes[at].name.clone()) {
             Some(own) if name.is_empty() || name == own => name = own,
             None if name.is_empty() => {
@@ -1318,6 +1352,7 @@ impl Work<'_> {
             return self.alter_temp(&table, alter);
         }
         let (tag, name) = (format!("ALTER {}", alter.what.to_uppercase()), self.sought(&alter.name));
+        let name = name.as_str();
         if name == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
@@ -1390,7 +1425,7 @@ impl Work<'_> {
         let refused = |sort| Error::unsupported(format!("ALTER TABLE for {sort}, other than RENAME and OWNER TO,"));
         match (&old.sequence, &alter.actions[..]) {
             (Some(_), [Action::Rename(new)]) => {
-                self.rename_sequence(&old, entries, &new.text)?;
+                self.rename_sequence(&old, entries, &super::schema::join(super::schema::of(name), &new.text))?;
                 return self.tagged(&tag);
             }
             (Some(sequence), [Action::Count(options)]) => {
@@ -1441,6 +1476,7 @@ impl Work<'_> {
 
     /// Gives another name to a table or to one of its indexes, whichever has this one.
     fn rename(&mut self, table: &mut Table, name: &str, new: &Name) -> Result<(), Error> {
+        let new = &Name::new(super::schema::join(super::schema::of(&table.name), &new.text), new.at);
         if self.is_taken(table, &new.text) {
             return Err(exists(&new.text));
         }
@@ -1462,7 +1498,7 @@ impl Work<'_> {
         match table.checks.iter().position(|check| check.name == *name) {
             Some(_) if table.has_constraint(&new.text) => return Err(has_constraint(table, &new.text)),
             Some(at) => table.checks[at].name = new.clone(),
-            None => self.rename(table, &name.text, new)?,
+            None => self.rename(table, &super::schema::join(super::schema::of(&table.name), &name.text), new)?,
         }
         Ok(())
     }
@@ -1554,7 +1590,11 @@ impl Work<'_> {
                             draft.fresh.insert(name.text.clone());
                         }
                         check.not_valid = false;
-                    } else if table.indexes.iter().any(|index| index.is_key && index.name == name.text) {
+                    } else if table
+                        .indexes
+                        .iter()
+                        .any(|index| index.is_key && super::schema::bare(&index.name) == name.text)
+                    {
                         let msg =
                             format!("cannot validate constraint \"{}\" of relation \"{}\"", name.text, table.name);
                         return Err(Error::new("42809", msg)
@@ -1704,7 +1744,9 @@ impl Work<'_> {
                 (found.map(|_| ()), if_exists.then_some("42703"))
             }
             Action::DropConstraint(name, if_exists, cascades) => {
-                if let Some(index) = table.indexes.iter().find(|index| index.is_key && index.name == name.text) {
+                if let Some(index) =
+                    table.indexes.iter().find(|index| index.is_key && super::schema::bare(&index.name) == name.text)
+                {
                     let own = format!("constraint {} on table {}", name.text, self.described(&old.name));
                     let mut views =
                         if index.primary { self.drop_readers(&old.name, Used::Key, &own)? } else { Vec::new() };

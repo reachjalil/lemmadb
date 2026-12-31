@@ -424,7 +424,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
             let table = work.table(name)?;
             work.require_columns(&table, "UPDATE", &[])?;
         }
-        if work.claim_mode(work.sought(name), crate::tables::Mode::Rows)?.is_empty() {
+        if work.claim_mode(&work.sought(name), crate::tables::Mode::Rows)?.is_empty() {
             work.table(name)?;
             return Err(Error::unsupported(format!("{clause} on this relation")).at(name.at));
         }

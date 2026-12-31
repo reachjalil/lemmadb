@@ -461,8 +461,8 @@ impl Op {
             Op::Most(greatest, kind) => return most(greatest, kind, args, row, room),
             Op::Setting | Op::Configure => return setting(self == Op::Configure, args, row, room),
             Op::Schema => {
-                let path = room.work.context.settings.borrow().path();
-                return Ok(path.first().map_or(Value::Null, |first| Value::Text((*first).into())));
+                let path = room.work.path_names();
+                return Ok(path.first().map_or(Value::Null, |first| Value::Text(first.as_str().into())));
             }
             _ => {}
         }

@@ -152,7 +152,7 @@ pub struct Error {
 /// The table that an error is about, and the column or the constraint in it that didn't allow a row
 #[derive(Clone, Debug, PartialEq)]
 pub struct Names {
-    pub schema: &'static str,
+    pub schema: String,
     pub domain: Option<String>,
     pub table: String,
     pub column: Option<String>,
@@ -187,7 +187,7 @@ impl Error {
 
     pub(crate) fn domain(mut self, domain: &str, constraint: Option<String>) -> Error {
         self.names = Some(Box::new(Names {
-            schema: "public",
+            schema: "public".into(),
             domain: Some(domain.to_string()),
             table: String::new(),
             column: None,
@@ -198,9 +198,9 @@ impl Error {
 
     pub(crate) fn relation(mut self, table: &str) -> Error {
         self.names = Some(Box::new(Names {
-            schema: "public",
+            schema: sql::schema::of(table).into(),
             domain: None,
-            table: table.into(),
+            table: sql::schema::bare(table).into(),
             column: None,
             constraint: None,
         }));
@@ -209,9 +209,9 @@ impl Error {
 
     pub(crate) fn column(mut self, table: &str, column: &str) -> Error {
         self.names = Some(Box::new(Names {
-            schema: "public",
+            schema: sql::schema::of(table).into(),
             domain: None,
-            table: table.into(),
+            table: sql::schema::bare(table).into(),
             column: Some(column.into()),
             constraint: None,
         }));
@@ -220,11 +220,11 @@ impl Error {
 
     pub(crate) fn constraint(mut self, table: &str, constraint: &str) -> Error {
         self.names = Some(Box::new(Names {
-            schema: "public",
+            schema: sql::schema::of(table).into(),
             domain: None,
-            table: table.into(),
+            table: sql::schema::bare(table).into(),
             column: None,
-            constraint: Some(constraint.into()),
+            constraint: Some(sql::schema::bare(constraint).into()),
         }));
         self
     }

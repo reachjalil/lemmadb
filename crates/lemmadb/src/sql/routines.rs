@@ -105,6 +105,9 @@ impl Work<'_> {
     }
 
     pub fn create_function(&mut self, create: &Routine, replace: bool) -> Result<Answer, Error> {
+        if create.name.schema.is_some() && !create.name.is_in("public") {
+            return Err(Error::unsupported("functions and types in user schemas"));
+        }
         self.settle(false)?;
         self.turn.rest_on_all();
         let found = self.routine(&create.name)?;
@@ -148,6 +151,9 @@ impl Work<'_> {
     }
 
     pub fn drop_function(&mut self, name: &Name, types: &[Type]) -> Result<Answer, Error> {
+        if name.schema.is_some() && !name.is_in("public") {
+            return Err(Error::unsupported("functions and types in user schemas"));
+        }
         self.settle(false)?;
         self.turn.rest_on_all();
         let Some((id, function)) = self.routine(name)?.filter(|(_, function)| function.types() == types) else {

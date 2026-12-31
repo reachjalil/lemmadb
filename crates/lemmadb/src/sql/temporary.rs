@@ -28,7 +28,7 @@ impl Table {
         if self.temporary()
             && let Some(names) = &mut error.names
         {
-            names.schema = "pg_temp";
+            names.schema = "pg_temp".into();
         }
         error
     }

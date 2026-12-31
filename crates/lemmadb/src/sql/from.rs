@@ -474,14 +474,15 @@ impl Tables {
         let columns = fields(columns, first);
         let is_value = matches!(&from, Reads::Call(calls, false) if calls.len() == 1);
         let mut source =
-            Source { name: name.to_string(), hidden, schema: "", is_filled: false, is_value, key, columns };
+            Source { name: name.to_string(), hidden, schema: "".into(), is_filled: false, is_value, key, columns };
         if let Reads::Table(table) = &from {
             work.protect(table, &mut source)?;
         }
         if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
-            let schema = system(relation).map_or("public", |system| system.names().0);
+            let resolved = work.sought(relation);
+            let schema = system(relation).map_or_else(|| super::schema::of(&resolved), |system| system.names().0);
             if alias.is_none() {
-                source.schema = schema;
+                source.schema = schema.to_string();
             }
             work.meet_views(relation, schema, &mut source, names.len());
         }

@@ -350,6 +350,8 @@ REVOKE GRANT OPTION FOR UPDATE ON TABLE t FROM editor CASCADE
 REVOKE USAGE, SELECT ON SEQUENCE s FROM editor
 CREATE SCHEMA public
 CREATE SCHEMA IF NOT EXISTS public
+CREATE SCHEMA IF NOT EXISTS s
+SELECT * FROM other.t
 CREATE EXTENSION plpgsql
 CREATE EXTENSION IF NOT EXISTS plpgsql
 DROP SCHEMA IF EXISTS a, \"B\"
@@ -564,7 +566,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE TABLE t (a) WITH (user_catalog_table) AS SELECT 1", 19, "WITH"),
         ("EXPLAIN CREATE TABLE t AS SELECT 1", 8, "EXPLAIN CREATE"),
         ("SELECT 1 INTO t", 9, "SELECT INTO"),
-        ("CREATE SCHEMA IF NOT EXISTS s", 28, "a schema other than public"),
         ("CREATE SCHEMA IF NOT EXISTS AUTHORIZATION u", 28, "AUTHORIZATION"),
         ("CREATE SCHEMA public CREATE TABLE t (a int)", 21, "CREATE SCHEMA with more than a name"),
         ("DROP ACCESS METHOD m", 5, "ACCESS METHOD"),
@@ -588,7 +589,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
         ("CREATE INDEX i ON t (upper(a))", 21, "an index on an expression"),
         ("CREATE INDEX i ON t (a) WHERE a IS NULL OR b", 40, "OR"),
-        ("SELECT * FROM other.t", 14, "a schema other than public"),
         ("SELECT count(a.b.*)", 17, "a row as a value"),
     ];
     for (sql, at, what) in missing {
@@ -1205,7 +1205,7 @@ impl Random {
             3 => {
                 let truncate = Statement::Truncate(drop.names.clone(), self.flag(), self.flag(), Vec::new());
                 let schemas = Drop { what: "schema", names: self.names(), ..drop.clone() };
-                let create = Statement::CreateSchema(drop.if_exists);
+                let create = Statement::CreateSchema(Name::new("public", 0), drop.if_exists);
                 self.one_of(&[Statement::Drop(drop), Statement::Drop(schemas), truncate, create])
             }
             4 => Statement::CreateIndex(index),

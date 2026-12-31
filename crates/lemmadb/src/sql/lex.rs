@@ -295,6 +295,9 @@ impl<'a> Lexer<'a> {
             return Err(self.bad("zero-length delimited identifier", start));
         }
         check_text(name.as_bytes())?;
+        if name.contains(super::schema::SEP) {
+            return Err(self.bad("reserved character in identifier", start));
+        }
         Ok(clip(&name, LONGEST).to_string())
     }
 

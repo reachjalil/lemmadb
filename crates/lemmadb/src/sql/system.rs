@@ -403,6 +403,7 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
 /// All tables that a transaction sees, and the numbers of all that they consist of
 #[derive(Clone)]
 pub struct Listing {
+    namespaces: Vec<String>,
     roles: Vec<(String, bool, bool)>,
     memberships: Vec<super::roles::Membership>,
     tables: Vec<Listed>,
@@ -562,7 +563,20 @@ impl Listing {
         let places = numbered(all).into_iter().map(|(number, (.., at, part))| (number, (at, part)));
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
-        Listing { tables, places, unread, is_settled, roles: Vec::new(), memberships: Vec::new() }
+        Listing {
+            namespaces: Vec::new(),
+            tables,
+            places,
+            unread,
+            is_settled,
+            roles: Vec::new(),
+            memberships: Vec::new(),
+        }
+    }
+
+    pub fn with_namespaces(mut self, namespaces: Vec<String>) -> Self {
+        self.namespaces = namespaces;
+        self
     }
 
     pub fn with_roles(mut self, roles: Vec<(String, bool, bool)>, memberships: Vec<super::roles::Membership>) -> Self {
@@ -658,7 +672,11 @@ impl Listing {
                 Value::Text(name) => {
                     let name = String::from_utf8_lossy(&name);
                     found.extend(OWN.iter().filter(|it| it.table.name == name));
-                    found.extend(self.named(&name).map(|it| it.0));
+                    found.extend(
+                        self.tables
+                            .iter()
+                            .filter(|it| it.parts.iter().any(|part| super::schema::bare(&part.name) == name)),
+                    );
                     found.extend(self.temporary(&name));
                 }
                 _ => {}
@@ -723,7 +741,7 @@ impl Listing {
                             .map(|(name, ..)| vec![text(name), int(role_oid(name))]),
                     ),
             ),
-            "pg_class" => Box::new(parts(RELATIONS).map(move |(it, part)| it.relation(part, login))),
+            "pg_class" => Box::new(parts(RELATIONS).map(move |(it, part)| it.relation(part, login, self))),
             "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part, self))),
             "pg_database" => Box::new(databases(login)?.into_iter()),
             "pg_inherits" => {
@@ -743,10 +761,55 @@ impl Listing {
                 Box::new(rows.into_iter())
             }
             "pg_index" => Box::new(parts(index).map(|(it, part)| it.index(part))),
-            "pg_indexes" => Box::new(
-                parts(index)
-                    .map(|(it, part)| vec![text(&it.table.name), text(&part.name), text(&it.index_text(part, true))]),
-            ),
+            "pg_indexes" => Box::new(parts(index).map(|(it, part)| {
+                vec![
+                    text(it.namespace()),
+                    text(super::schema::bare(&it.table.name)),
+                    text(super::schema::bare(&part.name)),
+                    text(&it.index_text(part, true)),
+                ]
+            })),
+            "pg_matviews" => {
+                Box::new(parts(&[What::View]).filter(|(it, _)| it.table.materialized).map(move |(it, _)| {
+                    vec![
+                        text(it.namespace()),
+                        text(super::schema::bare(&it.table.name)),
+                        text(it.table.owner.as_deref().unwrap_or(&login.user)),
+                        Value::Null,
+                        Value::Flag(!it.table.indexes.is_empty()),
+                        Value::Flag(true),
+                        it.definition().map_or(Value::Null, |sql| text(&sql)),
+                    ]
+                }))
+            }
+            "pg_trigger" => Box::new(parts(&[What::Table]).flat_map(|(it, part)| {
+                it.table.triggers.iter().map(move |(trigger, enabled)| {
+                    let number = wanted(What::Table, "", &trigger.key(&it.table.name));
+                    let function = wanted(What::Table, "", &format!("routine\\0{}", trigger.function.text));
+                    let flags = 3 + 4 * i32::from(trigger.insert) + 16 * i32::from(trigger.update);
+                    vec![
+                        int(number),
+                        int(part.number),
+                        int(0),
+                        text(&trigger.name.text),
+                        int(function),
+                        int(flags),
+                        text(if *enabled { "O" } else { "D" }),
+                        Value::Flag(false),
+                        int(0),
+                        int(0),
+                        int(0),
+                        Value::Flag(false),
+                        Value::Flag(false),
+                        int(0),
+                        vector(vec![]),
+                        text(""),
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                    ]
+                })
+            })),
             "pg_namespace" => {
                 let temp = self.tables.last().is_some_and(|it| it.table.temporary()).then_some((
                     TEMP_SCHEMA,
@@ -757,6 +820,7 @@ impl Listing {
                     SCHEMAS
                         .into_iter()
                         .chain(temp)
+                        .chain(self.namespaces.iter().map(move |n| (namespace_oid(n), n.as_str(), login_oid(login))))
                         .map(|(number, name, owner)| vec![int(number), text(name), int(owner)]),
                 )
             }
@@ -765,18 +829,19 @@ impl Listing {
             }
             "pg_tables" => Box::new(parts(&[What::Table]).map(move |(it, _)| {
                 vec![
-                    text(it.schema),
-                    text(&it.table.name),
+                    text(it.namespace()),
+                    text(super::schema::bare(&it.table.name)),
                     text(it.table.owner.as_deref().unwrap_or(&login.user)),
                     Value::Flag(!it.table.indexes.is_empty()),
+                    Value::Flag(it.has_triggers(self)),
                 ]
             })),
             "pg_views" => {
                 Box::new(parts(&[What::View]).filter(|(it, _)| !it.table.materialized).map(move |(it, _)| {
                     let definition = it.definition().map_or(Value::Null, |definition| text(&definition));
                     vec![
-                        text(it.schema),
-                        text(&it.table.name),
+                        text(it.namespace()),
+                        text(super::schema::bare(&it.table.name)),
                         text(it.table.owner.as_deref().unwrap_or(&login.user)),
                         definition,
                     ]
@@ -834,7 +899,21 @@ impl Part {
     }
 }
 
+fn namespace_oid(name: &str) -> u32 {
+    if name == "pg_temp" {
+        return TEMP_SCHEMA;
+    }
+    SCHEMAS
+        .iter()
+        .find(|it| it.1 == name)
+        .map_or_else(|| wanted(What::Table, "", &format!("namespace\0{name}")), |it| it.0)
+}
+
 impl Listed {
+    fn namespace(&self) -> &str {
+        if self.schema == "public" { super::schema::of(&self.table.name) } else { self.schema }
+    }
+
     fn number(&self) -> Value {
         int(self.parts[0].number)
     }
@@ -879,7 +958,14 @@ impl Listed {
         Some(row)
     }
 
-    fn relation(&self, part: &Part, login: &Login) -> Row {
+    fn has_triggers(&self, listing: &Listing) -> bool {
+        !self.table.triggers.is_empty()
+            || !self.table.foreign.is_empty()
+            || listing.references(&self.table.name).next().is_some()
+            || self.table.bound.as_ref().is_some_and(|(_, b)| listing.references(&b.parent.text).next().is_some())
+    }
+
+    fn relation(&self, part: &Part, login: &Login, listing: &Listing) -> Row {
         let letter = if self.table.range.is_some() && part.what == What::Table {
             "p"
         } else if self.table.range.is_some() && part.what == What::Index {
@@ -897,15 +983,11 @@ impl Listed {
             "i" | "I" => 403,
             _ => 0,
         };
-        let schema = if self.table.temporary() {
-            TEMP_SCHEMA
-        } else {
-            SCHEMAS.iter().find(|it| it.1 == self.schema).map_or(0, |it| it.0)
-        };
+        let schema = if self.table.temporary() { TEMP_SCHEMA } else { namespace_oid(self.namespace()) };
         let count = self.sequence(part).map_or_else(|| self.places(part).len(), |it| it.columns.len());
         vec![
             int(part.number),
-            text(&part.name),
+            text(super::schema::bare(&part.name)),
             int(schema),
             int(ROW_TYPES.get(&part.number).copied().unwrap_or(0)),
             int(if is_own { OWNER } else { self.table.owner.as_deref().map_or_else(|| login_oid(login), role_oid) }),
@@ -916,6 +998,14 @@ impl Listed {
             text(letter),
             int(count),
             int(if is_table { self.table.checks.len() } else { 0 }),
+            Value::Flag((is_table || letter == "p") && self.has_triggers(listing)),
+            Value::Flag(
+                letter == "p"
+                    && listing
+                        .tables
+                        .iter()
+                        .any(|child| child.table.bound.as_ref().is_some_and(|(_, b)| b.parent.text == self.table.name)),
+            ),
             text(if (is_table || letter == "p") && !is_own { "d" } else { "n" }),
             Value::Flag(
                 is_table && self.table.bound.is_some()
@@ -983,7 +1073,9 @@ impl Listed {
             int(count),
             int(keys.len()),
             Value::Flag(index.unique && !index.exclusion),
+            Value::Flag(index.nulls_equal),
             Value::Flag(index.primary),
+            Value::Flag(index.exclusion),
             vector(if lower { vec![int(0)] } else { numbers(&index.columns) }),
             vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
             vector(kinds().map(|kind| class(kind, method)).collect()),
@@ -1031,7 +1123,8 @@ impl Listed {
         let condition = (part.what == What::Check).then(|| text(&condition(&self.table.checks[part.at].expr)));
         vec![
             int(part.number),
-            text(&part.name),
+            text(super::schema::bare(&part.name)),
+            int(namespace_oid(self.namespace())),
             text(letter),
             Value::Flag(timing.is_some()),
             Value::Flag(timing == Some(true)),
@@ -1117,9 +1210,12 @@ impl Listed {
     /// CREATE INDEX for one of its indexes, with the schema of the table or without
     fn index_text(&self, part: &Part, is_long: bool) -> String {
         let index = &self.table.indexes[part.at];
-        let (unique, schema) =
-            (if index.unique && !index.exclusion { "UNIQUE " } else { "" }, if is_long { "public." } else { "" });
-        let (name, table) = (quoted_name(&part.name), quoted_name(&self.table.name));
+        let (unique, schema) = (
+            if index.unique && !index.exclusion { "UNIQUE " } else { "" },
+            if is_long { format!("{}.", quoted_name(self.namespace())) } else { String::new() },
+        );
+        let (name, table) =
+            (quoted_name(super::schema::bare(&part.name)), quoted_name(super::schema::bare(&self.table.name)));
         let nulls = if index.nulls_equal { " NULLS NOT DISTINCT" } else { "" };
         let direction = if index.descending { " DESC" } else { "" };
         let (keys, include) = index.columns.split_at(index.columns.len() - index.included);
@@ -1223,6 +1319,7 @@ impl Work<'_> {
         }
         let mut tables: Vec<_> = listing.tables.iter().map(|it| it.table.clone()).collect();
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
+        let namespaces = listing.namespaces.clone();
         let roles = listing.roles.clone();
         let memberships = listing.memberships.clone();
         let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
@@ -1239,7 +1336,13 @@ impl Work<'_> {
         self.listing = unsettled;
         self.local_listing.take();
         settled?;
-        self.keep_listing(Arc::new(Listing { is_settled: true, roles, memberships, ..Listing::new(tables, None) }));
+        self.keep_listing(Arc::new(Listing {
+            is_settled: true,
+            namespaces,
+            roles,
+            memberships,
+            ..Listing::new(tables, None)
+        }));
         Ok(())
     }
 
@@ -1278,19 +1381,19 @@ impl Work<'_> {
     /// The schema and the name of the table or the index with this number
     fn relation(&self, number: u32) -> Result<Option<(&str, &str)>, Error> {
         let found = self.listed()?.part(number).filter(|(_, part)| RELATIONS.contains(&part.what));
-        Ok(found.map(|(it, part)| (it.schema, &part.name[..])))
+        Ok(found.map(|(it, part)| (it.namespace(), super::schema::bare(&part.name))))
     }
 
     /// Whether a query finds something in this schema without naming that
     fn is_visible(&self, schema: &str, name: &str) -> bool {
         match schema {
             "pg_temp" => true,
-            "public" => {
-                self.context.settings.borrow().is_open()
+            "pg_catalog" => true,
+            _ => {
+                self.sought(&Name::new(name, 0)) == super::schema::join(schema, name)
                     && self.known.temporary.find(&Name::new(name, 0)).is_none()
                     && system(&Name::new(name, 0)).is_none()
             }
-            _ => schema == "pg_catalog",
         }
     }
 
@@ -1300,7 +1403,7 @@ impl Work<'_> {
             _ if number == 0 => Some("-".to_string()),
             Type::Regclass => self.relation(number)?.map(|(schema, name)| match self.is_visible(schema, name) {
                 true => quoted_name(name),
-                false => format!("{schema}.{}", quoted_name(name)),
+                false => format!("{}.{}", quoted_name(schema), quoted_name(name)),
             }),
             Type::Regtype => Type::from_oid(number).map(|kind| kind.name().to_string()).or_else(|| {
                 let types = system(&Name::new("pg_type", 0))?;
@@ -1310,7 +1413,11 @@ impl Work<'_> {
                 Some(name.strip_prefix('_').map_or_else(|| name.to_string(), |name| format!("{name}[]")))
             }),
             Type::Regnamespace if number == TEMP_SCHEMA && !self.known.temporary.is_empty() => Some("pg_temp".into()),
-            Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()),
+            Type::Regnamespace => SCHEMAS
+                .iter()
+                .find(|it| it.0 == number)
+                .map(|it| it.1.to_string())
+                .or_else(|| self.listed().ok()?.namespaces.iter().find(|n| namespace_oid(n) == number).cloned()),
             Type::Regrole => self.role_name(number).map(|name| quoted_name(&name)),
             _ => PROCEDURES.get(&number).map(|name| name.to_string()),
         };
@@ -1330,7 +1437,12 @@ impl Work<'_> {
             if name == "pg_temp" && !self.known.temporary.is_empty() {
                 return Ok(TEMP_SCHEMA);
             }
-            SCHEMAS.iter().find(|it| it.1 == name).map(|it| it.0).ok_or_else(|| none("3F000", "schema", name))
+            SCHEMAS
+                .iter()
+                .find(|it| it.1 == name)
+                .map(|it| it.0)
+                .or_else(|| self.has_schema(name).then(|| namespace_oid(name)))
+                .ok_or_else(|| none("3F000", "schema", name))
         };
         let names = names_in(text);
         if kind == Type::Regtype {
@@ -1388,9 +1500,7 @@ impl Work<'_> {
         {
             return Ok(Some(it.parts[0].number));
         }
-        let is_open = || self.context.settings.borrow().is_open();
-        let is_public = name.schema.as_ref().map_or_else(is_open, |schema| schema == "public");
-        Ok(self.listed()?.named(&name.text).filter(|_| is_public).map(|(_, part)| part.number))
+        Ok(self.listed()?.named(&self.sought(name)).map(|(_, part)| part.number))
     }
 
     /// A value as `regclass` or as another type that shows a number by a name, or an array of values as an array of those
@@ -1493,7 +1603,10 @@ impl Work<'_> {
             Fact::Index => part()?.filter(|(_, part)| part.what == What::Index).map(|(it, part)| {
                 let columns = &it.table.indexes[part.at].columns;
                 match args.get(1).map_or(0, number) {
-                    0 => it.index_text(part, !flag(2) || !self.is_visible("public", &it.table.name)),
+                    0 => it.index_text(
+                        part,
+                        !flag(2) || !self.is_visible(it.namespace(), super::schema::bare(&it.table.name)),
+                    ),
                     at => columns.get(at as usize - 1).map_or(String::new(), |at| it.key_text(part, *at)),
                 }
             }),
@@ -1561,6 +1674,11 @@ impl Work<'_> {
             ));
         }
         if *kind == Type::Regnamespace {
+            if let Some(schema) = self.listed()?.namespaces.iter().find(|n| namespace_oid(n) == object) {
+                return Ok(Value::Flag(
+                    who.is_none_or(|role| requested.iter().any(|r| r == "USAGE") && self.schema_access(schema, role)),
+                ));
+            }
             let exists =
                 (object == TEMP_SCHEMA && !self.known.temporary.is_empty()) || SCHEMAS.iter().any(|it| it.0 == object);
             return Ok(if exists {
@@ -1649,11 +1767,11 @@ impl Work<'_> {
 
     /// The schemas where a name is looked for. The catalog always is, and this says so only if it is asked to.
     fn path(&self, with_catalog: bool) -> Result<Value, Error> {
-        let mut path = self.context.settings.borrow().path();
-        if with_catalog && !path.contains(&"pg_catalog") {
-            path.insert(0, "pg_catalog");
+        let mut path = self.path_names();
+        if with_catalog && !path.iter().any(|n| n == "pg_catalog") {
+            path.insert(0, "pg_catalog".into());
         }
-        Ok(Array::list(path.into_iter().map(text))?.keep(Type::Name))
+        Ok(Array::list(path.iter().map(|n| text(n)))?.keep(Type::Name))
     }
 }
 

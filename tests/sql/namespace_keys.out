@@ -1,0 +1,66 @@
+CREATE SCHEMA area;
+CREATE TABLE area.team (id int CONSTRAINT team_key PRIMARY KEY, code text UNIQUE, active bool);
+CREATE TABLE area.users (id int PRIMARY KEY, team int REFERENCES area.team(id) ON UPDATE CASCADE);
+INSERT INTO area.team VALUES(1,'a',true),(2,'b',false);
+INSERT INTO area.users VALUES(9,2);
+UPDATE area.team SET id=4 WHERE id=2;
+SELECT * FROM area.users;
+ id | team 
+----+------
+  9 |    4
+(1 row)
+
+INSERT INTO area.team VALUES(4,'c',true);
+ERROR:  23505: duplicate key value violates unique constraint "team_key"
+DETAIL:  Key (id)=(4) already exists.
+SCHEMA NAME:  area
+TABLE NAME:  team
+CONSTRAINT NAME:  team_key
+UPDATE area.team SET code='a' WHERE id=4;
+ERROR:  23505: duplicate key value violates unique constraint "team_code_key"
+DETAIL:  Key (code)=(a) already exists.
+SCHEMA NAME:  area
+TABLE NAME:  team
+CONSTRAINT NAME:  team_code_key
+SET search_path=area,public;
+INSERT INTO team VALUES(1,'c',true) ON CONFLICT ON CONSTRAINT team_key DO UPDATE SET code=excluded.code;
+SELECT * FROM team ORDER BY 1;
+ id | code | active 
+----+------+--------
+  1 | c    | t
+  4 | b    | f
+(2 rows)
+
+CREATE INDEX active_team ON team(code) WHERE active;
+DROP INDEX area.active_team;
+ALTER TABLE area.users RENAME TO people;
+SELECT * FROM people;
+ id | team 
+----+------
+  9 |    4
+(1 row)
+
+CREATE SEQUENCE area.n START 19;
+SELECT nextval('area.n');
+ nextval 
+---------
+      19
+(1 row)
+
+VACUUM;
+SELECT * FROM area.people;
+ id | team 
+----+------
+  9 |    4
+(1 row)
+
+SELECT nextval('n');
+ nextval 
+---------
+      20
+(1 row)
+
+DROP SEQUENCE area.n;
+DROP TABLE area.people,area.team;
+DROP SCHEMA area;
+RESET search_path;

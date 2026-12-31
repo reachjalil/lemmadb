@@ -3133,8 +3133,9 @@ fn a_setting_belongs_to_its_session() {
     assert!(rows(&mut me, "SHOW ALL").contains("\ntransaction_isolation|repeatable read|\n"));
     run(&mut me, "RESET ALL");
     assert_eq!(rows(&mut me, "SHOW transaction_isolation"), "read committed");
-    // A setting that LemmaDB couldn't follow is refused, since tables only have one schema.
-    assert!(error(&mut me, "SET search_path = tenant").starts_with("0A000 a schema other than public"));
+    run(&mut me, "SET search_path = tenant");
+    assert_eq!(rows(&mut me, "SELECT current_schema() IS NULL"), "t");
+    run(&mut me, "RESET search_path");
     assert!(error(&mut me, "SET transaction_timeout = '5s'").starts_with("0A000 a time limit for a transaction"));
     assert_eq!(
         error(&mut me, "SET timezone = 'Mars/Base'"),
