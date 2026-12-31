@@ -193,6 +193,22 @@ def stored_expressions(program, args):
             ALTER SCHEMA incoming RENAME TO dispatch;
             ALTER TYPE dispatch.status SET SCHEMA depot;
             ALTER DOMAIN dispatch.quantity SET SCHEMA depot;
+            CREATE TABLE dispatch.trips(id int PRIMARY KEY, stage depot.status DEFAULT 'sent');
+            CREATE INDEX trips_stage ON dispatch.trips(stage);
+            INSERT INTO dispatch.trips VALUES(1,'new'), (2,'closed');
+            CREATE FUNCTION dispatch.total(int) RETURNS bigint LANGUAGE sql AS
+              'SELECT count(*) FROM dispatch.trips WHERE id >= $1';
+            CREATE FUNCTION dispatch.total(text) RETURNS text LANGUAGE sql AS 'SELECT upper($1)';
+            CREATE TABLE trip_counts(n bigint);
+            CREATE TABLE trip_ids(id int);
+            CREATE FUNCTION dispatch.summarize() RETURNS trigger LANGUAGE plpgsql AS
+              $$ BEGIN INSERT INTO trip_counts SELECT count(*) FROM fresh; RETURN NULL; END $$;
+            CREATE FUNCTION dispatch.log_id() RETURNS trigger LANGUAGE plpgsql AS
+              $$ BEGIN INSERT INTO trip_ids VALUES(NEW.id); RETURN NULL; END $$;
+            CREATE TRIGGER summary AFTER INSERT ON dispatch.trips REFERENCING NEW TABLE AS fresh
+              FOR EACH STATEMENT EXECUTE FUNCTION dispatch.summarize();
+            CREATE TRIGGER log_id AFTER INSERT ON dispatch.trips
+              FOR EACH ROW EXECUTE FUNCTION dispatch.log_id();
             CREATE SCHEMA stock;
             CREATE TABLE depot.saved(id serial PRIMARY KEY);
             CREATE TABLE stock.saved(id serial PRIMARY KEY);
@@ -236,6 +252,10 @@ def stored_expressions(program, args):
         for target in (copy, pg):
             load(psql, target, sql)
             query = """
+                INSERT INTO dispatch.trips(id) VALUES(3),(4);
+                SELECT dispatch.total(2),dispatch.total('done'),n FROM trip_counts;
+                SELECT id FROM trip_ids ORDER BY id;
+                SELECT id,stage FROM dispatch.trips ORDER BY stage,id;
                 SELECT enum_range(NULL::depot.status)::text;
                 SELECT conname FROM pg_constraint WHERE contypid='depot.quantity'::regtype;
                 SELECT domain_schema,domain_name FROM information_schema.columns
@@ -302,6 +322,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
+                "3|DONE|2", "3", "4", "1|new", "3|sent", "4|sent", "2|closed",
                 "{new,sent,closed}", "units_check", "depot|quantity", "4|north|6", "UPDATE|dispatch",
                 "t", "editors", "t|t", "uploader", "new", "New", "t|t", "packages", "packed", "parcel", "started", "checking", "done",
                 "pallet", "84", "3|2", "11", "editors", "editors", "editors", "editors", "1",

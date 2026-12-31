@@ -1160,26 +1160,35 @@
       "id": "sql-named-types",
       "area": "sql",
       "label": "tested",
-      "says": "Enums and domains can change name or schema. Columns retain their domain checks.",
+      "says": "Enum columns keep their label order and domain columns keep their checks when the type changes name or schema.",
       "means": "Tests compare label order, literal casts, search paths, column bindings, domain checks, catalog views, rollback, restart and restored dumps.",
       "theorems": [],
-      "tests": ["tests/sql/move_types.sql", "tests/sql/schema_types.sql", "tests/sql/schema_rename_types.sql", "tests/sql/schema_domain_catalog.sql", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
+      "tests": ["tests/sql/enum_columns.sql", "tests/sql/move_types.sql", "tests/sql/schema_types.sql", "tests/sql/schema_rename_types.sql", "tests/sql/schema_domain_catalog.sql", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
     },
     {
       "id": "sql-statement-triggers",
       "area": "sql",
       "label": "tested",
       "says": "Ordinary permanent tables can fire a statement trigger before or after an insert, update, delete or truncate, even for zero rows.",
-      "means": "Comparisons cover UPDATE OF lists, event order, COPY FROM, upserts, notices, exceptions and simple audit inserts. Trigger functions support a subset of PL/pgSQL. Chained statement writes and transition tables are unsupported.",
+      "means": "Comparisons cover UPDATE OF lists, event order, COPY FROM, upserts, notices, exceptions and simple audit inserts. Trigger functions support a subset of PL/pgSQL. AFTER triggers can read OLD and NEW rows and query transition tables. Chained writes are unsupported.",
       "theorems": [],
-      "tests": ["tests/sql/trigger_columns.sql", "tests/sql/statement_triggers.sql", "crates/lemmadb/tests/sql.rs", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
+      "tests": ["tests/sql/after_rows.sql", "tests/sql/transition_tables.sql", "tests/sql/trigger_schemas.sql", "tests/sql/trigger_columns.sql", "tests/sql/statement_triggers.sql", "crates/lemmadb/tests/sql.rs", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
+    },
+    {
+      "id": "sql-function-lookup",
+      "area": "sql",
+      "label": "tested",
+      "says": "Scalar functions resolve by schema and argument types and can read a table with the caller's permissions.",
+      "means": "Comparisons cover overloads, schema changes, catalogs, trigger bindings, grants and revocation. Read queries cover one ordinary table, scalar subqueries and aggregates. Some error positions in function bodies can differ.",
+      "theorems": [],
+      "tests": ["tests/sql/function_schemas.sql", "tests/sql/function_reads.sql", "tests/sql/function_permissions.sql", "tests/sql/function_triggers.sql", "tests/sql/function_catalog.sql", "sql-scripts"]
     },
     {
       "id": "sql-schema-limits",
       "area": "sql",
       "label": "missing",
-      "says": "Standalone composite types, enum columns, functions with subqueries and schema creation with nested statements are missing.",
-      "means": "Functions stay in public. The public schema has a fixed name and owner and PUBLIC usage.",
+      "says": "Standalone composite types and schema creation with nested statements are missing.",
+      "means": "The public schema has a fixed name and owner and PUBLIC usage.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -1188,9 +1197,9 @@
       "area": "sql",
       "label": "tested",
       "says": "Window functions rank rows, read values and aggregate over frames.",
-      "means": "The queries in window.sql compare ranking, offsets, bucket sizes, values and filtered aggregates with PostgreSQL 18, including ties, nulls, grouping, named windows and ROWS and RANGE bounds. GROUPS and EXCLUDE are refused.",
+      "means": "The queries in window.sql compare ranking, offsets, bucket sizes, values and filtered aggregates with PostgreSQL 18, including ties, nulls, grouping, named windows and ROWS and RANGE bounds. PostgreSQL 19 comparisons cover GROUPS and all four EXCLUDE options.",
       "theorems": [],
-      "tests": ["tests/sql/window.sql", "crates/lemmadb/tests/missing.rs", "sql-scripts"]
+      "tests": ["tests/sql/window_groups.sql", "tests/sql/window.sql", "crates/lemmadb/tests/missing.rs", "sql-scripts"]
     },
     {
       "id": "sql-catalog-rows",

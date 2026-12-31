@@ -6,6 +6,14 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Store enum values in columns and indexes. Rename labels and insert new labels in order.
+- Define functions in named schemas and overload them by argument type.
+  A scalar SQL function can read one ordinary table with the caller's privileges.
+- Audit changes with `AFTER` row triggers. Use `OLD TABLE` and `NEW TABLE`
+  to read the changes from a whole statement.
+- Count groups of tied rows with `GROUPS` and exclude rows from window frames.
+  Earlier readers reject the new catalog entries for these features.
+
 - Send and receive binary `COPY` streams over a PostgreSQL connection.
   Text and CSV imports use the same transaction and trigger rules.
 

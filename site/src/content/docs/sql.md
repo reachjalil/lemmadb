@@ -253,13 +253,13 @@ and views on temporary tables are unsupported.
 ### Scalar functions
 
 `CREATE FUNCTION triple(int) RETURNS int LANGUAGE sql AS 'SELECT $1 * 3'` defines a function you can call as `triple(4)`.
-SQL bodies accept a single expression. PL/pgSQL bodies accept a `BEGIN` block with a `RETURN` expression,
+SQL bodies can return an expression or select one value from one ordinary table. PL/pgSQL bodies accept a `BEGIN` block with a `RETURN` expression,
 an optional `IF ... THEN RAISE EXCEPTION` guard and a handler for `division_by_zero`.
 A `DO` block can raise one literal notice.
 
-Use one signature per name. Arguments can have names or positions. Bodies cannot run queries against
-tables, change rows, call other user functions or change session state. Definitions are in `lemma_schema`.
-Use `DROP FUNCTION triple(int)` to remove the function.
+Functions can share a name when their argument types differ. Qualify a function with its schema or let `search_path` find it. Use `DROP FUNCTION triple(int)` to remove that signature. Definitions are in `lemma_schema`.
+
+For a lookup, use a SQL body such as `SELECT price FROM products WHERE id = $1`. Named arguments work too. The caller needs permission to read the table. A direct query returns the first row, or null for no rows. Use `ORDER BY` to control which row comes first. An explicit scalar subquery such as `SELECT (SELECT price FROM products WHERE id = $1)` raises an error if several rows match. Joins, row locks, writes and calls to other user functions in these bodies are unsupported.
 
 ### Domains
 
@@ -281,7 +281,7 @@ expressions, foreign keys on the same table and altering the table are unsupport
 A `BEFORE INSERT` or `BEFORE UPDATE` trigger can assign one column of `NEW` and return the changed row.
 The expression can use the proposed values. LemmaDB runs the triggers in name order before checking constraints.
 Use `ALTER TABLE ... DISABLE TRIGGER name` or `ENABLE TRIGGER name` to change one.
-Row triggers cannot run after a change or read `OLD`.
+An `AFTER` row trigger can log changes once the statement has finished changing rows. Use `OLD` for the row before an update or delete and `NEW` for the row after an insert or update. The new row includes stored generated values. An exception rolls back the statement and its audit rows.
 
 For row or statement triggers, use `UPDATE OF qty, price` to watch particular
 columns. Even `SET qty = qty` counts as an update of `qty`. If you watch a
@@ -309,10 +309,9 @@ DROP FUNCTION record_change();
 DROP TABLE changes;
 ```
 
-Use a no-argument trigger function in `public`. The supported PL/pgSQL
-block can insert one audit row, raise a notice or raise an exception before
-returning. Recursive or chained statement writes, transition tables, `WHEN`
-and statement triggers on cascading foreign key changes are unsupported.
+Use a no-argument trigger function. The supported PL/pgSQL block can insert an audit row, raise a notice or raise an exception before returning.
+
+An `AFTER UPDATE` trigger can use `REFERENCING OLD TABLE AS prior NEW TABLE AS fresh` to read all the rows that changed. For an insert use only `NEW TABLE`, and for a delete use only `OLD TABLE`. An audit function can run `INSERT INTO totals SELECT count(*) FROM fresh`, even if the count is zero. Its query can join the transition tables, filter rows and use selected aggregates. Other source tables, subqueries, chained trigger writes, `WHEN` and statement triggers on cascading foreign key changes are unsupported.
 
 ### Enum expressions
 
@@ -321,7 +320,7 @@ For example, `'low'::mood < 'high'` is true. Use `enum_first`, `enum_last` or `e
 `NULL::mood` to read the labels. You can add a value before or after another, rename a value,
 or drop the type. Commit a newly added label before using it.
 
-These casts work on literals. Enum columns, parameters and stored expressions are unsupported.
+Use an enum as a column type, with a literal default if needed. Sorts and indexes follow the order of the labels. Adding or renaming a label updates stored values and defaults. Enum arrays and some alterations with dependent views, checks or triggers are unsupported.
 The type identifiers can change after compaction.
 
 To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index, each sequence and each view, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
@@ -457,6 +456,8 @@ It gives zero for a single row. `cume_dist()` includes ties and divides by the f
 Use `IGNORE NULLS` before `OVER` to skip null values in `lag`, `lead`, `first_value`, `last_value` and `nth_value`.
 The default, `RESPECT NULLS`, counts them.
 
+A `GROUPS` frame counts sets of tied rows. For example, `GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW` includes the current group and the previous group. With `ROWS`, `RANGE` or `GROUPS`, use `EXCLUDE CURRENT ROW` to skip the current row, `EXCLUDE GROUP` to skip its entire group or `EXCLUDE TIES` to keep the current row and skip its peers. The default is `EXCLUDE NO OTHERS`.
+
 ```sql run
 SELECT name, rank() OVER (PARTITION BY country ORDER BY people DESC NULLS LAST)
   FROM city ORDER BY country, id;
@@ -553,7 +554,7 @@ Both commands accept `RENAME TO` and `SET SCHEMA`. Columns keep using
 their original domain. Its existing constraints keep their names.
 
 Remove dependencies in other schemas before dropping a domain's schema.
-Keep functions in `public`. Renaming `public` is unsupported.
+Functions and triggers keep their bindings through a schema rename. Renaming `public` is unsupported.
 Dropping `public` with `CASCADE` clears
 its contents and leaves the schema available. Identifiers cannot contain U+001F.
 
@@ -1139,7 +1140,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger` lists row and statement triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For tables and views, `pg_class.reltype` links to the composite row type in `pg_type`. Its `typarray` identifies the array type. Use names for long-lived references because a rewrite or compaction can change local type numbers. Standalone composite types are unsupported. For enums and domains, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` lists user functions and the functions behind these types. Its list of built-in functions is incomplete. `pg_trigger` lists row and statement triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For tables and views, `pg_class.reltype` links to the composite row type in `pg_type`. Its `typarray` identifies the array type. Use names for long-lived references because a rewrite or compaction can change local type numbers. Standalone composite types are unsupported. For enums and domains, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
