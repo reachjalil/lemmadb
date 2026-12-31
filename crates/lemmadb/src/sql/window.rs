@@ -4,7 +4,7 @@ use super::ast::{Bound, Call, Exclude, Expr, Frame, FrameMode, Name, Window};
 use super::bind::{Aggregate, Binder, ORDERING, Total, Typed, check_compared, no_function};
 use super::eval::{Exp, Op, is_null, is_random, is_true, size};
 use super::run::{Row, Work};
-use super::select::{MOST_COLUMNS, bytes_of};
+use super::select::{FloatSum, MOST_COLUMNS, bytes_of, combine_bits};
 use super::types::interval::Interval;
 use super::types::{Math, NUMERIC, TIME, TIMESTAMP, Type, from_float, numeric, to_float};
 use crate::{Error, Value};
@@ -95,7 +95,25 @@ impl Binder<'_, '_> {
         }
         let aggregate = matches!(
             name,
-            "count" | "sum" | "avg" | "min" | "max" | "bool_and" | "bool_or" | "string_agg" | "array_agg"
+            "count"
+                | "sum"
+                | "avg"
+                | "min"
+                | "max"
+                | "bool_and"
+                | "bool_or"
+                | "every"
+                | "string_agg"
+                | "array_agg"
+                | "bit_and"
+                | "bit_or"
+                | "bit_xor"
+                | "variance"
+                | "var_pop"
+                | "var_samp"
+                | "stddev"
+                | "stddev_pop"
+                | "stddev_samp"
         );
         if !known(name) && !aggregate {
             if super::bind::is_aggregate(name) || !super::bind::is_function(name) {
@@ -459,6 +477,7 @@ impl Function {
         work: &Work,
     ) -> Result<(), Error> {
         let mut running = Running::default();
+        let present = self.present(rows, work)?;
         let (mut first, mut dense, mut tiles) = (0, 0, None);
         while first < rows.len() {
             work.limits.check()?;
@@ -485,9 +504,9 @@ impl Function {
                     What::Percent => Value::Int(from_float(first as f64 / (rows.len() - 1).max(1) as f64)),
                     What::Cumulative => Value::Int(from_float(end as f64 / rows.len() as f64)),
                     What::Tile => self.tile(rows, i, &mut tiles, work)?,
-                    What::Lag | What::Lead => self.neighbor(rows, i, work)?,
+                    What::Lag | What::Lead => self.neighbor(rows, i, present.as_deref(), work)?,
                     What::Aggregate(ref total) => running.value(total, self.filter.as_ref(), rows, frame, work)?,
-                    _ => self.in_frame(rows, i, frame, work)?,
+                    _ => self.in_frame(rows, i, frame, present.as_deref(), work)?,
                 };
                 work.makes(size(&value))?;
                 rows[i].row.push(value);
@@ -495,6 +514,28 @@ impl Function {
             first = end;
         }
         Ok(())
+    }
+
+    /// Index stored values once per partition. Expressions still run only where a fetch needs them.
+    fn present(&self, rows: &[Member], work: &Work) -> Result<Option<Vec<usize>>, Error> {
+        if !self.ignore_nulls {
+            return Ok(None);
+        }
+        let Some(Exp::Column(at)) = self.args.first() else {
+            return Ok(match self.args.first() {
+                Some(Exp::Const(value)) if is_null(&value.0) => Some(Vec::new()),
+                _ => None,
+            });
+        };
+        let mut positions = Vec::new();
+        for (i, member) in rows.iter().enumerate() {
+            work.limits.check()?;
+            if !is_null(&member.row[*at]) {
+                work.makes(size_of::<usize>())?;
+                positions.push(i);
+            }
+        }
+        Ok(Some(positions))
     }
 
     fn non_null(
@@ -517,7 +558,7 @@ impl Function {
         Ok(None)
     }
 
-    fn neighbor(&self, rows: &[Member], i: usize, work: &Work) -> Result<Value, Error> {
+    fn neighbor(&self, rows: &[Member], i: usize, present: Option<&[usize]>, work: &Work) -> Result<Value, Error> {
         let here = &rows[i].row;
         let mut offset = 1;
         if let Some(exp) = self.args.get(1) {
@@ -527,6 +568,16 @@ impl Function {
         let step = if self.what == What::Lag { -offset } else { offset };
         let found = if !self.ignore_nulls || step == 0 {
             rows.get((i as i64 + step) as usize).map(|target| self.args[0].eval(&target.row, work)).transpose()?
+        } else if let Some(positions) = present {
+            let index = if step < 0 {
+                positions.partition_point(|&at| at < i).checked_sub((-step) as usize)
+            } else {
+                positions.partition_point(|&at| at <= i).checked_add((step - 1) as usize)
+            };
+            index
+                .and_then(|index| positions.get(index))
+                .map(|&at| self.args[0].eval(&rows[at].row, work))
+                .transpose()?
         } else if step < 0 {
             self.non_null(rows, (0..i).rev(), (-step) as usize, work)?
         } else {
@@ -538,7 +589,14 @@ impl Function {
         }
     }
 
-    fn in_frame(&self, rows: &[Member], i: usize, frame: Portions, work: &Work) -> Result<Value, Error> {
+    fn in_frame(
+        &self,
+        rows: &[Member],
+        i: usize,
+        frame: Portions,
+        present: Option<&[usize]>,
+        work: &Work,
+    ) -> Result<Value, Error> {
         let n = if self.what == What::Nth {
             let Value::Int(n) = self.args[1].eval(&rows[i].row, work)? else { return Ok(Value::Null) };
             if n <= 0 {
@@ -548,17 +606,22 @@ impl Function {
         } else {
             1
         };
-        let mut indices = frame.into_iter().flatten();
         let last = self.what == What::Last;
-        if self.ignore_nulls {
+        let index = if let Some(positions) = present {
+            let start = |at| positions.partition_point(|&index| index < at);
+            let ranges = frame.map(|part| start(part.start)..start(part.end));
+            nth_in(ranges, n, last).map(|at| positions[at])
+        } else if self.ignore_nulls {
+            let indices = frame.into_iter().flatten();
             let found = if last {
                 self.non_null(rows, indices.rev(), n, work)?
             } else {
                 self.non_null(rows, indices, n, work)?
             };
             return Ok(found.unwrap_or(Value::Null));
-        }
-        let index = if last { indices.next_back() } else { indices.nth(n - 1) };
+        } else {
+            nth_in(frame, n, last)
+        };
         index.map_or(Ok(Value::Null), |index| self.args[0].eval(&rows[index].row, work))
     }
 
@@ -586,6 +649,20 @@ impl Function {
 /// EXCLUDE TIES can leave three pieces: earlier groups, the current row and later groups.
 type Portions = [Range<usize>; 3];
 
+/// Skip whole pieces of an excluded frame, even for a very large N.
+fn nth_in(frame: Portions, mut n: usize, last: bool) -> Option<usize> {
+    if last {
+        return frame.into_iter().rev().find_map(|mut piece| piece.next_back());
+    }
+    for piece in frame {
+        if n <= piece.len() {
+            return Some(piece.start + n - 1);
+        }
+        n -= piece.len();
+    }
+    None
+}
+
 fn portions(span: Range<usize>, peers: Range<usize>, i: usize, exclude: Exclude) -> Portions {
     let omit = match exclude {
         Exclude::NoOthers => return [span, 0..0, 0..0],
@@ -609,6 +686,8 @@ struct Running {
     inputs: Vec<Row>,
     count: u64,
     sum: i128,
+    numbers: numeric::Sum,
+    floats: FloatSum,
 }
 
 impl Running {
@@ -647,7 +726,12 @@ impl Running {
         self.frame = frame;
         let result = match total.what {
             Total::Rows | Total::Count => Value::Int(self.count as i64),
-            Total::Least | Total::Greatest => self.result.as_ref().map_or(Value::Null, copy_value),
+            Total::Least | Total::Greatest | Total::Bits(_) => self.result.as_ref().map_or(Value::Null, copy_value),
+            Total::Sum | Total::Average | Total::Spread(..) if total.kind.is_float() => self.floats.result(total.what),
+            Total::Spread(sample, root) => self.numbers.clone().spread(sample, root)?,
+            Total::Sum | Total::Average if matches!(total.kind, Type::Numeric(_)) => {
+                self.numbers.clone().result(total.what == Total::Average)?
+            }
             Total::Sum | Total::Average if matches!(total.kind, Type::Int2 | Type::Int4 | Type::Int8) => {
                 if self.count == 0 {
                     Value::Null
@@ -675,6 +759,17 @@ impl Running {
         self.count += 1;
         match (total.what, &value) {
             (Total::Count, _) => {}
+            (Total::Bits(math), _) => {
+                let previous = self.result.as_ref().unwrap_or(&Value::Null);
+                self.result = Some(combine_bits(math, total.kind, previous, &value)?);
+            }
+            (Total::Sum | Total::Average | Total::Spread(..), Value::Int(n)) if total.kind.is_float() => {
+                self.floats.add(to_float(*n), total.kind, total.what)?;
+            }
+            (Total::Spread(..), _) => self.numbers.add(total.kind.number(&value), true),
+            (Total::Sum | Total::Average, _) if matches!(total.kind, Type::Numeric(_)) => {
+                self.numbers.add(total.kind.number(&value), false);
+            }
             (Total::Least | Total::Greatest, _) => {
                 let wins = if total.what == Total::Least { 0 } else { 2 };
                 let better = |best: &Value| {

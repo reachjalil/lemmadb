@@ -803,7 +803,7 @@ impl Number {
 }
 
 /// A sum of numbers, and how many they are
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Sum {
     count: u64,
     finite: Number,

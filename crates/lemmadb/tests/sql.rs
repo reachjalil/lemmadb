@@ -5235,3 +5235,48 @@ fn path_ranges_and_methods_keep_their_order_across_restart() {
     let very_wide = format!("SELECT jsonb_path_query_array(to_jsonb(repeat('a',65536)),'{path}')");
     assert!(error(&mut a, &very_wide).starts_with("54000 "));
 }
+
+#[test]
+fn window_totals_survive_savepoints_and_a_reopened_view() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(
+        &mut me,
+        "CREATE TABLE sensors(k int PRIMARY KEY, v int, ok bool);
+       INSERT INTO sensors VALUES (1,1,true),(2,NULL,NULL),(3,5,false),(4,3,true);
+       CREATE VIEW totals AS SELECT k, bit_xor(v) OVER w AS mask, every(ok) OVER w AS good,
+          var_pop(v) OVER w AS spread, stddev_pop(v::float8) OVER w AS dev
+       FROM sensors WINDOW w AS (ORDER BY k ROWS 2 PRECEDING)",
+    );
+    let select = "SELECT k,mask,good,spread::int,dev::int FROM totals ORDER BY k";
+    let expected = "1|1|t|0|0\n2|1|t|0|0\n3|4|f|4|2\n4|6|f|1|1";
+    assert_eq!(rows(&mut me, select), expected);
+    run(&mut me, "BEGIN; SAVEPOINT original; UPDATE sensors SET v=NULL WHERE k=1");
+    assert_eq!(rows(&mut me, "SELECT count(mask) FROM totals"), "2");
+    assert!(error(&mut me, "SELECT bit_xor(v) OVER () FROM (VALUES (B'1'), (B'11')) t(v)").starts_with("22026 "));
+    run(&mut me, "ROLLBACK TO original; COMMIT");
+    assert_eq!(rows(&mut me, select), expected);
+    assert_eq!(rows(&mut reopened(&db).connect(), select), expected);
+    run(&mut me, "VACUUM");
+    let mut again = reopened(&db).connect();
+    assert_eq!(rows(&mut again, select), expected);
+    let statement =
+        again.prepare("SELECT bit_and(v) OVER (ORDER BY k ROWS $1 PRECEDING) FROM sensors ORDER BY k", &[]).unwrap();
+    assert_eq!(table(&again.execute_and_sync(&statement, &[Value::Int(1)]).unwrap()), "1\n1\n5\n1");
+}
+
+#[test]
+fn window_totals_extend_large_partitions_and_skip_long_gaps() {
+    let mut me = Database::memory().connect();
+    run(
+        &mut me,
+        "CREATE TABLE readings(i int, v int);
+       INSERT INTO readings SELECT x, CASE WHEN x IN (1,30000) THEN x END FROM generate_series(1,30000) x",
+    );
+    let sql = "SELECT count(prev),count(follow),count(second),max(total),max(deviation),bool_and(positive)
+       FROM (SELECT lag(v) IGNORE NULLS OVER w AS prev,lead(v) IGNORE NULLS OVER w AS follow,
+           nth_value(v,2) IGNORE NULLS OVER w AS second,bit_or(i) OVER w AS total,
+           var_pop(i::float8) OVER w AS deviation,every(i>0) OVER w AS positive
+           FROM readings WINDOW w AS (ORDER BY i)) q";
+    assert_eq!(rows(&mut me, sql), "29999|29999|1|32767|74999999.91666667|t");
+}

@@ -1,0 +1,236 @@
+CREATE TABLE samples(id int PRIMARY KEY, site text, moment int, v int, bits bit(4));
+INSERT INTO samples VALUES
+ (1,'a',1,NULL,NULL),(2,'a',1,5,B'0110'),(3,'a',2,1,B'1001'),
+ (4,'a',4,2,B'1101'),(5,'a',4,3,B'1010'),(6,'a',5,-1,B'1111'),
+ (7,'a',NULL,2,NULL),(8,'b',1,0,B'0000'),(9,'b',2,NULL,NULL),(10,'c',1,NULL,NULL);
+SELECT id, every(v>0) OVER w, bit_and(v::int2) OVER w, bit_or(v) OVER w, bit_xor(v::int8) OVER w,
+       bit_and(bits) OVER w, bit_or(bits) OVER w, bit_xor(bits) OVER w
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY moment) ORDER BY id;
+ id | every | bit_and | bit_or | bit_xor | bit_and | bit_or | bit_xor 
+----+-------+---------+--------+---------+---------+--------+---------
+  1 | t     |       5 |      5 |       5 | 0110    | 0110   | 0110
+  2 | t     |       5 |      5 |       5 | 0110    | 0110   | 0110
+  3 | t     |       1 |      5 |       4 | 0000    | 1111   | 1111
+  4 | t     |       0 |      7 |       5 | 0000    | 1111   | 1000
+  5 | t     |       0 |      7 |       5 | 0000    | 1111   | 1000
+  6 | f     |       0 |     -1 |      -6 | 0000    | 1111   | 0111
+  7 | f     |       0 |     -1 |      -8 | 0000    | 1111   | 0111
+  8 | f     |       0 |      0 |       0 | 0000    | 0000   | 0000
+  9 | f     |       0 |      0 |       0 | 0000    | 0000   | 0000
+ 10 |       |         |        |         |         |        | 
+(10 rows)
+
+SELECT id, bit_and(v) FILTER (WHERE v>0) OVER w, bit_xor(v) FILTER (WHERE v IS NOT NULL) OVER w,
+       every(v=2) FILTER (WHERE site='a') OVER w, bit_or(bits) OVER w
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY moment GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE GROUP)
+ORDER BY id;
+ id | bit_and | bit_xor | every | bit_or 
+----+---------+---------+-------+--------
+  1 |       1 |       1 | f     | 1001
+  2 |       1 |       1 | f     | 1001
+  3 |       0 |       4 | f     | 1111
+  4 |       1 |      -2 | f     | 1111
+  5 |       1 |      -2 | f     | 1111
+  6 |       2 |       3 | f     | 1111
+  7 |         |      -1 | f     | 1111
+  8 |         |         |       | 
+  9 |         |       0 |       | 0000
+ 10 |         |         |       | 
+(10 rows)
+
+SELECT id, bit_or(bits) OVER (w ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW),
+       bit_and(v) OVER (w ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING),
+       bit_xor(v) OVER (w ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING),
+       every(v>=0) OVER (w ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY id) ORDER BY id;
+ id | bit_or | bit_and | bit_xor | every 
+----+--------+---------+---------+-------
+  1 | 0110   |         |       4 | f
+  2 | 1001   |         |       3 | f
+  3 | 1111   |       5 |       1 | f
+  4 | 1111   |       1 |      -4 | f
+  5 | 1111   |       0 |      -3 | f
+  6 | 1111   |       2 |       2 | f
+  7 | 1111   |       3 |         | t
+  8 |        |         |         | t
+  9 | 0000   |       0 |         | 
+ 10 |        |         |         | 
+(10 rows)
+
+SELECT id, bit_and(bits) OVER w, bit_or(v) OVER w, bit_xor(v) OVER w, every(v>1) OVER w
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY moment DESC NULLS LAST RANGE 1 PRECEDING EXCLUDE TIES)
+ORDER BY id;
+ id | bit_and | bit_or | bit_xor | every 
+----+---------+--------+---------+-------
+  1 | 1001    |      1 |       1 | f
+  2 | 0000    |      5 |       4 | f
+  3 | 1001    |      1 |       1 | f
+  4 | 1101    |     -1 |      -3 | f
+  5 | 1010    |     -1 |      -4 | f
+  6 | 1111    |     -1 |      -1 | f
+  7 |         |      2 |       2 | t
+  8 | 0000    |      0 |       0 | f
+  9 |         |        |         | 
+ 10 |         |        |         | 
+(10 rows)
+
+SELECT id, variance(v) OVER w, var_samp(v) OVER w, var_pop(v) OVER w,
+       stddev(v) OVER w, stddev_samp(v) OVER w, stddev_pop(v) OVER w
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY moment) ORDER BY id;
+ id |      variance      |      var_samp      |      var_pop       |       stddev       |    stddev_samp     |     stddev_pop     
+----+--------------------+--------------------+--------------------+--------------------+--------------------+--------------------
+  1 |                    |                    |                  0 |                    |                    |                  0
+  2 |                    |                    |                  0 |                    |                    |                  0
+  3 | 8.0000000000000000 | 8.0000000000000000 | 4.0000000000000000 | 2.8284271247461901 | 2.8284271247461901 | 2.0000000000000000
+  4 | 2.9166666666666667 | 2.9166666666666667 | 2.1875000000000000 | 1.7078251276599331 | 1.7078251276599331 | 1.4790199457749040
+  5 | 2.9166666666666667 | 2.9166666666666667 | 2.1875000000000000 | 1.7078251276599331 | 1.7078251276599331 | 1.4790199457749040
+  6 | 5.0000000000000000 | 5.0000000000000000 | 4.0000000000000000 | 2.2360679774997897 | 2.2360679774997897 | 2.0000000000000000
+  7 | 4.0000000000000000 | 4.0000000000000000 | 3.3333333333333333 | 2.0000000000000000 | 2.0000000000000000 | 1.8257418583505537
+  8 |                    |                    |                  0 |                    |                    |                  0
+  9 |                    |                    |                  0 |                    |                    |                  0
+ 10 |                    |                    |                    |                    |                    |                   
+(10 rows)
+
+SELECT id, variance(v::int8) FILTER (WHERE v>0) OVER w,
+       var_samp(v::numeric(8,2)) OVER w, stddev_pop(v::int2) OVER w
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY moment GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY id;
+ id |        variance        |        var_samp        |       stddev_pop       
+----+------------------------+------------------------+------------------------
+  1 |     8.0000000000000000 |     8.0000000000000000 |     2.0000000000000000
+  2 |                        |                        |                      0
+  3 |     2.3333333333333333 |     2.3333333333333333 |     1.2472191289246471
+  4 |     2.0000000000000000 |     4.0000000000000000 |     1.6329931618554521
+  5 | 0.50000000000000000000 |     2.3333333333333333 |     1.2472191289246471
+  6 | 0.33333333333333333333 | 0.33333333333333333333 | 0.47140452079103168293
+  7 |                        |                        |                      0
+  8 |                        |                        |                       
+  9 |                        |                        |                      0
+ 10 |                        |                        |                       
+(10 rows)
+
+SELECT id, var_pop(v::float8) OVER w, var_samp(v::real) OVER w, stddev_pop(v::float8) OVER w,
+       stddev(v::real) OVER w, every(v IS NOT NULL) OVER w
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) ORDER BY id;
+ id |      var_pop      |      var_samp      |    stddev_pop     |       stddev       | every 
+----+-------------------+--------------------+-------------------+--------------------+-------
+  1 |                 0 |                    |                 0 |                    | f
+  2 |                 4 |                  8 |                 2 | 2.8284271247461903 | f
+  3 | 2.888888888888889 |  4.333333333333333 | 1.699673171197595 | 2.0816659994661326 | f
+  4 |            2.1875 | 2.9166666666666665 | 1.479019945774904 |  1.707825127659933 | t
+  5 |            2.1875 | 2.9166666666666665 | 1.479019945774904 |  1.707825127659933 | t
+  6 |              2.25 |                  3 |               1.5 | 1.7320508075688772 | t
+  7 | 2.888888888888889 |  4.333333333333333 | 1.699673171197595 | 2.0816659994661326 | t
+  8 |                 0 |                    |                 0 |                    | f
+  9 |                 0 |                    |                 0 |                    | f
+ 10 |                   |                    |                   |                    | f
+(10 rows)
+
+SELECT id, var_pop(v) OVER w, stddev_samp(v) OVER w, bit_xor(v) OVER w
+FROM samples WINDOW w AS (PARTITION BY site ORDER BY moment RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES)
+ORDER BY id;
+ id |      var_pop       |    stddev_samp     | bit_xor 
+----+--------------------+--------------------+---------
+  1 | 1.8400000000000000 | 1.5165750888103101 |      -3
+  2 | 3.3333333333333333 | 2.0000000000000000 |      -8
+  3 | 3.3333333333333333 | 2.0000000000000000 |      -8
+  4 | 3.7600000000000000 | 2.1679483388678799 |      -5
+  5 | 4.0000000000000000 | 2.2360679774997897 |      -6
+  6 | 3.3333333333333333 | 2.0000000000000000 |      -8
+  7 | 3.3333333333333333 | 2.0000000000000000 |      -8
+  8 |                  0 |                    |       0
+  9 |                  0 |                    |       0
+ 10 |                    |                    |        
+(10 rows)
+
+SELECT site, var_pop(sum(v)) OVER (ORDER BY site), every(count(*)>1) OVER (),
+       bit_or(max(v)) OVER (ORDER BY site) FROM samples GROUP BY site ORDER BY site;
+ site |       var_pop       | every | bit_or 
+------+---------------------+-------+--------
+ a    |                   0 | f     |      5
+ b    | 36.0000000000000000 | f     |      5
+ c    | 36.0000000000000000 | f     |      5
+(3 rows)
+
+SELECT id, var_pop(12/v) FILTER (WHERE v<>0) OVER w, bit_and(12/v) FILTER (WHERE v<>0) OVER w
+FROM samples WINDOW w AS (ORDER BY id) ORDER BY id;
+ id |       var_pop       | bit_and 
+----+---------------------+---------
+  1 |                     |        
+  2 |                   0 |       2
+  3 | 25.0000000000000000 |       0
+  4 | 16.8888888888888889 |       0
+  5 | 14.0000000000000000 |       0
+  6 | 63.0400000000000000 |       0
+  7 | 54.3333333333333333 |       0
+  8 | 54.3333333333333333 |       0
+  9 | 54.3333333333333333 |       0
+ 10 | 54.3333333333333333 |       0
+(10 rows)
+
+SELECT pg_typeof(bit_xor(1::smallint) OVER ()),pg_typeof(bit_or(1::bigint) OVER ()),
+       pg_typeof(bit_and(B'1') OVER ()),pg_typeof(every(true) OVER ()),
+       pg_typeof(variance(1) OVER ()),pg_typeof(stddev(1::real) OVER ());
+ pg_typeof | pg_typeof | pg_typeof | pg_typeof | pg_typeof |    pg_typeof     
+-----------+-----------+-----------+-----------+-----------+------------------
+ smallint  | bigint    | bit       | boolean   | numeric   | double precision
+(1 row)
+
+SELECT i, var_pop(v) OVER w, var_samp(v) OVER w, stddev_pop(v) OVER w
+FROM (VALUES(1,1.10::numeric),(2,2.2),(3,3.300),(4,'NaN'),(5,'Infinity')) q(i,v)
+WINDOW w AS (ORDER BY i) ORDER BY i;
+ i |        var_pop         |        var_samp        |       stddev_pop       
+---+------------------------+------------------------+------------------------
+ 1 |                      0 |                        |                      0
+ 2 | 0.30250000000000000000 | 0.60500000000000000000 | 0.55000000000000000000
+ 3 | 0.80666666666666666667 |     1.2100000000000000 | 0.89814623902049863601
+ 4 |                    NaN |                    NaN |                    NaN
+ 5 |                    NaN |                    NaN |                    NaN
+(5 rows)
+
+SELECT i, var_pop(v) OVER w, var_samp(v) OVER w, stddev_samp(v) OVER w
+FROM (VALUES (1,'Infinity'::float8),(2,1),(3,'-Infinity'),(4,'NaN')) q(i,v)
+WINDOW w AS (ORDER BY i) ORDER BY i;
+ i | var_pop | var_samp | stddev_samp 
+---+---------+----------+-------------
+ 1 |     NaN |          |            
+ 2 |     NaN |      NaN |         NaN
+ 3 |     NaN |      NaN |         NaN
+ 4 |     NaN |      NaN |         NaN
+(4 rows)
+
+SELECT bit_and(v) OVER () FROM (VALUES (B'11'),(B'00' || B'1')) s(v);
+ERROR:  22026: cannot AND bit strings of different sizes
+SELECT bit_or('x'::text) OVER ();
+ERROR:  42883: function bit_or(text) does not exist
+LINE 1: SELECT bit_or('x'::text) OVER ();
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT every(1) OVER ();
+ERROR:  42883: function every(integer) does not exist
+LINE 1: SELECT every(1) OVER ();
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT stddev('x'::text) OVER ();
+ERROR:  42883: function stddev(text) does not exist
+LINE 1: SELECT stddev('x'::text) OVER ();
+               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT variance(DISTINCT v) OVER () FROM samples;
+ERROR:  0A000: DISTINCT is not implemented for window functions
+LINE 1: SELECT variance(DISTINCT v) OVER () FROM samples;
+               ^
+SELECT bit_xor(v ORDER BY id) OVER () FROM samples;
+ERROR:  0A000: aggregate ORDER BY is not implemented for window functions
+LINE 1: SELECT bit_xor(v ORDER BY id) OVER () FROM samples;
+               ^
+SELECT var_pop(v) IGNORE NULLS OVER () FROM samples;
+ERROR:  42809: aggregate functions do not accept RESPECT/IGNORE NULLS
+LINE 1: SELECT var_pop(v) IGNORE NULLS OVER () FROM samples;
+               ^
+SELECT variance(v) OVER () FROM (VALUES(1e300::float8),(2e300::float8)) s(v);
+ERROR:  22003: value out of range: overflow
+DROP TABLE samples;

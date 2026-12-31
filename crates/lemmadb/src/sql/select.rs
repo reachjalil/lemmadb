@@ -1959,6 +1959,15 @@ fn total(aggregate: &Aggregate, rows: &mut Vec<Row>, first: usize, limits: &Limi
     summarize(aggregate, rows, first, limits)
 }
 
+/// Merge a non-null argument into a bitwise aggregate, including the first value.
+pub(super) fn combine_bits(math: Math, kind: Type, all: &Value, next: &Value) -> Result<Value, Error> {
+    match (all, next) {
+        (Value::Text(all), Value::Text(next)) => super::types::bits::combine(math, all, next),
+        (Value::Int(all), Value::Int(next)) => on_integers(math, kind, *all, *next),
+        _ => Ok(copy_value(next)),
+    }
+}
+
 pub(super) fn summarize(aggregate: &Aggregate, rows: &[Row], first: usize, limits: &Limits) -> Result<Value, Error> {
     let known = || rows.iter().filter(|row| !is_null(&row[first]));
     Ok(match aggregate.what {
@@ -1987,11 +1996,7 @@ pub(super) fn summarize(aggregate: &Aggregate, rows: &[Row], first: usize, limit
         Total::Bits(math) => {
             let mut all = Value::Null;
             for row in known() {
-                all = match (&all, &row[first]) {
-                    (Value::Text(all), Value::Text(next)) => super::types::bits::combine(math, all, next)?,
-                    (Value::Int(all), Value::Int(next)) => on_integers(math, aggregate.kind, *all, *next)?,
-                    (_, next) => copy_value(next),
-                };
+                all = combine_bits(math, aggregate.kind, &all, &row[first])?;
             }
             all
         }
@@ -2104,35 +2109,53 @@ fn sum_of_integers(rows: &[Row], column: usize, kind: Type, what: Total) -> Resu
 ///
 /// Also for a mean, PostgreSQL adds up the squares of the distances from it. They can leave the range long before the
 /// sum does, and then it has no mean.
-fn sum_of(numbers: impl Iterator<Item = f64>, kind: Type, what: Total) -> Result<Value, Error> {
-    let (mut count, mut sum, mut squares) = (0.0, 0.0, 0.0);
-    for next in numbers {
-        let before: f64 = sum;
-        count += 1.0;
+#[derive(Default)]
+pub(super) struct FloatSum {
+    count: f64,
+    sum: f64,
+    squares: f64,
+}
+
+impl FloatSum {
+    pub fn add(&mut self, next: f64, kind: Type, what: Total) -> Result<(), Error> {
+        let before = self.sum;
+        self.count += 1.0;
         // The sum of reals is a real at each step.
-        sum = if kind == Type::Float4 { f64::from((sum + next) as f32) } else { sum + next };
-        if what != Total::Sum && count > 1.0 {
-            let distance: f64 = next * count - sum;
-            squares += distance * distance / (count * (count - 1.0));
+        self.sum = if kind == Type::Float4 { f64::from((before + next) as f32) } else { before + next };
+        if what != Total::Sum && self.count > 1.0 {
+            let distance = next * self.count - self.sum;
+            self.squares += distance * distance / (self.count * (self.count - 1.0));
         } else if !next.is_finite() {
-            squares = f64::NAN;
+            self.squares = f64::NAN;
         }
-        if sum.is_infinite() || squares.is_infinite() {
+        if self.sum.is_infinite() || self.squares.is_infinite() {
             if !before.is_infinite() && !next.is_infinite() {
                 return Err(Error::new("22003", "value out of range: overflow"));
             }
-            squares = f64::NAN;
+            self.squares = f64::NAN;
         }
+        Ok(())
     }
-    let others = if let Total::Spread(true, _) = what { count - 1.0 } else { count };
-    let result = match what {
-        _ if others <= 0.0 => return Ok(Value::Null),
-        Total::Spread(_, true) => (squares / others).sqrt(),
-        Total::Spread(..) => squares / others,
-        Total::Average => sum / count,
-        _ => sum,
-    };
-    Ok(float(result))
+
+    pub fn result(&self, what: Total) -> Value {
+        let others = if let Total::Spread(true, _) = what { self.count - 1.0 } else { self.count };
+        let result = match what {
+            _ if others <= 0.0 => return Value::Null,
+            Total::Spread(_, true) => (self.squares / others).sqrt(),
+            Total::Spread(..) => self.squares / others,
+            Total::Average => self.sum / self.count,
+            _ => self.sum,
+        };
+        float(result)
+    }
+}
+
+fn sum_of(numbers: impl Iterator<Item = f64>, kind: Type, what: Total) -> Result<Value, Error> {
+    let mut sum = FloatSum::default();
+    for next in numbers {
+        sum.add(next, kind, what)?;
+    }
+    Ok(sum.result(what))
 }
 
 /// A number of rows, or `None` for all of them

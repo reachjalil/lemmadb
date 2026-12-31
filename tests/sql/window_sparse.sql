@@ -1,0 +1,27 @@
+CREATE TABLE sparse(pos int PRIMARY KEY, area int, k int, v int);
+INSERT INTO sparse VALUES
+(1,1,1,NULL),(2,1,1,4),(3,1,1,NULL),(4,1,2,8),(5,1,3,NULL),(6,1,3,6),(7,1,4,7),
+(8,1,4,NULL),(9,2,3,NULL),(10,2,3,5),(11,3,1,NULL);
+SELECT pos,lag(v,2,-7) IGNORE NULLS OVER w,lead(v,2,-9) IGNORE NULLS OVER w,
+       lag(v,-2,-7) IGNORE NULLS OVER w,lead(v,0,-9) IGNORE NULLS OVER w,
+       nth_value(v,2) IGNORE NULLS OVER w,first_value(v) IGNORE NULLS OVER w,last_value(v) IGNORE NULLS OVER w
+FROM sparse WINDOW w AS (PARTITION BY area ORDER BY pos ROWS BETWEEN 4 PRECEDING AND 4 FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY pos;
+SELECT pos, first_value(v) IGNORE NULLS OVER w, last_value(v) IGNORE NULLS OVER w,
+       nth_value(v,2) IGNORE NULLS OVER w, nth_value(v,3) IGNORE NULLS OVER w
+FROM sparse WINDOW w AS (PARTITION BY area ORDER BY k GROUPS BETWEEN 1 PRECEDING AND 2 FOLLOWING EXCLUDE TIES)
+ORDER BY pos;
+SELECT pos, first_value(v) IGNORE NULLS OVER w, last_value(v) IGNORE NULLS OVER w,
+       nth_value(v,2) IGNORE NULLS OVER w, nth_value(v,k) IGNORE NULLS OVER w
+FROM sparse WINDOW w AS (PARTITION BY area ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP)
+ORDER BY pos;
+SELECT pos, lag(v,k,-1) IGNORE NULLS OVER w, lead(v,1-k,-1) IGNORE NULLS OVER w,
+       ntile(3) OVER w, percent_rank() OVER w, cume_dist() OVER w
+FROM sparse WINDOW w AS (PARTITION BY area ORDER BY pos DESC) ORDER BY pos;
+SELECT pos, lag(v) IGNORE NULLS OVER (ORDER BY pos ROWS -1 PRECEDING) FROM sparse;
+SELECT pos, lead(v) IGNORE NULLS OVER (ORDER BY pos ROWS NULL PRECEDING) FROM sparse;
+SELECT lag('a') OVER (), lead(NULL) OVER ();
+SELECT first_value(NULL) OVER ();
+SELECT nth_value(NULL,1) OVER ();
+SELECT lag(v,2147483647,-1) IGNORE NULLS OVER (ORDER BY pos) FROM sparse;
+DROP TABLE sparse;
