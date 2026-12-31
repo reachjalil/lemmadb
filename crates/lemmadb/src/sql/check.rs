@@ -4,7 +4,8 @@
 //! thing and the engine does another. All that `sql` does rests on the two being the same, so such a log is refused.
 
 use super::catalog::{
-    COUNTERS, DECIMAL_INDEX, DECIMAL_UNIQUE, SCHEMA, SCHEMA_NAME, Table, is_index, misfit, number_at, rows_of, text_at,
+    COUNTERS, DECIMAL_INDEX, DECIMAL_UNIQUE, EXPRESSION_INDEX, SCHEMA, SCHEMA_NAME, Table, is_index, misfit, number_at,
+    rows_of, text_at,
 };
 use super::run::Row;
 use crate::log::BEFORE_COMMIT;
@@ -188,6 +189,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 | "index"
                 | DECIMAL_INDEX
                 | DECIMAL_UNIQUE
+                | EXPRESSION_INDEX
                 | "before-row"
                 | "domain-column"
                 | "partition-index"

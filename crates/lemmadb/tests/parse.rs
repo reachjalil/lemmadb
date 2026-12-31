@@ -386,6 +386,8 @@ CREATE INDEX ON t (a)
 CREATE INDEX i ON t (a DESC)
 CREATE INDEX i ON t (a) INCLUDE (b)
 CREATE INDEX i ON t (lower(a))
+CREATE UNIQUE INDEX i ON t (upper(a) DESC)
+INSERT INTO t VALUES (1) ON CONFLICT (lower(a)) DO NOTHING
 CREATE TEMP TABLE n (a integer)
 CREATE TABLE history (day integer) PARTITION BY RANGE (day)
 CREATE TABLE earlier PARTITION OF history FOR VALUES FROM (-10) TO (0)
@@ -590,7 +592,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE TABLE t (a timetz(3))", 18, "the type timetz"),
         ("CREATE TABLE t (a time(3) with time zone)", 26, "a time with a time zone"),
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
-        ("CREATE INDEX i ON t (upper(a))", 21, "an index on an expression"),
+        ("CREATE INDEX i ON t (abs(a))", 21, "an index on an expression"),
         ("CREATE INDEX i ON t (a) WHERE a IS NULL OR b", 40, "OR"),
         ("SELECT count(a.b.*)", 17, "a row as a value"),
     ];
@@ -1103,9 +1105,10 @@ impl Random {
         let conflict = self.maybe(|random| {
             let update = random.maybe(|random| (random.some(1, Random::assign), random.maybe(|random| random.expr(2))));
             if random.flag() {
-                Conflict { predicate: vec![], constraint: Some(random.name()), columns: vec![], update }
+                Conflict { function: None, predicate: vec![], constraint: Some(random.name()), columns: vec![], update }
             } else {
                 Conflict {
+                    function: None,
                     predicate: vec![],
                     constraint: None,
                     columns: random.some(usize::from(update.is_some()), Random::name),

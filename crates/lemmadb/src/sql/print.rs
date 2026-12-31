@@ -655,7 +655,7 @@ impl Display for CreateIndex {
         write!(out, "ON {}", self.table)?;
         match &self.key {
             IndexKey::Direct | IndexKey::Filter(_) => write!(out, " ({})", list(&keys))?,
-            IndexKey::Lower => write!(out, " (lower({}))", self.columns[0])?,
+            IndexKey::Expression(function) => write!(out, " ({}({}){direction})", function.name(), self.columns[0])?,
             IndexKey::Hash => write!(out, " USING hash ({})", self.columns[0])?,
             IndexKey::Partial(column, op, n) => {
                 write!(out, " ({}) WHERE {column} {} {n}", self.columns[0], op.written().0)?
@@ -693,7 +693,12 @@ impl Display for Insert {
             Rows::Values(rows) => write!(out, " {}", values(rows, value_or_default))?,
         }
         if let Some(conflict) = &self.conflict {
-            write!(out, " ON CONFLICT{}{}", clause("ON CONSTRAINT", &conflict.constraint), tuple(&conflict.columns))?;
+            write!(out, " ON CONFLICT{}", clause("ON CONSTRAINT", &conflict.constraint))?;
+            if let Some(function) = conflict.function {
+                write!(out, " ({}({}))", function.name(), conflict.columns[0])?;
+            } else {
+                out.write_str(&tuple(&conflict.columns))?;
+            }
             if !conflict.predicate.is_empty() {
                 write!(out, " WHERE {}", index_predicate(&conflict.predicate, false))?;
             }

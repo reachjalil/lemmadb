@@ -3601,6 +3601,37 @@ fn partial_indexes_recheck_the_exact_comparison_after_recovery() {
 }
 
 #[test]
+fn unique_expression_keys_wait_for_writers_and_survive_recovery() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE tags (label text, n int)");
+    run(&mut a, "CREATE UNIQUE INDEX folded ON tags (lower(label))");
+    run(&mut a, "CREATE INDEX capitals ON tags (upper(label) DESC)");
+    run(&mut a, "BEGIN; INSERT INTO tags VALUES ('Tea',1)");
+    let add = "INSERT INTO tags VALUES ('TEA',2) ON CONFLICT (lower(label)) DO UPDATE SET n=excluded.n";
+    assert_eq!(waits(&mut b, add, || drop(run(&mut a, "COMMIT"))), Ok("INSERT 0 1".into()));
+    run(&mut a, "BEGIN; UPDATE tags SET label='Mint'; ROLLBACK");
+    let check = |c: &mut Connection| {
+        for (filter, index) in [("lower(label)='tea'", "folded"), ("upper(label)='TEA'", "capitals")] {
+            let query = format!("SELECT * FROM tags WHERE {filter}");
+            let plan = rows(c, &format!("EXPLAIN {query}"));
+            assert!(plan.contains(&format!("Index Scan using {index} ")), "{plan}");
+            assert_eq!(rows(c, &query), "Tea|2");
+        }
+        assert_eq!(rows(c, "SELECT * FROM tags WHERE label='Tea'"), "Tea|2");
+        assert_eq!(rows(c, "SELECT * FROM tags WHERE label='tea'"), "");
+        assert!(error(c, "INSERT INTO tags VALUES ('teA',3)").starts_with("23505 "));
+    };
+    check(&mut a);
+    run(&mut a, "VACUUM");
+    let again = reopened(&db);
+    let mut c = again.connect();
+    check(&mut c);
+    run(&mut c, "DROP INDEX folded; INSERT INTO tags VALUES ('tea',3)");
+    assert_eq!(rows(&mut c, "SELECT n FROM tags WHERE upper(label)='TEA' ORDER BY n"), "2\n3");
+}
+
+#[test]
 fn computed_index_scans_follow_snapshots_and_rebuilds() {
     let db = fresh();
     let mut a = db.connect();

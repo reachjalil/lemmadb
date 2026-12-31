@@ -251,7 +251,12 @@ fn describe(table: &CreateTable, indexes: &[CreateIndex]) -> String {
     for index in indexes {
         let unique = if index.unique { "UNIQUE, " } else { "" };
         let name = index.name.as_ref().map_or(&index.table.text, |name| &name.text);
-        found.push((true, name, format!("{unique}btree ({})", names(&index.columns))));
+        let keys = names(&index.columns);
+        let keys = match index.key.function() {
+            Some(function) => format!("{}({keys})", function.name()),
+            None => keys,
+        };
+        found.push((true, name, format!("{unique}btree ({keys})")));
     }
     let mut checks: Vec<_> =
         table.checks.iter().map(|check| (true, &check.name.text, format!("CHECK ({})", check.expr))).collect();

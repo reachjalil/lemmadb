@@ -1547,6 +1547,30 @@ impl Parser<'_> {
         Ok((table, self.take_name(Class::Reserved)?))
     }
 
+    /// Both CREATE INDEX and ON CONFLICT let a function call omit its outer parentheses.
+    fn index_expression(&mut self) -> Parsed<Option<(IndexFunction, Name)>> {
+        let wrapped = self.is("( lower (|( upper (") && self.eat("(");
+        if !wrapped && !self.is("lower (|upper (") {
+            return Ok(None);
+        }
+        let at = self.at();
+        let function = if self.eat("lower (") {
+            IndexFunction::Lower(at)
+        } else {
+            self.expect("upper (")?;
+            IndexFunction::Upper(at)
+        };
+        if !self.is_name(Class::Name) || !self.is_sign(1, ")") {
+            return self.refuse("an index function on anything but a column");
+        }
+        let column = self.name()?;
+        self.expect(")")?;
+        if wrapped && !self.eat(")") {
+            return self.refuse("an index expression around a function");
+        }
+        Ok(Some((function, column)))
+    }
+
     fn create_index(&mut self, unique: bool) -> Parsed<CreateIndex> {
         let if_not_exists = self.eat("if not exists");
         let name = if self.is("on") && !if_not_exists { None } else { Some(self.name()?) };
@@ -1561,16 +1585,17 @@ impl Parser<'_> {
         }
         let mut direction = None;
         let columns = self.tuple(|parser| {
-            if key == IndexKey::Direct && parser.eat("lower (") {
-                let name = parser.name()?;
-                parser.expect(")")?;
-                key = IndexKey::Lower;
-                return Ok(name);
-            }
-            if parser.is("(") || parser.is_sign(1, "(") {
-                return parser.refuse("an index on an expression");
-            }
-            let name = parser.name()?;
+            let name = if key == IndexKey::Direct
+                && let Some((function, name)) = parser.index_expression()?
+            {
+                key = IndexKey::Expression(function);
+                name
+            } else {
+                if parser.is("(") || parser.is_sign(1, "(") {
+                    return parser.refuse("an index on an expression");
+                }
+                parser.name()?
+            };
             if key == IndexKey::Hash && parser.is("asc|desc|nulls") {
                 return parser.refuse("ordering on a hash index");
             }
@@ -1612,8 +1637,8 @@ impl Parser<'_> {
             };
         }
         self.without("where")?;
-        if matches!(key, IndexKey::Hash | IndexKey::Lower)
-            && (unique || columns.len() != 1 || !include.is_empty() || direction == Some(true))
+        if (key == IndexKey::Hash && unique)
+            || (matches!(key, IndexKey::Hash | IndexKey::Expression(_)) && (columns.len() != 1 || !include.is_empty()))
         {
             return self.refuse("additional options on a computed index");
         }
@@ -2968,13 +2993,26 @@ impl Parser<'_> {
         self.expect("on conflict")?;
         let constraint = if self.eat("on constraint") { Some(self.name()?) } else { None };
         let list = self.at();
-        let mut columns = if constraint.is_none() && self.is("(") { self.tuple(Self::key_column)? } else { Vec::new() };
-        // PostgreSQL points at the list for a name in it that it doesn't know.
-        columns.iter_mut().for_each(|name| name.at = list);
+        let mut function = None;
+        let columns = if constraint.is_none() && self.is("(") {
+            self.tuple(|parser| {
+                if let Some((call, column)) = parser.index_expression()? {
+                    function = Some(call);
+                    return Ok(column);
+                }
+                // PostgreSQL points at the list for a bare column it doesn't know.
+                Ok(Name { at: list, ..parser.key_column()? })
+            })?
+        } else {
+            Vec::new()
+        };
+        if function.is_some() && columns.len() != 1 {
+            return self.refuse("several keys with an expression in ON CONFLICT");
+        }
         let predicate = if !columns.is_empty() && self.eat("where") { self.index_tests()? } else { Vec::new() };
         self.expect("do")?;
         if self.eat("nothing") {
-            return Ok(Conflict { predicate, constraint, columns, update: None });
+            return Ok(Conflict { function, predicate, constraint, columns, update: None });
         }
         self.expect("update set")?;
         if columns.is_empty() && constraint.is_none() {
@@ -2982,7 +3020,7 @@ impl Parser<'_> {
             return stop(Error::new("42601", message).hint("For example, ON CONFLICT (column_name).").at(at));
         }
         let set = self.assignments()?;
-        Ok(Conflict { predicate, constraint, columns, update: Some((set, self.optional("where")?)) })
+        Ok(Conflict { function, predicate, constraint, columns, update: Some((set, self.optional("where")?)) })
     }
 
     /// A column in the list behind ON CONFLICT

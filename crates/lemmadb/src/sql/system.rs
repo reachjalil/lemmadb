@@ -1046,11 +1046,15 @@ impl Listed {
             }
             vec![
                 int(part.number),
-                text(if part.what == What::Index && table.indexes[part.at].key == IndexKey::Lower {
-                    "lower"
-                } else {
-                    &column.name.text
-                }),
+                text(
+                    if part.what == What::Index
+                        && let Some(function) = table.indexes[part.at].key.function()
+                    {
+                        function.name()
+                    } else {
+                        &column.name.text
+                    },
+                ),
                 int(oid),
                 int(length),
                 Value::Int(place),
@@ -1072,7 +1076,7 @@ impl Listed {
     fn index(&self, part: &Part) -> Row {
         let index = &self.table.indexes[part.at];
         let method = if index.key == IndexKey::Hash { 405 } else { 403 };
-        let lower = index.key == IndexKey::Lower;
+        let expression = index.key.function().is_some();
         let count = index.columns.len();
         let keys = &index.columns[..count - index.included];
         let kinds = || keys.iter().map(|at| self.table.columns[*at].kind);
@@ -1085,11 +1089,11 @@ impl Listed {
             Value::Flag(index.nulls_equal),
             Value::Flag(index.primary),
             Value::Flag(index.exclusion),
-            vector(if lower { vec![int(0)] } else { numbers(&index.columns) }),
+            vector(if expression { vec![int(0)] } else { numbers(&index.columns) }),
             vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
             vector(kinds().map(|kind| class(kind, method)).collect()),
             vector(keys.iter().map(|_| int(if index.descending { 3 } else { 0 })).collect()),
-            if lower { text(&self.key_text(part, keys[0])) } else { Value::Null },
+            if expression { text(&self.key_text(part, keys[0])) } else { Value::Null },
             self.index_filter(part).map_or(Value::Null, |filter| text(&filter)),
         ]
     }
@@ -1191,7 +1195,7 @@ impl Listed {
     fn key_text(&self, part: &Part, at: usize) -> String {
         let column = self.names(&[at]);
         match self.table.indexes[part.at].key {
-            IndexKey::Lower => format!("lower({column})"),
+            IndexKey::Expression(function) => format!("{}({column})", function.name()),
             _ => column,
         }
     }

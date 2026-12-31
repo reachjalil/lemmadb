@@ -16,7 +16,7 @@ use super::compact;
 use super::eval::{Exp, Op, internal, is_null};
 use super::lex::{LONGEST, clip};
 use super::parse::SCHEMAS;
-use super::run::{GONE, Row, Work, column_of, failure, is_catalog, key_text, size_in_log, sort, source};
+use super::run::{GONE, Row, Work, column_of, failure, is_catalog, size_in_log, sort, source};
 use super::select::Query;
 use super::sequence::{check_counts, not_for, not_sequence};
 use super::types::{Style, Type};
@@ -108,7 +108,7 @@ fn check_unique<'i>(
     for index in indexes.into_iter().filter(|index| index.unique) {
         if let Some(row) = twice(table, rows, index) {
             if index.exclusion {
-                let shown = key_text(table, &index.columns, row, style);
+                let shown = index.detail(table, row, style);
                 return Err(Error::new(
                     "23P01",
                     format!("could not create exclusion constraint \"{}\"", super::schema::bare(&index.name)),
@@ -118,7 +118,7 @@ fn check_unique<'i>(
             }
             let message = format!("could not create unique index \"{}\"", super::schema::bare(&index.name));
             return Err(Error::new("23505", message)
-                .detail(format!("Key {} is duplicated.", key_text(table, &index.columns, row, style)))
+                .detail(format!("Key {} is duplicated.", index.detail(table, row, style)))
                 .constraint(&table.name, &index.name));
         }
     }
@@ -1053,6 +1053,9 @@ impl Work<'_> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
+        if let Some(function) = create.key.function() {
+            function.check(old.columns[columns[0]].kind)?;
+        }
         let decimals = matches!(create.key, IndexKey::Direct | IndexKey::Filter(_));
         check_scales(&old, &columns, decimals, Some(create.columns[0].at))?;
         let index_name =
@@ -1064,14 +1067,15 @@ impl Work<'_> {
                 return self.tagged("CREATE INDEX");
             }
             Some(name) => return Err(exists(&name.text)),
-            None if create.key == IndexKey::Lower => {
-                free_name(&old.name, "lower", "idx", |name| self.is_taken(&old, name))
+            None => {
+                let part =
+                    create.key.function().map_or_else(|| joined(&old, &columns), |function| function.name().into());
+                free_name(&old.name, &part, "idx", |name| self.is_taken(&old, name))
             }
-            None => free_name(&old.name, &joined(&old, &columns), "idx", |name| self.is_taken(&old, name)),
         };
         let key = match &create.key {
             IndexKey::Direct => IndexKey::Direct,
-            IndexKey::Lower => IndexKey::Lower,
+            IndexKey::Expression(function) => IndexKey::Expression(*function),
             IndexKey::Hash => IndexKey::Hash,
             IndexKey::Filter(tests) => IndexKey::Filter(old.index_tests(tests)?),
             IndexKey::Partial(column, op, n) => {
@@ -1364,6 +1368,10 @@ impl Work<'_> {
             Some(index) if index.is_key => is_taken(),
             Some(index) if !index.unique => Error::new("42809", format!("\"{name}\" is not a unique index"))
                 .detail("Cannot create a primary key or unique constraint using such an index."),
+            Some(index) if index.key.function().is_some() => {
+                Error::new("42809", format!("index \"{name}\" contains expressions"))
+                    .detail("Cannot create a primary key or unique constraint using such an index.")
+            }
             Some(_) => return Ok(place.unwrap_or_default()),
             None => match row_named(self.turn.db(), self.transaction.xid, name) {
                 Some((_, row)) if text_at(&row, 4).is_empty() => is_taken(),

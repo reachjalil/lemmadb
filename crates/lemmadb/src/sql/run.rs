@@ -421,9 +421,18 @@ pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -
     format!("({})=({})", names.join(", "), values.join(", "))
 }
 
+impl Index {
+    pub(super) fn detail(&self, table: &Table, row: &[Value], style: Style) -> String {
+        let Some(function) = self.key.function() else { return key_text(table, &self.columns, row, style) };
+        let name = quoted_name(&table.columns[self.columns[0]].name.text);
+        let value = Type::Text.print_in(&table.parts_of(self, row)[0], style).unwrap_or("null".into());
+        format!("({}({name}))=({value})", function.name())
+    }
+}
+
 fn duplicate(table: &Table, index: &Index, row: &[Value], style: Style) -> Error {
     if index.exclusion {
-        let shown = key_text(table, &index.columns, row, style);
+        let shown = index.detail(table, row, style);
         return Error::new(
             "23P01",
             format!("conflicting key value violates exclusion constraint \"{}\"", super::schema::bare(&index.name)),
@@ -435,7 +444,7 @@ fn duplicate(table: &Table, index: &Index, row: &[Value], style: Style) -> Error
         "23505",
         format!("duplicate key value violates unique constraint \"{}\"", super::schema::bare(&index.name)),
     )
-    .detail(format!("Key {} already exists.", key_text(table, &index.columns, row, style)))
+    .detail(format!("Key {} already exists.", index.detail(table, row, style)))
     .constraint(&table.name, &index.name)
 }
 
@@ -1124,10 +1133,14 @@ impl<'a> Work<'a> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(table.column(&name.text).ok_or_else(none)?);
         }
+        if let Some(function) = conflict.function {
+            function.check(table.columns[columns[0]].kind)?;
+        }
         let tests = table.index_tests(&conflict.predicate)?;
         let same = |index: &&Index| {
             index.unique
                 && !index.exclusion
+                && index.key.function() == conflict.function
                 && match &index.key {
                     ast::IndexKey::Filter(required) => required.iter().all(|test| tests.contains(test)),
                     _ => true,

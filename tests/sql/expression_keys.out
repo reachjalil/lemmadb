@@ -1,0 +1,200 @@
+CREATE TABLE labels (id int PRIMARY KEY, label text, code text);
+CREATE INDEX wrong ON labels (lower(id));
+ERROR:  42883: function lower(integer) does not exist
+LINE 1: CREATE INDEX wrong ON labels (lower(id));
+                                      ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+CREATE INDEX absent ON labels (upper(missing));
+ERROR:  42703: column "missing" does not exist
+LINE 1: CREATE INDEX absent ON labels (upper(missing));
+                                             ^
+INSERT INTO labels VALUES (5, 'Red', 'Green') ON CONFLICT (upper(missing)) DO NOTHING;
+ERROR:  42703: column "missing" does not exist
+LINE 1: ...els VALUES (5, 'Red', 'Green') ON CONFLICT (upper(missing)) ...
+                                                             ^
+INSERT INTO labels VALUES (5, 'Red', 'Green') ON CONFLICT (lower(id)) DO NOTHING;
+ERROR:  42883: function lower(integer) does not exist
+LINE 1: ...TO labels VALUES (5, 'Red', 'Green') ON CONFLICT (lower(id))...
+                                                             ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+INSERT INTO labels VALUES (1, 'Tea', 'Blue'), (2, 'TEA', 'Red'), (3, NULL, NULL);
+CREATE UNIQUE INDEX label_once ON labels (lower(label));
+ERROR:  23505: could not create unique index "label_once"
+DETAIL:  Key (lower(label))=(tea) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  label_once
+DELETE FROM labels WHERE id = 2;
+CREATE UNIQUE INDEX label_once ON labels (lower(label));
+CREATE UNIQUE INDEX ON labels ((upper(code)));
+INSERT INTO labels VALUES (2, 'Tea', 'Green');
+ERROR:  23505: duplicate key value violates unique constraint "label_once"
+DETAIL:  Key (lower(label))=(tea) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  label_once
+INSERT INTO labels VALUES (2, 'Coffee', 'BLUE');
+ERROR:  23505: duplicate key value violates unique constraint "labels_upper_idx"
+DETAIL:  Key (upper(code))=(BLUE) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  labels_upper_idx
+INSERT INTO labels VALUES (2, 'tEA', 'Green') ON CONFLICT (label) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO labels VALUES (2, 'tEA', 'Green') ON CONFLICT (upper(label)) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO labels VALUES (2, 'tEA', 'Green') ON CONFLICT (lower(label)) DO UPDATE SET code = excluded.code RETURNING *;
+ id | label | code  
+----+-------+-------
+  1 | Tea   | Green
+(1 row)
+
+INSERT INTO labels VALUES (2, 'Coffee', 'green') ON CONFLICT ((upper(code))) DO NOTHING RETURNING *;
+ id | label | code 
+----+-------+------
+(0 rows)
+
+INSERT INTO labels VALUES (2, 'TEA', 'Blue') ON CONFLICT DO NOTHING;
+INSERT INTO labels VALUES (2, 'Coffee', 'Blue'), (4, NULL, NULL);
+BEGIN;
+INSERT INTO labels VALUES (6, NULL, NULL) ON CONFLICT (lower(label)) DO UPDATE SET code = 'changed' RETURNING *;
+ id | label | code 
+----+-------+------
+  6 |       | 
+(1 row)
+
+CREATE UNIQUE INDEX spelling ON labels (label);
+INSERT INTO labels VALUES (7, 'teA', 'Black') ON CONFLICT (label) DO NOTHING;
+ERROR:  23505: duplicate key value violates unique constraint "label_once"
+DETAIL:  Key (lower(label))=(tea) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  label_once
+ROLLBACK;
+UPDATE labels SET code = 'GREEN' WHERE id = 2;
+ERROR:  23505: duplicate key value violates unique constraint "labels_upper_idx"
+DETAIL:  Key (upper(code))=(GREEN) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  labels_upper_idx
+UPDATE labels SET label = 'Tea' WHERE id = 2;
+ERROR:  23505: duplicate key value violates unique constraint "label_once"
+DETAIL:  Key (lower(label))=(tea) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  label_once
+ALTER TABLE labels ADD UNIQUE USING INDEX label_once;
+ERROR:  42809: index "label_once" contains expressions
+LINE 1: ALTER TABLE labels ADD UNIQUE USING INDEX label_once;
+                               ^
+DETAIL:  Cannot create a primary key or unique constraint using such an index.
+SELECT pg_get_indexdef(indexrelid), indkey, indisunique, pg_get_expr(indexprs,indrelid)
+FROM pg_index WHERE indrelid='labels'::regclass ORDER BY 1;
+                                 pg_get_indexdef                                 | indkey | indisunique | pg_get_expr  
+---------------------------------------------------------------------------------+--------+-------------+--------------
+ CREATE UNIQUE INDEX label_once ON public.labels USING btree (lower(label))      | 0      | t           | lower(label)
+ CREATE UNIQUE INDEX labels_pkey ON public.labels USING btree (id)               | 1      | t           | 
+ CREATE UNIQUE INDEX labels_upper_idx ON public.labels USING btree (upper(code)) | 0      | t           | upper(code)
+(3 rows)
+
+SELECT attname FROM pg_attribute WHERE attrelid='labels_upper_idx'::regclass AND attnum > 0;
+ attname 
+---------
+ upper
+(1 row)
+
+SELECT * FROM labels WHERE 'BLUE'=upper(code);
+ id | label  | code 
+----+--------+------
+  2 | Coffee | Blue
+(1 row)
+
+SELECT * FROM labels WHERE code='Blue';
+ id | label  | code 
+----+--------+------
+  2 | Coffee | Blue
+(1 row)
+
+SELECT * FROM labels WHERE upper(code)='Blue';
+ id | label | code 
+----+-------+------
+(0 rows)
+
+BEGIN;
+UPDATE labels SET code = 'lemon' WHERE lower(label) = 'coffee';
+SELECT * FROM labels WHERE upper(code) = 'LEMON';
+ id | label  | code  
+----+--------+-------
+  2 | Coffee | lemon
+(1 row)
+
+ROLLBACK;
+ALTER TABLE labels RENAME COLUMN code TO "Code";
+REINDEX INDEX labels_upper_idx;
+SELECT pg_get_indexdef('labels_upper_idx'::regclass);
+                                  pg_get_indexdef                                  
+-----------------------------------------------------------------------------------
+ CREATE UNIQUE INDEX labels_upper_idx ON public.labels USING btree (upper("Code"))
+(1 row)
+
+INSERT INTO labels VALUES (5, 'Water', 'blUE');
+ERROR:  23505: duplicate key value violates unique constraint "labels_upper_idx"
+DETAIL:  Key (upper("Code"))=(BLUE) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  labels_upper_idx
+DROP INDEX labels_upper_idx;
+CREATE UNIQUE INDEX strict_code ON labels (upper("Code")) NULLS NOT DISTINCT;
+ERROR:  23505: could not create unique index "strict_code"
+DETAIL:  Key (upper("Code"))=(null) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  strict_code
+DELETE FROM labels WHERE id=4;
+CREATE UNIQUE INDEX strict_code ON labels (upper("Code")) NULLS NOT DISTINCT;
+INSERT INTO labels VALUES (4, NULL, NULL) ON CONFLICT (upper("Code")) DO UPDATE SET label='Null' RETURNING *;
+ id | label | Code 
+----+-------+------
+  3 | Null  | 
+(1 row)
+
+INSERT INTO labels VALUES (4, NULL, NULL);
+ERROR:  23505: duplicate key value violates unique constraint "strict_code"
+DETAIL:  Key (upper("Code"))=(null) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  labels
+CONSTRAINT NAME:  strict_code
+SELECT * FROM labels ORDER BY id;
+ id | label  | Code  
+----+--------+-------
+  1 | Tea    | Green
+  2 | Coffee | Blue
+  3 | Null   | 
+(3 rows)
+
+DROP TABLE labels;
+CREATE TABLE codes (code text);
+CREATE INDEX ON codes (upper(code) DESC);
+INSERT INTO codes VALUES ('café'), ('CAFÉ'), ('CAfé'), (NULL);
+SELECT code FROM codes WHERE upper(code) = 'CAFé' ORDER BY code;
+ code 
+------
+ CAfé
+ café
+(2 rows)
+
+SELECT pg_get_indexdef('codes_upper_idx'::regclass);
+                               pg_get_indexdef                               
+-----------------------------------------------------------------------------
+ CREATE INDEX codes_upper_idx ON public.codes USING btree (upper(code) DESC)
+(1 row)
+
+CREATE UNIQUE INDEX one_code ON codes (upper(code));
+ERROR:  23505: could not create unique index "one_code"
+DETAIL:  Key (upper(code))=(CAFé) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  codes
+CONSTRAINT NAME:  one_code
+DROP TABLE codes;

@@ -529,11 +529,39 @@ pub struct Check {
 pub enum IndexKey<C> {
     #[default]
     Direct,
-    Lower,
+    Expression(IndexFunction),
     Hash,
     /// A comparison between an integer column and a constant.
     Partial(C, Binary, i64),
     Filter(Vec<(C, IndexTest)>),
+}
+
+/// The function and its place in the statement, for errors.
+#[derive(Clone, Copy, Debug)]
+pub enum IndexFunction {
+    Lower(usize),
+    Upper(usize),
+}
+
+impl IndexFunction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lower(_) => "lower",
+            Self::Upper(_) => "upper",
+        }
+    }
+}
+
+impl PartialEq for IndexFunction {
+    fn eq(&self, other: &Self) -> bool {
+        self.name() == other.name()
+    }
+}
+
+impl<C> IndexKey<C> {
+    pub fn function(&self) -> Option<IndexFunction> {
+        if let Self::Expression(function) = self { Some(*function) } else { None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -632,6 +660,7 @@ pub enum Rows {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict {
+    pub function: Option<IndexFunction>,
     pub predicate: Vec<(Name, IndexTest)>,
     pub constraint: Option<Name>,
     /// Any unique index if none is named, which only DO NOTHING may leave out

@@ -144,9 +144,16 @@ pub(super) const DECIMAL_INDEX: &str = "decimal-index";
 
 pub(super) const DECIMAL_UNIQUE: &str = "decimal-unique";
 
+/// Older readers know only non-unique ascending indexes on lower(text).
+pub(super) const EXPRESSION_INDEX: &str = "expression-index";
+
 impl Table {
     pub(super) fn index_kind(&self, index: &Index) -> &'static str {
-        if !self.decimal_index(index) {
+        if let IndexKey::Expression(function) = index.key
+            && (index.unique || index.descending || matches!(function, super::ast::IndexFunction::Upper(_)))
+        {
+            EXPRESSION_INDEX
+        } else if !self.decimal_index(index) {
             "index"
         } else if index.unique {
             DECIMAL_UNIQUE
@@ -157,7 +164,7 @@ impl Table {
 }
 
 pub(super) fn is_index(row: &[Value]) -> bool {
-    matches!(text_at(row, 0), "index" | DECIMAL_INDEX | DECIMAL_UNIQUE)
+    matches!(text_at(row, 0), "index" | DECIMAL_INDEX | DECIMAL_UNIQUE | EXPRESSION_INDEX)
 }
 
 /// The order of rows of the catalog: by table, and there its own first
@@ -167,7 +174,7 @@ fn in_order((_, one): &(u64, Row), (_, other): &(u64, Row)) -> Ordering {
             text_at(row, 2),
             match text_at(row, 0) {
                 "table" => 0,
-                "index" | DECIMAL_INDEX | DECIMAL_UNIQUE => 1,
+                "index" | DECIMAL_INDEX | DECIMAL_UNIQUE | EXPRESSION_INDEX => 1,
                 _ => 2,
             },
             number_at(row, 3),
@@ -515,7 +522,7 @@ impl Table {
                     made.columns.extend(made.include);
                     let key = match made.key {
                         IndexKey::Direct => IndexKey::Direct,
-                        IndexKey::Lower => IndexKey::Lower,
+                        IndexKey::Expression(function) => IndexKey::Expression(function),
                         IndexKey::Hash => IndexKey::Hash,
                         IndexKey::Filter(tests) => IndexKey::Filter(
                             tests
@@ -663,7 +670,7 @@ impl Table {
                 let include = columns.split_off(columns.len() - index.included);
                 let key = match index.key {
                     IndexKey::Direct => IndexKey::Direct,
-                    IndexKey::Lower => IndexKey::Lower,
+                    IndexKey::Expression(function) => IndexKey::Expression(function),
                     IndexKey::Hash => IndexKey::Hash,
                     IndexKey::Filter(ref tests) => IndexKey::Filter(
                         tests.iter().map(|(at, t)| (self.columns[*at].name.clone(), t.clone())).collect(),

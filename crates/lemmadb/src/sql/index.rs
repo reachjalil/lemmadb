@@ -1,7 +1,7 @@
 //! Computed keys follow the visible columns of a stored row. The engine maintains
 //! the corresponding trees in the same transaction as the row.
 
-use super::ast::{Binary, IndexKey, IndexTest, Name};
+use super::ast::{Binary, IndexFunction, IndexKey, IndexTest, Name};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op};
 use super::run::{Row, Work};
@@ -17,6 +17,28 @@ fn bucket(value: &Value) -> Value {
         _ => return Value::Null,
     };
     Value::Int(i64::from(code))
+}
+
+impl IndexFunction {
+    pub(super) fn check(self, kind: Type) -> Result<(), Error> {
+        let (Self::Lower(at) | Self::Upper(at)) = self;
+        if kind == Type::Text {
+            return Ok(());
+        }
+        if kind.is_text() || kind.bound().is_some() {
+            return Err(Error::unsupported("this type in an index expression").at(at));
+        }
+        let arg = super::bind::Typed { exp: Exp::Column(0), kind, at };
+        Err(super::bind::no_function(self.name(), &[arg], at))
+    }
+
+    fn apply(self, value: &Value) -> Value {
+        let Value::Text(bytes) = value else { return Value::Null };
+        Value::Text(match self {
+            Self::Lower(_) => bytes.to_ascii_lowercase(),
+            Self::Upper(_) => bytes.to_ascii_uppercase(),
+        })
+    }
 }
 
 impl IndexTest {
@@ -101,7 +123,7 @@ impl Table {
             let at = index.columns[0];
             let text = self.columns[at].kind == Type::Text;
             let ok = match index.key {
-                IndexKey::Lower => text,
+                IndexKey::Expression(_) => text,
                 IndexKey::Filter(ref tests) => tests.iter().all(|(at, t)| t.accepts(self.columns[*at].kind)),
                 IndexKey::Partial(test, ..) => integer(test) && (integer(at) || text),
                 IndexKey::Hash => text || integer(at),
@@ -115,6 +137,9 @@ impl Table {
     }
 
     pub(super) fn parts_of(&self, index: &Index, row: &[Value]) -> Row {
+        if let Some(function) = index.key.function() {
+            return vec![function.apply(&row[index.columns[0]])];
+        }
         index.parts().iter().map(|&at| self.columns[at].kind.bare(&row[at])).collect()
     }
 
@@ -137,10 +162,7 @@ impl Table {
         for index in self.computed() {
             let value = &row[index.columns[0]];
             let key = match index.key {
-                IndexKey::Lower => match value {
-                    Value::Text(bytes) => Value::Text(bytes.to_ascii_lowercase()),
-                    _ => Value::Null,
-                },
+                IndexKey::Expression(function) => function.apply(value),
                 IndexKey::Partial(at, op, bound) => {
                     let test = &row[at];
                     if matches!(test, Value::Int(_)) && super::eval::holds(op, compare(test, &Value::Int(bound))) {
@@ -211,7 +233,11 @@ impl Index {
             }
         }
         let column = Exp::Column(self.columns[0]);
-        let key = if self.key == IndexKey::Lower { Exp::Call(Op::Lower, vec![column]) } else { column };
+        let key = match self.key.function() {
+            Some(IndexFunction::Lower(_)) => Exp::Call(Op::Lower, vec![column]),
+            Some(IndexFunction::Upper(_)) => Exp::Call(Op::Upper, vec![column]),
+            None => column,
+        };
         let value = constant(key, exps, work)?;
         Some(if self.key == IndexKey::Hash { bucket(&value) } else { value })
     }
