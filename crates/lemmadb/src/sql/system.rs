@@ -3,9 +3,8 @@
 //! None of it is stored. `system.txt` has its tables with their columns, and a query gets their rows from the definitions
 //! that its transaction sees.
 //!
-//! In PostgreSQL everything has a number, its oid. Here it follows from the name. So it stays the same over a restart, a
-//! VACUUM and an ALTER TABLE, and nothing has to be written down for that. Only RENAME gives another one. The types and
-//! the catalog itself have PostgreSQL's numbers.
+//! Relation OIDs follow names. A permanent row type follows its engine table number, so it survives a rename but
+//! can change when the table is rebuilt. Built-in types and catalog tables have PostgreSQL's numbers.
 
 use super::ast::{Call, ColumnDef, Expr, Identity, IndexKey, Item, Name, Node, Select, Statement};
 use super::bind::{Context, Login, Way, is_function};
@@ -81,6 +80,20 @@ static ROW_TYPES: LazyLock<HashMap<u32, u32>> = LazyLock::new(|| {
         .filter_map(|row| {
             let oid = number(&row[relation]) as u32;
             (oid != 0).then(|| (oid, number(&row[0]) as u32))
+        })
+        .collect()
+});
+
+/// Names of the built-in types and their arrays, including the catalog's own row types.
+static CATALOG_TYPES: LazyLock<HashMap<&str, (u32, u32)>> = LazyLock::new(|| {
+    let types = system(&Name::new("pg_type", 0)).expect("the file has it");
+    let array = types.columns.iter().position(|c| c.name == "typarray").expect("typarray");
+    types
+        .rows
+        .iter()
+        .map(|row| {
+            let name = word(&row[1]).expect("a name").expect("a type has a name");
+            (name, (number(&row[0]) as u32, number(&row[array]) as u32))
         })
         .collect()
 });
@@ -400,86 +413,128 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
     SYSTEMS.0.iter().map(listed).collect()
 });
 
+pub(super) enum TypeEntry {
+    Enum(super::enums::Labels),
+    Relation(String),
+}
+
+/// Each user type has two consecutive numbers, the type first and its array second.
 #[derive(Clone)]
-struct EnumType {
-    kind: Type,
+struct UserType {
+    oid: u32,
+    schema: String,
     name: String,
     array: String,
+    relation: Option<u32>,
+    owner: Option<String>,
     labels: Vec<(u32, String, f32)>,
 }
 
-impl EnumType {
-    fn rows(&self, system: &System) -> [Row; 2] {
-        let (oid, array) = (self.kind.oid(), self.kind.array().oid());
+impl UserType {
+    fn composite(it: &Listed, oid: u32) -> Self {
+        Self {
+            oid,
+            schema: it.namespace().into(),
+            name: super::schema::bare(&it.table.name).into(),
+            array: String::new(),
+            relation: Some(it.parts[0].number),
+            owner: it.table.owner.clone(),
+            labels: Vec::new(),
+        }
+    }
+
+    fn rows(&self, system: &System, login: &Login) -> [Row; 2] {
+        let is_row = self.relation.is_some();
+        let (align, routines) = if is_row { ("d", [2290, 2291, 2402, 2403]) } else { ("i", [3506, 3507, 3532, 3533]) };
+        let owner = if is_row { self.owner.as_deref().map_or_else(|| login_oid(login), role_oid) } else { OWNER };
         let procedure = |id| named_number(id, PROCEDURES.get(&id).unwrap_or(&"-"));
-        let mut scalar = system.row([
-            int(oid),
-            text(&self.name),
-            int(4),
-            Value::Flag(true),
-            text("e"),
-            text("E"),
-            Value::Flag(false),
-            int(0),
-            procedure(0),
-            int(0),
-            int(array),
-            procedure(3506),
-            procedure(3507),
-            procedure(3532),
-            procedure(3533),
-            procedure(0),
-            procedure(0),
-            procedure(0),
-            text("i"),
-            text("p"),
-            int(0),
-        ]);
-        let mut list = system.row([
-            int(array),
-            text(&self.array),
-            int(-1),
-            Value::Flag(false),
-            text("b"),
-            text("A"),
-            Value::Flag(false),
-            int(0),
-            procedure(6179),
-            int(oid),
-            int(0),
-            procedure(750),
-            procedure(751),
-            procedure(2400),
-            procedure(2401),
-            procedure(0),
-            procedure(0),
-            procedure(3816),
-            text("i"),
-            text("x"),
-            int(0),
-        ]);
-        // The fixed rows in this catalog all belong to pg_catalog.
-        scalar[2] = int(namespace_oid("public"));
-        list[2] = int(namespace_oid("public"));
-        [scalar, list]
+        let make = |list| {
+            let (name, length, kind, category) = match (list, is_row) {
+                (true, _) => (&self.array, -1, "b", "A"),
+                (_, true) => (&self.name, -1, "c", "C"),
+                _ => (&self.name, 4, "e", "E"),
+            };
+            let io = if list { [750, 751, 2400, 2401] } else { routines };
+            let mut row = system.row([
+                int(self.oid + u32::from(list)),
+                text(name),
+                int(length),
+                Value::Flag(!list && !is_row),
+                text(kind),
+                text(category),
+                Value::Flag(false),
+                int(if list { 0 } else { self.relation.unwrap_or(0) }),
+                procedure(if list { 6179 } else { 0 }),
+                int(if list { self.oid } else { 0 }),
+                int(if list { 0 } else { self.oid + 1 }),
+                procedure(io[0]),
+                procedure(io[1]),
+                procedure(io[2]),
+                procedure(io[3]),
+                procedure(0),
+                procedure(0),
+                procedure(if list { 3816 } else { 0 }),
+                text(align),
+                text(if list || is_row { "x" } else { "p" }),
+                int(0),
+            ]);
+            // The file supplies the namespace and owner only for built-in types.
+            row[2] = int(namespace_oid(&self.schema));
+            row[3] = int(owner);
+            row
+        };
+        [make(false), make(true)]
     }
 
     fn links(&self) -> [Row; 2] {
-        let (oid, array) = (self.kind.oid(), self.kind.array().oid());
         let link =
             |id, class, parent, how| vec![int(1247), int(id), int(0), int(class), int(parent), int(0), text(how)];
-        [link(oid, 2615, namespace_oid("public"), "n"), link(array, 1247, oid, "i")]
+        let scalar = match self.relation {
+            Some(table) => link(self.oid, 1259, table, "i"),
+            None => link(self.oid, 2615, namespace_oid(&self.schema), "n"),
+        };
+        [scalar, link(self.oid + 1, 1247, self.oid, "i")]
     }
 
     fn has(&self, oid: u32) -> bool {
-        self.kind.oid() == oid || self.kind.array().oid() == oid
+        self.oid == oid || self.oid + 1 == oid
+    }
+}
+
+/// An explicit type can take the name of a previous type's implicit array.
+fn name_arrays(types: &mut [UserType]) {
+    let mut names = HashSet::new();
+    let mut arrays = HashMap::<String, usize>::new();
+    for at in 0..types.len() {
+        let (before, now) = types.split_at_mut(at);
+        let item = &mut now[0];
+        let qualified = |name: &str| super::schema::join(&item.schema, name);
+        let name = qualified(&item.name);
+        names.insert(name.clone());
+        let mut array_name = || {
+            let mut array = format!("_{}", super::lex::clip(&item.name, 62));
+            let mut suffix = 0;
+            while !names.insert(qualified(&array)) {
+                suffix += 1;
+                let ending = format!("_{suffix}");
+                array = format!("_{}{ending}", super::lex::clip(&item.name, 62 - ending.len()));
+            }
+            array
+        };
+        if let Some(earlier) = arrays.remove(&name) {
+            before[earlier].array = array_name();
+            arrays.insert(qualified(&before[earlier].array), earlier);
+        }
+        item.array = array_name();
+        arrays.insert(qualified(&item.array), at);
     }
 }
 
 /// All tables that a transaction sees, and the numbers of all that they consist of
 #[derive(Clone)]
 pub struct Listing {
-    enums: Vec<EnumType>,
+    types: Vec<UserType>,
+    row_types: HashMap<u32, u32>,
     namespaces: Vec<String>,
     schema_owners: HashMap<String, String>,
     roles: Vec<(String, bool, bool)>,
@@ -642,7 +697,8 @@ impl Listing {
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
         Listing {
-            enums: Vec::new(),
+            types: Vec::new(),
+            row_types: HashMap::new(),
             namespaces: Vec::new(),
             schema_owners: HashMap::new(),
             tables,
@@ -654,54 +710,62 @@ impl Listing {
         }
     }
 
-    pub(super) fn with_enums(mut self, enums: Result<Vec<super::enums::Labels>, Error>) -> Self {
-        let enums = match enums {
-            Ok(enums) => enums,
+    pub(super) fn with_types(mut self, entries: Result<Vec<TypeEntry>, Error>) -> Self {
+        let entries = match entries {
+            Ok(entries) => entries,
             Err(error) => {
                 self.unread.get_or_insert(error);
                 return self;
             }
         };
-        let mut names = HashSet::new();
-        let mut arrays = HashMap::<String, usize>::new();
         let mut all = Vec::new();
-        for (at, item) in enums.into_iter().enumerate() {
-            let name = item.name.text;
-            names.insert(name.clone());
-            let mut array_name = || {
-                let mut array = format!("_{}", super::lex::clip(&name, 62));
-                let mut suffix = 0;
-                while !names.insert(array.clone()) {
-                    suffix += 1;
-                    let ending = format!("_{suffix}");
-                    array = format!("_{}{ending}", super::lex::clip(&name, 62 - ending.len()));
+        for entry in entries {
+            let at = self.types.len();
+            match entry {
+                TypeEntry::Relation(name) => {
+                    let Some((it, part)) = self.named(&name) else { continue };
+                    if !matches!(part.what, What::Table | What::View) {
+                        continue;
+                    }
+                    // Engine table numbers survive a rename. Keep the high half of the OID range for row types.
+                    if it.table.number >= 1 << 29 {
+                        self.unread.get_or_insert_with(|| Error::unsupported("more row type identifiers"));
+                        return self;
+                    }
+                    let oid = 0x8000_0000 + 2 * it.table.number as u32;
+                    let item = UserType::composite(it, oid);
+                    self.row_types.insert(part.number, oid);
+                    self.types.push(item);
                 }
-                array
-            };
-            if let Some(earlier) = arrays.remove(&name) {
-                let moved = array_name();
-                arrays.insert(moved.clone(), earlier);
-                self.enums[earlier].array = moved;
+                TypeEntry::Enum(item) => {
+                    let oid = Type::Enum(item.id as u32).oid();
+                    let labels = item
+                        .labels
+                        .into_iter()
+                        .zip(item.order)
+                        .enumerate()
+                        .map(|(n, (label, (index, value)))| {
+                            let key = format!("enum\0{oid}\0{index}");
+                            all.push((wanted(What::Table, "", &key), (at, n)));
+                            (0, label, value)
+                        })
+                        .collect();
+                    self.types.push(UserType {
+                        oid,
+                        name: item.name.text,
+                        schema: "public".into(),
+                        array: String::new(),
+                        relation: None,
+                        owner: None,
+                        labels,
+                    });
+                }
             }
-            let array = array_name();
-            arrays.insert(array.clone(), at);
-            let kind = Type::Enum(item.id as u32);
-            let labels = item
-                .labels
-                .into_iter()
-                .zip(item.order)
-                .enumerate()
-                .map(|(n, (label, (index, value)))| {
-                    let key = format!("enum\0{}\0{index}", kind.oid());
-                    all.push((wanted(What::Table, "", &key), (at, n)));
-                    (0, label, value)
-                })
-                .collect();
-            self.enums.push(EnumType { kind, name, array, labels });
         }
         for (number, (at, n)) in numbered(all) {
-            self.enums[at].labels[n].0 = number;
+            self.types[at].labels[n].0 = number;
         }
+        name_arrays(&mut self.types);
         self
     }
 
@@ -738,6 +802,8 @@ impl Listing {
     fn for_session(&self, temporary: &super::temporary::Temporary) -> Listing {
         let mut listing = self.clone();
         let mut tables: Vec<_> = temporary.tables().collect();
+        let permanent = listing.types.len();
+        let mut used = HashSet::new();
         tables.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         for table in tables {
             let mut parts = parts(&table);
@@ -747,8 +813,16 @@ impl Listing {
                 }
                 listing.places.insert(part.number, (listing.tables.len(), at));
             }
-            listing.tables.push(Listed { schema: "pg_temp", table, parts });
+            let it = Listed { schema: "pg_temp", table, parts };
+            let mut oid = 0xc000_0000 | ((it.parts[0].number & 0x1fff_ffff) << 1);
+            while !used.insert(oid) {
+                oid = 0xc000_0000 | oid.wrapping_add(2);
+            }
+            listing.row_types.insert(it.parts[0].number, oid);
+            listing.types.push(UserType::composite(&it, oid));
+            listing.tables.push(it);
         }
+        name_arrays(&mut listing.types[permanent..]);
         listing
     }
 
@@ -830,26 +904,21 @@ impl Listing {
         let parts = |what| parts_of(self.tables_of(system, preds), what);
         let index = &[What::Index];
         let made: Box<dyn Iterator<Item = Row>> = match system.name {
-            "pg_enum" => Box::new(self.enums.iter().flat_map(|it| {
+            "pg_enum" => Box::new(self.types.iter().flat_map(|it| {
                 it.labels.iter().map(|(oid, label, position)| {
-                    vec![
-                        int(*oid),
-                        int(it.kind.oid()),
-                        int(super::types::from_float(f64::from(*position))),
-                        text(label),
-                    ]
+                    vec![int(*oid), int(it.oid), int(super::types::from_float(f64::from(*position))), text(label)]
                 })
             })),
             "pg_type" => {
                 let builtin = system.rows.iter().map(|row| row.iter().map(copy_value).collect());
-                return Ok(Box::new(builtin.chain(self.enums.iter().flat_map(|it| it.rows(system)))));
+                return Ok(Box::new(builtin.chain(self.types.iter().flat_map(|it| it.rows(system, login)))));
             }
             "pg_attrdef" => Box::new(parts(&[What::Default]).map(|(it, part)| it.default(part))),
             "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
             "pg_depend" => Box::new(
                 parts(&[What::Key, What::Sequence])
                     .filter_map(|it| self.links(it))
-                    .chain(self.enums.iter().flat_map(EnumType::links)),
+                    .chain(self.types.iter().flat_map(UserType::links)),
             ),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
             "pg_auth_members" => Box::new(self.memberships.iter().enumerate().map(|(at, link)| {
@@ -1145,7 +1214,7 @@ impl Listed {
             int(part.number),
             text(super::schema::bare(&part.name)),
             int(schema),
-            int(ROW_TYPES.get(&part.number).copied().unwrap_or(0)),
+            int(ROW_TYPES.get(&part.number).or_else(|| listing.row_types.get(&part.number)).copied().unwrap_or(0)),
             int(if is_own { OWNER } else { self.table.owner.as_deref().map_or_else(|| login_oid(login), role_oid) }),
             int(method),
             int(if is_own || matches!(letter, "v" | "p" | "I") { 0 } else { part.number }),
@@ -1484,7 +1553,8 @@ impl Work<'_> {
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
         let schema_owners = listing.schema_owners.clone();
         let namespaces = listing.namespaces.clone();
-        let enums = listing.enums.clone();
+        let types = listing.types.clone();
+        let row_types = listing.row_types.clone();
         let roles = listing.roles.clone();
         let memberships = listing.memberships.clone();
         let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
@@ -1504,7 +1574,8 @@ impl Work<'_> {
         self.keep_listing(Arc::new(Listing {
             is_settled: true,
             schema_owners,
-            enums,
+            types,
+            row_types,
             namespaces,
             roles,
             memberships,
@@ -1564,26 +1635,65 @@ impl Work<'_> {
         }
     }
 
-    fn enum_name(&self, number: u32) -> Option<String> {
-        let item = self.listed().ok()?.enums.iter().find(|it| it.has(number))?;
-        let mut shown = self.described(&item.name);
-        if number == item.kind.array().oid() {
+    fn named_type(&self, schema: Option<&str>, name: &str) -> Option<u32> {
+        let types = &self.listed().ok()?.types;
+        let in_schema = |schema: &str| {
+            if schema == "pg_catalog" {
+                return CATALOG_TYPES.get(name).map(|it| it.0);
+            }
+            let item = types.iter().find(|it| it.schema == schema && (name == it.name || name == it.array))?;
+            Some(item.oid + u32::from(name == item.array))
+        };
+        if let Some(schema) = schema {
+            return in_schema(schema);
+        }
+        let mut path = self.path_names();
+        if !path.iter().any(|schema| schema == "pg_catalog") {
+            path.insert(0, "pg_catalog".into());
+        }
+        in_schema("pg_temp").or_else(|| path.iter().find_map(|schema| in_schema(schema)))
+    }
+
+    fn type_name(&self, number: u32) -> Option<String> {
+        let (schema, name, oid) = if number < FIRST {
+            let (&name, &(oid, _)) = CATALOG_TYPES.iter().find(|(_, (oid, _))| number == *oid)?;
+            let (base, scalar) = match name.strip_prefix('_') {
+                Some(base) => (base, CATALOG_TYPES.get(base)?.0),
+                None => (name, oid),
+            };
+            ("pg_catalog", base, scalar)
+        } else {
+            let item = self.listed().ok()?.types.iter().find(|it| it.has(number))?;
+            (item.schema.as_str(), item.name.as_str(), item.oid)
+        };
+        let mut shown = quoted_name(name);
+        if self.named_type(None, name) != Some(oid) {
+            shown = format!("{}.{shown}", quoted_name(schema));
+        }
+        if number != oid {
             shown.push_str("[]");
         }
         Some(shown)
     }
 
-    fn enum_number(&self, text: &str) -> Option<u32> {
+    fn type_number(&self, text: &str) -> Option<u32> {
         let text = text.trim();
         let base = text.strip_suffix("[]");
         let names = names_in(base.unwrap_or(text))?;
-        let name = match &names[..] {
-            [name] if self.path_names().iter().any(|schema| schema == "public") => name,
-            [schema, name] if schema == "public" => name,
+        let name = names.last()?.as_str();
+        let oid = match &names[..] {
+            [_] => self.named_type(None, name)?,
+            [schema, _] => self.named_type(Some(schema), name)?,
             _ => return None,
         };
-        let item = self.listed().ok()?.enums.iter().find(|it| name == &it.name || name == &it.array)?;
-        Some(if base.is_some() || name == &item.array { item.kind.array().oid() } else { item.kind.oid() })
+        if oid < FIRST {
+            // The SQL parser also knows aliases such as char, whose catalog spelling differs.
+            if let Ok(kind) = kind_of(text) {
+                return Some(kind.oid());
+            }
+            return if base.is_some() { Some(CATALOG_TYPES.get(name)?.1).filter(|&n| n != 0) } else { Some(oid) };
+        }
+        Some(if base.is_some() { oid | 1 } else { oid })
     }
 
     /// The name that a type such as `regclass` shows for a number
@@ -1594,16 +1704,9 @@ impl Work<'_> {
                 true => quoted_name(name),
                 false => format!("{}.{}", quoted_name(schema), quoted_name(name)),
             }),
-            Type::Regtype => Type::from_oid(number)
-                .map(|kind| kind.name().to_string())
-                .or_else(|| self.enum_name(number))
-                .or_else(|| {
-                    let types = system(&Name::new("pg_type", 0))?;
-                    let row = types.rows.iter().find(|row| matches!(row[0],Value::Int(n) if n == i64::from(number)))?;
-                    let Value::Text(bytes) = &row[1] else { return None };
-                    let name = std::str::from_utf8(bytes).ok()?;
-                    Some(name.strip_prefix('_').map_or_else(|| name.to_string(), |name| format!("{name}[]")))
-                }),
+            Type::Regtype => {
+                Type::from_oid(number).map(|kind| kind.name().to_string()).or_else(|| self.type_name(number))
+            }
             Type::Regnamespace if number == TEMP_SCHEMA && !self.known.temporary.is_empty() => Some("pg_temp".into()),
             Type::Regnamespace => SCHEMAS
                 .iter()
@@ -1638,7 +1741,7 @@ impl Work<'_> {
         };
         let names = names_in(text);
         if kind == Type::Regtype {
-            if let Some(oid) = self.enum_number(text) {
+            if let Some(oid) = self.type_number(text) {
                 return Ok(oid);
             }
             if let Some([.., of, _]) = names.as_deref() {
@@ -1778,10 +1881,19 @@ impl Work<'_> {
             Fact::Visible("pg_class") => {
                 return Ok(self.relation(first)?.map_or(Value::Null, |it| Value::Flag(self.is_visible(it.0, it.1))));
             }
-            Fact::Visible("pg_type") if self.listed()?.enums.iter().any(|it| it.has(first)) => {
-                return Ok(Value::Flag(self.path_names().iter().any(|schema| schema == "public")));
-            }
             Fact::Visible(table) => {
+                if table == "pg_type" {
+                    let name = if first < FIRST {
+                        CATALOG_TYPES.iter().find_map(|(&name, &(oid, _))| (oid == first).then_some(name))
+                    } else {
+                        self.listed()?
+                            .types
+                            .iter()
+                            .find(|it| it.has(first))
+                            .map(|it| if first == it.oid { it.name.as_str() } else { it.array.as_str() })
+                    };
+                    return Ok(name.map_or(Value::Null, |name| Value::Flag(self.named_type(None, name) == Some(first))));
+                }
                 let rows = system(&Name::new(table, 0)).map_or(&[][..], |system| &system.rows);
                 return Ok(if_there(rows.iter().any(|row| number(&row[0]) == first.into())));
             }
@@ -1969,7 +2081,7 @@ impl Work<'_> {
     /// `format_type`. Without a modifier it says `character` for what is `bpchar` with the modifier -1.
     fn type_text(&self, number: u32, modifier: &Value) -> String {
         match (Type::from_oid(number), modifier) {
-            (None, _) => self.enum_name(number).unwrap_or_else(|| (if number == 0 { "-" } else { "???" }).to_string()),
+            (None, _) => self.type_name(number).unwrap_or_else(|| (if number == 0 { "-" } else { "???" }).to_string()),
             (Some(kind), Value::Int(modifier)) => kind.with(*modifier as i32).to_string(),
             (Some(kind), _) => kind.name().to_string(),
         }

@@ -15,7 +15,7 @@ use super::eval::internal;
 use super::parse::parse;
 use super::run::Row;
 use super::sequence::{Given, Sequence};
-use super::system::Listing;
+use super::system::{Listing, TypeEntry};
 use super::types::Type;
 use crate::store::Turn;
 use crate::{Error, Value};
@@ -272,10 +272,13 @@ impl Kept {
             .filter(|(_, row)| text_at(row, 0) == "schema-owner")
             .map(|(_, row)| (text_at(row, 2)[64..].to_string(), text_at(row, 4).to_string()))
             .collect();
-        let enums = rows
+        let types = rows
             .iter()
-            .filter(|(_, row)| matches!(text_at(row, 0), "enum" | "ordered-enum"))
-            .map(|(id, row)| super::enums::definition(*id, row))
+            .filter_map(|(id, row)| match text_at(row, 0) {
+                "enum" | "ordered-enum" => Some(super::enums::definition(*id, row).map(TypeEntry::Enum)),
+                "table" => Some(Ok(TypeEntry::Relation(text_at(row, 1).to_string()))),
+                _ => None,
+            })
             .collect::<Result<Vec<_>, _>>();
         let namespaces = rows
             .iter()
@@ -326,7 +329,7 @@ impl Kept {
             Listing::new(tables, unread)
                 .with_roles(roles, memberships)
                 .with_namespaces(namespaces, owners)
-                .with_enums(enums),
+                .with_types(types),
         )
     }
 

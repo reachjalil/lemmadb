@@ -46,3 +46,159 @@ SELECT t.typname, a.attname, a.atttypid::regtype::text FROM pg_type t JOIN pg_at
  pg_class | relpartbound        | pg_node_tree
 (34 rows)
 
+-- Each table and view owns one composite type. Its array links back through typelem.
+CREATE SCHEMA shop;
+CREATE TABLE products(id int PRIMARY KEY, title text);
+CREATE TABLE shop.products(id bigint, price numeric);
+CREATE VIEW shop.listing AS SELECT id, price FROM shop.products;
+CREATE MATERIALIZED VIEW totals AS SELECT count(*) AS n FROM products;
+CREATE SEQUENCE tickets;
+SELECT n.nspname, c.relname, c.relkind, t.typname, t.typtype, t.typcategory, t.typlen,
+       t.typbyval, t.typinput, t.typoutput, t.typreceive, t.typsend, t.typalign, t.typstorage,
+       a.typname, a.typalign, t.typrelid=c.oid, t.typowner=c.relowner, t.typnamespace=a.typnamespace
+FROM pg_class c JOIN pg_type t ON c.reltype=t.oid JOIN pg_type a ON a.oid=t.typarray AND a.typelem=t.oid
+JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname IN ('shop','public') ORDER BY 1,2;
+ nspname | relname  | relkind | typname  | typtype | typcategory | typlen | typbyval | typinput  | typoutput  | typreceive  |   typsend   | typalign | typstorage |  typname  | typalign | ?column? | ?column? | ?column? 
+---------+----------+---------+----------+---------+-------------+--------+----------+-----------+------------+-------------+-------------+----------+------------+-----------+----------+----------+----------+----------
+ public  | products | r       | products | c       | C           |     -1 | f        | record_in | record_out | record_recv | record_send | d        | x          | _products | d        | t        | t        | t
+ public  | totals   | m       | totals   | c       | C           |     -1 | f        | record_in | record_out | record_recv | record_send | d        | x          | _totals   | d        | t        | t        | t
+ shop    | listing  | v       | listing  | c       | C           |     -1 | f        | record_in | record_out | record_recv | record_send | d        | x          | _listing  | d        | t        | t        | t
+ shop    | products | r       | products | c       | C           |     -1 | f        | record_in | record_out | record_recv | record_send | d        | x          | _products | d        | t        | t        | t
+(4 rows)
+
+SELECT relname, relkind, reltype FROM pg_class WHERE relname IN ('products_pkey','tickets') ORDER BY 1;
+    relname    | relkind | reltype 
+---------------+---------+---------
+ products_pkey | i       |       0
+ tickets       | S       |       0
+(2 rows)
+
+SELECT c.relname, a.attname, a.atttypid::regtype FROM pg_type t JOIN pg_class c ON c.oid=t.typrelid
+JOIN pg_attribute a ON a.attrelid=t.typrelid WHERE t.oid='shop.listing'::regtype AND a.attnum>0 ORDER BY a.attnum;
+ relname | attname | atttypid 
+---------+---------+----------
+ listing | id      | bigint
+ listing | price   | numeric
+(2 rows)
+
+SELECT 'products'::regtype, 'products[]'::regtype, 'shop.products'::regtype, 'shop.listing[]'::regtype,
+       to_regtype('shop._products'), to_regtype('tickets'), to_regtype('products_pkey');
+ regtype  |  regtype   |    regtype    |    regtype     |   to_regtype    | to_regtype | to_regtype 
+----------+------------+---------------+----------------+-----------------+------------+------------
+ products | products[] | shop.products | shop.listing[] | shop.products[] |            | 
+(1 row)
+
+SET search_path=shop, public;
+SELECT n.nspname, t.oid::regtype, format_type(t.oid,NULL), pg_type_is_visible(t.oid)
+FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE t.typname IN ('products','_products') ORDER BY 1,3;
+ nspname |        oid        |    format_type    | pg_type_is_visible 
+---------+-------------------+-------------------+--------------------
+ public  | public.products   | public.products   | f
+ public  | public.products[] | public.products[] | f
+ shop    | products          | products          | t
+ shop    | products[]        | products[]        | t
+(4 rows)
+
+SELECT 'products'::regtype::oid='shop.products'::regtype::oid, 'public.products[]'::regtype, to_regtype('listing');
+ ?column? |      regtype      | to_regtype 
+----------+-------------------+------------
+ t        | public.products[] | listing
+(1 row)
+
+RESET search_path;
+SELECT d.objid::regtype, d.refclassid::regclass, d.deptype FROM pg_depend d
+WHERE classid='pg_type'::regclass AND objid IN ('products'::regtype,'products[]'::regtype) ORDER BY 2;
+   objid    | refclassid | deptype 
+------------+------------+---------
+ products[] | pg_type    | i
+ products   | pg_class   | i
+(2 rows)
+
+CREATE TABLE tracking AS SELECT 'products'::regtype::oid AS original, 'products[]'::regtype::oid AS original_array;
+BEGIN;
+ALTER TABLE products RENAME TO inventory;
+SELECT to_regtype('products'), 'inventory'::regtype::oid=original, 'inventory[]'::regtype::oid=original_array FROM tracking;
+ to_regtype | ?column? | ?column? 
+------------+----------+----------
+            | t        | t
+(1 row)
+
+ROLLBACK;
+SELECT to_regtype('inventory'), 'products'::regtype::oid=original FROM tracking;
+ to_regtype | ?column? 
+------------+----------
+            | t
+(1 row)
+
+CREATE TEMP TABLE products (local_id int);
+SELECT 'pg_temp.products'::regtype::oid='products'::regtype::oid, pg_type_is_visible('public.products'::regtype),
+       'public.products'::regtype;
+ ?column? | pg_type_is_visible |     regtype     
+----------+--------------------+-----------------
+ t        | f                  | public.products
+(1 row)
+
+DROP TABLE pg_temp.products;
+DROP MATERIALIZED VIEW totals;
+DROP TABLE products;
+SELECT to_regtype('products'), to_regtype('products[]'), to_regtype('shop.products');
+ to_regtype | to_regtype |  to_regtype   
+------------+------------+---------------
+            |            | shop.products
+(1 row)
+
+CREATE TABLE products (id int);
+SELECT 'products'::regtype::oid<>original FROM tracking;
+ ?column? 
+----------
+ t
+(1 row)
+
+CREATE TYPE phase AS ENUM ('new', 'sent');
+CREATE TABLE _phase (id int);
+SELECT t.typname, a.typname, a.oid=t.typarray FROM pg_type t JOIN pg_type a ON t.oid=a.typelem
+WHERE t.typname IN ('phase', '_phase') ORDER BY 1;
+ typname |  typname  | ?column? 
+---------+-----------+----------
+ _phase  | __phase_1 | t
+ phase   | __phase   | t
+(2 rows)
+
+DROP TABLE _phase;
+DROP TYPE phase;
+DROP VIEW shop.listing;
+DROP TABLE shop.products;
+DROP SCHEMA shop;
+-- A row type can share its name with a built-in type.
+CREATE TABLE public.text(id int);
+CREATE TABLE public.pg_class(id int);
+CREATE TABLE "Odd Table"(n real);
+SELECT relname, reltype::regtype, format_type(reltype,NULL), pg_type_is_visible(reltype)
+FROM pg_catalog.pg_class WHERE relnamespace='public'::regnamespace AND relname IN ('text','pg_class','Odd Table') ORDER BY 1;
+  relname  |     reltype     |   format_type   | pg_type_is_visible 
+-----------+-----------------+-----------------+--------------------
+ Odd Table | "Odd Table"     | "Odd Table"     | t
+ pg_class  | public.pg_class | public.pg_class | f
+ text      | public.text     | public.text     | f
+(3 rows)
+
+SELECT 'text'::regtype, 'public.text'::regtype, 'public.pg_class'::regtype, 'pg_class'::regtype,
+       'pg_class[]'::regtype, '"Odd Table"[]'::regtype;
+ regtype |   regtype   |     regtype     | regtype  |  regtype   |    regtype    
+---------+-------------+-----------------+----------+------------+---------------
+ text    | public.text | public.pg_class | pg_class | pg_class[] | "Odd Table"[]
+(1 row)
+
+SELECT oid::regtype, format_type(oid,NULL), pg_type_is_visible(oid) FROM pg_type
+WHERE typname IN ('_text','_pg_class') ORDER BY 2;
+        oid        |    format_type    | pg_type_is_visible 
+-------------------+-------------------+--------------------
+ pg_class[]        | pg_class[]        | t
+ public.pg_class[] | public.pg_class[] | f
+ public.text[]     | public.text[]     | f
+ text[]            | text[]            | t
+(4 rows)
+
+DROP TABLE public.pg_class;
+DROP TABLE public.text;
+DROP TABLE "Odd Table";
