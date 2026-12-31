@@ -1088,6 +1088,7 @@ impl Work<'_> {
         }
         let (mut sequences, mut gone, mut views) = (Vec::new(), Vec::new(), Vec::new());
         let names = if drop.what == "table" { self.with_partitions(&drop.names, &[])? } else { drop.names.clone() };
+        let mut removed_leaves = Vec::new();
         for (own, name) in self.once(&names) {
             self.limits.check()?;
             if name == SCHEMA_NAME {
@@ -1102,11 +1103,22 @@ impl Work<'_> {
                 sequences.push(name.to_string());
             } else {
                 self.transaction.constraints.check_change(name, "DROP TABLE")?;
+                if drop.what == "table"
+                    && let Ok(table) = self.kept().read(&rows)
+                    && let Some((_, bounds)) = &table.bound
+                    && !names.iter().any(|n| n.text == bounds.parent.text)
+                {
+                    removed_leaves.push((name, bounds.parent.text.clone()));
+                }
                 self.transaction.made.push(number_at(&rows[0].1, 3));
                 rows.into_iter().try_for_each(|(id, _)| self.drop_entry(id))?;
                 sequences.extend(self.close_owned(name, None)?);
                 gone.push(name);
             }
+        }
+        for (name, parent) in removed_leaves {
+            let lost = self.drop_references(&parent, drop.cascades)?;
+            views.push(lost.into_iter().map(|(what, _)| (what, format!("table {}", self.described(name)))).collect());
         }
         for name in gone {
             if drop.what == "table" {
@@ -1292,7 +1304,23 @@ impl Work<'_> {
             self.skipped(Error { code: "00000", ..no_relation(&alter.name.text) });
             return self.tagged(&tag);
         };
-        old.require_plain()?;
+        if old.range.is_none()
+            || name != old.name
+            || !alter.actions.iter().all(|action| match action {
+                Action::Add(part) => {
+                    !part.foreign.is_empty()
+                        && part.keys.is_empty()
+                        && part.checks.is_empty()
+                        && part.columns.is_empty()
+                }
+                Action::DropConstraint(name, ..)
+                | Action::ValidateConstraint(name)
+                | Action::AlterConstraint(name, _) => old.foreign.iter().any(|k| k.name == *name),
+                _ => false,
+            })
+        {
+            old.require_plain()?;
+        }
         for action in &alter.actions {
             if let Action::Add(part) = action
                 && let Some(name) = part.columns.iter().find_map(|c| c.domain.as_ref())
@@ -1360,6 +1388,9 @@ impl Work<'_> {
             .filter(|key| draft.fresh.contains(&key.name.text))
             .map(|key| key.name.text.clone())
             .collect();
+        if draft.table.foreign != old.foreign {
+            self.copy_foreign(&draft.table)?;
+        }
         self.put(&old, entries, draft)?;
         if !validate.is_empty() {
             self.validate_foreign(&new, &validate)?;

@@ -1,0 +1,33 @@
+CREATE TABLE catalog_items(id int PRIMARY KEY);
+CREATE TABLE sales(id int,item int) PARTITION BY RANGE(id);
+CREATE TABLE s1 PARTITION OF sales FOR VALUES FROM (1) TO (9);
+INSERT INTO sales VALUES (3,4);
+ALTER TABLE sales ADD CONSTRAINT item_exists FOREIGN KEY(item) REFERENCES catalog_items ON DELETE SET NULL NOT VALID;
+INSERT INTO s1 VALUES (5,6);
+ERROR:  23503: insert or update on table "s1" violates foreign key constraint "item_exists"
+DETAIL:  Key (item)=(6) is not present in table "catalog_items".
+SCHEMA NAME:  public
+TABLE NAME:  s1
+CONSTRAINT NAME:  item_exists
+ALTER TABLE sales VALIDATE CONSTRAINT item_exists;
+ERROR:  23503: insert or update on table "s1" violates foreign key constraint "item_exists"
+DETAIL:  Key (item)=(4) is not present in table "catalog_items".
+SCHEMA NAME:  public
+TABLE NAME:  s1
+CONSTRAINT NAME:  item_exists
+INSERT INTO catalog_items VALUES (4);
+ALTER TABLE sales VALIDATE CONSTRAINT item_exists;
+CREATE TABLE s2 PARTITION OF sales FOR VALUES FROM (9) TO (19);
+INSERT INTO sales VALUES (9,4);
+DELETE FROM catalog_items;
+SELECT * FROM sales ORDER BY id;
+ id | item 
+----+------
+  3 |     
+  9 |     
+(2 rows)
+
+DROP TABLE catalog_items CASCADE;
+NOTICE:  00000: drop cascades to constraint item_exists on table sales
+INSERT INTO sales VALUES(12,2);
+DROP TABLE sales;

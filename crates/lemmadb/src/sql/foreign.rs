@@ -124,6 +124,7 @@ impl Work<'_> {
             return Err(has_constraint(table, &key.name.text));
         }
         key.resolve(table, parent)?;
+        table.partition_fk |= parent.range.is_some() || parent.bound.is_some();
         table.foreign.push(key);
         Ok(())
     }
@@ -131,6 +132,13 @@ impl Work<'_> {
     /// Read the new definition and rows together, including defaults and any references to the table itself.
     pub fn validate_foreign(&mut self, name: &str, names: &[String]) -> Result<(), Error> {
         let table = self.related(name)?;
+        if table.range.is_some() {
+            let root = self.with_children(table, true)?;
+            for leaf in &root.children {
+                self.validate_foreign(&leaf.name, names)?;
+            }
+            return Ok(());
+        }
         let rows = self.turn.view().scan(self.transaction.xid, table.number).unwrap_or_default();
         for (_, row) in rows {
             self.limits.check()?;
@@ -174,6 +182,31 @@ impl Work<'_> {
             return Ok(());
         }
         let parent = self.related(&key.parent.text)?;
+        let style = self.context.style.get();
+        let missing = || {
+            let shown = key_text(child, &local, row, style);
+            violation(format!("Key {shown} is not present in table \"{}\".", key.parent.text))
+        };
+        let parent = if let Some(at) = parent.range {
+            let pos = key
+                .referenced
+                .iter()
+                .position(|n| n == &parent.columns[at].name)
+                .ok_or_else(|| internal("missing partition column"))?;
+            let listing = self.kept().list(self.turn.view(), self.transaction.xid);
+            let leaf = listing
+                .partitions(&parent.name)?
+                .into_iter()
+                .find(|p| p.bound.as_ref().is_some_and(|(_, b)| b.accepts(&row[local[pos]])))
+                .ok_or_else(missing)?;
+            let current = self.related(&leaf.name)?;
+            if current.number != leaf.number || current.bound != leaf.bound {
+                return Err(failure(Outcome::Conflict));
+            }
+            current
+        } else {
+            parent
+        };
         let index = key.index(&parent).ok_or_else(|| internal("the referenced key is gone"))?;
         // REFERENCES can list a composite key in a different order than its index.
         let remote = columns(&parent, &key.referenced)?;
@@ -189,9 +222,7 @@ impl Work<'_> {
         loop {
             let rows = self.turn.db().index_scan(self.transaction.xid, parent.number, index.number, &values);
             let Some((id, _)) = rows.and_then(|mut rows| rows.pop()) else {
-                let shown = key_text(child, &local, row, self.context.style.get());
-                let detail = format!("Key {shown} is not present in table \"{}\".", parent.name);
-                return Err(violation(detail));
+                return Err(missing());
             };
             if self.lock_reference(&parent, id, RowMode::KeyShare)? {
                 return Ok(());
@@ -273,7 +304,11 @@ impl Work<'_> {
         }
         let action = if new.is_some() { key.on_update } else { key.on_delete };
         if action == NoAction && can_defer && self.transaction.constraints.deferred(child, key) {
-            self.transaction.constraints.push(child, key, Event::Parent(copy_row(old), new.map(|row| copy_row(row))));
+            self.transaction.constraints.push(
+                child,
+                key,
+                Event::Parent(parent.name.clone(), copy_row(old), new.map(|row| copy_row(row))),
+            );
             return Ok(());
         }
         if action == NoAction && self.replaced(parent, key, old) {
@@ -284,20 +319,36 @@ impl Work<'_> {
         let mode = if matches!(action, NoAction | Restrict) { RowMode::KeyShare } else { RowMode::Update };
         let subset = columns(child, &key.delete_columns)?;
         let changed = if new.is_none() && !subset.is_empty() { &subset } else { &local };
+        let mut diagnostic = key.clone();
+        if key.parent.text != parent.name {
+            let listing = self.kept().list(self.turn.view(), self.transaction.xid);
+            let mut leaves = listing.partitions(&key.parent.text)?;
+            leaves.sort_by_key(|p| p.bound.as_ref().map(|(_, b)| b.low));
+            let at = leaves
+                .iter()
+                .position(|p| p.name == parent.name)
+                .ok_or_else(|| internal("missing referenced partition"))?;
+            diagnostic.name.text = format!("{}_{}", key.name.text, at + 1);
+        }
         let error = |work: &Self| {
             let shown = key_text(parent, &remote, old, work.context.style.get());
-            blocked(parent, child, key, &shown, action == Restrict)
+            blocked(parent, child, &diagnostic, &shown, action == Restrict)
         };
-        for id in self.matching_children(child, fits, mode, error)? {
-            self.limits.check()?;
-            let Some(row) = self.locked_child(child, id, mode, fits)? else { continue };
-            if matches!(action, NoAction | Restrict) {
-                return Err(error(self));
-            }
-            let next = self.referencing_row(child, &row, changed, action, new.map(|row| (parent, &remote[..], row)))?;
-            self.cascade_row(child, id, &row, next.as_ref())?;
-            if action == SetDefault && next.as_ref().is_some_and(fits) && !self.replaced(parent, key, old) {
-                return Err(error(self));
+        let root = self.with_children(child.clone(), true)?;
+        let tables = if root.range.is_some() { root.children.as_slice() } else { std::slice::from_ref(&root) };
+        for child in tables {
+            for id in self.matching_children(child, fits, mode, error)? {
+                self.limits.check()?;
+                let Some(row) = self.locked_child(child, id, mode, fits)? else { continue };
+                if matches!(action, NoAction | Restrict) {
+                    return Err(error(self));
+                }
+                let next =
+                    self.referencing_row(child, &row, changed, action, new.map(|row| (parent, &remote[..], row)))?;
+                self.cascade_row(&root, child, id, &row, next.as_ref())?;
+                if action == SetDefault && next.as_ref().is_some_and(fits) && !self.replaced(parent, key, old) {
+                    return Err(error(self));
+                }
             }
         }
         Ok(())
@@ -369,7 +420,7 @@ struct Pending {
 
 enum Event {
     Child(u64),
-    Parent(Row, Option<Row>),
+    Parent(String, Row, Option<Row>),
 }
 
 impl Constraints {
@@ -394,7 +445,8 @@ impl Constraints {
     pub fn check_change(&self, name: &str, operation: &str) -> Result<(), Error> {
         // Child events re-read the parent by name. Parent events also need the old parent key.
         let pending = |e: &Arc<Pending>| {
-            e.child.name == name || matches!(e.event, Event::Parent(..)) && e.key.parent.text == name
+            e.child.name == name
+                || matches!(&e.event, Event::Parent(leaf, ..) if e.key.parent.text == name || leaf == name)
         };
         if self.events.iter().any(pending) {
             let msg = format!("cannot {operation} \"{name}\" because it has pending trigger events");
@@ -452,8 +504,8 @@ impl Work<'_> {
                         self.check_parent(child, key, &row)?;
                     }
                 }
-                Event::Parent(old, new) => {
-                    let parent = self.related(&key.parent.text)?;
+                Event::Parent(name, old, new) => {
+                    let parent = self.related(name)?;
                     self.check_children(&parent, child, key, old, new.as_ref(), false)?;
                 }
             }
@@ -494,7 +546,8 @@ impl Work<'_> {
         if old.is_some() {
             self.list();
         }
-        let parent = self.listing.as_ref().is_some_and(|all| all.references(&table.name).next().is_some());
+        let parent = table.bound.is_some()
+            || self.listing.as_ref().is_some_and(|all| all.references(&table.name).next().is_some());
         if !table.foreign.is_empty() || old.is_some() && (parent || self.older_catalog()) {
             self.changes.push(Changed {
                 id,
@@ -513,10 +566,13 @@ impl Work<'_> {
             for Changed { table, id, old, new, legacy } in std::mem::take(&mut self.changes) {
                 self.limits.check()?;
                 if let Some(old) = &old {
-                    for name in self.child_names(&table.name) {
-                        let child = self.related(&name)?;
-                        for key in child.foreign.iter().filter(|key| key.parent.text == table.name) {
-                            self.check_children(&table, &child, key, old, new.as_ref(), true)?;
+                    let root = table.bound.as_ref().map(|(_, b)| &b.parent.text);
+                    for target in std::iter::once(&table.name).chain(root) {
+                        for name in self.child_names(target) {
+                            let child = self.related(&name)?;
+                            for key in child.foreign.iter().filter(|key| key.parent.text == *target) {
+                                self.check_children(&table, &child, key, old, new.as_ref(), true)?;
+                            }
                         }
                     }
                 }
@@ -575,7 +631,7 @@ impl Work<'_> {
         let tables: Vec<_> = self
             .relations("CREATE TABLE")
             .into_iter()
-            .filter(|table| table.foreign.iter().any(|key| key.parent.text == parent))
+            .filter(|table| table.bound.is_none() && table.foreign.iter().any(|key| key.parent.text == parent))
             .collect();
         if self.older_catalog() {
             let now = self.look(|db, xid| Kept::default().list(db, xid));
@@ -604,6 +660,7 @@ impl Work<'_> {
                 false
             });
             if cascade {
+                self.copy_foreign(&table)?;
                 self.write_definition(entries, &table)?;
             }
         }
@@ -636,6 +693,7 @@ impl Work<'_> {
                 false
             });
             if cascade && table.foreign.len() != child.foreign.len() {
+                self.copy_foreign(&table)?;
                 self.write_definition(entries, &table)?;
             }
         }
@@ -656,8 +714,27 @@ impl Work<'_> {
         while next < all.len() {
             let parent = self.sought(&all[next]).to_string();
             next += 1;
-            self.claim(&parent, true)?;
-            for child in self.children(&parent)? {
+            let entries = self.claim(&parent, true)?;
+            let mut refs = self.children(&parent)?;
+            if !entries.is_empty() {
+                let table = self.kept().read(&entries)?;
+                if let Some((_, bounds)) = &table.bound {
+                    refs.extend(self.children(&bounds.parent.text)?);
+                }
+                if table.range.is_some() {
+                    let listing = self.kept().list(self.turn.view(), self.transaction.xid);
+                    for partition in listing.partitions(&parent)? {
+                        if all.iter().all(|n| n.text != partition.name) {
+                            self.notices.push(Error::new(
+                                "00000",
+                                format!("truncate cascades to table \"{}\"", partition.name),
+                            ));
+                            all.push(Name::known(&partition.name));
+                        }
+                    }
+                }
+            }
+            for child in refs {
                 if all.iter().any(|name| self.sought(name) == child.name) {
                     continue;
                 }

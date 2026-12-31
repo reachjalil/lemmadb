@@ -1,0 +1,144 @@
+CREATE TABLE hubs (id int, zone int, PRIMARY KEY(zone,id)) PARTITION BY RANGE(zone);
+CREATE TABLE north PARTITION OF hubs FOR VALUES FROM (0) TO (10);
+CREATE TABLE south PARTITION OF hubs FOR VALUES FROM (10) TO (20);
+INSERT INTO hubs VALUES(1,1),(2,11);
+CREATE TABLE parcels (id int PRIMARY KEY, hub int, area int, CONSTRAINT destination FOREIGN KEY(hub,area) REFERENCES hubs(id,zone) ON UPDATE CASCADE);
+INSERT INTO parcels VALUES (1,1,1),(2,2,11),(3,3,NULL);
+INSERT INTO parcels VALUES (4,2,3);
+ERROR:  23503: insert or update on table "parcels" violates foreign key constraint "destination"
+DETAIL:  Key (hub, area)=(2, 3) is not present in table "hubs".
+SCHEMA NAME:  public
+TABLE NAME:  parcels
+CONSTRAINT NAME:  destination
+INSERT INTO parcels VALUES (4,1,31);
+ERROR:  23503: insert or update on table "parcels" violates foreign key constraint "destination"
+DETAIL:  Key (hub, area)=(1, 31) is not present in table "hubs".
+SCHEMA NAME:  public
+TABLE NAME:  parcels
+CONSTRAINT NAME:  destination
+DELETE FROM north WHERE id=1;
+ERROR:  23503: update or delete on table "north" violates foreign key constraint "destination_1" on table "parcels"
+DETAIL:  Key (id, zone)=(1, 1) is still referenced from table "parcels".
+SCHEMA NAME:  public
+TABLE NAME:  parcels
+CONSTRAINT NAME:  destination_1
+DELETE FROM hubs WHERE id=2;
+ERROR:  23503: update or delete on table "south" violates foreign key constraint "destination_2" on table "parcels"
+DETAIL:  Key (id, zone)=(2, 11) is still referenced from table "parcels".
+SCHEMA NAME:  public
+TABLE NAME:  parcels
+CONSTRAINT NAME:  destination_2
+UPDATE hubs SET zone=15 WHERE id=1;
+SELECT * FROM parcels ORDER BY id;
+ id | hub | area 
+----+-----+------
+  1 |   1 |   15
+  2 |   2 |   11
+  3 |   3 |     
+(3 rows)
+
+TRUNCATE south;
+ERROR:  0A000: cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "parcels" references "south".
+HINT:  Truncate table "parcels" at the same time, or use TRUNCATE ... CASCADE.
+BEGIN;
+DELETE FROM parcels WHERE id=2;
+DELETE FROM south WHERE id=2;
+ROLLBACK;
+CREATE TABLE codes (id int PRIMARY KEY);
+INSERT INTO codes VALUES (1),(2);
+CREATE TABLE jobs (id int, code int REFERENCES codes ON DELETE CASCADE ON UPDATE CASCADE) PARTITION BY RANGE(id);
+CREATE TABLE batch_a PARTITION OF jobs FOR VALUES FROM (0) TO (10);
+CREATE TABLE batch_b PARTITION OF jobs FOR VALUES FROM (10) TO (20);
+INSERT INTO jobs VALUES (1,1),(11,1),(12,2);
+INSERT INTO jobs VALUES (5,3);
+ERROR:  23503: insert or update on table "batch_a" violates foreign key constraint "jobs_code_fkey"
+DETAIL:  Key (code)=(3) is not present in table "codes".
+SCHEMA NAME:  public
+TABLE NAME:  batch_a
+CONSTRAINT NAME:  jobs_code_fkey
+INSERT INTO batch_b VALUES (15,3);
+ERROR:  23503: insert or update on table "batch_b" violates foreign key constraint "jobs_code_fkey"
+DETAIL:  Key (code)=(3) is not present in table "codes".
+SCHEMA NAME:  public
+TABLE NAME:  batch_b
+CONSTRAINT NAME:  jobs_code_fkey
+UPDATE jobs SET id=13,code=4 WHERE id=1;
+ERROR:  23503: insert or update on table "batch_b" violates foreign key constraint "jobs_code_fkey"
+DETAIL:  Key (code)=(4) is not present in table "codes".
+SCHEMA NAME:  public
+TABLE NAME:  batch_b
+CONSTRAINT NAME:  jobs_code_fkey
+UPDATE codes SET id=4 WHERE id=1;
+SELECT * FROM jobs ORDER BY id;
+ id | code 
+----+------
+  1 |    4
+ 11 |    4
+ 12 |    2
+(3 rows)
+
+BEGIN;
+DELETE FROM codes WHERE id=4;
+SELECT * FROM jobs ORDER BY id;
+ id | code 
+----+------
+ 12 |    2
+(1 row)
+
+ROLLBACK;
+CREATE TABLE imported(id int,code int);
+INSERT INTO imported VALUES (23,9);
+ALTER TABLE jobs ATTACH PARTITION imported FOR VALUES FROM (20) TO (30);
+ERROR:  23503: insert or update on table "imported" violates foreign key constraint "jobs_code_fkey"
+DETAIL:  Key (code)=(9) is not present in table "codes".
+SCHEMA NAME:  public
+TABLE NAME:  imported
+CONSTRAINT NAME:  jobs_code_fkey
+INSERT INTO codes VALUES(9);
+ALTER TABLE jobs ATTACH PARTITION imported FOR VALUES FROM (20) TO (30);
+DELETE FROM codes WHERE id=9;
+SELECT * FROM imported;
+ id | code 
+----+------
+(0 rows)
+
+ALTER TABLE jobs DROP CONSTRAINT jobs_code_fkey;
+INSERT INTO jobs VALUES(5,88);
+ALTER TABLE jobs ADD CONSTRAINT jobs_ref FOREIGN KEY(code) REFERENCES codes;
+ERROR:  23503: insert or update on table "batch_a" violates foreign key constraint "jobs_ref"
+DETAIL:  Key (code)=(88) is not present in table "codes".
+SCHEMA NAME:  public
+TABLE NAME:  batch_a
+CONSTRAINT NAME:  jobs_ref
+DELETE FROM jobs WHERE id=5;
+ALTER TABLE jobs ADD CONSTRAINT jobs_ref FOREIGN KEY(code) REFERENCES codes;
+DELETE FROM codes WHERE id=4;
+ERROR:  23503: update or delete on table "codes" violates foreign key constraint "jobs_ref" on table "jobs"
+DETAIL:  Key (id)=(4) is still referenced from table "jobs".
+SCHEMA NAME:  public
+TABLE NAME:  jobs
+CONSTRAINT NAME:  jobs_ref
+BEGIN;
+TRUNCATE codes CASCADE;
+NOTICE:  00000: truncate cascades to table "jobs"
+NOTICE:  00000: truncate cascades to table "batch_a"
+NOTICE:  00000: truncate cascades to table "batch_b"
+NOTICE:  00000: truncate cascades to table "imported"
+SELECT count(*) FROM jobs;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+SELECT * FROM jobs ORDER BY id;
+ id | code 
+----+------
+  1 |    4
+ 11 |    4
+ 12 |    2
+(3 rows)
+
+DROP TABLE jobs,codes;
+DROP TABLE parcels,hubs;

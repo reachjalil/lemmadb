@@ -179,6 +179,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
             "before-row"
                 | "domain-column"
                 | "partition-index"
+                | "partition-fk"
                 | "reader"
                 | "table-grant"
                 | "delegated-grant"
@@ -400,7 +401,7 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
         for check in table.checks.iter().filter(|check| check.not_valid) {
             writeln!(out, "ALTER TABLE {name} ADD CONSTRAINT {} CHECK ({}) NOT VALID;", check.name, check.expr)?;
         }
-        for key in &table.foreign {
+        for key in table.foreign.iter().filter(|_| table.bound.is_none()) {
             let columns = key.columns.iter().map(Name::to_string).collect::<Vec<_>>().join(", ");
             writeln!(out, "ALTER TABLE {name} ADD CONSTRAINT {} FOREIGN KEY ({columns}) {key};", key.name)?;
         }

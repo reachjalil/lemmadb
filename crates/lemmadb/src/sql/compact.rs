@@ -201,6 +201,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                 "before-row"
                     | "domain-column"
                     | "partition-index"
+                    | "partition-fk"
                     | "range-child"
                     | "reader"
                     | "table-grant"
@@ -271,10 +272,9 @@ pub fn drop_index(
             let mut parents = Vec::new();
             let rewrite = rows.iter().any(|id| {
                 db.get(xid, SCHEMA, *id).is_some_and(|row| {
-                    if rows_of(db, xid, text_at(&row, 2))
-                        .iter()
-                        .any(|(_, entry)| matches!(text_at(entry, 0), "range-child" | "partition-index"))
-                    {
+                    if rows_of(db, xid, text_at(&row, 2)).iter().any(|(_, entry)| {
+                        matches!(text_at(entry, 0), "range-child" | "partition-index" | "partition-fk")
+                    }) {
                         return true;
                     }
                     if let Some((_, parent)) = row_named(db, xid, text_at(&row, 2)) {

@@ -574,7 +574,7 @@ impl Listing {
     pub fn references<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a Arc<Table>> {
         self.tables
             .iter()
-            .filter(move |it| it.table.foreign.iter().any(|key| key.parent.text == parent))
+            .filter(move |it| it.table.bound.is_none() && it.table.foreign.iter().any(|key| key.parent.text == parent))
             .map(|it| &it.table)
     }
 

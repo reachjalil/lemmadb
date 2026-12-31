@@ -128,6 +128,9 @@ def stored_expressions(program, args):
             CREATE INDEX by_label ON ranges(label);
             CREATE INDEX local_id ON first_range(id);
             INSERT INTO ranges VALUES (3, 'three');
+            CREATE TABLE range_links (n int REFERENCES ranges(id) ON UPDATE CASCADE) PARTITION BY RANGE(n);
+            CREATE TABLE low_links PARTITION OF range_links FOR VALUES FROM (1) TO (8);
+            INSERT INTO range_links VALUES (3);
             CREATE TYPE phase AS ENUM ('started','done');
             CREATE FUNCTION twice(int) RETURNS int LANGUAGE sql AS 'SELECT $1*2';
             CREATE TABLE multiples (n int, doubled int GENERATED ALWAYS AS (n*2) STORED);
@@ -181,6 +184,8 @@ def stored_expressions(program, args):
                 SELECT id FROM ranges WHERE label='three';
                 SELECT indexname FROM pg_indexes WHERE tablename='first_range' ORDER BY indexname;
                 INSERT INTO ranges VALUES(3,'skip') ON CONFLICT(id) DO NOTHING;
+                UPDATE ranges SET id=4 WHERE id=3;
+                SELECT n FROM low_links;
                 SELECT doubled FROM multiples;
                 SELECT doubled FROM summary;
                 BEGIN;
@@ -209,7 +214,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
-                "3", "first_range_label_idx", "first_range_pkey", "local_id",
+                "3", "first_range_label_idx", "first_range_pkey", "local_id", "4",
                 "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
             ], said
 

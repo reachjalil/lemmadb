@@ -66,6 +66,7 @@ pub struct Kept {
 
 #[derive(Clone, Debug, Default)]
 pub struct Table {
+    pub partition_fk: bool,
     pub temp_owner: Option<String>,
     pub range: Option<usize>,
     pub bound: Option<(usize, super::ast::Bounds)>,
@@ -371,6 +372,7 @@ impl Table {
         let mut triggers = Vec::new();
         let mut grants = Vec::new();
         let mut deferred = false;
+        let mut partition_fk = false;
         let mut has_options = false;
         for (_, row) in &rows[1..] {
             if text_at(row, 0) == "partition-index" {
@@ -387,6 +389,16 @@ impl Table {
                 continue;
             }
             if text_at(row, 0) == "domain-column" {
+                continue;
+            }
+            if text_at(row, 0) == "partition-fk" {
+                if partition_fk
+                    || text_at(row, 1) != format!("{:64}{}", "partition-fk:", name)
+                    || create.foreign.is_empty()
+                {
+                    return Err(wrong());
+                }
+                partition_fk = true;
                 continue;
             }
             if text_at(row, 0) == "constraint-options" {
@@ -494,6 +506,7 @@ impl Table {
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
         triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
         Ok(Table {
+            partition_fk,
             range,
             bound,
             name,
@@ -600,6 +613,11 @@ impl Table {
             if let Some(name) = &column.domain {
                 entries.push(super::domains::binding(&self.name, at, name, column.kind));
             }
+        }
+        // Earlier readers must not enforce a reference against an empty root.
+        if !self.foreign.is_empty() && (self.partition_fk || self.bound.is_some() || self.range.is_some()) {
+            let marker = format!("{:64}{}", "partition-fk:", self.name);
+            entries.push(entry("partition-fk", &marker, &self.name, 0, None));
         }
         if self.foreign.iter().any(|key| key.initially_deferred.is_some()) {
             // A reader that cannot parse the child definition must never delete the parent.

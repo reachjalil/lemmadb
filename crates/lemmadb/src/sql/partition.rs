@@ -10,7 +10,7 @@ use crate::{Answer, Error, Type, Value};
 use std::sync::Arc;
 
 impl Bounds {
-    fn accepts(&self, value: &Value) -> bool {
+    pub(super) fn accepts(&self, value: &Value) -> bool {
         matches!(value,Value::Int(n) if (self.low..self.high).contains(n))
     }
 }
@@ -58,7 +58,6 @@ impl Table {
             return Err(Error::unsupported("noninteger partition keys"));
         }
         if create.keys.iter().any(|key| key.exclusion)
-            || !create.foreign.is_empty()
             || !create.checks.is_empty()
             || create
                 .columns
@@ -170,6 +169,7 @@ impl Work<'_> {
         for child in &children {
             if child.bound.as_ref().map(|pair| pair.0) != Some(at)
                 || child.columns != table.columns
+                || child.foreign != table.foreign
                 || child.range.is_some()
             {
                 return Err(misfit("partition columns differ from the parent"));
@@ -192,6 +192,22 @@ impl Work<'_> {
         Ok(table)
     }
 
+    /// Constraints on the root must hold even for statements naming a leaf directly.
+    pub(super) fn copy_foreign(&mut self, table: &Table) -> Result<(), Error> {
+        if table.range.is_none() {
+            return Ok(());
+        }
+        self.guard_objects()?;
+        let listing = self.kept().list(self.turn.view(), self.transaction.xid);
+        for child in listing.partitions(&table.name)? {
+            let (child, entries) = self.close(&child.name)?.ok_or_else(|| misfit("missing partition"))?;
+            let mut next = (*child).clone();
+            next.foreign = table.foreign.clone();
+            self.write_definition(entries, &next)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn create_partition(&mut self, name: &Name, skip: bool, bounds: &Bounds) -> Result<Answer, Error> {
         if self.is_there(name, skip)? {
             return self.tagged("CREATE TABLE");
@@ -200,6 +216,7 @@ impl Work<'_> {
         let mut table = Table {
             name: name.text.clone(),
             columns: parent.columns.clone(),
+            foreign: parent.foreign.clone(),
             bound: Some((at, bounds.clone())),
             ..Table::default()
         };
@@ -265,6 +282,9 @@ impl Work<'_> {
             self.turn.view().scan(self.transaction.xid, child.number).ok_or_else(|| misfit("missing partition"))?;
         for (_, row) in rows {
             self.limits.check()?;
+            for key in &parent.foreign {
+                self.check_parent(&child, key, &row)?;
+            }
             if !bounds.accepts(&row[at]) {
                 return Err(Error::new(
                     "23514",
@@ -275,6 +295,7 @@ impl Work<'_> {
         }
         let mut draft = Draft::of(&child);
         draft.table.bound = Some((at, bounds.clone()));
+        draft.table.foreign = parent.foreign.clone();
         for index in &parent.indexes {
             self.copy_index(&mut draft.table, index)?;
         }

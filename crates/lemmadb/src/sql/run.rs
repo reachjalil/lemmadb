@@ -1908,18 +1908,11 @@ impl<'a> Work<'a> {
                     size = size_in_log(&stored);
                     self.update_copy(table, id, &row, &new, stored)
                 } else {
-                    for index in destination.indexes.iter().filter(|i| i.unique) {
-                        if holder(self.turn.view(), xid, destination, index, &new, None).is_some() {
-                            return Err(duplicate(destination, index, &new, self.context.style.get()));
-                        }
-                    }
-                    let deleted = self.turn.delete_row(xid, number, id);
-                    if deleted == Outcome::Done {
-                        self.wrote(GONE + size_in_log(&stored))?;
-                        self.add_row(destination.number, stored)?;
+                    let moved = self.move_partition_row(table, destination, id, &row, &new, stored)?;
+                    if moved == Outcome::Done {
                         return Ok(Some(new));
                     }
-                    deleted
+                    moved
                 }
             } else {
                 self.turn.delete_row(xid, number, id)
@@ -2012,8 +2005,45 @@ impl<'a> Work<'a> {
         self.turn.update(xid, table.number, id, stored)
     }
 
+    /// A move updates references to the old key and checks the new row at its new physical address.
+    fn move_partition_row(
+        &mut self,
+        table: &Arc<Table>,
+        destination: &Arc<Table>,
+        id: u64,
+        old: &Row,
+        new: &Row,
+        stored: Row,
+    ) -> Result<Outcome, Error> {
+        let xid = self.transaction.xid;
+        for index in destination.indexes.iter().filter(|i| i.unique) {
+            if holder(self.turn.view(), xid, destination, index, new, None).is_some() {
+                return Err(duplicate(destination, index, new, self.context.style.get()));
+            }
+        }
+        let deleted = self.turn.delete_row(xid, table.number, id);
+        if deleted != Outcome::Done {
+            return Ok(deleted);
+        }
+        self.wrote(GONE + size_in_log(&stored))?;
+        let new_id = match self.turn.db().insert(xid, destination.number, stored) {
+            Outcome::Row(id) => id,
+            other => return Err(failure(other)),
+        };
+        self.changed(table, id, Some(old), Some(new));
+        self.changed(destination, new_id, None, Some(new));
+        Ok(Outcome::Done)
+    }
+
     /// Cascades have no RETURNING rows, but follow the same checks and log accounting as direct writes.
-    pub fn cascade_row(&mut self, table: &Arc<Table>, id: u64, old: &Row, new: Option<&Row>) -> Result<(), Error> {
+    pub fn cascade_row(
+        &mut self,
+        root: &Arc<Table>,
+        table: &Arc<Table>,
+        id: u64,
+        old: &Row,
+        new: Option<&Row>,
+    ) -> Result<(), Error> {
         let xid = self.transaction.xid;
         let mut changed;
         let new = if let Some(row) = new
@@ -2031,6 +2061,12 @@ impl<'a> Work<'a> {
             let checks = self.bind_checks(table, &table.checks)?;
             Rules { table: table.clone(), checks, before: Vec::new(), domains: self.domain_rules(table)? }
                 .check(row, self)?;
+            let destination = root.route(row, self)?;
+            if destination.number != table.number {
+                self.check_null_keys(destination, row, None)?;
+                let moved = self.move_partition_row(table, destination, id, old, row, destination.stored(row))?;
+                return if moved == Outcome::Done { Ok(()) } else { Err(failure(moved)) };
+            }
             self.check_null_keys(table, row, Some(id))?;
         }
         loop {
