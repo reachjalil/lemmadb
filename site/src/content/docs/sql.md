@@ -203,13 +203,17 @@ DROP TABLE events;
 
 Use `PARTITION BY LIST (zone)` to route rows by a single integer, text, varchar or boolean column. A child declared with `FOR VALUES IN ('north', 'west')` takes those two values. A list can include `NULL`. Use `DEFAULT` for one child that receives the remaining values. A key cannot belong to more than one child.
 
+### Hash partitions
+
+Use `PARTITION BY HASH (id)` for one integer, boolean, text or varchar column. For two partitions, give one child `FOR VALUES WITH (MODULUS 2, REMAINDER 0)` and the other `FOR VALUES WITH (MODULUS 2, REMAINDER 1)`. The remainder comes from the hash of the value. Hash partitions have no default child. An insert fails if no child accepts its hash.
+
 ### Managing partitions
 
 Use `ALTER TABLE ... ATTACH PARTITION` to attach a table with the same columns.
 LemmaDB checks every existing row against the new bounds first.
 A write to a child must stay within its bounds. Dropping or truncating the
 parent also drops or truncates its children. Range partitions need finite
-integer bounds. Both partition methods use a single key column. A primary key or unique index on the parent must
+integer bounds. All three methods use a single key column. A primary key or unique index on the parent must
 include that column as a plain key. An `INCLUDE` column does not count.
 Indexes on the parent apply to current and future children. For example,
 `CREATE UNIQUE INDEX by_label ON events (id, lower(label))` checks each
@@ -328,6 +332,8 @@ or drop the type. Commit a newly added label before using it.
 
 Use an enum as a column type, with a literal default if needed. Sorts and indexes follow the order of the labels. Adding or renaming a label updates stored values and defaults. Enum arrays and some alterations with dependent views, checks or triggers are unsupported.
 The type identifiers can change after compaction.
+
+Use `CREATE TYPE point_pair AS (x integer, y integer)` to name a group of fields. Cast a row with `ROW(3, 4)::point_pair` and read the first field with `(ROW(3, 4)::point_pair).x`. A field can be null. You can add or rename fields and change their types when no stored value depends on the old definition.
 
 To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index, each sequence and each view, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
@@ -494,7 +500,7 @@ SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 
 In front of `public` the name of the database can stand, as in `shop.public.city`. One statement can't reach another database.
 
-Use `CREATE SCHEMA` for a separate set of tables, views, indexes, sequences, enums and domains.
+Use `CREATE SCHEMA` for a separate set of tables, views, indexes, sequences, enums, composite types and domains.
 The first available schema on `search_path` receives new tables. For reads,
 LemmaDB searches in order and skips missing schemas and those the role
 cannot use. Each session has its own path.
@@ -930,6 +936,8 @@ Use `|/` for the square root, `||/` for the cube root and `@` for the absolute v
 `NOT` works in front of `BETWEEN`, `IN`, `LIKE` and `ILIKE`, and `IS NOT` in front of `NULL`, `TRUE`, `FALSE` and `DISTINCT FROM`. The bounds, the lists and the patterns can be any expression. `LIKE` and `ILIKE` can also be written as `~~` and `~~*`, and as `!~~` and `!~~*` with `NOT`, which is what `pg_dump` does.
 
 `ANY` and `ALL` stand behind any comparison, and the array can be a parameter. A driver sends a list as one, so `WHERE id = ANY ($1)` asks for many rows at once, and each is looked up in an index just as with `IN`.
+
+Use `UPDATE scores SET marks[2] = 9` to change one element or `SET marks[2:3] = ARRAY[9, 8]` to replace a slice. A one-dimensional array can grow at either end. New gaps contain nulls. A multidimensional array keeps its bounds. To start an array at position 3, write `INSERT INTO scores (marks[3]) VALUES (9)`. A subscripted insert starts from a null value even when the column has a default. You can also insert at a `jsonb` path, as in `INSERT INTO items (data['tags'][0]) VALUES ('"red"')`.
 
 `ARRAY[…]` makes an array of some values, and `ARRAY(SELECT …)` one of all that a query gives. `tags[1]` is the first entry of the column `tags`, or `NULL` if there is none, and `tags[2:3]` is a part of it. `||` puts another array or one entry at either end. `@>` asks whether an array has all entries of another, `<@` asks the same the other way round, and `&&` whether both have an entry in common. An index doesn't help with these three.
 
