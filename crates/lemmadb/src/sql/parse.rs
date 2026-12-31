@@ -3137,12 +3137,10 @@ impl Parser<'_> {
         Ok(Insert { table, alias, columns, overriding, rows, conflict, returning: self.returning()? })
     }
 
-    fn insert_column(&mut self) -> Parsed<Name> {
+    fn insert_column(&mut self) -> Parsed<InsertColumn> {
         let name = self.name()?;
-        if self.is("[") {
-            return self.refuse("an entry of an array as a column");
-        }
-        if self.is(".") { self.refuse("a field of a column") } else { Ok(name) }
+        let path = self.path_steps()?;
+        if self.is(".") { self.refuse("a field of a column") } else { Ok(InsertColumn { name, path }) }
     }
 
     /// The rows of a VALUES, if nothing is added to them. Otherwise they are a query, in which no DEFAULT can stand.

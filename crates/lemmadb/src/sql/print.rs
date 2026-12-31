@@ -773,6 +773,16 @@ impl Display for Drop {
     }
 }
 
+impl Display for InsertColumn {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        self.name.fmt(out)?;
+        for step in &self.path {
+            step.fmt(out)?;
+        }
+        Ok(())
+    }
+}
+
 impl Display for Insert {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         write!(out, "INSERT INTO {}{}{}", self.table, clause("AS", &self.alias), tuple(&self.columns))?;

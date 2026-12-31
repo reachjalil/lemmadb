@@ -1028,9 +1028,13 @@ impl<'a> Work<'a> {
         let rules = self.write_rules(target, set)?;
         let (table, alias) = (&rules.table, insert.alias.as_ref());
         let mut targets = Vec::new();
-        for name in &insert.columns {
+        for ast::InsertColumn { name, path } in &insert.columns {
             let column = column_of(table, name)?;
-            if targets.contains(&column) {
+            if targets
+                .iter()
+                .enumerate()
+                .any(|(i, &prev)| prev == column && (path.is_empty() || insert.columns[i].path.is_empty()))
+            {
                 let message = format!("column \"{}\" specified more than once", name.text);
                 return Err(Error::new("42701", message).at(name.at));
             }
@@ -1051,7 +1055,14 @@ impl<'a> Work<'a> {
                     }
                     let places: Vec<Option<usize>> = row.iter().map(|value| Some(value.as_ref()?.at)).collect();
                     check_count(insert, targets.len(), &places)?;
-                    sets.push(self.bind_row(table, &targets, row, rows.len() == 1, &mut defaults, sources)?);
+                    sets.push(self.bind_row(
+                        table,
+                        (&targets, &insert.columns),
+                        row,
+                        rows.len() == 1,
+                        &mut defaults,
+                        sources,
+                    )?);
                 }
                 targets.truncate(rows[0].len());
                 Supply::Values(sets)
@@ -1064,10 +1075,14 @@ impl<'a> Work<'a> {
                 check_count(insert, targets.len(), &places)?;
                 targets.truncate(values.len());
                 let mut binder = Binder::new(&[], self, "");
-                for (column, it) in targets.iter().zip(values) {
-                    let definition = &table.columns[*column];
+                for (i, (&column, it)) in targets.iter().zip(values).enumerate() {
+                    let definition = &table.columns[column];
+                    if let Some(target) = insert.columns.get(i).filter(|t| !t.path.is_empty()) {
+                        insert_part(&mut binder, &mut fills, column, definition.kind, target, Some(it))?;
+                        continue;
+                    }
                     let value = binder.assign(it, &definition.name.text, definition.kind, "expression");
-                    fills.push((*column, value.map_err(|error| Error { at: error.at.and_then(place), ..error })?));
+                    fills.push((column, value.map_err(|error| Error { at: error.at.and_then(place), ..error })?));
                 }
                 Supply::Query(Box::new(query))
             }
@@ -1132,7 +1147,7 @@ impl<'a> Work<'a> {
     fn bind_row(
         &mut self,
         table: &Table,
-        targets: &[usize],
+        (targets, columns): (&[usize], &[ast::InsertColumn]),
         row: &[Option<Expr>],
         is_alone: bool,
         defaults: &mut HashMap<usize, Exp>,
@@ -1145,7 +1160,13 @@ impl<'a> Work<'a> {
         }
         let values = binder.all(row.iter().map(Option::as_ref))?;
         let mut set = Set::new();
-        for (column, it) in targets.iter().zip(values) {
+        for (i, (column, it)) in targets.iter().zip(values).enumerate() {
+            if let Some(target) = columns.get(i).filter(|t| !t.path.is_empty()) {
+                let mut binder = Binder::new(sources, self, "VALUES");
+                binder.phase = Phase::Writes;
+                insert_part(&mut binder, &mut set, *column, table.columns[*column].kind, target, it)?;
+                continue;
+            }
             let Some(it) = it else {
                 if !defaults.contains_key(column) {
                     defaults.insert(*column, self.default(table, *column)?);
@@ -2466,13 +2487,46 @@ pub fn column_of(table: &Table, name: &Name) -> Result<usize, Error> {
     })
 }
 
+/// A subscripted INSERT starts with NULL, even for a column with a default.
+fn insert_part(
+    binder: &mut Binder<'_, '_>,
+    set: &mut Set,
+    column: usize,
+    kind: Type,
+    target: &ast::InsertColumn,
+    value: Option<super::bind::Typed>,
+) -> Result<(), Error> {
+    let ast::InsertColumn { name, path } = target;
+    if kind.is_vector() {
+        return Err(Error::unsupported("an entry of a vector as a column").at(name.at));
+    }
+    if !matches!(kind, Type::Array(_) | Type::Jsonb) {
+        return Err(Error::new(
+            "42804",
+            format!("cannot subscript type {} because it does not support subscripting", kind.name()),
+        ));
+    }
+    let it = value.ok_or_else(|| Error::new("0A000", "cannot set an array element to DEFAULT").at(name.at))?;
+    let (op, update) = binder.subscript_assignment(name, kind, path, it)?;
+    match set.iter_mut().find(|(at, _)| *at == column) {
+        Some((_, Exp::Call(previous, args))) if *previous == op => args.extend(update),
+        None => {
+            let mut args = vec![Exp::value(Value::Null)];
+            args.extend(update);
+            set.push((column, Exp::Call(op, args)));
+        }
+        _ => return Err(internal("unexpected INSERT target")),
+    }
+    Ok(())
+}
+
 /// Whether as many values are there as columns. `places` is where the values are in the text.
 fn check_count(insert: &ast::Insert, columns: usize, places: &[Option<usize>]) -> Result<(), Error> {
     if let Some(first) = places.get(columns) {
         return Err(Error { at: *first, ..Error::new("42601", "INSERT has more expressions than target columns") });
     }
     match insert.columns.get(places.len()) {
-        Some(name) => Err(Error::new("42601", "INSERT has more target columns than expressions").at(name.at)),
+        Some(target) => Err(Error::new("42601", "INSERT has more target columns than expressions").at(target.name.at)),
         None => Ok(()),
     }
 }
