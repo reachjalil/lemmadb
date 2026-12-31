@@ -608,6 +608,7 @@ impl Connection {
                         | Statement::CreateView(..)
                         | Statement::SchemaGrant(..)
                         | Statement::AlterSchemaOwner(..)
+                        | Statement::RenameSchema(..)
                         | Statement::Drop(ast::Drop { what: "table" | "sequence" | "view" | "schema" | "index", .. })
                         | Statement::TableGrant(..)
                         | Statement::Membership(..)

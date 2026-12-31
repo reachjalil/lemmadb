@@ -485,6 +485,47 @@ def schema_creators(server):
             yield ("create in schema", step, sql), result(client.ask(sql)[0])
 
 
+def renamed_schema(server):
+    """Check what an existing connection sees during a rename and after a rollback."""
+    with closing(server.connect()) as owner, closing(server.connect()) as client:
+        owner.rows("CREATE SCHEMA yard; CREATE TABLE yard.items(id serial PRIMARY KEY, label text); "
+                   "CREATE SEQUENCE yard.next_item START 30; INSERT INTO yard.items(label) VALUES('box'); "
+                   "CREATE VIEW inventory_view AS SELECT label FROM yard.items")
+        read = "SELECT * FROM yard.items"
+        path = "SET search_path=yard,public"
+        for step, (who, sql) in enumerate([
+            (client, path), (client, "PREPARE item_rows AS SELECT * FROM items"), (client, "EXECUTE item_rows"),
+            (client, "SELECT nextval('yard.next_item')"), (client, "SELECT nextval('yard.items_id_seq')"),
+            (owner, "BEGIN"), (owner, "ALTER SCHEMA yard RENAME TO deliveries"),
+            (owner, "SELECT label FROM deliveries.items"), (client, "SELECT to_regnamespace('deliveries')"),
+            (owner, "ROLLBACK"), (client, "EXECUTE item_rows"),
+            (owner, "ALTER SCHEMA yard RENAME TO deliveries"), (client, "SELECT current_schema()"),
+            (client, read), (client, "SELECT * FROM deliveries.items"), (client, "SELECT * FROM inventory_view"),
+            (client, "SELECT currval('deliveries.next_item')"), (client, "SELECT currval('deliveries.items_id_seq')"),
+            (client, "SELECT lastval()"), (client, "EXECUTE item_rows"), (client, "SET search_path=deliveries,public"),
+            (client, "EXECUTE item_rows"), (client, "BEGIN"), (client, "ALTER SCHEMA deliveries RENAME TO warehouse"),
+            (client, "SELECT nextval('warehouse.next_item')"), (client, "ROLLBACK"),
+            (client, "SELECT currval('deliveries.next_item'),lastval()"),
+            (client, "SELECT nextval('deliveries.next_item')"), (owner, "CREATE SCHEMA yard"),
+            (owner, "CREATE TABLE yard.items(id int PRIMARY KEY,label text)"), (owner, "INSERT INTO yard.items VALUES(5,'crate')"),
+            (client, path), (client, "EXECUTE item_rows"), (client, "SELECT * FROM inventory_view"),
+            (owner, "CREATE SEQUENCE yard.next_item"),
+            (client, "SELECT currval('yard.next_item')"), (client, "SELECT lastval()"),
+            (owner, "ALTER SEQUENCE deliveries.next_item INCREMENT BY 2"),
+            (owner, "ALTER TABLE deliveries.items ADD COLUMN n int DEFAULT 7"),
+            (owner, "VACUUM"), (client, "SELECT currval('deliveries.items_id_seq')"),
+            (client, "SELECT currval('deliveries.next_item'),lastval()"),
+            (client, "SELECT nextval('deliveries.next_item')"),
+            (owner, "ALTER SEQUENCE deliveries.next_item RENAME TO item_ticket"),
+            (owner, "CREATE SEQUENCE deliveries.next_item"), (client, "SELECT lastval()"),
+            (client, "SELECT currval('deliveries.next_item')"), (client, "SELECT currval('deliveries.item_ticket')"),
+            (client, "BEGIN"), (client, "DROP SEQUENCE deliveries.item_ticket"), (client, "SELECT lastval()"),
+            (client, "ROLLBACK"), (client, "SELECT lastval()"),
+            (owner, "DROP SEQUENCE deliveries.item_ticket"), (client, "SELECT lastval()"),
+        ]):
+            yield ("renamed schema", step, sql), result(who.ask(sql)[0])
+
+
 def relation_owners(server):
     """Changes to owners and filtered keys must reach already connected users."""
     with closing(server.connect()) as owner, closing(server.connect(user="first_login")) as a, closing(server.connect(user="next_login")) as b:
@@ -708,6 +749,7 @@ def check(server):
         results.update(temporary_references(server))
         results.update(relation_owners(server))
         results.update(schema_sessions(server))
+        results.update(renamed_schema(server))
         results.update(schema_creators(server))
         results.update(delegated_rights(server))
         results.update(deferred_keys(server))

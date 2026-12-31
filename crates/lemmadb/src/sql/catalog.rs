@@ -55,6 +55,8 @@ pub struct Kept {
     pub tables: HashMap<Vec<u8>, Arc<Table>>,
     /// All of them, for whoever sees what was committed last
     pub listing: Option<Dated>,
+    /// Sequence identities follow a counter across renames, table rewrites and VACUUM.
+    pub identities: super::sequence::Identities,
     /// The counters that were used
     pub counters: HashMap<Counter, State>,
     /// Those that have moved since they were written to the log. There the second part of a state has a row of its own, at

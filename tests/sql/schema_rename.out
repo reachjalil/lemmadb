@@ -1,0 +1,162 @@
+CREATE SCHEMA source;
+CREATE SCHEMA other;
+CREATE ROLE supervisor;
+CREATE ROLE editor;
+CREATE ROLE reader;
+ALTER SCHEMA source OWNER TO supervisor;
+GRANT USAGE ON SCHEMA source TO editor WITH GRANT OPTION;
+GRANT USAGE ON SCHEMA source TO reader GRANTED BY editor;
+CREATE TABLE source.parcels(id serial PRIMARY KEY, label text);
+CREATE UNIQUE INDEX folded ON source.parcels(lower(label)) WHERE label IS NOT NULL;
+INSERT INTO source.parcels(label) VALUES('Box');
+CREATE TABLE other.parcels(id int REFERENCES source.parcels(id));
+INSERT INTO other.parcels VALUES(1);
+CREATE VIEW other.labels AS SELECT id,label FROM source.parcels;
+CREATE VIEW source.seen AS SELECT id FROM other.parcels;
+GRANT SELECT ON source.parcels TO reader;
+ALTER SCHEMA absent RENAME TO destination;
+ERROR:  3F000: schema "absent" does not exist
+ALTER SCHEMA source RENAME TO source;
+ERROR:  42P06: schema "source" already exists
+ALTER SCHEMA source RENAME TO other;
+ERROR:  42P06: schema "other" already exists
+ALTER SCHEMA source RENAME TO pg_tools;
+ERROR:  42939: unacceptable schema name "pg_tools"
+DETAIL:  The prefix "pg_" is reserved for system schemas.
+SET ROLE reader;
+ALTER SCHEMA source RENAME TO destination;
+ERROR:  42501: must be owner of schema source
+RESET ROLE;
+SET ROLE supervisor;
+ALTER SCHEMA source RENAME TO destination;
+ERROR:  42501: permission denied for database postgres
+RESET ROLE;
+SET search_path=source,public;
+BEGIN;
+SAVEPOINT s;
+ALTER SCHEMA source RENAME TO destination;
+SELECT current_schema(),to_regclass('source.parcels'),to_regclass('destination.parcels');
+ current_schema | to_regclass |     to_regclass     
+----------------+-------------+---------------------
+ public         |             | destination.parcels
+(1 row)
+
+SELECT * FROM other.labels;
+ id | label 
+----+-------
+  1 | Box
+(1 row)
+
+ROLLBACK TO s;
+SELECT current_schema(),to_regclass('source.parcels'),to_regclass('destination.parcels');
+ current_schema | to_regclass | to_regclass 
+----------------+-------------+-------------
+ source         | parcels     | 
+(1 row)
+
+COMMIT;
+ALTER SCHEMA source RENAME TO "New Stock";
+SELECT current_schema(),to_regnamespace('source'),to_regnamespace('"New Stock"');
+ current_schema | to_regnamespace | to_regnamespace 
+----------------+-----------------+-----------------
+ public         |                 | "New Stock"
+(1 row)
+
+SELECT nspname,nspowner::regrole FROM pg_namespace WHERE nspname='New Stock';
+  nspname  |  nspowner  
+-----------+------------
+ New Stock | supervisor
+(1 row)
+
+SELECT has_schema_privilege('reader','New Stock','USAGE'),has_schema_privilege('editor','New Stock','USAGE WITH GRANT OPTION');
+ has_schema_privilege | has_schema_privilege 
+----------------------+----------------------
+ t                    | t
+(1 row)
+
+SELECT currval('"New Stock".parcels_id_seq');
+ currval 
+---------
+       1
+(1 row)
+
+INSERT INTO "New Stock".parcels(label) VALUES('box') ON CONFLICT(lower(label)) WHERE label IS NOT NULL DO NOTHING;
+INSERT INTO "New Stock".parcels(label) VALUES('Bag') RETURNING *;
+ id | label 
+----+-------
+  3 | Bag
+(1 row)
+
+INSERT INTO other.parcels VALUES(3);
+SELECT * FROM other.labels ORDER BY id;
+ id | label 
+----+-------
+  1 | Box
+  3 | Bag
+(2 rows)
+
+SELECT * FROM "New Stock".seen ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+SELECT relname FROM pg_class WHERE relnamespace='"New Stock"'::regnamespace ORDER BY 1;
+    relname     
+----------------
+ folded
+ parcels
+ parcels_id_seq
+ parcels_pkey
+ seen
+(5 rows)
+
+SET ROLE reader;
+SELECT * FROM "New Stock".parcels ORDER BY id;
+ id | label 
+----+-------
+  1 | Box
+  3 | Bag
+(2 rows)
+
+RESET ROLE;
+REVOKE GRANT OPTION FOR USAGE ON SCHEMA "New Stock" FROM editor CASCADE;
+SELECT has_schema_privilege('reader','New Stock','USAGE');
+ has_schema_privilege 
+----------------------
+ f
+(1 row)
+
+CREATE SCHEMA source;
+CREATE TABLE source.parcels(id int);
+INSERT INTO source.parcels VALUES(10);
+SELECT * FROM other.labels ORDER BY id;
+ id | label 
+----+-------
+  1 | Box
+  3 | Bag
+(2 rows)
+
+SELECT * FROM parcels;
+ id 
+----
+ 10
+(1 row)
+
+RESET search_path;
+DROP VIEW "New Stock".seen;
+ALTER SCHEMA other RENAME TO "A.""B";
+SELECT to_regnamespace('"A.""B"');
+ to_regnamespace 
+-----------------
+ "A.""B"
+(1 row)
+
+ALTER SCHEMA "A.""B" RENAME TO other;
+DROP VIEW other.labels;
+DROP TABLE other.parcels;
+DROP TABLE "New Stock".parcels;
+DROP TABLE source.parcels;
+DROP SCHEMA "New Stock", source, other;
+DROP ROLE supervisor,editor,reader;

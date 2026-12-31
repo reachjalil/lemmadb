@@ -1,7 +1,7 @@
 //! Public relations keep their original catalog keys. A qualified key separates
 //! the two SQL identifiers with a byte that neither identifier may contain.
-use super::ast::{GrantAction, Grantor, Name, SchemaRights, Statement};
-use super::catalog::{SCHEMA_NAME, entry, row_named};
+use super::ast::{Counting, From, GrantAction, Grantor, Name, Part, SchemaRights, Statement};
+use super::catalog::{SCHEMA, SCHEMA_NAME, Table, entry, row_named};
 use super::catalog::{misfit, rows_of, statement, text_at};
 use super::roles::Permission;
 use super::run::Row;
@@ -456,5 +456,173 @@ impl Work<'_> {
         } else {
             qualified(name).to_string()
         }
+    }
+}
+
+/// A schema can also occur in a table that stays put, for example in a foreign key.
+struct Rename<'a> {
+    old: &'a str,
+    new: &'a str,
+    changed: bool,
+}
+
+impl Rename<'_> {
+    fn physical(&mut self, name: &mut String) {
+        if of(name) == self.old {
+            *name = join(self.new, bare(name));
+            self.changed = true;
+        }
+    }
+
+    fn qualified(&mut self, name: &mut Name) {
+        if name.schema.as_deref() == Some(self.old) {
+            name.schema = Some(self.new.to_owned());
+            self.changed = true;
+        }
+    }
+
+    fn references(&mut self, table: &mut Table) {
+        if let Some((_, bounds)) = &mut table.bound {
+            self.physical(&mut bounds.parent.text);
+        }
+        for key in &mut table.foreign {
+            self.physical(&mut key.parent.text);
+        }
+        for index in &mut table.indexes {
+            self.physical(&mut index.name);
+            if let Some(parent) = &mut index.parent {
+                self.physical(parent);
+            }
+        }
+        if let Some(view) = &mut table.view {
+            view.each(&mut |part| {
+                if let Part::Source(source) = part
+                    && let From::Table(name) = &mut source.from
+                {
+                    self.qualified(name);
+                }
+            });
+        }
+    }
+
+    fn columns(&mut self, table: &mut Table) {
+        for column in &mut table.columns {
+            if let Some(name) = &mut column.domain {
+                self.qualified(name);
+            }
+            if let Some(label) = &mut column.label
+                && column.identity.is_some()
+            {
+                self.physical(&mut label.text);
+            }
+            for option in &mut column.options {
+                if let Counting::Called(sequence) = option {
+                    self.physical(&mut sequence.text);
+                }
+            }
+            if let Some(default) = &mut column.default {
+                super::sequence::each_name(default, &mut |text| {
+                    if let Ok(mut name) = super::parse::relation_name(text, 0)
+                        && name.schema.as_deref() == Some(self.old)
+                    {
+                        self.qualified(&mut name);
+                        *text = name.to_string();
+                    }
+                });
+            }
+        }
+    }
+
+    fn table(&mut self, table: &mut Table) -> bool {
+        self.changed = false;
+        self.physical(&mut table.name);
+        self.references(table);
+        self.columns(table);
+        if let Some(seq) = &mut table.sequence {
+            self.physical(&mut seq.name);
+            self.physical(&mut seq.table);
+            if let Some((owner, _)) = &mut seq.owner {
+                self.physical(&mut owner.text);
+            }
+        }
+        self.changed
+    }
+}
+
+impl Work<'_> {
+    fn rename_relations(&mut self, old: &str, new: &str) -> Result<(), Error> {
+        let names = self.close_each(|work| {
+            let mut change = Rename { old, new, changed: false };
+            let mut names = Vec::new();
+            let db = work.turn.view();
+            let xid = work.transaction.xid;
+            for (_, row) in db.scan(xid, SCHEMA).ok_or_else(|| misfit("missing catalog"))? {
+                if text_at(&row, 0) != "table" {
+                    continue;
+                }
+                work.limits.check()?;
+                let name = text_at(&row, 1);
+                let table = work.kept().table(db, xid, name)?.ok_or_else(|| misfit("missing relation"))?;
+                if of(name) == old || change.table(&mut Table::clone(&table)) {
+                    names.push(name.to_owned());
+                }
+            }
+            names.sort();
+            Ok(names)
+        })?;
+        let mut change = Rename { old, new, changed: false };
+        for name in names {
+            let Some((before, entries)) = self.close(&name)? else { continue };
+            let mut after = Table::clone(&before);
+            if !change.table(&mut after) {
+                continue;
+            }
+            self.write_definition(entries, &after)?;
+        }
+        Ok(())
+    }
+
+    fn rename_privileges(&mut self, old: &str, new: &str) -> Result<(), Error> {
+        let target = key(new);
+        let rows = rows_of(self.turn.view(), self.transaction.xid, &key(old));
+        self.add_entry(entry("namespace", &target, &target, 0, Some(new.to_owned())))?;
+        for (id, row) in rows {
+            match text_at(&row, 0) {
+                "namespace" => {}
+                "schema-owner" => self.put_schema_owner(new, text_at(&row, 4).to_owned())?,
+                "schema-grant" | "schema-usage" | "schema-create" => {
+                    self.add_entry(grant_row(new, &read_grant(&row)?))?
+                }
+                _ => return Err(misfit("unknown schema entry")),
+            }
+            self.drop_entry(id)?;
+        }
+        Ok(())
+    }
+
+    pub fn rename_schema(&mut self, name: &Name, to: &Name) -> Result<Answer, Error> {
+        self.guard_objects()?;
+        let (old, new) = (name.text.as_str(), to.text.as_str());
+        if matches!(old, "public" | "information_schema" | "pg_catalog" | "pg_temp") {
+            return Err(Error::unsupported("renaming a system schema or public").at(name.at));
+        }
+        if !self.has_schema(old) {
+            return Err(Error::new("3F000", format!("schema \"{old}\" does not exist")));
+        }
+        if self.has_schema(new) || matches!(new, "public" | "information_schema" | "pg_catalog") {
+            return Err(Error::new("42P06", format!("schema \"{new}\" already exists")));
+        }
+        if new.starts_with("pg_") {
+            return Err(Error::new("42939", format!("unacceptable schema name \"{new}\""))
+                .detail("The prefix \"pg_\" is reserved for system schemas."));
+        }
+        self.require_schema_owner(old)?;
+        // Renaming also requires CREATE on the database, which only its owner has here.
+        if self.creator().is_some() {
+            return Err(Error::new("42501", format!("permission denied for database {}", self.context.login.database)));
+        }
+        self.rename_relations(old, new)?;
+        self.rename_privileges(old, new)?;
+        self.tagged("ALTER SCHEMA")
     }
 }

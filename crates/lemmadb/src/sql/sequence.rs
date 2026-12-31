@@ -47,8 +47,10 @@ pub struct Sequence {
 /// The numbers that a session has got: the last one of each sequence, and which sequence was the latest
 #[derive(Clone, Default)]
 pub struct Given {
-    numbers: HashMap<String, i64>,
-    latest: Option<String>,
+    numbers: HashMap<usize, i64>,
+    latest: Option<(usize, String)>,
+    /// A dropped sequence may come back on rollback.
+    missing: bool,
 }
 
 /// What a function on sequences does
@@ -252,28 +254,31 @@ impl Sequence {
     }
 }
 
-impl Given {
-    fn note(&mut self, name: &str, number: i64) {
-        match self.numbers.get_mut(name) {
-            Some(last) => *last = number,
-            None => drop(self.numbers.insert(name.to_string(), number)),
-        }
+/// Sessions remember numbers by identity. Another connection may have reused
+/// the old name by the time currval or lastval runs.
+#[derive(Default)]
+pub struct Identities {
+    next: usize,
+    by_counter: HashMap<Counter, usize>,
+}
+
+impl Identities {
+    fn id(&mut self, counter: Counter) -> usize {
+        *self.by_counter.entry(counter).or_insert_with(|| {
+            self.next += 1;
+            self.next
+        })
     }
 
-    /// Forgets a sequence, since another one gets its name.
-    pub fn forget(&mut self, name: &str) {
-        self.numbers.remove(name);
-        self.latest.take_if(|latest| latest == name);
+    pub fn follow(&mut self, old: Counter, new: Counter) {
+        let id = self.id(old);
+        self.by_counter.insert(new, id);
     }
 
-    /// Knows a sequence by its new name too. After a ROLLBACK it has the old one again.
-    fn rename(&mut self, old: &str, new: &str) {
-        if let Some(number) = self.numbers.get(old) {
-            self.numbers.insert(new.to_string(), *number);
-        }
-        if self.latest.as_deref() == Some(old) {
-            self.latest = Some(new.to_string());
-        }
+    pub fn renumber(&self, numbers: &HashMap<usize, usize>) -> Self {
+        let by_counter =
+            self.by_counter.iter().filter_map(|(&(table, at), &id)| Some(((*numbers.get(&table)?, at), id))).collect();
+        Self { next: self.next, by_counter }
     }
 }
 
@@ -348,7 +353,7 @@ pub fn next_of(name: &str) -> Expr {
 }
 
 /// Shows the names of sequences in a default to somebody who can change them.
-fn each_name(expr: &mut Expr, show: &mut dyn FnMut(&mut String)) {
+pub(super) fn each_name(expr: &mut Expr, show: &mut dyn FnMut(&mut String)) {
     expr.each(&mut |part| {
         if let Node::Call(call) = &mut part.node
             && asks_sequence(&call.name.text)
@@ -504,6 +509,29 @@ impl Work<'_> {
         Binder::new(&[], self, DEFAULTS).assign(next, &column.name.text, column.kind, "")
     }
 
+    fn last_sequence(&mut self, id: usize, name: &str) -> Result<Option<String>, Error> {
+        if let Ok(table) = self.table(&Name::known(name))
+            && let Some(seq) = &table.sequence
+            && self.kept().identities.by_counter.get(&seq.counter) == Some(&id)
+        {
+            self.require_sequence(&table, Some(Ask::Last))?;
+            return Ok(Some(name.to_owned()));
+        }
+        // Only search the catalog if the saved name no longer identifies this sequence.
+        for table in self.relations("") {
+            for at in table.counters() {
+                if self.kept().identities.by_counter.get(&(table.number, at)) != Some(&id) {
+                    continue;
+                }
+                if let Some(sequence) = table.sequence.clone().or_else(|| table.counting(at)) {
+                    self.resolve_sequence(&Name::known(&sequence.name), false, Some(Ask::Last))?;
+                    return Ok(Some(sequence.name));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// A function on a sequence, whose name has to be known by now. What no part of the statement can change is worked
     /// out here.
     pub fn ask_sequence(&mut self, ask: Ask, mut args: Vec<Exp>, phase: Phase, at: usize) -> Result<Exp, Error> {
@@ -533,14 +561,17 @@ impl Work<'_> {
                 Err(e) => return Err(e),
             },
             None => {
-                // Somebody can have dropped the latest one.
-                let latest = self.known.given.borrow().latest.as_deref().map(Name::known);
-                if let Some(name) = latest {
-                    match self.resolve_sequence(&name, false, Some(Ask::Last)) {
-                        Err(e) if e.code == "42P01" => self.known.given.get_mut().latest = None,
+                if let Some((id, name)) = self.known.given.get_mut().latest.clone() {
+                    match self.last_sequence(id, &name) {
+                        Ok(current) => {
+                            let given = self.known.given.get_mut();
+                            given.missing = current.is_none();
+                            if let Some(name) = current {
+                                given.latest = Some((id, name));
+                            }
+                        }
                         Err(e) if e.code == "42501" => return Ok(Exp::Failed(Box::new(e))),
                         Err(e) => return Err(e),
-                        Ok(_) => {}
                     }
                 }
                 None
@@ -572,10 +603,11 @@ impl Work<'_> {
                 // That none is left tells of the last one, and whoever has taken that may not have stored it yet.
                 let is_over = |_: &Error| self.turn.rest_on(self.turn.end());
                 let number = sequence.next(self.state(sequence)).inspect_err(is_over)?;
-                self.go_to(sequence.counter, (number.wrapping_add(sequence.range.by), false));
-                given.note(&sequence.name, number);
-                if given.latest.as_ref() != Some(&sequence.name) {
-                    given.latest = Some(sequence.name.clone());
+                let id = self.go_to(sequence.counter, (number.wrapping_add(sequence.range.by), false));
+                given.numbers.insert(id, number);
+                given.missing = false;
+                if given.latest.as_ref().map(|it| it.0) != Some(id) {
+                    given.latest = Some((id, sequence.name.clone()));
                 }
                 number
             }
@@ -587,16 +619,18 @@ impl Work<'_> {
                 if let [Value::Flag(false)] = more {
                     self.go_to(*counter, (*number, true));
                 } else {
-                    self.go_to(*counter, (number.wrapping_add(range.by), false));
-                    given.note(name, *number);
+                    let id = self.go_to(*counter, (number.wrapping_add(range.by), false));
+                    given.numbers.insert(id, *number);
                 }
                 *number
             }
-            (Ask::Current, Some(Sequence { name, .. }), []) => {
-                *given.numbers.get(name).ok_or_else(|| undefined(&format!("currval of sequence \"{name}\"")))?
+            (Ask::Current, Some(Sequence { name, counter, .. }), []) => {
+                let id = self.kept().identities.id(*counter);
+                let name = super::schema::bare(name);
+                *given.numbers.get(&id).ok_or_else(|| undefined(&format!("currval of sequence \"{name}\"")))?
             }
             _ => {
-                let latest = given.latest.as_ref().and_then(|name| given.numbers.get(name));
+                let latest = given.latest.as_ref().filter(|_| !given.missing).and_then(|(id, _)| given.numbers.get(id));
                 *latest.ok_or_else(|| undefined("lastval"))?
             }
         };
@@ -609,13 +643,15 @@ impl Work<'_> {
     }
 
     /// Moves a counter, and those that it has come from in this transaction, since a ROLLBACK goes back to them.
-    fn go_to(&self, mut counter: Counter, state: State) {
+    fn go_to(&self, mut counter: Counter, state: State) -> usize {
         let mut kept = self.kept();
+        let id = kept.identities.id(counter);
         kept.count(counter, state);
         while let Some((_, old)) = self.transaction.moved.iter().find(|(new, _)| *new == counter) {
             kept.count(*old, state);
             counter = *old;
         }
+        id
     }
 
     /// The row that a query of a sequence gives. PostgreSQL has a number for itself in `log_cnt`, and here that is 0.
@@ -654,7 +690,6 @@ impl Work<'_> {
         let range = Range::told(None, options)?;
         let first = restart_in(options, range).unwrap_or(range.start);
         range.check("RESTART", first)?;
-        self.known.given.get_mut().forget(name);
         let (name, table) = (name.to_string(), name.to_string());
         self.put_sequence(
             Vec::new(),
@@ -757,6 +792,7 @@ impl Work<'_> {
             None => old.owner.clone(),
         };
         let counter = self.put_sequence(entries, Sequence { range, owner, ..old.clone() }, state, None)?;
+        self.kept().identities.follow(old.counter, counter);
         if options.iter().all(|option| matches!(option, Counting::Owner(_))) {
             // It counts as before, so a ROLLBACK doesn't change that.
             self.transaction.moved.push((counter, old.counter));
@@ -776,7 +812,10 @@ impl Work<'_> {
         let old = old.and_then(|old| old.counting(old.counts_with(&name)?));
         let state = old.as_ref().map_or((sequence.range.start, true), |old| self.state(old));
         let counter = self.put_sequence(Vec::new(), Sequence { owner, ..sequence }, state, table.owner.clone())?;
-        self.transaction.moved.extend(old.map(|old| (counter, old.counter)));
+        if let Some(old) = old {
+            self.kept().identities.follow(old.counter, counter);
+            self.transaction.moved.push((counter, old.counter));
+        }
         let column = &mut table.columns[at];
         column.label = None;
         match column.identity.take_if(|identity| *identity == Identity::Serial) {
@@ -862,7 +901,6 @@ impl Work<'_> {
             sequence.name = new.to_string();
         }
         self.write_definition(entries, &table)?;
-        self.known.given.get_mut().rename(&old.name, new);
         let name = super::schema::qualified(&old.name).to_string();
         self.change_users(&old.name, "", |column| {
             column.options.iter_mut().for_each(|option| *option = Counting::Called(Name::new(new, 0)));

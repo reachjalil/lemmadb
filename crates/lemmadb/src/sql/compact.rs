@@ -89,7 +89,8 @@ fn rebuild(
     old.abort(xid);
     if let Ok(new) = &new {
         // The new catalog has the numbers of the new engine, and the counters where they stand.
-        *kept = Kept { look: 2 * new.log().len(), ..Kept::default() };
+        let identities = kept.identities.renumber(numbers);
+        *kept = Kept { identities, look: 2 * new.log().len(), ..Kept::default() };
     }
     new
 }

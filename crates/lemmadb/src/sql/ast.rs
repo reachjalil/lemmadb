@@ -126,6 +126,7 @@ pub enum Statement {
     /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
     CreateSchema(Name, bool, Option<Name>),
     AlterSchemaOwner(Name, Option<Name>),
+    RenameSchema(Name, Name),
     /// `CREATE EXTENSION plpgsql`, with IF NOT EXISTS if the flag is set
     CreateExtension(bool),
     /// Whether to restart identity columns and cascade to referencing tables
@@ -233,7 +234,7 @@ impl Statement {
             Statement::Refresh(_) => ("REFRESH", "materialized view"),
             Statement::CreateView(_) => ("CREATE", "view"),
             Statement::CreateSchema(..) => ("CREATE", "schema"),
-            Statement::AlterSchemaOwner(..) => ("ALTER", "schema"),
+            Statement::AlterSchemaOwner(..) | Statement::RenameSchema(..) => ("ALTER", "schema"),
             Statement::AlterTable(alter) => ("ALTER", alter.what),
             Statement::Drop(drop) => ("DROP", drop.what),
             Statement::Truncate(..) => ("TRUNCATE", "table"),

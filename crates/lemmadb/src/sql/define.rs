@@ -671,6 +671,7 @@ impl Work<'_> {
             if let Some(state) = kept.state(self.turn.view(), self.transaction.xid, (old.number, from)) {
                 kept.count(new, state);
             }
+            kept.identities.follow((old.number, from), new);
             self.transaction.moved.push((new, (old.number, from)));
         }
     }
@@ -996,7 +997,6 @@ impl Work<'_> {
             None => free_name(&table.name, &column.name.text, "seq", |name| self.is_taken(table, name)),
         };
         if options.is_empty() {
-            self.known.given.get_mut().forget(&name);
             let usual = free_name(&table.name, &column.name.text, "seq", |_| false);
             column.label = Some(Name::new(name, 0)).filter(|name| name.text != usual);
         } else {

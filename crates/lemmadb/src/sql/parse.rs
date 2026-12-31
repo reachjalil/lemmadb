@@ -749,7 +749,9 @@ impl Parser<'_> {
         }
         if self.eat("alter schema") {
             let schema = self.name()?;
-            self.without("rename")?;
+            if self.eat("rename to") {
+                return Ok(Statement::RenameSchema(schema, self.name()?));
+            }
             self.expect("owner to")?;
             let owner = if self.eat("current_role|current_user|session_user") { None } else { Some(self.name()?) };
             return Ok(Statement::AlterSchemaOwner(schema, owner));

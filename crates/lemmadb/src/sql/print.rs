@@ -321,6 +321,7 @@ impl Display for Statement {
                     clause("AUTHORIZATION", owner)
                 )
             }
+            Statement::RenameSchema(name, new) => write!(out, "ALTER SCHEMA {name} RENAME TO {new}"),
             Statement::AlterSchemaOwner(name, owner) => {
                 let target = owner.as_ref().map_or_else(|| "CURRENT_USER".to_string(), Name::to_string);
                 write!(out, "ALTER SCHEMA {name} OWNER TO {target}")

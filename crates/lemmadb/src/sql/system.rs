@@ -1708,11 +1708,9 @@ impl Work<'_> {
                 Type::from_oid(number).map(|kind| kind.name().to_string()).or_else(|| self.type_name(number))
             }
             Type::Regnamespace if number == TEMP_SCHEMA && !self.known.temporary.is_empty() => Some("pg_temp".into()),
-            Type::Regnamespace => SCHEMAS
-                .iter()
-                .find(|it| it.0 == number)
-                .map(|it| it.1.to_string())
-                .or_else(|| self.listed().ok()?.namespaces.iter().find(|n| namespace_oid(n) == number).cloned()),
+            Type::Regnamespace => SCHEMAS.iter().find(|it| it.0 == number).map(|it| it.1.to_string()).or_else(|| {
+                self.listed().ok()?.namespaces.iter().find(|n| namespace_oid(n) == number).map(|name| quoted_name(name))
+            }),
             Type::Regrole => self.role_name(number).map(|name| quoted_name(&name)),
             _ => PROCEDURES.get(&number).map(|name| name.to_string()),
         };

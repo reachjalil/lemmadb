@@ -1459,6 +1459,7 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::CreateSchema(name, if_not_exists, owner)) => {
                 self.create_schema(name, *if_not_exists, owner.as_ref())
             }
+            Ready::Other(Statement::RenameSchema(name, new)) => self.rename_schema(name, new),
             Ready::Other(Statement::AlterSchemaOwner(name, owner)) => self.alter_schema_owner(name, owner.as_ref()),
             Ready::Other(Statement::CreateExtension(if_not_exists)) => self.create_extension(*if_not_exists),
             Ready::Other(Statement::Drop(drop)) if drop.what == "index" => self.drop_index(drop),

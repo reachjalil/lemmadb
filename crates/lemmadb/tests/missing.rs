@@ -114,6 +114,7 @@ ALTER DATABASE d SET work_mem = '64MB'
 ALTER DATABASE d SET timezone = 'Europe/Oslo'
 CREATE SCHEMA private_data AUTHORIZATION u CREATE TABLE t (id int)
 CREATE SCHEMA public CREATE TABLE n (a int)
+ALTER SCHEMA public RENAME TO custom
 DROP SCHEMA IF EXISTS n, information_schema
 CREATE EXTENSION IF NOT EXISTS pgcrypto
 DROP EXTENSION plpgsql
