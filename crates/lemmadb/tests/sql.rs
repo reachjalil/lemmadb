@@ -5156,3 +5156,28 @@ fn a_cursor_does_not_run_a_volatile_expression_early() {
     }
     assert_eq!(rows(&mut c, "SELECT nextval('ticket')"), "1");
 }
+
+#[test]
+fn merge_counts_changes_and_rolls_back_the_whole_statement() {
+    let db = fresh();
+    let mut c = db.connect();
+    run(&mut c, "CREATE TABLE counts (id int PRIMARY KEY, n int CHECK (n>0)); INSERT INTO counts VALUES (1,1),(2,2)");
+    let merge = |values: &str| {
+        format!(
+            "MERGE INTO counts AS c USING (VALUES {values}) AS s(k,v) ON c.id=s.k
+        WHEN MATCHED AND v=0 THEN DO NOTHING WHEN MATCHED THEN UPDATE SET n=c.n+v
+        WHEN NOT MATCHED THEN INSERT (id,n) VALUES (s.k,s.v)"
+        )
+    };
+    assert_eq!(run(&mut c, &merge("(1,0),(2,4),(3,5)")), "MERGE 2");
+    assert_eq!(run(&mut c, &merge("(1,0)")), "MERGE 0");
+    assert!(error(&mut c, &merge("(2,3),(4,-1)")).starts_with("23514 "));
+    assert!(error(&mut c, &merge("(4,1),(2,7),(2,8)")).starts_with("21000 "));
+    assert!(error(&mut c, &merge("(5,1),(5,2)")).starts_with("23505 "));
+    run(&mut c, "BEGIN READ ONLY");
+    assert!(error(&mut c, &merge("(2,4)")).starts_with("25006 "));
+    run(&mut c, "ROLLBACK");
+    let again = reopened(&db);
+    let mut c = again.connect();
+    assert_eq!(rows(&mut c, "SELECT * FROM counts ORDER BY id"), "1|1\n2|6\n3|5");
+}

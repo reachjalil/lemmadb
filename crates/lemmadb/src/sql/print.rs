@@ -416,6 +416,7 @@ impl Display for Statement {
                     when(*cascades, " CASCADE")
                 )
             }
+            Statement::Merge(merge) => merge.fmt(out),
             Statement::Insert(insert) => insert.fmt(out),
             Statement::Update(update) => update.fmt(out),
             Statement::Delete(delete) => delete.fmt(out),
@@ -809,9 +810,42 @@ impl Display for InsertColumn {
     }
 }
 
-impl Display for Insert {
+impl Display for Merge {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
-        write!(out, "INSERT INTO {}{}{}", self.table, clause("AS", &self.alias), tuple(&self.columns))?;
+        write!(out, "MERGE INTO {}{} USING {} ON {}", self.table, clause("AS", &self.alias), self.source, self.on)?;
+        for branch in &self.branches {
+            let matched = match branch.found {
+                Match::Both => "MATCHED",
+                Match::TargetOnly => "NOT MATCHED BY SOURCE",
+                Match::SourceOnly => "NOT MATCHED",
+            };
+            write!(out, " WHEN {matched}{} THEN ", clause("AND", &branch.condition))?;
+            match &branch.action {
+                MergeAction::Update(set) => write!(out, "UPDATE SET {}", list(set))?,
+                MergeAction::Delete => out.write_str("DELETE")?,
+                MergeAction::Nothing => out.write_str("DO NOTHING")?,
+                MergeAction::Insert(insert) => {
+                    out.write_str("INSERT")?;
+                    insert.input(out)?;
+                }
+            }
+        }
+        out.write_str(&clause_of("RETURNING", &self.returning))
+    }
+}
+
+impl Display for MergeItem {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        match self {
+            Self::Action(label) => write!(out, "MERGE_ACTION(){}", clause("AS", label)),
+            Self::Output(item) => item.fmt(out),
+        }
+    }
+}
+
+impl Insert {
+    fn input(&self, out: &mut Formatter<'_>) -> Result {
+        out.write_str(&tuple(&self.columns))?;
         if let Some(system) = self.overriding {
             write!(out, " OVERRIDING {} VALUE", if system { "SYSTEM" } else { "USER" })?;
         }
@@ -820,6 +854,14 @@ impl Display for Insert {
             Rows::Select(select) => write!(out, " {select}")?,
             Rows::Values(rows) => write!(out, " {}", values(rows, value_or_default))?,
         }
+        Ok(())
+    }
+}
+
+impl Display for Insert {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        write!(out, "INSERT INTO {}{}", self.table, clause("AS", &self.alias))?;
+        self.input(out)?;
         if let Some(conflict) = &self.conflict {
             write!(out, " ON CONFLICT{}", clause("ON CONSTRAINT", &conflict.constraint))?;
             let keys =

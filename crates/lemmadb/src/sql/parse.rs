@@ -103,7 +103,7 @@ impl Binary {
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
 const STATEMENTS: &str = "alter|analyze|call|checkpoint|cluster|comment|copy|\
-    discard|do|grant|import foreign schema|load|merge|\
+    discard|do|grant|import foreign schema|load|\
     reassign|refresh|reindex|revoke|security label|table";
 
 /// Session resets and their command tags.
@@ -804,7 +804,7 @@ impl Parser<'_> {
             return Ok(Statement::Nothing(text, tag));
         }
         let first = self.phrase(
-            "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
+            "with|insert|update|delete|merge|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
             vacuum|explain|prepare|execute|deallocate|declare|fetch|move|close|discard all|alter table|alter index|alter sequence|alter view|alter materialized view|\
             alter database|lock|truncate|reindex index|alter type|listen|unlisten|notify",
         );
@@ -814,7 +814,7 @@ impl Parser<'_> {
                 self.expect("with")?;
                 if self.is_name(Class::Name) && !self.is("recursive") {
                     let name = self.name()?;
-                    if self.is("as ( delete|as ( update|as ( insert") {
+                    if self.is("as ( delete|as ( update|as ( insert|as ( merge") {
                         self.expect("as (")?;
                         let change = self.statement()?;
                         self.expect(")")?;
@@ -845,6 +845,7 @@ impl Parser<'_> {
                 }
                 self.whole_query_with(with, at).map(Statement::Select)
             }
+            Some("merge") => self.merge(),
             Some("insert") => self.insert().map(Statement::Insert),
             Some("update") => self.update().map(Statement::Update),
             Some("delete") => self.delete().map(Statement::Delete),
@@ -3193,18 +3194,103 @@ impl Parser<'_> {
         }
     }
 
+    fn merge(&mut self) -> Parsed<Statement> {
+        self.expect("merge into")?;
+        self.without("only")?;
+        let table = self.table()?;
+        self.eat("*");
+        let alias = self.alias()?;
+        self.expect("using")?;
+        self.without("only")?;
+        let source = self.source()?;
+        self.expect("on")?;
+        let on = self.expr()?;
+        let mut branches = Vec::new();
+        let mut closed = [false; 3];
+        loop {
+            self.expect("when")?;
+            let found = if self.eat("matched") {
+                Match::Both
+            } else {
+                self.expect("not matched")?;
+                if self.eat("by source") {
+                    Match::TargetOnly
+                } else {
+                    self.eat("by target");
+                    Match::SourceOnly
+                }
+            };
+            let condition = self.optional("and")?;
+            self.expect("then")?;
+            let action = if self.eat("do nothing") {
+                MergeAction::Nothing
+            } else if found == Match::SourceOnly {
+                self.expect("insert")?;
+                let columns = if self.is("(") { self.tuple(Self::insert_column)? } else { Vec::new() };
+                let overriding = self.overriding()?;
+                let rows = if columns.is_empty() && overriding.is_none() && self.eat("default values") {
+                    Rows::Defaults
+                } else {
+                    self.expect("values")?;
+                    Rows::Values(vec![self.tuple(Self::value)?])
+                };
+                MergeAction::Insert(Box::new(Insert {
+                    table: table.clone(),
+                    alias: alias.clone(),
+                    columns,
+                    overriding,
+                    rows,
+                    conflict: None,
+                    returning: Vec::new(),
+                }))
+            } else if self.eat("delete") {
+                MergeAction::Delete
+            } else {
+                self.expect("update set")?;
+                MergeAction::Update(self.assignments()?)
+            };
+            if closed[found as usize] {
+                return stop(Error::new("42601", "unreachable WHEN clause specified after unconditional WHEN clause"));
+            }
+            closed[found as usize] = condition.is_none();
+            branches.push(Branch { found, condition, action });
+            if !self.is("when") {
+                break;
+            }
+        }
+        let returning = if self.eat("returning") {
+            self.without("with (")?;
+            self.list(|parser| {
+                if parser.eat("merge_action ( )") {
+                    let named = parser.eat("as") || parser.is_name(Class::Reserved) && !parser.is(NEEDS_AS);
+                    let label = if named { Some(parser.take_name(Class::Reserved)?) } else { None };
+                    Ok(MergeItem::Action(label))
+                } else {
+                    parser.item().map(MergeItem::Output)
+                }
+            })?
+        } else {
+            Vec::new()
+        };
+        Ok(Statement::Merge(Box::new(Merge { table, alias, source, on, branches, returning })))
+    }
+
+    fn overriding(&mut self) -> Parsed<Option<bool>> {
+        if !self.eat("overriding") {
+            return Ok(None);
+        }
+        let system = self.eat("system") || self.expect("user").map(|_| false)?;
+        self.expect("value")?;
+        Ok(Some(system))
+    }
+
     fn insert(&mut self) -> Parsed<Insert> {
         self.expect("insert into")?;
         let table = self.table()?;
         let alias = if self.eat("as") { Some(self.name()?) } else { None };
         let is_list = self.is("(") && !self.opens_query();
         let columns = if is_list { self.tuple(Self::insert_column)? } else { Vec::new() };
-        let mut overriding = None;
-        if self.eat("overriding") {
-            let is_system = self.eat("system") || self.expect("user").map(|_| false)?;
-            self.expect("value")?;
-            overriding = Some(is_system);
-        }
+        let overriding = self.overriding()?;
         let rows = if !is_list && overriding.is_none() && self.begins("default values")? {
             Rows::Defaults
         } else if let Some(rows) = self.rows()? {

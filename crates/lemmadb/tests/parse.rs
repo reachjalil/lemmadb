@@ -414,6 +414,7 @@ CREATE UNIQUE INDEX i ON t (lower(a)) WHERE live AND gone IS NULL
 CREATE UNIQUE INDEX i ON t (a, lower(b), upper(c)) INCLUDE (d) WHERE live
 INSERT INTO t VALUES (1) ON CONFLICT (lower(b), a, upper(c)) WHERE live DO NOTHING
 INSERT INTO t VALUES (1) ON CONFLICT (lower(a)) DO NOTHING
+MERGE INTO t AS a USING s AS b ON a.id = b.id WHEN MATCHED AND b.n < 0 THEN DELETE WHEN MATCHED THEN UPDATE SET n = b.n WHEN NOT MATCHED THEN INSERT (id, n) VALUES (b.id, b.n) WHEN NOT MATCHED BY SOURCE THEN DO NOTHING RETURNING MERGE_ACTION() AS changed, a.*
 INSERT INTO t (a[1], a[3:4], b[1][2]) VALUES (1, DEFAULT, 2)
 CREATE TEMP TABLE n (a integer)
 CREATE TABLE history (day integer) PARTITION BY RANGE (day)
@@ -604,7 +605,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("ALTER INDEX i SET (fillfactor = 70)", 14, "ALTER INDEX with anything but RENAME TO"),
         ("ALTER SEQUENCE s SET LOGGED", 17, "SET"),
         ("CREATE TABLE t (a int GENERATED ALWAYS AS IDENTITY (OWNED BY t.a))", 52, "another owner of an identity"),
-        ("WITH x AS (SELECT 1) MERGE INTO t USING u ON true", 21, "MERGE"),
+        ("MERGE INTO ONLY t USING u ON true WHEN MATCHED THEN DELETE", 11, "ONLY"),
         ("WITH RECURSIVE x AS (SELECT 1) SEARCH DEPTH FIRST BY a SET b SELECT 1", 31, "SEARCH"),
         ("WITH RECURSIVE x AS (SELECT 1) CYCLE a SET b USING c SELECT 1", 31, "CYCLE"),
         ("SECURITY LABEL ON TABLE t IS 'x'", 0, "SECURITY LABEL"),

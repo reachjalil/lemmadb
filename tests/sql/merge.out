@@ -1,0 +1,102 @@
+CREATE TABLE assets (id int PRIMARY KEY, qty int NOT NULL CHECK (qty >= 0), note text DEFAULT 'new');
+CREATE TABLE shipment (id int, n int);
+INSERT INTO assets VALUES(1,10,'keep'), (2,4,'old'), (3,8,'gone'), (4,1,'left');
+INSERT INTO shipment VALUES(1,0), (2,3), (3,-1), (5,8), (6,0);
+MERGE INTO assets AS a USING shipment s ON s.id = a.id
+  WHEN MATCHED AND n=0 THEN DO NOTHING
+  WHEN MATCHED AND n<0 THEN DELETE
+  WHEN MATCHED THEN UPDATE SET qty=qty+s.n, note=DEFAULT
+  WHEN NOT MATCHED BY TARGET AND s.n>0 THEN INSERT (id,qty) VALUES (s.id,s.n)
+  WHEN NOT MATCHED BY SOURCE THEN UPDATE SET note='stale';
+SELECT * FROM assets ORDER BY id;
+ id | qty | note  
+----+-----+-------
+  1 |  10 | keep
+  2 |   7 | new
+  4 |   1 | stale
+  5 |   8 | new
+(4 rows)
+
+MERGE INTO assets a USING (VALUES (2,5), (3,4)) AS s(id,n) ON a.id=s.id
+  WHEN MATCHED THEN UPDATE SET qty=s.n
+  WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.n,DEFAULT);
+SELECT * FROM assets ORDER BY id;
+ id | qty | note  
+----+-----+-------
+  1 |  10 | keep
+  2 |   5 | new
+  3 |   4 | new
+  4 |   1 | stale
+  5 |   8 | new
+(5 rows)
+
+MERGE INTO assets a USING (SELECT id,n FROM shipment WHERE id=2) s ON a.id=s.id
+  WHEN MATCHED THEN UPDATE SET qty=qty+n RETURNING *;
+ id | n | id | qty | note 
+----+---+----+-----+------
+  2 | 3 |  2 |   8 | new
+(1 row)
+
+MERGE INTO assets a USING (VALUES (6,3)) AS s(id,n) ON a.id=s.id
+  WHEN NOT MATCHED THEN INSERT (id, qty) VALUES (s.id, s.n) RETURNING a.*,s.n,merge_action();
+ id | qty | note | n | merge_action 
+----+-----+------+---+--------------
+  6 |   3 | new  | 3 | INSERT
+(1 row)
+
+MERGE INTO assets a USING (SELECT 6 AS k) s ON a.id=s.k
+  WHEN MATCHED THEN DELETE RETURNING a.id, a.qty, s.k, merge_action();
+ id | qty | k | merge_action 
+----+-----+---+--------------
+  6 |   3 | 6 | DELETE
+(1 row)
+
+BEGIN;
+MERGE INTO assets a USING shipment s ON a.id=s.id
+  WHEN MATCHED THEN UPDATE SET qty=n;
+ERROR:  23514: new row for relation "assets" violates check constraint "assets_qty_check"
+DETAIL:  Failing row contains (3, -1, new).
+SCHEMA NAME:  public
+TABLE NAME:  assets
+CONSTRAINT NAME:  assets_qty_check
+ROLLBACK;
+SELECT * FROM assets ORDER BY id;
+ id | qty | note  
+----+-----+-------
+  1 |  10 | keep
+  2 |   8 | new
+  3 |   4 | new
+  4 |   1 | stale
+  5 |   8 | new
+(5 rows)
+
+MERGE INTO assets a USING (VALUES(1),(1)) s(k) ON a.id=s.k
+  WHEN MATCHED THEN UPDATE SET qty=50;
+ERROR:  21000: MERGE command cannot affect row a second time
+HINT:  Ensure that not more than one source row matches any one target row.
+SELECT * FROM assets WHERE id=1;
+ id | qty | note 
+----+-----+------
+  1 |  10 | keep
+(1 row)
+
+MERGE INTO assets a USING (VALUES(1),(1)) s(k) ON a.id=s.k
+  WHEN MATCHED THEN DELETE;
+ERROR:  21000: MERGE command cannot affect row a second time
+HINT:  Ensure that not more than one source row matches any one target row.
+SELECT * FROM assets WHERE id=1;
+ id | qty | note 
+----+-----+------
+  1 |  10 | keep
+(1 row)
+
+MERGE INTO assets a USING shipment s ON a.id=s.id
+  WHEN MATCHED THEN DO NOTHING WHEN MATCHED THEN DELETE;
+ERROR:  42601: unreachable WHEN clause specified after unconditional WHEN clause
+MERGE INTO assets a USING shipment s ON a.id=s.id
+  WHEN NOT MATCHED THEN DO NOTHING WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+ERROR:  42601: unreachable WHEN clause specified after unconditional WHEN clause
+MERGE INTO assets a USING shipment s ON a.id=s.id
+  WHEN NOT MATCHED BY SOURCE THEN DO NOTHING WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ERROR:  42601: unreachable WHEN clause specified after unconditional WHEN clause
+DROP TABLE assets, shipment;

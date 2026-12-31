@@ -144,6 +144,7 @@ pub enum Statement {
     Insert(Insert),
     Update(Update),
     Delete(Delete),
+    Merge(Box<Merge>),
     Select(Box<Select>),
     Declare(Declaration),
     Fetch {
@@ -213,6 +214,7 @@ impl Statement {
                 | Insert(_)
                 | Update(_)
                 | Delete(_)
+                | Statement::Merge(_)
                 | With(..)
                 | Statement::Returning(..)
                 | Explain(_)
@@ -223,6 +225,7 @@ impl Statement {
     /// The table to which it writes rows
     pub fn target(&self) -> Option<&Name> {
         match self {
+            Statement::Merge(merge) => Some(&merge.table),
             Statement::Returning(_, inner, _) => inner.target(),
             Statement::Insert(Insert { table, .. })
             | Statement::Update(Update { table, .. })
@@ -712,6 +715,44 @@ pub struct Drop {
     pub names: Vec<Name>,
     pub if_exists: bool,
     pub cascades: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Merge {
+    pub table: Name,
+    pub alias: Option<Name>,
+    pub source: Source,
+    pub on: Expr,
+    pub branches: Vec<Branch>,
+    pub returning: Vec<MergeItem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Match {
+    Both,
+    SourceOnly,
+    TargetOnly,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+    pub found: Match,
+    pub condition: Option<Expr>,
+    pub action: MergeAction,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MergeAction {
+    Nothing,
+    Update(Vec<Assign>),
+    Delete,
+    Insert(Box<Insert>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MergeItem {
+    Action(Option<Name>),
+    Output(Item),
 }
 
 #[derive(Clone, Debug, PartialEq)]

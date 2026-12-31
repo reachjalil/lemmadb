@@ -4,6 +4,8 @@
 //! to know, and only then it writes, so it never sees its own changes. If another transaction is in the way
 //! of a write, it waits, and then looks again at the row, which may have changed in the meantime.
 
+mod merge;
+
 use super::ast::{self, Assign, Check, CreateTableAs, Expr, Identity, Item, LockWait, Locking, Name, Rows, Statement};
 use super::bind::rows::ALONE;
 use super::bind::{ARGUMENTS, Binder, CHECKS, Context, DEFAULTS, Source, fields};
@@ -232,6 +234,7 @@ pub enum Ready<'q> {
     Query(Box<Query>),
     Insert(Insert),
     Change(Change),
+    Merge(Box<merge::Merge>),
     Returning(Box<Ready<'q>>, usize, Box<Query>),
     CreateTableAs(&'q CreateTableAs, Box<Query>),
     Explain(Box<Ready<'q>>, Vec<Column>),
@@ -328,6 +331,7 @@ impl Ready<'_> {
         match self {
             Ready::Returning(change, ..) => change.writes(),
             Ready::Insert(_) => Some("INSERT"),
+            Ready::Merge(_) => Some("MERGE"),
             Ready::Change(change) => Some(if change.set.is_some() { "UPDATE" } else { "DELETE" }),
             Ready::CreateTableAs(..) => Some("CREATE TABLE AS"),
             Ready::Query(query) => query.locking.as_ref().map(|lock| match lock.mode {
@@ -348,6 +352,7 @@ impl Ready<'_> {
             Ready::Insert(Insert { returning, .. }) | Ready::Change(Change { returning, .. }) => {
                 returning.as_ref().map(|(columns, _)| &columns[..])
             }
+            Ready::Merge(merge) => merge.returning.as_ref().map(|(columns, _)| &columns[..]),
             Ready::CreateTableAs(..) | Ready::Other(_) => None,
         }
     }
@@ -924,6 +929,7 @@ impl<'a> Work<'a> {
             Statement::CreateTableAs(create) => {
                 Ready::CreateTableAs(create, Box::new(select::bind(self, &create.select, false)?.0))
             }
+            Statement::Merge(merge) => Ready::Merge(Box::new(self.bind_merge(merge)?)),
             Statement::Insert(insert) => Ready::Insert(self.bind_insert(insert, &[])?),
             Statement::Update(update) => {
                 let (alias, filter) = (&update.alias, &update.filter);
@@ -1651,6 +1657,7 @@ impl<'a> Work<'a> {
                 self.insert(insert, events)
             }
             Ready::Change(change) => self.change(change),
+            Ready::Merge(merge) => self.merge(merge),
             Ready::CreateTableAs(create, query) => self.create_table_as(create, query),
             Ready::Explain(inner, columns) => {
                 self.undone(|work| work.explain(inner))?;
@@ -2195,7 +2202,7 @@ impl<'a> Work<'a> {
         for (table, rows) in inputs {
             for found in rows {
                 self.limits.check()?;
-                if let Some(row) = self.change_row(change, table, found)? {
+                if let Some(row) = self.change_row(change, table, found, false)? {
                     change.rules.check_view(&row, self)?;
                     done.push(shown(&change.returning, row));
                 }
@@ -2211,6 +2218,7 @@ impl<'a> Work<'a> {
         change: &Change,
         table: &Arc<Table>,
         (id, mut row, mut ready): Found,
+        merging: bool,
     ) -> Result<Option<Row>, Error> {
         let (xid, number) = (self.transaction.xid, table.number);
         let input = row.split_off(table.columns.len());
@@ -2218,6 +2226,10 @@ impl<'a> Work<'a> {
             if self.waited && !table.temporary() {
                 let Some(mut now) = self.turn.db().get(xid, number, id) else { return Ok(None) };
                 now.truncate(table.columns.len());
+                // A different row version could switch the selected WHEN branch.
+                if merging && compare_rows(&now, &row) != 1 {
+                    return Err(failure(Outcome::Conflict));
+                }
                 let mut both = copy_row(&now);
                 both.extend(copy_row(&input));
                 if !passes(&change.conditions, &both, self)? {
@@ -2230,7 +2242,7 @@ impl<'a> Work<'a> {
             }
             let mut new = match ready.take() {
                 Some(new) => self.numbered(change.set.iter().flatten(), new?, &row)?,
-                None if change.joined.is_some() => {
+                None if merging || change.joined.is_some() => {
                     let mut both = copy_row(&row);
                     both.extend(copy_row(&input));
                     set_all(change.set.iter().flatten(), copy_row(&row), &both, self)?
