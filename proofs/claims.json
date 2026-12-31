@@ -1303,11 +1303,20 @@
       "tests": ["tests/sql/intervals.sql", "tests/sql/times.sql", "tests/sql/make_times.sql", "tests/sql/zones.sql", "sql-scripts", "sql-random", "crates/lemmadb/src/sql/types/tests.rs"]
     },
     {
+      "id": "sql-bits",
+      "area": "sql",
+      "label": "tested",
+      "says": "Fixed and varying bit strings support storage, comparisons, casts, bit operations and binary transfer.",
+      "means": "Tests compare literals, shifts, lengths, padding, truncation, arrays, aggregates, errors and catalog types. The internal format uses one byte per digit.",
+      "theorems": [],
+      "tests": ["tests/sql/bit_strings.sql", "crates/lemmadb/tests/wire.rs", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+    },
+    {
       "id": "sql-more-types",
       "area": "sql",
       "label": "missing",
-      "says": "There is no bit(n) or time with a time zone.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken for another type.",
+      "says": "The time with time zone type is missing.",
+      "means": "The server refuses timetz with SQLSTATE 0A000.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },

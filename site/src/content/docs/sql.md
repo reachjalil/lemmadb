@@ -831,6 +831,8 @@ ranges and the repetitions `*`, `+` and `?`. Backreferences and counted repetiti
 | `char(n)` | `character(n)`, `bpchar(n)` | `n` characters. A shorter text gets blanks at its end, which count for nothing in a comparison and in `length`. `char` is `char(1)`, and `bpchar` takes any length |
 | `name` | | Characters of at most 63 bytes together. The rest is cut off. `current_user` and the like give it |
 | `bytea` | | Bytes |
+| `bit(n)` | `bit` for one bit | Exactly `n` bits. For example, `B'0110'` has four bits. |
+| `bit varying(n)` | `varbit(n)` | Up to `n` bits. Omit the length for variable-length strings. Each bit takes one byte internally and the usual expression size limits apply. |
 | `uuid` | | 16 bytes |
 | `int4range`, `int8range`, `daterange`, `numrange` | | Ranges of integers, dates or decimal numbers |
 | `int4multirange` | | A sorted set of integer ranges. Touching ranges merge. |

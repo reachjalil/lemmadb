@@ -6,6 +6,7 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Store `bit(n)` and `varbit` values, compare masks and shift or count bits.
 - Store enum values in columns and indexes. Rename labels and insert new labels in order.
 - Define functions in named schemas and overload them by argument type.
   A scalar SQL function can read one ordinary table with the caller's privileges.
