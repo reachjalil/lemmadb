@@ -69,8 +69,11 @@ null tests, boolean flags and supported integer and text comparisons with
 
 For case-insensitive searches on ASCII letters, index `lower(name)` and
 query `lower(name) = 'lima'`. Use a unique index to reject names that
-differ only in case. The expression can be `lower` or `upper` on one text
-column. You can choose `DESC` or `NULLS NOT DISTINCT` and add a filter.
+differ only in case. Text keys can use `lower`, `upper`, `initcap`, `reverse`,
+`btrim`, `ltrim` and `rtrim`, including combinations such as `lower(btrim(label))`.
+Index a length with `length`, `char_length`, `character_length` or `octet_length`.
+On an integer column you can index a remainder such as `(team % 4)`.
+The divisor must be a positive integer constant. You can choose `DESC` or `NULLS NOT DISTINCT` and add a filter.
 Use the same filter in the conflict target. The matching conditions can
 appear in a different order. LemmaDB does not infer that one inequality
 implies another.
@@ -434,6 +437,21 @@ A cube has at most 12 keys and an explicit list has at most 4,096 sets. For a di
 use `percentile_disc(0.5) WITHIN GROUP (ORDER BY price)` with one literal fraction and one key.
 
 `UPDATE … FROM` and `DELETE … USING` accept one additional table. Each target row changes once.
+
+### MERGE
+
+Use a table or a query as the source of changes. For each candidate row, the first applicable `WHEN` decides what to do.
+
+```sql
+MERGE INTO stock AS t
+USING (VALUES (1, 4), (2, 9)) AS s(id, qty) ON t.id = s.id
+WHEN MATCHED AND s.qty = 0 THEN DELETE
+WHEN MATCHED THEN UPDATE SET qty = s.qty
+WHEN NOT MATCHED THEN INSERT (id, qty) VALUES (s.id, s.qty)
+RETURNING merge_action(), t.id, t.qty;
+```
+
+`NOT MATCHED BY SOURCE` acts on target rows missing from the input. `DO NOTHING` skips a row. Changing a target row twice in one statement fails the statement and undoes its changes. LemmaDB reads both inputs into memory and compares each source row with every target row. If a target changes during a wait, the transaction may need a retry. Use `merge_action()` as a separate output column. View targets, correlated subqueries in actions and `RETURNING WITH` aliases are unsupported.
 Make the match unique when the source provides values. Only target columns can be returned.
 A single `INSERT`, `UPDATE` or `DELETE` with `RETURNING` can supply a `WITH` query.
 The outer `SELECT` can read those rows, with no other tables or subqueries.
@@ -469,6 +487,8 @@ Tied cities share a rank. After two cities tie for first, `rank()` gives the nex
 It gives zero for a single row. `cume_dist()` includes ties and divides by the full partition size.
 Use `IGNORE NULLS` before `OVER` to skip null values in `lag`, `lead`, `first_value`, `last_value` and `nth_value`.
 The default, `RESPECT NULLS`, counts them.
+
+Aggregate windows also accept `every`, `bit_and`, `bit_or`, `bit_xor`, `var_pop`, `var_samp`, `variance`, `stddev_pop`, `stddev_samp` and `stddev`. For reproducible floating-point results, include a unique tie breaker in the window order.
 
 A `GROUPS` frame counts sets of tied rows. For example, `GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW` includes the current group and the previous group. With `ROWS`, `RANGE` or `GROUPS`, use `EXCLUDE CURRENT ROW` to skip the current row, `EXCLUDE GROUP` to skip its entire group or `EXCLUDE TIES` to keep the current row and skip its peers. The default is `EXCLUDE NO OTHERS`.
 
@@ -965,7 +985,7 @@ Use `UPDATE scores SET marks[2] = 9` to change one element or `SET marks[2:3] = 
 
 A `jsonpath` starts at `$`. Use `.name` or `."field name"` for a field, `.*` for all fields, `[*]` for array elements and `[0]` or `[last - 1]` for one item. For example, `SELECT jsonb_path_query_array('{"items":[{"id":3},{"id":5}]}', '$.items[*].id')` returns `[3, 5]`.
 
-`@?` and `jsonb_path_exists` check for a match. `jsonb_path_query` returns one row per match and `jsonb_path_query_first` gives the first value. Paths use lax mode by default. Prefix the path with `strict` to report structural errors with the functions. The operator suppresses those errors. A path can have up to 1,000 steps in 64 KiB. An array or set can contain up to 2,000,000 matches.
+`@?` and `jsonb_path_exists` check for a match. `jsonb_path_query` returns one row per match and `jsonb_path_query_first` gives the first value. Paths use lax mode by default. Prefix the path with `strict` to report structural errors with the functions. The operator suppresses those errors. A path can have up to 1,000 steps in 64 KiB. A list such as `$[last, 0 to 2, 0]` keeps the specified order and repeated elements. Range endpoints are inclusive. Supported methods include `.type()`, `.size()`, `.abs()`, `.floor()` and `.ceiling()`. One evaluation can visit up to 10 million steps across values and scan 1 GiB. Arrays and sets can collect up to 2,000,000 matches in 64 MiB.
 
 An update such as `UPDATE country SET data['cities'][2]['name'] = '"Hill"'` assigns a JSON value to a nested field. A missing array grows to the requested index, filling gaps with JSON nulls. Negative indexes count from the end of an existing array. Assigning SQL null writes JSON null. Trying to walk through a scalar raises an error and leaves the row unchanged.
 
@@ -1440,17 +1460,15 @@ Each of these is refused by name:
 | `WITH RECURSIVE a (n) AS (SELECT 1 UNION ALL SELECT n FROM a) CYCLE n SET b USING c SELECT * FROM a` | `UNION` instead of `UNION ALL`. In place of `SEARCH`, count the steps in a column of their own and order by that |
 | `SELECT * FROM country c, LATERAL (SELECT c.*) AS x` | Name each column, as in `SELECT c.code, c.name`. `c.*` is there only in the query that has `c` in its own `FROM` |
 | `SELECT * FROM city JOIN country ON city.country = country.code FOR UPDATE` | Lock rows of [one table](#row-locks) at a time |
-| `MERGE INTO city USING country ON true WHEN MATCHED THEN DELETE` | `INSERT … ON CONFLICT DO UPDATE`, or one statement after the other in a transaction |
 | `SELECT ctid FROM city` | The primary key. `tableoid`, `xmin` and their like are missing too |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY` in the embedded interface | Use a simple query over a PostgreSQL connection for `COPY city FROM STDIN`, or use `INSERT` with many rows |
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
-| `CREATE INDEX ON city (length(name))` | Store the length in a separate column and index it |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. Other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b interval PRIMARY KEY)` | Use a separate key. Indexes also exclude `bpchar` without a length and arrays of these types |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
-| `SELECT '{"id": 1}'::jsonb @? '$.id ? (@ > 0)'` | Test the value in a SQL `WHERE` clause. Filters, recursive descent, path variables, methods, array lists and ranges, `@@`, `JSON_TABLE` and `JSON_VALUE` are unsupported. |
+| `SELECT '{"id": 1}'::jsonb @? '$.id ? (@ > 0)'` | Test the value in a SQL `WHERE` clause. Filters, recursive descent, path variables, general arithmetic, `@@`, `JSON_TABLE` and `JSON_VALUE` are unsupported. |
 | `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) VIRTUAL)` | Use `STORED` with integer arithmetic or work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |

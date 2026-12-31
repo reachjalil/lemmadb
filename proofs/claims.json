@@ -1142,10 +1142,10 @@
       "id": "sql-expression-keys",
       "area": "sql",
       "label": "tested",
-      "says": "Indexes can combine plain keys, lower and upper on text, a filter and INCLUDE columns. Unique indexes can arbitrate ON CONFLICT.",
+      "says": "Indexes can combine plain keys, nested text functions, lengths, integer remainders, a filter and INCLUDE columns. Unique indexes can arbitrate ON CONFLICT.",
       "means": "Comparisons cover ASCII case conversion, overlapping indexes, reordered conflict targets, null handling, temporary tables, partition attachment, REINDEX, rollback, restart and restored indexes. Lookups require equality on every key.",
       "theorems": [],
-      "tests": ["tests/sql/partition_expression.sql", "tests/sql/multi_expression.sql", "tests/sql/temp_expression.sql", "tests/sql/expression_keys.sql", "tests/sql/filtered_expression.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+      "tests": ["tests/sql/partition_expression.sql", "tests/sql/multi_expression.sql", "tests/sql/index_functions.sql", "tests/sql/temp_expression.sql", "tests/sql/expression_keys.sql", "tests/sql/filtered_expression.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-unique-include",
@@ -1184,13 +1184,22 @@
       "tests": ["tests/sql/function_schemas.sql", "tests/sql/function_reads.sql", "tests/sql/function_permissions.sql", "tests/sql/function_triggers.sql", "tests/sql/function_catalog.sql", "sql-scripts"]
     },
     {
+      "id": "sql-merge",
+      "area": "sql",
+      "label": "tested",
+      "says": "MERGE can insert, update, delete or skip rows and report which action ran.",
+      "means": "PostgreSQL 19 comparisons cover both unmatched sides, prepared statements, permissions, statement triggers, partition moves and rollback after a repeated match or a foreign key error. A conflicting write during a wait can require a transaction retry.",
+      "theorems": [],
+      "tests": ["tests/sql/merge.sql", "tests/sql/merge_effects.sql", "tests/sql/merge_keys.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+    },
+    {
       "id": "sql-subscript-writes",
       "area": "sql",
       "label": "tested",
       "says": "INSERT and UPDATE can set array elements, slices and jsonb paths.",
       "means": "Tests cover negative bounds, gaps, multiple assignments, multidimensional slices, prepared statements, queries as input and upserts. Arrays have a limit of two million entries. An error about this limit reports the local maximum.",
       "theorems": [],
-      "tests": ["tests/sql/array_assign.sql", "tests/sql/insert_paths.sql", "tests/sql/json_assign.sql", "tests/sql/json_paths.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/array_assign.sql", "tests/sql/insert_paths.sql", "tests/sql/json_assign.sql", "tests/sql/json_paths.sql", "tests/sql/json_path_steps.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-composite-types",
@@ -1242,9 +1251,9 @@
       "area": "sql",
       "label": "tested",
       "says": "Window functions rank rows, read values and aggregate over frames.",
-      "means": "The queries in window.sql compare ranking, offsets, bucket sizes, values and filtered aggregates with PostgreSQL 18, including ties, nulls, grouping, named windows and ROWS and RANGE bounds. PostgreSQL 19 comparisons cover GROUPS and all four EXCLUDE options.",
+      "means": "The queries in window.sql compare ranking, offsets, bucket sizes, values and filtered aggregates with PostgreSQL 18, including ties, nulls, grouping, named windows and ROWS and RANGE bounds. PostgreSQL 19 comparisons cover GROUPS, all four EXCLUDE options, sparse nulls, bitwise aggregates, variance and standard deviation. The order of tied rows can affect floating-point rounding.",
       "theorems": [],
-      "tests": ["tests/sql/window_groups.sql", "tests/sql/window.sql", "crates/lemmadb/tests/missing.rs", "sql-scripts"]
+      "tests": ["tests/sql/window_groups.sql", "tests/sql/window_totals.sql", "tests/sql/window_sparse.sql", "tests/sql/window.sql", "crates/lemmadb/tests/missing.rs", "sql-scripts"]
     },
     {
       "id": "sql-catalog-rows",
@@ -1370,7 +1379,7 @@
       "area": "sql",
       "label": "tested",
       "says": "A json or jsonb value is made, read, printed, compared and taken apart as PostgreSQL 18 does it, with the same errors.",
-      "means": "PostgreSQL 19 comparisons also cover nested jsonb assignments, array padding, permissions and invalid paths. A value can be at most 1,000 levels deep, which is less than in PostgreSQL. Rooted jsonpath queries support member and array lookups, wildcards and last-relative positions. Filters, recursive descent, jsonb indexes and JSON_TABLE are unsupported.",
+      "means": "PostgreSQL 19 comparisons also cover nested jsonb assignments, array padding, permissions and invalid paths. A value can be at most 1,000 levels deep, which is less than in PostgreSQL. Rooted jsonpath queries support member and array lookups, wildcards, lists, ranges, last-relative positions and type, size, absolute value, floor and ceiling methods. Filters, recursive descent, jsonb indexes and JSON_TABLE are unsupported.",
       "theorems": [],
       "tests": ["tests/sql/json_assign.sql", "tests/sql/json.sql", "tests/sql/json_operators.sql", "tests/sql/json_functions.sql", "tests/sql/json_parts.sql", "tests/sql/json_records.sql", "sql-scripts", "sql-random",
                 "crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/tests/missing.rs"]

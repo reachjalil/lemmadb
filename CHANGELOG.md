@@ -6,13 +6,21 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Use `MERGE` to insert, update or delete rows from one input. Report
+  each change with `RETURNING merge_action()`.
+- Combine text functions in index keys and index the remainder of an
+  integer column divided by a positive integer constant.
+- Select lists and ranges in JSON paths and apply `type()`, `size()`,
+  `abs()`, `floor()` and `ceiling()`.
+- Calculate variance, standard deviation, bitwise aggregates and
+  `every` over window frames.
+
 - Read query results in batches with `DECLARE`, `FETCH`, `MOVE` and `CLOSE`.
   A cursor declared `WITH HOLD` stays open after commit.
 - Use `@?` and `jsonb_path_query` to look up fields and array elements in JSON.
 - Sort and compare composite values. Send named records as binary
   parameters or load them with binary `COPY`.
 - Check hash partition membership with `satisfies_hash_partition`.
-
 - Insert through a view of one table. Use `WITH CHECK OPTION` to keep
   inserted and updated rows visible through the view.
 - Store composite values in columns, cast rows and read or update individual fields.
