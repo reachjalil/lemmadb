@@ -9,7 +9,7 @@ use crate::sql::eval::{Exp, Op, is_random};
 use crate::sql::select::{Input, Reads};
 use crate::sql::subquery::{Args, handed};
 use crate::sql::types::Type::{Int2, Int4, Record, Text};
-use crate::{Error, Value};
+use crate::{Error, Type, Value};
 use std::mem;
 
 /// The only function of `information_schema`, and the names of its columns
@@ -168,7 +168,54 @@ impl Binder<'_, '_> {
         Ok(Typed { kind: Record, ..self.function(&Name::special("concat", at), parts, at)? })
     }
 
-    /// `(row).x`, where the only rows are those of this function
+    /// Coerce every member before making the record, even if the caller needs just one field.
+    pub(super) fn composite(&mut self, inner: &Expr, id: u32, at: usize) -> Result<Typed, Error> {
+        let kind = Type::Composite(id);
+        if matches!(inner.node, Node::Null) {
+            return Ok(Typed::new(Exp::value(Value::Null), kind, at));
+        }
+        let shape = self.work.shape(id)?;
+        let name = self.work.type_display(&shape.name);
+        let mut types = Vec::new();
+        for (_, field) in &shape.fields {
+            types.extend(field.oid().to_be_bytes());
+        }
+        let mut args = vec![Exp::value(Value::Text(types))];
+        match &inner.node {
+            Node::Row(fields) => {
+                if fields.len() != shape.fields.len() {
+                    let which = if fields.len() < shape.fields.len() { "few" } else { "many" };
+                    return Err(Error::new("42846", format!("cannot cast type record to {name}"))
+                        .detail(format!("Input has too {which} columns."))
+                        .at(at));
+                }
+                for (expr, (_, field)) in fields.iter().zip(shape.fields) {
+                    let arg = self.cast(expr, field, at)?;
+                    args.push(Exp::Call(Op::Send(field), vec![arg.exp]));
+                }
+            }
+            Node::Text(text) => {
+                let fields = crate::sql::composite::literal(text, shape.fields.len()).map_err(|e| e.at(inner.at))?;
+                for (value, (_, field)) in fields.into_iter().zip(shape.fields) {
+                    let value = match value {
+                        Some(text) => field.parse_in(&text, self.work.context.literals).map_err(|e| e.at(inner.at))?,
+                        None => Value::Null,
+                    };
+                    args.push(Exp::Call(Op::Send(field), vec![Exp::value(value)]));
+                }
+            }
+            _ => {
+                let value = self.expr(inner)?;
+                if value.kind == kind {
+                    return Ok(value);
+                }
+                return Err(Error::unsupported("a computed cast to a composite type").at(at));
+            }
+        }
+        Ok(Typed::call(Op::Composite, args, kind, at))
+    }
+
+    /// A field of a named composite or of the information schema's expanded array.
     pub fn field(&mut self, inner: &Expr, name: &Name) -> Result<Typed, Error> {
         let place = FIELDS.iter().position(|field| *field == name.text);
         let none = || {
@@ -182,6 +229,16 @@ impl Binder<'_, '_> {
             return self.listed(if place.ok_or_else(none)? == 0 { entry } else { count });
         }
         let it = self.expr(inner)?;
+        if let Type::Composite(id) = it.kind {
+            let shape = self.work.shape(id)?;
+            let Some(index) = shape.fields.iter().position(|(field, _)| field.text == name.text) else {
+                let shown = self.work.type_display(&shape.name);
+                let message = format!("column \"{}\" not found in data type {shown}", name.text);
+                return Err(Error::new("42703", message).at(inner.at));
+            };
+            let kind = shape.fields[index].1;
+            return Ok(Typed::call(Op::Field(index, kind), vec![it.exp], kind, inner.at));
+        }
         if it.kind != Record {
             return Err(Error::unsupported("a field of a value").at(inner.at));
         }

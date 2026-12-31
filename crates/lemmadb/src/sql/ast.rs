@@ -120,6 +120,8 @@ pub enum Statement {
     ChangeTrigger(Name, Name, Option<bool>),
     Domain(Name, super::domains::Change),
     Enum(Name, EnumAction),
+    Composite(Name, Vec<(Name, Type)>),
+    AlterComposite(Name, Attribute),
     CreateSequence(CreateSequence),
     CreateView(CreateView),
     Refresh {
@@ -238,9 +240,9 @@ impl Statement {
                 ("ALTER", "domain")
             }
             Statement::Domain(_, super::domains::Change::Drop) => ("DROP", "domain"),
-            Statement::Enum(_, EnumAction::Create(_)) => ("CREATE", "type"),
+            Statement::Composite(..) | Statement::Enum(_, EnumAction::Create(_)) => ("CREATE", "type"),
             Statement::Enum(_, EnumAction::Drop(_)) => ("DROP", "type"),
-            Statement::Enum(..) => ("ALTER", "type"),
+            Statement::Enum(..) | Statement::AlterComposite(..) => ("ALTER", "type"),
             Statement::CreateSequence(_) => ("CREATE", "sequence"),
             Statement::CreateView(create) if create.materialized => ("CREATE", "materialized view"),
             Statement::Refresh { .. } => ("REFRESH", "materialized view"),
@@ -1021,7 +1023,7 @@ impl Expr {
                 let keys = call.over.as_deref_mut().into_iter().flat_map(Window::expressions);
                 call.args.iter_mut().chain(order).chain(&mut call.filter).chain(keys).collect()
             }
-            Node::Array(all) => all.iter_mut().collect(),
+            Node::Array(all) | Node::Row(all) => all.iter_mut().collect(),
             Node::At(array, all) => {
                 let bounds = all.iter_mut().flat_map(|it| match it {
                     Subscript::Entry(at) => [Some(at), None],
@@ -1096,6 +1098,7 @@ pub enum Node {
     Any(Binary, Box<Expr>, Box<Expr>, bool),
     /// `ARRAY[1, 2]`
     Array(Vec<Expr>),
+    Row(Vec<Expr>),
     /// `ARRAY(SELECT ...)`
     ArrayQuery(Box<Select>),
     /// `a[1]`, `a[1:2]` and `a[1][2]`
@@ -1273,6 +1276,13 @@ pub enum Binary {
 pub enum TypeMove {
     Rename(Name),
     SetSchema(Name),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Attribute {
+    Add(Name, Type),
+    Rename(Name, Name),
+    Change(Name, Type),
 }
 
 #[derive(Clone, Debug, PartialEq)]

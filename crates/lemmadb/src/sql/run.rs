@@ -615,7 +615,15 @@ impl<'a> Work<'a> {
                 Arc::new(owned)
             })
         };
-        let table = found.or_else(|| implied(self)).ok_or_else(|| no_relation(name))?;
+        let table = found.or_else(|| implied(self)).ok_or_else(|| {
+            if self.is_composite(sought) {
+                Error::new("42809", format!("cannot open relation \"{}\"", name.text))
+                    .detail("This operation is not supported for composite types.")
+                    .at(name.at)
+            } else {
+                no_relation(name)
+            }
+        })?;
         if name.text != SCHEMA_NAME {
             self.settle(false)?;
         }
@@ -1537,6 +1545,8 @@ impl<'a> Work<'a> {
                 self.tagged("DO")
             }
             Ready::Other(Statement::Domain(name, change)) => self.change_domain(name, change),
+            Ready::Other(Statement::AlterComposite(name, action)) => self.alter_composite(name, action),
+            Ready::Other(Statement::Composite(name, fields)) => self.create_composite(name, fields),
             Ready::Other(Statement::Enum(name, action)) => self.change_enum(name, action),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
             Ready::Other(Statement::Refresh { name, concurrently, no_data }) => {

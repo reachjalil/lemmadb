@@ -175,6 +175,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                 | "ordered-enum"
                 | "schema-enum"
                 | "schema-ordered-enum"
+                | "composite"
                 | "function"
                 | "function-signature"
                 | "function-read"

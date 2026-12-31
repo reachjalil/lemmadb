@@ -1,0 +1,245 @@
+CREATE SCHEMA item;
+CREATE TYPE item.part AS (code integer, description text, price numeric(6,2));
+CREATE TYPE item.part AS (code integer);
+ERROR:  42710: type "part" already exists
+CREATE TYPE item.bad AS (k int,k text);
+ERROR:  42701: column "k" specified more than once
+CREATE TYPE item.empty AS ();
+SELECT t.typname,t.typtype,t.typcategory,t.typlen,t.typbyval,c.relname,c.relkind,c.relnatts,c.reltype=t.oid AS matching, a.typname AS array_name FROM pg_type t JOIN pg_class c ON c.oid=t.typrelid JOIN pg_type a ON a.oid=t.typarray WHERE t.typname IN ('part','empty') ORDER BY t.typname;
+ typname | typtype | typcategory | typlen | typbyval | relname | relkind | relnatts | matching | array_name 
+---------+---------+-------------+--------+----------+---------+---------+----------+----------+------------
+ empty   | c       | C           |     -1 | f        | empty   | c       |        0 | t        | _empty
+ part    | c       | C           |     -1 | f        | part    | c       |        3 | t        | _part
+(2 rows)
+
+SELECT a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull FROM pg_attribute a WHERE a.attrelid='item.part'::regclass ORDER BY a.attnum;
+ attnum |   attname   | format_type  | attnotnull 
+--------+-------------+--------------+------------
+      1 | code        | integer      | f
+      2 | description | text         | f
+      3 | price       | numeric(6,2) | f
+(3 rows)
+
+SELECT 'item.part'::regtype, 'item.part[]'::regtype, to_regtype('item.part'), to_regclass('item.part');
+  regtype  |   regtype   | to_regtype | to_regclass 
+-----------+-------------+------------+-------------
+ item.part | item.part[] | item.part  | item.part
+(1 row)
+
+SELECT pg_typeof(NULL::item.part), (NULL::item.part).price;
+ pg_typeof | price 
+-----------+-------
+ item.part |      
+(1 row)
+
+SELECT ROW(4,'blue',12.345)::item.part AS p, (4,'blue',12.345)::item.part::text AS printable;
+       p        |   printable    
+----------------+----------------
+ (4,blue,12.35) | (4,blue,12.35)
+(1 row)
+
+SELECT ((4,'blue',12.345)::item.part).code, ((4,'blue',12.345)::item.part).description, ((4,'blue',12.345)::item.part).price;
+ code | description | price 
+------+-------------+-------
+    4 | blue        | 12.35
+(1 row)
+
+SELECT (ROW(x, 'part ' || x, x+0.025)::item.part).price FROM generate_series(1,3) AS g(x);
+ price 
+-------
+  1.03
+  2.03
+  3.03
+(3 rows)
+
+SELECT ROW(1,NULL,NULL)::item.part, ROW(2,'',3)::item.part, ROW(3,'a, "quote"',NULL)::item.part;
+  row  |     row     |         row         
+-------+-------------+---------------------
+ (1,,) | (2,"",3.00) | (3,"a, ""quote""",)
+(1 row)
+
+SELECT '(1,"a,b",4.5)'::item.part, ('(1,"a,b",4.5)'::item.part).description;
+      part      | description 
+----------------+-------------
+ (1,"a,b",4.50) | a,b
+(1 row)
+
+SELECT ROW(1,'x',2)::item.part IS NULL, ROW(1,'x',2)::item.part IS NOT NULL, ROW(1,NULL,2)::item.part IS NOT NULL, ROW(NULL,NULL,NULL)::item.part IS NULL;
+ ?column? | ?column? | ?column? | ?column? 
+----------+----------+----------+----------
+ f        | t        | f        | t
+(1 row)
+
+SELECT (ROW(1,'x',2)::item.part).missing;
+ERROR:  42703: column "missing" not found in data type item.part
+LINE 1: SELECT (ROW(1,'x',2)::item.part).missing;
+                            ^
+SELECT ROW(1,'x')::item.part;
+ERROR:  42846: cannot cast type record to item.part
+LINE 1: SELECT ROW(1,'x')::item.part;
+                         ^
+DETAIL:  Input has too few columns.
+SELECT ROW(1,'x',2,3)::item.part;
+ERROR:  42846: cannot cast type record to item.part
+LINE 1: SELECT ROW(1,'x',2,3)::item.part;
+                             ^
+DETAIL:  Input has too many columns.
+SELECT ROW('bad','x',2)::item.part;
+ERROR:  22P02: invalid input syntax for type integer: "bad"
+LINE 1: SELECT ROW('bad','x',2)::item.part;
+                   ^
+SELECT ROW(1,'x',12345)::item.part;
+ERROR:  22003: numeric field overflow
+DETAIL:  A field with precision 6, scale 2 must round to an absolute value less than 10^4.
+SELECT '(1,2)'::item.part;
+ERROR:  22P02: malformed record literal: "(1,2)"
+LINE 1: SELECT '(1,2)'::item.part;
+               ^
+DETAIL:  Too few columns.
+SELECT 'bad'::item.part;
+ERROR:  22P02: malformed record literal: "bad"
+LINE 1: SELECT 'bad'::item.part;
+               ^
+DETAIL:  Missing left parenthesis.
+SELECT ROW()::item.empty;
+ row 
+-----
+ ()
+(1 row)
+
+SET search_path = item, public;
+SELECT pg_typeof(ROW(3,'box',8)::part), ((3,'box',8)::part).code;
+ pg_typeof | code 
+-----------+------
+ part      |    3
+(1 row)
+
+CREATE TYPE another AS (v integer);
+CREATE TABLE regular (i int);
+SELECT t.typname,c.relkind FROM pg_type t JOIN pg_class c ON c.oid=t.typrelid WHERE t.typname IN ('part','another','regular') ORDER BY t.typname;
+ typname | relkind 
+---------+---------
+ another | c
+ part    | c
+ regular | r
+(3 rows)
+
+BEGIN;
+ALTER TYPE part RENAME TO sample;
+SELECT pg_typeof(ROW(3,'box',8)::sample), to_regtype('part') IS NULL;
+ pg_typeof | ?column? 
+-----------+----------
+ sample    | t
+(1 row)
+
+ROLLBACK;
+SELECT pg_typeof(ROW(3,'box',8)::part), to_regtype('sample') IS NULL;
+ pg_typeof | ?column? 
+-----------+----------
+ part      | t
+(1 row)
+
+ALTER TYPE part RENAME TO sample;
+ALTER TYPE sample SET SCHEMA public;
+RESET search_path;
+SELECT ((3,'box',8)::sample).price;
+ price 
+-------
+  8.00
+(1 row)
+
+SELECT 'sample'::regtype, to_regtype('item.part') IS NULL;
+ regtype | ?column? 
+---------+----------
+ sample  | t
+(1 row)
+
+DROP TYPE sample;
+SELECT to_regtype('sample') IS NULL, to_regclass('sample') IS NULL;
+ ?column? | ?column? 
+----------+----------
+ t        | t
+(1 row)
+
+DROP TYPE sample;
+ERROR:  42704: type "sample" does not exist
+DROP TYPE IF EXISTS sample;
+NOTICE:  00000: type "sample" does not exist, skipping
+DROP TABLE item.regular;
+DROP TYPE item.empty;
+DROP TYPE item.another;
+DROP SCHEMA item;
+CREATE TYPE pair AS (x int, y text);
+SELECT count(*) FROM pg_depend WHERE classid='pg_type'::regclass AND objid='pair'::regtype AND refclassid='pg_namespace'::regclass AND deptype='n';
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM pg_depend WHERE classid='pg_class'::regclass AND objid='pair'::regclass AND refclassid='pg_type'::regclass AND refobjid='pair'::regtype AND deptype='i';
+ count 
+-------
+     1
+(1 row)
+
+SELECT * FROM pair;
+ERROR:  42809: cannot open relation "pair"
+LINE 1: SELECT * FROM pair;
+                      ^
+DETAIL:  This operation is not supported for composite types.
+CREATE TABLE pair(i integer);
+ERROR:  42P07: relation "pair" already exists
+DROP TABLE pair;
+ERROR:  42809: "pair" is not a table
+HINT:  Use DROP TYPE to remove a type.
+ALTER TYPE pair ADD VALUE 'other';
+ERROR:  42809: pair is not an enum
+ALTER TYPE pair ADD ATTRIBUTE x text;
+ERROR:  42701: column "x" of relation "pair" already exists
+ALTER TYPE pair RENAME ATTRIBUTE x TO y;
+ERROR:  42701: column "y" of relation "pair" already exists
+ALTER TYPE pair RENAME ATTRIBUTE z TO w;
+ERROR:  42703: column "z" does not exist
+ALTER TYPE pair RENAME ATTRIBUTE x TO code;
+ALTER TYPE pair ALTER ATTRIBUTE code TYPE bigint;
+ALTER TYPE pair ADD ATTRIBUTE flags bit(4);
+SELECT pg_typeof((ROW(11,'a',X'1')::pair).code), (ROW(11,'a',X'1')::pair).flags;
+ pg_typeof | flags 
+-----------+-------
+ bigint    | 0001
+(1 row)
+
+SELECT (p).code,(p).y,(p).flags FROM (SELECT ROW(4,'a,b',X'd')::pair AS p) s;
+ code |  y  | flags 
+------+-----+-------
+    4 | a,b | 1101
+(1 row)
+
+SELECT '(7,"",0000)'::pair, '(8,,0001)'::pair, ' (9, with spaces ,0010) '::pair;
+    pair     |   pair    |           pair           
+-------------+-----------+--------------------------
+ (7,"",0000) | (8,,0001) | (9," with spaces ",0010)
+(1 row)
+
+SELECT '(1,"b)'::pair;
+ERROR:  22P02: malformed record literal: "(1,"b)"
+LINE 1: SELECT '(1,"b)'::pair;
+               ^
+DETAIL:  Unexpected end of input.
+SELECT '(1,2,0000,4)'::pair;
+ERROR:  22P02: malformed record literal: "(1,2,0000,4)"
+LINE 1: SELECT '(1,2,0000,4)'::pair;
+               ^
+DETAIL:  Too many columns.
+SELECT '(1,2,0101)extra'::pair;
+ERROR:  22P02: malformed record literal: "(1,2,0101)extra"
+LINE 1: SELECT '(1,2,0101)extra'::pair;
+               ^
+DETAIL:  Junk after right parenthesis.
+SELECT ROW(7,'a\b',B'1111')::pair;
+       row       
+-----------------
+ (7,"a\\b",1111)
+(1 row)
+
+DROP TYPE pair;

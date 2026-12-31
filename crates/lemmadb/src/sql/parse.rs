@@ -145,7 +145,7 @@ const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
 /// Where a value could stand
 const VALUES: &str = "all (|any (|grouping (|json (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
-    json_value (|merge_action (|normalize (|operator (|row (|some (|\
+    json_value (|merge_action (|normalize (|operator (|some (|\
     system_user|treat (|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
     xmlserialize (";
 
@@ -862,6 +862,24 @@ impl Parser<'_> {
             Some("alter type") => {
                 self.expect("alter type")?;
                 let name = self.table()?;
+                if self.is("add attribute|rename attribute|alter attribute") {
+                    let action = if self.eat("rename attribute") {
+                        let from = self.name()?;
+                        self.expect("to")?;
+                        Attribute::Rename(from, self.name()?)
+                    } else if self.eat("add attribute") {
+                        Attribute::Add(self.name()?, self.attribute_type()?)
+                    } else {
+                        self.expect("alter attribute")?;
+                        let field = self.name()?;
+                        self.eat("set data");
+                        self.expect("type")?;
+                        Attribute::Change(field, self.attribute_type()?)
+                    };
+                    self.without("cascade|,")?;
+                    self.eat("restrict");
+                    return Ok(Statement::AlterComposite(name, action));
+                }
                 let action = if let Some(change) = self.type_move()? {
                     EnumAction::Move(change)
                 } else if self.eat("add value") {
@@ -1323,8 +1341,17 @@ impl Parser<'_> {
         }
         if self.eat("type") {
             let name = self.table()?;
+            if self.is("as (") {
+                self.expect("as")?;
+                let fields = if self.eat("( )") {
+                    Vec::new()
+                } else {
+                    self.tuple(|parser| Ok((parser.name()?, parser.attribute_type()?)))?
+                };
+                return Ok(Statement::Composite(name, fields));
+            }
             if !self.eat("as enum") {
-                return self.refuse("a type other than an enum");
+                return self.refuse("a type other than an enum or composite");
             }
             let labels = if self.eat("( )") { Vec::new() } else { self.tuple(Self::string_literal)? };
             return Ok(Statement::Enum(name, EnumAction::Create(labels)));
@@ -2244,6 +2271,19 @@ impl Parser<'_> {
             };
             Ok(action)
         }
+    }
+
+    fn attribute_type(&mut self) -> Parsed<Type> {
+        let at = self.at();
+        let kind = self.kind().map_err(|error| {
+            if error.code == "42704" {
+                Box::new(Error::unsupported("a named type as a composite field").at(at))
+            } else {
+                error
+            }
+        })?;
+        self.without("collate")?;
+        Ok(kind)
     }
 
     fn type_move(&mut self) -> Parsed<Option<TypeMove>> {
@@ -3475,11 +3515,17 @@ impl Parser<'_> {
                 return self.prefix_operator(math, size);
             }
         }
-        let value = match self.phrase("not|-|+|(|case|cast (|array") {
+        let value = match self.phrase("not|-|+|(|case|cast (|array|row (") {
             Some("not") => return self.not(),
             Some("-") => return self.minus(),
             Some("+") => return self.plus(),
             Some("(") => self.parentheses(false)?,
+            Some("row (") => {
+                let at = self.at();
+                self.expect("row")?;
+                let fields = if self.eat("( )") { Vec::new() } else { self.tuple(Self::expr)? };
+                self.node(at, Node::Row(fields))?
+            }
             Some("case") => return self.case(),
             Some("array") => return self.array(),
             Some(_) => return self.cast(),
@@ -3585,7 +3631,11 @@ impl Parser<'_> {
                 inner = self.longer(inner)?;
             }
             if self.is(",") && !is_any {
-                return self.refuse("a row as a value");
+                let mut fields = vec![inner];
+                while self.eat(",") {
+                    fields.push(self.expr()?);
+                }
+                inner = self.node(at, Node::Row(fields))?;
             }
             self.expect(")")?;
         }

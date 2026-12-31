@@ -68,6 +68,8 @@ pub struct Kept {
 
 #[derive(Clone, Debug, Default)]
 pub struct Table {
+    /// Only a pg_class entry for a standalone composite type.
+    pub standalone: bool,
     pub partition_fk: bool,
     pub owner: Option<String>,
     pub temp_owner: Option<String>,
@@ -313,6 +315,9 @@ impl Kept {
                     super::domains::definition(row)
                         .map(|(name, domain)| TypeEntry::Domain(*id, name, Box::new(domain))),
                 ),
+                "composite" => Some(
+                    super::composite::definition(row).map(|shape| TypeEntry::Standalone(*id, Arc::new(shape.table()))),
+                ),
                 "table" => Some(Ok(TypeEntry::Relation(text_at(row, 1).to_string()))),
                 _ => None,
             })
@@ -345,6 +350,7 @@ impl Kept {
                     | "ordered-enum"
                     | "schema-enum"
                     | "schema-ordered-enum"
+                    | "composite"
                     | "function"
                     | "function-signature"
                     | "function-read"
@@ -370,6 +376,13 @@ impl Kept {
             match self.read(rows) {
                 Ok(table) => tables.push(table),
                 Err(error) => unread = unread.or(Some(error)),
+            }
+        }
+        if let Ok(entries) = &types {
+            for entry in entries {
+                if let TypeEntry::Standalone(_, table) = entry {
+                    tables.push(table.clone());
+                }
             }
         }
         tables.sort_unstable_by_key(|table| table.number);

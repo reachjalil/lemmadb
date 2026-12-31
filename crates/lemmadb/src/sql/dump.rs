@@ -88,7 +88,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
             }
         } else if matches!(
             text_at(&row, 0),
-            "domain" | "schema-domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
+            "domain" | "composite" | "schema-domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
         ) {
             objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {

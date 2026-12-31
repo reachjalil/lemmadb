@@ -204,6 +204,9 @@ pub enum Op {
     BitOctets,
     BitPlace,
     Send(Type),
+    Composite,
+    Field(usize, Type),
+    RowNull(bool),
     Substring,
     Left,
     Right,
@@ -368,6 +371,7 @@ impl Exp {
             | Op::Lock(_) => true,
             Op::Show(_) | Op::Pattern(_) | Op::Zone(TIMETZ) | Op::ZoneInterval => true,
             Op::Cast(_, Type::Enum(_), _) => true,
+            Op::Cast(from, _, _) if matches!(from.each(), Type::Composite(_)) => true,
             Op::Cast(_, to, _) if matches!(to.each(), Type::Bit(Some(_))) => true,
             Op::Cast(from, to, _) if to.is_text() && (from.each().is_time() || from.each() == Type::Bytea) => true,
             Op::Cast(from, to, _) => is_moment(from) || is_moment(to) || from.each().is_text() && has_now(to.each()),
@@ -524,6 +528,9 @@ impl Op {
         use Value::{Flag, Int, Null, Text};
         Ok(match (self, args) {
             (Op::Range(action, kind), _) => action.apply(kind, args)?,
+            (Op::Composite, _) => super::composite::pack(args)?,
+            (Op::RowNull(not), [value]) => super::composite::test(value, not)?,
+            (Op::Field(index, kind), [Text(bytes)]) => super::composite::field(bytes, index, kind)?,
             (Op::IsNull, [it]) => Flag(is_null(it)),
             (Op::Is(wanted), [it]) => Flag(matches!(it, Flag(found) if *found == wanted)),
             (Op::Distinct, [a, b]) => Flag(compare(a, b) != 1),

@@ -371,6 +371,7 @@ static PROCEDURES: LazyLock<HashMap<u32, &str>> = LazyLock::new(|| {
 enum What {
     /// The table itself
     Table,
+    Composite,
     /// One with a query in the place of a table
     View,
     Index,
@@ -384,7 +385,7 @@ enum What {
     Default,
 }
 
-const RELATIONS: &[What] = &[What::Table, What::View, What::Index, What::Sequence];
+const RELATIONS: &[What] = &[What::Composite, What::Table, What::View, What::Index, What::Sequence];
 const CONSTRAINTS: &[What] = &[What::Check, What::NotNull, What::Key, What::Foreign];
 
 #[derive(Clone)]
@@ -422,6 +423,7 @@ pub(super) enum TypeEntry {
     Enum(super::enums::Labels),
     Domain(u64, Name, Box<super::domains::Domain>),
     Relation(String),
+    Standalone(u64, Arc<Table>),
 }
 
 /// Each user type has two consecutive numbers, the type first and its array second.
@@ -497,14 +499,20 @@ impl UserType {
         [make(false), make(true)]
     }
 
-    fn links(&self) -> [Row; 2] {
+    fn links(&self, listing: &Listing) -> Vec<Row> {
         let link =
             |id, class, parent, how| vec![int(1247), int(id), int(0), int(class), int(parent), int(0), text(how)];
-        let scalar = match self.relation {
-            Some(table) => link(self.oid, 1259, table, "i"),
-            None => link(self.oid, 2615, namespace_oid(&self.schema), "n"),
-        };
-        [scalar, link(self.oid + 1, 1247, self.oid, "i")]
+        let mut rows = vec![link(self.oid + 1, 1247, self.oid, "i")];
+        if let Some(table) = self.relation {
+            if listing.part(table).is_some_and(|(_, part)| part.what == What::Composite) {
+                rows.push(vec![int(1259), int(table), int(0), int(1247), int(self.oid), int(0), text("i")]);
+            } else {
+                rows.insert(0, link(self.oid, 1259, table, "i"));
+                return rows;
+            }
+        }
+        rows.insert(0, link(self.oid, 2615, namespace_oid(&self.schema), "n"));
+        rows
     }
 
     fn has(&self, oid: u32) -> bool {
@@ -655,7 +663,7 @@ pub struct Listing {
 fn wanted(what: What, table: &str, name: &str) -> u32 {
     let key = match what {
         // No two relations have the same name.
-        What::Table | What::View | What::Index | What::Sequence => name.to_string(),
+        What::Composite | What::Table | What::View | What::Index | What::Sequence => name.to_string(),
         What::Default => format!("{table}\0{name}\0default"),
         _ => format!("{table}\0{name}"),
     };
@@ -676,6 +684,7 @@ fn parts(table: &Table) -> Vec<Part> {
         parts.push(Part { what, at, name: name.to_string(), number });
     };
     let what = match (&table.sequence, &table.view) {
+        (None, None) if table.standalone => What::Composite,
         (None, None) => What::Table,
         (None, _) => What::View,
         _ => What::Sequence,
@@ -825,6 +834,13 @@ impl Listing {
         for entry in entries {
             let at = self.types.len();
             match entry {
+                TypeEntry::Standalone(id, table) => {
+                    let Some((it, part)) = self.named(&table.name) else { continue };
+                    let oid = Type::Composite(id as u32).oid();
+                    let item = UserType::composite(it, oid);
+                    self.row_types.insert(part.number, oid);
+                    self.types.push(item);
+                }
                 TypeEntry::Relation(name) => {
                     let Some((it, part)) = self.named(&name) else { continue };
                     if !matches!(part.what, What::Table | What::View) {
@@ -1112,7 +1128,7 @@ impl Listing {
             "pg_depend" => Box::new(
                 parts(&[What::Key, What::Sequence])
                     .filter_map(|it| self.links(it))
-                    .chain(self.types.iter().flat_map(UserType::links))
+                    .chain(self.types.iter().flat_map(|item| item.links(self)))
                     .chain(self.type_links()),
             ),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
@@ -1410,6 +1426,7 @@ impl Part {
             What::Index => "i",
             What::Sequence => "S",
             What::View => "v",
+            What::Composite => "c",
             _ => "r",
         }
     }
@@ -1437,7 +1454,7 @@ impl Listed {
     /// The places of the columns that a part is about
     fn places(&self, part: &Part) -> Vec<usize> {
         match part.what {
-            What::Table | What::View => (0..self.table.columns.len()).collect(),
+            What::Composite | What::Table | What::View => (0..self.table.columns.len()).collect(),
             What::Foreign => {
                 self.table.foreign[part.at].columns.iter().filter_map(|name| self.table.column(&name.text)).collect()
             }
@@ -1508,7 +1525,7 @@ impl Listed {
             int(ROW_TYPES.get(&part.number).or_else(|| listing.row_types.get(&part.number)).copied().unwrap_or(0)),
             int(if is_own { OWNER } else { self.table.owner.as_deref().map_or_else(|| login_oid(login), role_oid) }),
             int(method),
-            int(if is_own || matches!(letter, "v" | "p" | "I") { 0 } else { part.number }),
+            int(if is_own || matches!(letter, "c" | "v" | "p" | "I") { 0 } else { part.number }),
             Value::Flag(matches!(letter, "r" | "p" | "m") && !self.table.indexes.is_empty()),
             text(if self.table.temporary() { "t" } else { "p" }),
             text(letter),
