@@ -1,0 +1,154 @@
+CREATE TABLE packages(id int PRIMARY KEY, aisle int DEFAULT 2, qty int, note text DEFAULT 'ok');
+CREATE VIEW visible AS SELECT qty AS units,id AS number FROM packages WHERE qty > 0 AND aisle=2 WITH CHECK OPTION;
+INSERT INTO visible VALUES(5,1) RETURNING *;
+ units | number 
+-------+--------
+     5 |      1
+(1 row)
+
+INSERT INTO visible VALUES(0,1);
+ERROR:  23505: duplicate key value violates unique constraint "packages_pkey"
+DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  packages
+CONSTRAINT NAME:  packages_pkey
+INSERT INTO visible VALUES(0,2);
+ERROR:  44000: new row violates check option for view "visible"
+DETAIL:  Failing row contains (2, 2, 0, ok).
+INSERT INTO visible VALUES(NULL,3);
+ERROR:  44000: new row violates check option for view "visible"
+DETAIL:  Failing row contains (3, 2, null, ok).
+INSERT INTO visible VALUES(4,4),(0,5);
+ERROR:  44000: new row violates check option for view "visible"
+DETAIL:  Failing row contains (5, 2, 0, ok).
+UPDATE visible SET units=0 WHERE number=1;
+ERROR:  44000: new row violates check option for view "visible"
+DETAIL:  Failing row contains (1, 2, 0, ok).
+SELECT * FROM packages ORDER BY id;
+ id | aisle | qty | note 
+----+-------+-----+------
+  1 |     2 |   5 | ok
+(1 row)
+
+CREATE OR REPLACE VIEW visible AS SELECT qty AS units,id AS number FROM packages WHERE qty >= 2 WITH LOCAL CHECK OPTION;
+INSERT INTO visible VALUES(1,6);
+ERROR:  44000: new row violates check option for view "visible"
+DETAIL:  Failing row contains (6, 2, 1, ok).
+UPDATE visible SET units=2 WHERE number=1 RETURNING *;
+ units | number 
+-------+--------
+     2 |      1
+(1 row)
+
+CREATE OR REPLACE VIEW visible AS SELECT qty AS units,id AS number FROM packages WHERE qty > 9 WITH CASCADED CHECK OPTION;
+INSERT INTO visible VALUES(7,7);
+ERROR:  44000: new row violates check option for view "visible"
+DETAIL:  Failing row contains (7, 2, 7, ok).
+CREATE OR REPLACE VIEW visible AS SELECT qty AS units,id AS number FROM packages WHERE qty > 9;
+INSERT INTO visible VALUES(7,7) RETURNING *;
+ units | number 
+-------+--------
+     7 |      7
+(1 row)
+
+CREATE VIEW counts AS SELECT count(*) AS n FROM packages WITH CHECK OPTION;
+ERROR:  0A000: WITH CHECK OPTION is supported only on automatically updatable views
+HINT:  Views that return aggregate functions are not automatically updatable.
+CREATE VIEW all_visible AS SELECT * FROM packages WHERE qty>2 WITH CHECK OPTION;
+INSERT INTO all_visible(id,aisle,qty,note) VALUES(8,9,1,'hidden');
+ERROR:  44000: new row violates check option for view "all_visible"
+DETAIL:  Failing row contains (8, 9, 1, hidden).
+CREATE FUNCTION adjust() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.qty := NEW.qty+3; RETURN NEW; END$$;
+CREATE TRIGGER bump BEFORE INSERT OR UPDATE ON packages FOR EACH ROW EXECUTE FUNCTION adjust();
+INSERT INTO all_visible(id,qty) VALUES (9,1) RETURNING *;
+ id | aisle | qty | note 
+----+-------+-----+------
+  9 |     2 |   4 | ok
+(1 row)
+
+INSERT INTO all_visible(id,qty) VALUES (10,-1);
+ERROR:  44000: new row violates check option for view "all_visible"
+DETAIL:  Failing row contains (10, 2, 2, ok).
+UPDATE all_visible SET qty=0 WHERE id=9 RETURNING *;
+ id | aisle | qty | note 
+----+-------+-----+------
+  9 |     2 |   3 | ok
+(1 row)
+
+SELECT * FROM packages ORDER BY id;
+ id | aisle | qty | note 
+----+-------+-----+------
+  1 |     2 |   2 | ok
+  7 |     2 |   7 | ok
+  9 |     2 |   3 | ok
+(3 rows)
+
+DROP VIEW all_visible,visible;
+DROP TABLE packages;
+DROP FUNCTION adjust();
+CREATE ROLE order_writer;
+CREATE ROLE order_reader;
+CREATE SCHEMA depot AUTHORIZATION order_writer;
+GRANT USAGE ON SCHEMA depot TO order_reader;
+SET ROLE order_writer;
+CREATE TABLE depot.orders(id int,units int);
+CREATE VIEW depot.allowed AS SELECT units AS n,id AS code FROM depot.orders WHERE units>0 WITH CHECK OPTION;
+INSERT INTO depot.allowed VALUES(2,1) RETURNING *;
+ n | code 
+---+------
+ 2 |    1
+(1 row)
+
+INSERT INTO depot.allowed VALUES(-1,2);
+ERROR:  44000: new row violates check option for view "allowed"
+DETAIL:  Failing row contains (2, -1).
+RESET ROLE;
+SET ROLE order_reader;
+INSERT INTO depot.allowed VALUES(9,3);
+ERROR:  42501: permission denied for view allowed
+RESET ROLE;
+SELECT * FROM depot.orders;
+ id | units 
+----+-------
+  1 |     2
+(1 row)
+
+DROP VIEW depot.allowed;
+DROP TABLE depot.orders;
+DROP SCHEMA depot;
+DROP ROLE order_reader;
+DROP ROLE order_writer;
+CREATE ROLE editor;
+CREATE TABLE base_rows(id int, hidden int DEFAULT 88);
+CREATE VIEW records AS SELECT id AS item FROM base_rows WHERE id > 0 WITH CHECK OPTION;
+ALTER VIEW records OWNER TO editor;
+INSERT INTO records VALUES(1);
+ERROR:  42501: permission denied for table base_rows
+GRANT INSERT(id) ON base_rows TO editor;
+INSERT INTO records VALUES(2);
+INSERT INTO records VALUES(3) RETURNING *;
+ERROR:  42501: permission denied for table base_rows
+GRANT SELECT(id) ON base_rows TO editor;
+INSERT INTO records VALUES(4) RETURNING *;
+ item 
+------
+    4
+(1 row)
+
+REVOKE INSERT(id) ON base_rows FROM editor;
+INSERT INTO records VALUES(5);
+ERROR:  42501: permission denied for table base_rows
+DELETE FROM records;
+ERROR:  42501: permission denied for table base_rows
+UPDATE records SET item = 9;
+ERROR:  42501: permission denied for table base_rows
+SELECT * FROM base_rows ORDER BY id;
+ id | hidden 
+----+--------
+  2 |     88
+  4 |     88
+(2 rows)
+
+DROP VIEW records;
+DROP TABLE base_rows;
+DROP ROLE editor;

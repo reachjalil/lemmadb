@@ -58,7 +58,7 @@ SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'sane';
 INSERT INTO pg_am (amname) VALUES ('mine');
 UPDATE pg_attribute SET attnotnull = true WHERE attname = 'nothing';
 
--- Nobody can write to a view, and the error says to which table to go. PostgreSQL does it, if the view is simple.
+-- A direct projection accepts inserts, but writes through nested views still need the base table.
 CREATE TABLE pet (id int, name text);
 CREATE VIEW named AS SELECT id, name FROM pet;
 CREATE VIEW first_ones AS SELECT name FROM named WHERE id < 3;

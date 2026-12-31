@@ -94,6 +94,24 @@ pub(super) fn unwritable(select: &Select) -> Option<String> {
     found.map(|(_, what)| format!("Views {what} are not automatically updatable."))
 }
 
+/// Only columns projected directly from a single table have an unambiguous write target.
+pub(super) fn projection(query: &Query) -> Option<&Table> {
+    let [input] = &query.inputs[..] else { return None };
+    let super::select::Reads::Table(table) = &input.from else { return None };
+    if table.view.is_some()
+        || query.has(&|part| matches!(part, super::eval::Exp::Sub(..)))
+        || query.items.len() < query.columns.len()
+        || query
+            .items
+            .iter()
+            .take(query.columns.len())
+            .any(|item| !matches!(item, super::eval::Exp::Column(at) if *at < table.columns.len()))
+    {
+        return None;
+    }
+    Some(table)
+}
+
 /// Puts into the query of a new view what its text has to say in place of relations and of literals. There each relation has
 /// an alias, so no query could name its schema before a column. That goes, unless something else had the name then.
 fn settle(select: &mut Select, entries: &[(usize, Source)], rewritten: &[(usize, String)]) -> Result<(), Error> {
@@ -248,8 +266,11 @@ impl Work<'_> {
             let views = mem::take(&mut self.context.views);
             let query = self.only_named(|work| work.open(view));
             self.context.views = views;
-            let columns = &mut Arc::make_mut(view).columns;
-            columns.iter_mut().zip(query?.columns).for_each(|(column, known)| column.kind = known.kind);
+            let query = query?;
+            let view = Arc::make_mut(view);
+            view.writable =
+                view.view.as_ref().is_some_and(|select| unwritable(select).is_none()) && projection(&query).is_some();
+            view.columns.iter_mut().zip(query.columns).for_each(|(column, known)| column.kind = known.kind);
         }
         Ok(())
     }
@@ -276,7 +297,7 @@ impl Work<'_> {
 /// Views that are made, changed and dropped
 impl Work<'_> {
     /// Settles names without running a subquery, as for a statement that is only prepared.
-    fn only_named<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn only_named<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let values = self.context.values.take();
         let found = read(self);
         self.context.values = values;
@@ -313,7 +334,25 @@ impl Work<'_> {
         }
         let mut columns = Vec::new();
         self.context.views.entries = Some(Vec::new());
-        let read = |work: &mut Self| bind(work, &create.select, false).map(|(query, _)| columns = query.columns);
+        let mut writable = false;
+        let read = |work: &mut Self| {
+            let (query, _) = bind(work, &create.select, false)?;
+            writable = unwritable(&create.select).is_none() && projection(&query).is_some();
+            if create.check.is_some() {
+                if let Some(reason) = unwritable(&create.select) {
+                    return Err(Error::new(
+                        "0A000",
+                        "WITH CHECK OPTION is supported only on automatically updatable views",
+                    )
+                    .hint(reason));
+                }
+                if !writable {
+                    return Err(Error::unsupported("WITH CHECK OPTION beyond a direct projection of one table"));
+                }
+            }
+            columns = query.columns;
+            Ok(())
+        };
         let rewritten = self.only_named(|work| work.rewritten(read));
         let entries = self.context.views.entries.take().unwrap_or_default();
         let rewritten = rewritten?;
@@ -341,6 +380,8 @@ impl Work<'_> {
             name,
             columns: named,
             view: Some(select),
+            view_check: create.check,
+            writable,
             materialized: create.materialized,
             no_data: create.no_data,
             ..Table::default()
@@ -518,11 +559,15 @@ impl Work<'_> {
                 ));
             }
         }
+        self.as_view_owner(&old, |work| work.refresh_as_owner(old.clone(), entries, concurrently, no_data))
+    }
+
+    /// Base-table permissions follow the view owner. Expressions in the calling statement keep the caller's role.
+    pub(super) fn as_view_owner<T>(&mut self, view: &Table, run: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(owner) = view.owner.as_ref().or(view.temp_owner.as_ref()) else { return run(self) };
         let previous = self.context.settings.borrow().clone();
-        if let Some(owner) = &old.owner {
-            Arc::make_mut(&mut self.context.settings.borrow_mut()).select_role(owner, true);
-        }
-        let result = self.refresh_as_owner(old, entries, concurrently, no_data);
+        Arc::make_mut(&mut self.context.settings.borrow_mut()).select_role(owner, true);
+        let result = run(self);
         self.context.settings.replace(previous);
         result
     }

@@ -108,15 +108,11 @@ UPDATE pg_attribute SET attnotnull = true WHERE attname = 'nothing';
 ERROR:  42501: permission denied: "pg_attribute" is a system catalog
 LINE 1: UPDATE pg_attribute SET attnotnull = true WHERE attname = 'n...
                ^
--- Nobody can write to a view, and the error says to which table to go. PostgreSQL does it, if the view is simple.
+-- A direct projection accepts inserts, but writes through nested views still need the base table.
 CREATE TABLE pet (id int, name text);
 CREATE VIEW named AS SELECT id, name FROM pet;
 CREATE VIEW first_ones AS SELECT name FROM named WHERE id < 3;
 INSERT INTO named VALUES (1, 'Rex');
-ERROR:  0A000: INSERT, UPDATE or DELETE on a view is not supported by LemmaDB yet
-LINE 1: INSERT INTO named VALUES (1, 'Rex');
-                    ^
-HINT:  The view reads "pet". Write to that table.
 UPDATE first_ones SET name = 'Max';
 ERROR:  0A000: INSERT, UPDATE or DELETE on a view is not supported by LemmaDB yet
 LINE 1: UPDATE first_ones SET name = 'Max';

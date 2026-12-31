@@ -1406,6 +1406,25 @@ impl Listing {
                     Value::Flag(it.has_triggers(self)),
                 ]
             })),
+            "information_schema.views" => {
+                Box::new(parts(&[What::View]).filter(|(it, _)| !it.table.materialized).map(move |(it, _)| {
+                    let option = match it.table.view_check {
+                        Some(super::ast::CheckOption::Local) => "LOCAL",
+                        Some(super::ast::CheckOption::Cascaded) => "CASCADED",
+                        None => "NONE",
+                    };
+                    let writable = if it.table.writable { "YES" } else { "NO" };
+                    vec![
+                        text(&login.database),
+                        text(it.namespace()),
+                        text(super::schema::bare(&it.table.name)),
+                        it.definition().map_or(Value::Null, |sql| text(&sql)),
+                        text(option),
+                        text(writable),
+                        text(writable),
+                    ]
+                }))
+            }
             "pg_views" => {
                 Box::new(parts(&[What::View]).filter(|(it, _)| !it.table.materialized).map(move |(it, _)| {
                     let definition = it.definition().map_or(Value::Null, |definition| text(&definition));
@@ -1962,7 +1981,7 @@ impl Work<'_> {
     /// Makes the tables known for a query that reads this one. If it is a view, this gives its query.
     pub fn look_into(&mut self, system: &System) -> Result<Option<Box<Query>>, Error> {
         self.list();
-        if system.name == "pg_attribute" {
+        if matches!(system.name, "pg_attribute" | "information_schema.views") {
             self.settle_views()?;
         }
         let Some(view) = &system.view else { return Ok(None) };

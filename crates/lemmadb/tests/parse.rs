@@ -390,6 +390,8 @@ CREATE TABLE \"a \"\"b\" (id bigint NOT NULL GENERATED ALWAYS AS IDENTITY, \"use
 CREATE TABLE t (a integer, CONSTRAINT fk FOREIGN KEY (a) REFERENCES u(id))
 ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES u(id) ON UPDATE CASCADE
 CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
+CREATE VIEW visible AS SELECT n FROM t WHERE n > 1 WITH LOCAL CHECK OPTION
+CREATE VIEW visible AS SELECT n FROM t WHERE n > 1 WITH CASCADED CHECK OPTION
 CREATE MATERIALIZED VIEW v AS SELECT 1
 CREATE MATERIALIZED VIEW v AS SELECT 1 WITH NO DATA
 REFRESH MATERIALIZED VIEW v
@@ -598,7 +600,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("WITH RECURSIVE x AS (SELECT 1) SEARCH DEPTH FIRST BY a SET b SELECT 1", 31, "SEARCH"),
         ("WITH RECURSIVE x AS (SELECT 1) CYCLE a SET b USING c SELECT 1", 31, "CYCLE"),
         ("SECURITY LABEL ON TABLE t IS 'x'", 0, "SECURITY LABEL"),
-        ("CREATE VIEW v AS SELECT 1 WITH LOCAL CHECK OPTION", 26, "WITH LOCAL CHECK OPTION"),
         ("ALTER VIEW v RESET (security_barrier)", 13, "ALTER VIEW with anything but RENAME and OWNER TO"),
         ("CREATE TABLE t AS EXECUTE s", 18, "CREATE TABLE AS EXECUTE"),
         ("CREATE TABLE t (a) WITH (user_catalog_table) AS SELECT 1", 19, "WITH"),
@@ -1150,7 +1151,11 @@ impl Random {
         Insert {
             table: self.table_name(),
             alias: self.maybe(Random::name),
-            columns: self.some(0, |random| InsertColumn { name: random.name(), path: Vec::new() }),
+            columns: if rows == Rows::Defaults {
+                Vec::new()
+            } else {
+                self.some(0, |random| InsertColumn { name: random.name(), path: Vec::new() })
+            },
             overriding,
             rows,
             conflict,
@@ -1264,6 +1269,7 @@ impl Random {
                 options: self.counting(false),
             }),
             15 => Statement::CreateView(CreateView {
+                check: None,
                 temporary: self.flag(),
                 materialized: false,
                 no_data: false,

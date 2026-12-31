@@ -443,9 +443,17 @@ pub struct CreateTableAs {
     pub is_empty: bool,
 }
 
+/// Whether a view checks its own filter or those of its sources too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOption {
+    Local,
+    Cascaded,
+}
+
 /// `CREATE VIEW name (columns) AS` a query
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateView {
+    pub check: Option<CheckOption>,
     pub temporary: bool,
     pub materialized: bool,
     pub no_data: bool,

@@ -326,6 +326,15 @@ fn back_to_grantor(links: &[(u64, Membership)], group: &str, by: &str, member: &
     false
 }
 
+fn denied_relation(table: &Table) -> Error {
+    if table.view.is_some() {
+        let kind = if table.materialized { "materialized view" } else { "view" };
+        Error::new("42501", format!("permission denied for {kind} {}", super::schema::bare(&table.name)))
+    } else {
+        denied(&table.name)
+    }
+}
+
 pub fn denied(table: &str) -> Error {
     Error::new("42501", format!("permission denied for table {}", super::schema::bare(table)))
 }
@@ -773,7 +782,7 @@ impl Work<'_> {
 
     pub fn require(&self, table: &Table, right: &str) -> Result<(), Error> {
         if !self.describing && !self.permitted(table, |grant| grant.right == right && grant.column.is_none())? {
-            return Err(denied(&table.name));
+            return Err(denied_relation(table));
         }
         Ok(())
     }
@@ -811,7 +820,7 @@ impl Work<'_> {
         if let Some(allowed) = self.allowed_columns(table, right)?
             && (allowed.is_empty() || columns.iter().any(|&at| !allowed.contains(table.columns[at].name.text.as_str())))
         {
-            return Err(denied(&table.name));
+            return Err(denied_relation(table));
         }
         Ok(())
     }
