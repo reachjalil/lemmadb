@@ -1,0 +1,22 @@
+CREATE SCHEMA yard;
+CREATE DOMAIN yard.amount AS int DEFAULT 2 CHECK(VALUE > 0);
+CREATE DOMAIN yard.code AS varchar(12) NOT NULL;
+CREATE DOMAIN yard.price AS numeric(8,2);
+CREATE DOMAIN yard.description AS text;
+CREATE DOMAIN yard.stamp AS date;
+CREATE TABLE shipments(n yard.amount, tag yard.code);
+CREATE TABLE yard.parts(unit_price yard.price, n yard.amount);
+ALTER DOMAIN yard.amount ADD CHECK (VALUE < 500);
+SELECT * FROM information_schema.domains WHERE domain_schema='yard' ORDER BY domain_name;
+SELECT * FROM information_schema.domain_udt_usage WHERE domain_schema='yard' ORDER BY domain_name;
+SELECT * FROM information_schema.column_domain_usage WHERE domain_schema='yard' ORDER BY domain_name,table_name;
+SELECT * FROM information_schema.domain_constraints WHERE domain_schema='yard' ORDER BY constraint_name;
+SELECT * FROM information_schema.check_constraints WHERE constraint_schema='yard' ORDER BY constraint_name;
+SELECT conname,connamespace::regnamespace,contype,contypid::regtype,conrelid,convalidated,connoinherit,pg_get_constraintdef(oid)
+ FROM pg_constraint WHERE connamespace='yard'::regnamespace AND contypid<>0 ORDER BY conname;
+ALTER SCHEMA yard RENAME TO depot;
+SELECT domain_name,table_schema,table_name,column_name FROM information_schema.column_domain_usage WHERE domain_schema='depot' ORDER BY 1,2,3;
+DROP TABLE shipments,depot.parts;
+DROP DOMAIN depot.code;
+SELECT domain_name FROM information_schema.domains WHERE domain_schema='depot' ORDER BY 1;
+DROP SCHEMA depot CASCADE;

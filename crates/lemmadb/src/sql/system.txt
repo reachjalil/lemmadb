@@ -2,7 +2,8 @@ information_schema.check_constraints 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, check_clause
   character_data
 > SELECT current_database(), connamespace::regnamespace, conname,
->   CASE contype WHEN 'c' THEN pg_get_expr(conbin, conrelid) ELSE attname || ' IS NOT NULL' END
+>   CASE contype WHEN 'c' THEN pg_get_expr(conbin, conrelid) WHEN 'n' THEN CASE WHEN contypid <> 0 THEN 'VALUE IS NOT NULL'
+>     ELSE attname || ' IS NOT NULL' END END
 > FROM pg_constraint LEFT JOIN pg_attribute ON contype = 'n' AND attrelid = conrelid AND attnum = ANY (conkey)
 > WHERE contype IN ('c', 'n')
 
@@ -35,7 +36,7 @@ information_schema.columns 0
   is_self_referencing yes_or_no=NO, is_identity yes_or_no, identity_generation character_data, identity_start
   character_data, identity_increment character_data, identity_maximum character_data, identity_minimum character_data,
   identity_cycle yes_or_no, is_generated character_data, generation_expression character_data, is_updatable yes_or_no
-> SELECT current_database(), relnamespace::regnamespace, relname, attname, attnum,
+> SELECT current_database(), ns.nspname, relname, attname, attnum,
 >   CASE WHEN attgenerated = '' THEN pg_get_expr(adbin, adrelid) END,
 >   CASE WHEN attnotnull THEN 'NO' ELSE 'YES' END,
 >   CASE WHEN typcategory = 'A' THEN 'ARRAY' WHEN typnamespace = 11 THEN format_type(t.oid, NULL) ELSE 'USER-DEFINED' END,
@@ -57,14 +58,14 @@ information_schema.columns 0
 >   CASE WHEN attgenerated = '' THEN 'NEVER' ELSE 'ALWAYS' END,
 >   CASE WHEN attgenerated <> '' THEN pg_get_expr(adbin, adrelid) END,
 >   CASE relkind WHEN 'r' THEN 'YES' ELSE 'NO' END
-> FROM pg_class c JOIN (
+> FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace JOIN (
 >   SELECT attrelid, attnum, attname, attgenerated, attidentity, attcollation,
 >     attnotnull OR d.typnotnull AS attnotnull,
 >     CASE WHEN d.typtype = 'd' THEN d.typtypmod ELSE a.atttypmod END AS atttypmod,
 >     CASE WHEN d.typtype = 'd' THEN d.typbasetype ELSE a.atttypid END AS base_type,
->     CASE WHEN d.typtype = 'd' THEN d.typnamespace::regnamespace END AS domain_schema,
+>     CASE WHEN d.typtype = 'd' THEN dn.nspname END AS domain_schema,
 >     CASE WHEN d.typtype = 'd' THEN d.typname END AS domain_name
->   FROM pg_attribute a JOIN pg_type d ON d.oid = a.atttypid
+>   FROM pg_attribute a JOIN pg_type d ON d.oid = a.atttypid JOIN pg_namespace dn ON dn.oid = d.typnamespace
 > ) attrs ON attrelid = c.oid JOIN pg_type t ON t.oid = base_type
 >   LEFT JOIN pg_attrdef ON adrelid = c.oid AND adnum = attnum
 >   LEFT JOIN (pg_sequence JOIN pg_depend ON objid = seqrelid AND deptype = 'i') ON refobjid = c.oid AND refobjsubid = attnum
@@ -86,6 +87,13 @@ information_schema.constraint_table_usage 0
 > FROM pg_constraint JOIN pg_class c ON c.oid = CASE contype WHEN 'f' THEN confrelid ELSE conrelid END
 > WHERE contype IN ('p', 'u', 'f')
 
+information_schema.domain_constraints 0
+  constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, domain_catalog
+  sql_identifier, domain_schema sql_identifier, domain_name sql_identifier, is_deferrable yes_or_no=NO,
+  initially_deferred yes_or_no=NO
+> SELECT current_database(), n.nspname, c.conname, current_database(), n.nspname, d.typname
+> FROM pg_constraint c JOIN pg_type d ON c.contypid = d.oid JOIN pg_namespace n ON n.oid = d.typnamespace
+
 information_schema.domain_udt_usage 0
   udt_catalog sql_identifier, udt_schema sql_identifier, udt_name sql_identifier, domain_catalog sql_identifier,
   domain_schema sql_identifier, domain_name sql_identifier
@@ -102,7 +110,7 @@ information_schema.domains 0
   domain_default character_data, udt_catalog sql_identifier, udt_schema sql_identifier, udt_name sql_identifier,
   scope_catalog sql_identifier=NULL, scope_schema sql_identifier=NULL, scope_name sql_identifier=NULL,
   maximum_cardinality cardinal_number=NULL, dtd_identifier sql_identifier=1
-> SELECT current_database(), d.typnamespace::regnamespace, d.typname,
+> SELECT current_database(), dn.nspname, d.typname,
 >   CASE WHEN t.typcategory = 'A' THEN 'ARRAY' WHEN t.typnamespace = 11 THEN format_type(t.oid, NULL) ELSE 'USER-DEFINED' END,
 >   CASE WHEN t.oid IN (1042, 1043) AND d.typtypmod > 0 THEN d.typtypmod - 4 END,
 >   CASE WHEN t.oid IN (25, 1042, 1043) THEN CASE WHEN d.typtypmod > 0 THEN (d.typtypmod - 4) * 4 ELSE 1073741824 END END,
@@ -113,7 +121,8 @@ information_schema.domains 0
 >   CASE WHEN t.oid = 1082 THEN 0
 >     WHEN t.oid IN (1083, 1114, 1184, 1186) THEN CASE WHEN d.typtypmod < 0 THEN 6 ELSE d.typtypmod & 65535 END END,
 >   d.typdefault, current_database(), t.typnamespace::regnamespace, t.typname
-> FROM pg_type d JOIN pg_type t ON d.typbasetype = t.oid WHERE d.typtype = 'd'
+> FROM pg_type d JOIN pg_type t ON d.typbasetype = t.oid JOIN pg_namespace dn ON dn.oid = d.typnamespace
+> WHERE d.typtype = 'd'
 
 information_schema.information_schema_catalog_name 0
   catalog_name sql_identifier
@@ -298,7 +307,7 @@ pg_collation 3456
 
 pg_constraint 2606
   oid oid, conname name, connamespace oid, contype "char", condeferrable boolean, condeferred boolean, conenforced
-  boolean=t, convalidated boolean, conrelid oid, contypid oid=0, conindid oid, conparentid oid=0, confrelid oid,
+  boolean=t, convalidated boolean, conrelid oid, contypid oid, conindid oid, conparentid oid=0, confrelid oid,
   confupdtype "char", confdeltype "char", confmatchtype "char", conislocal boolean=t, coninhcount smallint=0,
   connoinherit boolean, conperiod boolean=f, conkey smallint[], confkey smallint[], conpfeqop oid[]=NULL, conppeqop
   oid[]=NULL, conffeqop oid[]=NULL, confdelsetcols smallint[], conexclop oid[]=NULL, conbin pg_node_tree
@@ -605,6 +614,8 @@ pg_proc 1255
 | 2477 timestamptz_send 0 i 1 17 1184 timestamptz_send
 | 2478 interval_recv 0 i 3 1186 2281,26,23 interval_recv
 | 2479 interval_send 0 i 1 17 1186 interval_send
+| 2597 domain_in 0 s 3 2276 2275,26,23 domain_in
+| 2598 domain_recv 0 s 3 2276 2281,26,23 domain_recv
 | 2903 intervaltypmodin 0 i 1 23 1263 intervaltypmodin
 | 2904 intervaltypmodout 0 i 1 2275 23 intervaltypmodout
 | 2905 timestamptypmodin 0 i 1 23 1263 timestamptypmodin
@@ -881,8 +892,8 @@ missing
   information_schema.applicable_roles information_schema.attributes information_schema.character_sets
   information_schema.check_constraint_routine_usage information_schema.collation_character_set_applicability
   information_schema.collations information_schema.column_column_usage information_schema.column_options
-  information_schema.column_udt_usage information_schema.data_type_privileges information_schema.domain_constraints
-  information_schema.element_types information_schema.enabled_roles information_schema.foreign_data_wrapper_options
+  information_schema.column_udt_usage information_schema.data_type_privileges information_schema.element_types
+  information_schema.enabled_roles information_schema.foreign_data_wrapper_options
   information_schema.foreign_data_wrappers information_schema.foreign_server_options
   information_schema.foreign_servers information_schema.foreign_table_options information_schema.foreign_tables
   information_schema.parameters information_schema.role_routine_grants information_schema.role_udt_grants

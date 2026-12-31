@@ -35,6 +35,11 @@ pub struct Rule {
     checks: Vec<Exp>,
 }
 
+pub(super) fn check_name(name: &str, at: usize) -> String {
+    let suffix = if at == 0 { String::new() } else { at.to_string() };
+    format!("{}_check{suffix}", super::lex::clip(name, 57 - suffix.len()))
+}
+
 impl Rule {
     pub fn check(&self, value: &Value, work: &Work) -> Result<(), Error> {
         if self.required && is_null(value) {
@@ -44,8 +49,7 @@ impl Rule {
         }
         for (i, test) in self.checks.iter().enumerate() {
             if let Value::Flag(false) = test.eval(slice::from_ref(value), work)? {
-                let suffix = if i == 0 { String::new() } else { i.to_string() };
-                let constraint = format!("{}_check{suffix}", super::lex::clip(&self.name.text, 57 - suffix.len()));
+                let constraint = check_name(&self.name.text, i);
                 let name = work.type_display(&self.name);
                 let message = format!("value for domain {name} violates check constraint \"{constraint}\"");
                 return Err(Error::new("23514", message).domain(&physical(&self.name), Some(constraint)));

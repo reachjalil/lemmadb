@@ -943,6 +943,22 @@ impl Listing {
         self.types.iter().find(|t| t.domain.is_some() && t.name == name.text && t.schema == schema)
     }
 
+    fn domain_constraints(&self) -> impl Iterator<Item = DomainConstraint<'_>> {
+        let mut id = 0x8000_0000u32;
+        self.types
+            .iter()
+            .filter_map(|item| Some((item, item.domain.as_ref()?)))
+            .flat_map(|(item, domain)| {
+                let required = domain.required.then_some((0, None));
+                let checks = domain.checks.iter().enumerate().map(|(i, expr)| (i, Some(expr)));
+                required.into_iter().chain(checks).map(move |(i, expr)| (item, i, expr))
+            })
+            .map(move |(item, at, expr)| {
+                id += 1;
+                DomainConstraint { id, item, at, expr }
+            })
+    }
+
     fn domain_links(&self) -> impl Iterator<Item = Row> {
         self.tables.iter().flat_map(move |it| {
             it.table.columns.iter().enumerate().filter_map(move |(at, column)| {
@@ -1021,7 +1037,11 @@ impl Listing {
                     ),
             ),
             "pg_class" => Box::new(parts(RELATIONS).map(move |(it, part)| it.relation(part, login, self))),
-            "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part, self))),
+            "pg_constraint" => Box::new(
+                parts(CONSTRAINTS)
+                    .map(|(it, part)| it.constraint(part, self))
+                    .chain(self.domain_constraints().map(|constraint| constraint.row())),
+            ),
             "pg_database" => Box::new(databases(login)?.into_iter()),
             "pg_inherits" => {
                 let mut rows = Vec::new();
@@ -1425,6 +1445,7 @@ impl Listed {
                 _ => true,
             }),
             self.number(),
+            int(0),
             int(index),
             parent,
             text(update),
@@ -1535,6 +1556,66 @@ impl Listed {
             _ if self.table.indexes[part.at].nulls_equal => format!("UNIQUE NULLS NOT DISTINCT ({names})"),
             _ => format!("UNIQUE ({names})"),
         }
+    }
+}
+
+struct DomainConstraint<'a> {
+    id: u32,
+    item: &'a UserType,
+    at: usize,
+    expr: Option<&'a Expr>,
+}
+
+impl DomainConstraint<'_> {
+    fn check(expr: &Expr, pretty: bool) -> String {
+        let mut sql = if pretty { expr.to_string() } else { condition(expr) };
+        // VALUE denotes the proposed input. Leave text constants and quoted names alone.
+        let mut ranges = Vec::new();
+        for word in super::lex::words(&sql).0 {
+            if word.kind == super::lex::Kind::Word && word.text == "value" {
+                ranges.push(word.at..word.end);
+            }
+        }
+        for range in ranges {
+            sql[range].make_ascii_uppercase();
+        }
+        sql
+    }
+
+    fn definition(&self, pretty: bool) -> String {
+        match self.expr {
+            Some(expr) => format!("CHECK ({})", Self::check(expr, pretty)),
+            None => "NOT NULL".to_owned(),
+        }
+    }
+
+    fn row(&self) -> Row {
+        let name = &self.item.name;
+        let (name, kind, expression) = match self.expr {
+            Some(expr) => (super::domains::check_name(name, self.at), "c", text(&Self::check(expr, false))),
+            None => (super::define::free_name(name, "", "not_null", |_| false), "n", Value::Null),
+        };
+        vec![
+            int(self.id),
+            text(&name),
+            int(namespace_oid(&self.item.schema)),
+            text(kind),
+            Value::Flag(false),
+            Value::Flag(false),
+            Value::Flag(true),
+            int(0),
+            int(self.item.oid),
+            int(0),
+            int(0),
+            text(" "),
+            text(" "),
+            text(" "),
+            Value::Flag(false),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            expression,
+        ]
     }
 }
 
@@ -1971,7 +2052,11 @@ impl Work<'_> {
             },
             Fact::Constraint => {
                 let found = part()?.filter(|(_, part)| CONSTRAINTS.contains(&part.what));
-                found.map(|(it, part)| it.constraint_text(part, flag(1)))
+                if let Some((it, part)) = found {
+                    Some(it.constraint_text(part, flag(1)))
+                } else {
+                    self.listed()?.domain_constraints().find(|it| it.id == first).map(|it| it.definition(flag(1)))
+                }
             }
             Fact::View => {
                 let number = |name| self.number_of(check_text(name)?, Type::Regclass);

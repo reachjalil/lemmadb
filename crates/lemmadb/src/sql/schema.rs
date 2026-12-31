@@ -4,10 +4,10 @@ use super::ast::{Counting, From, GrantAction, Grantor, Name, Part, SchemaRights,
 use super::catalog::{SCHEMA, SCHEMA_NAME, Table, entry, row_named};
 use super::catalog::{misfit, rows_of, statement, text_at};
 use super::roles::Permission;
-use super::run::Row;
-use super::run::Work;
+use super::run::{Row, Work, failure, size_in_log};
 use crate::Value;
 use crate::{Answer, Error};
+use lemmadb_core::lemma_core::Outcome;
 
 pub(super) const SEP: char = '\u{1f}';
 
@@ -582,6 +582,38 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// Preserve each type's catalog row number. Expressions use it to find the enum labels.
+    fn rename_types(&mut self, old: &str, new: &str) -> Result<(), Error> {
+        let xid = self.transaction.xid;
+        for (id, row) in self.turn.view().scan(xid, SCHEMA).ok_or_else(|| misfit("missing catalog"))? {
+            let kind = text_at(&row, 0);
+            let row = if super::enums::is_enum(kind) {
+                let mut labels = super::enums::definition(id, &row)?;
+                if labels.name.schema.as_deref() != Some(old) {
+                    continue;
+                }
+                labels.name.schema = Some(new.to_owned());
+                labels.row()
+            } else if super::domains::is_domain(kind) {
+                let (mut name, domain) = super::domains::definition(&row)?;
+                if name.schema.as_deref() != Some(old) {
+                    continue;
+                }
+                name.schema = Some(new.to_owned());
+                domain.row(&name)
+            } else {
+                continue;
+            };
+            let size = size_in_log(&row);
+            match self.turn.update(xid, SCHEMA, id, row) {
+                Outcome::Done => self.wrote_definition(size)?,
+                Outcome::Blocked(_) | Outcome::Missing => return Err(failure(Outcome::Conflict)),
+                other => return Err(failure(other)),
+            }
+        }
+        Ok(())
+    }
+
     fn rename_privileges(&mut self, old: &str, new: &str) -> Result<(), Error> {
         let target = key(new);
         let rows = rows_of(self.turn.view(), self.transaction.xid, &key(old));
@@ -622,6 +654,7 @@ impl Work<'_> {
             return Err(Error::new("42501", format!("permission denied for database {}", self.context.login.database)));
         }
         self.rename_relations(old, new)?;
+        self.rename_types(old, new)?;
         self.rename_privileges(old, new)?;
         self.tagged("ALTER SCHEMA")
     }

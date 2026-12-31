@@ -1,0 +1,114 @@
+CREATE SCHEMA supply;
+CREATE SCHEMA related;
+CREATE TYPE supply.stage AS ENUM ('placed','sent');
+ALTER TYPE supply.stage ADD VALUE 'packed' BEFORE 'sent';
+CREATE DOMAIN supply.quantity AS int DEFAULT 2 CHECK (VALUE > 0);
+CREATE TABLE related.orders(id int PRIMARY KEY, n supply.quantity);
+CREATE TABLE supply.lines(n supply.quantity);
+INSERT INTO related.orders(id) VALUES(1);
+INSERT INTO supply.lines VALUES(8);
+BEGIN;
+ALTER SCHEMA supply RENAME TO waiting;
+SELECT enum_range(NULL::waiting.stage)::text, pg_typeof(1::waiting.quantity);
+      enum_range      |    pg_typeof     
+----------------------+------------------
+ {placed,packed,sent} | waiting.quantity
+(1 row)
+
+INSERT INTO related.orders VALUES(2,4);
+ROLLBACK;
+SELECT enum_range(NULL::supply.stage)::text, pg_typeof(1::supply.quantity);
+      enum_range      |    pg_typeof    
+----------------------+-----------------
+ {placed,packed,sent} | supply.quantity
+(1 row)
+
+ALTER SCHEMA supply RENAME TO "Orders";
+SELECT to_regtype('supply.stage'), to_regtype('"Orders".stage'), to_regtype('"Orders".quantity');
+ to_regtype |   to_regtype   |    to_regtype     
+------------+----------------+-------------------
+            | "Orders".stage | "Orders".quantity
+(1 row)
+
+SELECT e.enumlabel,e.enumsortorder FROM pg_enum e WHERE enumtypid='"Orders".stage'::regtype ORDER BY 2;
+ enumlabel | enumsortorder 
+-----------+---------------
+ placed    |             1
+ packed    |           1.5
+ sent      |             2
+(3 rows)
+
+SELECT table_schema,table_name,column_name,domain_schema,domain_name FROM information_schema.columns WHERE domain_schema='Orders' ORDER BY 1,2;
+ table_schema | table_name | column_name | domain_schema | domain_name 
+--------------+------------+-------------+---------------+-------------
+ Orders       | lines      | n           | Orders        | quantity
+ related      | orders     | n           | Orders        | quantity
+(2 rows)
+
+SELECT domain_schema,domain_name FROM information_schema.domains WHERE domain_schema='Orders';
+ domain_schema | domain_name 
+---------------+-------------
+ Orders        | quantity
+(1 row)
+
+SELECT domain_schema,constraint_name FROM information_schema.domain_constraints WHERE domain_schema='Orders';
+ domain_schema | constraint_name 
+---------------+-----------------
+ Orders        | quantity_check
+(1 row)
+
+INSERT INTO related.orders VALUES(2,-1);
+ERROR:  23514: value for domain "Orders".quantity violates check constraint "quantity_check"
+SCHEMA NAME:  Orders
+DATATYPE NAME:  quantity
+CONSTRAINT NAME:  quantity_check
+INSERT INTO "Orders".lines DEFAULT VALUES;
+SELECT n FROM "Orders".lines ORDER BY n;
+ n 
+---
+ 2
+ 8
+(2 rows)
+
+SELECT * FROM related.orders ORDER BY id;
+ id | n 
+----+---
+  1 | 2
+(1 row)
+
+ALTER DOMAIN "Orders".quantity ADD CHECK (VALUE < 10);
+INSERT INTO related.orders VALUES(2,11);
+ERROR:  23514: value for domain "Orders".quantity violates check constraint "quantity_check1"
+SCHEMA NAME:  Orders
+DATATYPE NAME:  quantity
+CONSTRAINT NAME:  quantity_check1
+ALTER TYPE "Orders".stage RENAME VALUE 'sent' TO 'delivered';
+CREATE SCHEMA supply;
+CREATE TYPE supply.stage AS ENUM ('received');
+SELECT enum_range(NULL::supply.stage)::text,enum_range(NULL::"Orders".stage)::text;
+ enum_range |        enum_range         
+------------+---------------------------
+ {received} | {placed,packed,delivered}
+(1 row)
+
+DROP DOMAIN "Orders".quantity;
+ERROR:  2BP01: cannot drop type "Orders".quantity because other objects depend on it
+DETAIL:  column n of table related.orders depends on type "Orders".quantity
+column n of table "Orders".lines depends on type "Orders".quantity
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE related.orders,"Orders".lines;
+DROP DOMAIN "Orders".quantity;
+DROP SCHEMA "Orders";
+ERROR:  2BP01: cannot drop schema Orders because other objects depend on it
+DETAIL:  type "Orders".stage depends on schema Orders
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP SCHEMA "Orders" CASCADE;
+NOTICE:  00000: drop cascades to type "Orders".stage
+SELECT to_regtype('"Orders".stage');
+ to_regtype 
+------------
+ 
+(1 row)
+
+DROP TYPE supply.stage;
+DROP SCHEMA supply,related;

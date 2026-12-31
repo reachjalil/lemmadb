@@ -93,9 +93,9 @@ def main():
     *tables, _ = old.strip().split("\n\n")
     with Postgres(args.bin) as running:
         server = running.connect()
-        # User-defined enum types add these routines to pg_type at query time.
+        # User-defined domains and enums add these routines to pg_type at query time.
         functions = {oid for oid, in server.rows(
-            "SELECT oid FROM pg_proc WHERE pronamespace=11 AND proname IN ('enum_in','enum_out','enum_recv','enum_send')"
+            "SELECT oid FROM pg_proc WHERE pronamespace=11 AND proname IN ('enum_in','enum_out','enum_recv','enum_send','domain_in','domain_recv')"
         )}
         local = view_ids(tables)
         actual = server.rows("SELECT relname, oid FROM pg_class WHERE relnamespace = 'pg_catalog'::regnamespace "
