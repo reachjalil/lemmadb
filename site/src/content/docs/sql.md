@@ -335,7 +335,7 @@ The type identifiers can change after compaction.
 
 Use `CREATE TYPE point_pair AS (x integer, y integer)` to name a group of fields. Cast a row with `ROW(3, 4)::point_pair` and read the first field with `(ROW(3, 4)::point_pair).x`. Use the type for a column, for example `CREATE TABLE dots (id int, position point_pair)`. Write the whole value with `INSERT INTO dots VALUES (1, ROW(3, 4))`, change one field with `UPDATE dots SET position.x = 5 WHERE id = 1` and read it with `SELECT (position).x FROM dots`. The row or an individual field can be null.
 
-You can rename a type or move it to a different schema. Changes to its fields are restricted while table columns depend on it. Use one field assignment per column in an update. Whole-record indexes, comparisons, non-null defaults, nested composite fields and binary input parameters are unsupported.
+You can rename a type or move it to a different schema. Changes to its fields are restricted while table columns depend on it. Use one field assignment per column in an update. You can compare records of the same type and sort them by their fields. Binary parameters and binary `COPY` accept records whose field types match the declaration. LemmaDB rejects unknown field type IDs even in cases where PostgreSQL accepts them. Whole-record indexes, non-null defaults and nested composite fields are unsupported.
 
 To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index, each sequence and each view, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
@@ -806,6 +806,22 @@ A session has a lock until it has given it back as often as it took it, or until
 
 The number is a `bigint`. `hashtext('schema')` makes one of a text, the same as in PostgreSQL.
 
+## Cursors
+
+Use a cursor to read a query a few rows at a time. `FETCH` returns rows. `MOVE` changes the position without returning them.
+
+```sql
+BEGIN;
+DECLARE places SCROLL CURSOR FOR SELECT id FROM city ORDER BY id;
+FETCH FORWARD 2 FROM places;
+MOVE BACKWARD 1 FROM places;
+FETCH NEXT FROM places;
+CLOSE places;
+COMMIT;
+```
+
+`SCROLL` allows backward movement. Add `WITH HOLD` after `CURSOR` to continue reading after commit on the same connection. `pg_cursors` lists open cursors. LemmaDB runs the query at declaration and keeps the results in memory, up to 64 MiB per connection. Binary cursors, row locks and volatile functions in cursor queries are unsupported. A query error may surface at declaration. Specify `SCROLL` or `NO SCROLL` explicitly when movement matters. Without either, LemmaDB estimates whether the query allows backward movement. Use the wire protocol to fetch a portal opened by a Bind message.
+
 ## Notifications
 
 Run `LISTEN orders` on one connection and commit before checking for new orders. On another connection, run `NOTIFY orders, '42'` in the transaction that writes order 42. The first connection receives the message once both transactions have ended. A rollback on the sending side cancels the message. You can also send a parameter with `SELECT pg_notify('orders', $1)`.
@@ -946,6 +962,10 @@ Use `UPDATE scores SET marks[2] = 9` to change one element or `SET marks[2:3] = 
 `&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
 
 ## JSON
+
+A `jsonpath` starts at `$`. Use `.name` or `."field name"` for a field, `.*` for all fields, `[*]` for array elements and `[0]` or `[last - 1]` for one item. For example, `SELECT jsonb_path_query_array('{"items":[{"id":3},{"id":5}]}', '$.items[*].id')` returns `[3, 5]`.
+
+`@?` and `jsonb_path_exists` check for a match. `jsonb_path_query` returns one row per match and `jsonb_path_query_first` gives the first value. Paths use lax mode by default. Prefix the path with `strict` to report structural errors with the functions. The operator suppresses those errors. A path can have up to 1,000 steps in 64 KiB. An array or set can contain up to 2,000,000 matches.
 
 An update such as `UPDATE country SET data['cities'][2]['name'] = '"Hill"'` assigns a JSON value to a nested field. A missing array grows to the requested index, filling gaps with JSON nulls. Negative indexes count from the end of an existing array. Assigning SQL null writes JSON null. Trying to walk through a scalar raises an error and leaves the row unchanged.
 
@@ -1202,7 +1222,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `pg_relation_is_publishable` | `pg_relation_is_publishable('pg_class')` | `f` |
 | `pg_backend_pid` | `pg_backend_pid() > 0` | `t` |
 
-JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. Use `pg_partition_ancestors('early_events')` to follow a partition to its parent. `SELECT * FROM pg_partition_tree('events')` lists a partitioned table and its children. These functions also work on partitioned indexes. `pg_get_partition_constraintdef` shows a child's condition. For a hash partition the output names `satisfies_hash_partition`, which the SQL evaluator cannot call yet.
+JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. Use `pg_partition_ancestors('early_events')` to follow a partition to its parent. `SELECT * FROM pg_partition_tree('events')` lists a partitioned table and its children. These functions also work on partitioned indexes. `pg_get_partition_constraintdef` shows a child's condition. For a hash partition, `satisfies_hash_partition(parent_oid, modulus, remainder, key)` checks the same rule as an insert. Give the key its declared type, even for a null value.
 
 ## Roles
 
@@ -1424,14 +1444,13 @@ Each of these is refused by name:
 | `SELECT ctid FROM city` | The primary key. `tableoid`, `xmin` and their like are missing too |
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY` in the embedded interface | Use a simple query over a PostgreSQL connection for `COPY city FROM STDIN`, or use `INSERT` with many rows |
-| `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
 | `CREATE INDEX ON city (length(name))` | Store the length in a separate column and index it |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. Other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b interval PRIMARY KEY)` | Use a separate key. Indexes also exclude `bpchar` without a length and arrays of these types |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
-| `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
+| `SELECT '{"id": 1}'::jsonb @? '$.id ? (@ > 0)'` | Test the value in a SQL `WHERE` clause. Filters, recursive descent, path variables, methods, array lists and ranges, `@@`, `JSON_TABLE` and `JSON_VALUE` are unsupported. |
 | `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) VIRTUAL)` | Use `STORED` with integer arithmetic or work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |

@@ -1107,9 +1107,9 @@
       "area": "sql",
       "label": "tested",
       "says": "Range, list and hash partitions maintain child indexes and foreign keys. Temporary foreign keys and commit actions belong to one session.",
-      "means": "Comparisons cover integer ranges, list routing with NULL and DEFAULT, hash routing and mixed moduli, direct column indexes, parent key checks, attachment, rollback, duplicate rows, upserts and restart. Partitions inherit checks and non-sequence defaults. Foreign keys cover row moves, attached rows, deferred checks and cascades. Two logins can use the same temporary table and index names independently.",
+      "means": "Comparisons cover integer ranges, list routing with NULL and DEFAULT, hash routing, mixed moduli and satisfies_hash_partition, direct column indexes, parent key checks, attachment, rollback, duplicate rows, upserts and restart. Partitions inherit checks and non-sequence defaults. Foreign keys cover row moves, attached rows, deferred checks and cascades. Two logins can use the same temporary table and index names independently.",
       "theorems": [],
-      "tests": ["tests/sql/partition_tree.sql", "tests/sql/partition_predicate.sql", "tests/sql/hash_tables.sql", "tests/sql/list_tables.sql", "tests/sql/partition_indexes.sql", "tests/sql/partition_fk.sql", "tests/sql/partition_fk_more.sql", "tests/sql/partition_fk_actions.sql", "tests/sql/partition_fk_defaults.sql", "tests/sql/partition_checks.sql", "tests/sql/temporary_keys.sql", "tests/sql/temp_fk.sql", "tests/sql/temp_fk_actions.sql", "tests/sql/temp_fk_alter.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+      "tests": ["tests/sql/partition_tree.sql", "tests/sql/partition_predicate.sql", "tests/sql/hash_tables.sql", "tests/sql/hash_predicate.sql", "tests/sql/list_tables.sql", "tests/sql/partition_indexes.sql", "tests/sql/partition_fk.sql", "tests/sql/partition_fk_more.sql", "tests/sql/partition_fk_actions.sql", "tests/sql/partition_fk_defaults.sql", "tests/sql/partition_checks.sql", "tests/sql/temporary_keys.sql", "tests/sql/temp_fk.sql", "tests/sql/temp_fk_actions.sql", "tests/sql/temp_fk_alter.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-schemas",
@@ -1190,16 +1190,16 @@
       "says": "INSERT and UPDATE can set array elements, slices and jsonb paths.",
       "means": "Tests cover negative bounds, gaps, multiple assignments, multidimensional slices, prepared statements, queries as input and upserts. Arrays have a limit of two million entries. An error about this limit reports the local maximum.",
       "theorems": [],
-      "tests": ["tests/sql/array_assign.sql", "tests/sql/insert_paths.sql", "tests/sql/json_assign.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/array_assign.sql", "tests/sql/insert_paths.sql", "tests/sql/json_assign.sql", "tests/sql/json_paths.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-composite-types",
       "area": "sql",
       "label": "tested",
       "says": "A column of a named composite type stores fields that a query can read or update individually.",
-      "means": "Comparisons cover row and record-text casts, null fields, catalog links, changes to attributes, schema moves and type names. Tests also cover assignment, rollback and restart. Whole-record ordering and nested composite fields are unsupported.",
+      "means": "Comparisons cover row and record-text casts, null fields, catalog links, changes to attributes, schema moves and type names. Tests cover field assignment, comparison, sorting, binary parameters, binary COPY, rollback and restart. Nested composite fields and whole-record indexes are unsupported.",
       "theorems": [],
-      "tests": ["tests/sql/composite_types.sql", "tests/sql/composite_columns.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/composite_types.sql", "tests/sql/composite_columns.sql", "tests/sql/composite_sort.sql", "tests/session_recovery.py", "crates/lemmadb/tests/wire.rs", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-view-inserts",
@@ -1370,7 +1370,7 @@
       "area": "sql",
       "label": "tested",
       "says": "A json or jsonb value is made, read, printed, compared and taken apart as PostgreSQL 18 does it, with the same errors.",
-      "means": "PostgreSQL 19 comparisons also cover nested jsonb assignments, array padding, permissions and invalid paths. A value can be at most 1,000 levels deep, which is less than in PostgreSQL. An index on a jsonb, the path language and SQL's own JSON functions such as JSON_TABLE are refused by name.",
+      "means": "PostgreSQL 19 comparisons also cover nested jsonb assignments, array padding, permissions and invalid paths. A value can be at most 1,000 levels deep, which is less than in PostgreSQL. Rooted jsonpath queries support member and array lookups, wildcards and last-relative positions. Filters, recursive descent, jsonb indexes and JSON_TABLE are unsupported.",
       "theorems": [],
       "tests": ["tests/sql/json_assign.sql", "tests/sql/json.sql", "tests/sql/json_operators.sql", "tests/sql/json_functions.sql", "tests/sql/json_parts.sql", "tests/sql/json_records.sql", "sql-scripts", "sql-random",
                 "crates/lemmadb/src/sql/types/tests.rs", "crates/lemmadb/tests/missing.rs"]
@@ -1393,6 +1393,15 @@
       "means": "For five tables and five views of a PostgreSQL 18 with each type that LemmaDB has, keys, indexes, checks, defaults, serial and identity columns, renamed ones and sequences of their own, by three ways to call pg_dump, all of a file in one transaction. Afterwards both databases give the same rows, errors and next numbers. Not about foreign keys, types or functions that LemmaDB refuses.",
       "theorems": [],
       "tests": ["tests/dumps.py"]
+    },
+    {
+      "id": "sql-cursors",
+      "area": "sql",
+      "label": "tested",
+      "says": "A client can fetch or skip rows in a declared cursor and keep a holdable cursor open after commit.",
+      "means": "PostgreSQL 19 comparisons cover forward and backward movement, savepoints, failed commits and cursor names. LemmaDB evaluates the query at declaration and retains up to 64 MiB of cursor results per connection.",
+      "theorems": [],
+      "tests": ["tests/sql/cursors.sql", "tests/sql/cursor_state.sql", "crates/lemmadb/tests/sql.rs", "crates/lemmadb/tests/wire.rs", "sql-scripts", "protocol"]
     },
     {
       "id": "protocol-messages",
