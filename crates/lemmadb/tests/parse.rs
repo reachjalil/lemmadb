@@ -513,6 +513,8 @@ fn some_errors_have_a_code_of_their_own() {
     let errors = [
         ("SELECT E'a\\u12'", "22025", Some(10), "invalid Unicode escape"),
         ("SELECT E'\\xff'", "22021", None, "invalid byte sequence for encoding \"UTF8\": 0xff"),
+        ("SELECT 1, other.f(1)", "3F000", Some(10), "schema \"other\" does not exist"),
+        ("SELECT 1::other.mood", "3F000", Some(10), "schema \"other\" does not exist"),
         ("SELECT $0", "42P02", Some(7), "there is no parameter $0"),
         ("CREATE TABLE t (a varchar(0))", "22023", Some(18), "length for type varchar must be at least 1"),
         ("CREATE TABLE t (a int(11))", "42601", Some(21), "syntax error at or near \"(\""),
@@ -580,8 +582,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE INDEX i ON t (upper(a))", 21, "an index on an expression"),
         ("CREATE INDEX i ON t (a) WHERE a IS NULL", 24, "WHERE"),
         ("SELECT * FROM other.t", 14, "a schema other than public"),
-        ("SELECT 1, other.f(1)", 10, "a schema other than public"),
-        ("SELECT 1::other.mood", 10, "a schema other than public"),
         ("SELECT count(a.b.*)", 17, "a row as a value"),
     ];
     for (sql, at, what) in missing {
