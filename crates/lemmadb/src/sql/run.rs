@@ -1383,11 +1383,11 @@ impl<'a> Work<'a> {
                 self.alter_role(name, *inherit, *login, password.as_ref())
             }
             Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
-            Ready::Other(Statement::TableGrant(tables, roles, rights, sequence, grant)) => {
-                self.grant_tables(tables, roles, rights, *sequence, *grant)
+            Ready::Other(Statement::TableGrant(tables, roles, rights, sequence, by, grant)) => {
+                self.grant_tables(tables, roles, rights, *sequence, by, *grant)
             }
-            Ready::Other(Statement::Membership(roles, members, options, grant)) => {
-                self.grant_roles(roles, members, *options, *grant)
+            Ready::Other(Statement::Membership(roles, members, options, by, grant)) => {
+                self.grant_roles(roles, members, *options, by, *grant)
             }
             // USAGE on the only application schema already belongs to every role.
             Ready::Other(Statement::PublicUsage) => self.tagged("GRANT"),

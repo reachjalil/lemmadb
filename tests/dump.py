@@ -151,9 +151,7 @@ def stored_expressions(program, args):
             CREATE USER uploader PASSWORD NULL;
             CREATE ROLE archive_group;
             GRANT archive_group TO editors WITH ADMIN OPTION;
-            SET ROLE editors;
-            GRANT archive_group TO uploader WITH SET FALSE;
-            RESET ROLE;
+            GRANT archive_group TO uploader WITH SET FALSE GRANTED BY editors;
             GRANT archive_group TO editors WITH INHERIT FALSE;
             CREATE TABLE labels(id serial PRIMARY KEY, title text, hidden text);
             GRANT INSERT(title), SELECT(id,title) ON labels TO uploader;
@@ -162,11 +160,9 @@ def stored_expressions(program, args):
             CREATE SEQUENCE batch;
             GRANT SELECT, UPDATE ON SEQUENCE batch TO uploader WITH GRANT OPTION;
             GRANT SELECT(hidden) ON labels TO editors WITH GRANT OPTION;
-            SET ROLE editors;
-            GRANT SELECT(hidden) ON labels TO report_reader;
-            RESET ROLE;
+            GRANT SELECT(hidden) ON labels TO report_reader GRANTED BY editors;
             SET ROLE uploader;
-            GRANT SELECT ON SEQUENCE batch TO report_reader;
+            GRANT SELECT ON SEQUENCE batch TO report_reader GRANTED BY CURRENT_ROLE;
             RESET ROLE;
             GRANT USAGE ON SEQUENCE batch TO PUBLIC;
             GRANT editors TO report_reader WITH SET FALSE;

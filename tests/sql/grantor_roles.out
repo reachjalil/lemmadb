@@ -1,0 +1,44 @@
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE ROLE managers;
+CREATE ROLE supervisor;
+CREATE ROLE assistant;
+CREATE ROLE staff;
+CREATE TABLE reports(id int PRIMARY KEY, note text);
+GRANT SELECT ON reports TO supervisor WITH GRANT OPTION;
+GRANT supervisor TO assistant;
+GRANT managers TO supervisor WITH ADMIN OPTION;
+SET ROLE assistant;
+GRANT SELECT ON reports TO staff GRANTED BY assistant;
+WARNING:  01007: no privileges were granted for "reports"
+GRANT SELECT ON reports TO staff GRANTED BY supervisor;
+GRANT SELECT ON reports TO staff GRANTED BY SESSION_USER;
+ERROR:  42501: must inherit privileges of role "postgres"
+GRANT managers TO staff GRANTED BY assistant;
+ERROR:  42501: permission denied to grant privileges as role "assistant"
+DETAIL:  The grantor must have the ADMIN option on role "managers".
+GRANT managers TO staff GRANTED BY supervisor;
+REVOKE managers FROM staff GRANTED BY assistant;
+WARNING:  01000: role "staff" has not been granted membership in role "managers" by role "assistant"
+REVOKE managers FROM staff GRANTED BY supervisor;
+RESET ROLE;
+GRANT managers TO staff GRANTED BY missing_grantor;
+ERROR:  42704: role "missing_grantor" does not exist
+REVOKE managers FROM staff GRANTED BY assistant;
+WARNING:  01000: role "staff" has not been granted membership in role "managers" by role "assistant"
+GRANT SELECT ON reports TO staff GRANTED BY SESSION_USER;
+REVOKE SELECT ON reports FROM staff GRANTED BY supervisor;
+SELECT has_table_privilege('staff','reports','SELECT');
+ has_table_privilege 
+---------------------
+ t
+(1 row)
+
+REVOKE SELECT ON reports FROM staff GRANTED BY postgres;
+SELECT has_table_privilege('staff','reports','SELECT');
+ has_table_privilege 
+---------------------
+ f
+(1 row)
+
+DROP TABLE reports;
+DROP ROLE staff,assistant,supervisor,managers;

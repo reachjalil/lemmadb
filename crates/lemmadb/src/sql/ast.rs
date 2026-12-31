@@ -87,8 +87,8 @@ pub enum Statement {
     CreateRole(Name, bool, bool, Option<Password>),
     AlterRole(Name, Option<bool>, Option<bool>, Option<Password>),
     DropRoles(Vec<Name>, bool),
-    TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, GrantAction),
-    Membership(Vec<Name>, Vec<Name>, MembershipOptions, bool),
+    TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, Grantor, GrantAction),
+    Membership(Vec<Name>, Vec<Name>, MembershipOptions, Grantor, bool),
     PublicUsage,
     Commit,
     Rollback,
@@ -195,7 +195,7 @@ impl Statement {
             Statement::CreateRole(..) => ("CREATE", "role"),
             Statement::AlterRole(..) => ("ALTER", "role"),
             Statement::DropRoles(..) => ("DROP", "role"),
-            Statement::TableGrant(_, _, _, _, GrantAction::Revoke { .. }) | Statement::Membership(_, _, _, false) => {
+            Statement::TableGrant(.., GrantAction::Revoke { .. }) | Statement::Membership(.., false) => {
                 return Some("REVOKE".into());
             }
             Statement::TableGrant(..) | Statement::Membership(..) | Statement::PublicUsage => {
@@ -237,6 +237,15 @@ impl std::fmt::Debug for Password {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Password(REDACTED)")
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Grantor {
+    Implicit,
+    Named(Name),
+    CurrentUser,
+    CurrentRole,
+    SessionUser,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

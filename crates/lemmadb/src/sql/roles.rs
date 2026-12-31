@@ -1,7 +1,7 @@
 //! Database-local roles and relation privileges. Server authentication stays with the login.
 use super::ast::Password;
 use super::ast::{
-    COLUMN_RIGHTS, GrantAction, MembershipOptions, Name, Privilege, SEQUENCE_RIGHTS, Statement, TABLE_RIGHTS,
+    COLUMN_RIGHTS, GrantAction, Grantor, MembershipOptions, Name, Privilege, SEQUENCE_RIGHTS, Statement, TABLE_RIGHTS,
 };
 use super::catalog::{SCHEMA, Table, entry, misfit, row_named, statement, text_at};
 use super::run::{Row, Work};
@@ -92,6 +92,11 @@ pub fn definition(row: &[Value]) -> Result<(Name, bool, bool), Error> {
     Err(misfit("invalid role definition"))
 }
 
+struct GrantSource {
+    role: Option<String>,
+    explicit: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Permission {
     pub role: String,
@@ -115,6 +120,7 @@ impl Permission {
             vec![Name::new(&self.role, 0)],
             vec![right],
             self.sequence,
+            Grantor::Implicit,
             GrantAction::Grant { option: self.option },
         )
     }
@@ -144,7 +150,14 @@ impl Permission {
 }
 
 pub fn permission(row: &[Value]) -> Result<Permission, Error> {
-    if let Some(Statement::TableGrant(tables, roles, rights, sequence, GrantAction::Grant { option })) = statement(row)?
+    if let Some(Statement::TableGrant(
+        tables,
+        roles,
+        rights,
+        sequence,
+        Grantor::Implicit,
+        GrantAction::Grant { option },
+    )) = statement(row)?
         && let ([table], [role], [item]) = (&tables[..], &roles[..], &rights[..])
         && if sequence {
             SEQUENCE_RIGHTS.contains(&item.right) && item.column.is_none()
@@ -201,14 +214,19 @@ impl Membership {
             inherit: Some(self.inherit),
             set: Some(self.set),
         };
-        let sql =
-            Statement::Membership(vec![Name::new(&self.group, 0)], vec![Name::new(&self.member, 0)], options, true);
+        let sql = Statement::Membership(
+            vec![Name::new(&self.group, 0)],
+            vec![Name::new(&self.member, 0)],
+            options,
+            Grantor::Implicit,
+            true,
+        );
         entry(tag, &key, &key, 0, Some(sql.to_string()))
     }
 }
 
 pub fn membership(row: &[Value]) -> Result<Membership, Error> {
-    if let Some(Statement::Membership(groups, members, options, true)) = statement(row)?
+    if let Some(Statement::Membership(groups, members, options, Grantor::Implicit, true)) = statement(row)?
         && let ([group], [member], Some(inherit), Some(set)) = (&groups[..], &members[..], options.inherit, options.set)
     {
         let grantor = if text_at(row, 0) == "admin-membership" {
@@ -468,11 +486,53 @@ impl Work<'_> {
         Ok(())
     }
 
+    // The owner has no role row. Check the caller before mapping an explicit
+    // owner name to that representation, including after SET ROLE.
+    fn grant_source(&self, by: &Grantor, membership: Option<bool>) -> Result<GrantSource, Error> {
+        let settings = self.context.settings.borrow();
+        let caller = settings.selected_role();
+        let login = &self.context.login.user;
+        let name = match by {
+            Grantor::Implicit => return Ok(GrantSource { role: caller.map(str::to_owned), explicit: false }),
+            Grantor::Named(name) => name.text.as_str(),
+            Grantor::CurrentUser | Grantor::CurrentRole => caller.unwrap_or(login),
+            Grantor::SessionUser => login,
+        };
+        let owner = name == "postgres" || !settings.restricted && name == login;
+        if !owner {
+            self.role_inherits(name)?;
+        }
+        if let Some(who) = caller
+            && who != name
+        {
+            let links = memberships(self.turn.view(), self.transaction.xid)?;
+            if owner || !reachable(links.iter().map(|(_, l)| l), who, "USAGE").contains(name) {
+                return Err(match membership {
+                    Some(true) => {
+                        Error::new("42501", format!("permission denied to grant privileges as role \"{name}\"")).detail(
+                            format!("Only roles with privileges of role \"{name}\" may grant privileges as this role."),
+                        )
+                    }
+                    Some(false) => Error::new(
+                        "42501",
+                        format!("permission denied to revoke privileges granted by role \"{name}\""),
+                    )
+                    .detail(format!(
+                        "Only roles with privileges of role \"{name}\" may revoke privileges granted by this role."
+                    )),
+                    None => Error::new("42501", format!("must inherit privileges of role \"{name}\"")),
+                });
+            }
+        }
+        Ok(GrantSource { role: (!owner).then(|| name.to_owned()), explicit: true })
+    }
+
     pub fn grant_roles(
         &mut self,
         groups: &[Name],
         members: &[Name],
         options: MembershipOptions,
+        by: &Grantor,
         grant: bool,
     ) -> Result<Answer, Error> {
         self.guard_objects()?;
@@ -481,7 +541,7 @@ impl Work<'_> {
         for group in groups {
             let group = &group.text;
             self.role_inherits(group)?;
-            let grantor = if let Some(caller) = &caller {
+            let implicit = if let Some(caller) = &caller {
                 let verb = if grant { "grant" } else { "revoke" };
                 Some(administrator(links.iter().map(|(_, l)| l), caller, group, "USAGE").ok_or_else(|| {
                     Error::new("42501", format!("permission denied to {verb} role \"{group}\""))
@@ -489,6 +549,22 @@ impl Work<'_> {
                 })?)
             } else {
                 None
+            };
+            let source = self.grant_source(by, Some(grant))?;
+            let grantor = if source.explicit {
+                if grant
+                    && let Some(role) = &source.role
+                    && !links.iter().any(|(_, link)| link.group == *group && link.member == *role && link.admin)
+                {
+                    return Err(Error::new(
+                        "42501",
+                        format!("permission denied to grant privileges as role \"{role}\""),
+                    )
+                    .detail(format!("The grantor must have the ADMIN option on role \"{group}\".")));
+                }
+                source.role
+            } else {
+                implicit
             };
             for member in members {
                 let member = &member.text;
@@ -553,9 +629,11 @@ impl Work<'_> {
         roles: &[Name],
         rights: &[Privilege],
         sequence: bool,
+        by: &Grantor,
         action: GrantAction,
     ) -> Result<Answer, Error> {
         self.guard_objects()?;
+        let source = self.grant_source(by, None)?;
         for role in roles {
             if role.text != "public" {
                 self.role_inherits(&role.text)?;
@@ -579,10 +657,17 @@ impl Work<'_> {
                 if item.right == "ALL" {
                     let all: &[&str] = if table.sequence.is_some() { &SEQUENCE_RIGHTS } else { &TABLE_RIGHTS };
                     for right in all {
-                        self.change_permission(table, &before, &Privilege { right, column: None }, roles, action)?;
+                        self.change_permission(
+                            table,
+                            &before,
+                            &Privilege { right, column: None },
+                            roles,
+                            action,
+                            &source,
+                        )?;
                     }
                 } else {
-                    self.change_permission(table, &before, item, roles, action)?;
+                    self.change_permission(table, &before, item, roles, action, &source)?;
                 }
             }
             table.grants.sort();
@@ -744,21 +829,21 @@ impl Work<'_> {
         item: &Privilege,
         roles: &[Name],
         action: GrantAction,
+        source: &GrantSource,
     ) -> Result<(), Error> {
         table.validate_privilege(item)?;
         let column = item.column.as_ref().map(|name| name.text.clone());
         let right = item.right;
         let option = matches!(action, GrantAction::Grant { option: true });
-        let caller = self.context.settings.borrow().selected_role().map(str::to_owned);
-        let grantor = if let Some(who) = caller {
+        let grantor = if let Some(who) = source.role.as_deref() {
             let links = memberships(self.turn.view(), self.transaction.xid)?;
-            let groups = reachable(links.iter().map(|(_, link)| link), &who, "USAGE");
+            let groups = reachable(links.iter().map(|(_, link)| link), who, "USAGE");
             let mut available = before.iter().filter(|g| {
-                (g.applies_to(&who) || groups.contains(g.role.as_str())) && (g.column.is_none() || g.column == column)
+                (g.applies_to(who) || groups.contains(g.role.as_str())) && (g.column.is_none() || g.column == column)
             });
             let best = available
                 .clone()
-                .filter(|g| g.option && g.right == right)
+                .filter(|g| g.option && g.right == right && (!source.explicit || g.role == who))
                 .min_by_key(|g| (g.role != who, g.column != column));
             let Some(by) = best else {
                 let object = match &column {
@@ -768,12 +853,18 @@ impl Work<'_> {
                 if available.next().is_none() {
                     return Err(Error::new("42501", format!("permission denied for {object}")));
                 }
-                let (code, verb) = if matches!(action, GrantAction::Grant { .. }) {
-                    ("01007", "granted")
-                } else {
-                    ("01006", "revoked")
-                };
-                self.notices.push(Error::new(code, format!("no privileges were {verb} for {object}")));
+                let revoke = matches!(action, GrantAction::Revoke { .. });
+                let (code, verb) = if revoke { ("01006", "could be revoked") } else { ("01007", "were granted") };
+                let object = if column.is_some() { object } else { format!("\"{}\"", table.name) };
+                self.notices.push(Error::new(code, format!("no privileges {verb} for {object}")));
+                if revoke && column.is_none() && table.sequence.is_none() && COLUMN_RIGHTS.contains(&right) {
+                    let system = ["tableoid", "cmax", "xmax", "cmin", "xmin", "ctid"];
+                    for name in system.into_iter().chain(table.columns.iter().map(|c| c.name.text.as_str())) {
+                        let warning =
+                            format!("no privileges {verb} for column \"{name}\" of relation \"{}\"", table.name);
+                        self.notices.push(Error::new(code, warning));
+                    }
+                }
                 return Ok(());
             };
             if option && by.column != column {

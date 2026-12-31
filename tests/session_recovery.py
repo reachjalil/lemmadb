@@ -466,6 +466,18 @@ def delegated_rights(server):
         ]):
             yield ("membership", step, sql), result(client.ask(sql)[0])
 
+        for step, (client, sql) in enumerate([
+            (owner, "GRANT editors_group TO first_login WITH ADMIN OPTION GRANTED BY postgres"),
+            (grantor, grant + " GRANTED BY postgres"), (reader, read),
+            (grantor, grant + " GRANTED BY SESSION_USER"), (reader, read),
+            (owner, grant + " GRANTED BY CURRENT_ROLE"),
+            (grantor, "REVOKE editors_group FROM next_login GRANTED BY postgres"),
+            (grantor, "REVOKE editors_group FROM next_login GRANTED BY CURRENT_USER"), (reader, read),
+            (owner, "REVOKE editors_group FROM next_login GRANTED BY postgres"), (reader, read),
+            (grantor, "GRANT SELECT(note) ON shared_values TO next_login GRANTED BY postgres"), (reader, read),
+        ]):
+            yield ("grantor", step, sql), result(client.ask(sql)[0])
+
 
 def deferred_keys(server):
     """Check the final committed rows across two sessions and a lost transaction."""

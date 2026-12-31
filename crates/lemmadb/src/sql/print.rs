@@ -94,6 +94,18 @@ impl Display for Mode {
     }
 }
 
+impl Display for Grantor {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        match self {
+            Self::Implicit => Ok(()),
+            Self::CurrentUser => out.write_str(" GRANTED BY CURRENT_USER"),
+            Self::CurrentRole => out.write_str(" GRANTED BY CURRENT_ROLE"),
+            Self::SessionUser => out.write_str(" GRANTED BY SESSION_USER"),
+            Self::Named(name) => write!(out, " GRANTED BY {name}"),
+        }
+    }
+}
+
 impl Display for Statement {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match self {
@@ -130,12 +142,13 @@ impl Display for Statement {
                 out.write_str(when(password.is_some(), " PASSWORD NULL"))
             }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
-            Statement::TableGrant(tables, roles, rights, sequence, action) => {
-                let (verb, to, suffix) = match action {
-                    GrantAction::Grant { option } => ("GRANT", "TO", when(*option, " WITH GRANT OPTION")),
+            Statement::TableGrant(tables, roles, rights, sequence, by, action) => {
+                let (verb, to, option, cascade) = match action {
+                    GrantAction::Grant { option } => ("GRANT", "TO", when(*option, " WITH GRANT OPTION"), ""),
                     GrantAction::Revoke { option_only, cascade } => (
                         if *option_only { "REVOKE GRANT OPTION FOR" } else { "REVOKE" },
                         "FROM",
+                        "",
                         when(*cascade, " CASCADE"),
                     ),
                 };
@@ -147,9 +160,15 @@ impl Display for Statement {
                         None => item.right.to_string(),
                     })
                     .collect::<Vec<_>>();
-                write!(out, "{verb} {} ON {kind} {} {to} {}{suffix}", rights.join(", "), list(tables), list(roles))
+                write!(
+                    out,
+                    "{verb} {} ON {kind} {} {to} {}{option}{by}{cascade}",
+                    rights.join(", "),
+                    list(tables),
+                    list(roles)
+                )
             }
-            Statement::Membership(roles, members, options, grant) => {
+            Statement::Membership(roles, members, options, by, grant) => {
                 if *grant {
                     write!(out, "GRANT {} TO {}", list(roles), list(members))?;
                     let mut sep = " WITH ";
@@ -160,7 +179,7 @@ impl Display for Statement {
                             sep = ", ";
                         }
                     }
-                    Ok(())
+                    by.fmt(out)
                 } else {
                     let option = if options.admin.is_some() {
                         "ADMIN OPTION FOR "
@@ -173,7 +192,7 @@ impl Display for Statement {
                     };
                     write!(
                         out,
-                        "REVOKE {option}{} FROM {}{}",
+                        "REVOKE {option}{} FROM {}{by}{}",
                         list(roles),
                         list(members),
                         if options.cascade { " CASCADE" } else { "" }

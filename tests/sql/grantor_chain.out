@@ -1,0 +1,47 @@
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE TABLE journal(id int PRIMARY KEY);
+CREATE ROLE admin_group;
+CREATE ROLE publisher;
+CREATE ROLE subscriber;
+CREATE ROLE "current_user";
+GRANT SELECT ON journal TO publisher;
+GRANT SELECT ON journal TO subscriber GRANTED BY publisher;
+WARNING:  01007: no privileges were granted for "journal"
+GRANT SELECT ON journal TO "current_user" WITH GRANT OPTION;
+GRANT SELECT ON journal TO subscriber GRANTED BY "current_user";
+GRANT admin_group TO publisher WITH ADMIN OPTION;
+SET ROLE publisher;
+REVOKE admin_group FROM subscriber GRANTED BY postgres;
+ERROR:  42501: permission denied to revoke privileges granted by role "postgres"
+DETAIL:  Only roles with privileges of role "postgres" may revoke privileges granted by this role.
+REVOKE admin_group FROM subscriber GRANTED BY CURRENT_USER;
+WARNING:  01000: role "subscriber" has not been granted membership in role "admin_group" by role "publisher"
+REVOKE SELECT ON journal FROM subscriber GRANTED BY CURRENT_USER;
+WARNING:  01006: no privileges could be revoked for "journal"
+WARNING:  01006: no privileges could be revoked for column "tableoid" of relation "journal"
+WARNING:  01006: no privileges could be revoked for column "cmax" of relation "journal"
+WARNING:  01006: no privileges could be revoked for column "xmax" of relation "journal"
+WARNING:  01006: no privileges could be revoked for column "cmin" of relation "journal"
+WARNING:  01006: no privileges could be revoked for column "xmin" of relation "journal"
+WARNING:  01006: no privileges could be revoked for column "ctid" of relation "journal"
+WARNING:  01006: no privileges could be revoked for column "id" of relation "journal"
+GRANT admin_group TO subscriber GRANTED BY CURRENT_ROLE;
+RESET ROLE;
+SELECT has_table_privilege('subscriber','journal','SELECT'),pg_has_role('subscriber','admin_group','MEMBER');
+ has_table_privilege | pg_has_role 
+---------------------+-------------
+ t                   | t
+(1 row)
+
+REVOKE admin_group FROM subscriber GRANTED BY postgres;
+WARNING:  01000: role "subscriber" has not been granted membership in role "admin_group" by role "postgres"
+REVOKE admin_group FROM subscriber GRANTED BY publisher RESTRICT;
+REVOKE SELECT ON journal FROM subscriber GRANTED BY "current_user";
+SELECT has_table_privilege('subscriber','journal','SELECT'),pg_has_role('subscriber','admin_group','MEMBER');
+ has_table_privilege | pg_has_role 
+---------------------+-------------
+ f                   | f
+(1 row)
+
+DROP TABLE journal;
+DROP ROLE subscriber,publisher,admin_group,"current_user";

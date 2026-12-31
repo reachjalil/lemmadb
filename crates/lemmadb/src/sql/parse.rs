@@ -586,6 +586,20 @@ impl Parser<'_> {
         Ok(rights)
     }
 
+    fn grantor(&mut self) -> Parsed<Grantor> {
+        Ok(if !self.eat("granted by") {
+            Grantor::Implicit
+        } else if self.eat("current_user") {
+            Grantor::CurrentUser
+        } else if self.eat("current_role") {
+            Grantor::CurrentRole
+        } else if self.eat("session_user") {
+            Grantor::SessionUser
+        } else {
+            Grantor::Named(self.name()?)
+        })
+    }
+
     fn grant(&mut self) -> Parsed<Statement> {
         let grant = self.eat("grant");
         if !grant {
@@ -612,8 +626,10 @@ impl Parser<'_> {
             let tables = self.list(Self::table)?;
             self.expect(direction)?;
             let members = self.list(Self::name)?;
+            let option = grant && self.eat("with grant option");
+            let by = self.grantor()?;
             let action = if grant {
-                GrantAction::Grant { option: self.eat("with grant option") }
+                GrantAction::Grant { option }
             } else {
                 let cascade = self.eat("cascade");
                 if !cascade {
@@ -621,8 +637,7 @@ impl Parser<'_> {
                 }
                 GrantAction::Revoke { option_only, cascade }
             };
-            self.without("granted by")?;
-            return Ok(Statement::TableGrant(tables, members, rights, sequence, action));
+            return Ok(Statement::TableGrant(tables, members, rights, sequence, by, action));
         }
         if option_only {
             return Err(self.unexpected());
@@ -653,14 +668,14 @@ impl Parser<'_> {
                 }
             }
         }
-        self.without("granted by")?;
+        let by = self.grantor()?;
         if !grant {
             options.cascade = self.eat("cascade");
             if !options.cascade {
                 self.eat("restrict");
             }
         }
-        Ok(Statement::Membership(roles, members, options, grant))
+        Ok(Statement::Membership(roles, members, options, by, grant))
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
