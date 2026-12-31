@@ -1,0 +1,100 @@
+CREATE SCHEMA bins;
+CREATE TABLE bins.v (id integer) PARTITION BY HASH(id);
+CREATE TABLE bins.odd PARTITION OF bins.v FOR VALUES WITH (modulus 2, remainder 1);
+CREATE TABLE bins.even PARTITION OF bins.v FOR VALUES WITH (modulus 2, remainder 0);
+INSERT INTO bins.v SELECT generate_series(-4,6);
+INSERT INTO bins.v VALUES(NULL);
+SELECT id,satisfies_hash_partition('bins.v'::regclass,2,1,id) AS odd FROM bins.odd ORDER BY id;
+ id | odd 
+----+-----
+ -1 | t
+  3 | t
+  4 | t
+  5 | t
+  6 | t
+(5 rows)
+
+SELECT id,satisfies_hash_partition('bins.v'::regclass,2,0,id) AS even FROM bins.even ORDER BY id;
+ id | even 
+----+------
+ -4 | t
+ -3 | t
+ -2 | t
+  0 | t
+  1 | t
+  2 | t
+    | t
+(7 rows)
+
+SELECT satisfies_hash_partition('bins.v'::regclass,2,0,NULL::int);
+ satisfies_hash_partition 
+--------------------------
+ t
+(1 row)
+
+SELECT satisfies_hash_partition('bins.v'::regclass,2,1,NULL);
+ERROR:  22023: column 1 of the partition key has type integer, but supplied value is of type unknown
+SELECT satisfies_hash_partition(NULL,2,1,4);
+ satisfies_hash_partition 
+--------------------------
+ f
+(1 row)
+
+SELECT satisfies_hash_partition('bins.v'::regclass,2,NULL,4);
+ satisfies_hash_partition 
+--------------------------
+ f
+(1 row)
+
+SELECT satisfies_hash_partition('bins.v'::regclass,0,1,4);
+ERROR:  22023: modulus for hash partition must be an integer value greater than zero
+SELECT satisfies_hash_partition('bins.v'::regclass,3,-1,4);
+ERROR:  22023: remainder for hash partition must be an integer value greater than or equal to zero
+SELECT satisfies_hash_partition('bins.v'::regclass,3,3,4);
+ERROR:  22023: remainder for hash partition must be less than modulus
+SELECT satisfies_hash_partition('bins.v'::regclass,3,1,4::bigint);
+ERROR:  22023: column 1 of the partition key has type integer, but supplied value is of type bigint
+SELECT satisfies_hash_partition('bins.v'::regclass,3,1,4,5);
+ERROR:  22023: number of partitioning columns (1) does not match number of partition keys provided (2)
+SELECT satisfies_hash_partition('bins.odd'::regclass,2,0,4);
+ERROR:  22023: "odd" is not a hash partitioned table
+SELECT satisfies_hash_partition(99999999::oid,2,0,4);
+ERROR:  XX000: could not open relation with OID 99999999
+CREATE TABLE bins.labels (label varchar(10)) PARTITION BY HASH(label);
+SELECT satisfies_hash_partition('bins.labels'::regclass,5,1,'east'::text);
+ satisfies_hash_partition 
+--------------------------
+ f
+(1 row)
+
+SELECT satisfies_hash_partition('bins.labels'::regclass,5,1,'east'::varchar);
+ satisfies_hash_partition 
+--------------------------
+ f
+(1 row)
+
+SELECT satisfies_hash_partition('bins.labels'::regclass,5,1,'east');
+ERROR:  22023: column 1 of the partition key has type character varying, but supplied value is of type unknown
+CREATE TABLE bins.names (label text) PARTITION BY HASH(label);
+SELECT satisfies_hash_partition('bins.names'::regclass,5,1,'east'::varchar);
+ satisfies_hash_partition 
+--------------------------
+ f
+(1 row)
+
+PREPARE allowed(int,int,int) AS SELECT satisfies_hash_partition('bins.v'::regclass,$1,$2,$3);
+EXECUTE allowed(2,1,1);
+ satisfies_hash_partition 
+--------------------------
+ f
+(1 row)
+
+EXECUTE allowed(2,0,1);
+ satisfies_hash_partition 
+--------------------------
+ t
+(1 row)
+
+DEALLOCATE allowed;
+DROP TABLE bins.names,bins.labels,bins.v;
+DROP SCHEMA bins;

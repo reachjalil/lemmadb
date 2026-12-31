@@ -222,7 +222,7 @@ impl Bounds {
 
 /// One partition key. A NULL contributes nothing to the row hash. For all other
 /// values PostgreSQL combines the extended hash with an initial row hash of zero.
-fn partition_hash(value: &Value) -> u64 {
+pub(super) fn partition_hash(value: &Value) -> u64 {
     const SEED: u64 = 0x7a5b22367996dcfd;
     let hash = match value {
         Value::Null => return 0,

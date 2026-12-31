@@ -146,6 +146,8 @@ pub enum Fact {
     /// `pg_get_serial_sequence`
     Sequence,
     PartitionConstraint,
+    /// satisfies_hash_partition checks the type before hashing the key.
+    HashPartition(Type),
     PartitionKey,
     PartitionRoot,
     PartitionAncestors,
@@ -2333,6 +2335,59 @@ impl Work<'_> {
         let part = || Ok::<_, Error>(self.listed()?.part(first));
         let found = match fact {
             Fact::Type if !is_null(&args[0]) => Some(self.type_text(first, &args[1])),
+            Fact::HashPartition(kind) => {
+                let [Value::Int(_), Value::Int(modulus), Value::Int(remainder), key, ..] = args else {
+                    return Ok(Value::Flag(false));
+                };
+                if *modulus <= 0 {
+                    return Err(Error::new(
+                        "22023",
+                        "modulus for hash partition must be an integer value greater than zero",
+                    ));
+                }
+                if *remainder < 0 {
+                    return Err(Error::new(
+                        "22023",
+                        "remainder for hash partition must be an integer value greater than or equal to zero",
+                    ));
+                }
+                if remainder >= modulus {
+                    return Err(Error::new("22023", "remainder for hash partition must be less than modulus"));
+                }
+                let Some((it, relation)) = part()? else {
+                    return Err(Error::new("XX000", format!("could not open relation with OID {first}")));
+                };
+                let table = &it.table;
+                let Some(pos) = table
+                    .partition_key
+                    .filter(|_| relation.what == What::Table && table.partition_by == super::ast::PartitionBy::Hash)
+                else {
+                    return Err(Error::new(
+                        "22023",
+                        format!(r#""{}" is not a hash partitioned table"#, super::schema::bare(&table.name)),
+                    ));
+                };
+                if args.len() != 4 {
+                    let count = args.len() - 3;
+                    return Err(Error::new(
+                        "22023",
+                        format!(
+                            "number of partitioning columns (1) does not match number of partition keys provided ({count})"
+                        ),
+                    ));
+                }
+                let wanted = table.columns[pos].kind.plain();
+                let string = |t| matches!(t, Type::Text | Type::Varchar(_));
+                if wanted != kind.plain() && !(string(wanted) && string(kind)) {
+                    let message = format!(
+                        "column 1 of the partition key has type {}, but supplied value is of type {}",
+                        wanted.name(),
+                        self.type_label(kind)
+                    );
+                    return Err(Error::new("22023", message));
+                }
+                return Ok(Value::Flag(super::partition::partition_hash(key) % *modulus as u64 == *remainder as u64));
+            }
             _ if !is_known => None,
             Fact::Encoding => Some(ENCODINGS.split(' ').nth(first as usize).unwrap_or_default().to_string()),
             Fact::Function if PROCEDURES.contains_key(&first) => {

@@ -658,7 +658,8 @@ pub fn is_system(column: &str) -> bool {
 }
 
 /// Those for which `function` has a rule of its own
-const OTHERS: [&str; 9] = [
+const OTHERS: [&str; 10] = [
+    "satisfies_hash_partition",
     "enum_first",
     "enum_last",
     "enum_range",
@@ -2588,7 +2589,14 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let op = Op::Range(RangeAction::Make, kind);
                 [(vec![bound, bound], kind, op), (vec![bound, bound, Text], kind, op)]
             });
+        // This variadic function checks the supplied key type against a table at execution time.
+        let hash = (name == "satisfies_hash_partition" && args.len() >= 4).then(|| {
+            let mut signature = vec![Oid, Int4, Int4];
+            signature.extend(args[3..].iter().map(|arg| arg.kind));
+            (signature, Bool, Op::System(Fact::HashPartition(args[3].kind)))
+        });
         let ways = constructors
+            .chain(hash)
             .chain(own)
             .chain(numbers)
             .chain(on_json::ways(name, args.len()))
