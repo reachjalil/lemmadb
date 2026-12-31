@@ -278,6 +278,8 @@ pub enum Reads {
     With(usize, bool),
     /// The calls of functions that stand side by side, and whether their rows get numbers
     Call(Vec<Exp>, bool),
+    /// The relation passed to pg_partition_tree and whether to add WITH ORDINALITY.
+    PartitionTree(Exp, bool),
     /// A function that gives JSON objects, and what each column of its rows is of one
     Records(Exp, Vec<Exp>),
     /// A subquery
@@ -295,7 +297,7 @@ impl Reads {
             // A recursive query has other rows in each round, as if they were random.
             Reads::With(_, is_last) => *is_last && test(&Exp::Call(Op::Random, Vec::new())),
             Reads::Call(calls, _) => calls.iter().any(|call| call.has(&test)),
-            Reads::Records(call, _) => call.has(&test),
+            Reads::Records(call, _) | Reads::PartitionTree(call, _) => call.has(&test),
             Reads::Query(query) => query.has(test),
             Reads::Set(_, _, parts) => parts.iter().any(|part| part.query.has(test)),
             Reads::Values(rows) => rows.iter().flatten().any(|exp| exp.has(&test)),
@@ -1451,6 +1453,10 @@ impl Work<'_> {
             Reads::Call(calls, is_counted) => {
                 scan("Function");
                 return self.called(calls, *is_counted, uses, &alone(), most);
+            }
+            Reads::PartitionTree(relation, counted) => {
+                scan("Function");
+                self.given(uses, || self.partition_tree(&relation.eval(&[], self)?, *counted))
             }
             Reads::Records(call, fields) => {
                 self.step(|| vec![format!("Function Scan on {label}")]);

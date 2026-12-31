@@ -1,7 +1,7 @@
 //! A partitioned parent has no rows of its own. Each child is an engine table with
 //! the same columns. Its catalog entry records the parent and the accepted values.
 
-use super::ast::{Bounds, CreateTable, IndexKey, Name, Node, PartitionBy, PartitionValues};
+use super::ast::{Bounds, ColumnDef, CreateTable, Expr, IndexKey, Name, Node, PartitionBy, PartitionValues};
 use super::catalog::{Index, Kept, Table, misfit};
 use super::define::no_relation;
 use super::define::{Draft, free_name, joined};
@@ -22,22 +22,32 @@ pub(super) enum First<'a> {
     Default,
 }
 
+fn list_key(item: &Expr) -> First<'_> {
+    match &item.node {
+        Node::Int(n) => First::Integer(*n),
+        Node::Text(t) => First::Text(t),
+        Node::Bool(b) => First::Flag(*b),
+        _ => First::Null,
+    }
+}
+
+fn catalog_number(n: i64, kind: Type, cast: bool) -> String {
+    if kind == Type::Int4 && n >= 0 {
+        n.to_string()
+    } else if cast {
+        format!("'{n}'::{kind}")
+    } else {
+        format!("'{n}'")
+    }
+}
+
 impl Bounds {
     pub(super) fn first(&self) -> First<'_> {
         match &self.values {
             PartitionValues::Hash { modulus, remainder } => First::Hash(*modulus, *remainder),
             PartitionValues::Range(low, _) => First::Integer(*low),
             PartitionValues::Default => First::Default,
-            PartitionValues::List(values) => values
-                .iter()
-                .map(|item| match &item.node {
-                    Node::Int(n) => First::Integer(*n),
-                    Node::Text(t) => First::Text(t),
-                    Node::Bool(b) => First::Flag(*b),
-                    _ => First::Null,
-                })
-                .min()
-                .unwrap_or(First::Null),
+            PartitionValues::List(values) => values.iter().map(list_key).min().unwrap_or(First::Null),
         }
     }
 
@@ -102,7 +112,7 @@ impl Bounds {
     }
 
     pub(super) fn catalog_text(&self, kind: Type) -> String {
-        let number = |n: i64| if kind == Type::Int4 && n >= 0 { n.to_string() } else { format!("'{n}'") };
+        let number = |n: i64| catalog_number(n, kind, false);
         match &self.values {
             PartitionValues::Range(low, high) => format!("FOR VALUES FROM ({}) TO ({})", number(*low), number(*high)),
             PartitionValues::List(values) => {
@@ -118,6 +128,70 @@ impl Bounds {
             }
             PartitionValues::Hash { .. } | PartitionValues::Default => self.to_string(),
         }
+    }
+
+    /// pg_get_partition_constraintdef displays an explicit list in declaration order.
+    /// The default instead excludes all sibling values in partition key order.
+    pub(super) fn constraint<'a>(
+        &'a self,
+        column: &ColumnDef,
+        parent: u32,
+        siblings: impl Iterator<Item = &'a Bounds>,
+    ) -> Option<String> {
+        let key = &column.name;
+        let kind = column.kind;
+        let number = |n| catalog_number(n, kind, true);
+        let mut entries: Vec<&Expr> = match &self.values {
+            PartitionValues::Range(low, high) => {
+                return Some(format!(
+                    "(({key} IS NOT NULL) AND ({key} >= {}) AND ({key} < {}))",
+                    number(*low),
+                    number(*high)
+                ));
+            }
+            PartitionValues::Hash { modulus, remainder } => {
+                return Some(format!("satisfies_hash_partition('{parent}'::oid, {modulus}, {remainder}, {key})"));
+            }
+            PartitionValues::List(items) => items.iter().collect(),
+            PartitionValues::Default => siblings
+                .filter_map(|bounds| match &bounds.values {
+                    PartitionValues::List(items) => Some(items),
+                    _ => None,
+                })
+                .flatten()
+                .collect(),
+        };
+        if entries.is_empty() {
+            return None;
+        }
+        let default = self.values == PartitionValues::Default;
+        if default {
+            entries.sort_by(|a, b| list_key(a).cmp(&list_key(b)));
+        }
+        let literals = entries
+            .iter()
+            .filter_map(|item| match item.node {
+                Node::Null => None,
+                Node::Int(n) => Some(number(n)),
+                Node::Bool(b) => Some(b.to_string()),
+                _ => Some(format!("{item}::{kind}")),
+            })
+            .collect::<Vec<_>>();
+        let left = if matches!(kind, Type::Varchar(_)) { format!("({key})::text") } else { key.to_string() };
+        let test = match literals.as_slice() {
+            [] => format!("({key} IS NULL)"),
+            _ => {
+                let right = if literals.len() == 1 {
+                    literals[0].clone()
+                } else {
+                    format!("ANY (ARRAY[{}])", literals.join(", "))
+                };
+                let (null, join) =
+                    if entries.len() == literals.len() { ("IS NOT NULL", "AND") } else { ("IS NULL", "OR") };
+                format!("(({key} {null}) {join} ({left} = {right}))")
+            }
+        };
+        Some(if default { format!("(NOT {test})") } else { test })
     }
 
     fn accepts(&self, value: &Value) -> bool {

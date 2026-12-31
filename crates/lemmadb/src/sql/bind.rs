@@ -451,6 +451,7 @@ const FUNCTIONS: &[Function] = &[
     ("pg_get_functiondef", &[Oid], Text, Op::System(Fact::Function)),
     ("pg_get_indexdef", &[Oid], Text, Op::System(Fact::Index)),
     ("pg_get_indexdef", &[Oid, Int4, Bool], Text, Op::System(Fact::Index)),
+    ("pg_get_partition_constraintdef", &[Oid], Text, Op::System(Fact::PartitionConstraint)),
     ("pg_get_partkeydef", &[Oid], Text, Op::System(Fact::PartitionKey)),
     ("pg_get_serial_sequence", &[Text, Text], Text, Op::System(Fact::Sequence)),
     ("pg_get_statisticsobjdef_columns", &[Oid], Text, Op::System(Fact::Nothing)),
@@ -462,7 +463,8 @@ const FUNCTIONS: &[Function] = &[
     ("pg_listening_channels", &[], Text, Op::Channels),
     ("pg_notification_queue_usage", &[], Float8, Op::QueueUsage),
     ("pg_notify", &[Text, Text], Void, Op::Notify),
-    ("pg_partition_ancestors", &[Regclass], Regclass, Op::Rows),
+    ("pg_partition_ancestors", &[Regclass], Regclass, Op::System(Fact::PartitionAncestors)),
+    ("pg_partition_tree", &[Regclass], Type::Record, Op::System(Fact::PartitionTree(None))),
     ("pg_partition_root", &[Regclass], Regclass, Op::System(Fact::PartitionRoot)),
     ("pg_relation_is_publishable", &[Regclass], Bool, Op::System(Fact::Published)),
     ("pg_sequence_last_value", &[Oid], Int8, Op::System(Fact::Last)),
@@ -2613,8 +2615,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             Op::Channels => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
             Op::Json(act, _) if act.has_rows() => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
-            // Those about the parts of a table, and none has any
-            Op::Rows => Typed::call(op, vec![Exp::Call(Op::System(Fact::Nothing), args)], kind, at),
+            Op::System(Fact::PartitionAncestors | Fact::PartitionTree(_)) => {
+                Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at)
+            }
             Op::Lock(_) => {
                 self.work.check_hold(self.phase, at)?;
                 Typed::call(op, args, kind, at)

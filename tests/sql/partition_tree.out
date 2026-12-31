@@ -1,0 +1,357 @@
+CREATE SCHEMA bins;
+CREATE TABLE bins.items(k text, qty int, PRIMARY KEY(k,qty)) PARTITION BY LIST(k);
+CREATE TABLE bins.blue PARTITION OF bins.items FOR VALUES IN ('blue','green');
+CREATE TABLE spare PARTITION OF bins.items DEFAULT;
+CREATE TABLE bins.red PARTITION OF bins.items FOR VALUES IN ('red',NULL);
+CREATE INDEX by_qty ON bins.items(qty);
+CREATE INDEX standalone ON bins.blue(k);
+CREATE TABLE plain(k int PRIMARY KEY);
+SELECT * FROM pg_partition_tree('bins.items') ORDER BY level,relid::text;
+   relid    | parentrelid | isleaf | level 
+------------+-------------+--------+-------
+ bins.items |             | f      |     0
+ bins.blue  | bins.items  | t      |     1
+ bins.red   | bins.items  | t      |     1
+ spare      | bins.items  | t      |     1
+(4 rows)
+
+SELECT * FROM pg_partition_tree('bins.blue');
+   relid   | parentrelid | isleaf | level 
+-----------+-------------+--------+-------
+ bins.blue | bins.items  | t      |     0
+(1 row)
+
+SELECT * FROM pg_partition_tree('bins.items_pkey') ORDER BY level,relid::text;
+      relid      |   parentrelid   | isleaf | level 
+-----------------+-----------------+--------+-------
+ bins.items_pkey |                 | f      |     0
+ bins.blue_pkey  | bins.items_pkey | t      |     1
+ bins.red_pkey   | bins.items_pkey | t      |     1
+ spare_pkey      | bins.items_pkey | t      |     1
+(4 rows)
+
+SELECT * FROM pg_partition_tree('bins.by_qty') ORDER BY level,relid::text;
+       relid       | parentrelid | isleaf | level 
+-------------------+-------------+--------+-------
+ bins.by_qty       |             | f      |     0
+ bins.blue_qty_idx | bins.by_qty | t      |     1
+ bins.red_qty_idx  | bins.by_qty | t      |     1
+ spare_qty_idx     | bins.by_qty | t      |     1
+(4 rows)
+
+SELECT * FROM pg_partition_tree('bins.blue_pkey');
+     relid      |   parentrelid   | isleaf | level 
+----------------+-----------------+--------+-------
+ bins.blue_pkey | bins.items_pkey | t      |     0
+(1 row)
+
+SELECT * FROM pg_partition_tree('bins.standalone');
+ relid | parentrelid | isleaf | level 
+-------+-------------+--------+-------
+(0 rows)
+
+SELECT * FROM pg_partition_tree('plain');
+ relid | parentrelid | isleaf | level 
+-------+-------------+--------+-------
+(0 rows)
+
+SELECT * FROM pg_partition_tree(0);
+ relid | parentrelid | isleaf | level 
+-------+-------------+--------+-------
+(0 rows)
+
+SELECT * FROM pg_partition_tree(NULL);
+ relid | parentrelid | isleaf | level 
+-------+-------------+--------+-------
+(0 rows)
+
+SELECT pg_partition_tree('bins.blue');
+     pg_partition_tree      
+----------------------------
+ (bins.blue,bins.items,t,0)
+(1 row)
+
+SELECT pg_partition_tree('bins.items')::text ORDER BY 1;
+     pg_partition_tree      
+----------------------------
+ (bins.blue,bins.items,t,1)
+ (bins.items,,f,0)
+ (bins.red,bins.items,t,1)
+ (spare,bins.items,t,1)
+(4 rows)
+
+SELECT pg_partition_ancestors('bins.blue');
+ pg_partition_ancestors 
+------------------------
+ bins.blue
+ bins.items
+(2 rows)
+
+SELECT * FROM pg_partition_ancestors('bins.items');
+   relid    
+------------
+ bins.items
+(1 row)
+
+SELECT * FROM pg_partition_ancestors('spare') WITH ORDINALITY;
+   relid    | ordinality 
+------------+------------
+ spare      |          1
+ bins.items |          2
+(2 rows)
+
+SELECT * FROM pg_partition_ancestors('bins.blue_pkey');
+      relid      
+-----------------
+ bins.blue_pkey
+ bins.items_pkey
+(2 rows)
+
+SELECT * FROM pg_partition_ancestors('bins.standalone');
+ relid 
+-------
+(0 rows)
+
+SELECT * FROM pg_partition_ancestors(0);
+ relid 
+-------
+(0 rows)
+
+SELECT * FROM pg_partition_ancestors(NULL);
+ relid 
+-------
+(0 rows)
+
+SELECT pg_partition_root('bins.items'),pg_partition_root('bins.blue'),pg_partition_root('bins.standalone'),pg_partition_root('plain');
+ pg_partition_root | pg_partition_root | pg_partition_root | pg_partition_root 
+-------------------+-------------------+-------------------+-------------------
+ bins.items        | bins.items        |                   | 
+(1 row)
+
+SELECT pg_partition_root('bins.items_pkey'),pg_partition_root('bins.blue_pkey'),pg_partition_root('spare_pkey');
+ pg_partition_root | pg_partition_root | pg_partition_root 
+-------------------+-------------------+-------------------
+ bins.items_pkey   | bins.items_pkey   | bins.items_pkey
+(1 row)
+
+SELECT c.relname,c.relkind,c.relispartition,c.relhassubclass,pg_get_partkeydef(c.oid),pg_get_expr(c.relpartbound,c.oid,true),pg_partition_root(c.oid) FROM pg_class c WHERE c.relname IN ('items','items_pkey','blue','blue_pkey','red','spare','spare_pkey','by_qty','standalone') ORDER BY c.relname;
+  relname   | relkind | relispartition | relhassubclass | pg_get_partkeydef |           pg_get_expr           | pg_partition_root 
+------------+---------+----------------+----------------+-------------------+---------------------------------+-------------------
+ blue       | r       | t              | f              |                   | FOR VALUES IN ('blue', 'green') | bins.items
+ blue_pkey  | i       | t              | f              |                   |                                 | bins.items_pkey
+ by_qty     | I       | f              | t              |                   |                                 | bins.by_qty
+ items      | p       | f              | t              | LIST (k)          |                                 | bins.items
+ items_pkey | I       | f              | t              |                   |                                 | bins.items_pkey
+ red        | r       | t              | f              |                   | FOR VALUES IN ('red', NULL)     | bins.items
+ spare      | r       | t              | f              |                   | DEFAULT                         | bins.items
+ spare_pkey | i       | t              | f              |                   |                                 | bins.items_pkey
+ standalone | i       | f              | f              |                   |                                 | 
+(9 rows)
+
+SELECT c.relname,a.relid FROM pg_class c CROSS JOIN LATERAL pg_partition_ancestors(c.oid) a WHERE c.relname IN ('blue','items','standalone','plain') ORDER BY c.relname,a.relid::text;
+ relname |   relid    
+---------+------------
+ blue    | bins.blue
+ blue    | bins.items
+ items   | bins.items
+(3 rows)
+
+SELECT c.relname,p.relid,p.parentrelid,p.isleaf,p.level FROM pg_class c CROSS JOIN LATERAL pg_partition_tree(c.oid) p WHERE c.relname IN ('blue','items','standalone','plain') ORDER BY c.relname,p.level,p.relid::text;
+ relname |   relid    | parentrelid | isleaf | level 
+---------+------------+-------------+--------+-------
+ blue    | bins.blue  | bins.items  | t      |     0
+ items   | bins.items |             | f      |     0
+ items   | bins.blue  | bins.items  | t      |     1
+ items   | bins.red   | bins.items  | t      |     1
+ items   | spare      | bins.items  | t      |     1
+(5 rows)
+
+SET search_path TO bins,public;
+SELECT * FROM pg_catalog.pg_partition_tree('items') ORDER BY level,relid::text;
+ relid | parentrelid | isleaf | level 
+-------+-------------+--------+-------
+ items |             | f      |     0
+ blue  | items       | t      |     1
+ red   | items       | t      |     1
+ spare | items       | t      |     1
+(4 rows)
+
+SELECT pg_partition_ancestors('blue');
+ pg_partition_ancestors 
+------------------------
+ blue
+ items
+(2 rows)
+
+SELECT pg_partition_root('blue');
+ pg_partition_root 
+-------------------
+ items
+(1 row)
+
+ALTER TABLE items DETACH PARTITION spare;
+SELECT pg_partition_root('spare'),pg_partition_root('spare_pkey');
+ pg_partition_root | pg_partition_root 
+-------------------+-------------------
+                   | 
+(1 row)
+
+SELECT * FROM pg_partition_tree('items_pkey') ORDER BY level,relid::text;
+   relid    | parentrelid | isleaf | level 
+------------+-------------+--------+-------
+ items_pkey |             | f      |     0
+ blue_pkey  | items_pkey  | t      |     1
+ red_pkey   | items_pkey  | t      |     1
+(3 rows)
+
+SELECT * FROM pg_partition_tree('spare');
+ relid | parentrelid | isleaf | level 
+-------+-------------+--------+-------
+(0 rows)
+
+ALTER TABLE items ATTACH PARTITION spare DEFAULT;
+SELECT pg_partition_root('spare'),pg_partition_root('spare_pkey');
+ pg_partition_root | pg_partition_root 
+-------------------+-------------------
+ items             | items_pkey
+(1 row)
+
+RESET search_path;
+DROP TABLE bins.items;
+DROP TABLE plain;
+DROP SCHEMA bins;
+CREATE TABLE empty_root(k int) PARTITION BY RANGE(k);
+SELECT * FROM pg_partition_tree('empty_root');
+   relid    | parentrelid | isleaf | level 
+------------+-------------+--------+-------
+ empty_root |             | f      |     0
+(1 row)
+
+SELECT * FROM pg_partition_ancestors('empty_root');
+   relid    
+------------
+ empty_root
+(1 row)
+
+SELECT pg_partition_root('empty_root');
+ pg_partition_root 
+-------------------
+ empty_root
+(1 row)
+
+CREATE TABLE low PARTITION OF empty_root FOR VALUES FROM (-5) TO (0);
+CREATE TABLE high PARTITION OF empty_root FOR VALUES FROM (0) TO (100);
+SELECT relname,pg_get_expr(relpartbound,oid) FROM pg_class WHERE relname IN ('low','high') ORDER BY relname;
+ relname |          pg_get_expr          
+---------+-------------------------------
+ high    | FOR VALUES FROM (0) TO (100)
+ low     | FOR VALUES FROM ('-5') TO (0)
+(2 rows)
+
+SELECT * FROM pg_partition_tree('empty_root') ORDER BY level,relid::text;
+   relid    | parentrelid | isleaf | level 
+------------+-------------+--------+-------
+ empty_root |             | f      |     0
+ high       | empty_root  | t      |     1
+ low        | empty_root  | t      |     1
+(3 rows)
+
+DROP TABLE empty_root;
+CREATE SCHEMA "Other";
+CREATE TABLE "Other"."Node X" ("Bucket" varchar(20)) PARTITION BY LIST("Bucket");
+CREATE TABLE "Other"."Group,1" PARTITION OF "Other"."Node X" FOR VALUES IN ('A','b''c',NULL);
+CREATE TABLE "Other".rest PARTITION OF "Other"."Node X" DEFAULT;
+SELECT * FROM pg_partition_tree('"Other"."Node X"') WITH ORDINALITY ORDER BY ordinality;
+       relid       |   parentrelid    | isleaf | level | ordinality 
+-------------------+------------------+--------+-------+------------
+ "Other"."Node X"  |                  | f      |     0 |          1
+ "Other"."Group,1" | "Other"."Node X" | t      |     1 |          2
+ "Other".rest      | "Other"."Node X" | t      |     1 |          3
+(3 rows)
+
+SELECT pg_partition_tree('"Other"."Node X"')::text ORDER BY 1;
+                  pg_partition_tree                   
+------------------------------------------------------
+ ("""Other"".""Group,1""","""Other"".""Node X""",t,1)
+ ("""Other"".""Node X""",,f,0)
+ ("""Other"".rest","""Other"".""Node X""",t,1)
+(3 rows)
+
+SELECT (pg_partition_tree('"Other"."Group,1"')).relid,(pg_partition_tree('"Other"."Group,1"')).parentrelid,(pg_partition_tree('"Other"."Group,1"')).isleaf,(pg_partition_tree('"Other"."Group,1"')).level;
+       relid       |   parentrelid    | isleaf | level 
+-------------------+------------------+--------+-------
+ "Other"."Group,1" | "Other"."Node X" | t      |     0
+(1 row)
+
+SELECT relid,pg_get_partkeydef(relid),pg_get_expr(relpartbound,oid) FROM pg_partition_tree('"Other"."Node X"') t JOIN pg_class c ON c.oid=t.relid ORDER BY level,relid::text;
+       relid       | pg_get_partkeydef |            pg_get_expr            
+-------------------+-------------------+-----------------------------------
+ "Other"."Node X"  | LIST ("Bucket")   | 
+ "Other"."Group,1" |                   | FOR VALUES IN ('A', 'b''c', NULL)
+ "Other".rest      |                   | DEFAULT
+(3 rows)
+
+SELECT pg_partition_ancestors('"Other"."Group,1"')::text;
+ pg_partition_ancestors 
+------------------------
+ "Other"."Group,1"
+ "Other"."Node X"
+(2 rows)
+
+DROP TABLE "Other"."Node X";
+DROP SCHEMA "Other";
+CREATE TABLE labels(k bool) PARTITION BY LIST(k);
+CREATE TABLE leaf PARTITION OF labels FOR VALUES IN (true,false,NULL);
+SELECT pg_get_expr(relpartbound,oid) FROM pg_class WHERE relname='leaf';
+            pg_get_expr            
+-----------------------------------
+ FOR VALUES IN (true, false, NULL)
+(1 row)
+
+DROP TABLE labels;
+CREATE TABLE labels(k smallint) PARTITION BY LIST(k);
+CREATE TABLE leaf PARTITION OF labels FOR VALUES IN (1,-2,0,NULL);
+SELECT pg_get_expr(relpartbound,oid) FROM pg_class WHERE relname='leaf';
+             pg_get_expr              
+--------------------------------------
+ FOR VALUES IN ('1', '-2', '0', NULL)
+(1 row)
+
+DROP TABLE labels;
+CREATE TABLE labels(k bigint) PARTITION BY LIST(k);
+CREATE TABLE leaf PARTITION OF labels FOR VALUES IN (1,-2,0,NULL,9223372036854775807,-9223372036854775808);
+SELECT pg_get_expr(relpartbound,oid) FROM pg_class WHERE relname='leaf';
+                                     pg_get_expr                                     
+-------------------------------------------------------------------------------------
+ FOR VALUES IN ('1', '-2', '0', NULL, '9223372036854775807', '-9223372036854775808')
+(1 row)
+
+DROP TABLE labels;
+CREATE TABLE slots(k int PRIMARY KEY) PARTITION BY HASH(k);
+CREATE TABLE s1 PARTITION OF slots FOR VALUES WITH (modulus 2,remainder 1);
+CREATE TABLE s0 PARTITION OF slots FOR VALUES WITH (modulus 2,remainder 0);
+SELECT t.relid,t.parentrelid,pg_get_expr(c.relpartbound,c.oid),t.ordinality FROM pg_partition_tree('slots') WITH ORDINALITY t JOIN pg_class c ON c.oid=t.relid ORDER BY ordinality;
+ relid | parentrelid |               pg_get_expr                | ordinality 
+-------+-------------+------------------------------------------+------------
+ slots |             |                                          |          1
+ s1    | slots       | FOR VALUES WITH (modulus 2, remainder 1) |          2
+ s0    | slots       | FOR VALUES WITH (modulus 2, remainder 0) |          3
+(3 rows)
+
+SELECT t.relid,t.parentrelid,pg_partition_root(t.relid),t.ordinality FROM pg_partition_tree('slots_pkey') WITH ORDINALITY t ORDER BY ordinality;
+   relid    | parentrelid | pg_partition_root | ordinality 
+------------+-------------+-------------------+------------
+ slots_pkey |             | slots_pkey        |          1
+ s1_pkey    | slots_pkey  | slots_pkey        |          2
+ s0_pkey    | slots_pkey  | slots_pkey        |          3
+(3 rows)
+
+SELECT * FROM pg_partition_tree('missing');
+ERROR:  42P01: relation "missing" does not exist
+LINE 1: SELECT * FROM pg_partition_tree('missing');
+                                        ^
+SELECT * FROM pg_partition_ancestors('missing');
+ERROR:  42P01: relation "missing" does not exist
+LINE 1: SELECT * FROM pg_partition_ancestors('missing');
+                                             ^
+DROP TABLE slots;

@@ -4936,3 +4936,29 @@ fn stored_composite_records_must_match_their_layout() {
         assert!(Database::on(Memory(engine.log().to_vec())).is_err_and(|e| e.code == "XX001"));
     }
 }
+
+#[test]
+fn partition_catalog_follows_transactional_attachment_and_restart() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE SCHEMA bins; CREATE TABLE bins.items(k int PRIMARY KEY) PARTITION BY LIST(k)");
+    run(&mut a, "CREATE TABLE rest PARTITION OF bins.items DEFAULT");
+    run(&mut a, "CREATE TABLE bins.selected PARTITION OF bins.items FOR VALUES IN (1,2)");
+    let indexes = "SELECT relid::text FROM pg_partition_tree('bins.items_pkey') ORDER BY level,relid::text";
+    let parents = "SELECT pg_partition_ancestors('bins.selected')::text";
+    let predicate = "SELECT pg_get_partition_constraintdef('rest'::regclass)";
+    let all = "bins.items_pkey\nbins.selected_pkey\nrest_pkey";
+    assert_eq!(rows(&mut a, indexes), all);
+    assert_eq!(rows(&mut a, parents), "bins.selected\nbins.items");
+    run(&mut a, "BEGIN; ALTER TABLE bins.items DETACH PARTITION bins.selected");
+    assert_eq!(rows(&mut a, indexes), "bins.items_pkey\nrest_pkey");
+    assert_eq!(rows(&mut a, parents), "");
+    assert_eq!(rows(&mut a, "SELECT pg_get_partition_constraintdef('rest'::regclass) IS NULL"), "t");
+    run(&mut a, "ROLLBACK");
+    assert_eq!(rows(&mut a, indexes), all);
+    let again = reopened(&db);
+    let mut a = again.connect();
+    assert_eq!(rows(&mut a, indexes), all);
+    assert_eq!(rows(&mut a, parents), "bins.selected\nbins.items");
+    assert_eq!(rows(&mut a, predicate), "(NOT ((k IS NOT NULL) AND (k = ANY (ARRAY[1, 2]))))");
+}
