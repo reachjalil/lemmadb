@@ -1252,6 +1252,8 @@ impl Listing {
                                 text(&format!("EXECUTE FUNCTION {}()", quoted_name(&trigger.function.text))),
                                 text(trigger.level()),
                                 text(trigger.timing()),
+                                trigger.old_table.as_ref().map_or(Value::Null, |name| text(&name.text)),
+                                trigger.new_table.as_ref().map_or(Value::Null, |name| text(&name.text)),
                             ]);
                         }
                     }
@@ -1288,8 +1290,8 @@ impl Listing {
                         ),
                         text(""),
                         Value::Null,
-                        Value::Null,
-                        Value::Null,
+                        trigger.old_table.as_ref().map_or(Value::Null, |name| text(&name.text)),
+                        trigger.new_table.as_ref().map_or(Value::Null, |name| text(&name.text)),
                     ]
                 })
             })),

@@ -1338,7 +1338,7 @@ impl Work<'_> {
         }
         use super::triggers::Event;
         for (table, _) in &targets {
-            self.fire_statement(table, Event::Truncate, true, &[])?;
+            self.fire_statement(table, Event::Truncate, true, &[], &[])?;
         }
         let mut after = Vec::new();
         for (old, entries) in targets {
@@ -1363,7 +1363,7 @@ impl Work<'_> {
             }
         }
         for table in after {
-            self.fire_statement(&table, Event::Truncate, false, &[])?;
+            self.fire_statement(&table, Event::Truncate, false, &[], &[])?;
         }
         self.tagged("TRUNCATE TABLE")
     }

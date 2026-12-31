@@ -1,7 +1,7 @@
 //! Statement events run even for an empty change. Row assignments run in trigger name order.
 //! An assignment sees the NEW row left by the previous trigger, before any constraint checks.
 
-use super::ast::{Assign, ColumnDef, Expr, Insert, Name, Node, Rows, Statement};
+use super::ast::{Assign, ColumnDef, Expr, From, Insert, Name, Node, Part, Rows, Select, Statement};
 use super::bind::{Binder, Source};
 use super::catalog::{SCHEMA, Table, entry, misfit, number_at, statement, text_at};
 use super::define::{Draft, no_relation};
@@ -45,9 +45,80 @@ pub struct Trigger {
     pub events: Vec<Event>,
     pub columns: Vec<Name>,
     pub function: Name,
+    pub old_table: Option<Name>,
+    pub new_table: Option<Name>,
+}
+
+/// Limit trigger queries to expressions over their transition tables.
+pub(super) fn check_select(query: &mut Select) -> Result<(), Error> {
+    let mut valid = !query.from.is_empty() && query.locking.is_none() && query.with.queries.is_empty();
+    query.each(&mut |part| {
+        valid &= match part {
+            Part::Source(source) => matches!(&source.from, From::Table(name) if name.schema.is_none()),
+            Part::Expr(expr) => match &expr.node {
+                Node::Query(_)
+                | Node::ArrayQuery(_)
+                | Node::Exists(_)
+                | Node::InQuery(..)
+                | Node::NamedCast(..)
+                | Node::Param(_) => false,
+                Node::Call(call) => {
+                    call.name.schema.is_none()
+                        && matches!(
+                            call.name.text.as_str(),
+                            "abs"
+                                | "coalesce"
+                                | "length"
+                                | "upper"
+                                | "lower"
+                                | "greatest"
+                                | "least"
+                                | "nullif"
+                                | "count"
+                                | "sum"
+                                | "avg"
+                                | "min"
+                                | "max"
+                        )
+                }
+                _ => true,
+            },
+            Part::Table(_) => true,
+        }
+    });
+    if valid { Ok(()) } else { Err(Error::unsupported("this query in a trigger function")) }
 }
 
 impl Trigger {
+    pub fn transitions(&self) -> bool {
+        self.old_table.is_some() || self.new_table.is_some()
+    }
+
+    fn select(&self, table: &Table, event: Event, query: &mut Select) -> Result<(), Error> {
+        for join in &query.from {
+            let From::Table(name) = &join.source.from else {
+                return Err(Error::unsupported("this transition table source"));
+            };
+            if !self.old_table.iter().chain(&self.new_table).any(|it| it == name) {
+                return Err(Error::unsupported("a trigger query over other tables"));
+            }
+        }
+        let mut ambiguous = false;
+        query.each(&mut |part| {
+            if let Part::Expr(expr) = part
+                && let Node::Column(None, name) = &expr.node
+                && let Some(text) = self.variable(table, event, name)
+            {
+                ambiguous |= table.column(&name.text).is_some();
+                expr.node = if name.text == "tg_nargs" { Node::Int(0) } else { Node::Text(text.to_string()) };
+            }
+        });
+        if ambiguous {
+            return Err(Error::unsupported("a trigger variable that also names a column"));
+        }
+        Ok(())
+    }
+
     pub fn validate_columns(&self, table: &str, columns: &[ColumnDef]) -> Result<(), Error> {
         for (i, name) in self.columns.iter().enumerate() {
             if !columns.iter().any(|column| column.name.text == name.text) {
@@ -81,7 +152,9 @@ impl Trigger {
     }
 
     fn kind(&self) -> &'static str {
-        if self.row && !self.before {
+        if self.transitions() {
+            "transition-trigger"
+        } else if self.row && !self.before {
             "after-row"
         } else if !self.columns.is_empty() {
             "column-trigger"
@@ -142,6 +215,9 @@ impl Trigger {
     }
 
     fn values(&self, table: &Table, event: Event, insert: &mut Insert) -> Result<(), Error> {
+        if let Rows::Select(query) = &mut insert.rows {
+            return self.select(table, event, query);
+        }
         let Rows::Values(rows) = &mut insert.rows else {
             return Err(Error::unsupported("this trigger INSERT"));
         };
@@ -310,6 +386,7 @@ impl Work<'_> {
         event: Event,
         before: bool,
         updated: &[String],
+        rows: &[After],
     ) -> Result<(), Error> {
         for (trigger, enabled) in &table.triggers {
             if !enabled
@@ -320,7 +397,7 @@ impl Work<'_> {
             {
                 continue;
             }
-            self.fire_action(trigger, table, event, None)?;
+            self.fire_action(trigger, table, event, None, rows)?;
         }
         Ok(())
     }
@@ -336,7 +413,11 @@ impl Work<'_> {
         } else {
             Event::Update
         };
-        if table.triggers.iter().any(|(t, on)| *on && t.row && !t.before && t.events.contains(&event)) {
+        if table
+            .triggers
+            .iter()
+            .any(|(t, on)| *on && (t.row || t.transitions()) && !t.before && t.events.contains(&event))
+        {
             let bytes = old.iter().chain(new.iter()).map(|r| super::select::bytes_of(r)).sum::<usize>()
                 + std::mem::size_of::<After>();
             self.transaction.after_bytes += bytes;
@@ -352,9 +433,10 @@ impl Work<'_> {
         Ok(())
     }
 
-    pub(super) fn fire_rows(&mut self, updated: &[String]) -> Result<(), Error> {
+    pub(super) fn fire_after(&mut self, table: &Table, events: &[Event], updated: &[String]) -> Result<(), Error> {
         self.transaction.after_bytes = 0;
-        for row in std::mem::take(&mut self.transaction.after_rows) {
+        let rows = std::mem::take(&mut self.transaction.after_rows);
+        for row in &rows {
             for (t, on) in &row.table.triggers {
                 if *on
                     && t.row
@@ -362,11 +444,41 @@ impl Work<'_> {
                     && t.events.contains(&row.event)
                     && (row.event != Event::Update || t.matches_update(updated))
                 {
-                    self.fire_action(t, &row.table, row.event, Some(&row))?;
+                    self.fire_action(t, &row.table, row.event, Some(row), &rows)?;
                 }
             }
         }
+        for &event in events.iter().rev() {
+            self.fire_statement(table, event, false, updated, &rows)?;
+        }
         Ok(())
+    }
+
+    /// Reuse the private rows of a WITH query. Only the trigger sees these names.
+    fn transition_rows(
+        &mut self,
+        trigger: &Trigger,
+        table: &Table,
+        event: Event,
+        rows: &[After],
+        insert: &Insert,
+    ) -> Result<(), Error> {
+        let columns = super::select::columns_of(table, 0);
+        let names = self.context.with.len();
+        let saved = self.queries.with.borrow().len();
+        let result = (|| {
+            for (name, old) in [(&trigger.old_table, true), (&trigger.new_table, false)] {
+                let Some(name) = name else { continue };
+                let number = self.name_returning(name, &columns);
+                let changes = rows.iter().filter(|row| row.table.name == table.name && row.event == event);
+                let values = changes.filter_map(|row| if old { row.old.as_ref() } else { row.new.as_ref() });
+                self.keep_returning(number, values.map(|row| copy_row(row)).collect())?;
+            }
+            self.trigger_insert(table, insert, &[])
+        })();
+        self.context.with.truncate(names);
+        self.queries.with.borrow_mut().truncate(saved);
+        result
     }
 
     fn fire_action(
@@ -375,6 +487,7 @@ impl Work<'_> {
         table: &Table,
         event: Event,
         row: Option<&After>,
+        rows: &[After],
     ) -> Result<(), Error> {
         self.limits.check()?;
         match self.trigger_action(trigger)? {
@@ -390,6 +503,9 @@ impl Work<'_> {
                 trigger
                     .values(table, event, &mut insert)
                     .and_then(|()| {
+                        if matches!(insert.rows, Rows::Select(_)) {
+                            return self.transition_rows(trigger, table, event, rows, &insert);
+                        }
                         let sources = row.map(After::sources);
                         self.trigger_insert(table, &insert, sources.as_slice().as_flattened())
                     })
@@ -526,7 +642,10 @@ impl Work<'_> {
     pub(super) fn trigger_users(&self, name: &Name) -> Result<Vec<(String, Name)>, Error> {
         let mut users = Vec::new();
         for (_, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
-            if matches!(text_at(&row, 0), "after-row" | "before-row" | "statement-trigger" | "column-trigger") {
+            if matches!(
+                text_at(&row, 0),
+                "transition-trigger" | "after-row" | "before-row" | "statement-trigger" | "column-trigger"
+            ) {
                 let trigger = read(&row)?.0;
                 if super::schema::physical(&trigger.function) == super::schema::physical(name) {
                     users.push((text_at(&row, 2).to_string(), trigger.name));

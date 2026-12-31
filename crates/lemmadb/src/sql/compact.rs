@@ -217,7 +217,8 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
             }
             if matches!(
                 text_at(&row, 0),
-                "after-row"
+                "transition-trigger"
+                    | "after-row"
                     | "before-row"
                     | "statement-trigger"
                     | "column-trigger"

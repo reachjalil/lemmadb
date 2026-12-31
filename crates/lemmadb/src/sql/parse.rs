@@ -3950,7 +3950,7 @@ impl Parser<'_> {
         events.sort_by_key(|event| *event as i32);
         self.expect("on")?;
         let table = self.table()?;
-        self.without("referencing")?;
+        let (old_table, new_table) = self.referencing(before, &events, !columns.is_empty())?;
         let row = self.eat("for each row|for row");
         if row {
             if events.contains(&Event::Truncate) {
@@ -3968,7 +3968,67 @@ impl Parser<'_> {
         if !self.eat("( )") {
             return self.refuse("trigger arguments");
         }
-        Ok(Statement::Trigger(table, Trigger { name, function, before, row, events, columns }))
+        Ok(Statement::Trigger(table, Trigger { name, function, before, row, events, columns, old_table, new_table }))
+    }
+
+    fn referencing(
+        &mut self,
+        before: bool,
+        events: &[super::triggers::Event],
+        has_columns: bool,
+    ) -> Parsed<(Option<Name>, Option<Name>)> {
+        use super::triggers::Event;
+        let (mut old_table, mut new_table) = (None, None);
+        if self.eat("referencing") {
+            if before {
+                return stop(Error::new("42P17", "transition table name can only be specified for an AFTER trigger"));
+            }
+            if events.contains(&Event::Truncate) {
+                return stop(Error::new("0A000", "TRUNCATE triggers with transition tables are not supported"));
+            }
+            if events.len() != 1 {
+                return stop(Error::new(
+                    "0A000",
+                    "transition tables cannot be specified for triggers with more than one event",
+                ));
+            }
+            if has_columns {
+                return stop(Error::new(
+                    "0A000",
+                    "transition tables cannot be specified for triggers with column lists",
+                ));
+            }
+            loop {
+                let old = self.eat("old");
+                if !old {
+                    self.expect("new")?;
+                }
+                self.without("row")?;
+                self.expect("table")?;
+                self.eat("as");
+                let name = self.name()?;
+                if old && events[0] == Event::Insert {
+                    return stop(Error::new("42P17", "OLD TABLE can only be specified for a DELETE or UPDATE trigger"));
+                }
+                if !old && events[0] == Event::Delete {
+                    return stop(Error::new(
+                        "42P17",
+                        "NEW TABLE can only be specified for an INSERT or UPDATE trigger",
+                    ));
+                }
+                let (word, slot) = if old { ("OLD", &mut old_table) } else { ("NEW", &mut new_table) };
+                if slot.replace(name).is_some() {
+                    return stop(Error::new("42P17", format!("{word} TABLE cannot be specified multiple times")));
+                }
+                if !self.is("old|new") {
+                    break;
+                }
+            }
+            if old_table == new_table {
+                return stop(Error::new("42P17", "OLD TABLE name and NEW TABLE name cannot be the same"));
+            }
+        }
+        Ok((old_table, new_table))
     }
 
     fn create_routine(&mut self, replace: bool) -> Parsed<Statement> {
@@ -4129,8 +4189,15 @@ pub(super) fn trigger_body(routine: &super::routines::Routine) -> Result<super::
                 }
                 let table = parser.table()?;
                 let columns = if parser.is("(") { parser.tuple(Parser::insert_column)? } else { Vec::new() };
-                parser.expect("values")?;
-                let row = parser.tuple(|parser| parser.scalar(routine).map(Some))?;
+                let rows = if parser.is("select") {
+                    let mut query = parser.select()?;
+                    super::triggers::check_select(&mut query).map_err(Box::new)?;
+                    Rows::Select(Box::new(query))
+                } else {
+                    parser.expect("values")?;
+                    let row = parser.tuple(|parser| parser.scalar(routine).map(Some))?;
+                    Rows::Values(vec![row])
+                };
                 let sql = routine.body[start..parser.at()].trim_end();
                 let line = routine.body[..start].bytes().filter(|&b| b == b'\n').count() + 1;
                 parser.expect(";")?;
@@ -4144,7 +4211,7 @@ pub(super) fn trigger_body(routine: &super::routines::Routine) -> Result<super::
                         alias: None,
                         columns,
                         overriding: None,
-                        rows: Rows::Values(vec![row]),
+                        rows,
                         conflict: None,
                         returning: Vec::new(),
                     }),

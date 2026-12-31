@@ -243,14 +243,17 @@ impl Display for Statement {
                     })
                     .collect::<Vec<_>>()
                     .join(" OR ");
-                write!(
-                    out,
-                    "CREATE TRIGGER {} {} {events} ON {table} FOR EACH {} EXECUTE FUNCTION {}()",
-                    trigger.name,
-                    trigger.timing(),
-                    trigger.level(),
-                    trigger.function
-                )
+                write!(out, "CREATE TRIGGER {} {} {events} ON {table}", trigger.name, trigger.timing())?;
+                if trigger.transitions() {
+                    write!(out, " REFERENCING")?;
+                    if let Some(name) = &trigger.old_table {
+                        write!(out, " OLD TABLE AS {name}")?;
+                    }
+                    if let Some(name) = &trigger.new_table {
+                        write!(out, " NEW TABLE AS {name}")?;
+                    }
+                }
+                write!(out, " FOR EACH {} EXECUTE FUNCTION {}()", trigger.level(), trigger.function)
             }
             Statement::ChangeTrigger(table, name, None) => write!(out, "DROP TRIGGER {name} ON {table}"),
             Statement::ChangeTrigger(table, name, Some(on)) => {

@@ -1395,10 +1395,13 @@ impl<'a> Work<'a> {
         let answer = match (copy, ready) {
             (Some(super::CopyStep::Row), Ready::Insert(insert)) => self.insert(insert, &[]),
             (Some(step), Ready::Insert(insert)) => {
-                let before = matches!(step, super::CopyStep::Before);
-                let rows = if before { Ok(()) } else { self.fire_rows(&[]) };
-                rows.and_then(|()| self.fire_statement(&insert.rules.table, Event::Insert, before, &[]))
-                    .and_then(|()| self.tagged("COPY"))
+                let table = &insert.rules.table;
+                if matches!(step, super::CopyStep::Before) {
+                    self.fire_statement(table, Event::Insert, true, &[], &[])
+                } else {
+                    self.fire_after(table, &[Event::Insert], &[])
+                }
+                .and_then(|()| self.tagged("COPY"))
             }
             _ => self.answer_to(ready),
         };
@@ -1606,7 +1609,7 @@ impl<'a> Work<'a> {
         // The input query uses the statement snapshot, before a trigger can insert into a source table.
         let rows = self.new_rows(insert)?;
         for &event in events {
-            self.fire_statement(table, event, true, &insert.rules.updated)?;
+            self.fire_statement(table, event, true, &insert.rules.updated, &[])?;
         }
         let (mut touched, mut done) = (HashSet::new(), Vec::new());
         for (own, source, ready) in rows {
@@ -1676,10 +1679,7 @@ impl<'a> Work<'a> {
             None => (None, Vec::new()),
         };
         if !events.is_empty() {
-            self.fire_rows(&rules.updated)?;
-        }
-        for &event in events.iter().rev() {
-            self.fire_statement(&rules.table, event, false, &rules.updated)?;
+            self.fire_after(&rules.table, events, &rules.updated)?;
         }
         Ok(self.answer(tag, columns, rows))
     }
@@ -1979,7 +1979,7 @@ impl<'a> Work<'a> {
         for table in tables {
             inputs.push((table, self.found(change, table)?));
         }
-        self.fire_statement(root, event, true, &change.rules.updated)?;
+        self.fire_statement(root, event, true, &change.rules.updated, &[])?;
         for (table, rows) in inputs {
             for found in rows {
                 self.limits.check()?;

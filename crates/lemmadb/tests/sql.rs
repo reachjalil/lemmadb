@@ -3746,6 +3746,44 @@ fn after_row_triggers_wait_for_the_last_row_and_discard_failed_events() {
 }
 
 #[test]
+fn transition_tables_are_private_to_the_trigger_and_survive_restart() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE counts(n int); CREATE TABLE audit(n int PRIMARY KEY)");
+    run(
+        &mut me,
+        "CREATE FUNCTION log_counts() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN INSERT INTO audit SELECT n FROM changed; RETURN NULL; END'",
+    );
+    run(
+        &mut me,
+        "CREATE TRIGGER log AFTER INSERT ON counts REFERENCING NEW TABLE changed EXECUTE FUNCTION log_counts()",
+    );
+    run(&mut me, "ALTER TABLE counts DISABLE TRIGGER log");
+    assert!(error(&mut me, "DROP FUNCTION log_counts()").starts_with("2BP01 "));
+    run(&mut me, "VACUUM");
+    let again = reopened(&db);
+    let mut me = again.connect();
+    run(&mut me, "INSERT INTO counts VALUES(1); ALTER TABLE counts ENABLE TRIGGER log");
+    run(&mut me, "CREATE ROLE writer; GRANT INSERT ON counts TO writer; SET ROLE writer");
+    assert!(error(&mut me, "INSERT INTO counts VALUES(2),(3)").starts_with("42501 "));
+    run(&mut me, "RESET ROLE; GRANT INSERT ON audit TO writer; SET ROLE writer");
+    run(&mut me, "INSERT INTO counts VALUES(4),(5); RESET ROLE");
+    assert!(error(&mut me, "SELECT * FROM changed").starts_with("42P01 "));
+    assert!(error(&mut me, "INSERT INTO counts VALUES(6),(5)").starts_with("23505 "));
+    assert_eq!(rows(&mut me, "SELECT n FROM counts ORDER BY n"), "1\n4\n5");
+    assert_eq!(rows(&mut me, "SELECT n FROM audit ORDER BY n"), "4\n5");
+    run(&mut me, "CREATE TABLE unrelated(n int)");
+    run(
+        &mut me,
+        "CREATE OR REPLACE FUNCTION log_counts() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN INSERT INTO audit SELECT n FROM unrelated; RETURN NULL; END'",
+    );
+    assert!(error(&mut me, "INSERT INTO counts VALUES(7)").starts_with("0A000 "));
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM counts"), "3");
+}
+
+#[test]
 fn update_triggers_follow_renames_through_vacuum_and_restart() {
     let db = fresh();
     let mut me = db.connect();
@@ -3796,7 +3834,7 @@ fn unsupported_statement_triggers_cannot_leave_partial_writes() {
     assert_eq!(rows(&mut me, "SELECT n FROM counts"), "1");
     assert_eq!(rows(&mut me, "SELECT n FROM audit"), "1");
     let unsupported =
-        "CREATE TRIGGER x AFTER UPDATE ON counts REFERENCING NEW TABLE AS changed EXECUTE FUNCTION record_event()";
+        "CREATE TRIGGER x AFTER UPDATE OF n ON counts REFERENCING NEW TABLE AS changed EXECUTE FUNCTION record_event()";
     assert!(error(&mut me, unsupported).starts_with("0A000 "));
     let qualified = "CREATE TRIGGER x AFTER UPDATE ON counts EXECUTE FUNCTION missing.record_event()";
     assert_eq!(error(&mut me, qualified), "3F000 schema \"missing\" does not exist");
