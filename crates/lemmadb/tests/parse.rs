@@ -405,6 +405,7 @@ CREATE UNIQUE INDEX i ON t (lower(a)) WHERE live AND gone IS NULL
 CREATE UNIQUE INDEX i ON t (a, lower(b), upper(c)) INCLUDE (d) WHERE live
 INSERT INTO t VALUES (1) ON CONFLICT (lower(b), a, upper(c)) WHERE live DO NOTHING
 INSERT INTO t VALUES (1) ON CONFLICT (lower(a)) DO NOTHING
+INSERT INTO t (a[1], a[3:4], b[1][2]) VALUES (1, DEFAULT, 2)
 CREATE TEMP TABLE n (a integer)
 CREATE TABLE history (day integer) PARTITION BY RANGE (day)
 CREATE TABLE cells (k integer) PARTITION BY HASH (k)
@@ -615,7 +616,6 @@ fn what_is_missing_is_refused_by_its_name() {
         ("SELECT EXISTS (TABLE t)", 15, "TABLE"),
         ("SELECT a LIKE ANY (b)", 14, "ANY"),
         ("SELECT a LIKE ALL (SELECT b)", 14, "ALL"),
-        ("INSERT INTO t (a[1]) VALUES (1)", 16, "an entry of an array as a column"),
         ("SELECT (a[1]).*", 14, "all fields of a value"),
         ("SELECT a OPERATOR(mine.=) b", 9, "OPERATOR"),
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
@@ -1150,7 +1150,7 @@ impl Random {
         Insert {
             table: self.table_name(),
             alias: self.maybe(Random::name),
-            columns: self.some(0, Random::name),
+            columns: self.some(0, |random| InsertColumn { name: random.name(), path: Vec::new() }),
             overriding,
             rows,
             conflict,

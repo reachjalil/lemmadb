@@ -1,0 +1,104 @@
+CREATE TABLE cells (id integer PRIMARY KEY, nums integer[] DEFAULT '{0,1}', data jsonb DEFAULT '{"old":1}', item text);
+INSERT INTO cells (id,nums[4],data['n']) VALUES(1,7,'2') RETURNING *;
+ id |   nums    |   data   | item 
+----+-----------+----------+------
+  1 | [4:4]={7} | {"n": 2} | 
+(1 row)
+
+INSERT INTO cells (id,nums[-1],nums[2],data['a'],data['b']) VALUES(2,3,4,'null','"b"') RETURNING *;
+ id |          nums          |         data          | item 
+----+------------------------+-----------------------+------
+  2 | [-1:2]={3,NULL,NULL,4} | {"a": null, "b": "b"} | 
+(1 row)
+
+INSERT INTO cells (id,nums[4:5],nums[0],data[2]) VALUES(3,ARRAY[8,9],0,'1'),(4,ARRAY[6,5],9,'true') RETURNING *;
+ id |             nums             |        data        | item 
+----+------------------------------+--------------------+------
+  3 | [0:5]={0,NULL,NULL,NULL,8,9} | [null, null, 1]    | 
+  4 | [0:5]={9,NULL,NULL,NULL,6,5} | [null, null, true] | 
+(2 rows)
+
+INSERT INTO cells (id,nums[2],nums[2],data['a'][2]) SELECT 5,1,4,'false'::jsonb RETURNING *;
+ id |   nums    |            data            | item 
+----+-----------+----------------------------+------
+  5 | [2:2]={4} | {"a": [null, null, false]} | 
+(1 row)
+
+INSERT INTO cells (id,nums[2],nums[0]) SELECT x, x+1, x-1 FROM generate_series(6,8) AS t(x) RETURNING *;
+ id |       nums       |    data    | item 
+----+------------------+------------+------
+  6 | [0:2]={5,NULL,7} | {"old": 1} | 
+  7 | [0:2]={6,NULL,8} | {"old": 1} | 
+  8 | [0:2]={7,NULL,9} | {"old": 1} | 
+(3 rows)
+
+INSERT INTO cells (id,nums[1],data['a']) VALUES(9,NULL,NULL) RETURNING *;
+ id |  nums  |    data     | item 
+----+--------+-------------+------
+  9 | {NULL} | {"a": null} | 
+(1 row)
+
+INSERT INTO cells (id,nums[0],nums) VALUES(11,2,'{}');
+ERROR:  42701: column "nums" specified more than once
+LINE 1: INSERT INTO cells (id,nums[0],nums) VALUES(11,2,'{}');
+                                      ^
+INSERT INTO cells (id,nums,nums[0]) VALUES(12,'{}',2);
+ERROR:  42701: column "nums" specified more than once
+LINE 1: INSERT INTO cells (id,nums,nums[0]) VALUES(12,'{}',2);
+                                   ^
+INSERT INTO cells (id,nums[2]) VALUES(13,DEFAULT);
+ERROR:  0A000: cannot set an array element to DEFAULT
+LINE 1: INSERT INTO cells (id,nums[2]) VALUES(13,DEFAULT);
+                              ^
+INSERT INTO cells (id,nums[1]) VALUES(14,'bad');
+ERROR:  22P02: invalid input syntax for type integer: "bad"
+LINE 1: INSERT INTO cells (id,nums[1]) VALUES(14,'bad');
+                                                 ^
+INSERT INTO cells (id,nums[2]) VALUES(15,TRUE);
+ERROR:  42804: subscripted assignment to "nums" requires type integer but expression is of type boolean
+LINE 1: INSERT INTO cells (id,nums[2]) VALUES(15,TRUE);
+                              ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO cells (id,nums[2:3]) VALUES(16,1);
+ERROR:  42804: subscripted assignment to "nums" requires type integer[] but expression is of type integer
+LINE 1: INSERT INTO cells (id,nums[2:3]) VALUES(16,1);
+                              ^
+HINT:  You will need to rewrite or cast the expression.
+INSERT INTO cells (id,nums[2]) VALUES(17);
+ERROR:  42601: INSERT has more target columns than expressions
+LINE 1: INSERT INTO cells (id,nums[2]) VALUES(17);
+                              ^
+INSERT INTO cells (id,nums[NULL]) VALUES(18,2);
+ERROR:  22004: array subscript in assignment must not be null
+INSERT INTO cells (id,item[1]) VALUES(19,'a');
+ERROR:  42804: cannot subscript type text because it does not support subscripting
+INSERT INTO cells (id,data['b'],nums[1]) VALUES(1,'3',90) ON CONFLICT(id) DO UPDATE SET data['b']=excluded.data['b'],nums[1]=excluded.nums[1] RETURNING *;
+ id |       nums       |       data       | item 
+----+------------------+------------------+------
+  1 | {90,NULL,NULL,7} | {"b": 3, "n": 2} | 
+(1 row)
+
+PREPARE put(int,int,int) AS INSERT INTO cells(id,nums[$2]) VALUES($1,$3) RETURNING *;
+EXECUTE put(20,3,42);
+ id |    nums    |    data    | item 
+----+------------+------------+------
+ 20 | [3:3]={42} | {"old": 1} | 
+(1 row)
+
+DEALLOCATE put;
+SELECT * FROM cells ORDER BY id;
+ id |             nums             |            data            | item 
+----+------------------------------+----------------------------+------
+  1 | {90,NULL,NULL,7}             | {"b": 3, "n": 2}           | 
+  2 | [-1:2]={3,NULL,NULL,4}       | {"a": null, "b": "b"}      | 
+  3 | [0:5]={0,NULL,NULL,NULL,8,9} | [null, null, 1]            | 
+  4 | [0:5]={9,NULL,NULL,NULL,6,5} | [null, null, true]         | 
+  5 | [2:2]={4}                    | {"a": [null, null, false]} | 
+  6 | [0:2]={5,NULL,7}             | {"old": 1}                 | 
+  7 | [0:2]={6,NULL,8}             | {"old": 1}                 | 
+  8 | [0:2]={7,NULL,9}             | {"old": 1}                 | 
+  9 | {NULL}                       | {"a": null}                | 
+ 20 | [3:3]={42}                   | {"old": 1}                 | 
+(10 rows)
+
+DROP TABLE cells;
