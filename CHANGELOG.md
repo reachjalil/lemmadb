@@ -6,6 +6,14 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- A foreign key can reference a range-partitioned table or apply to its
+  partitions. Cascading updates can move rows between ranges. After using
+  these keys, open the database with a version that understands them.
+- Temporary tables can reference each other in one session. Deferred checks
+  run at commit, and a rollback restores the rows and constraints together.
+- Name the grantor with `GRANTED BY` when granting or revoking role membership
+  or privileges on a table, column or sequence.
+
 - Comparisons and arithmetic can skip a scalar or array subquery or a sequence
   call when a constant `NULL` determines the result. For example,
   `SELECT nextval('ticket') + NULL::bigint` leaves the sequence unchanged.

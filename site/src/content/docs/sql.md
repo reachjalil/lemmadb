@@ -148,8 +148,15 @@ parent also drops or truncates its children. Use finite integer bounds and
 a single integer partition key. A primary key or unique index on the parent must
 include that column. Direct column indexes on the parent apply to current and
 future children. Drop the parent index to remove the attached indexes together.
-Children can also have their own indexes. Triggers, foreign keys, check constraints,
-defaults, generated columns, row locks on the parent and nested partitions are unsupported.
+Children can also have their own indexes.
+
+Define a foreign key on the parent to enforce it in every partition, including
+tables you attach later. A foreign key can also reference the parent. If a
+cascading update changes the partition key, LemmaDB moves the row to the
+matching partition. If no partition accepts it, the statement fails.
+
+Triggers, check constraints, defaults, generated columns, row locks on the
+parent and nested partitions are unsupported.
 
 ### Temporary tables
 
@@ -171,9 +178,14 @@ Rows stay in memory and never enter the database log or dump. You can use
 `DEFAULT`, `NOT NULL`, `CHECK`, primary keys, unique constraints and direct
 column indexes. Temporary indexes enforce uniqueness by scanning local rows.
 The session catalog and errors use the schema name `pg_temp` without a session number.
-Foreign keys, domains, identity and generated columns, triggers, views and
-`ALTER TABLE` on these tables are unsupported. Keep temporary and permanent
-tables in separate `DROP` and `TRUNCATE` statements.
+A temporary table can reference another temporary table in the same session.
+Use `ALTER TABLE` to add, validate, defer or drop a foreign key. If the parent
+uses `ON COMMIT DELETE ROWS`, give the child the same setting to prevent a
+commit from leaving rows without a parent.
+
+Keep temporary and permanent tables in separate `DROP` and `TRUNCATE` statements.
+Other `ALTER TABLE` operations, domains, identity and generated columns, triggers
+and views on temporary tables are unsupported.
 
 ### Scalar functions
 
@@ -1062,7 +1074,12 @@ to let `reporter` grant membership in `editors`. Use
 `REVOKE ADMIN OPTION FOR editors FROM reporter CASCADE` to remove that ability
 and grants that rely on it. The role keeps its membership. `pg_auth_members`
 shows who issued each grant and the separate `ADMIN`, `INHERIT` and `SET` flags.
-An explicit `GRANTED BY` clause and ownership changes remain unsupported.
+Use `GRANTED BY` to name the role issuing a grant or the grant to revoke.
+For example, `REVOKE editors FROM reporter GRANTED BY manager` leaves any
+independent grant from another role in place. You must have the privileges of
+the named grantor. To grant membership, that role needs the `ADMIN` option.
+You can also use `CURRENT_ROLE`, `CURRENT_USER` or `SESSION_USER`.
+Ownership changes remain unsupported.
 A dump cannot replay a dependent membership if the grantor lost its last
 `ADMIN` option through `GRANT ... WITH ADMIN FALSE`. Use `REVOKE` with
 `CASCADE` to remove dependent grants together.
