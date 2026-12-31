@@ -247,8 +247,8 @@ uses `ON COMMIT DELETE ROWS`, give the child the same setting to prevent a
 commit from leaving rows without a parent.
 
 Keep temporary and permanent tables in separate `DROP` and `TRUNCATE` statements.
-Other `ALTER TABLE` operations, domains, identity and generated columns, triggers
-and views on temporary tables are unsupported.
+Other `ALTER TABLE` operations, domains, identity and generated columns and triggers
+on temporary tables are unsupported.
 
 ### Scalar functions
 
@@ -651,6 +651,8 @@ Each of these queries runs once, when its rows are first needed, and everybody g
 
 ## Views
 
+Use `CREATE TEMP VIEW current_rows AS SELECT * FROM scratch` for a temporary table named `scratch`. A view that reads a temporary table or view is temporary even if you omit `TEMP`. The session can rename it, drop it or remove it and its dependents with `CASCADE`. Other sessions cannot see it. A temporary view can also select constants. Permanent source tables and temporary materialized views are unsupported.
+
 A view is a query with a name. Other queries read it like a table, and it shows what its own query gives at that moment:
 
 ```sql run
@@ -925,6 +927,8 @@ Use `|/` for the square root, `||/` for the cube root and `@` for the absolute v
 `&`, `|`, `#`, `~`, `<<` and `>>` are there for the bits of integers, and `#` sets those that only one side has. `^` is a power. It gives a `double precision`, or a `numeric` beside one.
 
 ## JSON
+
+An update such as `UPDATE country SET data['cities'][2]['name'] = '"Hill"'` assigns a JSON value to a nested field. A missing array grows to the requested index, filling gaps with JSON nulls. Negative indexes count from the end of an existing array. Assigning SQL null writes JSON null. Trying to walk through a scalar raises an error and leaves the row unchanged.
 
 | Example | Result |
 |---|---|
@@ -1405,7 +1409,6 @@ Each of these is refused by name:
 | `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
 | `REFRESH MATERIALIZED VIEW CONCURRENTLY a` | Use `REFRESH MATERIALIZED VIEW a` without `CONCURRENTLY` |
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
-| `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE INDEX ON city (length(name))` | Store the length in a separate column and index it |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. Other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
@@ -1413,7 +1416,6 @@ Each of these is refused by name:
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
 | `CREATE TABLE a (b timetz)` | `timestamptz`, or `time` for a time that has the same zone in each row. In place of `current_time` there is `localtime` |
-| `UPDATE country SET data['id'] = '1'` | `SET data = data \|\| '{"id": 1}'` |
 | `SELECT '{"id": 1}'::jsonb @? '$.id'` | `'{"id": 1}'::jsonb ? 'id'`. The path language is missing, and so are `jsonb_path_query`, `JSON_TABLE`, `JSON_VALUE` and the like |
 | `CREATE TABLE a (b int, c int GENERATED ALWAYS AS (b) VIRTUAL)` | Use `STORED` with integer arithmetic or work the value out in the query |
 | `SELECT CASE random(1, 2) WHEN 1 THEN 'yes' WHEN 2 THEN 'no' END` | Give the number a name, as in `FROM (SELECT random(1, 2) AS n) AS drawn`, and compare that. The same goes for `NULLIF` |

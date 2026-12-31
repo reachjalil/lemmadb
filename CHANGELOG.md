@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Create temporary views over constants, temporary tables and other temporary views.
+- Update nested `jsonb` fields in place with subscripts. An assignment can create a
+  missing object or fill gaps in an array with JSON nulls.
 - Store `bit(n)` and `varbit` values, compare masks and shift or count bits.
 - Store enum values in columns and indexes. Rename labels and insert new labels in order.
 - Define functions in named schemas and overload them by argument type.
