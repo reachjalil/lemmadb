@@ -1,0 +1,164 @@
+CREATE TABLE cards (id int PRIMARY KEY, team int, label text, code text, live bool);
+INSERT INTO cards VALUES (1, 5, ' Red ', 'café', true), (2, 6, 'blue', 'bird', true), (3, 5, 'red', 'tree', false);
+CREATE UNIQUE INDEX card_key ON cards (team, lower(btrim(label)), length(code)) INCLUDE (id) NULLS NOT DISTINCT WHERE live;
+CREATE INDEX card_suffix ON cards ((reverse(rtrim(label))));
+CREATE INDEX card_sizes ON cards (char_length(label), character_length(code), octet_length(code), initcap(ltrim(label)));
+CREATE INDEX card_groups ON cards ((team % 4));
+CREATE INDEX card_wrong ON cards (lower(length(code)));
+ERROR:  42883: function lower(integer) does not exist
+LINE 1: CREATE INDEX card_wrong ON cards (lower(length(code)));
+                                          ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT pg_get_indexdef(indexrelid), pg_get_indexdef(indexrelid,1,true), indkey, indclass, indcollation, pg_get_expr(indexprs,indrelid) FROM pg_index WHERE indrelid='cards'::regclass ORDER BY 1;
+                                                                pg_get_indexdef                                                                |    pg_get_indexdef    | indkey  |      indclass       | indcollation |                                      pg_get_expr                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------+-----------------------+---------+---------------------+--------------+---------------------------------------------------------------------------------------
+ CREATE INDEX card_groups ON public.cards USING btree (((team % 4)))                                                                           | (team % 4)            | 0       | 1978                | 0            | (team % 4)
+ CREATE INDEX card_sizes ON public.cards USING btree (char_length(label), character_length(code), octet_length(code), initcap(ltrim(label)))   | char_length(label)    | 0 0 0 0 | 1978 1978 1978 3126 | 0 0 0 100    | char_length(label), character_length(code), octet_length(code), initcap(ltrim(label))
+ CREATE INDEX card_suffix ON public.cards USING btree (reverse(rtrim(label)))                                                                  | reverse(rtrim(label)) | 0       | 3126                | 100          | reverse(rtrim(label))
+ CREATE UNIQUE INDEX card_key ON public.cards USING btree (team, lower(btrim(label)), length(code)) INCLUDE (id) NULLS NOT DISTINCT WHERE live | team                  | 2 0 0 1 | 1978 3126 1978      | 0 100 0      | lower(btrim(label)), length(code)
+ CREATE UNIQUE INDEX cards_pkey ON public.cards USING btree (id)                                                                               | id                    | 1       | 1978                | 0            | 
+(5 rows)
+
+SELECT c.relname, a.attname, a.atttypid, a.attlen, a.attbyval, a.attcollation FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname IN ('card_key','card_sizes','card_groups') AND a.attnum>0 ORDER BY 1, a.attnum;
+   relname   |     attname      | atttypid | attlen | attbyval | attcollation 
+-------------+------------------+----------+--------+----------+--------------
+ card_groups | expr             |       23 |      4 | t        |            0
+ card_key    | team             |       23 |      4 | t        |            0
+ card_key    | lower            |       25 |     -1 | f        |          100
+ card_key    | length           |       23 |      4 | t        |            0
+ card_key    | id               |       23 |      4 | t        |            0
+ card_sizes  | char_length      |       23 |      4 | t        |            0
+ card_sizes  | character_length |       23 |      4 | t        |            0
+ card_sizes  | octet_length     |       23 |      4 | t        |            0
+ card_sizes  | initcap          |       25 |     -1 | f        |          100
+(9 rows)
+
+SELECT id FROM cards WHERE team=5 AND lower(btrim(label))='red' AND 4=length(code) AND live;
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM cards WHERE team=5 AND lower(btrim(label))='red' AND 4=length(code) ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+SELECT id FROM cards WHERE reverse(rtrim(label))='deR ';
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM cards WHERE char_length(label)=5 AND character_length(code)=4 AND octet_length(code)=5 AND initcap(ltrim(label))='Red ';
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM cards WHERE team % 4 = 1 ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+INSERT INTO cards VALUES (4, 5, 'RED', 'lake', true);
+ERROR:  23505: duplicate key value violates unique constraint "card_key"
+DETAIL:  Key (team, lower(btrim(label)), length(code))=(5, red, 4) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  cards
+CONSTRAINT NAME:  card_key
+INSERT INTO cards VALUES (4, 5, 'RED', 'lake', true) ON CONFLICT (team, lower(label), length(code)) WHERE live DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO cards VALUES (4, 5, 'RED', 'lake', true) ON CONFLICT (length(code), lower(btrim(label)), team) WHERE live DO UPDATE SET code=excluded.code RETURNING *;
+ id | team | label | code | live 
+----+------+-------+------+------
+  1 |    5 |  Red  | lake | t
+(1 row)
+
+UPDATE cards SET live=true WHERE id=3;
+ERROR:  23505: duplicate key value violates unique constraint "card_key"
+DETAIL:  Key (team, lower(btrim(label)), length(code))=(5, red, 4) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  cards
+CONSTRAINT NAME:  card_key
+INSERT INTO cards VALUES (4, 6, NULL, 'a', true);
+INSERT INTO cards VALUES (5, 6, NULL, 'b', true);
+ERROR:  23505: duplicate key value violates unique constraint "card_key"
+DETAIL:  Key (team, lower(btrim(label)), length(code))=(6, null, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  cards
+CONSTRAINT NAME:  card_key
+BEGIN;
+UPDATE cards SET code='fishy' WHERE id=1;
+UPDATE cards SET live=true WHERE id=3;
+DELETE FROM cards WHERE team=5 AND lower(btrim(label))='red' AND length(code)=4 AND live RETURNING id;
+ id 
+----
+  3
+(1 row)
+
+ROLLBACK;
+REINDEX INDEX card_key;
+ALTER TABLE cards RENAME COLUMN label TO "Title";
+SELECT pg_get_indexdef('card_key'::regclass);
+                                                                 pg_get_indexdef                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------
+ CREATE UNIQUE INDEX card_key ON public.cards USING btree (team, lower(btrim("Title")), length(code)) INCLUDE (id) NULLS NOT DISTINCT WHERE live
+(1 row)
+
+INSERT INTO cards VALUES (5, 5, 'red ', 'blue', true);
+ERROR:  23505: duplicate key value violates unique constraint "card_key"
+DETAIL:  Key (team, lower(btrim("Title")), length(code))=(5, red, 4) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  cards
+CONSTRAINT NAME:  card_key
+DROP INDEX card_key;
+INSERT INTO cards VALUES (5, 5, 'red ', 'blue', true);
+SELECT * FROM cards ORDER BY id;
+ id | team | Title | code | live 
+----+------+-------+------+------
+  1 |    5 |  Red  | lake | t
+  2 |    6 | blue  | bird | t
+  3 |    5 | red   | tree | f
+  4 |    6 |       | a    | t
+  5 |    5 | red   | blue | t
+(5 rows)
+
+DROP TABLE cards;
+CREATE TABLE groups (n int);
+CREATE UNIQUE INDEX group_key ON groups ((n % 7));
+INSERT INTO groups VALUES (-2147483648), (0), (1), (NULL), (NULL);
+INSERT INTO groups VALUES (-2);
+ERROR:  23505: duplicate key value violates unique constraint "group_key"
+DETAIL:  Key ((n % 7))=(-2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  groups
+CONSTRAINT NAME:  group_key
+INSERT INTO groups VALUES (8) ON CONFLICT ((n % 7)) DO UPDATE SET n=excluded.n RETURNING n;
+ n 
+---
+ 8
+(1 row)
+
+SELECT n FROM groups WHERE n % 7=-2;
+      n      
+-------------
+ -2147483648
+(1 row)
+
+SELECT * FROM groups ORDER BY n;
+      n      
+-------------
+ -2147483648
+           0
+           8
+            
+            
+(5 rows)
+
+DROP TABLE groups;

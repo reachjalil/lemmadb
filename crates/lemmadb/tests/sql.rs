@@ -4197,6 +4197,41 @@ fn a_mixed_expression_key_compares_every_part_after_a_wait_and_restart() {
 }
 
 #[test]
+fn computed_keys_match_only_their_calls_divisor_and_filter() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE tags (n int, label text, code text, live bool)");
+    run(&mut a, "INSERT INTO tags VALUES (9,' Tea ','café',true),(5,'tea','bean',false)");
+    run(&mut a, "CREATE UNIQUE INDEX bucket ON tags ((n % 4), lower(btrim(label)), length(code)) WHERE live");
+    run(&mut a, "CREATE INDEX bytes ON tags (octet_length(code))");
+    run(&mut a, "BEGIN; INSERT INTO tags VALUES (-5,' Late ','test',true)");
+    let add = "INSERT INTO tags VALUES (-1,'LATE','food',true)
+               ON CONFLICT (length(code), (n % 4), lower(btrim(label))) WHERE live DO NOTHING";
+    assert_eq!(waits(&mut b, add, || drop(run(&mut a, "COMMIT"))), Ok("INSERT 0 0".into()));
+    assert!(error(&mut b, &add.replace("% 4", "% 2")).starts_with("42P10 "));
+    let check = |c: &mut Connection| {
+        let query = "SELECT n FROM tags WHERE n % 4 = 1 AND lower(btrim(label))='tea' AND length(code)=4";
+        let live = format!("{query} AND live");
+        assert!(rows(c, &format!("EXPLAIN {live}")).contains("Index Scan using bucket"));
+        assert_eq!(rows(c, &live), "9");
+        assert_eq!(rows(c, &format!("{query} ORDER BY n")), "5\n9");
+        assert_eq!(rows(c, &live.replace("% 4", "% 3")), "");
+        assert_eq!(rows(c, &live.replace("btrim(label)", "label")), "");
+        let bytes = "SELECT n FROM tags WHERE octet_length(code)=5";
+        assert!(rows(c, &format!("EXPLAIN {bytes}")).contains("Index Scan using bytes"));
+        assert_eq!(rows(c, bytes), "9");
+        assert!(error(c, "UPDATE tags SET live=true WHERE n=5").starts_with("23505 "));
+    };
+    check(&mut a);
+    run(&mut a, "BEGIN; DELETE FROM tags WHERE n=9; UPDATE tags SET live=true WHERE n=5; ROLLBACK");
+    run(&mut a, "REINDEX INDEX bucket");
+    assert!(error(&mut a, "ALTER TABLE tags ALTER COLUMN n TYPE bigint").starts_with("0A000 "));
+    check(&mut reopened(&db).connect());
+    run(&mut a, "VACUUM");
+    check(&mut reopened(&db).connect());
+}
+
+#[test]
 fn computed_index_scans_follow_snapshots_and_rebuilds() {
     let db = fresh();
     let mut a = db.connect();

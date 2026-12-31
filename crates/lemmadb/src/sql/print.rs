@@ -746,9 +746,12 @@ pub(super) fn index_predicate(tests: &[(Name, IndexTest)], catalog: bool) -> Str
     if catalog && terms.len() > 1 { format!("({all})") } else { all }
 }
 
-pub(super) fn index_column(name: impl Display, function: Option<IndexFunction>) -> String {
+pub(super) fn index_column(name: impl Display, function: Option<&IndexFunction>) -> String {
     match function {
-        Some(function) => format!("{}({name})", function.name()),
+        Some(IndexFunction::Text(calls)) => {
+            calls.iter().fold(name.to_string(), |arg, call| format!("{}({arg})", call.name.text))
+        }
+        Some(IndexFunction::Remainder(n)) => format!("({name} % {n})"),
         None => name.to_string(),
     }
 }
@@ -864,8 +867,11 @@ impl Display for Insert {
         self.input(out)?;
         if let Some(conflict) = &self.conflict {
             write!(out, " ON CONFLICT{}", clause("ON CONSTRAINT", &conflict.constraint))?;
-            let keys =
-                conflict.columns.iter().map(|(name, function)| index_column(name, *function)).collect::<Vec<_>>();
+            let keys = conflict
+                .columns
+                .iter()
+                .map(|(name, function)| index_column(name, function.as_ref()))
+                .collect::<Vec<_>>();
             out.write_str(&tuple(&keys))?;
             if !conflict.predicate.is_empty() {
                 write!(out, " WHERE {}", index_predicate(&conflict.predicate, false))?;

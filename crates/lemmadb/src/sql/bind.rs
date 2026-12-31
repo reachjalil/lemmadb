@@ -286,6 +286,17 @@ pub enum Total {
     Json,
 }
 
+/// Index maintenance has no error path. Admit only strict calls that succeed on every text value.
+pub(super) fn index_call(name: Name) -> Option<super::ast::IndexCall> {
+    let &(_, _, result, op) = FUNCTIONS.iter().find(|(word, args, ..)| *word == name.text && *args == [Text])?;
+    match op {
+        Op::Lower | Op::Upper | Op::Capitals | Op::Reverse | Op::Trim(..) | Op::Length | Op::Size(1) => {
+            Some(super::ast::IndexCall { name, op, result })
+        }
+        _ => None,
+    }
+}
+
 type Function = (&'static str, &'static [Type], Type, Op);
 
 /// The types of a function's arguments, the type of its result, and what it does

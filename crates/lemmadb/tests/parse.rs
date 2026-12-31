@@ -140,6 +140,7 @@ fn one_statement_has_many_spellings() {
         ("SELECT ((SELECT 1) UNION SELECT 2) + 1", "SELECT (SELECT 1 UNION SELECT 2) + 1"),
         ("SELECT a IN ((SELECT 1) UNION SELECT 2)", "SELECT a IN (SELECT 1 UNION SELECT 2)"),
         ("SELECT * FROM (((SELECT 1)) UNION SELECT 2) AS x", "SELECT * FROM (SELECT 1 UNION SELECT 2) AS x"),
+        ("CREATE INDEX i ON t USING btree (((n % 4)))", "CREATE INDEX i ON t ((n % 4))"),
         ("SELECT/* a /* comment */ in */1--and one more", "SELECT 1"),
     ];
     for (spelling, plain) in same {
@@ -409,6 +410,8 @@ CREATE INDEX ON t (a)
 CREATE INDEX i ON t (a DESC)
 CREATE INDEX i ON t (a) INCLUDE (b)
 CREATE INDEX i ON t (lower(a))
+CREATE INDEX i ON t (b, lower(btrim(a)), length(reverse(b)), (c % 4)) INCLUDE (d) WHERE live
+INSERT INTO t VALUES (1) ON CONFLICT ((a % 17), length(btrim(b))) DO NOTHING
 CREATE UNIQUE INDEX i ON t (upper(a) DESC)
 CREATE UNIQUE INDEX i ON t (lower(a)) WHERE live AND gone IS NULL
 CREATE UNIQUE INDEX i ON t (a, lower(b), upper(c)) INCLUDE (d) WHERE live

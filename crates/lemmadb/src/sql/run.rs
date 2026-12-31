@@ -443,7 +443,7 @@ impl Index {
         let names = (0..self.parts().len()).map(|i| self.column_sql(table, i)).collect::<Vec<_>>();
         let value = |(i, &at): (usize, &usize)| {
             match self.key.function(i) {
-                Some(function) => Type::Text.print_in(&function.apply(&row[at]), style),
+                Some(function) => function.result().print_in(&function.apply(&row[at]), style),
                 None => table.columns[at].kind.print_in(&row[at], style),
             }
             .unwrap_or("null".into())
@@ -1318,7 +1318,7 @@ impl<'a> Work<'a> {
             if let Some(function) = function {
                 function.check(table.columns[at].kind)?;
             }
-            columns.push((at, *function));
+            columns.push((at, function.as_ref()));
         }
         let tests = table.index_tests(&conflict.predicate)?;
         let same = |index: &&Index| {

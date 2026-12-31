@@ -1679,26 +1679,48 @@ impl Parser<'_> {
 
     /// Both CREATE INDEX and ON CONFLICT let a function call omit its outer parentheses.
     fn index_expression(&mut self) -> Parsed<Option<(IndexFunction, Name)>> {
-        let wrapped = self.is("( lower (|( upper (") && self.eat("(");
-        if !wrapped && !self.is("lower (|upper (") {
-            return Ok(None);
+        // pg_get_indexdef puts another pair around an arithmetic key.
+        let wrapped = (0..).take_while(|ahead| self.is_sign(*ahead, "(")).count();
+        self.next += wrapped;
+        if wrapped > 0 && self.is_sign(1, "%") && self.is_name(Class::Name) {
+            let column = self.name()?;
+            self.expect("%")?;
+            if self.word(0).kind == Kind::Number
+                && let Ok(n) = self.word(0).text.parse::<std::num::NonZeroI32>()
+                && n.get() > 0
+                && (1..=wrapped).all(|ahead| self.is_sign(ahead, ")"))
+            {
+                self.next += 1 + wrapped;
+                return Ok(Some((IndexFunction::Remainder(n), column)));
+            }
+            return self.refuse("an index divisor other than a positive integer constant");
         }
-        let at = self.at();
-        let function = if self.eat("lower (") {
-            IndexFunction::Lower(at)
-        } else {
-            self.expect("upper (")?;
-            IndexFunction::Upper(at)
-        };
-        if !self.is_name(Class::Name) || !self.is_sign(1, ")") {
+        let mut calls = Vec::new();
+        while self.is_sign(1, "(") && self.word(0).kind == Kind::Word {
+            if calls.len() >= HIGHEST {
+                return stop(Error::new("54001", "stack depth limit exceeded").at(self.at()));
+            }
+            let name = Name::new(self.word(0).text.to_string(), self.at());
+            let Some(call) = super::bind::index_call(name) else {
+                return self.refuse("an index on an expression");
+            };
+            calls.push(call);
+            self.next += 2;
+        }
+        if calls.is_empty() {
+            return if wrapped > 0 { self.refuse("an index on an expression") } else { Ok(None) };
+        }
+        if !self.is_name(Class::Name) {
             return self.refuse("an index function on anything but a column");
         }
         let column = self.name()?;
-        self.expect(")")?;
-        if wrapped && !self.eat(")") {
-            return self.refuse("an index expression around a function");
+        for _ in 0..calls.len() + wrapped {
+            if !self.eat(")") {
+                return self.refuse("an index expression around a function");
+            }
         }
-        Ok(Some((function, column)))
+        calls.reverse();
+        Ok(Some((IndexFunction::Text(calls), column)))
     }
 
     fn create_index(&mut self, unique: bool) -> Parsed<CreateIndex> {

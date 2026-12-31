@@ -599,7 +599,7 @@ pub struct Check {
 pub enum IndexKey<C> {
     #[default]
     Direct,
-    /// One function per key position. A bare column has none and INCLUDE columns are left out.
+    /// One expression per key position. A bare column has none and INCLUDE columns are left out.
     Expression(Vec<Option<IndexFunction>>, Vec<(C, IndexTest)>),
     Hash,
     /// A comparison between an integer column and a constant.
@@ -607,32 +607,34 @@ pub enum IndexKey<C> {
     Filter(Vec<(C, IndexTest)>),
 }
 
-/// The function and its place in the statement, for errors.
-#[derive(Clone, Copy, Debug)]
+/// A built-in text function with its position for type errors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexCall {
+    pub(super) name: Name,
+    pub(super) op: super::eval::Op,
+    pub(super) result: Type,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum IndexFunction {
-    Lower(usize),
-    Upper(usize),
+    /// Calls in evaluation order, starting with the one that reads the column.
+    Text(Vec<IndexCall>),
+    Remainder(std::num::NonZeroI32),
 }
 
 impl IndexFunction {
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
-            Self::Lower(_) => "lower",
-            Self::Upper(_) => "upper",
+            Self::Text(calls) => &calls.last().expect("a text index has a call").name.text,
+            Self::Remainder(_) => "expr",
         }
     }
 }
 
-impl PartialEq for IndexFunction {
-    fn eq(&self, other: &Self) -> bool {
-        self.name() == other.name()
-    }
-}
-
 impl<C> IndexKey<C> {
-    pub fn function(&self, position: usize) -> Option<IndexFunction> {
+    pub fn function(&self, position: usize) -> Option<&IndexFunction> {
         match self {
-            Self::Expression(functions, _) => functions.get(position).copied().flatten(),
+            Self::Expression(functions, _) => functions.get(position)?.as_ref(),
             _ => None,
         }
     }

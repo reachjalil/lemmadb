@@ -6,7 +6,7 @@
 //! Relation OIDs follow names. A permanent row type follows its engine table number, so it survives a rename but
 //! can change when the table is rebuilt. Built-in types and catalog tables have PostgreSQL's numbers.
 
-use super::ast::{Call, ColumnDef, Expr, Identity, IndexKey, Item, Name, Node, Select, Statement};
+use super::ast::{Call, ColumnDef, Expr, Identity, IndexFunction, IndexKey, Item, Name, Node, Select, Statement};
 use super::bind::{Context, Login, Way, is_function};
 use super::catalog::Table;
 use super::define::{free_name, no_relation, unplaced};
@@ -1641,11 +1641,12 @@ impl Listed {
                 Some(Identity::ByDefault) => "d",
                 _ => "",
             };
-            let (oid, length) = system.and_then(|s| s.originals[at]).unwrap_or((column.kind.oid(), column.kind.size()));
-            let domain = listing.domain_of(column);
-            let [by_value, align, storage, mut collation] = TRAITS
-                .get(&i64::from(oid))
-                .map_or_else(|| traits(column.kind), |found| found.each_ref().map(copy_value));
+            let function = labels.as_ref().and_then(|_| table.indexes[part.at].key.function(place as usize - 1));
+            let kind = function.map_or(column.kind, IndexFunction::result);
+            let (oid, length) = system.and_then(|s| s.originals[at]).unwrap_or((kind.oid(), kind.size()));
+            let domain = listing.domain_of(column).filter(|_| function.is_none());
+            let [by_value, align, storage, mut collation] =
+                TRAITS.get(&i64::from(oid)).map_or_else(|| traits(kind), |found| found.each_ref().map(copy_value));
             if part.number < FIRST && number(&collation) > 0 {
                 // That is the order of the locale C, for which every text in the catalog asks.
                 collation = int(950);
@@ -1656,8 +1657,8 @@ impl Listed {
                 int(domain.map_or(oid, |item| item.oid)),
                 int(length),
                 Value::Int(place),
-                int(if domain.is_some() { -1 } else { column.kind.modifier() }),
-                int(u8::from(column.kind.element().is_some() && part.what != What::View)),
+                int(if domain.is_some() { -1 } else { kind.modifier() }),
+                int(u8::from(kind.element().is_some() && part.what != What::View)),
                 by_value,
                 align,
                 storage,
@@ -1684,7 +1685,11 @@ impl Listed {
                 expressions.push(index.column_sql(&self.table, i));
             }
         }
-        let kinds = || keys.iter().map(|at| self.table.columns[*at].kind);
+        let kinds = || {
+            keys.iter()
+                .enumerate()
+                .map(|(i, at)| index.key.function(i).map_or(self.table.columns[*at].kind, IndexFunction::result))
+        };
         vec![
             int(part.number),
             self.number(),
@@ -1838,7 +1843,14 @@ impl Listed {
         let (keys, include) = index.columns.split_at(index.columns.len() - index.included);
         let include = if include.is_empty() { String::new() } else { format!(" INCLUDE ({})", self.names(include)) };
         let keys = (0..keys.len())
-            .map(|i| format!("{}{direction}", index.column_sql(&self.table, i)))
+            .map(|i| {
+                let column = index.column_sql(&self.table, i);
+                if matches!(index.key.function(i), Some(IndexFunction::Remainder(_))) {
+                    format!("({column}){direction}")
+                } else {
+                    format!("{column}{direction}")
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let method = if index.key == IndexKey::Hash { "hash" } else { "btree" };

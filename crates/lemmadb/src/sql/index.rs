@@ -6,7 +6,7 @@ use super::catalog::{Index, Table};
 use super::eval::{Exp, Op};
 use super::run::{Row, Work};
 use super::sums::hash;
-use super::types::{NUMERIC, Type};
+use super::types::{Math, NUMERIC, Type};
 use crate::{Error, Value};
 use lemmadb_core::lemma_row::{compare, copy_row, copy_value, encode_row};
 
@@ -20,24 +20,63 @@ fn bucket(value: &Value) -> Value {
 }
 
 impl IndexFunction {
-    pub(super) fn check(self, kind: Type) -> Result<(), Error> {
-        let (Self::Lower(at) | Self::Upper(at)) = self;
-        if kind == Type::Text {
-            return Ok(());
-        }
-        if kind.is_text() || kind.bound().is_some() {
-            return Err(Error::unsupported("this type in an index expression").at(at));
-        }
-        let arg = super::bind::Typed { exp: Exp::Column(0), kind, at };
-        Err(super::bind::no_function(self.name(), &[arg], at))
+    pub(super) fn legacy(&self) -> bool {
+        matches!(self, Self::Text(calls) if calls.len() == 1 && matches!(calls[0].op, Op::Upper | Op::Lower))
     }
 
-    pub(super) fn apply(self, value: &Value) -> Value {
-        let Value::Text(bytes) = value else { return Value::Null };
-        Value::Text(match self {
-            Self::Lower(_) => bytes.to_ascii_lowercase(),
-            Self::Upper(_) => bytes.to_ascii_uppercase(),
-        })
+    pub(super) fn result(&self) -> Type {
+        match self {
+            Self::Text(calls) => calls.last().expect("a text index has a call").result,
+            Self::Remainder(_) => Type::Int4,
+        }
+    }
+
+    pub(super) fn check(&self, mut kind: Type) -> Result<(), Error> {
+        let Self::Text(calls) = self else {
+            return if kind == Type::Int4 { Ok(()) } else { Err(Error::unsupported("a remainder index on this type")) };
+        };
+        for call in calls {
+            let at = call.name.at;
+            if kind == Type::Text {
+                kind = call.result;
+            } else if kind.is_text()
+                || kind.bound().is_some()
+                || matches!(kind, Type::Bytea | Type::Bit(_) | Type::Varbit(_))
+            {
+                return Err(Error::unsupported("this type in an index expression").at(at));
+            } else {
+                let arg = super::bind::Typed { exp: Exp::Column(0), kind, at };
+                return Err(super::bind::no_function(&call.name.text, &[arg], at));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(&self, value: &Value) -> Value {
+        match (self, value) {
+            (Self::Remainder(n), Value::Int(number)) => Value::Int(number % i64::from(n.get())),
+            (Self::Text(calls), Value::Text(bytes)) => {
+                let mut input = bytes.as_slice();
+                let mut result = Value::Null;
+                for call in calls {
+                    let Ok(text) = std::str::from_utf8(input) else { return Value::Null };
+                    result = call.op.text_key(text).expect("checked index operation");
+                    let Value::Text(next) = &result else { break };
+                    input = next;
+                }
+                result
+            }
+            _ => Value::Null,
+        }
+    }
+
+    fn expression(&self, column: Exp) -> Exp {
+        match self {
+            Self::Text(calls) => calls.iter().fold(column, |arg, call| Exp::Call(call.op, vec![arg])),
+            Self::Remainder(n) => {
+                Exp::Call(Op::Math(Math::Modulo, Type::Int4), vec![column, Exp::value(Value::Int(i64::from(n.get())))])
+            }
+        }
     }
 }
 
@@ -151,7 +190,7 @@ impl Table {
                         && functions
                             .iter()
                             .zip(index.parts())
-                            .all(|(f, &at)| f.is_none() || self.columns[at].kind == Type::Text)
+                            .all(|(f, &at)| f.as_ref().is_none_or(|f| f.check(self.columns[at].kind).is_ok()))
                 }
                 IndexKey::Filter(_) => true,
                 IndexKey::Partial(test, ..) => integer(test) && (integer(at) || text),
@@ -266,8 +305,7 @@ impl Index {
                 let kind = table.columns[at].kind;
                 let column = Exp::Column(at);
                 let key = match self.key.function(i) {
-                    Some(IndexFunction::Lower(_)) => Exp::Call(Op::Lower, vec![column]),
-                    Some(IndexFunction::Upper(_)) => Exp::Call(Op::Upper, vec![column]),
+                    Some(function) => function.expression(column),
                     None if kind.needs_key() => Exp::Call(Op::Bare(kind), vec![column]),
                     None => column,
                 };

@@ -114,7 +114,13 @@ DROP EXTENSION plpgsql
 SELECT * FROM pg_stat_activity
 CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT (SELECT 1)'
 GRANT USAGE ON SCHEMA information_schema TO v
-CREATE INDEX ON t (length(a))
+CREATE INDEX ON t (length(a || 'x'))
+CREATE INDEX ON t (btrim(a, 'x'))
+CREATE INDEX ON t (now())
+CREATE INDEX ON t ((a % 0))
+CREATE INDEX ON t ((a % -2))
+CREATE INDEX ON t ((a % 2147483648))
+CREATE INDEX ON t ((a + 1))
 CREATE INDEX ON t (a) WHERE a IS NOT NULL OR a = 1
 SELECT * FROM t, LATERAL (SELECT t.*) AS s
 SELECT (SELECT max(t.a)) FROM t

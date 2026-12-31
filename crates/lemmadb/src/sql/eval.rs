@@ -701,14 +701,33 @@ impl Op {
         })
     }
 
+    /// Index entries and queries must use the same spelling and count the same characters.
+    pub(super) fn text_key(self, text: &str) -> Option<Value> {
+        use Value::{Int, Text};
+        Some(match self {
+            Op::Lower => Text(text.to_ascii_lowercase().into()),
+            Op::Upper => Text(text.to_ascii_uppercase().into()),
+            Op::Capitals => Text(capitals(text).into()),
+            Op::Reverse => Text(text.chars().rev().collect::<String>().into()),
+            Op::Trim(start, end) => {
+                let text = if start { text.trim_start_matches(' ') } else { text };
+                Text(if end { text.trim_end_matches(' ') } else { text }.into())
+            }
+            Op::Length => Int(text.chars().count() as i64),
+            Op::Size(1) => Int(text.len() as i64),
+            _ => return None,
+        })
+    }
+
     fn on_text(self, text: &str, more: &[Value], limits: &Limits) -> Result<Value, Error> {
         use Value::{Flag, Int, Text};
+        if more.is_empty()
+            && let Some(result) = self.text_key(text)
+        {
+            return Ok(result);
+        }
         let size = text.chars().count() as i64;
         Ok(match (self, more) {
-            (Op::Lower, []) => Text(text.to_ascii_lowercase().into()),
-            (Op::Upper, []) => Text(text.to_ascii_uppercase().into()),
-            (Op::Capitals, []) => Text(capitals(text).into()),
-            (Op::Reverse, []) => Text(text.chars().rev().collect::<String>().into()),
             (Op::Repeat, [Int(count)]) => {
                 let count = usize::try_from(*count).unwrap_or(0);
                 check_size(text.len().saturating_mul(count))?;
@@ -722,7 +741,6 @@ impl Op {
             }
             (Op::Split, [Text(between), Int(place)]) => Text(part_of(text, check_text(between)?, *place)?.into()),
             (Op::Starts, [Text(start)]) => Flag(text.as_bytes().starts_with(start)),
-            (Op::Length, []) => Int(size),
             (Op::Like(any_case), [Text(pattern)]) => {
                 let pattern = check_text(pattern)?;
                 Flag(if any_case {

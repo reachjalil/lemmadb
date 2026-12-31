@@ -571,3 +571,27 @@ fn composite_column_dump_preserves_null_empty_and_escaped_members() {
     assert_eq!(answer.text(2, 0), None);
     assert_eq!(answer.text(3, 0).as_deref(), Some("(,,)"));
 }
+
+#[test]
+fn a_dump_restores_typed_expression_keys_and_their_predicate() {
+    let source = folder("key-source");
+    let target = folder("key-target");
+    let db = Database::open(&source).unwrap();
+    let mut me = db.connect();
+    me.run("CREATE TABLE cards (n int, label text, code text, live bool)").unwrap();
+    me.run("CREATE UNIQUE INDEX key_parts ON cards ((n % 3), lower(btrim(label)), length(code)) NULLS NOT DISTINCT WHERE live").unwrap();
+    me.run("INSERT INTO cards VALUES (5,' Sun ',NULL,true), (2,'sun',NULL,false)").unwrap();
+    me.run("ALTER TABLE cards RENAME COLUMN label TO title").unwrap();
+    me.run("VACUUM").unwrap();
+    let mut sql = Vec::new();
+    lemmadb::sql::dump(&source, &mut sql).unwrap();
+    let (_, errors, status) = run(&[target.to_str().unwrap()], sql);
+    assert_eq!(status, 0, "{errors}");
+    let db = Database::open(target).unwrap();
+    let mut other = db.connect();
+    let duplicate = other.run("UPDATE cards SET live=true WHERE n=2").err().unwrap();
+    assert_eq!(duplicate.code, "23505");
+    other.run("INSERT INTO cards VALUES (2,'SUN','x',true)").unwrap();
+    let query = "SELECT n FROM cards WHERE n%3=2 AND lower(btrim(title))='sun' AND length(code)=1 AND live";
+    assert_eq!(other.run(query).unwrap()[0].text(0, 0).as_deref(), Some("2"));
+}

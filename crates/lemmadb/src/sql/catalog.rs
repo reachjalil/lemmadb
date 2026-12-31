@@ -171,9 +171,16 @@ const COMPOSITE_EXPRESSION: &str = "composite-expression-index";
 /// Older readers cannot restore a partitioned expression index from a dump.
 const PARTITION_EXPRESSION: &str = "partition-expression-index";
 
+/// Older readers can reconstruct only a single lower or upper call on each column.
+const COMPUTED_EXPRESSION: &str = "computed-expression-index";
+
 impl Table {
     pub(super) fn index_kind(&self, index: &Index) -> &'static str {
-        if self.materialized {
+        if let IndexKey::Expression(functions, _) = &index.key
+            && functions.iter().flatten().any(|f| !f.legacy())
+        {
+            COMPUTED_EXPRESSION
+        } else if self.materialized {
             MATERIALIZED_INDEX
         } else if let IndexKey::Expression(_, ref tests) = index.key {
             if self.partition_key.is_some() || index.parent.is_some() {
@@ -182,10 +189,7 @@ impl Table {
                 COMPOSITE_EXPRESSION
             } else if !tests.is_empty() {
                 FILTERED_EXPRESSION
-            } else if index.unique
-                || index.descending
-                || matches!(index.key.function(0), Some(super::ast::IndexFunction::Upper(_)))
-            {
+            } else if index.unique || index.descending || index.key.function(0).is_some_and(|f| f.name() == "upper") {
                 EXPRESSION_INDEX
             } else {
                 "index"
@@ -213,6 +217,7 @@ pub(super) fn is_index(row: &[Value]) -> bool {
             | FILTERED_EXPRESSION
             | COMPOSITE_EXPRESSION
             | PARTITION_EXPRESSION
+            | COMPUTED_EXPRESSION
             | INCLUDE_UNIQUE
     )
 }
