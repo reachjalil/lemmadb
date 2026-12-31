@@ -159,7 +159,7 @@ SELECT width_bucket(5, '{1,3}'::int[])
 SELECT width_bucket(5, '{1,3}')
 INSERT INTO t (a.b) VALUES (1)
 SELECT 1 OPERATOR(mine.+) 2
-SELECT * FROM extensions.f(1)
+SELECT * FROM information_schema._pg_char_max_length(23, -1)
 SELECT substring('abc' SIMILAR '_' ESCAPE '#')
 SELECT substring('abc' FROM '2' FOR '3')
 SELECT random(1, 2.5)

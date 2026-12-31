@@ -462,6 +462,10 @@ SELECT nosuch.f(1);
 ERROR:  3F000: schema "nosuch" does not exist
 LINE 1: SELECT nosuch.f(1);
                ^
+SELECT * FROM extensions.f(1);
+ERROR:  3F000: schema "extensions" does not exist
+LINE 1: SELECT * FROM extensions.f(1);
+                      ^
 SELECT 1::information_schema.nosuch;
 ERROR:  42704: type "information_schema.nosuch" does not exist
 LINE 1: SELECT 1::information_schema.nosuch;

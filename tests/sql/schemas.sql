@@ -122,6 +122,7 @@ SELECT 1::shop.public.t[];
 SELECT 1::a.shop.public.t;
 SELECT 1::nosuch.t;
 SELECT nosuch.f(1);
+SELECT * FROM extensions.f(1);
 SELECT 1::information_schema.nosuch;
 SELECT 'a' COLLATE shop.pg_catalog."C";
 CREATE TABLE c (a shop.public.t);
