@@ -338,6 +338,7 @@ impl Kept {
                     | "schema-ordered-enum"
                     | "function"
                     | "function-signature"
+                    | "function-read"
                     | "domain"
                     | "schema-domain"
                     | "role"

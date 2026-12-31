@@ -251,6 +251,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "schema-ordered-enum"
                         | "function"
                         | "function-signature"
+                        | "function-read"
                         | "domain"
                         | "schema-domain"
                         | "role"

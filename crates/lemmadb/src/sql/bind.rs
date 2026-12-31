@@ -88,6 +88,7 @@ pub struct Context {
     pub settings: RefCell<Arc<Settings>>,
     /// The level of the transaction
     pub isolation: Isolation,
+    pub reading_statement: bool,
     pub work_mem: usize,
     /// How literals are read, which is settled at PREPARE. All else goes by the settings when the statement runs.
     pub literals: Style,
@@ -128,6 +129,7 @@ impl Context {
         Context {
             login,
             isolation,
+            reading_statement: false,
             work_mem: settings.work_mem(),
             literals: style,
             style: Cell::new(style),
@@ -1081,7 +1083,7 @@ pub struct Binder<'a, 'w> {
     /// The name of the column of each subquery that is a value, by its place in the text
     names: Vec<(usize, String)>,
     /// A strict operator may discard this subquery after checking both operand types.
-    defer_subquery: bool,
+    pub(super) defer_subquery: bool,
 }
 
 /// The place inside of an aggregate
@@ -2258,6 +2260,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             .zip(types)
             .map(|(arg, kind)| self.convert(arg, kind).map(|it| it.exp))
             .collect::<Result<_, _>>()?;
+        if routine.reads && !self.work.context.reading_statement {
+            return Err(Error::unsupported("a table-reading function outside a SELECT").at(at));
+        }
         let program = routine.compile(self.work)?;
         Ok(Typed::new(Exp::Routine(std::rc::Rc::new(program), args), routine.result, at))
     }

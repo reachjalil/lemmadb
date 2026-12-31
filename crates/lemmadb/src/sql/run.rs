@@ -881,7 +881,10 @@ impl<'a> Work<'a> {
         let writes = statement.target().is_some() || matches!(statement, Statement::CreateTableAs(_));
         self.is_refused |= writes && self.context.settings.borrow().read_only;
         Ok(match statement {
-            Statement::Select(select) => Ready::Query(Box::new(select::bind(self, select, false)?.0)),
+            Statement::Select(select) => {
+                self.context.reading_statement = super::only_reads(statement);
+                Ready::Query(Box::new(select::bind(self, select, false)?.0))
+            }
             Statement::CreateTableAs(create) => {
                 Ready::CreateTableAs(create, Box::new(select::bind(self, &create.select, false)?.0))
             }

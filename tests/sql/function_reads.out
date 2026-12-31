@@ -1,0 +1,92 @@
+CREATE SCHEMA library;
+CREATE SCHEMA archive;
+CREATE TABLE library.stock(id int PRIMARY KEY, title text, quantity int);
+CREATE TABLE archive.stock(id int PRIMARY KEY, title text, quantity int);
+INSERT INTO library.stock VALUES(1,'red',8),(2,'blue',3),(3,'red',4);
+INSERT INTO archive.stock VALUES(1,'yellow',9);
+SET search_path=library,public;
+CREATE FUNCTION wrong_kind() RETURNS date LANGUAGE sql AS 'SELECT quantity FROM stock';
+ERROR:  42P13: return type mismatch in function declared to return date
+DETAIL:  Actual return type is integer.
+CREATE FUNCTION lookup_title(id int) RETURNS text LANGUAGE sql AS 'SELECT title FROM stock WHERE id=$1';
+CREATE FUNCTION total_qty(wanted text) RETURNS bigint LANGUAGE sql AS 'SELECT sum(quantity) FROM library.stock WHERE title=wanted';
+CREATE FUNCTION earliest(text) RETURNS int LANGUAGE sql AS 'SELECT id FROM stock WHERE title=$1 ORDER BY id';
+CREATE FUNCTION only_one(text) RETURNS int LANGUAGE sql AS 'SELECT (SELECT id FROM stock WHERE title=$1)';
+SELECT id,lookup_title(id) FROM stock ORDER BY id;
+ id | lookup_title 
+----+--------------
+  1 | red
+  2 | blue
+  3 | red
+(3 rows)
+
+SELECT lookup_title(4),lookup_title(NULL),total_qty('red'),total_qty('green');
+ lookup_title | lookup_title | total_qty | total_qty 
+--------------+--------------+-----------+-----------
+              |              |        12 |          
+(1 row)
+
+SELECT earliest('red'),only_one('blue');
+ earliest | only_one 
+----------+----------
+        1 |        2
+(1 row)
+
+SELECT only_one('red');
+ERROR:  21000: more than one row returned by a subquery used as an expression
+BEGIN;
+UPDATE stock SET title='green' WHERE id=1;
+SELECT lookup_title(1);
+ lookup_title 
+--------------
+ green
+(1 row)
+
+ROLLBACK;
+SELECT lookup_title(1);
+ lookup_title 
+--------------
+ red
+(1 row)
+
+SET search_path=archive,library,public;
+SELECT lookup_title(1),total_qty('red');
+ lookup_title | total_qty 
+--------------+-----------
+ yellow       |        12
+(1 row)
+
+WITH stock AS (SELECT 1 AS id, 'other' AS title) SELECT title,lookup_title(id) FROM stock;
+ title | lookup_title 
+-------+--------------
+ other | yellow
+(1 row)
+
+CREATE ROLE reader_role;
+GRANT USAGE ON SCHEMA library TO reader_role;
+SET ROLE reader_role;
+SELECT lookup_title(1);
+ERROR:  42501: permission denied for table stock
+RESET ROLE;
+GRANT SELECT ON library.stock TO reader_role;
+SET ROLE reader_role;
+SELECT lookup_title(1),total_qty('red');
+ lookup_title | total_qty 
+--------------+-----------
+ red          |        12
+(1 row)
+
+RESET ROLE;
+REVOKE SELECT ON library.stock FROM reader_role;
+SET ROLE reader_role;
+SELECT lookup_title(1);
+ERROR:  42501: permission denied for table stock
+RESET ROLE;
+DROP FUNCTION library.lookup_title(int);
+DROP FUNCTION library.total_qty(text);
+DROP FUNCTION library.earliest(text);
+DROP FUNCTION library.only_one(text);
+DROP TABLE library.stock,archive.stock;
+DROP SCHEMA library,archive;
+DROP ROLE reader_role;
+RESET search_path;

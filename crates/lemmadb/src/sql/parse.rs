@@ -4077,7 +4077,17 @@ impl Parser<'_> {
         self.expect("as")?;
         let body = self.string_literal()?;
         Ok(Statement::Function(
-            Box::new(super::routines::Routine { name, params, result, pl, immutable, body, trigger, owner: None }),
+            Box::new(super::routines::Routine {
+                name,
+                params,
+                result,
+                pl,
+                immutable,
+                body,
+                trigger,
+                owner: None,
+                reads: false,
+            }),
             replace,
         ))
     }

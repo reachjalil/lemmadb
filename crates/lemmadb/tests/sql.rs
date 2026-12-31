@@ -3598,6 +3598,55 @@ fn scalar_functions_survive_restart_and_reject_statement_bodies() {
 }
 
 #[test]
+fn function_queries_recheck_the_callers_access_and_survive_restart() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(
+        &mut me,
+        "SET check_function_bodies = off;
+         CREATE FUNCTION find_code(int) RETURNS text LANGUAGE sql AS 'SELECT code FROM entries WHERE id=$1';
+         SET check_function_bodies = on;
+         CREATE TABLE entries(id int PRIMARY KEY, code text);
+         INSERT INTO entries VALUES (1,'first');
+         CREATE ROLE lookup_reader;
+         GRANT SELECT ON entries TO lookup_reader",
+    );
+    run(&mut me, "VACUUM");
+    let db = reopened(&db);
+    let mut me = db.connect();
+    run(&mut me, "SET ROLE lookup_reader");
+    let prepared = me.prepare("SELECT find_code($1)", &[Some(Type::Int4)]).unwrap();
+    let execute = |me: &mut Connection| me.execute_and_sync(&prepared, &[Value::Int(1)]);
+    assert_eq!(table(&execute(&mut me).unwrap()), "first");
+    run(&mut db.connect(), "REVOKE SELECT ON entries FROM lookup_reader");
+    assert_eq!(execute(&mut me).err().unwrap().code, "42501");
+    run(&mut db.connect(), "GRANT SELECT(id) ON entries TO lookup_reader");
+    assert_eq!(execute(&mut me).err().unwrap().code, "42501");
+    run(&mut db.connect(), "GRANT SELECT(code) ON entries TO lookup_reader; UPDATE entries SET code='second'");
+    assert_eq!(table(&execute(&mut me).unwrap()), "second");
+}
+
+#[test]
+fn function_queries_reject_writes_calls_and_row_locks() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE amounts(n int); INSERT INTO amounts VALUES(7)");
+    for body in [
+        "SELECT n FROM amounts; DELETE FROM amounts",
+        "SELECT n FROM amounts FOR UPDATE",
+        "SELECT lookup_value() FROM amounts",
+        "SELECT n FROM amounts WHERE random() > 0",
+        "SELECT n FROM amounts, amounts AS other",
+    ] {
+        let sql = format!("CREATE FUNCTION lookup_value() RETURNS int LANGUAGE sql AS '{body}'");
+        assert!(error(&mut me, &sql).starts_with("0A000 "), "{sql}");
+    }
+    run(&mut me, "CREATE FUNCTION lookup_value() RETURNS int LANGUAGE sql AS 'SELECT n FROM amounts'");
+    assert!(error(&mut me, "INSERT INTO amounts VALUES(lookup_value())").starts_with("0A000 "));
+    assert_eq!(rows(&mut me, "SELECT n,lookup_value() FROM amounts"), "7|7");
+}
+
+#[test]
 fn functions_keep_their_signatures_and_trigger_bindings_through_vacuum() {
     let db = fresh();
     let mut me = db.connect();

@@ -1,7 +1,7 @@
-//! Scalar SQL expressions and PL/pgSQL return blocks. Parse every body as a restricted
-//! expression before storing it. The caller evaluates arguments once, even for repeated uses.
+//! SQL expressions, single-table reads and PL/pgSQL return blocks.
+//! Parse each body before storing it and evaluate arguments once, even for repeated uses.
 
-use super::ast::{Expr, Name, Statement};
+use super::ast::{Expr, From, Item, Name, Node, Part, Select, Statement};
 use super::bind::{Binder, Field, Source};
 use super::catalog::{SCHEMA, entry, misfit, number_at, statement, text_at};
 use super::eval::{Exp, is_true};
@@ -15,6 +15,7 @@ use lemmadb_core::lemma_core::Outcome;
 pub struct Routine {
     pub name: Name,
     pub owner: Option<String>,
+    pub reads: bool,
     pub params: Vec<(Option<Name>, Type)>,
     pub result: Type,
     pub trigger: bool,
@@ -51,7 +52,7 @@ impl Program {
 }
 
 pub(super) fn is_function(kind: &str) -> bool {
-    matches!(kind, "function" | "function-signature")
+    matches!(kind, "function" | "function-signature" | "function-read")
 }
 
 pub fn definition(row: &[Value]) -> Result<Routine, Error> {
@@ -66,7 +67,11 @@ pub fn definition(row: &[Value]) -> Result<Routine, Error> {
             if create.schema() == "public"
                 && text_at(row, 1) == format!("{:64}{}", "function:", create.name.text)
                 && text_at(row, 2) == text_at(row, 1) => {}
-        "function-signature" if text_at(row, 1) == create.key() => {
+        kind @ ("function-signature" | "function-read") if text_at(row, 1) == create.key() => {
+            create.reads = kind == "function-read";
+            if create.reads {
+                create.read_query().map_err(|_| bad())?;
+            }
             let owner = text_at(row, 2).strip_prefix(&format!("{:64}", "function-owner:")).ok_or_else(bad)?;
             create.owner = (!owner.is_empty()).then(|| owner.to_owned());
         }
@@ -88,14 +93,130 @@ impl Routine {
     pub(super) fn row(&self) -> Row {
         let owner = format!("{:64}{}", "function-owner:", self.owner.as_deref().unwrap_or_default());
         let sql = Statement::Function(Box::new(self.clone()), false).to_string();
-        entry("function-signature", &self.key(), &owner, 0, Some(sql))
+        let kind = if self.reads { "function-read" } else { "function-signature" };
+        entry(kind, &self.key(), &owner, 0, Some(sql))
     }
 
     pub fn types(&self) -> Vec<Type> {
         self.params.iter().map(|(_, kind)| kind.plain()).collect()
     }
 
+    /// An ordinary SQL function takes the first row. An explicit scalar subquery checks for a second row.
+    fn read_query(&self) -> Result<Box<Select>, Error> {
+        let refused = || Error::unsupported("this SQL function body").at(self.name.at);
+        let mut statements = super::parse::parse(&self.body)?;
+        let Some((_, Statement::Select(mut select))) = statements.pop() else { return Err(refused()) };
+        if !statements.is_empty() || self.pl || self.trigger {
+            return Err(refused());
+        }
+        if select.from.is_empty() {
+            let [Item::Expr(Expr { node: Node::Query(inner), .. }, _)] = select.items.as_slice() else {
+                return Err(refused());
+            };
+            let inner = inner.clone();
+            select.items.clear();
+            if *select != Select::default() {
+                return Err(refused());
+            }
+            select = inner;
+        } else {
+            if !matches!(select.limit.as_ref().map(|expr| &expr.node), None | Some(Node::Int(0..))) || select.with_ties
+            {
+                return Err(refused());
+            }
+            if !matches!(select.limit.as_ref().map(|expr| &expr.node), Some(Node::Int(0))) {
+                select.limit = Some(Expr { at: 0, node: Node::Int(1) });
+            }
+        }
+        if select.locking.is_some()
+            || !select.with.queries.is_empty()
+            || select.from.len() != 1
+            || !matches!(select.from[0].source.from, From::Table(_))
+            || !matches!(&select.items[..], [Item::Expr(..)])
+        {
+            return Err(refused());
+        }
+        let mut valid = true;
+        select.each(&mut |part| {
+            if let Part::Expr(expr) = part {
+                valid &= self.read_expression(expr);
+            }
+        });
+        if !valid {
+            return Err(refused());
+        }
+        Ok(select)
+    }
+
+    fn read_expression(&self, expr: &mut Expr) -> bool {
+        match &expr.node {
+            Node::Param(n) if (1..=self.params.len()).contains(n) => {
+                // The separator cannot appear in a SQL identifier, even quoted.
+                expr.node = Node::Column(None, Name::new(format!("{}{n}", super::schema::SEP), expr.at));
+                true
+            }
+            Node::Param(_)
+            | Node::Query(_)
+            | Node::Exists(_)
+            | Node::ArrayQuery(_)
+            | Node::InQuery(..)
+            | Node::NamedCast(..) => false,
+            Node::Call(call) => {
+                call.over.is_none()
+                    && matches!(
+                        call.name.text.as_str(),
+                        "abs"
+                            | "coalesce"
+                            | "length"
+                            | "upper"
+                            | "lower"
+                            | "greatest"
+                            | "least"
+                            | "nullif"
+                            | "count"
+                            | "sum"
+                            | "avg"
+                            | "max"
+                            | "min"
+                    )
+            }
+            _ => true,
+        }
+    }
+
+    fn compile_read(&self, work: &mut Work) -> Result<Program, Error> {
+        let select = self.read_query()?;
+        let From::Table(name) = &select.from[0].source.from else { unreachable!() };
+        if super::system::system(name).is_some() || work.table(name)?.sorts() != "tables" {
+            return Err(Error::unsupported("a SQL function reading something other than a table"));
+        }
+        let mut columns = Vec::new();
+        for (at, (name, kind)) in self.params.iter().enumerate() {
+            let position = format!("{}{}", super::schema::SEP, at + 1);
+            columns.push(Field::new(position, *kind, Exp::Column(at)));
+            if let Some(name) = name {
+                columns.push(Field::new(name.text.clone(), *kind, Exp::Column(at)));
+            }
+        }
+        let sources = [Source { name: self.name.text.clone(), columns, ..Source::default() }];
+        let mut binder = Binder::new(&sources, work, "a function body");
+        binder.defer_subquery = true;
+        let result = binder.expr(&Expr { at: 0, node: Node::Query(select) })?;
+        let actual = result.kind;
+        let value = binder.assign(result, &self.name.text, self.result, "return expression").map_err(|error| {
+            if error.code != "42804" {
+                return error;
+            }
+            Error::new("42P13", format!("return type mismatch in function declared to return {}", self.result.name()))
+                .detail(format!("Actual return type is {}.", actual.name()))
+        })?;
+        Ok(Program { guard: None, value, on_zero: None })
+    }
+
     pub(super) fn compile(&self, work: &mut Work) -> Result<Program, Error> {
+        if self.reads {
+            return work.apart(|work| self.compile_read(work));
+        }
         let body = super::parse::routine_body(self)?;
         let columns = self
             .params
@@ -196,7 +317,7 @@ impl Work<'_> {
         self.turn.rest_on_all();
         let mut create = create.clone();
         let full = self.for_create(&create.name).map_err(|error| Error { at: None, ..error })?;
-        create.name = stored(&full.text);
+        create.name = Name { at: create.name.at, ..stored(&full.text) };
         create.owner = self.creator();
         self.list();
         let found = self.listed()?.functions.iter().find(|(_, old)| old.key() == create.key()).cloned();
@@ -219,7 +340,12 @@ impl Work<'_> {
         if create.trigger {
             super::parse::trigger_body(&create)?;
         } else {
-            create.compile(self)?;
+            create.reads = !create.pl && super::parse::routine_body(&create).is_err();
+            if create.reads && self.context.setting("check_function_bodies", false)?.as_deref() == Some("off") {
+                create.read_query()?;
+            } else {
+                create.compile(self)?;
+            }
         }
         self.put_function(found.map(|(id, _)| id), &create)?;
         self.tagged("CREATE FUNCTION")

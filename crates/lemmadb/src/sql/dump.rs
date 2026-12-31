@@ -55,6 +55,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut kept = db.store.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut tables = Tables::new();
     let mut functions = Vec::new();
+    let mut reads_tables = false;
     let mut memberships = Vec::new();
     let mut schema_grants = BTreeMap::new();
     let mut links = Vec::new();
@@ -78,6 +79,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
             objects.push(super::enums::definition(id, &row)?.sql());
         } else if super::routines::is_function(text_at(&row, 0)) {
             let function = super::routines::definition(&row)?;
+            reads_tables |= function.reads;
             functions.push(text_at(&row, 4).to_string());
             if let Some(owner) = &function.owner {
                 memberships.push(
@@ -100,7 +102,14 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     objects
         .sort_by(|a, b| b.starts_with("CREATE SCHEMA ").cmp(&a.starts_with("CREATE SCHEMA ")).then_with(|| a.cmp(b)));
     // Keep creation order for DROP SCHEMA dependency messages.
+    // A quoted SQL body resolves its table names at the call, possibly on another search path.
+    if reads_tables {
+        objects.push("SET check_function_bodies = off".into());
+    }
     objects.extend(functions);
+    if reads_tables {
+        objects.push("SET check_function_bodies = on".into());
+    }
     memberships.sort();
     objects.extend(memberships);
     for (schema, grants) in schema_grants {
