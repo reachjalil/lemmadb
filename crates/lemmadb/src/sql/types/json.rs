@@ -626,11 +626,7 @@ impl<'a> Kept<'a> {
         let mut visited = 0;
         while left > 0 {
             if let Some(limits) = limits {
-                visited += 1;
-                if visited == 1024 {
-                    limits.check()?;
-                    visited = 0;
-                }
+                checkpoint(&mut visited, limits)?;
             }
             let Some(node) = self.step() else { return Ok(None) };
             left += match node {
@@ -793,7 +789,12 @@ impl<'a> Kept<'a> {
 
     /// The text that PostgreSQL shows, or the one of `jsonb_pretty`, which has a line for each entry. With all its blanks
     /// that one can get too large, and then this stops.
-    pub fn print(mut self, has_lines: bool) -> String {
+    pub fn print(self, has_lines: bool) -> String {
+        self.print_checked(has_lines, None).expect("printing without a deadline")
+    }
+
+    pub fn print_checked(mut self, has_lines: bool, limits: Option<&Limits>) -> Result<String, Error> {
+        let mut visited = 0;
         let mut out = String::new();
         let line = |out: &mut String, depth: usize| {
             if has_lines {
@@ -804,6 +805,9 @@ impl<'a> Kept<'a> {
         // The arrays and objects that are open: how many keys and values each still has, and the sign at its end
         let mut open: Vec<(usize, char)> = Vec::new();
         while let Some(node) = self.step().filter(|_| !has_lines || out.len() <= LARGEST) {
+            if let Some(limits) = limits {
+                checkpoint(&mut visited, limits)?;
+            }
             let before = open.len();
             match node {
                 Node::Null => out += "null",
@@ -841,7 +845,7 @@ impl<'a> Kept<'a> {
             }
             *left -= 1;
         }
-        out
+        Ok(out)
     }
 }
 
@@ -959,11 +963,23 @@ impl<'a> Part<'a> {
     }
 }
 
+// Checking only between path steps leaves a whole array scan or a cast uninterruptible.
+fn checkpoint(visited: &mut usize, limits: &Limits) -> Result<(), Error> {
+    *visited += 1;
+    if *visited == 1024 {
+        *visited = 0;
+        limits.check()?;
+    }
+    Ok(())
+}
+
 /// How many entries the array has with which a text begins
-pub fn count(text: &str) -> Result<usize, Error> {
+pub fn count(text: &str, limits: &Limits) -> Result<usize, Error> {
+    let mut visited = 0;
     let (mut reader, mut count) = (Reader::new(text, false), 0);
     reader.step()?;
     while !reader.open.is_empty() {
+        checkpoint(&mut visited, limits)?;
         reader.step()?;
         // Behind an entry, and not inside of one
         count += usize::from(reader.open.len() == 1 && matches!(reader.place, Place::Entry));
@@ -982,7 +998,7 @@ fn resolve(step: &Value, text: &str, limits: &Limits) -> Result<Option<i64>, Err
     match place {
         Some(place) if place < 0 => {
             limits.check()?;
-            Ok(place_in(count(text)?, place).map(|index| index as i64))
+            Ok(place_in(count(text, limits)?, place).map(|index| index as i64))
         }
         _ => Ok(place.or(Some(-1))),
     }
@@ -998,7 +1014,9 @@ pub fn find<'a>(text: &'a str, path: &[Value], limits: &Limits) -> Result<Option
     let mut indexes = Vec::new();
     // Whether the path goes on behind the last key, and where the part begins that is being read
     let (mut is_key, mut start) = (false, None);
+    let mut visited = 0;
     loop {
+        checkpoint(&mut visited, limits)?;
         let (place, depth) = (reader.place, reader.open.len());
         let token = reader.step()?;
         if token.is_empty() {

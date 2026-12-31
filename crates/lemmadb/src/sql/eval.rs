@@ -558,6 +558,10 @@ impl Op {
             (Op::Factorial, [Int(n)]) => numeric::factorial(*n, limits)?,
             (Op::Not, [Flag(it)]) => Flag(!it),
             (Op::Compare(how), [a, b]) => Flag(holds(how, compare(a, b))),
+            // A stored jsonb already passed input validation. Its printed form is valid JSON.
+            (Op::Cast(Type::Jsonb, Type::Json | Type::Text, _), [Text(it)]) => {
+                Text(Kept::of(it).print_checked(false, Some(limits))?.into())
+            }
             (Op::Cast(from, to, asked), [it]) => cast(it, from, to, asked, style)?,
             (Op::Moment(kind), [Int(days)]) => {
                 Int(moment(*days, if kind.each() == TIMESTAMP { Zone::default() } else { style.zone }))

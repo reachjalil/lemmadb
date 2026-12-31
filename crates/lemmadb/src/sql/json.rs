@@ -179,18 +179,17 @@ impl Act {
     fn on_whole(self, kind: Type, it: Part, more: &[Value], limits: &Limits) -> Result<Value, Error> {
         Ok(match (self, it) {
             (Act::Sort, _) => Value::Text(it.sort().into()),
-            (Act::Length, Part::Text(text)) if it.sort() == "array" => Value::Int(count(text)? as i64),
+            (Act::Length, Part::Text(text)) if it.sort() == "array" => Value::Int(count(text, limits)? as i64),
             (Act::Length, Part::Kept(mut it)) if it.is_array() => Value::Int(it.enter() as i64),
             (Act::Length, _) if it.sort() == "object" => return Err(wrong("cannot get array length of a non-array")),
             (Act::Length, _) => return Err(wrong("cannot get array length of a scalar")),
             (Act::Strip, Part::Text(text)) => {
                 Value::Text(without_nulls(text, matches!(more, [Value::Flag(true)]))?.into())
             }
-            (Act::Strip, Part::Kept(it)) => {
-                kind.parse(&without_nulls(&it.print(false), matches!(more, [Value::Flag(true)]))?)?
-            }
+            (Act::Strip, Part::Kept(it)) => kind
+                .parse(&without_nulls(&it.print_checked(false, Some(limits))?, matches!(more, [Value::Flag(true)]))?)?,
             (Act::Pretty, Part::Kept(it)) => {
-                let text = it.print(true);
+                let text = it.print_checked(true, Some(limits))?;
                 check_size(text.len())?;
                 Value::Text(text.into())
             }
@@ -443,7 +442,7 @@ fn typed(it: Part, to: Type, style: Style, limits: &Limits) -> Result<Value, Err
         (_, sort, Some(_)) if sort != "string" => {
             return Err(Error::new("22P02", NO_ARRAY).hint("See the value of"));
         }
-        (Part::Kept(it), ..) if to == Type::Json || to == Type::Jsonb => it.print(false),
+        (Part::Kept(it), ..) if to == Type::Json || to == Type::Jsonb => it.print_checked(false, Some(limits))?,
         _ => match it.text()? {
             Value::Text(text) => String::from_utf8_lossy(&text).into_owned(),
             _ => String::new(),
