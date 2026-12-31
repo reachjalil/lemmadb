@@ -201,6 +201,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                     | "range-child"
                     | "reader"
                     | "table-grant"
+                    | "delegated-grant"
                     | "column-grant"
                     | "sequence-grant"
                     | "deferred-key"

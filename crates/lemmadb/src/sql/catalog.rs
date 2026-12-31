@@ -384,7 +384,10 @@ impl Table {
                 deferred = true;
                 continue;
             }
-            if matches!(text_at(row, 0), "reader" | "table-grant" | "column-grant" | "sequence-grant") {
+            if matches!(
+                text_at(row, 0),
+                "reader" | "table-grant" | "delegated-grant" | "column-grant" | "sequence-grant"
+            ) {
                 let grant = super::roles::permission(row)?;
                 if grant.sequence
                     || grant

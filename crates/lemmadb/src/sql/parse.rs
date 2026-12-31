@@ -598,6 +598,7 @@ impl Parser<'_> {
         } else if !grant && self.eat("set option for") {
             options.set = Some(false);
         }
+        let option_only = !grant && self.eat("grant option for");
         let start = self.next;
         let rights = self.table_rights()?;
         if options == MembershipOptions::default() && !rights.is_empty() && self.eat("on") {
@@ -609,8 +610,20 @@ impl Parser<'_> {
             let tables = self.list(Self::table)?;
             self.expect(direction)?;
             let members = self.list(Self::name)?;
-            self.without("with grant option|granted by")?;
-            return Ok(Statement::TableGrant(tables, members, rights, sequence, grant));
+            let action = if grant {
+                GrantAction::Grant { option: self.eat("with grant option") }
+            } else {
+                let cascade = self.eat("cascade");
+                if !cascade {
+                    self.eat("restrict");
+                }
+                GrantAction::Revoke { option_only, cascade }
+            };
+            self.without("granted by")?;
+            return Ok(Statement::TableGrant(tables, members, rights, sequence, action));
+        }
+        if option_only {
+            return Err(self.unexpected());
         }
         self.next = start;
         self.without("grant option for|admin option for|usage on|execute on|create on")?;

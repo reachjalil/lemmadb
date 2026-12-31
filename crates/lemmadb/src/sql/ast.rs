@@ -80,7 +80,7 @@ pub enum Statement {
     CreateRole(Name, bool, bool),
     AlterRole(Name, Option<bool>, Option<bool>),
     DropRoles(Vec<Name>, bool),
-    TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, bool),
+    TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, GrantAction),
     Membership(Vec<Name>, Vec<Name>, MembershipOptions, bool),
     PublicUsage,
     Commit,
@@ -188,7 +188,7 @@ impl Statement {
             Statement::CreateRole(..) => ("CREATE", "role"),
             Statement::AlterRole(..) => ("ALTER", "role"),
             Statement::DropRoles(..) => ("DROP", "role"),
-            Statement::TableGrant(_, _, _, _, false) | Statement::Membership(_, _, _, false) => {
+            Statement::TableGrant(_, _, _, _, GrantAction::Revoke { .. }) | Statement::Membership(_, _, _, false) => {
                 return Some("REVOKE".into());
             }
             Statement::TableGrant(..) | Statement::Membership(..) | Statement::PublicUsage => {
@@ -220,6 +220,12 @@ impl Statement {
         };
         Some(format!("{verb} {}", what.to_uppercase()))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GrantAction {
+    Grant { option: bool },
+    Revoke { option_only: bool, cascade: bool },
 }
 
 /// Omitted options leave an existing grant unchanged.

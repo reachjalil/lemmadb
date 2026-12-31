@@ -113,6 +113,35 @@ fn missing() -> Error {
     Error::new("XX001", "missing sequence")
 }
 
+/// Restore each grant option before the statements that depend on it.
+fn grants(out: &mut dyn Write, table: &Table) -> Result<(), Error> {
+    let mut pending: Vec<_> = table.grants.iter().collect();
+    let mut authority = BTreeSet::new();
+    while !pending.is_empty() {
+        let ready = pending
+            .iter()
+            .position(|grant| {
+                grant.grantor.as_deref().is_none_or(|by| {
+                    authority.contains(&(by, grant.right, None))
+                        || authority.contains(&(by, grant.right, grant.column.as_deref()))
+                })
+            })
+            .ok_or_else(|| Error::unsupported("dumping a grant whose grantor lost the grant option"))?;
+        let grant = pending.remove(ready);
+        if let Some(by) = &grant.grantor {
+            writeln!(out, "SET ROLE {};", Name::new(by, 0))?;
+        }
+        writeln!(out, "{};", grant.sql(Name::known(&table.name)))?;
+        if grant.grantor.is_some() {
+            writeln!(out, "RESET ROLE;")?;
+        }
+        if grant.option {
+            authority.insert((grant.role.as_str(), grant.right, grant.column.as_deref()));
+        }
+    }
+    Ok(())
+}
+
 fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
     for row in table.entries() {
         if matches!(
@@ -121,6 +150,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
                 | "domain-column"
                 | "reader"
                 | "table-grant"
+                | "delegated-grant"
                 | "column-grant"
                 | "sequence-grant"
                 | "deferred-key"
@@ -339,10 +369,7 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     counters(out, &db, &all)?;
     views(out, &tables)?;
     for table in tables.values() {
-        for permission in &table.grants {
-            let grant = permission.sql(Name::known(&table.name));
-            writeln!(out, "{grant};")?;
-        }
+        grants(out, table)?;
         for (trigger, enabled) in &table.triggers {
             writeln!(out, "{};", trigger.sql(&table.name))?;
             if !enabled {

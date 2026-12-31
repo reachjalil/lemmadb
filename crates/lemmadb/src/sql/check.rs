@@ -113,9 +113,11 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             }
             continue;
         }
-        if matches!(text_at(row, 0), "reader" | "table-grant" | "column-grant" | "sequence-grant") {
+        if matches!(text_at(row, 0), "reader" | "table-grant" | "delegated-grant" | "column-grant" | "sequence-grant") {
             let grant = super::roles::permission(row)?;
-            if grant.role != "public" && super::roles::find(db, xid, &grant.role).is_none() {
+            if (grant.role != "public" && super::roles::find(db, xid, &grant.role).is_none())
+                || grant.grantor.as_ref().is_some_and(|role| super::roles::find(db, xid, role).is_none())
+            {
                 return Err(misfit("a table grant has no role"));
             }
             continue;
@@ -210,6 +212,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
                 | "range-child"
                 | "reader"
                 | "table-grant"
+                | "delegated-grant"
                 | "column-grant"
                 | "sequence-grant"
                 | "deferred-key"

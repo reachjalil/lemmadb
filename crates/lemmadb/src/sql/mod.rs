@@ -575,7 +575,9 @@ impl Connection {
             self.start();
         }
         if let Some(what) = statement.definition() {
-            if self.settings.selected_role().is_some() && !matches!(statement, Statement::Truncate(..)) {
+            if self.settings.selected_role().is_some()
+                && !matches!(statement, Statement::Truncate(..) | Statement::TableGrant(..))
+            {
                 if let Statement::CreateTable(create) = statement {
                     return Err(Error::new("42501", "permission denied for schema public").at(create.name.at));
                 }

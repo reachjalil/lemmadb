@@ -124,8 +124,15 @@ impl Display for Statement {
                 Ok(())
             }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
-            Statement::TableGrant(tables, roles, rights, sequence, grant) => {
-                let (verb, to) = if *grant { ("GRANT", "TO") } else { ("REVOKE", "FROM") };
+            Statement::TableGrant(tables, roles, rights, sequence, action) => {
+                let (verb, to, suffix) = match action {
+                    GrantAction::Grant { option } => ("GRANT", "TO", when(*option, " WITH GRANT OPTION")),
+                    GrantAction::Revoke { option_only, cascade } => (
+                        if *option_only { "REVOKE GRANT OPTION FOR" } else { "REVOKE" },
+                        "FROM",
+                        when(*cascade, " CASCADE"),
+                    ),
+                };
                 let kind = if *sequence { "SEQUENCE" } else { "TABLE" };
                 let rights = rights
                     .iter()
@@ -134,7 +141,7 @@ impl Display for Statement {
                         None => item.right.to_string(),
                     })
                     .collect::<Vec<_>>();
-                write!(out, "{verb} {} ON {kind} {} {to} {}", rights.join(", "), list(tables), list(roles))
+                write!(out, "{verb} {} ON {kind} {} {to} {}{suffix}", rights.join(", "), list(tables), list(roles))
             }
             Statement::Membership(roles, members, options, grant) => {
                 if *grant {

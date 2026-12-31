@@ -1,5 +1,7 @@
 //! Database-local roles and relation privileges. Server authentication stays with the login.
-use super::ast::{COLUMN_RIGHTS, MembershipOptions, Name, Privilege, SEQUENCE_RIGHTS, Statement, TABLE_RIGHTS};
+use super::ast::{
+    COLUMN_RIGHTS, GrantAction, MembershipOptions, Name, Privilege, SEQUENCE_RIGHTS, Statement, TABLE_RIGHTS,
+};
 use super::catalog::{SCHEMA, Table, entry, misfit, row_named, statement, text_at};
 use super::run::{Row, Work};
 use crate::{Answer, Error, Value};
@@ -48,6 +50,8 @@ pub struct Permission {
     pub right: &'static str,
     pub column: Option<String>,
     pub sequence: bool,
+    pub grantor: Option<String>,
+    pub option: bool,
 }
 
 impl Permission {
@@ -58,7 +62,13 @@ impl Permission {
 
     pub fn sql(&self, table: Name) -> Statement {
         let right = Privilege { right: self.right, column: self.column.as_ref().map(|col| Name::new(col, 0)) };
-        Statement::TableGrant(vec![table], vec![Name::new(&self.role, 0)], vec![right], self.sequence, true)
+        Statement::TableGrant(
+            vec![table],
+            vec![Name::new(&self.role, 0)],
+            vec![right],
+            self.sequence,
+            GrantAction::Grant { option: self.option },
+        )
     }
 
     pub fn row(&self, table: &str) -> Row {
@@ -75,12 +85,18 @@ impl Permission {
             }
             None => format!("{prefix:64}{}:{table}{}", table.len(), self.role),
         };
+        let (tag, key) = if self.option || self.grantor.is_some() {
+            let by = self.grantor.as_deref().unwrap_or_default();
+            ("delegated-grant", format!("{:64}{}:{by}{key}", "delegate:", by.len()))
+        } else {
+            (tag, key)
+        };
         entry(tag, &key, table, 0, Some(self.sql(Name::new(table, 0)).to_string()))
     }
 }
 
 pub fn permission(row: &[Value]) -> Result<Permission, Error> {
-    if let Some(Statement::TableGrant(tables, roles, rights, sequence, true)) = statement(row)?
+    if let Some(Statement::TableGrant(tables, roles, rights, sequence, GrantAction::Grant { option })) = statement(row)?
         && let ([table], [role], [item]) = (&tables[..], &roles[..], &rights[..])
         && if sequence {
             SEQUENCE_RIGHTS.contains(&item.right) && item.column.is_none()
@@ -89,7 +105,17 @@ pub fn permission(row: &[Value]) -> Result<Permission, Error> {
         }
         && (item.column.is_none() || COLUMN_RIGHTS.contains(&item.right))
     {
+        let grantor = if text_at(row, 0) == "delegated-grant" {
+            let bad = || misfit("invalid grantor");
+            let (width, rest) = text_at(row, 1).get(64..).and_then(|s| s.split_once(':')).ok_or_else(bad)?;
+            let name = rest.get(..width.parse::<usize>().map_err(|_| bad())?).ok_or_else(bad)?;
+            (!name.is_empty()).then(|| name.to_string())
+        } else {
+            None
+        };
         let grant = Permission {
+            grantor,
+            option,
             role: role.text.clone(),
             right: item.right,
             column: item.column.as_ref().map(|c| c.text.clone()),
@@ -225,9 +251,11 @@ impl Work<'_> {
                         self.drop_entry(entry_id)?;
                     }
                 }
-                if matches!(text_at(&row, 0), "reader" | "table-grant" | "column-grant" | "sequence-grant")
-                    && let grant = permission(&row)?
-                    && grant.role == *role
+                if matches!(
+                    text_at(&row, 0),
+                    "reader" | "table-grant" | "delegated-grant" | "column-grant" | "sequence-grant"
+                ) && let grant = permission(&row)?
+                    && (grant.role == *role || grant.grantor.as_ref() == Some(role))
                 {
                     let msg = format!("role \"{role}\" cannot be dropped because some objects depend on it");
                     let relation = text_at(&row, 2);
@@ -326,7 +354,7 @@ impl Work<'_> {
         roles: &[Name],
         rights: &[Privilege],
         sequence: bool,
-        grant: bool,
+        action: GrantAction,
     ) -> Result<Answer, Error> {
         self.guard_objects()?;
         for role in roles {
@@ -346,21 +374,22 @@ impl Work<'_> {
                 return Err(super::sequence::not_sequence(&name.text));
             }
             let table = Arc::make_mut(&mut table);
+            let before = table.grants.clone();
             for item in rights {
                 // GRANT ALL ON a_sequence may omit the SEQUENCE keyword.
                 if item.right == "ALL" {
                     let all: &[&str] = if table.sequence.is_some() { &SEQUENCE_RIGHTS } else { &TABLE_RIGHTS };
                     for right in all {
-                        table.change_permission(&Privilege { right, column: None }, roles, grant)?;
+                        self.change_permission(table, &before, &Privilege { right, column: None }, roles, action)?;
                     }
                 } else {
-                    table.change_permission(item, roles, grant)?;
+                    self.change_permission(table, &before, item, roles, action)?;
                 }
             }
             table.grants.sort();
             self.write_definition(entries, table)?;
         }
-        self.tagged(if grant { "GRANT" } else { "REVOKE" })
+        self.tagged(if matches!(action, GrantAction::Grant { .. }) { "GRANT" } else { "REVOKE" })
     }
 
     pub fn allows(&self, who: &str, table: &Table, wanted: impl Fn(&Permission) -> bool) -> Result<bool, Error> {
@@ -438,7 +467,7 @@ impl Work<'_> {
 }
 
 impl Table {
-    fn change_permission(&mut self, item: &Privilege, roles: &[Name], grant: bool) -> Result<(), Error> {
+    fn validate_privilege(&self, item: &Privilege) -> Result<(), Error> {
         let right = item.right;
         let sequence = self.sequence.is_some();
         let column = item.column.as_ref().map(|name| name.text.clone());
@@ -459,18 +488,146 @@ impl Table {
                 ));
             }
         }
-        for role in roles {
-            let permission = Permission { role: role.text.clone(), right, column: column.clone(), sequence };
-            if grant {
-                if !self.grants.contains(&permission) {
-                    self.grants.push(permission);
-                }
-            } else {
-                // Revoking a whole-table privilege also removes its column grants.
-                self.grants.retain(|other| {
-                    other.role != role.text || other.right != right || column.is_some() && other.column != column
-                });
+        Ok(())
+    }
+
+    /// A revoke follows the edges that lost their last source of grant authority.
+    fn revoke(&mut self, target: &Permission, only: bool, cascade: bool) -> Result<(), Error> {
+        let mut lost = Vec::new();
+        self.grants.retain_mut(|g| {
+            if g.grantor != target.grantor
+                || g.role != target.role
+                || g.right != target.right
+                || target.column.is_some() && g.column != target.column
+            {
+                return true;
             }
+            if g.option {
+                lost.push((g.role.clone(), g.column.clone()));
+            }
+            g.option = false;
+            only
+        });
+        while let Some((who, column)) = lost.pop() {
+            if self.grants.iter().any(|g| g.role == who && g.option && g.right == target.right && g.column == column) {
+                continue;
+            }
+            let dependent =
+                |g: &Permission| g.grantor.as_ref() == Some(&who) && g.right == target.right && g.column == column;
+            if !cascade && self.grants.iter().any(dependent) {
+                return Err(Error::new("2BP01", "dependent privileges exist").hint("Use CASCADE to revoke them too."));
+            }
+            self.grants.retain(|g| {
+                if !dependent(g) {
+                    return true;
+                }
+                if g.option {
+                    lost.push((g.role.clone(), g.column.clone()));
+                }
+                false
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Work<'_> {
+    fn change_permission(
+        &mut self,
+        table: &mut Table,
+        before: &[Permission],
+        item: &Privilege,
+        roles: &[Name],
+        action: GrantAction,
+    ) -> Result<(), Error> {
+        table.validate_privilege(item)?;
+        let column = item.column.as_ref().map(|name| name.text.clone());
+        let right = item.right;
+        let option = matches!(action, GrantAction::Grant { option: true });
+        let caller = self.context.settings.borrow().selected_role().map(str::to_owned);
+        let grantor = if let Some(who) = caller {
+            let links = memberships(self.turn.view(), self.transaction.xid)?;
+            let groups = reachable(links.iter().map(|(_, link)| link), &who, "USAGE");
+            let mut available = before.iter().filter(|g| {
+                (g.applies_to(&who) || groups.contains(g.role.as_str())) && (g.column.is_none() || g.column == column)
+            });
+            let best = available
+                .clone()
+                .filter(|g| g.option && g.right == right)
+                .min_by_key(|g| (g.role != who, g.column != column));
+            let Some(by) = best else {
+                let object = match &column {
+                    Some(c) => format!(r#"column "{c}" of relation "{}""#, table.name),
+                    None => format!("{} {}", if table.sequence.is_some() { "sequence" } else { "table" }, table.name),
+                };
+                if available.next().is_none() {
+                    return Err(Error::new("42501", format!("permission denied for {object}")));
+                }
+                let (code, verb) = if matches!(action, GrantAction::Grant { .. }) {
+                    ("01007", "granted")
+                } else {
+                    ("01006", "revoked")
+                };
+                self.notices.push(Error::new(code, format!("no privileges were {verb} for {object}")));
+                return Ok(());
+            };
+            if option && by.column != column {
+                return Err(circular());
+            }
+            Some(by.role.clone())
+        } else {
+            None
+        };
+        for role in roles {
+            let next = Permission {
+                grantor: grantor.clone(),
+                role: role.text.clone(),
+                right,
+                column: column.clone(),
+                sequence: table.sequence.is_some(),
+                option,
+            };
+            match action {
+                GrantAction::Grant { .. } => table.grant(next)?,
+                GrantAction::Revoke { option_only, cascade } => table.revoke(&next, option_only, cascade)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn circular() -> Error {
+    Error::new("0LP01", "grant options cannot be granted back to your own grantor")
+}
+
+impl Table {
+    fn grant(&mut self, next: Permission) -> Result<(), Error> {
+        if next.option {
+            if next.role == "public" {
+                return Err(Error::new("0LP01", "grant options can only be granted to roles"));
+            }
+            let mut seen = HashSet::new();
+            let mut todo: Vec<_> = next.grantor.iter().collect();
+            while let Some(who) = todo.pop() {
+                if who == &next.role {
+                    return Err(circular());
+                }
+                if seen.insert(who) {
+                    todo.extend(
+                        self.grants
+                            .iter()
+                            .filter(|g| g.role == *who && g.right == next.right && g.column == next.column && g.option)
+                            .filter_map(|g| g.grantor.as_ref()),
+                    );
+                }
+            }
+        }
+        if let Some(existing) = self.grants.iter_mut().find(|g| {
+            g.role == next.role && g.grantor == next.grantor && g.right == next.right && g.column == next.column
+        }) {
+            existing.option |= next.option;
+        } else {
+            self.grants.push(next);
         }
         Ok(())
     }

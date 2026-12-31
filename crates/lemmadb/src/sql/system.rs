@@ -1501,6 +1501,7 @@ impl Work<'_> {
             return Err(Error::new("42704", format!("role \"{who}\" does not exist")));
         }
         let mut requested = Vec::new();
+        let mut delegable = Vec::new();
         let object = match words[at] {
             Some(name) if *kind == Type::Regnamespace => self.number_of(&quoted_name(name), *kind)?,
             Some(name) => self.number_of(name, *kind)?,
@@ -1513,6 +1514,8 @@ impl Work<'_> {
                 .or_else(|| (*kind == Type::Regrole).then(|| plain.strip_suffix(" WITH ADMIN OPTION")).flatten());
             if option.is_none() {
                 requested.push(plain.clone());
+            } else if let Some(name) = option {
+                delegable.push(name.to_string());
             }
             let plain = option.unwrap_or(&plain);
             if !rights.split(' ').any(|right| right == plain) {
@@ -1558,7 +1561,8 @@ impl Work<'_> {
             if part.what == What::Sequence && !grant.sequence {
                 return false;
             }
-            requested.iter().any(|right| right == grant.right)
+            (requested.iter().any(|right| right == grant.right)
+                || grant.option && delegable.iter().any(|right| right == grant.right))
                 && (grant.column.is_none()
                     || *function == "has_any_column_privilege"
                     || column.is_some_and(|i| grant.column.as_ref() == Some(&it.table.columns[i].name.text)))
