@@ -768,8 +768,8 @@ impl Work<'_> {
                 shown.push(format!("function {}({args})", self.described(&function.name.text)));
                 types.push(id);
             }
-            if text_at(&row, 0) == "enum" {
-                let (name, _) = super::enums::definition(&row)?;
+            if matches!(text_at(&row, 0), "enum" | "ordered-enum") {
+                let name = super::enums::definition(id, &row)?.name;
                 shown.push(format!("type {}", self.described(&name.text)));
                 types.push(id);
             }

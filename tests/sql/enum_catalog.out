@@ -1,0 +1,128 @@
+-- Drivers find enum labels and their order through the type and namespace catalogs.
+CREATE TYPE phase AS ENUM ('waiting','running','done');
+CREATE TYPE "Signal Light" AS ENUM ('red','green');
+SELECT n.nspname, t.typname, e.enumlabel, e.enumsortorder
+FROM pg_catalog.pg_enum e JOIN pg_catalog.pg_type t ON e.enumtypid=t.oid
+JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace
+WHERE t.typtype='e' AND n.nspname='public' ORDER BY t.typname COLLATE "C", e.enumsortorder;
+ nspname |   typname    | enumlabel | enumsortorder 
+---------+--------------+-----------+---------------
+ public  | Signal Light | red       |             1
+ public  | Signal Light | green     |             2
+ public  | phase        | waiting   |             1
+ public  | phase        | running   |             2
+ public  | phase        | done      |             3
+(5 rows)
+
+SELECT t.typname, t.typlen, t.typbyval, t.typtype, t.typcategory, t.typinput, t.typoutput, p.proname, t.typsend,
+       t.typalign, t.typstorage, t.typelem::regtype, t.typarray::regtype, pg_type_is_visible(t.oid)
+FROM pg_type t JOIN pg_proc p ON t.typreceive=p.oid WHERE t.typname IN ('phase', '_phase') ORDER BY t.typname;
+ typname | typlen | typbyval | typtype | typcategory | typinput | typoutput |  proname   |  typsend   | typalign | typstorage | typelem | typarray | pg_type_is_visible 
+---------+--------+----------+---------+-------------+----------+-----------+------------+------------+----------+------------+---------+----------+--------------------
+ _phase  |     -1 | f        | b       | A           | array_in | array_out | array_recv | array_send | i        | x          | phase   | -        | t
+ phase   |      4 | t        | e       | E           | enum_in  | enum_out  | enum_recv  | enum_send  | i        | p          | -       | phase[]  | t
+(2 rows)
+
+SELECT pg_typeof(NULL::phase)::oid='phase'::regtype::oid, pg_typeof(enum_range(NULL::phase))::oid='phase[]'::regtype::oid,
+       to_regtype('public.phase'), to_regtype('"_Signal Light"'), '"Signal Light"[]'::regtype;
+ ?column? | ?column? | to_regtype |    to_regtype    |     regtype      
+----------+----------+------------+------------------+------------------
+ t        | t        | phase      | "Signal Light"[] | "Signal Light"[]
+(1 row)
+
+SELECT format_type(t.oid,NULL), format_type(a.oid,-1) FROM pg_type t JOIN pg_type a ON t.typarray=a.oid
+WHERE a.typelem=t.oid AND t.typtype='e' ORDER BY 1;
+  format_type   |   format_type    
+----------------+------------------
+ "Signal Light" | "Signal Light"[]
+ phase          | phase[]
+(2 rows)
+
+SELECT count(*), count(DISTINCT oid), count(DISTINCT enumtypid) FROM pg_enum;
+ count | count | count 
+-------+-------+-------
+     5 |     5 |     2
+(1 row)
+
+-- Adding between two labels or renaming a label keeps the old identifiers.
+CREATE TABLE saved AS SELECT oid, enumlabel FROM pg_enum WHERE enumtypid='phase'::regtype;
+BEGIN;
+ALTER TYPE phase ADD VALUE 'ready' AFTER 'waiting';
+SELECT enumlabel, enumsortorder FROM pg_enum WHERE enumtypid='phase'::regtype ORDER BY enumsortorder;
+ enumlabel | enumsortorder 
+-----------+---------------
+ waiting   |             1
+ ready     |           1.5
+ running   |             2
+ done      |             3
+(4 rows)
+
+ROLLBACK;
+ALTER TYPE phase ADD VALUE 'ready' BEFORE 'running';
+ALTER TYPE phase ADD VALUE 'new' BEFORE 'waiting';
+ALTER TYPE phase RENAME VALUE 'done' TO 'finished';
+ALTER TYPE phase ADD VALUE 'closed';
+SELECT e.enumlabel, e.enumsortorder, s.enumlabel AS original FROM pg_enum e LEFT JOIN saved s ON e.oid=s.oid
+WHERE enumtypid='phase'::regtype ORDER BY e.enumsortorder;
+ enumlabel | enumsortorder | original 
+-----------+---------------+----------
+ new       |             0 | 
+ waiting   |             1 | waiting
+ ready     |           1.5 | 
+ running   |             2 | running
+ finished  |             3 | done
+ closed    |             4 | 
+(6 rows)
+
+SET search_path=pg_catalog;
+SELECT to_regtype('phase'), to_regtype('public.phase'), pg_type_is_visible(oid), format_type(oid,NULL)
+FROM pg_type WHERE typname='phase';
+ to_regtype |  to_regtype  | pg_type_is_visible | format_type  
+------------+--------------+--------------------+--------------
+            | public.phase | f                  | public.phase
+(1 row)
+
+RESET search_path;
+DROP TABLE saved;
+DROP TYPE phase;
+SELECT to_regtype('phase'), count(*) FROM pg_enum;
+ to_regtype | count 
+------------+-------
+            |     2
+(1 row)
+
+DROP TYPE "Signal Light";
+SELECT count(*) FROM pg_type WHERE typtype='e';
+ count 
+-------
+     0
+(1 row)
+
+-- An empty enum still has a type and an array, even when a new type takes the array's name.
+CREATE TYPE stage AS ENUM ();
+CREATE TYPE _stage AS ENUM ('x');
+SELECT t.typname, a.typname, count(e.oid) FROM pg_type t JOIN pg_type a ON a.oid=t.typarray
+LEFT JOIN pg_enum e ON e.enumtypid=t.oid WHERE t.typtype='e' GROUP BY t.typname, a.typname ORDER BY 1;
+ typname |  typname  | count 
+---------+-----------+-------
+ _stage  | __stage_1 |     1
+ stage   | __stage   |     0
+(2 rows)
+
+SELECT d.objid::regtype, d.refclassid::regclass, d.deptype FROM pg_depend d
+WHERE classid='pg_type'::regclass AND objid IN ('stage'::regtype, 'stage[]'::regtype) ORDER BY 3;
+  objid  |  refclassid  | deptype 
+---------+--------------+---------
+ stage[] | pg_type      | i
+ stage   | pg_namespace | n
+(2 rows)
+
+ALTER TYPE stage ADD VALUE 'first';
+SELECT enumtypid::regtype, enumlabel, enumsortorder FROM pg_enum WHERE enumtypid='stage'::regtype;
+ enumtypid | enumlabel | enumsortorder 
+-----------+-----------+---------------
+ stage     | first     |             1
+(1 row)
+
+DROP TYPE _stage;
+DROP TYPE stage;

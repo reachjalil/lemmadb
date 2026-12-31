@@ -3,7 +3,7 @@
 
 use super::ast::{EnumAction, Name, Statement};
 use super::catalog::{SCHEMA, entry, misfit, row_named, statement, text_at};
-use super::run::{Work, failure, size_in_log};
+use super::run::{Row, Work, failure, size_in_log};
 use super::types::Type;
 use crate::{Answer, Error, Value};
 use lemmadb_core::lemma_core::Outcome;
@@ -15,9 +15,11 @@ pub fn key(name: &str) -> String {
 }
 
 pub struct Labels {
-    id: u64,
+    pub id: u64,
     pub name: Name,
     pub labels: Vec<String>,
+    /// Creation index and sort position, both of which survive a rename.
+    pub order: Vec<(usize, f32)>,
 }
 
 fn validate(labels: &[String]) -> Result<(), Error> {
@@ -34,20 +36,80 @@ fn validate(labels: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn definition(row: &[Value]) -> Result<(Name, Vec<String>), Error> {
+fn positions(row: &[Value], count: usize) -> Option<Vec<(usize, f32)>> {
+    if text_at(row, 0) == "enum" {
+        return Some((0..count).map(|i| (i, (i + 1) as f32)).collect());
+    }
+    let (_, order) = text_at(row, 4).strip_suffix("*/")?.rsplit_once(" /*")?;
+    let read = |item: &str| {
+        let (index, value) = item.split_once(':')?;
+        Some((index.parse().ok()?, value.parse::<f32>().ok()?))
+    };
+    let order: Vec<_> = order.split(' ').map(read).collect::<Option<_>>()?;
+    let mut seen = HashSet::new();
+    (order.len() == count
+        && order.iter().all(|&(i, value)| i < count && seen.insert(i) && value.is_finite())
+        && order.windows(2).all(|pair| pair[0].1 < pair[1].1))
+    .then_some(order)
+}
+
+pub(super) fn definition(id: u64, row: &[Value]) -> Result<Labels, Error> {
     if let Some(Statement::Enum(name, EnumAction::Create(labels))) = statement(row)?
-        && text_at(row, 0) == "enum"
+        && matches!(row[3], Value::Int(0))
         && text_at(row, 1) == key(&name.text)
         && text_at(row, 2) == text_at(row, 1)
         && validate(&labels).is_ok()
-        && Statement::Enum(name.clone(), EnumAction::Create(labels.clone())).to_string() == text_at(row, 4)
+        && let Some(order) = positions(row, labels.len())
     {
-        return Ok((name, labels));
+        let found = Labels { id, name, labels, order };
+        let expected = found.row();
+        if text_at(row, 0) == text_at(&expected, 0) && text_at(row, 4) == text_at(&expected, 4) {
+            return Ok(found);
+        }
     }
     Err(misfit("invalid enum definition"))
 }
 
 impl Labels {
+    pub(super) fn sql(&self) -> String {
+        Statement::Enum(self.name.clone(), EnumAction::Create(self.labels.clone())).to_string()
+    }
+
+    fn row(&self) -> Row {
+        let key = key(&self.name.text);
+        let mut sql = self.sql();
+        if self.order.iter().enumerate().all(|(at, &(i, value))| i == at && value == (at + 1) as f32) {
+            return entry("enum", &key, &key, 0, Some(sql));
+        }
+        // CREATE alone loses fractional positions. Older readers must refuse this kind of entry.
+        let order: Vec<_> = self.order.iter().map(|(i, value)| format!("{i}:{value}")).collect();
+        sql.push_str(&format!(" /*{}*/", order.join(" ")));
+        entry("ordered-enum", &key, &key, 0, Some(sql))
+    }
+
+    fn insert(&mut self, at: usize, label: String) -> Result<(), Error> {
+        let count = self.order.len();
+        let next = |order: &[(usize, f32)]| match at {
+            0 => Some(order.first().map_or(1.0, |(_, value)| value - 1.0)),
+            _ if at == count => Some(order[at - 1].1 + 1.0),
+            _ => {
+                let (left, right) = (order[at - 1].1, order[at].1);
+                let middle = (left + right) / 2.0;
+                (left < middle && middle < right).then_some(middle)
+            }
+        };
+        // PostgreSQL renumbers when there is no representable real between adjacent labels.
+        if next(&self.order).is_none() {
+            for (i, (_, value)) in self.order.iter_mut().enumerate() {
+                *value = (i + 1) as f32;
+            }
+        }
+        let value = next(&self.order).ok_or_else(|| Error::unsupported("more enum positions"))?;
+        self.order.insert(at, (count, value));
+        self.labels.insert(at, label);
+        Ok(())
+    }
+
     pub fn value(&self, label: &str, work: &Work) -> Result<Value, Error> {
         let Some(rank) = self.labels.iter().position(|item| item == label) else {
             return Err(Error::new("22P02", format!("invalid input value for enum {}: \"{label}\"", self.name)));
@@ -86,8 +148,7 @@ impl Work<'_> {
             .view()
             .get(self.transaction.xid, SCHEMA, id)
             .ok_or_else(|| Error::new("42704", "enum type no longer exists"))?;
-        let (name, labels) = definition(&row)?;
-        Ok(Labels { id, name, labels })
+        definition(id, &row)
     }
 
     pub fn change_enum(&mut self, name: &Name, action: &EnumAction) -> Result<Answer, Error> {
@@ -99,10 +160,6 @@ impl Work<'_> {
         self.settle(false)?;
         self.turn.rest_on_all();
         let found = row_named(self.turn.view(), xid, &key);
-        let make = |labels| {
-            let sql = Statement::Enum(name.clone(), EnumAction::Create(labels)).to_string();
-            entry("enum", &key, &key, 0, Some(sql))
-        };
         if let EnumAction::Create(labels) = action {
             if found.is_some()
                 || Type::named(&name.text).is_some()
@@ -111,22 +168,24 @@ impl Work<'_> {
                 return Err(Error::new("42710", format!("type \"{}\" already exists", name.text)));
             }
             validate(labels)?;
-            let row = make(labels.clone());
-            definition(&row)?;
+            let sql = Statement::Enum(name.clone(), EnumAction::Create(labels.clone())).to_string();
+            let row = entry("enum", &key, &key, 0, Some(sql));
+            definition(0, &row)?;
             self.add_entry(row)?;
             if let Some((id, _)) = row_named(self.turn.view(), xid, &key) {
                 self.transaction.new_enums.insert(id);
             }
             return self.tagged("CREATE TYPE");
         }
-        let Some((id, row)) = found.filter(|(_, row)| text_at(row, 0) == "enum") else {
+        let Some((id, row)) = found.filter(|(_, row)| matches!(text_at(row, 0), "enum" | "ordered-enum")) else {
             if matches!(action, EnumAction::Drop(true)) {
                 self.notices.push(Error::new("00000", format!("type \"{}\" does not exist, skipping", name.text)));
                 return self.tagged("DROP TYPE");
             }
             return Err(Error::new("42704", format!("type \"{}\" does not exist", name.text)));
         };
-        let (_, mut labels) = definition(&row)?;
+        let mut found = definition(id, &row)?;
+        let labels = &found.labels;
         let position = |label: &str| {
             labels
                 .iter()
@@ -143,22 +202,23 @@ impl Work<'_> {
                     None => labels.len(),
                     Some((before, other)) => position(other)? + usize::from(!before),
                 };
-                labels.insert(at, label.clone());
+                found.insert(at, label.clone())?;
                 if !self.transaction.new_enums.contains(&id) {
                     self.transaction.new_labels.insert((id, label.clone()));
                 }
             }
             EnumAction::Rename(old, new) => {
                 let at = position(old)?;
-                labels[at] = new.clone();
+                found.labels[at] = new.clone();
                 if self.transaction.new_labels.remove(&(id, old.clone())) {
                     self.transaction.new_labels.insert((id, new.clone()));
                 }
             }
             EnumAction::Create(_) => unreachable!(),
         }
-        validate(&labels)?;
-        let row = make(labels);
+        validate(&found.labels)?;
+        let row = found.row();
+        definition(id, &row)?;
         let size = size_in_log(&row);
         match self.turn.update(xid, SCHEMA, id, row) {
             Outcome::Done => self.wrote_definition(size)?,

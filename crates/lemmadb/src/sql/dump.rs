@@ -56,7 +56,7 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut tables = Tables::new();
     let mut memberships = Vec::new();
     let mut links = Vec::new();
-    for (_, row) in rows {
+    for (id, row) in rows {
         if matches!(text_at(&row, 0), "schema-usage" | "schema-create" | "schema-owner") {
             let schema = Name::new(&text_at(&row, 2)[64..], 0);
             let role = Name::new(text_at(&row, 4), 0);
@@ -73,6 +73,8 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
             memberships.push(format!("ALTER ROLE {} PASSWORD NULL", Name::new(role, 0)));
         } else if matches!(text_at(&row, 0), "membership" | "admin-membership") {
             links.push((super::roles::membership(&row)?, text_at(&row, 4).to_owned()));
+        } else if text_at(&row, 0) == "ordered-enum" {
+            objects.push(super::enums::definition(id, &row)?.sql());
         } else if matches!(
             text_at(&row, 0),
             "enum" | "function" | "domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"

@@ -98,7 +98,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
     let rows = db.scan(xid, SCHEMA).unwrap_or_default();
     // Nothing else can have the name of the catalog, or the number of one of its two tables.
     let (mut names, mut numbers) = (HashSet::from([SCHEMA_NAME]), HashSet::from([SCHEMA, COUNTERS]));
-    for (_, row) in &rows {
+    for (id, row) in &rows {
         let name = text_at(row, 1);
         if !has_right_kinds(row) || !names.insert(name) {
             return Err(misfit(&format!("\"{name}\" is there twice, or its row has the wrong kinds of values")));
@@ -179,8 +179,8 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::routines::definition(row)?;
             continue;
         }
-        if text_at(row, 0) == "enum" {
-            super::enums::definition(row)?;
+        if matches!(text_at(row, 0), "enum" | "ordered-enum") {
+            super::enums::definition(*id, row)?;
             continue;
         }
         if !matches!(
@@ -209,6 +209,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 matches!(
                     text_at(row, 0),
                     "enum"
+                        | "ordered-enum"
                         | "function"
                         | "domain"
                         | "role"

@@ -581,6 +581,10 @@ pg_proc 1255
 | 2962 uuid_send 0 i 1 17 2950 uuid_send
 | 3120 void_recv 0 i 1 2278 2281 void_recv
 | 3121 void_send 0 i 1 17 2278 void_send
+| 3506 enum_in 0 s 2 3500 2275,26 enum_in
+| 3507 enum_out 0 s 1 2275 3500 enum_out
+| 3532 enum_recv 0 s 2 3500 2281,26 enum_recv
+| 3533 enum_send 0 s 1 17 3500 enum_send
 | 3803 jsonb_send 0 i 1 17 3802 jsonb_send
 | 3804 jsonb_out 0 i 1 2275 3802 jsonb_out
 | 3805 jsonb_recv 0 i 1 3802 2281 jsonb_recv

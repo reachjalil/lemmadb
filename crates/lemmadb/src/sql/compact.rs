@@ -171,6 +171,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         matches!(
             text_at(row, 0),
             "enum"
+                | "ordered-enum"
                 | "function"
                 | "domain"
                 | "role"

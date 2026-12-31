@@ -23,7 +23,7 @@ use crate::databases::ALWAYS;
 use crate::{Column, Error, Value};
 use lemmadb_core::lemma_exec::Pred;
 use lemmadb_core::lemma_row::copy_value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::{Arc, LazyLock};
 
@@ -400,9 +400,86 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
     SYSTEMS.0.iter().map(listed).collect()
 });
 
+#[derive(Clone)]
+struct EnumType {
+    kind: Type,
+    name: String,
+    array: String,
+    labels: Vec<(u32, String, f32)>,
+}
+
+impl EnumType {
+    fn rows(&self, system: &System) -> [Row; 2] {
+        let (oid, array) = (self.kind.oid(), self.kind.array().oid());
+        let procedure = |id| named_number(id, PROCEDURES.get(&id).unwrap_or(&"-"));
+        let mut scalar = system.row([
+            int(oid),
+            text(&self.name),
+            int(4),
+            Value::Flag(true),
+            text("e"),
+            text("E"),
+            Value::Flag(false),
+            int(0),
+            procedure(0),
+            int(0),
+            int(array),
+            procedure(3506),
+            procedure(3507),
+            procedure(3532),
+            procedure(3533),
+            procedure(0),
+            procedure(0),
+            procedure(0),
+            text("i"),
+            text("p"),
+            int(0),
+        ]);
+        let mut list = system.row([
+            int(array),
+            text(&self.array),
+            int(-1),
+            Value::Flag(false),
+            text("b"),
+            text("A"),
+            Value::Flag(false),
+            int(0),
+            procedure(6179),
+            int(oid),
+            int(0),
+            procedure(750),
+            procedure(751),
+            procedure(2400),
+            procedure(2401),
+            procedure(0),
+            procedure(0),
+            procedure(3816),
+            text("i"),
+            text("x"),
+            int(0),
+        ]);
+        // The fixed rows in this catalog all belong to pg_catalog.
+        scalar[2] = int(namespace_oid("public"));
+        list[2] = int(namespace_oid("public"));
+        [scalar, list]
+    }
+
+    fn links(&self) -> [Row; 2] {
+        let (oid, array) = (self.kind.oid(), self.kind.array().oid());
+        let link =
+            |id, class, parent, how| vec![int(1247), int(id), int(0), int(class), int(parent), int(0), text(how)];
+        [link(oid, 2615, namespace_oid("public"), "n"), link(array, 1247, oid, "i")]
+    }
+
+    fn has(&self, oid: u32) -> bool {
+        self.kind.oid() == oid || self.kind.array().oid() == oid
+    }
+}
+
 /// All tables that a transaction sees, and the numbers of all that they consist of
 #[derive(Clone)]
 pub struct Listing {
+    enums: Vec<EnumType>,
     namespaces: Vec<String>,
     schema_owners: HashMap<String, String>,
     roles: Vec<(String, bool, bool)>,
@@ -565,6 +642,7 @@ impl Listing {
         let places: HashMap<_, _> = places.collect();
         places.iter().for_each(|(number, (at, part))| tables[*at].parts[*part].number = *number);
         Listing {
+            enums: Vec::new(),
             namespaces: Vec::new(),
             schema_owners: HashMap::new(),
             tables,
@@ -574,6 +652,57 @@ impl Listing {
             roles: Vec::new(),
             memberships: Vec::new(),
         }
+    }
+
+    pub(super) fn with_enums(mut self, enums: Result<Vec<super::enums::Labels>, Error>) -> Self {
+        let enums = match enums {
+            Ok(enums) => enums,
+            Err(error) => {
+                self.unread.get_or_insert(error);
+                return self;
+            }
+        };
+        let mut names = HashSet::new();
+        let mut arrays = HashMap::<String, usize>::new();
+        let mut all = Vec::new();
+        for (at, item) in enums.into_iter().enumerate() {
+            let name = item.name.text;
+            names.insert(name.clone());
+            let mut array_name = || {
+                let mut array = format!("_{}", super::lex::clip(&name, 62));
+                let mut suffix = 0;
+                while !names.insert(array.clone()) {
+                    suffix += 1;
+                    let ending = format!("_{suffix}");
+                    array = format!("_{}{ending}", super::lex::clip(&name, 62 - ending.len()));
+                }
+                array
+            };
+            if let Some(earlier) = arrays.remove(&name) {
+                let moved = array_name();
+                arrays.insert(moved.clone(), earlier);
+                self.enums[earlier].array = moved;
+            }
+            let array = array_name();
+            arrays.insert(array.clone(), at);
+            let kind = Type::Enum(item.id as u32);
+            let labels = item
+                .labels
+                .into_iter()
+                .zip(item.order)
+                .enumerate()
+                .map(|(n, (label, (index, value)))| {
+                    let key = format!("enum\0{}\0{index}", kind.oid());
+                    all.push((wanted(What::Table, "", &key), (at, n)));
+                    (0, label, value)
+                })
+                .collect();
+            self.enums.push(EnumType { kind, name, array, labels });
+        }
+        for (number, (at, n)) in numbered(all) {
+            self.enums[at].labels[n].0 = number;
+        }
+        self
     }
 
     pub fn with_namespaces(mut self, namespaces: Vec<String>, owners: HashMap<String, String>) -> Self {
@@ -701,9 +830,27 @@ impl Listing {
         let parts = |what| parts_of(self.tables_of(system, preds), what);
         let index = &[What::Index];
         let made: Box<dyn Iterator<Item = Row>> = match system.name {
+            "pg_enum" => Box::new(self.enums.iter().flat_map(|it| {
+                it.labels.iter().map(|(oid, label, position)| {
+                    vec![
+                        int(*oid),
+                        int(it.kind.oid()),
+                        int(super::types::from_float(f64::from(*position))),
+                        text(label),
+                    ]
+                })
+            })),
+            "pg_type" => {
+                let builtin = system.rows.iter().map(|row| row.iter().map(copy_value).collect());
+                return Ok(Box::new(builtin.chain(self.enums.iter().flat_map(|it| it.rows(system)))));
+            }
             "pg_attrdef" => Box::new(parts(&[What::Default]).map(|(it, part)| it.default(part))),
             "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
-            "pg_depend" => Box::new(parts(&[What::Key, What::Sequence]).filter_map(|it| self.links(it))),
+            "pg_depend" => Box::new(
+                parts(&[What::Key, What::Sequence])
+                    .filter_map(|it| self.links(it))
+                    .chain(self.enums.iter().flat_map(EnumType::links)),
+            ),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
             "pg_auth_members" => Box::new(self.memberships.iter().enumerate().map(|(at, link)| {
                 vec![
@@ -1335,6 +1482,7 @@ impl Work<'_> {
         // A view that reads `pg_attribute` asks for this again, and needs no row of it to say what its own types are.
         let schema_owners = listing.schema_owners.clone();
         let namespaces = listing.namespaces.clone();
+        let enums = listing.enums.clone();
         let roles = listing.roles.clone();
         let memberships = listing.memberships.clone();
         let unsettled = self.listing.replace(Arc::new(Listing::new(Vec::new(), None)));
@@ -1354,6 +1502,7 @@ impl Work<'_> {
         self.keep_listing(Arc::new(Listing {
             is_settled: true,
             schema_owners,
+            enums,
             namespaces,
             roles,
             memberships,
@@ -1413,6 +1562,28 @@ impl Work<'_> {
         }
     }
 
+    fn enum_name(&self, number: u32) -> Option<String> {
+        let item = self.listed().ok()?.enums.iter().find(|it| it.has(number))?;
+        let mut shown = self.described(&item.name);
+        if number == item.kind.array().oid() {
+            shown.push_str("[]");
+        }
+        Some(shown)
+    }
+
+    fn enum_number(&self, text: &str) -> Option<u32> {
+        let text = text.trim();
+        let base = text.strip_suffix("[]");
+        let names = names_in(base.unwrap_or(text))?;
+        let name = match &names[..] {
+            [name] if self.path_names().iter().any(|schema| schema == "public") => name,
+            [schema, name] if schema == "public" => name,
+            _ => return None,
+        };
+        let item = self.listed().ok()?.enums.iter().find(|it| name == &it.name || name == &it.array)?;
+        Some(if base.is_some() || name == &item.array { item.kind.array().oid() } else { item.kind.oid() })
+    }
+
     /// The name that a type such as `regclass` shows for a number
     fn name_of(&self, number: u32, kind: Type) -> Result<String, Error> {
         let found = match kind {
@@ -1421,13 +1592,16 @@ impl Work<'_> {
                 true => quoted_name(name),
                 false => format!("{}.{}", quoted_name(schema), quoted_name(name)),
             }),
-            Type::Regtype => Type::from_oid(number).map(|kind| kind.name().to_string()).or_else(|| {
-                let types = system(&Name::new("pg_type", 0))?;
-                let row = types.rows.iter().find(|row| matches!(row[0],Value::Int(n) if n == i64::from(number)))?;
-                let Value::Text(bytes) = &row[1] else { return None };
-                let name = std::str::from_utf8(bytes).ok()?;
-                Some(name.strip_prefix('_').map_or_else(|| name.to_string(), |name| format!("{name}[]")))
-            }),
+            Type::Regtype => Type::from_oid(number)
+                .map(|kind| kind.name().to_string())
+                .or_else(|| self.enum_name(number))
+                .or_else(|| {
+                    let types = system(&Name::new("pg_type", 0))?;
+                    let row = types.rows.iter().find(|row| matches!(row[0],Value::Int(n) if n == i64::from(number)))?;
+                    let Value::Text(bytes) = &row[1] else { return None };
+                    let name = std::str::from_utf8(bytes).ok()?;
+                    Some(name.strip_prefix('_').map_or_else(|| name.to_string(), |name| format!("{name}[]")))
+                }),
             Type::Regnamespace if number == TEMP_SCHEMA && !self.known.temporary.is_empty() => Some("pg_temp".into()),
             Type::Regnamespace => SCHEMAS
                 .iter()
@@ -1462,6 +1636,9 @@ impl Work<'_> {
         };
         let names = names_in(text);
         if kind == Type::Regtype {
+            if let Some(oid) = self.enum_number(text) {
+                return Ok(oid);
+            }
             if let Some([.., of, _]) = names.as_deref() {
                 schema(of)?;
             }
@@ -1598,6 +1775,9 @@ impl Work<'_> {
             Fact::User => Some(self.role(first)),
             Fact::Visible("pg_class") => {
                 return Ok(self.relation(first)?.map_or(Value::Null, |it| Value::Flag(self.is_visible(it.0, it.1))));
+            }
+            Fact::Visible("pg_type") if self.listed()?.enums.iter().any(|it| it.has(first)) => {
+                return Ok(Value::Flag(self.path_names().iter().any(|schema| schema == "public")));
             }
             Fact::Visible(table) => {
                 let rows = system(&Name::new(table, 0)).map_or(&[][..], |system| &system.rows);
@@ -1787,7 +1967,7 @@ impl Work<'_> {
     /// `format_type`. Without a modifier it says `character` for what is `bpchar` with the modifier -1.
     fn type_text(&self, number: u32, modifier: &Value) -> String {
         match (Type::from_oid(number), modifier) {
-            (None, _) => (if number == 0 { "-" } else { "???" }).to_string(),
+            (None, _) => self.enum_name(number).unwrap_or_else(|| (if number == 0 { "-" } else { "???" }).to_string()),
             (Some(kind), Value::Int(modifier)) => kind.with(*modifier as i32).to_string(),
             (Some(kind), _) => kind.name().to_string(),
         }

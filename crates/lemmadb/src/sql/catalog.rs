@@ -258,6 +258,11 @@ impl Kept {
             .filter(|(_, row)| text_at(row, 0) == "schema-owner")
             .map(|(_, row)| (text_at(row, 2)[64..].to_string(), text_at(row, 4).to_string()))
             .collect();
+        let enums = rows
+            .iter()
+            .filter(|(_, row)| matches!(text_at(row, 0), "enum" | "ordered-enum"))
+            .map(|(id, row)| super::enums::definition(*id, row))
+            .collect::<Result<Vec<_>, _>>();
         let namespaces = rows
             .iter()
             .filter(|(_, row)| text_at(row, 0) == "namespace")
@@ -278,6 +283,7 @@ impl Kept {
             !matches!(
                 text_at(row, 0),
                 "enum"
+                    | "ordered-enum"
                     | "function"
                     | "domain"
                     | "role"
@@ -302,7 +308,12 @@ impl Kept {
             }
         }
         tables.sort_unstable_by_key(|table| table.number);
-        Arc::new(Listing::new(tables, unread).with_roles(roles, memberships).with_namespaces(namespaces, owners))
+        Arc::new(
+            Listing::new(tables, unread)
+                .with_roles(roles, memberships)
+                .with_namespaces(namespaces, owners)
+                .with_enums(enums),
+        )
     }
 
     /// The table that these rows of the catalog define, its own first
