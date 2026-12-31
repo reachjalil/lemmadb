@@ -1,0 +1,170 @@
+CREATE TABLE items(id int PRIMARY KEY, qty int, label text, hits int DEFAULT 0);
+CREATE TABLE changes(seq serial, trigger_name text, operation text);
+CREATE FUNCTION mark_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN INSERT INTO changes(trigger_name, operation) VALUES(TG_NAME,TG_OP); RETURN NULL; END $$;
+CREATE FUNCTION bump_hits() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW.hits := NEW.hits+1; RETURN NEW; END $$;
+CREATE TRIGGER missing BEFORE UPDATE OF other ON items EXECUTE FUNCTION mark_change();
+ERROR:  42703: column "other" of relation "items" does not exist
+CREATE TRIGGER repeated BEFORE UPDATE OF qty, qty ON items EXECUTE FUNCTION mark_change();
+ERROR:  42701: column "qty" specified more than once
+CREATE TRIGGER mark_qty BEFORE UPDATE OF qty ON items EXECUTE FUNCTION mark_change();
+CREATE TRIGGER mark_both AFTER INSERT OR UPDATE OF label, qty ON items EXECUTE FUNCTION mark_change();
+CREATE TRIGGER count_qty BEFORE UPDATE OF qty ON items FOR EACH ROW EXECUTE FUNCTION bump_hits();
+SELECT tgname, tgtype, tgattr, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='items'::regclass ORDER BY tgname;
+  tgname   | tgtype | tgattr |                                                        pg_get_triggerdef                                                        
+-----------+--------+--------+---------------------------------------------------------------------------------------------------------------------------------
+ count_qty |     19 | 2      | CREATE TRIGGER count_qty BEFORE UPDATE OF qty ON public.items FOR EACH ROW EXECUTE FUNCTION bump_hits()
+ mark_both |     20 | 3 2    | CREATE TRIGGER mark_both AFTER INSERT OR UPDATE OF label, qty ON public.items FOR EACH STATEMENT EXECUTE FUNCTION mark_change()
+ mark_qty  |     18 | 2      | CREATE TRIGGER mark_qty BEFORE UPDATE OF qty ON public.items FOR EACH STATEMENT EXECUTE FUNCTION mark_change()
+(3 rows)
+
+SELECT trigger_name, event_object_schema, event_object_table, event_object_column
+FROM information_schema.triggered_update_columns ORDER BY trigger_name, event_object_column;
+ trigger_name | event_object_schema | event_object_table | event_object_column 
+--------------+---------------------+--------------------+---------------------
+ count_qty    | public              | items              | qty
+ mark_both    | public              | items              | label
+ mark_both    | public              | items              | qty
+ mark_qty     | public              | items              | qty
+(4 rows)
+
+INSERT INTO items(id,qty,label) VALUES(1,5,'one'),(2,7,'two');
+CREATE TRIGGER watch_hits AFTER UPDATE OF hits ON items EXECUTE FUNCTION mark_change();
+UPDATE items SET label=label WHERE id=1;
+UPDATE items SET qty=qty WHERE id=2;
+UPDATE items SET qty=99 WHERE false;
+UPDATE items SET hits=10 WHERE id=1;
+DROP TRIGGER watch_hits ON items;
+SELECT * FROM items ORDER BY id;
+ id | qty | label | hits 
+----+-----+-------+------
+  1 |   5 | one   |   10
+  2 |   7 | two   |    1
+(2 rows)
+
+SELECT trigger_name, operation FROM changes ORDER BY seq;
+ trigger_name | operation 
+--------------+-----------
+ mark_both    | INSERT
+ mark_both    | UPDATE
+ mark_qty     | UPDATE
+ mark_both    | UPDATE
+ mark_qty     | UPDATE
+ mark_both    | UPDATE
+ watch_hits   | UPDATE
+(7 rows)
+
+TRUNCATE changes;
+INSERT INTO items(id,qty,label) VALUES (1,8,'a') ON CONFLICT (id) DO UPDATE SET label=excluded.label;
+INSERT INTO items(id,qty,label) VALUES (2,9,'b') ON CONFLICT (id) DO UPDATE SET qty=excluded.qty;
+INSERT INTO items(id,qty,label) VALUES (3,10,'c') ON CONFLICT (id) DO UPDATE SET qty=excluded.qty;
+SELECT * FROM items ORDER BY id;
+ id | qty | label | hits 
+----+-----+-------+------
+  1 |   5 | a     |   10
+  2 |   9 | two   |    2
+  3 |  10 | c     |    0
+(3 rows)
+
+SELECT trigger_name, operation FROM changes ORDER BY seq;
+ trigger_name | operation 
+--------------+-----------
+ mark_both    | UPDATE
+ mark_both    | INSERT
+ mark_qty     | UPDATE
+ mark_both    | UPDATE
+ mark_both    | INSERT
+ mark_qty     | UPDATE
+ mark_both    | UPDATE
+ mark_both    | INSERT
+(8 rows)
+
+TRUNCATE changes;
+ALTER TABLE items RENAME COLUMN qty TO amount;
+UPDATE items SET amount=amount, label='changed' WHERE id=1;
+SELECT tgname, tgattr, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='items'::regclass ORDER BY tgname;
+  tgname   | tgattr |                                                         pg_get_triggerdef                                                          
+-----------+--------+------------------------------------------------------------------------------------------------------------------------------------
+ count_qty | 2      | CREATE TRIGGER count_qty BEFORE UPDATE OF amount ON public.items FOR EACH ROW EXECUTE FUNCTION bump_hits()
+ mark_both | 3 2    | CREATE TRIGGER mark_both AFTER INSERT OR UPDATE OF label, amount ON public.items FOR EACH STATEMENT EXECUTE FUNCTION mark_change()
+ mark_qty  | 2      | CREATE TRIGGER mark_qty BEFORE UPDATE OF amount ON public.items FOR EACH STATEMENT EXECUTE FUNCTION mark_change()
+(3 rows)
+
+SELECT * FROM items ORDER BY id;
+ id | amount |  label  | hits 
+----+--------+---------+------
+  1 |      5 | changed |   11
+  2 |      9 | two     |    2
+  3 |     10 | c       |    0
+(3 rows)
+
+SELECT trigger_name, operation FROM changes ORDER BY seq;
+ trigger_name | operation 
+--------------+-----------
+ mark_qty     | UPDATE
+ mark_both    | UPDATE
+(2 rows)
+
+ALTER TABLE items ALTER COLUMN label TYPE varchar(100);
+ERROR:  0A000: cannot alter type of a column used in a trigger definition
+DETAIL:  trigger mark_both on table items depends on column "label".
+ALTER TABLE items DROP COLUMN label;
+ERROR:  2BP01: cannot drop column label of table items because other objects depend on it
+DETAIL:  trigger mark_both on table items depends on column label of table items
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ALTER TABLE items DROP COLUMN label CASCADE;
+NOTICE:  00000: drop cascades to trigger mark_both on table items
+SELECT tgname, tgattr FROM pg_trigger WHERE tgrelid='items'::regclass ORDER BY tgname;
+  tgname   | tgattr 
+-----------+--------
+ count_qty | 2
+ mark_qty  | 2
+(2 rows)
+
+BEGIN;
+ALTER TABLE items RENAME TO parts;
+ALTER TABLE parts DISABLE TRIGGER count_qty;
+ALTER TABLE parts RENAME COLUMN amount TO volume;
+SELECT trigger_name, event_object_schema, event_object_table, event_object_column
+FROM information_schema.triggered_update_columns ORDER BY trigger_name, event_object_column;
+ trigger_name | event_object_schema | event_object_table | event_object_column 
+--------------+---------------------+--------------------+---------------------
+ count_qty    | public              | parts              | volume
+ mark_qty     | public              | parts              | volume
+(2 rows)
+
+ROLLBACK;
+UPDATE items SET amount=amount WHERE id=1 RETURNING hits;
+ hits 
+------
+   12
+(1 row)
+
+DROP TABLE items;
+TRUNCATE changes;
+CREATE TABLE calc(id int PRIMARY KEY, units int, price int, cost int GENERATED ALWAYS AS (units*price) STORED);
+CREATE TRIGGER mark_cost AFTER UPDATE OF cost ON calc EXECUTE FUNCTION mark_change();
+INSERT INTO calc(id,units,price) VALUES (1,2,3);
+UPDATE calc SET id=id;
+SELECT count(*) FROM changes;
+ count 
+-------
+     0
+(1 row)
+
+UPDATE calc SET units=units;
+UPDATE calc SET price=5 WHERE false;
+INSERT INTO calc(id,units,price) VALUES (1,7,3) ON CONFLICT (id) DO UPDATE SET units=excluded.units;
+SELECT trigger_name, operation FROM changes ORDER BY seq;
+ trigger_name | operation 
+--------------+-----------
+ mark_cost    | UPDATE
+ mark_cost    | UPDATE
+ mark_cost    | UPDATE
+(3 rows)
+
+DROP TABLE calc;
+DROP TABLE changes;
+DROP FUNCTION mark_change();
+DROP FUNCTION bump_hits();

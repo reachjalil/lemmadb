@@ -3899,11 +3899,11 @@ impl Parser<'_> {
             return self.refuse("this trigger timing");
         }
         let mut events = Vec::new();
+        let mut columns = Vec::new();
         loop {
             let event = if self.eat("insert") {
                 Event::Insert
             } else if self.eat("update") {
-                self.without("of")?;
                 Event::Update
             } else if self.eat("delete") {
                 Event::Delete
@@ -3919,6 +3919,9 @@ impl Parser<'_> {
                     Error::new("42601", format!("duplicate trigger events specified at or near \"{text}\""))
                         .at(word.at),
                 );
+            }
+            if event == Event::Update && self.eat("of") {
+                columns = self.list(Self::name)?;
             }
             events.push(event);
             if !self.eat("or") {
@@ -3946,7 +3949,7 @@ impl Parser<'_> {
         if !self.eat("( )") {
             return self.refuse("trigger arguments");
         }
-        Ok(Statement::Trigger(table, Trigger { name, function, before, row, events }))
+        Ok(Statement::Trigger(table, Trigger { name, function, before, row, events, columns }))
     }
 
     fn create_routine(&mut self, replace: bool) -> Parsed<Statement> {

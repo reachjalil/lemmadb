@@ -404,6 +404,9 @@ impl Work<'_> {
         if !matches!(action, NoAction | Restrict) {
             use super::triggers::Event::{Delete, Update};
             let event = if action == ReferenceAction::Cascade && new.is_none() { Delete } else { Update };
+            if event == Update && root.triggers.iter().any(|(t, enabled)| *enabled && !t.columns.is_empty()) {
+                return Err(Error::unsupported("UPDATE OF triggers on cascading foreign key changes"));
+            }
             if root.has_statement_trigger(event) {
                 return Err(Error::unsupported("statement triggers on cascading foreign key changes"));
             }

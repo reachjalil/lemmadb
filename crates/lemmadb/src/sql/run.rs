@@ -239,6 +239,7 @@ struct Rules {
     table: Arc<Table>,
     checks: Vec<Exp>,
     before: Vec<super::triggers::Before>,
+    updated: Vec<String>,
     domains: Vec<(usize, super::domains::Rule)>,
 }
 
@@ -960,11 +961,12 @@ impl<'a> Work<'a> {
         self.with_children(table, true)
     }
 
-    fn write_rules(&mut self, table: Arc<Table>) -> Result<Rules, Error> {
+    fn write_rules(&mut self, table: Arc<Table>, set: Option<&[Assign]>) -> Result<Rules, Error> {
         let checks = self.bind_checks(&table, &table.checks)?;
-        let before = self.before(&table)?;
+        let updated = table.trigger_targets(set.unwrap_or_default());
+        let before = self.before(&table, &updated)?;
         let domains = self.domain_rules(&table)?;
-        Ok(Rules { table, checks, before, domains })
+        Ok(Rules { table, checks, before, domains, updated })
     }
 
     pub fn bind_checks<'c>(
@@ -1009,7 +1011,8 @@ impl<'a> Work<'a> {
         if target.view.is_some() {
             return Err(self.cannot_write(&insert.table, &target, "insert into"));
         }
-        let rules = self.write_rules(target)?;
+        let set = insert.conflict.as_ref().and_then(|conflict| conflict.update.as_ref()).map(|(set, _)| set.as_slice());
+        let rules = self.write_rules(target, set)?;
         let (table, alias) = (&rules.table, insert.alias.as_ref());
         let mut targets = Vec::new();
         for name in &insert.columns {
@@ -1305,9 +1308,9 @@ impl<'a> Work<'a> {
                 set = Some(mapped.as_slice());
             }
             conditions = query.conditions;
-            self.write_rules(base)?
+            self.write_rules(base, set)?
         } else {
-            self.write_rules(target.clone())?
+            self.write_rules(target.clone(), set)?
         };
         let table = &rules.table;
         let mut sources = vec![visible];
@@ -1383,7 +1386,7 @@ impl<'a> Work<'a> {
         let answer = match (copy, ready) {
             (Some(super::CopyStep::Row), Ready::Insert(insert)) => self.insert(insert, &[]),
             (Some(step), Ready::Insert(insert)) => self
-                .fire_statement(&insert.rules.table, Event::Insert, matches!(step, super::CopyStep::Before))
+                .fire_statement(&insert.rules.table, Event::Insert, matches!(step, super::CopyStep::Before), &[])
                 .and_then(|()| self.tagged("COPY")),
             _ => self.answer_to(ready),
         };
@@ -1583,7 +1586,7 @@ impl<'a> Work<'a> {
         // The input query uses the statement snapshot, before a trigger can insert into a source table.
         let rows = self.new_rows(insert)?;
         for &event in events {
-            self.fire_statement(table, event, true)?;
+            self.fire_statement(table, event, true, &insert.rules.updated)?;
         }
         let (mut touched, mut done) = (HashSet::new(), Vec::new());
         for (own, source, ready) in rows {
@@ -1594,7 +1597,7 @@ impl<'a> Work<'a> {
             };
             done.extend(self.insert_row(insert, row, &mut touched)?.map(|row| shown(&insert.returning, row)));
         }
-        self.done(table, events, format!("INSERT 0 {}", done.len()), &insert.returning, done)
+        self.done(&insert.rules, events, format!("INSERT 0 {}", done.len()), &insert.returning, done)
     }
 
     /// Does what a statement that writes has to do before, so that its subqueries see nothing of what it writes. The
@@ -1641,7 +1644,7 @@ impl<'a> Work<'a> {
     /// The answer of a statement that has written rows. RETURNING gives them as they are now.
     fn done(
         &mut self,
-        table: &Table,
+        rules: &Rules,
         events: &[Event],
         tag: String,
         returning: &Returning,
@@ -1653,7 +1656,7 @@ impl<'a> Work<'a> {
             None => (None, Vec::new()),
         };
         for &event in events.iter().rev() {
-            self.fire_statement(table, event, false)?;
+            self.fire_statement(&rules.table, event, false, &rules.updated)?;
         }
         Ok(self.answer(tag, columns, rows))
     }
@@ -1953,14 +1956,14 @@ impl<'a> Work<'a> {
         for table in tables {
             inputs.push((table, self.found(change, table)?));
         }
-        self.fire_statement(root, event, true)?;
+        self.fire_statement(root, event, true, &change.rules.updated)?;
         for (table, rows) in inputs {
             for found in rows {
                 self.limits.check()?;
                 done.extend(self.change_row(change, table, found)?.map(|row| shown(&change.returning, row)));
             }
         }
-        self.done(root, &[event], format!("{} {}", event.name(), done.len()), &change.returning, done)
+        self.done(&change.rules, &[event], format!("{} {}", event.name(), done.len()), &change.returning, done)
     }
 
     /// Changes or deletes one row, and gives the new one, or the one that is gone. After a wait it looks at the
@@ -2163,7 +2166,7 @@ impl<'a> Work<'a> {
                 || table.columns.iter().any(|column| column.kind.is_float() || column.generated.is_some()))
         {
             changed = copy_row(row);
-            super::triggers::fire(&self.before(table)?, false, &mut changed, self)?;
+            super::triggers::fire(&self.before(table, &[])?, false, &mut changed, self)?;
             stored_zeros(table, &mut changed);
             Some(&changed)
         } else {
@@ -2171,8 +2174,14 @@ impl<'a> Work<'a> {
         };
         if let Some(row) = new {
             let checks = self.bind_checks(table, &table.checks)?;
-            Rules { table: table.clone(), checks, before: Vec::new(), domains: self.domain_rules(table)? }
-                .check(row, self)?;
+            Rules {
+                table: table.clone(),
+                checks,
+                before: Vec::new(),
+                updated: Vec::new(),
+                domains: self.domain_rules(table)?,
+            }
+            .check(row, self)?;
         }
         if table.temporary() {
             if let Some(row) = new {

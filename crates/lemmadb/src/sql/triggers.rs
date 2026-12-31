@@ -1,7 +1,7 @@
 //! Statement events run even for an empty change. Row assignments run in trigger name order.
 //! An assignment sees the NEW row left by the previous trigger, before any constraint checks.
 
-use super::ast::{Expr, Insert, Name, Node, Rows, Statement};
+use super::ast::{Assign, ColumnDef, Expr, Insert, Name, Node, Rows, Statement};
 use super::bind::Binder;
 use super::catalog::{SCHEMA, Table, entry, misfit, number_at, statement, text_at};
 use super::define::{Draft, no_relation};
@@ -41,10 +41,31 @@ pub struct Trigger {
     pub before: bool,
     pub row: bool,
     pub events: Vec<Event>,
+    pub columns: Vec<Name>,
     pub function: Name,
 }
 
 impl Trigger {
+    pub fn validate_columns(&self, table: &str, columns: &[ColumnDef]) -> Result<(), Error> {
+        for (i, name) in self.columns.iter().enumerate() {
+            if !columns.iter().any(|column| column.name.text == name.text) {
+                let bare = super::schema::bare(table);
+                return Err(Error::new(
+                    "42703",
+                    format!("column \"{}\" of relation \"{bare}\" does not exist", name.text),
+                ));
+            }
+            if self.columns[..i].iter().any(|column| column.text == name.text) {
+                return Err(Error::new("42701", format!("column \"{}\" specified more than once", name.text)));
+            }
+        }
+        Ok(())
+    }
+
+    fn matches_update(&self, updated: &[String]) -> bool {
+        self.columns.is_empty() || self.columns.iter().any(|name| updated.contains(&name.text))
+    }
+
     pub fn timing(&self) -> &'static str {
         if self.before { "BEFORE" } else { "AFTER" }
     }
@@ -58,7 +79,13 @@ impl Trigger {
     }
 
     fn kind(&self) -> &'static str {
-        if self.row { "before-row" } else { "statement-trigger" }
+        if !self.columns.is_empty() {
+            "column-trigger"
+        } else if self.row {
+            "before-row"
+        } else {
+            "statement-trigger"
+        }
     }
 
     fn variable<'a>(&'a self, table: &'a Table, event: Event, name: &Name) -> Option<&'a str> {
@@ -160,6 +187,28 @@ pub fn fire(all: &[Before], insert: bool, row: &mut Row, work: &Work) -> Result<
 }
 
 impl Table {
+    /// UPDATE OF checks the SET targets even if their values stay the same.
+    /// A stored generated column also counts when SET targets one of its inputs.
+    pub fn trigger_targets(&self, set: &[Assign]) -> Vec<String> {
+        if set.is_empty() || self.triggers.iter().all(|(t, enabled)| !enabled || t.columns.is_empty()) {
+            return Vec::new();
+        }
+        let mut targets: Vec<_> = set.iter().map(|item| item.column.text.clone()).collect();
+        for column in &self.columns {
+            let Some(expr) = &column.generated else { continue };
+            let mut depends = false;
+            expr.clone().each(&mut |part| {
+                if let Node::Column(_, name) = &part.node {
+                    depends |= set.iter().any(|item| item.column.text == name.text);
+                }
+            });
+            if depends {
+                targets.push(column.name.text.clone());
+            }
+        }
+        targets
+    }
+
     pub fn has_statement_trigger(&self, event: Event) -> bool {
         self.triggers.iter().any(|(trigger, enabled)| *enabled && !trigger.row && trigger.events.contains(&event))
     }
@@ -183,9 +232,20 @@ impl Work<'_> {
         Ok(action)
     }
 
-    pub fn fire_statement(&mut self, table: &Table, event: Event, before: bool) -> Result<(), Error> {
+    pub fn fire_statement(
+        &mut self,
+        table: &Table,
+        event: Event,
+        before: bool,
+        updated: &[String],
+    ) -> Result<(), Error> {
         for (trigger, enabled) in &table.triggers {
-            if !enabled || trigger.row || trigger.before != before || !trigger.events.contains(&event) {
+            if !enabled
+                || trigger.row
+                || trigger.before != before
+                || !trigger.events.contains(&event)
+                || (event == Event::Update && !trigger.matches_update(updated))
+            {
                 continue;
             }
             self.limits.check()?;
@@ -208,7 +268,7 @@ impl Work<'_> {
         Ok(())
     }
 
-    pub fn before(&mut self, table: &Table) -> Result<Vec<Before>, Error> {
+    pub fn before(&mut self, table: &Table, updated: &[String]) -> Result<Vec<Before>, Error> {
         let mut all = Vec::new();
         for (trigger, enabled) in &table.triggers {
             if !enabled || !trigger.row {
@@ -227,7 +287,7 @@ impl Work<'_> {
                 column,
                 value,
                 insert: trigger.events.contains(&Event::Insert),
-                update: trigger.events.contains(&Event::Update),
+                update: trigger.events.contains(&Event::Update) && trigger.matches_update(updated),
             });
         }
         // The stored expression sees the row left by the last trigger. Limit it to arithmetic that
@@ -290,6 +350,7 @@ impl Work<'_> {
                     format!("trigger \"{name}\" for relation \"{target}\" already exists"),
                 ));
             }
+            add.validate_columns(&old.name, &old.columns)?;
             triggers.push((add.clone(), true));
             triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
             "CREATE TRIGGER"
@@ -311,7 +372,7 @@ impl Work<'_> {
                     self.trigger_action(trigger)?;
                 }
             }
-            self.before(&draft.table)?;
+            self.before(&draft.table, &[])?;
         }
         self.put(&old, entries, draft)?;
         self.tagged(tag)
@@ -320,7 +381,7 @@ impl Work<'_> {
     pub fn check_trigger_users(&mut self, name: &Name) -> Result<(), Error> {
         self.guard_objects()?;
         for (_, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
-            if matches!(text_at(&row, 0), "before-row" | "statement-trigger")
+            if matches!(text_at(&row, 0), "before-row" | "statement-trigger" | "column-trigger")
                 && read(&row)?.0.function.text == name.text
             {
                 return Err(Error::new(

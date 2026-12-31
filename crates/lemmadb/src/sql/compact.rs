@@ -210,6 +210,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                 text_at(&row, 0),
                 "before-row"
                     | "statement-trigger"
+                    | "column-trigger"
                     | "domain-column"
                     | "schema-domain-column"
                     | "partition-index"

@@ -231,7 +231,18 @@ impl Display for Statement {
             Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),
             Statement::CreateIndex(create) => create.fmt(out),
             Statement::Trigger(table, trigger) => {
-                let events = trigger.events.iter().map(|event| event.name()).collect::<Vec<_>>().join(" OR ");
+                let events = trigger
+                    .events
+                    .iter()
+                    .map(|event| {
+                        if *event == super::triggers::Event::Update && !trigger.columns.is_empty() {
+                            format!("UPDATE OF {}", list(&trigger.columns))
+                        } else {
+                            event.name().to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
                 write!(
                     out,
                     "CREATE TRIGGER {} {} {events} ON {table} FOR EACH {} EXECUTE FUNCTION {}()",

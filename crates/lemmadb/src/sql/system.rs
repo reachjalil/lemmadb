@@ -1087,7 +1087,7 @@ impl Listing {
                     ]
                 }))
             }
-            "information_schema.triggers" => {
+            "information_schema.triggers" | "information_schema.triggered_update_columns" => {
                 let settings = context.settings.borrow();
                 let roles = settings
                     .selected_role()
@@ -1107,6 +1107,20 @@ impl Listing {
                     }
                     let mut order = HashMap::new();
                     for (trigger, _) in &table.triggers {
+                        if system.name == "information_schema.triggered_update_columns" {
+                            for column in &trigger.columns {
+                                rows.push(vec![
+                                    text(&login.database),
+                                    text(it.namespace()),
+                                    text(&trigger.name.text),
+                                    text(&login.database),
+                                    text(it.namespace()),
+                                    text(super::schema::bare(&table.name)),
+                                    text(&column.text),
+                                ]);
+                            }
+                            continue;
+                        }
                         for &event in &trigger.events {
                             if event == super::triggers::Event::Truncate {
                                 continue;
@@ -1153,7 +1167,14 @@ impl Listing {
                         Value::Flag(false),
                         Value::Flag(false),
                         int(0),
-                        vector(vec![]),
+                        vector(
+                            trigger
+                                .columns
+                                .iter()
+                                .filter_map(|column| it.table.column(&column.text))
+                                .map(|at| int(at + 1))
+                                .collect(),
+                        ),
                         text(""),
                         Value::Null,
                         Value::Null,

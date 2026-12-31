@@ -195,6 +195,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
             text_at(&row, 0),
             "before-row"
                 | "statement-trigger"
+                | "column-trigger"
                 | "domain-column"
                 | "schema-domain-column"
                 | "partition-index"

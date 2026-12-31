@@ -564,8 +564,10 @@ impl Table {
                 bound = Some((at, bounds));
                 continue;
             }
-            if matches!(text_at(row, 0), "before-row" | "statement-trigger") {
-                triggers.push(super::triggers::read(row)?);
+            if matches!(text_at(row, 0), "before-row" | "statement-trigger" | "column-trigger") {
+                let trigger = super::triggers::read(row)?;
+                trigger.0.validate_columns(name, &create.columns).map_err(|_| wrong())?;
+                triggers.push(trigger);
                 continue;
             }
             let index = text_at(row, 1);

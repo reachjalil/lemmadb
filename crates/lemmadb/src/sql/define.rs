@@ -930,7 +930,7 @@ impl Work<'_> {
             if !create.foreign.is_empty() {
                 return Err(Error::unsupported("foreign keys on a table with generated columns"));
             }
-            self.before(&table)?;
+            self.before(&table, &[])?;
         }
         for check in &create.checks {
             let twice = || Error::new("42710", format!("check constraint \"{}\" already exists", check.name.text));
@@ -1308,7 +1308,7 @@ impl Work<'_> {
         }
         use super::triggers::Event;
         for (table, _) in &targets {
-            self.fire_statement(table, Event::Truncate, true)?;
+            self.fire_statement(table, Event::Truncate, true, &[])?;
         }
         let mut after = Vec::new();
         for (old, entries) in targets {
@@ -1333,7 +1333,7 @@ impl Work<'_> {
             }
         }
         for table in after {
-            self.fire_statement(&table, Event::Truncate, false)?;
+            self.fire_statement(&table, Event::Truncate, false, &[])?;
         }
         self.tagged("TRUNCATE TABLE")
     }
@@ -1844,9 +1844,18 @@ impl Work<'_> {
                     let owned = self.close_owned(&old.name, Some(&name.text))?;
                     let own = format!("column {} of table {}", name.text, self.described(&old.name));
                     let place = old.column(&name.text).unwrap_or_default();
-                    let views = self.drop_readers(&old.name, Used::Column(place), &own)?;
+                    let mut dependencies = self.drop_readers(&old.name, Used::Column(place), &own)?;
+                    draft.table.triggers.retain(|(trigger, _)| {
+                        let depends = trigger.columns.iter().any(|column| column.text == name.text);
+                        if depends {
+                            let description =
+                                format!("trigger {} on table {}", trigger.name.text, self.described(&old.name));
+                            dependencies.push((description, own.clone()));
+                        }
+                        !depends
+                    });
                     let what = format!("{own} because other objects depend on it");
-                    self.drop_sequences(&what, &owned, views, *cascades, &mut draft.table)?;
+                    self.drop_sequences(&what, &owned, dependencies, *cascades, &mut draft.table)?;
                 }
                 (found.map(|_| ()), if_exists.then_some("42703"))
             }
@@ -1959,6 +1968,18 @@ impl Work<'_> {
     ) -> Result<usize, Error> {
         let at = column_to("alter", &draft.table, name)?;
         self.check_unread(&old.name, old.column(&name.text).unwrap_or_default(), &name.text)?;
+        if let Some((trigger, _)) = draft
+            .table
+            .triggers
+            .iter()
+            .find(|(trigger, _)| trigger.columns.iter().any(|column| column.text == name.text))
+        {
+            let table = self.described(&old.name);
+            let detail = format!("trigger {} on table {table} depends on column \"{}\".", trigger.name.text, name.text);
+            return Err(
+                Error::new("0A000", "cannot alter type of a column used in a trigger definition").detail(detail)
+            );
+        }
         if !matches!(draft.fills[at], Exp::Column(_)) {
             return Err(Error::new("0A000", format!("cannot alter type of column \"{}\" twice", name.text)));
         }
@@ -2018,6 +2039,13 @@ fn rename_column(table: &mut Table, name: &Name, new: &Name) -> Result<(), Error
         }
     }
     table.columns[at].name = new.clone();
+    for (trigger, _) in &mut table.triggers {
+        for column in &mut trigger.columns {
+            if column.text == name.text {
+                *column = new.clone();
+            }
+        }
+    }
     for check in &mut table.checks {
         check.expr.each(&mut |part| match &mut part.node {
             Node::Column(_, column) if column == name => *column = new.clone(),

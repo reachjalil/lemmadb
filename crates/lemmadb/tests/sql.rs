@@ -3646,6 +3646,33 @@ fn statement_triggers_survive_vacuum_and_only_run_on_execution() {
 }
 
 #[test]
+fn update_triggers_follow_renames_through_vacuum_and_restart() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE counts(n int, hits int); INSERT INTO counts VALUES (1,0)");
+    run(
+        &mut me,
+        "CREATE FUNCTION bump() RETURNS trigger LANGUAGE plpgsql AS
+                  'BEGIN NEW.hits := NEW.hits+1; RETURN NEW; END'",
+    );
+    run(&mut me, "CREATE TRIGGER bump BEFORE UPDATE OF n ON counts FOR EACH ROW EXECUTE FUNCTION bump()");
+    run(&mut me, "ALTER TABLE counts RENAME COLUMN n TO value; ALTER TABLE counts DISABLE TRIGGER bump");
+    assert!(error(&mut me, "DROP FUNCTION bump()").starts_with("2BP01 "));
+    assert!(error(&mut me, "ALTER TABLE counts DROP COLUMN value").starts_with("2BP01 "));
+    run(&mut me, "VACUUM");
+    let again = reopened(&db);
+    let mut me = again.connect();
+    assert_eq!(rows(&mut me, "UPDATE counts SET value=value RETURNING hits"), "0");
+    run(&mut me, "ALTER TABLE counts ENABLE TRIGGER bump");
+    assert_eq!(rows(&mut me, "UPDATE counts SET value=value RETURNING hits"), "1");
+    assert_eq!(rows(&mut me, "UPDATE counts SET hits=hits RETURNING hits"), "1");
+    run(&mut me, "BEGIN; ALTER TABLE counts DROP COLUMN value CASCADE; ROLLBACK");
+    assert_eq!(rows(&mut me, "UPDATE counts SET value=value RETURNING hits"), "2");
+    run(&mut me, "ALTER TABLE counts DROP COLUMN value CASCADE; DROP FUNCTION bump()");
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM pg_trigger WHERE tgname='bump'"), "0");
+}
+
+#[test]
 fn unsupported_statement_triggers_cannot_leave_partial_writes() {
     let db = fresh();
     let mut me = db.connect();
