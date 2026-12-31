@@ -151,7 +151,7 @@ Run `python3 site/scripts/parts.py --check` to check these numbers against the s
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 431 lines are about a small model of the disk and the [proof for a batch of commits](engine/lemma_core/specs/Lemmas/Batch.antt).
 The engine decides which operation comes next, how many bytes a flush confirms and when a reply can leave.
-The ordinary Rust around the engine has about 43,300 lines, and no proof covers those. We test how it supplies the bytes,
+The ordinary Rust around the engine has about 43,800 lines, and no proof covers those. We test how it supplies the bytes,
 performs the calls and checks the position needed by each reply.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of

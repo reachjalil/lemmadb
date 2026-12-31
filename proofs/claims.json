@@ -1109,7 +1109,7 @@
       "says": "Range, list and hash partitions maintain child indexes and foreign keys. Temporary foreign keys and commit actions belong to one session.",
       "means": "Comparisons cover integer ranges, list routing with NULL and DEFAULT, hash routing and mixed moduli, direct column indexes, parent key checks, attachment, rollback, duplicate rows, upserts and restart. Partitions inherit checks and non-sequence defaults. Foreign keys cover row moves, attached rows, deferred checks and cascades. Two logins can use the same temporary table and index names independently.",
       "theorems": [],
-      "tests": ["tests/sql/hash_tables.sql", "tests/sql/list_tables.sql", "tests/sql/partition_indexes.sql", "tests/sql/partition_fk.sql", "tests/sql/partition_fk_more.sql", "tests/sql/partition_fk_actions.sql", "tests/sql/partition_fk_defaults.sql", "tests/sql/partition_checks.sql", "tests/sql/temporary_keys.sql", "tests/sql/temp_fk.sql", "tests/sql/temp_fk_actions.sql", "tests/sql/temp_fk_alter.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+      "tests": ["tests/sql/partition_tree.sql", "tests/sql/partition_predicate.sql", "tests/sql/hash_tables.sql", "tests/sql/list_tables.sql", "tests/sql/partition_indexes.sql", "tests/sql/partition_fk.sql", "tests/sql/partition_fk_more.sql", "tests/sql/partition_fk_actions.sql", "tests/sql/partition_fk_defaults.sql", "tests/sql/partition_checks.sql", "tests/sql/temporary_keys.sql", "tests/sql/temp_fk.sql", "tests/sql/temp_fk_actions.sql", "tests/sql/temp_fk_alter.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-schemas",
@@ -1196,10 +1196,19 @@
       "id": "sql-composite-types",
       "area": "sql",
       "label": "tested",
-      "says": "A named composite type groups fields that a query can read individually.",
-      "means": "Comparisons cover row and record-text casts, null fields, catalog links, changes to attributes, schema moves and type names. Whole-record ordering and nested composite fields are unsupported.",
+      "says": "A column of a named composite type stores fields that a query can read or update individually.",
+      "means": "Comparisons cover row and record-text casts, null fields, catalog links, changes to attributes, schema moves and type names. Tests also cover assignment, rollback and restart. Whole-record ordering and nested composite fields are unsupported.",
       "theorems": [],
-      "tests": ["tests/sql/composite_types.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/composite_types.sql", "tests/sql/composite_columns.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+    },
+    {
+      "id": "sql-view-inserts",
+      "area": "sql",
+      "label": "tested",
+      "says": "A view that selects columns directly from one table can accept inserts and enforce WITH CHECK OPTION.",
+      "means": "Tests cover aliases, defaults, identity columns, RETURNING, prepared statements, rollback, privileges, triggers and rejecting rows outside a view. Joined and nested views and ON CONFLICT through a view remain unsupported.",
+      "theorems": [],
+      "tests": ["tests/sql/view_effects.sql", "tests/sql/view_checks.sql", "tests/sql/view_inserts.sql", "tests/sql/view_writes.sql", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-materialized-refresh",

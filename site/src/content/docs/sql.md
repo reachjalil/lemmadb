@@ -333,7 +333,9 @@ or drop the type. Commit a newly added label before using it.
 Use an enum as a column type, with a literal default if needed. Sorts and indexes follow the order of the labels. Adding or renaming a label updates stored values and defaults. Enum arrays and some alterations with dependent views, checks or triggers are unsupported.
 The type identifiers can change after compaction.
 
-Use `CREATE TYPE point_pair AS (x integer, y integer)` to name a group of fields. Cast a row with `ROW(3, 4)::point_pair` and read the first field with `(ROW(3, 4)::point_pair).x`. A field can be null. You can add or rename fields and change their types when no stored value depends on the old definition.
+Use `CREATE TYPE point_pair AS (x integer, y integer)` to name a group of fields. Cast a row with `ROW(3, 4)::point_pair` and read the first field with `(ROW(3, 4)::point_pair).x`. Use the type for a column, for example `CREATE TABLE dots (id int, position point_pair)`. Write the whole value with `INSERT INTO dots VALUES (1, ROW(3, 4))`, change one field with `UPDATE dots SET position.x = 5 WHERE id = 1` and read it with `SELECT (position).x FROM dots`. The row or an individual field can be null.
+
+You can rename a type or move it to a different schema. Changes to its fields are restricted while table columns depend on it. Use one field assignment per column in an update. Whole-record indexes, comparisons, non-null defaults, nested composite fields and binary input parameters are unsupported.
 
 To see what tables there are, ask for `SELECT * FROM lemma_schema`. It has the name of each table, each index, each sequence and each view, and the statement that makes it. An index of a `PRIMARY KEY` or a `UNIQUE` has none, since the table's statement makes it too, and the sequence of a `serial` column isn't listed for the same reason. Tools ask [PostgreSQL's catalog](#the-catalog) instead.
 
@@ -691,7 +693,7 @@ so restoring can bring an old materialized view up to date.
 
 Use `WITH NO DATA` at creation or refresh to leave the view unpopulated. Run a regular refresh before reading it. You can create indexes on the view. To use `REFRESH MATERIALIZED VIEW CONCURRENTLY totals`, populate the view first and create a unique index on ordinary columns that covers all rows. Readers keep their snapshots during the refresh. The engine still replaces the whole result. You must own the view or be a superuser. Grants of `MAINTAIN` are unsupported.
 
-You can update or delete through a view that selects columns directly from one table. The view can filter those rows and give the columns other names. Inserts, joined writes and changes through nested or grouped views are unsupported. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. If only a schema tells two entries of `FROM` apart, as `public.city` and `country AS city`, give one of them another alias. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
+You can insert, update or delete through a view that selects columns directly from one table. The view can filter those rows and give the columns other names. Use `WITH CHECK OPTION` to reject inserts and updates that would leave the new row outside the view. Without it a write can succeed even if the row is then invisible. `LOCAL` and `CASCADED` apply the same condition for a single view. Writes through joined, nested or grouped views and `ON CONFLICT` through a view are unsupported. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. If only a schema tells two entries of `FROM` apart, as `public.city` and `country AS city`, give one of them another alias. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
 ## Transactions
 
@@ -1200,7 +1202,7 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `pg_relation_is_publishable` | `pg_relation_is_publishable('pg_class')` | `f` |
 | `pg_backend_pid` | `pg_backend_pid() > 0` | `t` |
 
-JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. `pg_partition_ancestors` currently gives no rows, even for a partition.
+JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. Use `pg_partition_ancestors('early_events')` to follow a partition to its parent. `SELECT * FROM pg_partition_tree('events')` lists a partitioned table and its children. These functions also work on partitioned indexes. `pg_get_partition_constraintdef` shows a child's condition. For a hash partition the output names `satisfies_hash_partition`, which the SQL evaluator cannot call yet.
 
 ## Roles
 
@@ -1424,7 +1426,6 @@ Each of these is refused by name:
 | `COPY` in the embedded interface | Use a simple query over a PostgreSQL connection for `COPY city FROM STDIN`, or use `INSERT` with many rows |
 | `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
-| `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE INDEX ON city (length(name))` | Store the length in a separate column and index it |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. Other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b interval PRIMARY KEY)` | Use a separate key. Indexes also exclude `bpchar` without a length and arrays of these types |
