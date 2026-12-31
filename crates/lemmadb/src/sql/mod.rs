@@ -1268,6 +1268,9 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
         let is_right = match value {
             Value::Null => true,
             Value::Flag(_) => *kind == Type::Bool,
+            // A record's four-byte field count starts with zero, which is never a valid
+            // text parameter. The receiver checks the binary fields against the active catalog.
+            Value::Text(bytes) if matches!(own, Type::Composite(_)) && bytes.first() == Some(&0) => true,
             Value::Text(bytes) if kind.is_bits() => bytes.iter().all(|b| matches!(b, b'0' | b'1')),
             Value::Text(bytes) if kind.is_text() => types::check_text(bytes).is_ok(),
             // Only one string of bytes stands for each of these, and that is what its text gives.

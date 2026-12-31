@@ -514,9 +514,11 @@ impl Op {
             Op::Lock(hold) => room.work.hold(hold, values)?,
             Op::System(fact) => room.work.asked(fact, values)?,
             Op::Cast(from, to, _) if to.each().is_reg() => room.work.looked_up(&values[0], from, to)?,
-            Op::Cast(from, Type::Composite(id), _) => match from.print(&values[0]) {
-                Some(text) => room.work.shape(id)?.parse(&text, room.work.context.style.get())?,
-                None => Value::Null,
+            // A type can change between Bind and Execute. Resolve the layout again here.
+            Op::Cast(Type::Text, Type::Composite(id), _) => match &values[0] {
+                Value::Text(bytes) if bytes.first() == Some(&0) => room.work.shape(id)?.receive(bytes)?,
+                Value::Text(bytes) => room.work.shape(id)?.parse(check_text(bytes)?, room.work.context.style.get())?,
+                _ => Value::Null,
             },
             Op::Cast(from, Type::Enum(id), _) => match from.print(&values[0]) {
                 Some(label) => room.work.read_labels(id)?.value(&label, room.work)?,

@@ -771,7 +771,7 @@ impl<'a> Session<'a> {
         let (name, text) = (body.string()?, body.string()?);
         let mut types = Vec::new();
         for _ in 0..body.int16()? {
-            types.push(param_type(body.int32()? as u32)?);
+            types.push(param_type(&self.sql, body.int32()? as u32)?);
         }
         body.end()?;
         if name.is_empty() {
@@ -811,7 +811,7 @@ impl<'a> Session<'a> {
         let size = size + statement.size;
         self.sql.check_state(statement.statement())?;
         let statement = self.current(source, statement)?;
-        let params = body.params(name, source, statement.params(), self.sql.style(), &mut self.context)?;
+        let params = body.params(name, source, statement.params(), &self.sql, &mut self.context)?;
         let formats = body.formats()?;
         body.end()?;
         let columns = statement.columns().unwrap_or_default();
@@ -935,12 +935,15 @@ fn no_portal(sql: &Connection, name: &str) -> Error {
 const LACKING: [(u32, &str); 2] = [(2249, "record"), (2278, "void")];
 
 /// A type that the client names by its number. For 0, and for PostgreSQL's `unknown`, the server chooses.
-fn param_type(oid: u32) -> Result<Option<Type>, Error> {
+fn param_type(sql: &Connection, oid: u32) -> Result<Option<Type>, Error> {
     match Type::from_oid(oid) {
         Some(Type::Unknown) => Ok(None),
         None if oid == 0 => Ok(None),
         Some(kind) if !matches!(kind.each(), Type::Void | Type::Record) => Ok(Some(kind)),
         _ => {
+            if let Some(kind) = sql.composite_parameter(oid)? {
+                return Ok(Some(kind));
+            }
             let name = LACKING.iter().find(|(number, _)| *number == oid);
             let name = name.map_or_else(|| format!("with OID {oid}"), |(_, name)| name.to_string());
             Err(Error::unsupported(format!("a parameter of the type {name}")))
@@ -1013,7 +1016,7 @@ impl<'a> Body<'a> {
         portal: &str,
         statement: &str,
         types: &[Type],
-        style: Style,
+        sql: &Connection,
         context: &mut Option<String>,
     ) -> Result<Vec<Value>, Error> {
         let formats = self.formats()?;
@@ -1029,6 +1032,7 @@ impl<'a> Body<'a> {
             )));
         }
         let portal = if portal.is_empty() { "unnamed portal".to_string() } else { format!("portal \"{portal}\"") };
+        let style = sql.style();
         let mut params = Vec::new();
         for (i, kind) in types.iter().enumerate() {
             let size = self.int32()?;
@@ -1039,12 +1043,12 @@ impl<'a> Body<'a> {
             let bytes = self.take(usize::try_from(size).map_err(|_| too_short())?)?;
             // As in PostgreSQL, this says whether there is a text, and nothing of what stands in it.
             let mut shown = "";
-            if matches!(kind, Type::Composite(_)) && is_binary(&formats, i) {
-                return Err(Error::unsupported("a composite parameter in binary format"));
-            }
-            let kind = kind.outside();
             let value = if is_binary(&formats, i) {
-                kind.receive(bytes).map_err(|error| match &error.message[..] {
+                match *kind {
+                    Type::Composite(id) => sql.receive_composite(id, bytes),
+                    _ => kind.outside().receive(bytes),
+                }
+                .map_err(|error| match &error.message[..] {
                     "incorrect binary data format" => {
                         Error::new("22P03", format!("incorrect binary data format in bind parameter {}", i + 1))
                     }
@@ -1053,7 +1057,7 @@ impl<'a> Body<'a> {
             } else {
                 check_text(bytes).and_then(|text| {
                     shown = if text.is_empty() { " = ''" } else { " = '...'" };
-                    kind.parse_in(text, style)
+                    kind.outside().parse_in(text, style)
                 })
             };
             params.push(value.inspect_err(|_| *context = Some(format!("{portal} parameter ${}{shown}", i + 1)))?);

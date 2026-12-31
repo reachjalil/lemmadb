@@ -15,6 +15,28 @@ pub(super) struct Shape {
     pub fields: Vec<(Name, Type)>,
 }
 
+impl super::Connection {
+    fn parameter_shape(&self, id: u32) -> Result<Option<Shape>, Error> {
+        let turn = self.store.look()?;
+        let xid = self.transaction.as_ref().map_or(turn.reader(), |transaction| transaction.xid);
+        let row = turn.view().get(xid, SCHEMA, id.into());
+        row.filter(|row| text_at(row, 0) == "composite").map(|row| definition(&row)).transpose()
+    }
+
+    /// A driver can supply the named type's OID at Parse instead of asking the statement to infer it.
+    pub(crate) fn composite_parameter(&self, oid: u32) -> Result<Option<Type>, Error> {
+        let Some(id @ 1..=1_000_000_000) = oid.checked_sub(16384).map(|offset| offset / 2) else {
+            return Ok(None);
+        };
+        let kind = Type::Composite(id);
+        Ok((kind.oid() == oid && self.parameter_shape(id)?.is_some()).then_some(kind))
+    }
+
+    pub(crate) fn receive_composite(&self, id: u32, bytes: &[u8]) -> Result<Value, Error> {
+        self.parameter_shape(id)?.ok_or_else(|| Error::new("42704", "composite type no longer exists"))?.receive(bytes)
+    }
+}
+
 impl Shape {
     pub fn table(&self) -> Table {
         Table {
@@ -50,6 +72,57 @@ impl Shape {
                 }
                 None => Value::Null,
             });
+        }
+        pack(&args)
+    }
+
+    /// Check the envelope before reading any field payload. Re-encode the decoded
+    /// members so column lengths, precision and the native binary representation apply.
+    pub fn receive(&self, mut bytes: &[u8]) -> Result<Value, Error> {
+        let number = |rest: &mut &[u8]| {
+            let (word, tail) =
+                rest.split_first_chunk().ok_or_else(|| Error::new("08P01", "insufficient data left in message"))?;
+            *rest = tail;
+            Ok::<_, Error>(i32::from_be_bytes(*word))
+        };
+        super::eval::check_size(bytes.len())?;
+        let width = number(&mut bytes)?;
+        let expected = self.fields.len();
+        if width != expected as i32 {
+            return Err(Error::new("42804", format!("wrong number of columns: {width}, expected {expected}")));
+        }
+        let mut args = vec![self.oids()];
+        let mut size = 4 + 8 * expected;
+        for (at, (_, field)) in self.fields.iter().enumerate() {
+            let index = at + 1;
+            let oid = number(&mut bytes)? as u32;
+            if oid != field.oid() {
+                let name = Type::from_oid(oid).map_or("-", Type::name);
+                let types = format!("{oid} ({name}) instead of expected {} ({})", field.oid(), field.name());
+                return Err(Error::new("42804", format!("binary data has type {types} in record column {index}")));
+            }
+            let len = number(&mut bytes)?;
+            if len == -1 {
+                args.push(Value::Null);
+                continue;
+            }
+            let Some((data, tail)) = usize::try_from(len).ok().and_then(|size| bytes.split_at_checked(size)) else {
+                return Err(Error::new("22P03", "insufficient data left in message"));
+            };
+            bytes = tail;
+            let value = field.receive(data).map_err(|error| match error.message.as_str() {
+                "incorrect binary data format" => {
+                    Error::new("22P03", format!("improper binary format in record column {index}"))
+                }
+                _ => error,
+            })?;
+            let encoded = field.send(&value).ok_or_else(|| misfit("invalid record field"))?;
+            size += encoded.len();
+            super::eval::check_size(size)?;
+            args.push(Value::Text(encoded));
+        }
+        if !bytes.is_empty() {
+            return Err(Error::new("22P03", "incorrect binary data format"));
         }
         pack(&args)
     }

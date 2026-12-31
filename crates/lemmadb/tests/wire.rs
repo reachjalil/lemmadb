@@ -2196,8 +2196,55 @@ fn composite_columns_accept_text_parameters_and_return_binary_fields() {
     ];
     let row = "D [0, 0, 0, 2, 0, 0, 0, 23, 0, 0, 0, 4, 0, 0, 0, 7, 0, 0, 0, 25, 255, 255, 255, 255]";
     assert_eq!(client.ask(&ask), ["1", "2", row, "C INSERT 0 1", "Z I"]);
-    let refused = [bind("", "save", &[1], &[Some(b"(1,)")], &[0]), execute("", 0), sync()];
-    assert!(client.ask(&refused)[0].starts_with("E ERROR 0A000"));
-    assert_eq!(client.query("SELECT (v).x FROM stored_values")[1], "D 7");
+    let packed = |words: &[i32]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<_>>();
+    let good = packed(&[2, 23, 4, 7, 25, -1]);
+    let ask = [bind("", "save", &[1], &[Some(&good)], &[1]), execute("", 0), sync()];
+    assert_eq!(client.ask(&ask), ["2", row, "C INSERT 0 1", "Z I"]);
+    let wrong_type = "42804 binary data has type 25 (text) instead of expected 23 (integer) in record column 1";
+    let wrong_null =
+        "42804 binary data has type 1043 (character varying) instead of expected 25 (text) in record column 2";
+    for (data, why) in [
+        (vec![], "08P01 insufficient data left in message"),
+        (packed(&[1]), "42804 wrong number of columns: 1, expected 2"),
+        (packed(&[-1]), "42804 wrong number of columns: -1, expected 2"),
+        (packed(&[2, 25, 4, 7, 25, -1]), wrong_type),
+        (packed(&[2, 23, -1, 1043, -1]), wrong_null),
+        (packed(&[2, 23, -2, 25, -1]), "22P03 insufficient data left in message"),
+        (packed(&[2, 23, i32::MAX]), "22P03 insufficient data left in message"),
+        (packed(&[2, 23, 8, 7, 0, 25, -1]), "22P03 improper binary format in record column 1"),
+        (packed(&[2, 23, 4, 7, 25, -1, 0]), "22P03 incorrect binary data format in bind parameter 1"),
+        (packed(&[2, 23, 4, 7, 25, 1]), "22P03 insufficient data left in message"),
+    ] {
+        let ask = [bind("", "save", &[1], &[Some(&data)], &[0]), execute("", 0), sync()];
+        let error = format!("E ERROR {why} [unnamed portal parameter $1]");
+        assert_eq!(client.ask(&ask), [error.as_str(), "Z I"]);
+    }
+    assert_eq!(client.query("SELECT count(*) FROM stored_values WHERE (v).x=7")[1], "D 2");
     client.query("DROP TABLE stored_values; DROP TYPE sample_value");
+}
+
+#[test]
+fn composite_parameters_use_the_named_oid_and_apply_member_lengths() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TYPE packed_item AS (id int, label varchar(3))");
+    let oid = client.query("SELECT 'packed_item'::regtype::oid")[1].strip_prefix("D ").unwrap().parse().unwrap();
+    let packet = |text: &[u8]| {
+        let words = [2, 23, 4, -3, 1043, text.len() as i32];
+        words.into_iter().flat_map(i32::to_be_bytes).chain(text.iter().copied()).collect::<Vec<_>>()
+    };
+    let good = packet(b"tag");
+    let ask = [
+        parse("echo", "SELECT $1, ($1).id", &[oid]),
+        bind("", "echo", &[1], &[Some(&good)], &[0]),
+        execute("", 0),
+        sync(),
+    ];
+    assert_eq!(client.ask(&ask), ["1", "2", "D (-3,tag)|-3", "C SELECT 1", "Z I"]);
+    let ask = [bind("", "echo", &[1], &[None], &[1]), execute("", 0), sync()];
+    assert_eq!(client.ask(&ask), ["2", "D NULL|NULL", "C SELECT 1", "Z I"]);
+    let long = packet(b"toolong");
+    let ask = [bind("", "echo", &[1], &[Some(&long)], &[0]), execute("", 0), sync()];
+    let error = "E ERROR 22001 value too long for type character varying(3) [unnamed portal parameter $1]";
+    assert_eq!(client.ask(&ask), [error, "Z I"]);
+    client.query("DROP TYPE packed_item");
 }
