@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Create composite types, cast rows to them and select individual fields.
+- Insert into array elements, slices and nested `jsonb` paths. Update array
+  elements and slices, including in `ON CONFLICT DO UPDATE`.
+- Partition a table by hash on an integer, boolean, text or varchar column.
 - Create indexes on materialized views, leave them unpopulated with
   `WITH NO DATA`, and refresh a populated view with `CONCURRENTLY`
   while readers keep their snapshots.
