@@ -456,6 +456,30 @@ def schema_sessions(server):
             yield ("schemas", step, sql), result(client.ask(sql)[0])
 
 
+def schema_creators(server):
+    """Exercise grants and ownership changes without reconnecting."""
+    with closing(server.connect()) as admin, closing(server.connect(user="first_login")) as owner, \
+            closing(server.connect(user="next_login")) as writer:
+        admin.rows("CREATE SCHEMA shipping AUTHORIZATION first_login")
+        create = "CREATE TABLE shipping.loads(id serial PRIMARY KEY, code text)"
+        rights = "SELECT has_schema_privilege('shipping','CREATE'),has_schema_privilege('shipping','USAGE')"
+        for step, (client, sql) in enumerate([
+            (owner, rights), (writer, create), (owner, "GRANT USAGE,CREATE ON SCHEMA shipping TO next_login"),
+            (writer, rights), (writer, create), (writer, "INSERT INTO shipping.loads(code) VALUES('Box') RETURNING id"),
+            (owner, "BEGIN"), (owner, "REVOKE CREATE ON SCHEMA shipping FROM next_login"),
+            (writer, rights), (owner, "ROLLBACK"), (writer, rights),
+            (writer, "CREATE UNIQUE INDEX container ON shipping.loads(lower(code))"),
+            (owner, "REVOKE CREATE ON SCHEMA shipping FROM next_login"), (writer, rights),
+            (writer, "CREATE INDEX unloaded ON shipping.loads(code)"),
+            (writer, "INSERT INTO shipping.loads(code) VALUES('BOX') ON CONFLICT(lower(code)) DO NOTHING"),
+            (writer, "SELECT * FROM shipping.loads ORDER BY id"),
+            (admin, "ALTER SCHEMA shipping OWNER TO next_login"),
+            (owner, rights), (writer, rights), (owner, "DROP SCHEMA shipping CASCADE"),
+            (writer, "CREATE TABLE shipping.spare(n int)"), (writer, "DROP TABLE shipping.spare"),
+        ]):
+            yield ("create in schema", step, sql), result(client.ask(sql)[0])
+
+
 def relation_owners(server):
     """Changes to owners and filtered keys must reach already connected users."""
     with closing(server.connect()) as owner, closing(server.connect(user="first_login")) as a, closing(server.connect(user="next_login")) as b:
@@ -579,6 +603,11 @@ def recover(server):
                     raise AssertionError(f"{server.name} did not acknowledge entry {entry}")
 
     with closing(server.connect()) as client:
+        client.rows("CREATE TYPE priority AS ENUM ('low','high'); ALTER TYPE priority ADD VALUE 'medium' BEFORE 'high'")
+        client.rows("CREATE SCHEMA parcels; CREATE TABLE parcels.outgoing(n int) PARTITION BY RANGE(n); "
+                    "CREATE TABLE early_parcels PARTITION OF parcels.outgoing FOR VALUES FROM (0) TO (10); "
+                    "CREATE INDEX route ON parcels.outgoing(n); INSERT INTO parcels.outgoing VALUES(3)")
+        client.rows("VACUUM")
         client.rows("CREATE TABLE buckets(id int PRIMARY KEY, amount int) PARTITION BY RANGE(id); "
                     "CREATE TABLE small_bucket PARTITION OF buckets FOR VALUES FROM (0) TO (10); "
                     "CREATE INDEX amount_lookup ON buckets(amount); INSERT INTO buckets VALUES(2,30)")
@@ -600,6 +629,13 @@ def recover(server):
             server.kill()
         server.start()
         with closing(server.connect()) as fresh:
+            assert fresh.rows("SELECT n FROM parcels.outgoing WHERE n=3") == [("3",)]
+            assert fresh.rows("SELECT enumlabel,enumsortorder FROM pg_enum WHERE enumtypid='priority'::regtype "
+                              "ORDER BY enumsortorder") == [("low", "1"), ("medium", "1.5"), ("high", "2")]
+            assert fresh.rows("SELECT nspowner::regrole FROM pg_namespace WHERE nspname='shipping'") == [("next_login",)]
+            with closing(server.connect(user="next_login")) as writer:
+                writer.rows("INSERT INTO shipping.loads(code) VALUES('box') ON CONFLICT(lower(code)) DO NOTHING")
+                assert writer.rows("SELECT code FROM shipping.loads") == [("Box",)]
             assert fresh.rows("SELECT id FROM buckets WHERE amount=30") == [("2",)]
             assert fresh.rows("SELECT indexname FROM pg_indexes WHERE tablename='small_bucket' ORDER BY indexname") == [
                 ("small_bucket_amount_idx",), ("small_bucket_pkey",)]
@@ -658,6 +694,7 @@ def check(server):
         results.update(temporary_references(server))
         results.update(relation_owners(server))
         results.update(schema_sessions(server))
+        results.update(schema_creators(server))
         results.update(delegated_rights(server))
         results.update(deferred_keys(server))
         recover(server)

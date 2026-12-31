@@ -122,12 +122,10 @@ impl Work<'_> {
             let kind = if table.temporary() { "temporary" } else { "permanent" };
             return Err(Error::new("42P16", format!("constraints on {kind} tables may reference only {kind} tables")));
         }
-        if !temp_self && parent.name != table.name {
-            self.require(parent, "REFERENCES")?;
-        }
         if parent.name != name || parent.view.is_some() || parent.sequence.is_some() {
             return Err(Error::new("42809", format!("referenced relation \"{name}\" is not a table")));
         }
+        self.require_schema_usage(&key.parent)?;
         key.parent = Name::new(name, 0);
         if key.name.text.is_empty() {
             let names = key.columns.iter().map(|it| it.text.as_str()).collect::<Vec<_>>().join("_");
@@ -137,6 +135,9 @@ impl Work<'_> {
             return Err(has_constraint(table, &key.name.text));
         }
         key.resolve(table, parent)?;
+        if !temp_self && parent.name != table.name {
+            self.require_columns(parent, "REFERENCES", &columns(parent, &key.referenced)?)?;
+        }
         table.partition_fk |= parent.range.is_some() || parent.bound.is_some();
         table.foreign.push(key);
         Ok(())

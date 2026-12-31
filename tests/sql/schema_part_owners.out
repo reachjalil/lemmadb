@@ -1,0 +1,52 @@
+CREATE ROLE manager;
+CREATE ROLE clerk;
+CREATE SCHEMA goods AUTHORIZATION manager;
+GRANT USAGE,CREATE ON SCHEMA goods TO clerk;
+SET ROLE manager;
+CREATE TABLE goods.products(id int PRIMARY KEY, sku text) PARTITION BY RANGE(id);
+CREATE INDEX by_sku ON goods.products(sku);
+CREATE TABLE goods.parts PARTITION OF goods.products FOR VALUES FROM(0) TO(10);
+INSERT INTO goods.products VALUES(1,'valid');
+RESET ROLE;
+SET ROLE clerk;
+CREATE TABLE goods.extra PARTITION OF goods.products FOR VALUES FROM(10) TO(20);
+ERROR:  42501: must be owner of table products
+CREATE TABLE goods.arrivals(id int PRIMARY KEY, sku text);
+RESET ROLE;
+SET ROLE manager;
+ALTER TABLE goods.products ATTACH PARTITION goods.arrivals FOR VALUES FROM(10) TO(20);
+ERROR:  42501: must be owner of table arrivals
+RESET ROLE;
+ALTER TABLE goods.arrivals OWNER TO manager;
+SET ROLE manager;
+ALTER TABLE goods.products ATTACH PARTITION goods.arrivals FOR VALUES FROM(10) TO(20);
+INSERT INTO goods.products VALUES(11,'next');
+SELECT * FROM goods.products ORDER BY id;
+ id |  sku  
+----+-------
+  1 | valid
+ 11 | next
+(2 rows)
+
+RESET ROLE;
+SELECT tablename,tableowner FROM pg_tables WHERE schemaname='goods' ORDER BY tablename;
+ tablename | tableowner 
+-----------+------------
+ arrivals  | manager
+ parts     | manager
+ products  | manager
+(3 rows)
+
+CREATE TABLE goods.listing(id int PRIMARY KEY, sku text UNIQUE);
+GRANT REFERENCES(id) ON goods.listing TO clerk;
+SET ROLE clerk;
+CREATE TABLE goods.orders(id int REFERENCES goods.listing(id));
+CREATE TABLE goods.shipped(sku text REFERENCES goods.listing(sku));
+ERROR:  42501: permission denied for table listing
+RESET ROLE;
+DROP SCHEMA goods CASCADE;
+NOTICE:  00000: drop cascades to 3 other objects
+DETAIL:  drop cascades to table goods.products
+drop cascades to table goods.listing
+drop cascades to table goods.orders
+DROP ROLE clerk,manager;

@@ -228,6 +228,7 @@ impl Work<'_> {
         let (parent, at) = self.partition_parent(&name, bounds)?;
         let mut table = Table {
             name: name.text,
+            owner: self.creator(),
             columns: parent.columns.clone(),
             checks: parent.checks.clone(),
             foreign: parent.foreign.clone(),
@@ -245,10 +246,12 @@ impl Work<'_> {
         if self.known.temporary.find(&bounds.parent).is_some() {
             return Err(Error::unsupported("temporary partitions"));
         }
+        self.require_schema_usage(&bounds.parent)?;
         let resolved = self.sought(&bounds.parent);
         let target = resolved.as_str();
         let (parent, _) =
             self.close(target)?.filter(|(t, _)| t.name == target).ok_or_else(|| no_relation(&bounds.parent.shown()))?;
+        self.require_owner(&parent)?;
         let Some(at) = parent.range else {
             return Err(Error::new("42P17", format!("\"{}\" is not partitioned", bare(target))));
         };
@@ -287,10 +290,12 @@ impl Work<'_> {
             return Err(Error::unsupported("temporary partitions"));
         }
         let (parent, at) = self.partition_parent(name, bounds)?;
+        self.require_schema_usage(name)?;
         let resolved = self.sought(name);
         let sought = resolved.as_str();
         let (child, entries) =
             self.close(sought)?.filter(|(t, _)| t.name == sought).ok_or_else(|| no_relation(&name.shown()))?;
+        self.require_owner(&child)?;
         child.require_plain()?;
         if child.columns != parent.columns
             || child.view.is_some()

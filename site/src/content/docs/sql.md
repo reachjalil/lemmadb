@@ -56,7 +56,21 @@ null tests, boolean flags and supported integer and text comparisons with
 `AND`. More general expressions, including `OR`, remain unsupported.
 
 For case-insensitive searches on ASCII letters, index `lower(name)` and
-query `lower(name) = 'lima'`. A hash index on `name` finds the bucket for
+query `lower(name) = 'lima'`. Use a unique index to reject names that
+differ only in case. The expression can be `lower` or `upper` on one text
+column. You can choose `DESC` or `NULLS NOT DISTINCT`. Filters, extra key
+columns and `INCLUDE` are unsupported for these expressions.
+
+```sql run
+CREATE TABLE colors (name text);
+CREATE UNIQUE INDEX color_name ON colors (lower(name));
+INSERT INTO colors VALUES ('Blue');
+INSERT INTO colors VALUES ('BLUE') ON CONFLICT (lower(name)) DO NOTHING;
+SELECT name FROM colors;
+DROP TABLE colors;
+```
+
+A hash index on `name` finds the bucket for
 `name = 'Lima'` in a tree and checks the original values for collisions.
 These computed keys and partial indexes store an extra field in each row.
 Building or removing them rewrites the table in one transaction of up to 64 MiB.
@@ -426,8 +440,27 @@ DROP SCHEMA inventory;
 
 Grant `USAGE` on the schema and the appropriate privileges on each object.
 For example, a reader needs both `GRANT USAGE ON SCHEMA inventory TO reader`
-and `GRANT SELECT ON inventory.products TO reader`. Schema ownership,
-`CREATE` grants and partitioned tables in user schemas remain unsupported.
+and `GRANT SELECT ON inventory.products TO reader`. To let a role create
+its own objects, grant `CREATE` too. Removing that grant leaves its existing
+tables in place. Range partitions can live in a different schema from their parent.
+
+```sql run
+CREATE ROLE dispatcher;
+CREATE ROLE packer;
+CREATE SCHEMA shipments AUTHORIZATION dispatcher;
+GRANT USAGE, CREATE ON SCHEMA shipments TO packer;
+SET ROLE packer;
+CREATE TABLE shipments.boxes (id serial PRIMARY KEY);
+INSERT INTO shipments.boxes DEFAULT VALUES;
+RESET ROLE;
+ALTER SCHEMA shipments OWNER TO packer;
+DROP SCHEMA shipments CASCADE;
+DROP ROLE packer, dispatcher;
+```
+
+Schema grant options, changing the owner of `public` and revoking
+`PUBLIC` usage of `public` are unsupported.
+
 Use `public` for functions and types. Dropping `public` with `CASCADE` clears
 its contents and leaves the schema available. Identifiers cannot contain U+001F.
 
@@ -1005,7 +1038,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. User tables still show the current login as their owner. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger` lists user row triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For enums in `public`, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -1270,7 +1303,7 @@ Each of these is refused by name:
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
 | `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
-| `CREATE INDEX ON city (upper(name))` | A column of its own for the value in upper case |
+| `CREATE INDEX ON city (length(name))` | Store the length in a separate column and index it |
 | `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. `INCLUDE` on unique indexes, other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b interval PRIMARY KEY)` | Use a separate key. Indexes also exclude `bpchar` without a length and arrays of these types |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
@@ -1286,7 +1319,7 @@ Each of these is refused by name:
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no statement triggers, no schema ownership changes, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no statement triggers, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

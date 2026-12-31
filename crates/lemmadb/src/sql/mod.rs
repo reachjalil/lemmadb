@@ -601,6 +601,8 @@ impl Connection {
                         | Statement::AlterTable(..)
                         | Statement::CreateIndex(..)
                         | Statement::CreateTable(..)
+                        | Statement::CreatePartition(..)
+                        | Statement::AttachPartition(..)
                         | Statement::CreateSequence(..)
                         | Statement::CreateView(..)
                         | Statement::SchemaGrant(..)

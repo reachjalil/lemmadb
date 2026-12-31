@@ -6,6 +6,19 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Create a schema for a role with `AUTHORIZATION`, change its owner and
+  grant or revoke `CREATE`. A role can create tables, views, sequences
+  and indexes in a schema where it has permission.
+- Range partitions and their parent can live in different schemas.
+  Dumps keep the names of indexes on attached partitions.
+- Unique indexes on `lower(name)` and `upper(name)` support matching
+  `ON CONFLICT` targets and `NULLS NOT DISTINCT`.
+- Look up enum labels, their sort order and array types through `pg_enum`
+  and `pg_type`. Existing enums keep their label order. Previously stored
+  definitions lack the original fractional sort positions.
+- The SQL syntax tree now records schema owners, schema grants and index
+  expressions. Older readers reject the new catalog entries.
+
 - Partial unique indexes enforce uniqueness among rows that match the filter.
   An `ON CONFLICT` target can include the same filter.
 - Transfer a table, view or sequence to a role with `ALTER ... OWNER TO`.

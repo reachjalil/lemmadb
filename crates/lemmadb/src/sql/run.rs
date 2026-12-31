@@ -573,7 +573,7 @@ impl<'a> Work<'a> {
         }
     }
 
-    fn read_table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
+    pub(super) fn require_schema_usage(&self, name: &Name) -> Result<(), Error> {
         if let Some(schema) = &name.schema
             && let Some(who) = self.context.settings.borrow().selected_role()
             && self.has_schema(schema)
@@ -581,6 +581,11 @@ impl<'a> Work<'a> {
         {
             return Err(Error::new("42501", format!("permission denied for schema {schema}")).at(name.at));
         }
+        Ok(())
+    }
+
+    fn read_table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
+        self.require_schema_usage(name)?;
         let resolved = self.sought(name);
         let sought = resolved.as_str();
         self.turn.read_definition(self.transaction.view());
