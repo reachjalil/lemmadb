@@ -463,16 +463,16 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
     let shown = outputs.len();
     let (entries, count) = entries(&mut binder, select, &mut outputs)?;
     let mut derived = Vec::new();
-    let mut order = keys_of(&entries[..count], &mut outputs, &mut derived)?;
+    let mut order = keys_of(binder.work, &entries[..count], &mut outputs, &mut derived)?;
     let compared = order.len();
-    order.extend(keys_of(&entries[count..], &mut outputs, &mut derived)?);
+    order.extend(keys_of(binder.work, &entries[count..], &mut outputs, &mut derived)?);
     binder.place = "GROUP BY";
     let keys = keys(&mut binder, &select.group, &mut outputs[..shown])?;
     let (mut keys, kinds): (Vec<Exp>, _) = keys.into_iter().map(|key| (key.exp, key.kind)).unzip();
     // DISTINCT compares all of them, so they need their types by now.
     if select.distinct {
         settle(&mut binder, &mut outputs[..shown])?;
-        check_equal(outputs[..shown].iter().map(|(_, it)| it))?;
+        check_equal(binder.work, outputs[..shown].iter().map(|(_, it)| it))?;
     }
     // The limits behind a UNION don't see its columns.
     binder.hidden = if select.is_set() { 1 } else { 0 };
@@ -594,8 +594,8 @@ fn check_locking(select: &Select, query: &Query, clause: &str) -> Result<(), Err
 }
 
 /// Refuses values that can't be equal to each other.
-fn check_equal<'t>(all: impl IntoIterator<Item = &'t Typed>) -> Result<(), Error> {
-    all.into_iter().try_for_each(|it| check_compared(it.kind, EQUALITY).map_err(|error| error.at(it.at)))
+fn check_equal<'t>(work: &Work, all: impl IntoIterator<Item = &'t Typed>) -> Result<(), Error> {
+    all.into_iter().try_for_each(|it| check_compared(it.kind, EQUALITY, work).map_err(|error| error.at(it.at)))
 }
 
 pub fn column(name: &str, kind: Type) -> Column {
@@ -660,7 +660,7 @@ pub fn set(
         parts.push((query, columns));
     }
     if !is_all || kind != SetKind::Union {
-        check_equal(&whole)?;
+        check_equal(work, &whole)?;
     }
     let columns = columns(&parts, &whole);
     let part = |(query, columns): (Query, Vec<Typed>)| {
@@ -859,6 +859,7 @@ fn entries<'s>(
 
 /// Which items the engine sorts by for these entries. Some need one more that the answer doesn't show.
 fn keys_of(
+    work: &Work,
     entries: &[(usize, &Order)],
     outputs: &mut Vec<(String, Typed)>,
     derived: &mut Vec<(usize, Option<Type>)>,
@@ -866,7 +867,7 @@ fn keys_of(
     let mut keys = Vec::new();
     for (place, entry) in entries {
         let it = outputs[*place].1.clone();
-        for (exp, descending) in sort_keys(entry, &it)? {
+        for (exp, descending) in sort_keys(entry, &it, work)? {
             if exp == it.exp {
                 keys.push((*place, descending));
             } else {
@@ -899,7 +900,7 @@ fn keys(binder: &mut Binder, group: &[Expr], outputs: &mut [(String, Typed)]) ->
         if key.exp.has(&|part| matches!(part, Exp::Aggregate(_))) {
             return Err(Error::new("42803", "aggregate functions are not allowed in GROUP BY").at(key.at));
         }
-        check_equal([&key])?;
+        check_equal(binder.work, [&key])?;
         if keys.iter().all(|other| other.exp != key.exp) {
             keys.push(key);
             check_columns(keys.len())?;

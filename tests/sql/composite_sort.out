@@ -1,0 +1,331 @@
+CREATE TYPE item_key AS (rank int, name text, amount numeric);
+CREATE TABLE listing (id int PRIMARY KEY, item item_key);
+INSERT INTO listing VALUES (1,(2,'b',1.2)), (2,(2,'aa',9)), (3,(2,'aa',NULL)), (4,(NULL,'n',1)), (5,(NULL,NULL,NULL)), (6,NULL), (7,(-1,'x',2)), (8,(2,'aa',9.00)), (9,(2,NULL,-2)), (10,(2,'a',4));
+SELECT id,item FROM listing ORDER BY item,id;
+ id |    item     
+----+-------------
+  7 | (-1,x,2)
+ 10 | (2,a,4)
+  2 | (2,aa,9)
+  8 | (2,aa,9.00)
+  3 | (2,aa,)
+  1 | (2,b,1.2)
+  9 | (2,,-2)
+  4 | (,n,1)
+  5 | (,,)
+  6 | 
+(10 rows)
+
+SELECT id,item FROM listing ORDER BY item DESC NULLS LAST,id;
+ id |    item     
+----+-------------
+  5 | (,,)
+  4 | (,n,1)
+  9 | (2,,-2)
+  1 | (2,b,1.2)
+  3 | (2,aa,)
+  2 | (2,aa,9)
+  8 | (2,aa,9.00)
+ 10 | (2,a,4)
+  7 | (-1,x,2)
+  6 | 
+(10 rows)
+
+SELECT id,item FROM listing ORDER BY item NULLS FIRST,id;
+ id |    item     
+----+-------------
+  6 | 
+  7 | (-1,x,2)
+ 10 | (2,a,4)
+  2 | (2,aa,9)
+  8 | (2,aa,9.00)
+  3 | (2,aa,)
+  1 | (2,b,1.2)
+  9 | (2,,-2)
+  4 | (,n,1)
+  5 | (,,)
+(10 rows)
+
+SELECT id,item IS NULL,item IS NOT NULL,item IS DISTINCT FROM NULL FROM listing ORDER BY id;
+ id | ?column? | ?column? | ?column? 
+----+----------+----------+----------
+  1 | f        | t        | t
+  2 | f        | t        | t
+  3 | f        | f        | t
+  4 | f        | f        | t
+  5 | t        | f        | t
+  6 | t        | f        | f
+  7 | f        | t        | t
+  8 | f        | t        | t
+  9 | f        | f        | t
+ 10 | f        | t        | t
+(10 rows)
+
+SELECT id,item='(2,aa,9.000)'::item_key,item<>'(2,aa,9)'::item_key,item<'(2,aa,9)'::item_key,item<='(2,aa,9)'::item_key,item>'(2,aa,9)'::item_key,item>='(2,aa,9)'::item_key FROM listing ORDER BY id;
+ id | ?column? | ?column? | ?column? | ?column? | ?column? | ?column? 
+----+----------+----------+----------+----------+----------+----------
+  1 | f        | t        | f        | f        | t        | t
+  2 | t        | f        | f        | t        | f        | t
+  3 | f        | t        | f        | f        | t        | t
+  4 | f        | t        | f        | f        | t        | t
+  5 | f        | t        | f        | f        | t        | t
+  6 |          |          |          |          |          | 
+  7 | f        | t        | t        | t        | f        | f
+  8 | t        | f        | f        | t        | f        | t
+  9 | f        | t        | f        | f        | t        | t
+ 10 | f        | t        | t        | t        | f        | f
+(10 rows)
+
+SELECT id,item=ROW(NULL,NULL,NULL)::item_key AS equal, item IS NOT DISTINCT FROM ROW(NULL,NULL,NULL)::item_key AS same FROM listing ORDER BY id;
+ id | equal | same 
+----+-------+------
+  1 | f     | f
+  2 | f     | f
+  3 | f     | f
+  4 | f     | f
+  5 | t     | t
+  6 |       | f
+  7 | f     | f
+  8 | f     | f
+  9 | f     | f
+ 10 | f     | f
+(10 rows)
+
+SELECT id,item IS DISTINCT FROM ROW(2,'aa',9.0)::item_key FROM listing ORDER BY id;
+ id | ?column? 
+----+----------
+  1 | t
+  2 | f
+  3 | t
+  4 | t
+  5 | t
+  6 | t
+  7 | t
+  8 | f
+  9 | t
+ 10 | t
+(10 rows)
+
+SELECT id FROM listing WHERE item BETWEEN '(2,aa,9)'::item_key AND '(2,,)'::item_key ORDER BY item,id;
+ id 
+----
+  2
+  8
+  3
+  1
+  9
+(5 rows)
+
+SELECT id FROM listing WHERE item IN ('(2,aa,9)', '(,n,1)') ORDER BY id;
+ id 
+----
+  2
+  4
+  8
+(3 rows)
+
+SELECT id FROM listing WHERE item IN (SELECT item FROM listing WHERE id IN (2,4)) ORDER BY id;
+ id 
+----
+  2
+  4
+  8
+(3 rows)
+
+SELECT id FROM listing WHERE item='(2,aa,9)';
+ERROR:  0A000: input of anonymous composite types is not implemented
+LINE 1: SELECT id FROM listing WHERE item='(2,aa,9)';
+                                          ^
+SELECT id,item FROM listing WHERE item<'(2,aa,)'::item_key ORDER BY id;
+ id |    item     
+----+-------------
+  2 | (2,aa,9)
+  7 | (-1,x,2)
+  8 | (2,aa,9.00)
+ 10 | (2,a,4)
+(4 rows)
+
+SELECT a.id,b.id FROM listing a JOIN listing b ON a.item=b.item ORDER BY a.id,b.id;
+ id | id 
+----+----
+  1 |  1
+  2 |  2
+  2 |  8
+  3 |  3
+  4 |  4
+  5 |  5
+  7 |  7
+  8 |  2
+  8 |  8
+  9 |  9
+ 10 | 10
+(11 rows)
+
+SELECT count(item), count(DISTINCT item) FROM listing;
+ count | count 
+-------+-------
+     9 |     8
+(1 row)
+
+SELECT array_agg(id ORDER BY id) AS ids, count(*) FROM listing GROUP BY item ORDER BY item;
+  ids  | count 
+-------+-------
+ {7}   |     1
+ {10}  |     1
+ {2,8} |     2
+ {3}   |     1
+ {1}   |     1
+ {9}   |     1
+ {4}   |     1
+ {5}   |     1
+ {6}   |     1
+(9 rows)
+
+SELECT DISTINCT ON (item) id FROM listing ORDER BY item,id;
+ id 
+----
+  7
+ 10
+  2
+  3
+  1
+  9
+  4
+  5
+  6
+(9 rows)
+
+SELECT array_agg(id ORDER BY item,id) FROM listing;
+       array_agg        
+------------------------
+ {7,10,2,8,3,1,9,4,5,6}
+(1 row)
+
+SELECT id,dense_rank() OVER (ORDER BY item), count(*) OVER (PARTITION BY item) FROM listing ORDER BY id;
+ id | dense_rank | count 
+----+------------+-------
+  1 |          5 |     1
+  2 |          3 |     2
+  3 |          4 |     1
+  4 |          7 |     1
+  5 |          8 |     1
+  6 |          9 |     1
+  7 |          1 |     1
+  8 |          3 |     2
+  9 |          6 |     1
+ 10 |          2 |     1
+(10 rows)
+
+SELECT id,least(item,'(2,aa,8)'),greatest(item,'(2,aa,8)') FROM listing ORDER BY id;
+ id |  least   |  greatest   
+----+----------+-------------
+  1 | (2,aa,8) | (2,b,1.2)
+  2 | (2,aa,8) | (2,aa,9)
+  3 | (2,aa,8) | (2,aa,)
+  4 | (2,aa,8) | (,n,1)
+  5 | (2,aa,8) | (,,)
+  6 | (2,aa,8) | (2,aa,8)
+  7 | (-1,x,2) | (2,aa,8)
+  8 | (2,aa,8) | (2,aa,9.00)
+  9 | (2,aa,8) | (2,,-2)
+ 10 | (2,a,4)  | (2,aa,8)
+(10 rows)
+
+SELECT id,NULLIF(item,'(2,aa,9)'::item_key) FROM listing ORDER BY id;
+ id |  nullif   
+----+-----------
+  1 | (2,b,1.2)
+  2 | 
+  3 | (2,aa,)
+  4 | (,n,1)
+  5 | (,,)
+  6 | 
+  7 | (-1,x,2)
+  8 | 
+  9 | (2,,-2)
+ 10 | (2,a,4)
+(10 rows)
+
+SELECT id,CASE item WHEN '(2,aa,9)'::item_key THEN 'nine' WHEN '(2,aa,)'::item_key THEN 'empty' ELSE 'other' END FROM listing ORDER BY id;
+ id | case  
+----+-------
+  1 | other
+  2 | nine
+  3 | empty
+  4 | other
+  5 | other
+  6 | other
+  7 | other
+  8 | nine
+  9 | other
+ 10 | other
+(10 rows)
+
+PREPARE seek AS SELECT id FROM listing WHERE item=$1::item_key ORDER BY id;
+EXECUTE seek('(2,aa,9.00)');
+ id 
+----
+  2
+  8
+(2 rows)
+
+DEALLOCATE seek;
+UPDATE listing SET item.name='later' WHERE item='(2,aa,9)'::item_key RETURNING id,item;
+ id |      item      
+----+----------------
+  2 | (2,later,9)
+  8 | (2,later,9.00)
+(2 rows)
+
+DELETE FROM listing WHERE item<'(0,,)'::item_key RETURNING id;
+ id 
+----
+  7
+(1 row)
+
+SELECT id FROM listing ORDER BY item,id;
+ id 
+----
+ 10
+  3
+  1
+  2
+  8
+  9
+  4
+  5
+  6
+(9 rows)
+
+CREATE TYPE code_key AS (code integer, label text, price numeric(6,2));
+SELECT ROW(1,'x',1.000)::item_key=ROW(1,'x',1)::code_key AS equal, ROW(1,'ab',9)::item_key < ROW(1,'b',2)::code_key AS less;
+ equal | less 
+-------+------
+ t     | t
+(1 row)
+
+CREATE TYPE flags AS (value float8, label char(4), delay interval, bits bit varying);
+SELECT ROW(-0.0::float8,'x','1 month',B'10')::flags=ROW(0.0,'x  ','30 days',B'10')::flags;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT ROW('NaN','x','1 month',B'10')::flags > ROW('Infinity','x','30 days',B'10')::flags;
+ ?column? 
+----------
+ t
+(1 row)
+
+CREATE TYPE bytes_key AS (k bytea, notes int[]);
+SELECT ROW('\x00','{1,NULL}')::bytes_key < ROW('\x0000','{1,2}')::bytes_key, ROW('\x00','{1,NULL}')::bytes_key > ROW('\x00','{1,2}')::bytes_key;
+ ?column? | ?column? 
+----------+----------
+ t        | t
+(1 row)
+
+DROP TABLE listing;
+DROP TYPE bytes_key;
+DROP TYPE flags;
+DROP TYPE code_key;
+DROP TYPE item_key;

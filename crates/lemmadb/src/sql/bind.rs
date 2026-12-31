@@ -1120,7 +1120,7 @@ pub struct Binder<'a, 'w> {
     /// How many of them stand before a comma, where the ON of a join can't see them
     pub hidden: usize,
     /// For its context, and to run subqueries
-    work: &'a mut Work<'w>,
+    pub(super) work: &'a mut Work<'w>,
     /// Those found so far
     pub aggregates: Vec<Aggregate>,
     pub windows: Vec<super::window::Function>,
@@ -1622,6 +1622,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         let both = [left, Typed::new(Exp::Column(0), array.kind.each(), at)];
         let kind = common_type(&both, sign, at, self.work)?;
+        if matches!(kind, Type::Composite(_)) {
+            return Err(Error::unsupported("comparing elements of a composite array").at(at));
+        }
         if kind.element().is_some() {
             return Err(no_array(kind).at(at));
         }
@@ -1793,6 +1796,8 @@ impl<'a, 'w> Binder<'a, 'w> {
     /// What a value is compared by, or each entry of an array, if this is the type that it has in common with others
     fn comparable(&mut self, it: Typed, kind: Type) -> Result<Exp, Error> {
         match each(it.kind, kind) {
+            // Different named records with compatible fields share the same comparison key.
+            (Type::Composite(_), Type::Composite(_)) => Ok(Exp::Call(Op::Bare(it.kind), vec![it.exp]).known()),
             // What a numeric with a scale or a char(n) is kept as is all that counts here, and so an index on it is of use.
             (Numeric(Some(_)), NUMERIC) | (Char(Some(_)), Char(None)) => Ok(it.exp),
             _ if kind.needs_key() => Ok(Exp::Call(Op::Bare(kind), vec![self.convert(it, kind)?.exp]).known()),
@@ -2037,7 +2042,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             let both = self.convert_all([left, right], kind)?;
             return Ok(Typed::call(Op::Json(json::Act::Contains, kind), both, Bool, at));
         }
-        check_compared(kind.each(), EQUALITY)?;
+        check_row(kind)?;
+        check_compared(kind.each(), EQUALITY, self.work)?;
         let both = vec![self.comparable(left, kind)?, self.comparable(right, kind)?];
         let act = if how == Binary::Overlaps { Act::Overlaps } else { Act::Contains };
         Ok(Typed::act(act, kind.each(), both, Bool, at))
@@ -2468,7 +2474,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             ("coalesce" | "greatest" | "least", 1..) if shown == name => {
                 let (args, kind) = self.same_type(args, &name.to_uppercase())?;
                 if name != "coalesce" {
-                    check_compared(kind, "a comparison function")?;
+                    check_compared(kind, "a comparison function", self.work)?;
                 }
                 let op = if name == "coalesce" { Op::Coalesce } else { Op::Most(name == "greatest", kind) };
                 return Ok(Typed::call(op, args, kind, at));
@@ -2662,7 +2668,8 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Err(no_array(entry));
         }
         if matches!(act, Act::Position | Act::Positions | Act::Remove | Act::Replace) {
-            check_compared(entry, EQUALITY)?;
+            check_row(entry)?;
+            check_compared(entry, EQUALITY, self.work)?;
         }
         let args = args.into_iter().zip(*wanted).map(|(arg, slot)| Ok(self.convert(arg, kind_of(slot, entry))?.exp));
         let made = Typed::act(*act, entry, args.collect::<Result<_, Error>>()?, kind_of(result, entry), at);
@@ -2770,7 +2777,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         let filter = filter.transpose()?;
         self.place = INSIDE;
         for arg in given.iter().filter(|_| call.distinct) {
-            check_compared(arg.kind, EQUALITY).map_err(|error| error.at(arg.at))?;
+            check_compared(arg.kind, EQUALITY, self.work).map_err(|error| error.at(arg.at))?;
         }
         if call.name.text == "percentile_disc" {
             let ([fraction], [order]) = (&call.args[..], &call.order[..]) else {
@@ -2787,7 +2794,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             let it = self.expr(&order.expr)?;
             let it = self.settled(it)?;
             let kind = it.kind;
-            check_compared(kind, ORDERING)?;
+            check_compared(kind, ORDERING, self.work)?;
             let key = if let Some(filter) = filter { Exp::Call(Op::Case, vec![filter, it.exp]) } else { it.exp };
             let args = vec![key];
             let what = Total::Percentile(fraction.map(from_float));
@@ -2825,7 +2832,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let message = "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list";
                 return Err(Error::new("42P10", message).at(it.at));
             }
-            for (key, descending) in sort_keys(entry, &self.settled(it)?)? {
+            for (key, descending) in sort_keys(entry, &self.settled(it)?, self.work)? {
                 let place = args.iter().position(|arg| *arg == key);
                 order.push((place.unwrap_or(args.len()), descending));
                 args.extend(place.is_none().then_some(key));
@@ -2921,6 +2928,15 @@ fn common_type(args: &[Typed], operator: &str, at: usize, work: &Work) -> Result
         kind = match (kind, arg.kind) {
             (_, Unknown) => kind,
             (Unknown, other) => other.plain(),
+            (Type::Composite(a), Type::Composite(b)) if a != b => {
+                let left = work.shape(a)?;
+                let right = work.shape(b)?;
+                let field_type = |(_, kind): &(Name, Type)| kind.plain();
+                if !left.fields.iter().map(field_type).eq(right.fields.iter().map(field_type)) {
+                    return Err(Error::unsupported("comparing composite types with different field types").at(at));
+                }
+                kind
+            }
             (one, other) => common(one, other).ok_or_else(|| {
                 let first = args.iter().find(|arg| arg.kind != Unknown).unwrap_or(arg);
                 let left = work.type_label(first.kind);
@@ -2929,13 +2945,24 @@ fn common_type(args: &[Typed], operator: &str, at: usize, work: &Work) -> Result
             })?,
         };
     }
-    check_row(kind).map_err(|error| error.at(at))?;
+    if matches!(kind, Type::Composite(_)) {
+        // A binary operator expects record, whose input needs a named type. An IN list with
+        // several values resolves its entries to the named type before looking up the operator.
+        if args.len() == 2
+            && let Some(arg) =
+                args.iter().find(|it| it.kind == Unknown && !matches!(it.exp, Exp::Const(Const(Value::Null))))
+        {
+            return Err(Error::new("0A000", "input of anonymous composite types is not implemented").at(arg.at));
+        }
+    } else {
+        check_row(kind).map_err(|error| error.at(at))?;
+    }
     if matches!(kind, Type::Json | Void) {
         // PostgreSQL makes an array of what stands in a longer list.
         let other = if args.len() > 2 { &Typed::new(Exp::Column(0), kind, at) } else { &args[1] };
         return Err(no_operator(args.first(), operator, other, at));
     }
-    check_compared(kind.each(), EQUALITY)?;
+    check_compared(kind.each(), EQUALITY, work)?;
     Ok(match kind {
         Unknown | Varchar(_) => Text,
         // Of these, only the number counts.
@@ -2944,7 +2971,7 @@ fn common_type(args: &[Typed], operator: &str, at: usize, work: &Work) -> Result
     })
 }
 
-/// Refuses a row where its fields would count. It is only there as a text.
+/// Refuse operations that cannot interpret records or arrays of records.
 fn check_row(kind: Type) -> Result<(), Error> {
     if matches!(kind.each(), Type::Record | Type::Composite(_)) {
         Err(Error::unsupported("a row as a value"))
@@ -2955,7 +2982,13 @@ fn check_row(kind: Type) -> Result<(), Error> {
 
 /// PostgreSQL can't compare values of type `json` or `void`, and so neither sort them nor find equal ones. `what` is an
 /// operator that it looks for.
-pub fn check_compared(kind: Type, what: &str) -> Result<(), Error> {
+pub fn check_compared(kind: Type, what: &str, work: &Work) -> Result<(), Error> {
+    if let Type::Composite(id) = kind {
+        if work.shape(id)?.fields.iter().any(|(_, field)| matches!(field.each(), Type::Json | Void)) {
+            return Err(Error::unsupported("comparing records with fields that have no comparison operator"));
+        }
+        return Ok(());
+    }
     check_row(kind)?;
     if !matches!(kind.each(), Type::Json | Void) {
         return Ok(());
@@ -3009,8 +3042,8 @@ fn no_common_type(one: Type, other: Type, what: &str) -> Error {
 }
 
 /// What the engine sorts by for an entry of ORDER BY, the first one first, and whether each is descending
-pub fn sort_keys(entry: &Order, it: &Typed) -> Result<Vec<(Exp, bool)>, Error> {
-    check_compared(it.kind, ORDERING).map_err(|error| error.at(start(&entry.expr)))?;
+pub fn sort_keys(entry: &Order, it: &Typed, work: &Work) -> Result<Vec<(Exp, bool)>, Error> {
+    check_compared(it.kind, ORDERING, work).map_err(|error| error.at(start(&entry.expr)))?;
     let of = |op| Exp::Call(op, vec![it.exp.clone()]);
     // The engine puts NULLs last, or first if descending. For the other way round they are a key too.
     let nulls = entry.nulls_first.filter(|first| *first != entry.descending).map(|first| (of(Op::IsNull), first));

@@ -4887,7 +4887,7 @@ fn unsupported_composite_dependencies_fail_before_publication() {
         "CREATE VIEW v AS SELECT ROW(1,'y')::pair AS p",
         "CREATE TYPE nested AS (p pair)",
         "ALTER TYPE pair ADD ATTRIBUTE another pair",
-        "SELECT ROW(1,'x')::pair = ROW(1,'x')::pair",
+        "SELECT ARRAY[ROW(1,'x')::pair] = ARRAY[ROW(1,'x')::pair]",
         "ALTER TYPE pair DROP ATTRIBUTE y",
     ] {
         assert!(error(&mut me, stmt).starts_with("0A000 "), "{stmt}");
@@ -5018,4 +5018,58 @@ fn partition_catalog_follows_transactional_attachment_and_restart() {
     assert_eq!(rows(&mut a, indexes), all);
     assert_eq!(rows(&mut a, parents), "bins.selected\nbins.items");
     assert_eq!(rows(&mut a, predicate), "(NOT ((k IS NOT NULL) AND (k = ANY (ARRAY[1, 2]))))");
+}
+
+#[test]
+fn composite_comparisons_keep_null_fields_and_scalar_order_on_reopen() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE gap(n int); DROP TABLE gap");
+    run(&mut me, "CREATE TYPE item AS (n int, label text, amount numeric)");
+    run(&mut me, "CREATE TABLE stock(id integer PRIMARY KEY, entry item)");
+    run(
+        &mut me,
+        "INSERT INTO stock VALUES (1,NULL),(2,(NULL,NULL,NULL)),(3,(-1,'z',3)),(4,(2,'z',1)),(5,(2,'aa',2)),(6,(2,'aa',2.0)),(7,(2,'aa',NULL))",
+    );
+    run(&mut me, "ALTER TYPE item RENAME TO product");
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        assert_eq!(rows(&mut other, "SELECT array_agg(id ORDER BY entry,id) FROM stock"), "{3,5,6,7,4,2,1}");
+        assert_eq!(rows(&mut other, "SELECT count(DISTINCT entry),count(entry) FROM stock"), "5|6");
+        assert_eq!(rows(&mut other, "SELECT id FROM stock WHERE entry = '(2,aa,2.00)'::product ORDER BY id"), "5\n6");
+        assert_eq!(rows(&mut other, "SELECT id FROM stock WHERE entry='(,,)'::product"), "2");
+        assert_eq!(rows(&mut other, "SELECT id FROM stock WHERE entry IS NOT DISTINCT FROM NULL"), "1");
+        assert_eq!(rows(&mut other, "SELECT id FROM stock WHERE entry IS NULL ORDER BY id"), "1\n2");
+        assert_eq!(
+            rows(&mut other, "SELECT id FROM stock WHERE entry > '(2,aa,3)'::product ORDER BY entry"),
+            "7\n4\n2"
+        );
+        assert_eq!(rows(&mut other, "SELECT count(*) FROM stock a JOIN stock b ON a.entry=b.entry"), "8");
+    }
+}
+
+#[test]
+fn composite_comparisons_require_compatible_fields() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TYPE pair AS (n int, label text); CREATE TYPE swapped AS (label text,n int)");
+    run(&mut me, "CREATE TYPE payload AS (doc json); CREATE TABLE events(p payload)");
+    run(&mut me, "INSERT INTO events VALUES (ROW('{}'))");
+    for stmt in [
+        "SELECT (1,'a')::pair = ('a',1)::swapped",
+        "SELECT ROW(1,'a')::pair = '(1,a)'",
+        "SELECT p FROM events ORDER BY p",
+        "SELECT p=p FROM events",
+        "SELECT count(DISTINCT p) FROM events",
+        "SELECT p FROM events GROUP BY p",
+        "SELECT dense_rank() OVER (ORDER BY p) FROM events",
+        "SELECT ROW(1,'a')::pair = ANY(ARRAY[ROW(1,'a')::pair])",
+    ] {
+        assert!(error(&mut me, stmt).starts_with("0A000 "), "{stmt}");
+    }
+    assert_eq!(rows(&mut me, "SELECT (p).doc FROM events"), "{}");
 }

@@ -254,7 +254,7 @@ impl Binder<'_, '_> {
 
     fn window_key(&mut self, expr: &Expr, down: bool, nulls_first: bool) -> Result<Key, Error> {
         let it = self.value(expr)?;
-        check_compared(it.kind, ORDERING).map_err(|error| error.at(it.at))?;
+        check_compared(it.kind, ORDERING, self.work).map_err(|error| error.at(it.at))?;
         Ok(Key { exp: it.exp, kind: it.kind, down, nulls_first })
     }
 

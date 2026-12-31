@@ -694,7 +694,7 @@ impl Type {
 
     /// Which expression values need a comparison key even before they reach a table
     pub fn needs_key(self) -> bool {
-        self.is_float() || self.has_twins()
+        self.is_float() || self.has_twins() || matches!(self, Type::Composite(_))
     }
 
     /// The part of a value that counts when it is compared
@@ -713,6 +713,9 @@ impl Type {
     pub fn bare(self, value: &Value) -> Value {
         match value {
             Value::Int(-1) if self.is_float() => Value::Int(0),
+            Value::Text(record) if matches!(self, Type::Composite(_)) => {
+                super::composite::key_of(record).map_or_else(|| copy_value(value), Value::Text)
+            }
             Value::Text(kept) if self.has_twins() => Value::Text(self.part(kept).to_vec()),
             _ => copy_value(value),
         }
@@ -720,6 +723,9 @@ impl Type {
 
     /// Compares two values of the type like the engine, which says 0 for less, 1 for equal and 2 for greater.
     pub fn compare(self, one: &Value, other: &Value) -> u8 {
+        if matches!(self, Type::Composite(_)) {
+            return compare(&self.bare(one), &self.bare(other));
+        }
         match (one, other) {
             (Value::Int(-1), Value::Int(0)) | (Value::Int(0), Value::Int(-1)) if self.is_float() => 1,
             (Value::Text(one), Value::Text(other)) if self.has_twins() => {

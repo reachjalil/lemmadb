@@ -295,6 +295,21 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// Wire records put lengths before field contents. Decode each field to compare its value,
+/// then encode the fields in order with NULL after every present value.
+pub(super) fn key_of(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut fields = Fields::read(bytes)?;
+    let mut values = Vec::new();
+    while fields.left != 0 {
+        let (kind, data) = fields.next()?;
+        values.push(match data {
+            None => Value::Null,
+            Some(data) => kind.bare(&kind.receive(data).ok()?),
+        });
+    }
+    lemmadb_core::lemma_key::encode_key(&values, &vec![false; values.len()])
+}
+
 pub fn field(bytes: &[u8], index: usize, kind: Type) -> Result<Value, Error> {
     let bad = || misfit("invalid record field");
     let mut fields = Fields::read(bytes).ok_or_else(bad)?;
