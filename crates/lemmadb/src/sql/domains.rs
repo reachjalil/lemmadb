@@ -146,7 +146,7 @@ impl Work<'_> {
         let key = physical(name);
         for (_, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
             let bound = match text_at(&row, 0) {
-                "enum-column" => super::enums::bound(&row)?.0,
+                "enum-column" | "composite-column" => super::enums::bound(&row)?.0,
                 kind if is_binding(kind) => definition(&row)?.0,
                 _ => continue,
             };
@@ -208,8 +208,8 @@ impl Work<'_> {
     pub fn domain_rules(&mut self, table: &Table) -> Result<Vec<(usize, Rule)>, Error> {
         let mut rules = Vec::new();
         for (at, column) in table.columns.iter().enumerate() {
-            if matches!(column.kind, Type::Enum(_)) {
-                // An old snapshot must never put back an obsolete rank or label.
+            if matches!(column.kind, Type::Enum(_) | Type::Composite(_)) {
+                // An old snapshot must never put back an obsolete rank, label or record layout.
                 if self.turn.changed_after(self.transaction.sees) {
                     return Err(failure(Outcome::Conflict));
                 }

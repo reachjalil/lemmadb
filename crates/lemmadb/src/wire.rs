@@ -1039,6 +1039,9 @@ impl<'a> Body<'a> {
             let bytes = self.take(usize::try_from(size).map_err(|_| too_short())?)?;
             // As in PostgreSQL, this says whether there is a text, and nothing of what stands in it.
             let mut shown = "";
+            if matches!(kind, Type::Composite(_)) && is_binary(&formats, i) {
+                return Err(Error::unsupported("a composite parameter in binary format"));
+            }
             let kind = kind.outside();
             let value = if is_binary(&formats, i) {
                 kind.receive(bytes).map_err(|error| match &error.message[..] {

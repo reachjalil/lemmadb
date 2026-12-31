@@ -24,9 +24,9 @@ pub(super) fn in_schema(name: &Name) -> bool {
 }
 
 /// Store both the catalog identity used in expressions and the name that must still resolve to it.
-pub(super) fn binding(table: &str, at: usize, name: &Name, id: u32) -> Row {
-    let key = format!("{:64}{at}:{table}", "enum-column:");
-    entry("enum-column", &key, table, at, Some(format!("{id}:{}", physical(name))))
+pub(super) fn binding(kind: &str, table: &str, at: usize, name: &Name, id: u32) -> Row {
+    let key = format!("{:64}{at}:{table}", format!("{kind}:"));
+    entry(kind, &key, table, at, Some(format!("{id}:{}", physical(name))))
 }
 
 pub(super) fn bound(row: &[Value]) -> Result<(Name, u32), Error> {
@@ -34,12 +34,12 @@ pub(super) fn bound(row: &[Value]) -> Result<(Name, u32), Error> {
         && let Ok(id @ 1..=1_000_000_000) = id.parse::<u32>()
     {
         let name = stored(full);
-        let expected = binding(text_at(row, 2), number_at(row, 3), &name, id);
+        let expected = binding(text_at(row, 0), text_at(row, 2), number_at(row, 3), &name, id);
         if [1, 4].iter().all(|&i| text_at(row, i) == text_at(&expected, i)) {
             return Ok((name, id));
         }
     }
-    Err(misfit("invalid enum column binding"))
+    Err(misfit("invalid named type column binding"))
 }
 
 pub struct Labels {
@@ -271,7 +271,20 @@ impl Work<'_> {
         Ok(Type::Enum(id as u32))
     }
 
-    pub(super) fn enum_column(&mut self, column: &mut ColumnDef, name: &Name) -> Result<(), Error> {
+    pub(super) fn named_column(&mut self, column: &mut ColumnDef, name: &Name) -> Result<(), Error> {
+        if let Some((id, row)) = self.type_entry(name)?
+            && text_at(&row, 0) == "composite"
+        {
+            if id > 1_000_000_000 {
+                return Err(Error::unsupported("more composite type identifiers"));
+            }
+            if column.generated.is_some() {
+                return Err(Error::unsupported("a generated composite column").at(name.at));
+            }
+            column.kind = Type::Composite(id as u32);
+            column.domain = Some(super::composite::definition(&row)?.name);
+            return Ok(());
+        }
         column.kind = self.enum_type(name)?;
         let Type::Enum(id) = column.kind else { unreachable!() };
         column.domain = Some(self.labels(id)?.name);
@@ -352,6 +365,7 @@ impl Work<'_> {
         })?;
         let row = if text_at(&row, 0) == "composite" {
             let mut shape = super::composite::definition(&row)?;
+            self.move_type_columns(&old, &new, None)?;
             shape.name = new;
             shape.row()
         } else if is_domain {

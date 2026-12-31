@@ -2183,3 +2183,21 @@ fn composite_result_has_a_type_and_length_for_each_field() {
     assert_eq!(client.ask(&ask), ["1", "2", row, "C SELECT 1", "Z I"]);
     client.query("DROP TYPE sample_pair");
 }
+
+#[test]
+fn composite_columns_accept_text_parameters_and_return_binary_fields() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TYPE sample_value AS (x int, y text); CREATE TABLE stored_values(v sample_value)");
+    let ask = [
+        parse("save", "INSERT INTO stored_values VALUES ($1) RETURNING v", &[]),
+        bind("", "save", &[0], &[Some(b"(7,)")], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    let row = "D [0, 0, 0, 2, 0, 0, 0, 23, 0, 0, 0, 4, 0, 0, 0, 7, 0, 0, 0, 25, 255, 255, 255, 255]";
+    assert_eq!(client.ask(&ask), ["1", "2", row, "C INSERT 0 1", "Z I"]);
+    let refused = [bind("", "save", &[1], &[Some(b"(1,)")], &[0]), execute("", 0), sync()];
+    assert!(client.ask(&refused)[0].starts_with("E ERROR 0A000"));
+    assert_eq!(client.query("SELECT (v).x FROM stored_values")[1], "D 7");
+    client.query("DROP TABLE stored_values; DROP TYPE sample_value");
+}

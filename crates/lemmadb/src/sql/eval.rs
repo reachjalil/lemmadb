@@ -207,6 +207,7 @@ pub enum Op {
     Composite,
     Field(usize, Type),
     RowNull(bool),
+    SetField(usize),
     Substring,
     Left,
     Right,
@@ -370,7 +371,7 @@ impl Exp {
             | Op::Count(_)
             | Op::Lock(_) => true,
             Op::Show(_) | Op::Pattern(_) | Op::Zone(TIMETZ) | Op::ZoneInterval => true,
-            Op::Cast(_, Type::Enum(_), _) => true,
+            Op::Cast(_, Type::Enum(_) | Type::Composite(_), _) => true,
             Op::Cast(from, _, _) if matches!(from.each(), Type::Composite(_)) => true,
             Op::Cast(_, to, _) if matches!(to.each(), Type::Bit(Some(_))) => true,
             Op::Cast(from, to, _) if to.is_text() && (from.each().is_time() || from.each() == Type::Bytea) => true,
@@ -513,6 +514,10 @@ impl Op {
             Op::Lock(hold) => room.work.hold(hold, values)?,
             Op::System(fact) => room.work.asked(fact, values)?,
             Op::Cast(from, to, _) if to.each().is_reg() => room.work.looked_up(&values[0], from, to)?,
+            Op::Cast(from, Type::Composite(id), _) => match from.print(&values[0]) {
+                Some(text) => room.work.shape(id)?.parse(&text, room.work.context.style.get())?,
+                None => Value::Null,
+            },
             Op::Cast(from, Type::Enum(id), _) => match from.print(&values[0]) {
                 Some(label) => room.work.read_labels(id)?.value(&label, room.work)?,
                 None => Value::Null,
@@ -529,6 +534,7 @@ impl Op {
         Ok(match (self, args) {
             (Op::Range(action, kind), _) => action.apply(kind, args)?,
             (Op::Composite, _) => super::composite::pack(args)?,
+            (Op::SetField(index), [Text(oids), current, new]) => super::composite::replace(oids, current, index, new)?,
             (Op::RowNull(not), [value]) => super::composite::test(value, not)?,
             (Op::Field(index, kind), [Text(bytes)]) => super::composite::field(bytes, index, kind)?,
             (Op::IsNull, [it]) => Flag(is_null(it)),

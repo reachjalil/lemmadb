@@ -354,7 +354,7 @@ impl Type {
     /// kind, and until then they are texts.
     pub fn outside(self) -> Type {
         match self {
-            Type::Enum(_) => Type::Text,
+            Type::Enum(_) | Type::Composite(_) => Type::Text,
             _ if !self.each().is_reg() => self,
             Type::Array(_) => Type::Text.array(),
             _ => Type::Text,

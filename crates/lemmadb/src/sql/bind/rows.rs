@@ -169,18 +169,14 @@ impl Binder<'_, '_> {
     }
 
     /// Coerce every member before making the record, even if the caller needs just one field.
-    pub(super) fn composite(&mut self, inner: &Expr, id: u32, at: usize) -> Result<Typed, Error> {
+    pub(super) fn composite(&mut self, inner: &Expr, id: u32, at: usize, explicit: bool) -> Result<Typed, Error> {
         let kind = Type::Composite(id);
         if matches!(inner.node, Node::Null) {
             return Ok(Typed::new(Exp::value(Value::Null), kind, at));
         }
         let shape = self.work.shape(id)?;
         let name = self.work.type_display(&shape.name);
-        let mut types = Vec::new();
-        for (_, field) in &shape.fields {
-            types.extend(field.oid().to_be_bytes());
-        }
-        let mut args = vec![Exp::value(Value::Text(types))];
+        let mut args = vec![Exp::value(shape.oids())];
         match &inner.node {
             Node::Row(fields) => {
                 if fields.len() != shape.fields.len() {
@@ -189,25 +185,27 @@ impl Binder<'_, '_> {
                         .detail(format!("Input has too {which} columns."))
                         .at(at));
                 }
-                for (expr, (_, field)) in fields.iter().zip(shape.fields) {
-                    let arg = self.cast(expr, field, at)?;
-                    args.push(Exp::Call(Op::Send(field), vec![arg.exp]));
+                for (expr, (member, field)) in fields.iter().zip(shape.fields) {
+                    let arg = if explicit {
+                        self.cast(expr, field, at)?.exp
+                    } else {
+                        let it = self.expr(expr)?;
+                        self.assign(it, &member.text, field, "expression")?
+                    };
+                    args.push(Exp::Call(Op::Send(field), vec![arg]));
                 }
             }
             Node::Text(text) => {
-                let fields = crate::sql::composite::literal(text, shape.fields.len()).map_err(|e| e.at(inner.at))?;
-                for (value, (_, field)) in fields.into_iter().zip(shape.fields) {
-                    let value = match value {
-                        Some(text) => field.parse_in(&text, self.work.context.literals).map_err(|e| e.at(inner.at))?,
-                        None => Value::Null,
-                    };
-                    args.push(Exp::Call(Op::Send(field), vec![Exp::value(value)]));
-                }
+                let value = shape.parse(text, self.work.context.literals).map_err(|e| e.at(inner.at))?;
+                return Ok(Typed::new(Exp::value(value), kind, at));
             }
             _ => {
                 let value = self.expr(inner)?;
                 if value.kind == kind {
                     return Ok(value);
+                }
+                if matches!(inner.node, Node::Param(_)) && value.kind == Type::Unknown {
+                    return self.settle(value, kind);
                 }
                 return Err(Error::unsupported("a computed cast to a composite type").at(at));
             }

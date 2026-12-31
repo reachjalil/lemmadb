@@ -1242,6 +1242,20 @@ impl<'a, 'w> Binder<'a, 'w> {
             return Ok(it);
         }
         let kind = kind.plain();
+        if let Type::Composite(id) = kind
+            && let Exp::Const(Const(value)) = &it.exp
+        {
+            let value = match value {
+                Value::Text(text) => self
+                    .work
+                    .shape(id)?
+                    .parse(check_text(text)?, self.work.context.literals)
+                    .map_err(|error| error.at(it.at))?,
+                Value::Null => Value::Null,
+                _ => return Err(Error::unsupported("a non-text composite value").at(it.at)),
+            };
+            return Ok(Typed { kind, exp: Exp::value(value), at: it.at });
+        }
         if let Type::Enum(id) = kind
             && !matches!(it.exp, Exp::Param(_))
         {
@@ -1373,8 +1387,22 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     /// The values for some columns, or `None` for DEFAULT. As in PostgreSQL, all of them are read before the first one
     /// gets the type of its column. So a parameter for columns of two types is an error, and no value is rounded.
-    pub fn all<'e>(&mut self, exprs: impl Iterator<Item = Option<&'e Expr>>) -> Result<Vec<Option<Typed>>, Error> {
-        exprs.map(|expr| expr.map(|expr| self.expr(expr)).transpose()).collect()
+    pub fn all<'e>(
+        &mut self,
+        exprs: impl Iterator<Item = (Option<&'e Expr>, Option<Type>)>,
+    ) -> Result<Vec<Option<Typed>>, Error> {
+        exprs
+            .map(|(expr, target)| {
+                expr.map(|expr| {
+                    if let (Node::Row(_), Some(Type::Composite(id))) = (&expr.node, target) {
+                        self.composite(expr, id, expr.at, false)
+                    } else {
+                        self.expr(expr)
+                    }
+                })
+                .transpose()
+            })
+            .collect()
     }
 
     fn typed(&mut self, expr: &Expr) -> Result<Typed, Error> {
@@ -1420,7 +1448,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                     if id > 1_000_000_000 {
                         return Err(Error::unsupported("more composite type identifiers"));
                     }
-                    return self.composite(inner, id as u32, at);
+                    return self.composite(inner, id as u32, at, true);
                 }
                 if let Some((_, resolved, domain)) = self.work.domain(name)? {
                     if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {

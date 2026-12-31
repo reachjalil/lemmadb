@@ -127,6 +127,9 @@ pub(super) fn check_unique<'i>(
 
 /// A direct decimal index has its own comparison key.
 fn check_scales(table: &Table, columns: &[usize], decimals: bool, at: Option<usize>) -> Result<(), Error> {
+    if columns.iter().any(|&at| matches!(table.columns[at].kind, Type::Composite(_))) {
+        return Err(Error::unsupported("an index on a composite column"));
+    }
     if let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.each() == Type::Json) {
         let message = format!("data type {} has no default operator class", column.kind.name());
         let hint =
@@ -908,11 +911,13 @@ impl Work<'_> {
         let too_many = "too many column names were specified";
         let mut columns = named_columns(&create.columns, &query.columns, too_many)?;
         for column in &mut columns {
-            if let Type::Enum(id) = column.kind {
-                let name = self.labels(id)?.name;
-                column.domain = Some(super::schema::qualified(&super::schema::physical(&name)));
-                column.kind = Type::Unknown;
-            }
+            let name = match column.kind {
+                Type::Enum(id) => self.labels(id)?.name,
+                Type::Composite(id) => self.shape(id)?.name,
+                _ => continue,
+            };
+            column.domain = Some(super::schema::qualified(&super::schema::physical(&name)));
+            column.kind = Type::Unknown;
         }
         let (name, keys, checks) = (create.name.clone(), Vec::new(), Vec::new());
         let table = self.checked(
@@ -987,6 +992,11 @@ impl Work<'_> {
 
     /// Settles what the default of a column says, if that is new.
     pub fn new_default(&mut self, table: &mut Table, column: usize) -> Result<(), Error> {
+        if matches!(table.columns[column].kind, Type::Composite(_))
+            && table.columns[column].default.as_ref().is_some_and(|expr| !matches!(expr.node, Node::Null))
+        {
+            return Err(Error::unsupported("a composite column default"));
+        }
         if matches!(table.columns[column].kind, Type::Enum(_)) {
             self.enum_default(&mut table.columns[column])?;
         }
@@ -1032,7 +1042,7 @@ impl Work<'_> {
                 }
                 new.domain = Some(resolved);
             } else {
-                self.enum_column(&mut new, name)?;
+                self.named_column(&mut new, name)?;
             }
         }
         if column.identity.is_some() {
@@ -1555,10 +1565,9 @@ impl Work<'_> {
                 && let Some(name) = part.columns.iter().find_map(|c| c.domain.as_ref())
             {
                 if self.domain(name)?.is_none() {
-                    if self.type_entry(name)?.is_some_and(|(_, row)| text_at(&row, 0) == "composite") {
-                        return Err(Error::unsupported("a column of a composite type").at(name.at));
-                    }
-                    if self.type_entry(name)?.is_some_and(|(_, row)| super::enums::is_enum(text_at(&row, 0))) {
+                    if self.type_entry(name)?.is_some_and(|(_, row)| {
+                        text_at(&row, 0) == "composite" || super::enums::is_enum(text_at(&row, 0))
+                    }) {
                         continue;
                     }
                     return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at));
@@ -1577,13 +1586,13 @@ impl Work<'_> {
         {
             return Err(Error::unsupported("ALTER TABLE with generated columns"));
         }
-        if old.columns.iter().any(|c| matches!(c.kind, Type::Enum(_))) {
+        if old.columns.iter().any(|c| matches!(c.kind, Type::Enum(_) | Type::Composite(_))) {
             self.guard_objects()?;
             if alter.actions.iter().any(|action| matches!(action, Action::Type(..))) {
-                return Err(Error::unsupported("changing column types on a table with enum columns"));
+                return Err(Error::unsupported("changing column types on a table with enum or composite columns"));
             }
         }
-        if old.columns.iter().any(|c| c.domain.is_some() && !matches!(c.kind, Type::Enum(_))) {
+        if old.columns.iter().any(|c| c.domain.is_some() && !matches!(c.kind, Type::Enum(_) | Type::Composite(_))) {
             return Err(Error::unsupported("ALTER TABLE with domain columns"));
         }
         self.protect_references(&old, &alter.actions)?;
