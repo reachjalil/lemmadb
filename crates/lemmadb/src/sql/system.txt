@@ -1,10 +1,11 @@
 information_schema.check_constraints 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, check_clause
   character_data
-> SELECT current_database(), connamespace::regnamespace, conname,
+> SELECT current_database(), cn.nspname, conname,
 >   CASE contype WHEN 'c' THEN pg_get_expr(conbin, conrelid) WHEN 'n' THEN CASE WHEN contypid <> 0 THEN 'VALUE IS NOT NULL'
 >     ELSE attname || ' IS NOT NULL' END END
 > FROM pg_constraint LEFT JOIN pg_attribute ON contype = 'n' AND attrelid = conrelid AND attnum = ANY (conkey)
+>   JOIN pg_namespace cn ON cn.oid = connamespace
 > WHERE contype IN ('c', 'n')
 
 information_schema.column_domain_usage 0
@@ -16,10 +17,11 @@ information_schema.column_domain_usage 0
 information_schema.column_privileges 0
   grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
   table_name sql_identifier, column_name sql_identifier, privilege_type character_data, is_grantable yes_or_no=YES
-> SELECT pg_get_userbyid(relowner), pg_get_userbyid(relowner), current_database(), relnamespace::regnamespace, relname,
+> SELECT pg_get_userbyid(relowner), pg_get_userbyid(relowner), current_database(), rn.nspname, relname,
 >   attname, kind
 > FROM pg_class c JOIN pg_attribute ON attrelid = c.oid
 >   CROSS JOIN (VALUES ('INSERT'), ('REFERENCES'), ('SELECT'), ('UPDATE')) p (kind)
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
 > WHERE relkind IN ('r', 'v')
 
 information_schema.columns 0
@@ -51,7 +53,7 @@ information_schema.columns 0
 >   CASE attcollation WHEN 950 THEN current_database() END, CASE attcollation WHEN 950 THEN 'pg_catalog' END,
 >   CASE attcollation WHEN 950 THEN 'C' END,
 >   CASE WHEN domain_name IS NOT NULL THEN current_database() END, domain_schema, domain_name,
->   current_database(), typnamespace::regnamespace, typname, attnum,
+>   current_database(), bs.nspname, typname, attnum,
 >   CASE attidentity WHEN '' THEN 'NO' ELSE 'YES' END,
 >   CASE attidentity WHEN 'a' THEN 'ALWAYS' WHEN 'd' THEN 'BY DEFAULT' END,
 >   seqstart, seqincrement, seqmax, seqmin, CASE WHEN seqcycle THEN 'YES' ELSE 'NO' END,
@@ -69,22 +71,27 @@ information_schema.columns 0
 > ) attrs ON attrelid = c.oid JOIN pg_type t ON t.oid = base_type
 >   LEFT JOIN pg_attrdef ON adrelid = c.oid AND adnum = attnum
 >   LEFT JOIN (pg_sequence JOIN pg_depend ON objid = seqrelid AND deptype = 'i') ON refobjid = c.oid AND refobjsubid = attnum
+>   JOIN pg_namespace bs ON bs.oid = typnamespace
 > WHERE relkind IN ('r', 'v')
 
 information_schema.constraint_column_usage 0
   table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier,
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier
-> SELECT current_database(), relnamespace::regnamespace, relname, attname, current_database(), connamespace::regnamespace,
+> SELECT current_database(), rn.nspname, relname, attname, current_database(), cn.nspname,
 >   conname
 > FROM pg_constraint CROSS JOIN LATERAL unnest(CASE contype WHEN 'f' THEN confkey ELSE conkey END) k (key)
 >   JOIN pg_attribute ON attrelid = CASE contype WHEN 'f' THEN confrelid ELSE conrelid END AND attnum = key
 >   JOIN pg_class c ON c.oid = attrelid
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
+>   JOIN pg_namespace cn ON cn.oid = connamespace
 
 information_schema.constraint_table_usage 0
   table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, constraint_catalog
   sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier
-> SELECT current_database(), relnamespace::regnamespace, relname, current_database(), connamespace::regnamespace, conname
+> SELECT current_database(), rn.nspname, relname, current_database(), cn.nspname, conname
 > FROM pg_constraint JOIN pg_class c ON c.oid = CASE contype WHEN 'f' THEN confrelid ELSE conrelid END
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
+>   JOIN pg_namespace cn ON cn.oid = connamespace
 > WHERE contype IN ('p', 'u', 'f')
 
 information_schema.domain_constraints 0
@@ -120,8 +127,9 @@ information_schema.domains 0
 >   CASE WHEN t.oid IN (20, 21, 23) THEN 0 WHEN t.oid = 1700 AND d.typtypmod > 0 THEN (d.typtypmod - 4) & 2047 END,
 >   CASE WHEN t.oid = 1082 THEN 0
 >     WHEN t.oid IN (1083, 1114, 1184, 1186) THEN CASE WHEN d.typtypmod < 0 THEN 6 ELSE d.typtypmod & 65535 END END,
->   d.typdefault, current_database(), t.typnamespace::regnamespace, t.typname
+>   d.typdefault, current_database(), bt.nspname, t.typname
 > FROM pg_type d JOIN pg_type t ON d.typbasetype = t.oid JOIN pg_namespace dn ON dn.oid = d.typnamespace
+>   JOIN pg_namespace bt ON bt.oid = t.typnamespace
 > WHERE d.typtype = 'd'
 
 information_schema.information_schema_catalog_name 0
@@ -132,25 +140,29 @@ information_schema.key_column_usage 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, table_catalog
   sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier, ordinal_position
   cardinal_number, position_in_unique_constraint cardinal_number
-> SELECT current_database(), f.connamespace::regnamespace, f.conname, current_database(), relnamespace::regnamespace, relname,
+> SELECT current_database(), fn.nspname, f.conname, current_database(), rn.nspname, relname,
 >   attname, place, array_position(u.conkey, f.confkey[place])
 > FROM pg_constraint f JOIN pg_class c ON c.oid = f.conrelid
 >   LEFT JOIN pg_constraint u ON f.contype = 'f' AND u.conindid = f.conindid AND u.contype IN ('p', 'u')
 >   CROSS JOIN LATERAL unnest(f.conkey) WITH ORDINALITY k (key, place)
 >   JOIN pg_attribute ON attrelid = f.conrelid AND attnum = key
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
+>   JOIN pg_namespace fn ON fn.oid = f.connamespace
 > WHERE f.contype IN ('p', 'u', 'f')
 
 information_schema.referential_constraints 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier,
   unique_constraint_catalog sql_identifier, unique_constraint_schema sql_identifier, unique_constraint_name
   sql_identifier, match_option character_data, update_rule character_data, delete_rule character_data
-> SELECT current_database(), f.connamespace::regnamespace, f.conname, current_database(), u.connamespace::regnamespace,
+> SELECT current_database(), fn.nspname, f.conname, current_database(), un.nspname,
 >   u.conname, 'NONE',
 >   CASE f.confupdtype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
 >     WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END,
 >   CASE f.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
 >     WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END
 > FROM pg_constraint f JOIN pg_constraint u ON u.conindid = f.conindid AND u.contype IN ('p', 'u')
+>   JOIN pg_namespace fn ON fn.oid = f.connamespace
+>   JOIN pg_namespace un ON un.oid = u.connamespace
 > WHERE f.contype = 'f'
 
 information_schema.role_column_grants 0
@@ -205,29 +217,33 @@ information_schema.sequences 0
   character_data, numeric_precision cardinal_number, numeric_precision_radix cardinal_number=2, numeric_scale
   cardinal_number=0, start_value character_data, minimum_value character_data, maximum_value character_data, increment
   character_data, cycle_option yes_or_no
-> SELECT current_database(), relnamespace::regnamespace, relname, format_type(seqtypid, NULL),
+> SELECT current_database(), rn.nspname, relname, format_type(seqtypid, NULL),
 >   CASE seqtypid WHEN 21 THEN 16 WHEN 23 THEN 32 ELSE 64 END, seqstart, seqmin, seqmax, seqincrement,
 >   CASE WHEN seqcycle THEN 'YES' ELSE 'NO' END
 > FROM pg_sequence JOIN pg_class c ON c.oid = seqrelid
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
 > WHERE NOT EXISTS (SELECT FROM pg_depend WHERE objid = seqrelid AND deptype = 'i')
 
 information_schema.table_constraints 0
   constraint_catalog sql_identifier, constraint_schema sql_identifier, constraint_name sql_identifier, table_catalog
   sql_identifier, table_schema sql_identifier, table_name sql_identifier, constraint_type character_data,
   is_deferrable yes_or_no, initially_deferred yes_or_no, enforced yes_or_no=YES, nulls_distinct yes_or_no
-> SELECT current_database(), connamespace::regnamespace, conname, current_database(), relnamespace::regnamespace, relname,
+> SELECT current_database(), cn.nspname, conname, current_database(), rn.nspname, relname,
 >   CASE contype WHEN 'p' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE' WHEN 'f' THEN 'FOREIGN KEY' ELSE 'CHECK' END,
 >   CASE WHEN condeferrable THEN 'YES' ELSE 'NO' END, CASE WHEN condeferred THEN 'YES' ELSE 'NO' END,
 >   CASE contype WHEN 'u' THEN 'YES' END
 > FROM pg_constraint JOIN pg_class c ON c.oid = conrelid
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
+>   JOIN pg_namespace cn ON cn.oid = connamespace
 
 information_schema.table_privileges 0
   grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
   table_name sql_identifier, privilege_type character_data, is_grantable yes_or_no=YES, with_hierarchy yes_or_no
-> SELECT pg_get_userbyid(relowner), pg_get_userbyid(relowner), current_database(), relnamespace::regnamespace, relname, kind,
+> SELECT pg_get_userbyid(relowner), pg_get_userbyid(relowner), current_database(), rn.nspname, relname, kind,
 >   CASE kind WHEN 'SELECT' THEN 'YES' ELSE 'NO' END
 > FROM pg_class CROSS JOIN (VALUES ('INSERT'), ('SELECT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER'))
 >   p (kind)
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
 > WHERE relkind IN ('r', 'v')
 
 information_schema.tables 0
@@ -235,9 +251,11 @@ information_schema.tables 0
   self_referencing_column_name sql_identifier=NULL, reference_generation character_data=NULL,
   user_defined_type_catalog sql_identifier=NULL, user_defined_type_schema sql_identifier=NULL, user_defined_type_name
   sql_identifier=NULL, is_insertable_into yes_or_no, is_typed yes_or_no=NO, commit_action character_data=NULL
-> SELECT current_database(), relnamespace::regnamespace, relname, CASE relkind WHEN 'v' THEN 'VIEW' ELSE 'BASE TABLE' END,
+> SELECT current_database(), rn.nspname, relname, CASE relkind WHEN 'v' THEN 'VIEW' ELSE 'BASE TABLE' END,
 >   CASE relkind WHEN 'v' THEN 'NO' ELSE 'YES' END
-> FROM pg_class WHERE relkind IN ('r', 'v', 'p')
+> FROM pg_class
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
+> WHERE relkind IN ('r', 'v', 'p')
 
 information_schema.triggers 0
   trigger_catalog sql_identifier, trigger_schema sql_identifier, trigger_name sql_identifier, event_manipulation
@@ -251,7 +269,9 @@ information_schema.views 0
   table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, view_definition
   character_data, check_option character_data=NONE, is_updatable yes_or_no=NO, is_insertable_into yes_or_no=NO,
   is_trigger_updatable yes_or_no=NO, is_trigger_deletable yes_or_no=NO, is_trigger_insertable_into yes_or_no=NO
-> SELECT current_database(), relnamespace::regnamespace, relname, pg_get_viewdef(oid) FROM pg_class WHERE relkind = 'v'
+> SELECT current_database(), rn.nspname, relname, pg_get_viewdef(pg_class.oid) FROM pg_class
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
+> WHERE relkind = 'v'
 
 pg_aggregate 2600
   aggfnoid regproc, aggkind "char", aggnumdirectargs smallint, aggtransfn regproc, aggfinalfn regproc, aggcombinefn
@@ -710,8 +730,9 @@ pg_sequence 2224
 pg_sequences 12048
   schemaname name, sequencename name, sequenceowner name, data_type regtype, start_value bigint, min_value bigint,
   max_value bigint, increment_by bigint, cycle boolean, cache_size bigint, last_value bigint
-> SELECT relnamespace::regnamespace, relname, pg_get_userbyid(relowner), seqtypid, seqstart, seqmin, seqmax, seqincrement,
->   seqcycle, seqcache, pg_sequence_last_value(oid) FROM pg_sequence JOIN pg_class ON oid = seqrelid
+> SELECT rn.nspname, relname, pg_get_userbyid(relowner), seqtypid, seqstart, seqmin, seqmax, seqincrement,
+>   seqcycle, seqcache, pg_sequence_last_value(c.oid) FROM pg_sequence JOIN pg_class c ON c.oid = seqrelid
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
 
 pg_settings 12109
   name text, setting text, unit text, category text=NULL, short_desc text=NULL, extra_desc text=NULL, context text,
@@ -725,14 +746,17 @@ pg_stat_user_indexes 12210
   relid oid, indexrelid oid, schemaname name, relname name, indexrelname name, idx_scan bigint=NULL, last_idx_scan
   timestamp with time zone=NULL, idx_tup_read bigint=NULL, idx_tup_fetch bigint=NULL, stats_reset timestamp with time
   zone=NULL
-> SELECT indrelid, indexrelid, t.relnamespace::regnamespace, t.relname, i.relname
+> SELECT indrelid, indexrelid, tn.nspname, t.relname, i.relname
 > FROM pg_index JOIN pg_class t ON t.oid = indrelid JOIN pg_class i ON i.oid = indexrelid
+>   JOIN pg_namespace tn ON tn.oid = t.relnamespace
 
 pg_statio_all_tables 12188
   relid oid, schemaname name, relname name, heap_blks_read bigint=NULL, heap_blks_hit bigint=NULL, idx_blks_read
   bigint=NULL, idx_blks_hit bigint=NULL, toast_blks_read bigint=NULL, toast_blks_hit bigint=NULL, tidx_blks_read
   bigint=NULL, tidx_blks_hit bigint=NULL, stats_reset timestamp with time zone=NULL
-> SELECT oid, relnamespace::regnamespace, relname FROM pg_class WHERE relkind = 'r'
+> SELECT pg_class.oid, rn.nspname, relname FROM pg_class
+>   JOIN pg_namespace rn ON rn.oid = relnamespace
+> WHERE relkind = 'r'
 
 pg_statistic_ext 3381
   oid oid, stxrelid oid, stxname name, stxnamespace oid, stxowner oid, stxkeys int2vector, stxstattarget smallint,

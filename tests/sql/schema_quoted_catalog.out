@@ -1,0 +1,120 @@
+CREATE SCHEMA base;
+CREATE TABLE base.parent(id int PRIMARY KEY, CONSTRAINT positive CHECK (id>0));
+CREATE TABLE base.child(id int PRIMARY KEY, target int REFERENCES base.parent);
+CREATE SEQUENCE base.items;
+CREATE VIEW base.ids AS SELECT id FROM base.parent;
+ALTER SCHEMA base RENAME TO "North.Store";
+SELECT to_regnamespace('"North.Store"')::text;
+ to_regnamespace 
+-----------------
+ "North.Store"
+(1 row)
+
+SELECT table_schema,table_name,table_type FROM information_schema.tables WHERE table_schema='North.Store' ORDER BY 2;
+ table_schema | table_name | table_type 
+--------------+------------+------------
+ North.Store  | child      | BASE TABLE
+ North.Store  | ids        | VIEW
+ North.Store  | parent     | BASE TABLE
+(3 rows)
+
+SELECT table_schema,table_name,column_name FROM information_schema.columns WHERE table_schema='North.Store' ORDER BY 2,3;
+ table_schema | table_name | column_name 
+--------------+------------+-------------
+ North.Store  | child      | id
+ North.Store  | child      | target
+ North.Store  | ids        | id
+ North.Store  | parent     | id
+(4 rows)
+
+SELECT table_schema,table_name FROM information_schema.views WHERE table_schema='North.Store';
+ table_schema | table_name 
+--------------+------------
+ North.Store  | ids
+(1 row)
+
+SELECT sequence_schema,sequence_name FROM information_schema.sequences WHERE sequence_schema='North.Store';
+ sequence_schema | sequence_name 
+-----------------+---------------
+ North.Store     | items
+(1 row)
+
+SELECT schemaname,sequencename FROM pg_sequences WHERE schemaname='North.Store';
+ schemaname  | sequencename 
+-------------+--------------
+ North.Store | items
+(1 row)
+
+SELECT constraint_schema,constraint_name,table_schema,table_name FROM information_schema.table_constraints WHERE table_schema='North.Store' ORDER BY 2;
+ constraint_schema |  constraint_name   | table_schema | table_name 
+-------------------+--------------------+--------------+------------
+ North.Store       | child_id_not_null  | North.Store  | child
+ North.Store       | child_pkey         | North.Store  | child
+ North.Store       | child_target_fkey  | North.Store  | child
+ North.Store       | parent_id_not_null | North.Store  | parent
+ North.Store       | parent_pkey        | North.Store  | parent
+ North.Store       | positive           | North.Store  | parent
+(6 rows)
+
+SELECT constraint_schema,constraint_name FROM information_schema.check_constraints WHERE constraint_schema='North.Store' ORDER BY 2;
+ constraint_schema |  constraint_name   
+-------------------+--------------------
+ North.Store       | child_id_not_null
+ North.Store       | parent_id_not_null
+ North.Store       | positive
+(3 rows)
+
+SELECT constraint_schema,constraint_name,table_schema,table_name,column_name FROM information_schema.constraint_column_usage WHERE table_schema='North.Store' ORDER BY 2,4,5;
+ constraint_schema |  constraint_name   | table_schema | table_name | column_name 
+-------------------+--------------------+--------------+------------+-------------
+ North.Store       | child_id_not_null  | North.Store  | child      | id
+ North.Store       | child_pkey         | North.Store  | child      | id
+ North.Store       | child_target_fkey  | North.Store  | parent     | id
+ North.Store       | parent_id_not_null | North.Store  | parent     | id
+ North.Store       | parent_pkey        | North.Store  | parent     | id
+ North.Store       | positive           | North.Store  | parent     | id
+(6 rows)
+
+SELECT constraint_schema,constraint_name,table_schema,table_name FROM information_schema.constraint_table_usage WHERE table_schema='North.Store' ORDER BY 2,4;
+ constraint_schema |  constraint_name  | table_schema | table_name 
+-------------------+-------------------+--------------+------------
+ North.Store       | child_pkey        | North.Store  | child
+ North.Store       | child_target_fkey | North.Store  | parent
+ North.Store       | parent_pkey       | North.Store  | parent
+(3 rows)
+
+SELECT constraint_schema,constraint_name,table_schema,table_name,column_name FROM information_schema.key_column_usage WHERE table_schema='North.Store' ORDER BY 2,4,5;
+ constraint_schema |  constraint_name  | table_schema | table_name | column_name 
+-------------------+-------------------+--------------+------------+-------------
+ North.Store       | child_pkey        | North.Store  | child      | id
+ North.Store       | child_target_fkey | North.Store  | child      | target
+ North.Store       | parent_pkey       | North.Store  | parent     | id
+(3 rows)
+
+SELECT constraint_schema,unique_constraint_schema FROM information_schema.referential_constraints WHERE constraint_schema='North.Store';
+ constraint_schema | unique_constraint_schema 
+-------------------+--------------------------
+ North.Store       | North.Store
+(1 row)
+
+SELECT DISTINCT table_schema,table_name FROM information_schema.table_privileges WHERE table_schema='North.Store' ORDER BY 2;
+ table_schema | table_name 
+--------------+------------
+ North.Store  | child
+ North.Store  | ids
+ North.Store  | parent
+(3 rows)
+
+SELECT DISTINCT table_schema,table_name,column_name FROM information_schema.column_privileges WHERE table_schema='North.Store' ORDER BY 2,3;
+ table_schema | table_name | column_name 
+--------------+------------+-------------
+ North.Store  | child      | id
+ North.Store  | child      | target
+ North.Store  | ids        | id
+ North.Store  | parent     | id
+(4 rows)
+
+DROP VIEW "North.Store".ids;
+DROP TABLE "North.Store".child,"North.Store".parent;
+DROP SEQUENCE "North.Store".items;
+DROP SCHEMA "North.Store";
