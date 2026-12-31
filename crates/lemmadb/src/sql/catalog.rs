@@ -93,6 +93,9 @@ pub struct Table {
     pub sequence: Option<Sequence>,
     /// The query of a view. Then the columns only have names, since their types are those of what it reads.
     pub view: Option<Box<Select>>,
+    pub view_check: Option<super::ast::CheckOption>,
+    /// Settled with the types of a view's columns.
+    pub writable: bool,
     /// A materialized view has a physical row for each result at its last refresh.
     pub materialized: bool,
     /// WITH NO DATA prevents reads until the next refresh with data.
@@ -474,6 +477,7 @@ impl Table {
                         number: number_at(own, 3),
                         columns,
                         view: Some(create.select),
+                        view_check: create.check,
                         ..Table::default()
                     });
                 }
@@ -873,6 +877,7 @@ impl Table {
         }
         let definition = if let Some(select) = &self.view {
             Statement::CreateView(CreateView {
+                check: self.view_check,
                 temporary: false,
                 name: create.name,
                 replaces: false,

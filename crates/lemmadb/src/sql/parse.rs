@@ -1383,6 +1383,11 @@ impl Parser<'_> {
             self.expect("view")?;
             let mut view = self.create_view(replaces)?;
             view.temporary = temporary;
+            if self.eat("with local check option") {
+                view.check = Some(CheckOption::Local);
+            } else if self.eat("with cascaded check option|with check option") {
+                view.check = Some(CheckOption::Cascaded);
+            }
             return Ok(Statement::CreateView(view));
         }
         let unique = self.eat("unique");
@@ -1406,8 +1411,16 @@ impl Parser<'_> {
         }
         self.expect("as")?;
         let select = self.whole_query()?;
-        self.without("with cascaded check option|with check option|with local check option")?;
-        Ok(CreateView { name, replaces, columns, select, materialized: false, temporary: false, no_data: false })
+        Ok(CreateView {
+            check: None,
+            name,
+            replaces,
+            columns,
+            select,
+            materialized: false,
+            temporary: false,
+            no_data: false,
+        })
     }
 
     fn create_schema(&mut self) -> Parsed<Statement> {
@@ -3126,7 +3139,7 @@ impl Parser<'_> {
             self.expect("value")?;
             overriding = Some(is_system);
         }
-        let rows = if overriding.is_none() && self.begins("default values")? {
+        let rows = if !is_list && overriding.is_none() && self.begins("default values")? {
             Rows::Defaults
         } else if let Some(rows) = self.rows()? {
             Rows::Values(rows)

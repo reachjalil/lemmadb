@@ -242,6 +242,7 @@ pub enum Ready<'q> {
 /// What every row of a table has to meet
 struct Rules {
     table: Arc<Table>,
+    view_check: Option<(String, Vec<Condition>)>,
     checks: Vec<Exp>,
     before: Vec<super::triggers::Before>,
     updated: Vec<String>,
@@ -261,6 +262,7 @@ fn shown(returning: &Returning, row: Row) -> Row {
 
 pub struct Insert {
     rules: Rules,
+    through_view: bool,
     rows: Supply,
     /// What the columns get for which a row has nothing of its own
     fills: Set,
@@ -472,29 +474,7 @@ impl Rules {
         for (at, rule) in &self.domains {
             rule.check(&row[*at], work)?;
         }
-        let refuse = |code, message: String| {
-            let show = |(column, value): (&ast::ColumnDef, &Value)| {
-                clipped(column.kind.print_in(value, work.context.style.get()))
-            };
-            let error = Error::new(code, message);
-            let columns = table.columns.iter().zip(row);
-            if work.require(table, "SELECT").is_ok() {
-                let values: Vec<String> = columns.map(show).collect();
-                return error.detail(format!("Failing row contains ({}).", values.join(", ")));
-            }
-            let mut names = Vec::new();
-            let mut values = Vec::new();
-            for (at, (column, value)) in columns.enumerate() {
-                if work.require_columns(table, "SELECT", &[at]).is_ok() {
-                    names.push(column.name.text.clone());
-                    values.push(show((column, value)));
-                }
-            }
-            if names.is_empty() {
-                return error;
-            }
-            error.detail(format!("Failing row contains ({}) = ({}).", names.join(", "), values.join(", ")))
-        };
+        let refuse = |code, message| self.refuse(row, work, code, message);
         for (column, value) in table.columns.iter().zip(row) {
             if column.not_null && is_null(value) {
                 let relation = relation()?;
@@ -511,6 +491,40 @@ impl Rules {
                 let error = refuse("23514", format!("{what} violates check constraint \"{}\"", check.name.text));
                 return Err(error.constraint(relation, &check.name.text));
             }
+        }
+        Ok(())
+    }
+
+    fn refuse(&self, row: &[Value], work: &Work, code: &'static str, message: String) -> Error {
+        let table = &self.table;
+        let show =
+            |(column, value): (&ast::ColumnDef, &Value)| clipped(column.kind.print_in(value, work.context.style.get()));
+        let error = Error::new(code, message);
+        let columns = table.columns.iter().zip(row);
+        if work.require(table, "SELECT").is_ok() {
+            let values: Vec<String> = columns.map(show).collect();
+            return error.detail(format!("Failing row contains ({}).", values.join(", ")));
+        }
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for (at, (column, value)) in columns.enumerate() {
+            if work.require_columns(table, "SELECT", &[at]).is_ok() {
+                names.push(column.name.text.clone());
+                values.push(show((column, value)));
+            }
+        }
+        if names.is_empty() {
+            return error;
+        }
+        error.detail(format!("Failing row contains ({}) = ({}).", names.join(", "), values.join(", ")))
+    }
+
+    /// A view checks the final row after the base table has enforced its unique indexes.
+    fn check_view(&self, row: &[Value], work: &Work) -> Result<(), Error> {
+        if let Some((name, conditions)) = &self.view_check
+            && !passes(conditions, row, work)?
+        {
+            return Err(self.refuse(row, work, "44000", format!("new row violates check option for view \"{name}\"")));
         }
         Ok(())
     }
@@ -979,7 +993,7 @@ impl<'a> Work<'a> {
         let updated = table.trigger_targets(set.unwrap_or_default());
         let before = self.before(&table, &updated)?;
         let domains = self.domain_rules(&table)?;
-        Ok(Rules { table, checks, before, domains, updated })
+        Ok(Rules { table, checks, before, domains, updated, view_check: None })
     }
 
     pub fn bind_checks<'c>(
@@ -1020,18 +1034,83 @@ impl<'a> Work<'a> {
         exps.iter().map(|exp| exp.eval(&[], self)).collect()
     }
 
+    /// Bind the stored projection again because base columns can have new names.
+    fn write_projection(
+        &mut self,
+        name: &Name,
+        target: &Arc<Table>,
+        visible: &mut Source,
+        what: &str,
+    ) -> Result<(Arc<Table>, Vec<Condition>), Error> {
+        self.require_schema_usage(name)?;
+        let select = target.view.as_ref().expect("a view");
+        if super::view::unwritable(select).is_some() {
+            return Err(self.cannot_write(name, target, what));
+        }
+        let ast::From::Table(base) = &select.from[0].source.from else {
+            return Err(self.cannot_write(name, target, what));
+        };
+        let base = self.claimed_table(base)?;
+        if base.view.is_some() {
+            return Err(self.cannot_write(name, target, what));
+        }
+        let query = self.as_view_owner(target, |work| {
+            if what != "insert into" {
+                return work.open(target);
+            }
+            // Inserting alone does not read any base column. Bind the mapping without executing the view.
+            let before = work.describing;
+            work.describing = true;
+            let query = work.only_named(|work| work.open(target));
+            work.describing = before;
+            query
+        })?;
+        if !super::view::projection(&query).is_some_and(|table| table.number == base.number && table.name == base.name)
+        {
+            return Err(self.cannot_write(name, target, what));
+        }
+        visible.columns = fields(query.columns, 0);
+        for (field, expr) in visible.columns.iter_mut().zip(query.items) {
+            field.exp = expr;
+        }
+        self.protect(target, visible)?;
+        if what == "insert into" && (self.context.settings.borrow().selected_role().is_some() || target.owner.is_some())
+        {
+            let mut access = source(&base, None, 0);
+            self.as_view_owner(target, |work| work.protect(&base, &mut access))?;
+            for field in &mut visible.columns {
+                let Exp::Column(at) = field.exp else { unreachable!() };
+                if field.denied.is_none() {
+                    field.denied.clone_from(&access.columns[at].denied);
+                }
+            }
+        }
+        Ok((base, query.conditions))
+    }
+
     fn bind_insert(&mut self, insert: &ast::Insert, sources: &[Source]) -> Result<Insert, Error> {
         let target = self.claimed_table(&insert.table)?;
         self.require_columns(&target, "INSERT", &[])?;
-        if target.view.is_some() {
-            return Err(self.cannot_write(&insert.table, &target, "insert into"));
-        }
+        let alias = insert.alias.as_ref();
         let set = insert.conflict.as_ref().and_then(|conflict| conflict.update.as_ref()).map(|(set, _)| set.as_slice());
-        let rules = self.write_rules(target, set)?;
-        let (table, alias) = (&rules.table, insert.alias.as_ref());
+        let mut visible = None;
+        let rules = if target.view.is_some() {
+            if insert.conflict.is_some() {
+                return Err(Error::unsupported("ON CONFLICT through a view").at(insert.table.at));
+            }
+            let mut source = source(&target, alias, 0);
+            let (base, conditions) = self.write_projection(&insert.table, &target, &mut source, "insert into")?;
+            let mut rules = self.write_rules(base, None)?;
+            rules.view_check = target.view_check.map(|_| (insert.table.text.clone(), conditions));
+            visible = Some(source);
+            rules
+        } else {
+            self.write_rules(target.clone(), set)?
+        };
+        let table = &rules.table;
         let mut targets = Vec::new();
         for ast::InsertColumn { name, path } in &insert.columns {
-            let column = column_of(table, name)?;
+            let column = column_of(&target, name)?;
             if targets
                 .iter()
                 .enumerate()
@@ -1043,7 +1122,18 @@ impl<'a> Work<'a> {
             targets.push(column);
         }
         if insert.columns.is_empty() && insert.rows != Rows::Defaults {
-            targets.extend(0..table.columns.len());
+            targets.extend(0..target.columns.len());
+        }
+        if let Some(source) = &visible {
+            let mut used = HashMap::new();
+            for column in &mut targets {
+                let Exp::Column(index) = source.columns[*column].exp else { unreachable!() };
+                if used.insert(index, *column).is_some_and(|other| other != *column) {
+                    return Err(Error::unsupported("assigning the same base column through several view columns")
+                        .at(insert.table.at));
+                }
+                *column = index;
+            }
         }
         let mut fills = Set::new();
         let mut rows = match &insert.rows {
@@ -1089,7 +1179,11 @@ impl<'a> Work<'a> {
                 Supply::Query(Box::new(query))
             }
         };
-        self.require_columns(table, "INSERT", &targets)?;
+        if target.view.is_some() {
+            self.as_view_owner(&target, |work| work.require_columns(table, "INSERT", &targets))?;
+        } else {
+            self.require_columns(table, "INSERT", &targets)?;
+        }
         check_identities(table, &targets, &insert.rows, insert.overriding.is_some())?;
         if insert.overriding == Some(false) {
             // An identity gets its number, whatever the statement says.
@@ -1113,7 +1207,11 @@ impl<'a> Work<'a> {
         }
         let mut conflict =
             insert.conflict.as_ref().map(|conflict| self.bind_conflict(table, alias, conflict)).transpose()?;
-        let returning = self.bind_returning(table, alias, &insert.returning)?;
+        let returning = if let Some(source) = visible {
+            self.returning_from(&[source], &insert.returning)?
+        } else {
+            self.bind_returning(table, alias, &insert.returning)?
+        };
         let update = conflict.iter().filter_map(|conflict| conflict.update.as_ref());
         let update = update.flat_map(|(set, filter)| values(set).chain(filter));
         let asks = asks(update.chain(returning.iter().flat_map(|(_, items)| items)))?;
@@ -1129,7 +1227,7 @@ impl<'a> Work<'a> {
             let message = "there is no unique or exclusion constraint matching the ON CONFLICT specification";
             return Err(Error::new("42P10", message));
         }
-        Ok(Insert { rows, fills, conflict, returning, asks, rules })
+        Ok(Insert { rows, fills, conflict, returning, asks, rules, through_view: target.view.is_some() })
     }
 
     /// Works out what is the same for each row before there is one, as PostgreSQL does. So if a value doesn't fit, that
@@ -1371,30 +1469,12 @@ impl<'a> Work<'a> {
         let mut set = set;
         let mut visible = source(&target, alias.as_ref(), 0);
         self.protect(&target, &mut visible)?;
-        let rules = if let Some(select) = &target.view {
+        let rules = if target.view.is_some() {
             let what = if set.is_some() { "update" } else { "delete from" };
-            if super::view::unwritable(select).is_some() || joined.is_some() {
+            if joined.is_some() {
                 return Err(self.cannot_write(name, &target, what));
             }
-            let ast::From::Table(base) = &select.from[0].source.from else {
-                return Err(self.cannot_write(name, &target, what));
-            };
-            let base = self.claimed_table(base)?;
-            if base.view.is_some() {
-                return Err(self.cannot_write(name, &target, what));
-            }
-            // Resolve the stored projection again. Its names can outlive a rename on the base table.
-            let query = self.open(&target)?;
-            if !matches!(&query.inputs[..], [input] if matches!(&input.from,select::Reads::Table(t) if t.number==base.number))
-                || query.has(&|part| matches!(part, Exp::Sub(..)))
-            {
-                return Err(self.cannot_write(name, &target, what));
-            }
-            visible.columns = fields(query.columns, 0);
-            for (field, expr) in visible.columns.iter_mut().zip(&query.items) {
-                let Exp::Column(index) = expr else { return Err(self.cannot_write(name, &target, what)) };
-                field.exp = Exp::Column(*index);
-            }
+            let (base, filters) = self.write_projection(name, &target, &mut visible, what)?;
             if let Some(assignments) = set {
                 mapped = assignments.to_vec();
                 for assignment in &mut mapped {
@@ -1404,8 +1484,15 @@ impl<'a> Work<'a> {
                 }
                 set = Some(mapped.as_slice());
             }
-            conditions = query.conditions;
-            self.write_rules(base, set)?
+            if set.is_none() {
+                self.as_view_owner(&target, |work| work.require(&base, "DELETE"))?;
+            }
+            let mut rules = self.write_rules(base, set)?;
+            if set.is_some() && target.view_check.is_some() {
+                rules.view_check = Some((name.text.clone(), filters.clone()));
+            }
+            conditions = filters;
+            rules
         } else {
             self.write_rules(target.clone(), set)?
         };
@@ -1439,6 +1526,12 @@ impl<'a> Work<'a> {
         };
         // PostgreSQL finds a mistake in SET last.
         let mut set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
+        if target.view.is_some()
+            && let Some(set) = &set
+        {
+            let columns = set.iter().map(|(at, _)| *at).collect::<Vec<_>>();
+            self.as_view_owner(&target, |work| work.require_columns(table, "UPDATE", &columns))?;
+        }
         let filters = conditions.iter().map(|it| &it.exp);
         let new = set.iter().flat_map(values).chain(returning.iter().flat_map(|(_, items)| items));
         let asks = asks(filters.chain(new))?;
@@ -1484,6 +1577,9 @@ impl<'a> Work<'a> {
             self.makes(self.transaction.after_bytes)?;
         }
         let answer = match (copy, ready) {
+            (Some(_), Ready::Insert(insert)) if insert.through_view => {
+                Err(Error::unsupported("COPY FROM through a view"))
+            }
             (Some(super::CopyStep::Row), Ready::Insert(insert)) => self.insert(insert, &[]),
             (Some(step), Ready::Insert(insert)) => {
                 let table = &insert.rules.table;
@@ -1714,7 +1810,10 @@ impl<'a> Work<'a> {
                 Some(row) => self.numbered(own.iter().chain(&insert.fills), row?, &source)?,
                 None => self.filled(insert, own, &source)?,
             };
-            done.extend(self.insert_row(insert, row, &mut touched)?.map(|row| shown(&insert.returning, row)));
+            if let Some(row) = self.insert_row(insert, row, &mut touched)? {
+                insert.rules.check_view(&row, self)?;
+                done.push(shown(&insert.returning, row));
+            }
         }
         self.done(&insert.rules, events, format!("INSERT 0 {}", done.len()), &insert.returning, done)
     }
@@ -2079,7 +2178,10 @@ impl<'a> Work<'a> {
         for (table, rows) in inputs {
             for found in rows {
                 self.limits.check()?;
-                done.extend(self.change_row(change, table, found)?.map(|row| shown(&change.returning, row)));
+                if let Some(row) = self.change_row(change, table, found)? {
+                    change.rules.check_view(&row, self)?;
+                    done.push(shown(&change.returning, row));
+                }
             }
         }
         self.done(&change.rules, &[event], format!("{} {}", event.name(), done.len()), &change.returning, done)
@@ -2294,6 +2396,7 @@ impl<'a> Work<'a> {
         if let Some(row) = new {
             let checks = self.bind_checks(table, &table.checks)?;
             Rules {
+                view_check: None,
                 table: table.clone(),
                 checks,
                 before: Vec::new(),

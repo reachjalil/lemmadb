@@ -60,7 +60,7 @@ information_schema.columns 0
 >   seqstart, seqincrement, seqmax, seqmin, CASE WHEN seqcycle THEN 'YES' ELSE 'NO' END,
 >   CASE WHEN attgenerated = '' THEN 'NEVER' ELSE 'ALWAYS' END,
 >   CASE WHEN attgenerated <> '' THEN pg_get_expr(adbin, adrelid) END,
->   CASE relkind WHEN 'r' THEN 'YES' ELSE 'NO' END
+>   CASE relkind WHEN 'r' THEN 'YES' ELSE coalesce(v.is_updatable,'NO') END
 > FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace JOIN (
 >   SELECT attrelid, attnum, attname, attgenerated, attidentity, attcollation,
 >     attnotnull OR d.typnotnull AS attnotnull,
@@ -73,6 +73,7 @@ information_schema.columns 0
 >   LEFT JOIN pg_attrdef ON adrelid = c.oid AND adnum = attnum
 >   LEFT JOIN (pg_sequence JOIN pg_depend ON objid = seqrelid AND deptype = 'i') ON refobjid = c.oid AND refobjsubid = attnum
 >   JOIN pg_namespace bs ON bs.oid = typnamespace
+>   LEFT JOIN information_schema.views v ON v.table_schema=ns.nspname AND v.table_name=relname
 > WHERE relkind IN ('r', 'v')
 
 information_schema.constraint_column_usage 0
@@ -254,9 +255,10 @@ information_schema.tables 0
   user_defined_type_catalog sql_identifier=NULL, user_defined_type_schema sql_identifier=NULL, user_defined_type_name
   sql_identifier=NULL, is_insertable_into yes_or_no, is_typed yes_or_no=NO, commit_action character_data=NULL
 > SELECT current_database(), rn.nspname, relname, CASE relkind WHEN 'v' THEN 'VIEW' ELSE 'BASE TABLE' END,
->   CASE relkind WHEN 'v' THEN 'NO' ELSE 'YES' END
+>   CASE relkind WHEN 'v' THEN coalesce(v.is_insertable_into,'NO') ELSE 'YES' END
 > FROM pg_class
 >   JOIN pg_namespace rn ON rn.oid = relnamespace
+>   LEFT JOIN information_schema.views v ON v.table_schema=rn.nspname AND v.table_name=relname
 > WHERE relkind IN ('r', 'v', 'p')
 
 information_schema.triggered_update_columns 0
@@ -274,11 +276,8 @@ information_schema.triggers 0
 
 information_schema.views 0
   table_catalog sql_identifier, table_schema sql_identifier, table_name sql_identifier, view_definition
-  character_data, check_option character_data=NONE, is_updatable yes_or_no=NO, is_insertable_into yes_or_no=NO,
+  character_data, check_option character_data, is_updatable yes_or_no, is_insertable_into yes_or_no,
   is_trigger_updatable yes_or_no=NO, is_trigger_deletable yes_or_no=NO, is_trigger_insertable_into yes_or_no=NO
-> SELECT current_database(), rn.nspname, relname, pg_get_viewdef(pg_class.oid) FROM pg_class
->   JOIN pg_namespace rn ON rn.oid = relnamespace
-> WHERE relkind = 'v'
 
 pg_aggregate 2600
   aggfnoid regproc, aggkind "char", aggnumdirectargs smallint, aggtransfn regproc, aggfinalfn regproc, aggcombinefn

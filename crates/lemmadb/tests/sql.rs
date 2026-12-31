@@ -3931,6 +3931,63 @@ fn domain_checks_follow_the_catalog_after_rollback_and_restart() {
 }
 
 #[test]
+fn view_inserts_rebind_after_rename_and_keep_the_check_option() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(
+        &mut a,
+        "CREATE TABLE work_items(id int PRIMARY KEY, label text DEFAULT 'ready', qty int DEFAULT 4);
+      CREATE VIEW work AS SELECT qty AS available,id AS item FROM work_items WHERE qty > 0 WITH LOCAL CHECK OPTION",
+    );
+    let prepared = a.prepare("INSERT INTO work(item) VALUES($1) RETURNING *", &[Some(Type::Int4)]).unwrap();
+    run(&mut db.connect(), "ALTER TABLE work_items RENAME COLUMN qty TO remaining");
+    assert_eq!(table(&a.execute_and_sync(&prepared, &[Value::Int(1)]).unwrap()), "4|1");
+    run(&mut a, "BEGIN; SAVEPOINT s");
+    assert!(error(&mut a, "INSERT INTO work VALUES(5,2),(0,3)").starts_with("44000 "));
+    run(&mut a, "ROLLBACK TO s; COMMIT");
+    assert_eq!(rows(&mut a, "SELECT * FROM work_items"), "1|ready|4");
+    run(&mut a, "VACUUM");
+    let mut after = reopened(&db).connect();
+    assert!(error(&mut after, "UPDATE work SET available=NULL WHERE item=1").starts_with("44000 "));
+    assert!(error(&mut after, "INSERT INTO work VALUES(-1,2)").starts_with("44000 "));
+    assert_eq!(rows(&mut after, "INSERT INTO work VALUES(5,3) RETURNING *"), "5|3");
+    assert_eq!(rows(&mut after, "SELECT * FROM work_items ORDER BY id"), "1|ready|4\n3|ready|5");
+}
+
+#[test]
+fn view_inserts_recheck_permissions_and_reject_ambiguous_targets() {
+    let db = fresh();
+    let mut c = db.connect();
+    run(
+        &mut c,
+        "CREATE TABLE source_rows(id int PRIMARY KEY, label text);
+        CREATE VIEW inputs AS SELECT id AS item FROM source_rows;
+        CREATE VIEW nested AS SELECT * FROM inputs;
+        CREATE VIEW computed AS SELECT id*2 AS value FROM source_rows;
+        CREATE VIEW repeated AS SELECT id AS a,id AS b FROM source_rows",
+    );
+    for sql in [
+        "INSERT INTO inputs VALUES(1) ON CONFLICT DO NOTHING",
+        "INSERT INTO nested VALUES(2)",
+        "INSERT INTO computed VALUES(3)",
+        "INSERT INTO repeated VALUES(4,5)",
+        "CREATE VIEW indirect AS SELECT * FROM inputs WITH CHECK OPTION",
+    ] {
+        assert!(error(&mut c, sql).starts_with("0A000 "), "{sql}");
+    }
+    run(
+        &mut c,
+        "CREATE ROLE sender; GRANT INSERT(id),SELECT(id) ON source_rows TO sender;
+         ALTER VIEW inputs OWNER TO sender",
+    );
+    let prepared = c.prepare("INSERT INTO inputs VALUES($1) RETURNING item", &[Some(Type::Int4)]).unwrap();
+    assert_eq!(table(&c.execute_and_sync(&prepared, &[Value::Int(6)]).unwrap()), "6");
+    run(&mut db.connect(), "REVOKE INSERT(id) ON source_rows FROM sender");
+    assert_eq!(c.execute_and_sync(&prepared, &[Value::Int(7)]).err().unwrap().code, "42501");
+    assert_eq!(rows(&mut c, "SELECT id FROM source_rows"), "6");
+}
+
+#[test]
 fn materialized_results_survive_source_changes_and_compaction() {
     let db = fresh();
     let mut me = db.connect();

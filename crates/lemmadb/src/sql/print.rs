@@ -358,7 +358,11 @@ impl Display for Statement {
                 let (or, columns) = (when(create.replaces, "OR REPLACE "), tuple(&create.columns));
                 let materialized = when(create.materialized, "MATERIALIZED ");
                 let temp = when(create.temporary, "TEMP ");
-                let data = when(create.no_data, " WITH NO DATA");
+                let data = match create.check {
+                    Some(CheckOption::Local) => " WITH LOCAL CHECK OPTION",
+                    Some(CheckOption::Cascaded) => " WITH CASCADED CHECK OPTION",
+                    None => when(create.no_data, " WITH NO DATA"),
+                };
                 write!(out, "CREATE {or}{temp}{materialized}VIEW {}{columns} AS {}{data}", create.name, create.select)
             }
             Statement::AttachPartition(name, bounds) => {
