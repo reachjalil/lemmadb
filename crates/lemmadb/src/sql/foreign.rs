@@ -468,6 +468,7 @@ pub struct Changed {
     id: u64,
     old: Option<Row>,
     new: Option<Row>,
+    legacy: bool,
 }
 
 impl Work<'_> {
@@ -479,9 +480,17 @@ impl Work<'_> {
                 self.turn.note_row(self.transaction.xid, table.number, id, action);
             }
         }
-        if self.transaction.repeatable && !table.foreign.is_empty() {
-            self.transaction.own_children.insert((table.number, id));
-        }
+        // A later statement can add a NOT VALID key even to a table that has none yet.
+        let updating = old.is_some() && new.is_some();
+        let remember = !self.is_alone && updating || self.transaction.repeatable && !table.foreign.is_empty();
+        let first = !remember || self.transaction.own_children.insert((table.number, id));
+        // A row inserted before ADD CONSTRAINT has no committed version. Check only
+        // after a definition change so ordinary bulk inserts need no list of row ids.
+        let legacy = updating
+            && first
+            && table.foreign.iter().any(|key| key.not_valid)
+            && (!self.transaction.made.contains(&table.number)
+                || self.look(|db, xid| db.get(xid, table.number, id).is_some()));
         if old.is_some() {
             self.list();
         }
@@ -489,6 +498,7 @@ impl Work<'_> {
         if !table.foreign.is_empty() || old.is_some() && (parent || self.older_catalog()) {
             self.changes.push(Changed {
                 id,
+                legacy,
                 table: table.clone(),
                 old: old.map(|row| copy_row(row)),
                 new: new.map(|row| copy_row(row)),
@@ -500,7 +510,7 @@ impl Work<'_> {
     pub fn check_foreign(&mut self) -> Result<(), Error> {
         let mut pending = Vec::new();
         while !self.changes.is_empty() {
-            for Changed { table, id, old, new } in std::mem::take(&mut self.changes) {
+            for Changed { table, id, old, new, legacy } in std::mem::take(&mut self.changes) {
                 self.limits.check()?;
                 if let Some(old) = &old {
                     for name in self.child_names(&table.name) {
@@ -511,7 +521,7 @@ impl Work<'_> {
                     }
                 }
                 if new.is_some() && !table.foreign.is_empty() {
-                    pending.push((table, id, old));
+                    pending.push((table, id, old.filter(|_| legacy)));
                 }
             }
         }
@@ -519,7 +529,7 @@ impl Work<'_> {
         for (table, id, old) in pending {
             if let Some(row) = self.turn.view().get(self.transaction.xid, table.number, id) {
                 for key in &table.foreign {
-                    // An unchanged legacy reference is allowed until VALIDATE scans the table.
+                    // Only an unchanged reference from a previously committed version can skip the check.
                     if key.not_valid
                         && let Some(old) = &old
                     {

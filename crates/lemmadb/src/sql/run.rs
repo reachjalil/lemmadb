@@ -71,7 +71,7 @@ pub struct Transaction {
     size: usize,
     /// The engine's numbers of the tables whose definition it has written. Nobody else can change that before it ends.
     pub made: Vec<usize>,
-    /// Child rows this transaction changed, which a separate look at committed rows cannot see.
+    /// Rows updated here, plus inserted and deleted children for repeatable reads.
     pub own_children: HashSet<(usize, u64)>,
     pub(super) constraints: super::foreign::Constraints,
     pub new_labels: HashSet<(u64, String)>,

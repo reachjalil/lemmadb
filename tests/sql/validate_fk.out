@@ -23,6 +23,23 @@ TABLE NAME:  entries
 CONSTRAINT NAME:  link
 UPDATE entries SET note = 'legacy' WHERE id = 2;
 UPDATE entries SET owner_id = owner_id WHERE id = 2;
+-- A second update in this transaction must recheck the reference.
+BEGIN;
+SAVEPOINT original;
+UPDATE entries SET note = 'first' WHERE id = 2;
+ROLLBACK TO original;
+UPDATE entries SET note = 'retry' WHERE id = 2;
+UPDATE entries SET note = 'second' WHERE id = 2;
+ERROR:  23503: insert or update on table "entries" violates foreign key constraint "link"
+DETAIL:  Key (owner_id)=(2) is not present in table "accounts".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  link
+ROLLBACK;
+BEGIN;
+UPDATE entries SET note = 'one' WHERE id = 1;
+UPDATE entries SET note = 'two' WHERE id = 2;
+ROLLBACK;
 DELETE FROM accounts WHERE id = 1;
 ERROR:  23503: update or delete on table "accounts" violates foreign key constraint "link" on table "entries"
 DETAIL:  Key (id)=(1) is still referenced from table "entries".
@@ -69,6 +86,22 @@ SELECT convalidated FROM pg_constraint WHERE conname = 'link';
 (1 row)
 
 ALTER TABLE entries ALTER CONSTRAINT link DEFERRABLE INITIALLY DEFERRED;
+BEGIN;
+UPDATE entries SET note = 'one' WHERE id = 2;
+UPDATE entries SET note = 'two' WHERE id = 2;
+SET CONSTRAINTS link IMMEDIATE;
+ERROR:  23503: insert or update on table "entries" violates foreign key constraint "link"
+DETAIL:  Key (owner_id)=(2) is not present in table "accounts".
+SCHEMA NAME:  public
+TABLE NAME:  entries
+CONSTRAINT NAME:  link
+ROLLBACK;
+BEGIN;
+UPDATE entries SET note = 'one' WHERE id = 2;
+UPDATE entries SET note = 'two' WHERE id = 2;
+INSERT INTO accounts VALUES (2);
+SET CONSTRAINTS link IMMEDIATE;
+ROLLBACK;
 BEGIN;
 INSERT INTO entries VALUES (3,3,'deferred');
 INSERT INTO accounts VALUES (3);
@@ -156,3 +189,38 @@ SELECT * FROM dependents ORDER BY note;
 (2 rows)
 
 DROP TABLE dependents, parents;
+-- A version written before ADD CONSTRAINT also belongs to this transaction.
+CREATE TABLE roots(id int PRIMARY KEY);
+CREATE TABLE leaves(id int, note text);
+BEGIN;
+INSERT INTO leaves VALUES (2, 'missing');
+ALTER TABLE leaves ADD CONSTRAINT root FOREIGN KEY (id) REFERENCES roots NOT VALID;
+UPDATE leaves SET note = 'changed';
+ERROR:  23503: insert or update on table "leaves" violates foreign key constraint "root"
+DETAIL:  Key (id)=(2) is not present in table "roots".
+SCHEMA NAME:  public
+TABLE NAME:  leaves
+CONSTRAINT NAME:  root
+ROLLBACK;
+INSERT INTO leaves VALUES (2, 'old');
+BEGIN;
+UPDATE leaves SET note = 'before';
+ALTER TABLE leaves ADD CONSTRAINT root FOREIGN KEY (id) REFERENCES roots NOT VALID;
+UPDATE leaves SET note = 'after';
+ERROR:  23503: insert or update on table "leaves" violates foreign key constraint "root"
+DETAIL:  Key (id)=(2) is not present in table "roots".
+SCHEMA NAME:  public
+TABLE NAME:  leaves
+CONSTRAINT NAME:  root
+ROLLBACK;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+ALTER TABLE leaves ADD CONSTRAINT root FOREIGN KEY (id) REFERENCES roots NOT VALID;
+UPDATE leaves SET note = 'first';
+UPDATE leaves SET note = 'second';
+ERROR:  23503: insert or update on table "leaves" violates foreign key constraint "root"
+DETAIL:  Key (id)=(2) is not present in table "roots".
+SCHEMA NAME:  public
+TABLE NAME:  leaves
+CONSTRAINT NAME:  root
+ROLLBACK;
+DROP TABLE leaves, roots;

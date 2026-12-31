@@ -90,8 +90,9 @@ A missing parent gives SQLSTATE `23503`. A failed commit rolls back the transact
 
 To start enforcing a foreign key before cleaning up old rows, run
 `ALTER TABLE child ADD CONSTRAINT link FOREIGN KEY (parent_id) REFERENCES parent(id) NOT VALID`.
-New references must match. Updating a different column can leave an old reference
-unchanged. After fixing old rows, run `ALTER TABLE child VALIDATE CONSTRAINT link`.
+New references must match. The first update to an old row in a transaction can
+leave its reference unchanged. A second update checks the reference again, even
+if it only changes another column. After fixing old rows, run `ALTER TABLE child VALIDATE CONSTRAINT link`.
 If validation fails, `pg_constraint.convalidated` stays false. With `MATCH FULL`,
 a composite key must have either all its values or none.
 
