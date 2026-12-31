@@ -139,7 +139,8 @@ fn reads(view: &Table, relation: &str) -> bool {
     let mut found = false;
     let mut show = |part: Part| {
         if let Part::Source(Source { from: From::Table(name), .. }) = part {
-            found |= super::schema::physical(name) == relation;
+            // Stored table references are qualified. An unqualified name can refer to a WITH query.
+            found |= name.schema.is_some() && super::schema::physical(name) == relation;
         }
     };
     view.view.clone().iter_mut().for_each(|select| select.each(&mut show));
@@ -474,7 +475,7 @@ impl Work<'_> {
                 select.each(&mut |part| {
                     let Part::Source(source) = part else { return };
                     match &mut source.from {
-                        From::Table(name) if super::schema::physical(name) == old => {
+                        From::Table(name) if name.schema.is_some() && super::schema::physical(name) == old => {
                             *name = super::schema::qualified(new)
                         }
                         _ => return,

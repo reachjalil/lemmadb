@@ -247,6 +247,9 @@ fn expand_stars(select: &mut Select, tables: &Tables) {
     for join in &mut select.from {
         let source = &mut join.source;
         let (From::Table(name), Some(alias)) = (&source.from, &source.alias) else { continue };
+        if name.schema.is_none() {
+            continue;
+        }
         let Some(table) = tables.get(&super::schema::physical(name)) else { continue };
         if source.columns.len() >= table.columns.len() {
             continue;
@@ -298,7 +301,9 @@ fn views(out: &mut dyn Write, tables: &Tables) -> Result<(), Error> {
         select.each(&mut |part| {
             let Part::Source(source) = part else { return };
             let From::Table(name) = &source.from else { return };
-            if let Some(other) = tables.get(&super::schema::physical(name)) {
+            if name.schema.is_some()
+                && let Some(other) = tables.get(&super::schema::physical(name))
+            {
                 if other.view.is_some() {
                     reads.insert(super::schema::physical(name));
                 }
