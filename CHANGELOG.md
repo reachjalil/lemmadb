@@ -6,6 +6,11 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Create indexes on materialized views, leave them unpopulated with
+  `WITH NO DATA`, and refresh a populated view with `CONCURRENTLY`
+  while readers keep their snapshots.
+- Partition a table by a list of values, including null. A default partition
+  can receive rows whose key is absent from every list.
 - Keep the UTC offset with `time with time zone` and use `CURRENT_TIME`.
 - Create temporary views over constants, temporary tables and other temporary views.
 - Update nested `jsonb` fields in place with subscripts. An assignment can create a

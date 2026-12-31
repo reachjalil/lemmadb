@@ -199,11 +199,17 @@ SELECT * FROM late_events;
 DROP TABLE events;
 ```
 
+### List partitions
+
+Use `PARTITION BY LIST (zone)` to route rows by a single integer, text, varchar or boolean column. A child declared with `FOR VALUES IN ('north', 'west')` takes those two values. A list can include `NULL`. Use `DEFAULT` for one child that receives the remaining values. A key cannot belong to more than one child.
+
+### Managing partitions
+
 Use `ALTER TABLE ... ATTACH PARTITION` to attach a table with the same columns.
 LemmaDB checks every existing row against the new bounds first.
 A write to a child must stay within its bounds. Dropping or truncating the
-parent also drops or truncates its children. Use finite integer bounds and
-a single integer partition key. A primary key or unique index on the parent must
+parent also drops or truncates its children. Range partitions need finite
+integer bounds. Both partition methods use a single key column. A primary key or unique index on the parent must
 include that column as a plain key. An `INCLUDE` column does not count.
 Indexes on the parent apply to current and future children. For example,
 `CREATE UNIQUE INDEX by_label ON events (id, lower(label))` checks each
@@ -675,7 +681,9 @@ A condition about a view works as if it stood in there, as it does for a query i
 `CREATE MATERIALIZED VIEW totals AS SELECT ...` stores the query result. Changes to the source tables
 appear after `REFRESH MATERIALIZED VIEW totals`. A refresh replaces the rows in a transaction.
 The result must fit the transaction limit. A SQL dump recreates the view from the restored tables,
-so restoring can bring an old materialized view up to date. Indexes on these views are unsupported.
+so restoring can bring an old materialized view up to date.
+
+Use `WITH NO DATA` at creation or refresh to leave the view unpopulated. Run a regular refresh before reading it. You can create indexes on the view. To use `REFRESH MATERIALIZED VIEW CONCURRENTLY totals`, populate the view first and create a unique index on ordinary columns that covers all rows. Readers keep their snapshots during the refresh. The engine still replaces the whole result. You must own the view or be a superuser. Grants of `MAINTAIN` are unsupported.
 
 You can update or delete through a view that selects columns directly from one table. The view can filter those rows and give the columns other names. Inserts, joined writes and changes through nested or grouped views are unsupported. A view can't read a sequence or a parameter, use `nextval` or an advisory lock, or have a name as a `regclass` in it, as in `'city'::regclass`. If only a schema tells two entries of `FROM` apart, as `public.city` and `country AS city`, give one of them another alias. It can't make JSON out of the whole row of a table either, as `to_jsonb(city)` does, but it can with the row of a subquery: `SELECT to_jsonb(a) FROM (SELECT id, name FROM city) AS a`.
 
@@ -1147,7 +1155,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` lists user functions and the functions behind these types. Its list of built-in functions is incomplete. `pg_trigger` lists row and statement triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For tables and views, `pg_class.reltype` links to the composite row type in `pg_type`. Its `typarray` identifies the array type. Use names for long-lived references because a rewrite or compaction can change local type numbers. Standalone composite types are unsupported. For enums and domains, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` lists user functions and the functions behind these types. Its list of built-in functions is incomplete. `pg_trigger` lists row and statement triggers. `pg_description` is empty. `pg_inherits` links a partition to its parent. Use `pg_partitioned_table` for the partition method, `pg_get_partkeydef` for the key and `pg_partition_root` for the root. For tables and views, `pg_class.reltype` links to the composite row type in `pg_type`. Its `typarray` identifies the array type. Use names for long-lived references because a rewrite or compaction can change local type numbers. Standalone composite types are unsupported. For enums and domains, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -1178,13 +1186,13 @@ A name gives the number of a table with `'city'::regclass`, and a number gives t
 | `oidvectortypes` | `oidvectortypes('23 25')` | `integer, text` |
 | `pg_encoding_to_char` | `pg_encoding_to_char(6)` | `UTF8` |
 | `pg_sequence_last_value` | `pg_sequence_last_value(1259)` | `NULL` |
-| `obj_description`, `col_description`, `shobj_description`, `pg_get_triggerdef`, `pg_get_partkeydef`, `pg_partition_root`, `pg_get_statisticsobjdef_columns` | `obj_description(1259, 'pg_class')` | `NULL` |
+| `obj_description`, `col_description`, `shobj_description`, `pg_get_triggerdef`, `pg_get_statisticsobjdef_columns` | `obj_description(1259, 'pg_class')` | `NULL` |
 | `pg_get_functiondef`, `pg_get_function_arguments`, `pg_get_function_identity_arguments`, `pg_get_function_result` | `pg_get_functiondef(0)` | `NULL` |
 | `pg_is_in_recovery`, `pg_is_other_temp_schema`, `row_security_active` | `pg_is_in_recovery()` | `f` |
 | `pg_relation_is_publishable` | `pg_relation_is_publishable('pg_class')` | `f` |
 | `pg_backend_pid` | `pg_backend_pid() > 0` | `t` |
 
-JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. `pg_partition_ancestors` gives no rows, since no table is a part of another one.
+JDBC asks for the columns of a key or an index with `information_schema._pg_expandarray(array)`, which gives a row for each entry of an array, with the entry in `x` and its place in `n`. `(information_schema._pg_expandarray(array)).n` takes one of both. In `FROM`, `pg_get_keywords()` gives the words of PostgreSQL's SQL. `pg_partition_ancestors` currently gives no rows, even for a partition.
 
 ## Roles
 
@@ -1396,7 +1404,6 @@ Each of these is refused by name:
 | `SELECT * FROM city WHERE (country, name) IN (('NO', 'Oslo'))` | `country = 'NO' AND name = 'Oslo'`, with `OR` between several of them. A whole row can't be a value either, as in `SELECT c FROM city AS c` |
 | `SELECT * FROM city WHERE name LIKE ANY ('{R%,O%}')` | `name LIKE 'R%' OR name LIKE 'O%'` |
 | `SELECT count(*), generate_series(1, 2) FROM city` | `SELECT * FROM (SELECT count(*) FROM city) AS all_of_them, generate_series(1, 2)` |
-| `UPDATE city SET tags[1] = 'a'` | `SET tags = 'a' \|\| tags[2:]` |
 | `SELECT (SELECT max(c.people)) FROM city c` | `SELECT max(people) FROM city`. In a subquery, an aggregate has to use a column of the subquery's own tables, or none |
 | `UPDATE city SET name = (SELECT gen_random_uuid() WHERE id > 1)` | `CASE WHEN id > 1 THEN gen_random_uuid() END`. In a statement that writes, a subquery can't use both the row and a random value |
 | `SELECT (WITH a AS (SELECT c.people) SELECT * FROM a) FROM city c` | `SELECT (SELECT * FROM (SELECT c.people) AS a) FROM city c`. A query of a `WITH` can't use a column of a query around it |
@@ -1408,7 +1415,6 @@ Each of these is refused by name:
 | `EXPLAIN EXECUTE one` | `EXPLAIN` in front of the statement itself, with values in the place of its parameters |
 | `COPY` in the embedded interface | Use a simple query over a PostgreSQL connection for `COPY city FROM STDIN`, or use `INSERT` with many rows |
 | `DECLARE c CURSOR FOR SELECT * FROM city` | A driver can fetch some rows at a time without it. Or ask for one page after another, as with `WHERE id > 1000 ORDER BY id LIMIT 1000` |
-| `REFRESH MATERIALIZED VIEW CONCURRENTLY a` | Use `REFRESH MATERIALIZED VIEW a` without `CONCURRENTLY` |
 | `CREATE RECURSIVE VIEW a (n) AS SELECT 1` | `CREATE VIEW a AS WITH RECURSIVE a (n) AS (SELECT 1) SELECT * FROM a` |
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE INDEX ON city (length(name))` | Store the length in a separate column and index it |
