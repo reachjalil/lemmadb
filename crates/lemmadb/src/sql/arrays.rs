@@ -21,6 +21,8 @@ pub enum Act {
     Split,
     /// `a[1]`
     Entry,
+    /// SET a[i] = x, a[j:k] = y. Each value follows its dimension count, slice flag and bounds.
+    Assign,
     /// `a[1:2]`. The bounds stand in pairs behind the array, and a flag is one that was left out.
     Part,
     /// `@>`
@@ -58,6 +60,9 @@ pub enum Act {
 impl Act {
     /// What it gives for arrays with entries of this type
     pub fn call(self, kind: Type, args: &[Value], style: Style) -> Result<Value, Error> {
+        if self == Act::Assign {
+            return assign(kind, args);
+        }
         // How many arguments can't be NULL without the result being one. An array of a NULL is none.
         let strict = match self {
             Act::Make | Act::Stack | Act::Fill | Act::Join(..) => 0,
@@ -258,6 +263,95 @@ fn place(bounds: &[(i32, i32)], at: &[Value]) -> Option<usize> {
         place = place * *size as usize + Some(at).filter(|at| *at < *size as usize)?;
     }
     (bounds.len() == at.len()).then_some(place)
+}
+
+/// Read expressions from the original row, then apply assignments to the same array in order.
+fn assign(kind: Type, args: &[Value]) -> Result<Value, Error> {
+    let mut array = Array::of(&args[0]);
+    let mut rest = &args[1..];
+    while let [Value::Int(depth), Value::Flag(slice), tail @ ..] = rest {
+        let (bounds, tail) = tail.split_at(*depth as usize * if *slice { 2 } else { 1 });
+        let value = &tail[0];
+        rest = &tail[1..];
+        if bounds.iter().any(is_null) {
+            return Err(Error::new("22004", "array subscript in assignment must not be null"));
+        }
+        if *slice && is_null(value) {
+            continue;
+        }
+        let source = if *slice { Array::of(value).entries } else { vec![copy_value(value)] };
+        put(&mut array, *slice, bounds, source)?;
+    }
+    Ok(array.keep(kind))
+}
+
+/// Empty arrays take the specified bounds. Only a one-dimensional array can grow.
+fn put(array: &mut Array, slice: bool, bounds: &[Value], source: Vec<Value>) -> Result<(), Error> {
+    let width = if slice { 2 } else { 1 };
+    let depth = bounds.len() / width;
+    let old = array.bounds.len();
+    if old != 0 && (depth > old || !slice && depth < old) {
+        return Err(Error::new("2202E", "wrong number of array subscripts"));
+    }
+    let mut selected = Vec::new();
+    let mut result = Vec::new();
+    let span = |lo: i32, hi: i32| {
+        let length = i64::from(hi) - i64::from(lo) + 1;
+        i32::try_from(length)
+            .map(|len| (len, lo))
+            .map_err(|_| Error::new("54000", "array size exceeds the maximum allowed"))
+    };
+    for axis in 0..depth.max(old) {
+        let existing = array.bounds.get(axis).map(|&(len, first)| (first, first + len - 1));
+        let bound = |pos: usize, fallback: fn((i32, i32)) -> i32| match bounds.get(pos) {
+            Some(Value::Int(n)) => Ok(*n as i32),
+            _ => existing.map(fallback).ok_or_else(|| {
+                Error::new("2202E", "array slice subscript must provide both boundaries").detail(
+                    "When assigning to a slice of an empty array value, slice boundaries must be fully specified.",
+                )
+            }),
+        };
+        let lo = bound(axis * width, |(first, _)| first)?;
+        let hi = if slice { bound(axis * width + 1, |(_, last)| last)? } else { lo };
+        if old != 0 && hi < lo {
+            return Err(Error::new("2202E", "upper bound cannot be less than lower bound"));
+        }
+        let (first, last) = existing.unwrap_or((lo, hi));
+        if old > 1 && (lo < first || hi > last) {
+            return Err(Error::new("2202E", "array subscript out of range"));
+        }
+        selected.push(span(lo, hi)?);
+        result.push(span(lo.min(first), hi.max(last))?);
+    }
+    let count = room(&selected)?;
+    let total = room(&result)?;
+    if count == 0 {
+        return Ok(());
+    }
+    if source.len() < count {
+        return Err(Error::new("2202E", "source array too small"));
+    }
+    if old == 0 {
+        array.entries = source.into_iter().take(count).collect();
+    } else {
+        if total > array.entries.len() {
+            let shift = (array.bounds[0].1 - result[0].1) as usize;
+            array.entries.resize_with(total, || Value::Null);
+            array.entries.rotate_right(shift);
+        }
+        // Translate each source position in row-major order to its destination.
+        for (mut index, value) in source.into_iter().take(count).enumerate() {
+            let (mut dest, mut stride) = (0, 1);
+            for (&(len, lo), &(size, first)) in selected.iter().zip(&result).rev() {
+                dest += (index % len as usize + (lo - first) as usize) * stride;
+                index /= len as usize;
+                stride *= size as usize;
+            }
+            array.entries[dest] = value;
+        }
+    }
+    array.bounds = result;
+    Ok(())
 }
 
 /// The entries between these bounds. Dimensions without bounds stay as they are.

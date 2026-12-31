@@ -2181,8 +2181,14 @@ impl<'a, 'w> Binder<'a, 'w> {
             let what = format!("cannot subscript type {} because it does not support subscripting", array.kind.name());
             return Err(Error::new("42804", what).at(array.at));
         };
+        let mut args = vec![array.exp];
+        let is_part = self.array_steps(all, &mut args)?;
+        let kind = if is_part { array.kind } else { element };
+        Ok(Typed::act(if is_part { Act::Part } else { Act::Entry }, element, args, kind, at))
+    }
+
+    fn array_steps(&mut self, all: &[Subscript], args: &mut Vec<Exp>) -> Result<bool, Error> {
         let is_part = all.iter().any(|it| matches!(it, Subscript::Part(..)));
-        let (mut args, kind) = (vec![array.exp], array.kind);
         for it in all {
             match it {
                 Subscript::Entry(at) => {
@@ -2200,8 +2206,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         if all.len() > DEEPEST {
             return Err(Error::new("54000", too_deep(all.len())));
         }
-        let (act, kind) = if is_part { (Act::Part, kind) } else { (Act::Entry, element) };
-        Ok(Typed::act(act, element, args, kind, at))
+        Ok(is_part)
     }
 
     /// `j['a'][0]`, which gives the same as `j #> '{a,0}'`
@@ -2234,20 +2239,36 @@ impl<'a, 'w> Binder<'a, 'w> {
         Ok((array, args))
     }
 
-    pub fn json_assignment(&mut self, name: &Name, path: &[Subscript], it: Typed) -> Result<[Exp; 3], Error> {
-        let (array, steps) = self.json_steps(path)?;
-        if it.kind != Unknown && !can_store(it.kind, Type::Jsonb) {
+    pub fn subscript_assignment(
+        &mut self,
+        name: &Name,
+        kind: Type,
+        path: &[Subscript],
+        it: Typed,
+    ) -> Result<(Op, Vec<Exp>), Error> {
+        let (op, mut args, wanted) = if kind == Type::Jsonb {
+            let (array, steps) = self.json_steps(path)?;
+            let args = vec![Exp::value(Value::Flag(array)), Exp::Call(Op::Array(Act::Make, Text), steps)];
+            (Op::AssignJson, args, kind)
+        } else {
+            let mut args = vec![Exp::value(Value::Int(path.len() as i64))];
+            let slice = self.array_steps(path, &mut args)?;
+            args.insert(1, Exp::value(Value::Flag(slice)));
+            (Op::Array(Act::Assign, kind.each()), args, if slice { kind } else { kind.each() })
+        };
+        if it.kind != Unknown && !can_store(it.kind, wanted) {
             let message = format!(
-                "subscripted assignment to \"{}\" requires type jsonb but expression is of type {}",
+                "subscripted assignment to \"{}\" requires type {} but expression is of type {}",
                 name.text,
+                self.work.type_label(wanted),
                 self.work.type_label(it.kind)
             );
             return Err(Error::new("42804", message)
                 .hint("You will need to rewrite or cast the expression.")
                 .at(name.at));
         }
-        let value = self.assign(it, &name.text, Type::Jsonb, "expression")?;
-        Ok([Exp::value(Value::Flag(array)), Exp::Call(Op::Array(Act::Make, Text), steps), value])
+        args.push(self.assign(it, &name.text, wanted, "expression")?);
+        Ok((op, args))
     }
 
     fn subscript(&mut self, expr: &Expr) -> Result<Exp, Error> {
