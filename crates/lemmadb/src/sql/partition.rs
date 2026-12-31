@@ -2,8 +2,9 @@
 //! the same columns. Its catalog entry records the parent and the two bounds.
 
 use super::ast::{Bounds, CreateTable, Name};
-use super::catalog::{Table, misfit};
+use super::catalog::{Index, Table, misfit};
 use super::define::no_relation;
+use super::define::{Draft, free_name, joined};
 use super::run::{Row, Work, clipped};
 use crate::{Answer, Error, Type, Value};
 use std::sync::Arc;
@@ -14,7 +15,40 @@ impl Bounds {
     }
 }
 
+impl Index {
+    fn matches_parent(&self, index: &Index) -> bool {
+        self.key == index.key
+            && self.columns == index.columns
+            && self.unique == index.unique
+            && self.primary == index.primary
+            && self.is_key == index.is_key
+            && self.exclusion == index.exclusion
+            && self.included == index.included
+            && self.descending == index.descending
+            && self.nulls_equal == index.nulls_equal
+    }
+}
+
 impl Table {
+    pub(super) fn check_partition_index(&self, index: &Index) -> Result<(), Error> {
+        let Some(at) = self.range else { return Ok(()) };
+        if index.key != super::ast::IndexKey::Direct {
+            return Err(Error::unsupported("computed partition indexes"));
+        }
+        if index.unique && !index.columns[..index.columns.len() - index.included].contains(&at) {
+            let kind = if index.primary { "PRIMARY KEY" } else { "UNIQUE" };
+            return Err(Error::new(
+                "0A000",
+                format!("{kind} constraint on partitioned table must include all partitioning columns"),
+            )
+            .detail(format!(
+                r#"{kind} constraint on table "{}" lacks column "{}" which is part of the partition key."#,
+                self.name, self.columns[at].name.text
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn set_range(&mut self, create: &CreateTable) -> Result<(), Error> {
         let Some(key) = &create.range else { return Ok(()) };
         let at = self.column(&key.text).ok_or_else(|| {
@@ -23,7 +57,7 @@ impl Table {
         if !matches!(self.columns[at].kind, Type::Int2 | Type::Int4 | Type::Int8) {
             return Err(Error::unsupported("noninteger partition keys"));
         }
-        if !create.keys.is_empty()
+        if create.keys.iter().any(|key| key.exclusion)
             || !create.foreign.is_empty()
             || !create.checks.is_empty()
             || create
@@ -81,6 +115,54 @@ impl Table {
 }
 
 impl Work<'_> {
+    fn copy_index(&mut self, child: &mut Table, index: &Index) -> Result<(), Error> {
+        if let Some(existing) = child.indexes.iter_mut().find(|i| i.parent.is_none() && i.matches_parent(index)) {
+            existing.parent = Some(index.name.clone());
+            return Ok(());
+        }
+        if index.primary && child.indexes.iter().any(|i| i.primary) {
+            return Err(Error::new(
+                "42P16",
+                format!(r#"multiple primary keys for table "{}" are not allowed"#, child.name),
+            ));
+        }
+        let label = if index.primary {
+            "pkey"
+        } else if index.is_key {
+            "key"
+        } else {
+            "idx"
+        };
+        let columns = if index.primary { String::new() } else { joined(child, &index.columns) };
+        let name = free_name(&child.name, &columns, label, |name| self.is_taken(child, name) || name == index.name);
+        child.indexes.push(Index {
+            name,
+            number: child.indexes.len(),
+            parent: Some(index.name.clone()),
+            ..index.clone()
+        });
+        Ok(())
+    }
+
+    pub(super) fn child_indexes(&mut self, table: &Table, index: &Index, add: bool) -> Result<(), Error> {
+        if table.range.is_none() {
+            return Ok(());
+        }
+        self.guard_objects()?;
+        let listing = self.kept().list(self.turn.view(), self.transaction.xid);
+        for child in listing.partitions(&table.name)? {
+            let (child, entries) = self.close(&child.name)?.ok_or_else(|| misfit("missing partition"))?;
+            let mut draft = Draft::of(&child);
+            if add {
+                self.copy_index(&mut draft.table, index)?;
+            } else {
+                draft.table.indexes.retain(|i| i.parent.as_deref() != Some(&index.name));
+            }
+            self.put(&child, entries, draft)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn with_children(&mut self, mut table: Arc<Table>, writing: bool) -> Result<Arc<Table>, Error> {
         let Some(at) = table.range else { return Ok(table) };
         let listing = self.kept().list(self.turn.view(), self.transaction.xid);
@@ -91,6 +173,13 @@ impl Work<'_> {
                 || child.range.is_some()
             {
                 return Err(misfit("partition columns differ from the parent"));
+            }
+            if child.indexes.iter().filter(|i| i.parent.is_some()).count() != table.indexes.len()
+                || table.indexes.iter().any(|parent| {
+                    !child.indexes.iter().any(|i| i.parent.as_deref() == Some(&parent.name) && i.matches_parent(parent))
+                })
+            {
+                return Err(misfit("partition indexes differ from the parent"));
             }
             if writing {
                 let entries = self.claim(&child.name, false)?;
@@ -108,12 +197,15 @@ impl Work<'_> {
             return self.tagged("CREATE TABLE");
         }
         let (parent, at) = self.partition_parent(name, bounds)?;
-        let table = Table {
+        let mut table = Table {
             name: name.text.clone(),
             columns: parent.columns.clone(),
             bound: Some((at, bounds.clone())),
             ..Table::default()
         };
+        for index in &parent.indexes {
+            self.copy_index(&mut table, index)?;
+        }
         self.put_new(table, Vec::new())?;
         self.tagged("CREATE TABLE")
     }
@@ -162,7 +254,7 @@ impl Work<'_> {
         if child.columns != parent.columns
             || child.view.is_some()
             || child.sequence.is_some()
-            || !child.indexes.is_empty()
+            || child.indexes.iter().any(|i| i.is_key && !parent.indexes.iter().any(|p| i.matches_parent(p)))
             || !child.triggers.is_empty()
             || !child.checks.is_empty()
             || !child.foreign.is_empty()
@@ -181,9 +273,12 @@ impl Work<'_> {
                 .relation(&child.name));
             }
         }
-        let mut child = (*child).clone();
-        child.bound = Some((at, bounds.clone()));
-        self.write_definition(entries, &child)?;
+        let mut draft = Draft::of(&child);
+        draft.table.bound = Some((at, bounds.clone()));
+        for index in &parent.indexes {
+            self.copy_index(&mut draft.table, index)?;
+        }
+        self.put(&child, entries, draft)?;
         self.tagged("ALTER TABLE")
     }
 

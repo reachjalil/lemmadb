@@ -73,7 +73,7 @@ pub fn free_name(table: &str, columns: &str, label: &str, mut taken: impl FnMut(
 }
 
 /// The names of columns, as they stand in the name of an index
-fn joined(table: &Table, columns: &[usize]) -> String {
+pub(super) fn joined(table: &Table, columns: &[usize]) -> String {
     columns.iter().map(|at| &table.columns[*at].name.text[..]).collect::<Vec<_>>().join("_")
 }
 
@@ -525,7 +525,11 @@ impl Work<'_> {
         let shapes = |table: &Table| table.trees().collect::<Vec<_>>();
         let (had, has) = (shapes(old), shapes(&draft.table));
         // The engine makes an index at once and for everybody, so this has to be all that the transaction does.
-        let can_add = self.is_alone && draft.table.foreign == old.foreign && self.turn.can_add_index(old.number);
+        let can_add = self.is_alone
+            && old.range.is_none()
+            && draft.table.bound.is_none()
+            && draft.table.foreign == old.foreign
+            && self.turn.can_add_index(old.number);
         let is_one_more = can_add && has.len() == had.len() + 1 && has.starts_with(&had);
         if draft.table.width() == old.width() && draft.has_same_rows(old) && (has == had || is_one_more) {
             self.put_in_place(old, entries, &draft)
@@ -868,6 +872,9 @@ impl Work<'_> {
             self.new_check(&mut table, at)?;
         }
         keys.iter().try_for_each(|key| self.add_key(&mut table, key))?;
+        for index in &table.indexes {
+            table.check_partition_index(index)?;
+        }
         for key in &create.foreign {
             // A new table has no old rows to validate.
             self.add_foreign(&mut table, super::ast::ForeignKey { not_valid: false, ..key.clone() })?;
@@ -969,7 +976,6 @@ impl Work<'_> {
         }
         let found = self.for_change(name, Mode::Build)?.filter(|(table, _)| table.name == *name);
         let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
-        old.require_plain()?;
         if old.sorts() != "tables" {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
             return Err(error.detail(not_for(old.sorts())));
@@ -1015,6 +1021,9 @@ impl Work<'_> {
             nulls_equal: create.nulls_equal,
             ..Index::default()
         });
+        let index = draft.table.indexes.last().unwrap();
+        old.check_partition_index(index)?;
+        self.child_indexes(&old, index, true)?;
         self.put(&old, entries, draft)?;
         self.tagged("CREATE INDEX")
     }
@@ -1034,6 +1043,16 @@ impl Work<'_> {
             let one = Drop { names: vec![own.clone()], ..drop.clone() };
             self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);
             let Some((old, entries)) = found else { continue };
+            if let Some(index) = old.indexes.iter().find(|i| i.name == name) {
+                if let Some(parent) = &index.parent {
+                    return Err(Error::new(
+                        "2BP01",
+                        format!("cannot drop index {name} because index {parent} requires it"),
+                    )
+                    .hint(format!("You can drop index {parent} instead.")));
+                }
+                self.child_indexes(&old, index, false)?;
+            }
             let mut draft = Draft::of(&old);
             draft.table.indexes.retain(|index| index.name != name);
             self.put(&old, entries, draft)?;

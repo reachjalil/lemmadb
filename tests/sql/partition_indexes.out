@@ -1,0 +1,132 @@
+CREATE TABLE bad_range(id int PRIMARY KEY, day int) PARTITION BY RANGE(day);
+ERROR:  0A000: PRIMARY KEY constraint on partitioned table must include all partitioning columns
+DETAIL:  PRIMARY KEY constraint on table "bad_range" lacks column "day" which is part of the partition key.
+CREATE TABLE entries(id int, day int, note text, PRIMARY KEY(day,id)) PARTITION BY RANGE(day);
+CREATE TABLE early_entries PARTITION OF entries FOR VALUES FROM (0) TO (10);
+INSERT INTO entries VALUES(1,2,'one'),(1,3,'two');
+INSERT INTO entries VALUES(1,2,'again');
+ERROR:  23505: duplicate key value violates unique constraint "early_entries_pkey"
+DETAIL:  Key (day, id)=(2, 1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  early_entries
+CONSTRAINT NAME:  early_entries_pkey
+CREATE INDEX by_note ON entries(note);
+CREATE UNIQUE INDEX wrong_key ON entries(id);
+ERROR:  0A000: UNIQUE constraint on partitioned table must include all partitioning columns
+DETAIL:  UNIQUE constraint on table "entries" lacks column "day" which is part of the partition key.
+CREATE UNIQUE INDEX day_note ON entries(day,note);
+CREATE TABLE late_entries PARTITION OF entries FOR VALUES FROM (10) TO (20);
+INSERT INTO late_entries VALUES(2,14,'three');
+INSERT INTO entries VALUES(4,14,'three');
+ERROR:  23505: duplicate key value violates unique constraint "late_entries_day_note_idx"
+DETAIL:  Key (day, note)=(14, three) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  late_entries
+CONSTRAINT NAME:  late_entries_day_note_idx
+SELECT id,day FROM entries WHERE note='three';
+ id | day 
+----+-----
+  2 |  14
+(1 row)
+
+SELECT relname,relkind,relispartition FROM pg_class WHERE relname IN ('entries','entries_pkey','early_entries_pkey','late_entries_note_idx','by_note','day_note') ORDER BY relname;
+        relname        | relkind | relispartition 
+-----------------------+---------+----------------
+ by_note               | I       | f
+ day_note              | I       | f
+ early_entries_pkey    | i       | t
+ entries               | p       | f
+ entries_pkey          | I       | f
+ late_entries_note_idx | i       | t
+(6 rows)
+
+SELECT inhrelid::regclass, inhparent::regclass FROM pg_inherits WHERE inhparent IN ('entries'::regclass,'by_note'::regclass,'day_note'::regclass,'entries_pkey'::regclass) ORDER BY 1::text, inhrelid::regclass::text;
+          inhrelid          |  inhparent   
+----------------------------+--------------
+ early_entries              | entries
+ early_entries_day_note_idx | day_note
+ early_entries_note_idx     | by_note
+ early_entries_pkey         | entries_pkey
+ late_entries               | entries
+ late_entries_day_note_idx  | day_note
+ late_entries_note_idx      | by_note
+ late_entries_pkey          | entries_pkey
+(8 rows)
+
+BEGIN;
+DROP INDEX day_note;
+INSERT INTO entries VALUES(4,14,'three');
+ROLLBACK;
+INSERT INTO entries VALUES(4,14,'three');
+ERROR:  23505: duplicate key value violates unique constraint "late_entries_day_note_idx"
+DETAIL:  Key (day, note)=(14, three) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  late_entries
+CONSTRAINT NAME:  late_entries_day_note_idx
+DROP INDEX late_entries_note_idx;
+ERROR:  2BP01: cannot drop index late_entries_note_idx because index by_note requires it
+HINT:  You can drop index by_note instead.
+INSERT INTO entries VALUES(2,14,'changed') ON CONFLICT (day,id) DO UPDATE SET note=excluded.note;
+INSERT INTO entries VALUES(2,14,'no') ON CONFLICT (day,id) DO NOTHING;
+CREATE INDEX extra_idx ON late_entries(id);
+DROP INDEX extra_idx;
+CREATE TABLE extra_entries(id int NOT NULL, day int NOT NULL, note text);
+CREATE INDEX prior_id ON extra_entries(id);
+INSERT INTO extra_entries VALUES(3,25,'four');
+ALTER TABLE entries ATTACH PARTITION extra_entries FOR VALUES FROM (20) TO (30);
+INSERT INTO extra_entries VALUES(3,25,'five');
+ERROR:  23505: duplicate key value violates unique constraint "extra_entries_pkey"
+DETAIL:  Key (day, id)=(25, 3) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  extra_entries
+CONSTRAINT NAME:  extra_entries_pkey
+INSERT INTO entries VALUES(3,25,'updated') ON CONFLICT(day,id) DO UPDATE SET note=excluded.note;
+UPDATE entries SET id=2,day=14 WHERE day=2;
+ERROR:  23505: duplicate key value violates unique constraint "late_entries_pkey"
+DETAIL:  Key (day, id)=(14, 2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  late_entries
+CONSTRAINT NAME:  late_entries_pkey
+UPDATE entries SET day=18 WHERE day=2;
+SELECT * FROM entries ORDER BY day,id;
+ id | day |  note   
+----+-----+---------
+  1 |   3 | two
+  2 |  14 | changed
+  1 |  18 | one
+  3 |  25 | updated
+(4 rows)
+
+DROP INDEX by_note;
+SELECT indexname FROM pg_indexes WHERE tablename IN ('early_entries','late_entries','extra_entries','entries') ORDER BY indexname;
+         indexname          
+----------------------------
+ day_note
+ early_entries_day_note_idx
+ early_entries_pkey
+ entries_pkey
+ extra_entries_day_note_idx
+ extra_entries_pkey
+ late_entries_day_note_idx
+ late_entries_pkey
+ prior_id
+(9 rows)
+
+DROP TABLE entries;
+CREATE TABLE zones (region int, id int) PARTITION BY RANGE (region);
+CREATE TABLE left_zone PARTITION OF zones FOR VALUES FROM (1) TO (3);
+CREATE TABLE right_zone PARTITION OF zones FOR VALUES FROM (3) TO (5);
+INSERT INTO zones VALUES(1,1),(4,2),(4,2);
+CREATE UNIQUE INDEX zone_key ON zones(region,id);
+ERROR:  23505: could not create unique index "right_zone_region_id_idx"
+DETAIL:  Key (region, id)=(4, 2) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  right_zone
+CONSTRAINT NAME:  right_zone_region_id_idx
+SELECT indexname FROM pg_indexes WHERE tablename IN ('left_zone','right_zone','zones') ORDER BY indexname;
+ indexname 
+-----------
+(0 rows)
+
+INSERT INTO zones VALUES (1,1);
+DROP TABLE zones;

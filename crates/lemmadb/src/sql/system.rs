@@ -726,11 +726,22 @@ impl Listing {
             "pg_class" => Box::new(parts(RELATIONS).map(move |(it, part)| it.relation(part, login))),
             "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part, self))),
             "pg_database" => Box::new(databases(login)?.into_iter()),
-            "pg_inherits" => Box::new(self.tables.iter().filter_map(|child| {
-                let (_, bounds) = child.table.bound.as_ref()?;
-                let (parent, _) = self.named(&bounds.parent.text)?;
-                Some(vec![child.number(), parent.number(), int(1), Value::Flag(false)])
-            })),
+            "pg_inherits" => {
+                let mut rows = Vec::new();
+                for child in &self.tables {
+                    let Some((_, bounds)) = &child.table.bound else { continue };
+                    let Some((parent, _)) = self.named(&bounds.parent.text) else { continue };
+                    rows.push(vec![child.number(), parent.number(), int(1), Value::Flag(false)]);
+                    for part in child.parts.iter().filter(|p| p.what == What::Index) {
+                        if let Some(name) = &child.table.indexes[part.at].parent
+                            && let Some((_, owner)) = self.named(name)
+                        {
+                            rows.push(vec![int(part.number), int(owner.number), int(1), Value::Flag(false)]);
+                        }
+                    }
+                }
+                Box::new(rows.into_iter())
+            }
             "pg_index" => Box::new(parts(index).map(|(it, part)| it.index(part))),
             "pg_indexes" => Box::new(
                 parts(index)
@@ -866,6 +877,8 @@ impl Listed {
     fn relation(&self, part: &Part, login: &Login) -> Row {
         let letter = if self.table.range.is_some() && part.what == What::Table {
             "p"
+        } else if self.table.range.is_some() && part.what == What::Index {
+            "I"
         } else if self.table.materialized {
             "m"
         } else {
@@ -876,7 +889,7 @@ impl Listed {
         let method = match letter {
             "r" | "m" => 2,
             "i" if self.table.indexes[part.at].key == IndexKey::Hash => 405,
-            "i" => 403,
+            "i" | "I" => 403,
             _ => 0,
         };
         let schema = if self.table.temporary() {
@@ -892,14 +905,17 @@ impl Listed {
             int(ROW_TYPES.get(&part.number).copied().unwrap_or(0)),
             int(if is_own { OWNER } else { login_oid(login) }),
             int(method),
-            int(if is_own || matches!(letter, "v" | "p") { 0 } else { part.number }),
-            Value::Flag(is_table && !self.table.indexes.is_empty()),
+            int(if is_own || matches!(letter, "v" | "p" | "I") { 0 } else { part.number }),
+            Value::Flag((is_table || letter == "p") && !self.table.indexes.is_empty()),
             text(if self.table.temporary() { "t" } else { "p" }),
             text(letter),
             int(count),
             int(if is_table { self.table.checks.len() } else { 0 }),
             text(if (is_table || letter == "p") && !is_own { "d" } else { "n" }),
-            Value::Flag(is_table && self.table.bound.is_some()),
+            Value::Flag(
+                is_table && self.table.bound.is_some()
+                    || part.what == What::Index && self.table.indexes[part.at].parent.is_some(),
+            ),
         ]
     }
 

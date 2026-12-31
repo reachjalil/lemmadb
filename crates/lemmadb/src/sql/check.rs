@@ -146,6 +146,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 | DECIMAL_UNIQUE
                 | "before-row"
                 | "domain-column"
+                | "partition-index"
                 | "range-child"
                 | "deferred-key"
                 | "constraint-options"
@@ -214,6 +215,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
             text_at(row, 0),
             "before-row"
                 | "domain-column"
+                | "partition-index"
                 | "range-child"
                 | "reader"
                 | "table-grant"

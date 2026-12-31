@@ -91,6 +91,8 @@ pub struct Table {
 
 #[derive(Clone, Debug, Default)]
 pub struct Index {
+    /// An attached index follows its parent through DROP INDEX and recovery.
+    pub parent: Option<String>,
     pub key: IndexKey<usize>,
     /// INCLUDE values follow the search columns in a nonunique tree.
     pub included: usize,
@@ -362,12 +364,26 @@ impl Table {
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
         let range = create.range.as_ref().map(|key| place(key).ok_or_else(wrong)).transpose()?;
         let mut bound = None;
-        let mut indexes = Vec::new();
+        let mut indexes: Vec<Index> = Vec::new();
+        let mut linked = std::collections::HashSet::new();
         let mut triggers = Vec::new();
         let mut grants = Vec::new();
         let mut deferred = false;
         let mut has_options = false;
         for (_, row) in &rows[1..] {
+            if text_at(row, 0) == "partition-index" {
+                let at = number_at(row, 3);
+                let index = indexes.get_mut(at).ok_or_else(wrong)?;
+                let parent = text_at(row, 4);
+                if text_at(row, 1) != partition_marker(&index.name)
+                    || !linked.insert(at)
+                    || parent.is_empty() != range.is_some()
+                {
+                    return Err(wrong());
+                }
+                index.parent = (!parent.is_empty()).then(|| parent.to_owned());
+                continue;
+            }
             if text_at(row, 0) == "domain-column" {
                 continue;
             }
@@ -443,6 +459,7 @@ impl Table {
             let (name, number) = (index.to_string(), number_at(row, 3));
             let exclusion = key.is_some_and(|key| key.exclusion);
             indexes.push(Index {
+                parent: None,
                 key: key_kind,
                 name,
                 number,
@@ -455,6 +472,11 @@ impl Table {
                 exclusion,
                 nulls_equal,
             });
+        }
+        if (range.is_some() && linked.len() != indexes.len())
+            || (range.is_none() && bound.is_none() && !linked.is_empty())
+        {
+            return Err(wrong());
         }
         if create.keys.iter().any(|key| indexes.iter().all(|index| index.name != key.name.text)) {
             return Err(wrong());
@@ -560,6 +582,17 @@ impl Table {
             };
             let kind = self.index_kind(index);
             entries.push(entry(kind, &index.name, &self.name, at, text));
+        }
+        for (at, index) in self.indexes.iter().enumerate() {
+            if self.range.is_some() || index.parent.is_some() {
+                entries.push(entry(
+                    "partition-index",
+                    &partition_marker(&index.name),
+                    &self.name,
+                    at,
+                    index.parent.clone(),
+                ));
+            }
         }
         for (at, column) in self.columns.iter().enumerate() {
             if let Some(name) = &column.domain {
@@ -675,6 +708,10 @@ pub fn write_counters(turn: &mut Turn, kept: &mut Kept) -> Result<usize, Error> 
     // A long transaction can take many numbers from one counter, and none of its old versions is needed any more.
     turn.tidy();
     Ok(moved.len())
+}
+
+fn partition_marker(name: &str) -> String {
+    format!("{:64}{}", "partition-index:", name)
 }
 
 #[cfg(test)]

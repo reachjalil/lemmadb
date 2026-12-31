@@ -152,6 +152,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
             text_at(&row, 0),
             "before-row"
                 | "domain-column"
+                | "partition-index"
                 | "reader"
                 | "table-grant"
                 | "delegated-grant"
@@ -305,7 +306,16 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
     let mut partitions = Vec::new();
     for table in tables {
         if let Some((_, bounds)) = &table.bound {
-            partitions.push(super::ast::Statement::CreatePartition(Name::known(&table.name), false, bounds.clone()));
+            partitions.push(
+                super::ast::Statement::CreatePartition(Name::known(&table.name), false, bounds.clone()).to_string(),
+            );
+            for entry in table.entries() {
+                if super::catalog::is_index(&entry)
+                    && table.indexes[super::catalog::number_at(&entry, 3)].parent.is_none()
+                {
+                    partitions.push(text_at(&entry, 4).to_owned());
+                }
+            }
             continue;
         }
         let mut create = table.clone();

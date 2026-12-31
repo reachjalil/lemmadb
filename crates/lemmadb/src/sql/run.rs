@@ -271,6 +271,7 @@ enum Supply {
 }
 
 struct Conflict {
+    parent: Option<String>,
     /// The engine's number of the index that decides, or `None` for all that are unique
     index: Option<usize>,
     /// Whether no index has the columns that it names. That is only an error once the statement runs.
@@ -282,7 +283,11 @@ struct Conflict {
 impl Conflict {
     /// Whether a row that has the same key in this index is what ON CONFLICT is about
     fn is_about(&self, index: &Index) -> bool {
-        index.unique && self.index.is_none_or(|number| number == index.number)
+        index.unique
+            && self.parent.as_ref().map_or_else(
+                || self.index.is_none_or(|number| number == index.number),
+                |name| index.parent.as_ref() == Some(name),
+            )
     }
 }
 
@@ -1131,8 +1136,12 @@ impl<'a> Work<'a> {
         if let Some(key) = index.and_then(|n| table.indexes.iter().find(|i| i.number == n)) {
             self.require_columns(table, "SELECT", &key.columns)?;
         }
+        let parent =
+            table.range.and_then(|_| table.indexes.iter().find(|i| Some(i.number) == index).map(|i| i.name.clone()));
         let is_lost = index.is_none() && !columns.is_empty();
-        let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, is_lost, update: None }) };
+        let Some((set, filter)) = &conflict.update else {
+            return Ok(Conflict { parent, index, is_lost, update: None });
+        };
         let excluded = source(table, None, table.columns.len());
         let excluded = Source { name: "excluded".to_string(), schema: "", ..excluded };
         let mut sources = [source(table, alias, 0), excluded];
@@ -1141,7 +1150,7 @@ impl<'a> Work<'a> {
         let set = self.bind_set(table, &sources, set)?;
         let mut binder = Binder::new(&sources, self, "WHERE");
         let filter = filter.as_ref().map(|filter| binder.condition(filter, "WHERE")).transpose()?;
-        Ok(Conflict { index, is_lost, update: Some((set, filter)) })
+        Ok(Conflict { parent, index, is_lost, update: Some((set, filter)) })
     }
 
     fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
@@ -1515,7 +1524,7 @@ impl<'a> Work<'a> {
 
     /// Asks the subqueries what they will be asked again once this row is written.
     fn ask_for_insert(&mut self, insert: &Insert, row: &Row) -> Result<(), Error> {
-        let table = &insert.rules.table;
+        let table = insert.rules.table.route(row, self)?;
         let mut new = Some(copy_row(row));
         if let Some(conflict @ Conflict { update: Some(update), .. }) = &insert.conflict {
             let (db, xid) = (self.turn.view(), self.transaction.xid);
@@ -1552,7 +1561,12 @@ impl<'a> Work<'a> {
 
     /// Inserts a row, or does what ON CONFLICT says, and gives the row that is there after it. `touched` has the
     /// rows that this statement has written, since it may not write one twice.
-    fn insert_row(&mut self, insert: &Insert, row: Row, touched: &mut HashSet<u64>) -> Result<Option<Row>, Error> {
+    fn insert_row(
+        &mut self,
+        insert: &Insert,
+        row: Row,
+        touched: &mut HashSet<(usize, u64)>,
+    ) -> Result<Option<Row>, Error> {
         let mut row = row;
         super::triggers::fire(&insert.rules.before, true, &mut row, self)?;
         stored_zeros(&insert.rules.table, &mut row);
@@ -1584,7 +1598,7 @@ impl<'a> Work<'a> {
                     self.check_keys(table, &row, None);
                     self.changed(table, id, None, Some(&row));
                     if insert.conflict.is_some() {
-                        touched.insert(id);
+                        touched.insert((table.number, id));
                     }
                     return Ok(Some(row));
                 }
@@ -1676,11 +1690,11 @@ impl<'a> Work<'a> {
         conflict: &Conflict,
         row: &Row,
         (id, old): (u64, Row),
-        touched: &mut HashSet<u64>,
+        touched: &mut HashSet<(usize, u64)>,
     ) -> Result<Option<Option<Row>>, Error> {
-        let table = &insert.rules.table;
+        let table = insert.rules.table.route(row, self)?;
         let Some(update) = &conflict.update else { return Ok(Some(None)) };
-        if touched.contains(&id) {
+        if touched.contains(&(table.number, id)) {
             let message = "ON CONFLICT DO UPDATE command cannot affect row a second time";
             let hint = "Ensure that no rows proposed for insertion within the same command have duplicate \
                         constrained values.";
@@ -1695,6 +1709,7 @@ impl<'a> Work<'a> {
         super::triggers::fire(&insert.rules.before, false, &mut new, self)?;
         stored_zeros(&insert.rules.table, &mut new);
         insert.rules.check(&new, self)?;
+        table.route(&new, self)?;
         self.check_null_keys(table, &new, Some(id))?;
         let before = self.turn.db().mark(self.transaction.xid);
         let stored = table.stored(&new);
@@ -1704,7 +1719,7 @@ impl<'a> Work<'a> {
                 self.wrote(size)?;
                 self.check_keys(table, &new, Some((id, &old)));
                 self.changed(table, id, Some(&old), Some(&new));
-                touched.insert(id);
+                touched.insert((table.number, id));
                 Ok(Some(Some(new)))
             }
             Outcome::Missing => Ok(None),
@@ -1833,14 +1848,17 @@ impl<'a> Work<'a> {
                 stored_zeros(&change.rules.table, &mut new);
                 change.rules.check(&new, self)?;
                 let destination = change.rules.table.route(&new, self)?;
-                self.check_null_keys(table, &new, Some(id))?;
+                self.check_null_keys(destination, &new, (destination.number == number).then_some(id))?;
                 let stored = destination.stored(&new);
                 if destination.number == number {
                     size = size_in_log(&stored);
                     self.update_copy(table, id, &row, &new, stored)
                 } else {
-                    // The destination is already claimed and has no keys. Both changes
-                    // belong to the same transaction and the same savepoint.
+                    for index in destination.indexes.iter().filter(|i| i.unique) {
+                        if holder(self.turn.view(), xid, destination, index, &new, None).is_some() {
+                            return Err(duplicate(destination, index, &new, self.context.style.get()));
+                        }
+                    }
                     let deleted = self.turn.delete_row(xid, number, id);
                     if deleted == Outcome::Done {
                         self.wrote(GONE + size_in_log(&stored))?;
