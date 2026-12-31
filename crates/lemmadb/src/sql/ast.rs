@@ -530,7 +530,8 @@ pub struct Check {
 pub enum IndexKey<C> {
     #[default]
     Direct,
-    Expression(IndexFunction, Vec<(C, IndexTest)>),
+    /// One function per key position. A bare column has none and INCLUDE columns are left out.
+    Expression(Vec<Option<IndexFunction>>, Vec<(C, IndexTest)>),
     Hash,
     /// A comparison between an integer column and a constant.
     Partial(C, Binary, i64),
@@ -560,8 +561,11 @@ impl PartialEq for IndexFunction {
 }
 
 impl<C> IndexKey<C> {
-    pub fn function(&self) -> Option<IndexFunction> {
-        if let Self::Expression(function, _) = self { Some(*function) } else { None }
+    pub fn function(&self, position: usize) -> Option<IndexFunction> {
+        match self {
+            Self::Expression(functions, _) => functions.get(position).copied().flatten(),
+            _ => None,
+        }
     }
 
     pub(super) fn tests(&self) -> &[(C, IndexTest)] {
@@ -668,11 +672,10 @@ pub enum Rows {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict {
-    pub function: Option<IndexFunction>,
     pub predicate: Vec<(Name, IndexTest)>,
     pub constraint: Option<Name>,
     /// Any unique index if none is named, which only DO NOTHING may leave out
-    pub columns: Vec<Name>,
+    pub columns: Vec<(Name, Option<IndexFunction>)>,
     /// `None` is DO NOTHING. In the expressions, `excluded` is the row that wasn't inserted.
     pub update: Option<(Vec<Assign>, Option<Expr>)>,
 }

@@ -1245,6 +1245,8 @@ impl Listed {
         let table = sequence.as_ref().unwrap_or(&self.table);
         let places = if sequence.is_some() { (0..table.columns.len()).collect() } else { self.places(part) };
         let system = (part.number < FIRST).then(|| SYSTEMS.0.iter().find(|s| s.number == part.number)).flatten();
+        let labels = (part.what == What::Index && matches!(table.indexes[part.at].key, IndexKey::Expression(..)))
+            .then(|| table.indexes[part.at].key.labels(table, &places));
         let row = |(place, at): (i64, usize)| {
             let column = &table.columns[at];
             let identity = match column.identity.filter(|_| is_table) {
@@ -1262,15 +1264,7 @@ impl Listed {
             }
             vec![
                 int(part.number),
-                text(
-                    if part.what == What::Index
-                        && let Some(function) = table.indexes[part.at].key.function()
-                    {
-                        function.name()
-                    } else {
-                        &column.name.text
-                    },
-                ),
+                text(labels.as_ref().map_or(&column.name.text, |names| &names[place as usize - 1])),
                 int(oid),
                 int(length),
                 Value::Int(place),
@@ -1292,9 +1286,16 @@ impl Listed {
     fn index(&self, part: &Part) -> Row {
         let index = &self.table.indexes[part.at];
         let method = if index.key == IndexKey::Hash { 405 } else { 403 };
-        let expression = index.key.function().is_some();
         let count = index.columns.len();
-        let keys = &index.columns[..count - index.included];
+        let keys = index.parts();
+        let mut places = numbers(&index.columns);
+        let mut expressions = Vec::new();
+        for (i, place) in places.iter_mut().enumerate() {
+            if index.key.function(i).is_some() {
+                *place = int(0);
+                expressions.push(index.column_sql(&self.table, i));
+            }
+        }
         let kinds = || keys.iter().map(|at| self.table.columns[*at].kind);
         vec![
             int(part.number),
@@ -1305,11 +1306,11 @@ impl Listed {
             Value::Flag(index.nulls_equal),
             Value::Flag(index.primary),
             Value::Flag(index.exclusion),
-            vector(if expression { vec![int(0)] } else { numbers(&index.columns) }),
+            vector(places),
             vector(kinds().map(traits).map(|[.., collation]| collation).collect()),
             vector(kinds().map(|kind| class(kind, method)).collect()),
             vector(keys.iter().map(|_| int(if index.descending { 3 } else { 0 })).collect()),
-            if expression { text(&self.key_text(part, keys[0])) } else { Value::Null },
+            if expressions.is_empty() { Value::Null } else { text(&expressions.join(", ")) },
             self.index_filter(part).map_or(Value::Null, |filter| text(&filter)),
         ]
     }
@@ -1408,14 +1409,6 @@ impl Listed {
         self.table.view.as_ref().map(|select| format!("{select};"))
     }
 
-    fn key_text(&self, part: &Part, at: usize) -> String {
-        let column = self.names(&[at]);
-        match self.table.indexes[part.at].key {
-            IndexKey::Expression(function, _) => format!("{}({column})", function.name()),
-            _ => column,
-        }
-    }
-
     fn index_filter(&self, part: &Part) -> Option<String> {
         match self.table.indexes[part.at].key {
             IndexKey::Filter(ref tests) | IndexKey::Expression(_, ref tests) if !tests.is_empty() => {
@@ -1451,8 +1444,10 @@ impl Listed {
         let direction = if index.descending { " DESC" } else { "" };
         let (keys, include) = index.columns.split_at(index.columns.len() - index.included);
         let include = if include.is_empty() { String::new() } else { format!(" INCLUDE ({})", self.names(include)) };
-        let keys =
-            keys.iter().map(|&at| format!("{}{direction}", self.key_text(part, at))).collect::<Vec<_>>().join(", ");
+        let keys = (0..keys.len())
+            .map(|i| format!("{}{direction}", index.column_sql(&self.table, i)))
+            .collect::<Vec<_>>()
+            .join(", ");
         let method = if index.key == IndexKey::Hash { "hash" } else { "btree" };
         let filter = self.index_filter(part).map_or(String::new(), |test| format!(" WHERE {test}"));
         let only = if self.table.range.is_some() { "ONLY " } else { "" };
@@ -1909,13 +1904,16 @@ impl Work<'_> {
                 self.listed()?.part(view).and_then(|(it, _)| it.definition())
             }
             Fact::Index => part()?.filter(|(_, part)| part.what == What::Index).map(|(it, part)| {
-                let columns = &it.table.indexes[part.at].columns;
+                let index = &it.table.indexes[part.at];
                 match args.get(1).map_or(0, number) {
                     0 => it.index_text(
                         part,
                         !flag(2) || !self.is_visible(it.namespace(), super::schema::bare(&it.table.name)),
                     ),
-                    at => columns.get(at as usize - 1).map_or(String::new(), |at| it.key_text(part, *at)),
+                    at if at > 0 && (at as usize) <= index.columns.len() => {
+                        index.column_sql(&it.table, at as usize - 1)
+                    }
+                    _ => String::new(),
                 }
             }),
         };

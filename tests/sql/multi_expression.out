@@ -1,0 +1,337 @@
+CREATE TABLE stock (shop int, label text, code text, qty int, live bool);
+INSERT INTO stock VALUES (1,'Tea','XL',1,true), (2,'tea','xl',2,true),
+  (1,'TEA','s',3,true), (1,'teA','xl',4,false), (1,NULL,'s',5,true), (1,NULL,'s',6,true);
+CREATE UNIQUE INDEX all_stock ON stock (shop,lower(label),upper(code));
+ERROR:  23505: could not create unique index "all_stock"
+DETAIL:  Key (shop, lower(label), upper(code))=(1, tea, XL) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  all_stock
+CREATE UNIQUE INDEX live_stock ON stock (shop,lower(label),upper(code)) WHERE live;
+CREATE INDEX ON stock (upper(code),shop);
+SELECT indexname,indexdef FROM pg_indexes WHERE tablename='stock' ORDER BY indexname;
+      indexname       |                                                indexdef                                                 
+----------------------+---------------------------------------------------------------------------------------------------------
+ live_stock           | CREATE UNIQUE INDEX live_stock ON public.stock USING btree (shop, lower(label), upper(code)) WHERE live
+ stock_upper_shop_idx | CREATE INDEX stock_upper_shop_idx ON public.stock USING btree (upper(code), shop)
+(2 rows)
+
+SELECT indkey,indclass,indoption,indisunique,pg_get_expr(indexprs,indrelid),pg_get_expr(indpred,indrelid)
+  FROM pg_index WHERE indrelid='stock'::regclass ORDER BY indisunique;
+ indkey |    indclass    | indoption | indisunique |        pg_get_expr        | pg_get_expr 
+--------+----------------+-----------+-------------+---------------------------+-------------
+ 0 1    | 3126 1978      | 0 0       | f           | upper(code)               | 
+ 1 0 0  | 1978 3126 3126 | 0 0 0     | t           | lower(label), upper(code) | live
+(2 rows)
+
+SELECT pg_get_indexdef('live_stock'::regclass,1,true),pg_get_indexdef('live_stock'::regclass,2,true),
+       pg_get_indexdef('live_stock'::regclass,3,true),pg_get_indexdef('live_stock'::regclass,4,true);
+ pg_get_indexdef | pg_get_indexdef | pg_get_indexdef | pg_get_indexdef 
+-----------------+-----------------+-----------------+-----------------
+ shop            | lower(label)    | upper(code)     | 
+(1 row)
+
+SELECT attnum,attname FROM pg_attribute WHERE attrelid='live_stock'::regclass AND attnum>0 ORDER BY attnum;
+ attnum | attname 
+--------+---------
+      1 | shop
+      2 | lower
+      3 | upper
+(3 rows)
+
+SELECT * FROM stock WHERE shop=1 AND lower(label)='tea' AND upper(code)='XL' AND live;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 | Tea   | XL   |   1 | t
+(1 row)
+
+SELECT * FROM stock WHERE shop=1 AND lower(label)='tea' AND upper(code)='XL' ORDER BY qty;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 | Tea   | XL   |   1 | t
+    1 | teA   | xl   |   4 | f
+(2 rows)
+
+SELECT * FROM stock WHERE shop=1 AND lower(label)='tea' AND live ORDER BY qty;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 | Tea   | XL   |   1 | t
+    1 | TEA   | s    |   3 | t
+(2 rows)
+
+SELECT * FROM stock WHERE 'XL'=upper(code) AND shop=1 ORDER BY qty;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 | Tea   | XL   |   1 | t
+    1 | teA   | xl   |   4 | f
+(2 rows)
+
+INSERT INTO stock VALUES (1,'TEA','xL',7,true);
+ERROR:  23505: duplicate key value violates unique constraint "live_stock"
+DETAIL:  Key (shop, lower(label), upper(code))=(1, tea, XL) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  live_stock
+INSERT INTO stock VALUES (1,'TEA','xL',7,true) ON CONFLICT (shop,label,code) WHERE live DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO stock VALUES (1,'TEA','xL',7,true) ON CONFLICT (shop,lower(code),upper(label)) WHERE live DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO stock VALUES (1,'TEA','xL',7,true) ON CONFLICT (shop,lower(label),upper(code)) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO stock VALUES (1,'TEA','xL',7,true) ON CONFLICT (upper(code),shop,(lower(label))) WHERE live
+  DO UPDATE SET qty=stock.qty+excluded.qty RETURNING *;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 | Tea   | XL   |   8 | t
+(1 row)
+
+INSERT INTO stock VALUES (1,'TEA','xL',9,false) ON CONFLICT (shop,lower(label),upper(code)) WHERE live DO NOTHING RETURNING *;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 | TEA   | xL   |   9 | f
+(1 row)
+
+INSERT INTO stock VALUES (1,NULL,'s',10,true) ON CONFLICT (shop,lower(label),upper(code)) WHERE live DO NOTHING RETURNING *;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 |       | s    |  10 | t
+(1 row)
+
+UPDATE stock SET shop=1 WHERE shop=2;
+ERROR:  23505: duplicate key value violates unique constraint "live_stock"
+DETAIL:  Key (shop, lower(label), upper(code))=(1, tea, XL) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  live_stock
+UPDATE stock SET live=true WHERE qty=4;
+ERROR:  23505: duplicate key value violates unique constraint "live_stock"
+DETAIL:  Key (shop, lower(label), upper(code))=(1, tea, XL) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  live_stock
+BEGIN;
+UPDATE stock SET live=false WHERE qty=8;
+UPDATE stock SET live=true WHERE qty=4;
+SELECT * FROM stock WHERE lower(label)='tea' AND shop=1 AND 'XL'=upper(code) AND live;
+ shop | label | code | qty | live 
+------+-------+------+-----+------
+    1 | teA   | xl   |   4 | t
+(1 row)
+
+ROLLBACK;
+ALTER TABLE stock RENAME COLUMN code TO "Item";
+ALTER TABLE stock RENAME COLUMN shop TO branch;
+REINDEX INDEX live_stock;
+SELECT pg_get_indexdef('live_stock'::regclass);
+                                               pg_get_indexdef                                               
+-------------------------------------------------------------------------------------------------------------
+ CREATE UNIQUE INDEX live_stock ON public.stock USING btree (branch, lower(label), upper("Item")) WHERE live
+(1 row)
+
+INSERT INTO stock VALUES (1,'TEA','xL',7,true);
+ERROR:  23505: duplicate key value violates unique constraint "live_stock"
+DETAIL:  Key (branch, lower(label), upper("Item"))=(1, tea, XL) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  live_stock
+ALTER TABLE stock DROP COLUMN live;
+SELECT indexname,indexdef FROM pg_indexes WHERE tablename='stock' ORDER BY indexname;
+      indexname       |                                       indexdef                                        
+----------------------+---------------------------------------------------------------------------------------
+ stock_upper_shop_idx | CREATE INDEX stock_upper_shop_idx ON public.stock USING btree (upper("Item"), branch)
+(1 row)
+
+DROP TABLE stock;
+-- One source column can occupy several key positions, with and without a function.
+CREATE TABLE words (word text, other text, n int);
+CREATE UNIQUE INDEX ON words (lower(word),lower(other),word);
+SELECT indexname,indexdef FROM pg_indexes WHERE tablename='words';
+          indexname          |                                                   indexdef                                                    
+-----------------------------+---------------------------------------------------------------------------------------------------------------
+ words_lower_lower1_word_idx | CREATE UNIQUE INDEX words_lower_lower1_word_idx ON public.words USING btree (lower(word), lower(other), word)
+(1 row)
+
+SELECT attnum,attname FROM pg_attribute WHERE attrelid='words_lower_lower1_word_idx'::regclass AND attnum>0 ORDER BY attnum;
+ attnum | attname 
+--------+---------
+      1 | lower
+      2 | lower1
+      3 | word
+(3 rows)
+
+SELECT pg_get_indexdef('words_lower_lower1_word_idx'::regclass,1,true),
+       pg_get_indexdef('words_lower_lower1_word_idx'::regclass,3,true);
+ pg_get_indexdef | pg_get_indexdef 
+-----------------+-----------------
+ lower(word)     | word
+(1 row)
+
+INSERT INTO words VALUES ('Ab','CD',1),('ab','cd',2);
+INSERT INTO words VALUES ('ab','Cd',3);
+ERROR:  23505: duplicate key value violates unique constraint "words_lower_lower1_word_idx"
+DETAIL:  Key (lower(word), lower(other), word)=(ab, cd, ab) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  words
+CONSTRAINT NAME:  words_lower_lower1_word_idx
+INSERT INTO words VALUES ('ab','Cd',3) ON CONFLICT (word,lower(other),lower(word)) DO UPDATE SET n=excluded.n RETURNING *;
+ word | other | n 
+------+-------+---
+ ab   | cd    | 3
+(1 row)
+
+INSERT INTO words VALUES ('ab','Cd',3) ON CONFLICT (other,lower(word),lower(other)) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+SELECT n FROM words WHERE word='Ab' AND lower(word)='ab' AND lower(other)='cd';
+ n 
+---
+ 1
+(1 row)
+
+DROP TABLE words;
+CREATE TABLE accounts (org numeric, name text, note text);
+CREATE UNIQUE INDEX local_name ON accounts (lower(name),org) NULLS NOT DISTINCT;
+INSERT INTO accounts VALUES (1.0,'A','one'),(NULL,'A','two'),(1.00,NULL,'three'),(NULL,NULL,'four');
+INSERT INTO accounts VALUES (1.00,'a','same');
+ERROR:  23505: duplicate key value violates unique constraint "local_name"
+DETAIL:  Key (lower(name), org)=(a, 1.00) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  accounts
+CONSTRAINT NAME:  local_name
+INSERT INTO accounts VALUES (NULL,'a','same');
+ERROR:  23505: duplicate key value violates unique constraint "local_name"
+DETAIL:  Key (lower(name), org)=(a, null) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  accounts
+CONSTRAINT NAME:  local_name
+INSERT INTO accounts VALUES (1.000,NULL,'updated') ON CONFLICT (org,lower(name)) DO UPDATE SET note=excluded.note RETURNING *;
+ org  | name |  note   
+------+------+---------
+ 1.00 |      | updated
+(1 row)
+
+INSERT INTO accounts VALUES (NULL,NULL,'same') ON CONFLICT DO NOTHING RETURNING *;
+ org | name | note 
+-----+------+------
+(0 rows)
+
+SELECT * FROM accounts WHERE org=1 AND lower(name)='a';
+ org | name | note 
+-----+------+------
+ 1.0 | A    | one
+(1 row)
+
+SELECT * FROM accounts ORDER BY org,name;
+ org  | name |  note   
+------+------+---------
+  1.0 | A    | one
+ 1.00 |      | updated
+      | A    | two
+      |      | four
+(4 rows)
+
+DROP TABLE accounts;
+-- A filtered and a full index can enforce the same pair in different orders.
+CREATE TABLE pairs (bucket int, k text, live bool);
+CREATE UNIQUE INDEX live_pair ON pairs(lower(k),bucket) WHERE live;
+CREATE UNIQUE INDEX every_pair ON pairs(bucket,lower(k));
+INSERT INTO pairs VALUES (1,'A',false);
+INSERT INTO pairs VALUES (1,'a',false) ON CONFLICT (lower(k),bucket) WHERE live DO NOTHING RETURNING *;
+ bucket | k | live 
+--------+---+------
+(0 rows)
+
+INSERT INTO pairs VALUES (1,'a',true) ON CONFLICT (lower(k),bucket) WHERE live DO UPDATE SET live=true RETURNING *;
+ bucket | k | live 
+--------+---+------
+      1 | A | t
+(1 row)
+
+SELECT * FROM pairs;
+ bucket | k | live 
+--------+---+------
+      1 | A | t
+(1 row)
+
+DROP TABLE pairs;
+-- Included values are payload, even when their source also appears in a function.
+CREATE TABLE tags (id int, label text, owner_id int, live bool);
+CREATE UNIQUE INDEX ON tags (owner_id, lower(label)) INCLUDE (id,label) WHERE live;
+SELECT indexname,indexdef FROM pg_indexes WHERE tablename='tags';
+            indexname             |                                                                indexdef                                                                 
+----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------
+ tags_owner_id_lower_id_label_idx | CREATE UNIQUE INDEX tags_owner_id_lower_id_label_idx ON public.tags USING btree (owner_id, lower(label)) INCLUDE (id, label) WHERE live
+(1 row)
+
+SELECT indkey,indnkeyatts,indnatts,pg_get_expr(indexprs,indrelid) FROM pg_index WHERE indrelid='tags'::regclass;
+ indkey  | indnkeyatts | indnatts | pg_get_expr  
+---------+-------------+----------+--------------
+ 3 0 1 2 |           2 |        4 | lower(label)
+(1 row)
+
+INSERT INTO tags VALUES (1,'Tag',5,true),(2,'TAG',5,false);
+INSERT INTO tags VALUES (NULL,'tag',5,true);
+ERROR:  23505: duplicate key value violates unique constraint "tags_owner_id_lower_id_label_idx"
+DETAIL:  Key (owner_id, lower(label))=(5, tag) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  tags
+CONSTRAINT NAME:  tags_owner_id_lower_id_label_idx
+INSERT INTO tags VALUES (NULL,'tag',5,true) ON CONFLICT (lower(label),owner_id) WHERE live
+  DO UPDATE SET id=excluded.id RETURNING *;
+ id | label | owner_id | live 
+----+-------+----------+------
+    | Tag   |        5 | t
+(1 row)
+
+INSERT INTO tags VALUES (4,'tag',5,true) ON CONFLICT (lower(label),owner_id,id) WHERE live DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+DROP TABLE tags;
+-- A single expression plus included columns keeps the original text comparison.
+CREATE TABLE items (id int, name text, payload json);
+CREATE UNIQUE INDEX included_name ON items (lower(name)) INCLUDE (id,payload);
+INSERT INTO items VALUES (1,'Tea','[]');
+INSERT INTO items VALUES (2,'tea','{}') ON CONFLICT (lower(name)) DO UPDATE SET payload=excluded.payload RETURNING *;
+ id | name | payload 
+----+------+---------
+  1 | Tea  | {}
+(1 row)
+
+SELECT pg_get_indexdef('included_name'::regclass,2,true),pg_get_indexdef('included_name'::regclass);
+ pg_get_indexdef |                                          pg_get_indexdef                                          
+-----------------+---------------------------------------------------------------------------------------------------
+ id              | CREATE UNIQUE INDEX included_name ON public.items USING btree (lower(name)) INCLUDE (id, payload)
+(1 row)
+
+CREATE INDEX overlap ON items (id,lower(name)) INCLUDE (id);
+CREATE INDEX repeated ON items (id,lower(name)) INCLUDE (payload,payload);
+CREATE INDEX wrong ON items (name,upper(id));
+ERROR:  42883: function upper(integer) does not exist
+LINE 1: CREATE INDEX wrong ON items (name,upper(id));
+                                          ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+CREATE INDEX extra ON items (id DESC, lower(name) DESC);
+SELECT pg_get_indexdef('extra'::regclass),indoption FROM pg_index WHERE indexrelid='extra'::regclass;
+                              pg_get_indexdef                               | indoption 
+----------------------------------------------------------------------------+-----------
+ CREATE INDEX extra ON public.items USING btree (id DESC, lower(name) DESC) | 3 3
+(1 row)
+
+SELECT * FROM items WHERE id=1 AND lower(name)='tea';
+ id | name | payload 
+----+------+---------
+  1 | Tea  | {}
+(1 row)
+
+ALTER TABLE items ALTER COLUMN id TYPE bigint;
+SELECT id,pg_typeof(id) FROM items WHERE id=1 AND lower(name)='tea';
+ id | pg_typeof 
+----+-----------
+  1 | bigint
+(1 row)
+
+ALTER TABLE items ADD CONSTRAINT check_name UNIQUE USING INDEX included_name;
+ERROR:  42809: index "included_name" contains expressions
+LINE 1: ALTER TABLE items ADD CONSTRAINT check_name UNIQUE USING IND...
+                              ^
+DETAIL:  Cannot create a primary key or unique constraint using such an index.
+DROP TABLE items;

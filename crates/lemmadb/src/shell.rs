@@ -251,11 +251,7 @@ fn describe(table: &CreateTable, indexes: &[CreateIndex]) -> String {
     for index in indexes {
         let unique = if index.unique { "UNIQUE, " } else { "" };
         let name = index.name.as_ref().map_or(&index.table.text, |name| &name.text);
-        let keys = names(&index.columns);
-        let keys = match index.key.function() {
-            Some(function) => format!("{}({keys})", function.name()),
-            None => keys,
-        };
+        let keys = index.keys();
         let include =
             if index.include.is_empty() { String::new() } else { format!(" INCLUDE ({})", names(&index.include)) };
         found.push((true, name, format!("{unique}btree ({keys}){include}")));

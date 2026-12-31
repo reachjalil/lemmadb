@@ -637,18 +637,35 @@ pub(super) fn index_predicate(tests: &[(Name, IndexTest)], catalog: bool) -> Str
     if catalog && terms.len() > 1 { format!("({all})") } else { all }
 }
 
+pub(super) fn index_column(name: impl Display, function: Option<IndexFunction>) -> String {
+    match function {
+        Some(function) => format!("{}({name})", function.name()),
+        None => name.to_string(),
+    }
+}
+
+impl CreateIndex {
+    /// Key columns in their declared order, without any INCLUDE columns.
+    pub fn keys(&self) -> String {
+        let direction = when(self.descending, " DESC");
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{}{direction}", index_column(name, self.key.function(i))))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 impl Display for CreateIndex {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         write!(out, "CREATE {}INDEX ", when(self.unique, "UNIQUE "))?;
         if let Some(name) = &self.name {
             write!(out, "{}{name} ", when(self.if_not_exists, "IF NOT EXISTS "))?;
         }
-        let direction = when(self.descending, " DESC");
-        let keys = self.columns.iter().map(|name| format!("{name}{direction}")).collect::<Vec<_>>();
         write!(out, "ON {}", self.table)?;
         match &self.key {
-            IndexKey::Direct | IndexKey::Filter(_) => write!(out, " ({})", list(&keys))?,
-            IndexKey::Expression(function, _) => write!(out, " ({}({}){direction})", function.name(), self.columns[0])?,
+            IndexKey::Direct | IndexKey::Filter(_) | IndexKey::Expression(..) => write!(out, " ({})", self.keys())?,
             IndexKey::Hash => write!(out, " USING hash ({})", self.columns[0])?,
             IndexKey::Partial(column, op, n) => {
                 write!(out, " ({}) WHERE {column} {} {n}", self.columns[0], op.written().0)?
@@ -687,11 +704,9 @@ impl Display for Insert {
         }
         if let Some(conflict) = &self.conflict {
             write!(out, " ON CONFLICT{}", clause("ON CONSTRAINT", &conflict.constraint))?;
-            if let Some(function) = conflict.function {
-                write!(out, " ({}({}))", function.name(), conflict.columns[0])?;
-            } else {
-                out.write_str(&tuple(&conflict.columns))?;
-            }
+            let keys =
+                conflict.columns.iter().map(|(name, function)| index_column(name, *function)).collect::<Vec<_>>();
+            out.write_str(&tuple(&keys))?;
             if !conflict.predicate.is_empty() {
                 write!(out, " WHERE {}", index_predicate(&conflict.predicate, false))?;
             }

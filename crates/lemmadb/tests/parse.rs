@@ -391,6 +391,8 @@ CREATE INDEX i ON t (a) INCLUDE (b)
 CREATE INDEX i ON t (lower(a))
 CREATE UNIQUE INDEX i ON t (upper(a) DESC)
 CREATE UNIQUE INDEX i ON t (lower(a)) WHERE live AND gone IS NULL
+CREATE UNIQUE INDEX i ON t (a, lower(b), upper(c)) INCLUDE (d) WHERE live
+INSERT INTO t VALUES (1) ON CONFLICT (lower(b), a, upper(c)) WHERE live DO NOTHING
 INSERT INTO t VALUES (1) ON CONFLICT (lower(a)) DO NOTHING
 CREATE TEMP TABLE n (a integer)
 CREATE TABLE history (day integer) PARTITION BY RANGE (day)
@@ -1109,13 +1111,12 @@ impl Random {
         let conflict = self.maybe(|random| {
             let update = random.maybe(|random| (random.some(1, Random::assign), random.maybe(|random| random.expr(2))));
             if random.flag() {
-                Conflict { function: None, predicate: vec![], constraint: Some(random.name()), columns: vec![], update }
+                Conflict { predicate: vec![], constraint: Some(random.name()), columns: vec![], update }
             } else {
                 Conflict {
-                    function: None,
                     predicate: vec![],
                     constraint: None,
-                    columns: random.some(usize::from(update.is_some()), Random::name),
+                    columns: random.some(usize::from(update.is_some()), |random| (random.name(), None)),
                     update,
                 }
             }

@@ -1591,16 +1591,18 @@ impl Parser<'_> {
             key = IndexKey::Hash;
         }
         let mut direction = None;
+        let mut functions = Vec::new();
         let columns = self.tuple(|parser| {
             let name = if key == IndexKey::Direct
                 && let Some((function, name)) = parser.index_expression()?
             {
-                key = IndexKey::Expression(function, Vec::new());
+                functions.push(Some(function));
                 name
             } else {
                 if parser.is("(") || parser.is_sign(1, "(") {
                     return parser.refuse("an index on an expression");
                 }
+                functions.push(None);
                 parser.name()?
             };
             if key == IndexKey::Hash && parser.is("asc|desc|nulls") {
@@ -1617,6 +1619,9 @@ impl Parser<'_> {
             parser.without("nulls first|nulls last")?;
             if parser.is_name(Class::Name) { parser.refuse("an operator class") } else { Ok(name) }
         })?;
+        if functions.iter().any(Option::is_some) {
+            key = IndexKey::Expression(functions, Vec::new());
+        }
         let include = if self.eat("include") { self.tuple(Self::name)? } else { Vec::new() };
         let nulls_equal = unique && self.eat("nulls not distinct");
         if !nulls_equal {
@@ -1624,7 +1629,7 @@ impl Parser<'_> {
             self.without("nulls not distinct")?;
         }
         self.fill_factor()?;
-        if unique && !include.is_empty() && self.is("where") {
+        if key == IndexKey::Direct && unique && !include.is_empty() && self.is("where") {
             return self.refuse("INCLUDE on a partial unique index");
         }
         if let IndexKey::Expression(_, tests) = &mut key
@@ -1644,9 +1649,7 @@ impl Parser<'_> {
             };
         }
         self.without("where")?;
-        if (key == IndexKey::Hash && unique)
-            || (matches!(key, IndexKey::Hash | IndexKey::Expression(..)) && (columns.len() != 1 || !include.is_empty()))
-        {
+        if key == IndexKey::Hash && (unique || columns.len() != 1 || !include.is_empty()) {
             return self.refuse("additional options on a computed index");
         }
         Ok(CreateIndex {
@@ -3000,26 +3003,21 @@ impl Parser<'_> {
         self.expect("on conflict")?;
         let constraint = if self.eat("on constraint") { Some(self.name()?) } else { None };
         let list = self.at();
-        let mut function = None;
         let columns = if constraint.is_none() && self.is("(") {
             self.tuple(|parser| {
                 if let Some((call, column)) = parser.index_expression()? {
-                    function = Some(call);
-                    return Ok(column);
+                    return Ok((column, Some(call)));
                 }
                 // PostgreSQL points at the list for a bare column it doesn't know.
-                Ok(Name { at: list, ..parser.key_column()? })
+                Ok((Name { at: list, ..parser.key_column()? }, None))
             })?
         } else {
             Vec::new()
         };
-        if function.is_some() && columns.len() != 1 {
-            return self.refuse("several keys with an expression in ON CONFLICT");
-        }
         let predicate = if !columns.is_empty() && self.eat("where") { self.index_tests()? } else { Vec::new() };
         self.expect("do")?;
         if self.eat("nothing") {
-            return Ok(Conflict { function, predicate, constraint, columns, update: None });
+            return Ok(Conflict { predicate, constraint, columns, update: None });
         }
         self.expect("update set")?;
         if columns.is_empty() && constraint.is_none() {
@@ -3027,7 +3025,7 @@ impl Parser<'_> {
             return stop(Error::new("42601", message).hint("For example, ON CONFLICT (column_name).").at(at));
         }
         let set = self.assignments()?;
-        Ok(Conflict { function, predicate, constraint, columns, update: Some((set, self.optional("where")?)) })
+        Ok(Conflict { predicate, constraint, columns, update: Some((set, self.optional("where")?)) })
     }
 
     /// A column in the list behind ON CONFLICT

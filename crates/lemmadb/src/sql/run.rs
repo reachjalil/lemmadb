@@ -423,10 +423,19 @@ pub fn key_text(table: &Table, columns: &[usize], row: &[Value], style: Style) -
 
 impl Index {
     pub(super) fn detail(&self, table: &Table, row: &[Value], style: Style) -> String {
-        let Some(function) = self.key.function() else { return key_text(table, self.parts(), row, style) };
-        let name = quoted_name(&table.columns[self.columns[0]].name.text);
-        let value = Type::Text.print_in(&table.parts_of(self, row)[0], style).unwrap_or("null".into());
-        format!("({}({name}))=({value})", function.name())
+        if !matches!(self.key, ast::IndexKey::Expression(..)) {
+            return key_text(table, self.parts(), row, style);
+        }
+        let names = (0..self.parts().len()).map(|i| self.column_sql(table, i)).collect::<Vec<_>>();
+        let value = |(i, &at): (usize, &usize)| {
+            match self.key.function(i) {
+                Some(function) => Type::Text.print_in(&function.apply(&row[at]), style),
+                None => table.columns[at].kind.print_in(&row[at], style),
+            }
+            .unwrap_or("null".into())
+        };
+        let values = self.parts().iter().enumerate().map(value).collect::<Vec<_>>();
+        format!("({})=({})", names.join(", "), values.join(", "))
     }
 }
 
@@ -1134,21 +1143,22 @@ impl<'a> Work<'a> {
         conflict: &ast::Conflict,
     ) -> Result<Conflict, Error> {
         let mut columns = Vec::new();
-        for name in &conflict.columns {
+        for (name, function) in &conflict.columns {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
-            columns.push(table.column(&name.text).ok_or_else(none)?);
-        }
-        if let Some(function) = conflict.function {
-            function.check(table.columns[columns[0]].kind)?;
+            let at = table.column(&name.text).ok_or_else(none)?;
+            if let Some(function) = function {
+                function.check(table.columns[at].kind)?;
+            }
+            columns.push((at, *function));
         }
         let tests = table.index_tests(&conflict.predicate)?;
         let same = |index: &&Index| {
+            let keys = || index.parts().iter().enumerate().map(|(i, &at)| (at, index.key.function(i)));
             index.unique
                 && !index.exclusion
-                && index.key.function() == conflict.function
                 && index.key.tests().iter().all(|test| tests.contains(test))
-                && index.parts().iter().all(|column| columns.contains(column))
-                && columns.iter().all(|column| index.parts().contains(column))
+                && keys().all(|key| columns.contains(&key))
+                && columns.iter().all(|column| keys().any(|key| key == *column))
         };
         let matches: Vec<&Index> = if let Some(name) = &conflict.constraint {
             let named =

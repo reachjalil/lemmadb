@@ -3679,6 +3679,40 @@ fn a_partial_expression_key_waits_only_for_rows_in_its_filter() {
 }
 
 #[test]
+fn a_mixed_expression_key_compares_every_part_after_a_wait_and_restart() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE stock(id int, shop numeric, label text, code text, live bool)");
+    run(&mut a, "CREATE UNIQUE INDEX per_shop ON stock(shop,lower(label),upper(code)) INCLUDE (id) WHERE live");
+    run(&mut a, "BEGIN; INSERT INTO stock VALUES(1,1.0,'Tea','x',true)");
+    run(&mut b, "INSERT INTO stock VALUES(2,2,'tea','X',true),(3,1,'tea','Y',true),(4,1,'tea','X',false)");
+    let add = "INSERT INTO stock VALUES(5,1.00,'TEA','X',true) ON CONFLICT (upper(code),shop,lower(label))
+               WHERE live DO UPDATE SET id=excluded.id";
+    assert_eq!(waits(&mut b, add, || drop(run(&mut a, "COMMIT"))), Ok("INSERT 0 1".into()));
+    let check = |c: &mut Connection| {
+        let prefix = "SELECT id FROM stock WHERE shop=1 AND lower(label)='tea'";
+        let full = format!("{prefix} AND 'X'=upper(code)");
+        let live = format!("{full} AND live");
+        let plan = rows(c, &format!("EXPLAIN {live}"));
+        assert!(plan.contains("Index Scan using per_shop"), "{plan}");
+        assert_eq!(rows(c, &live), "5");
+        assert_eq!(rows(c, &format!("{prefix} AND live ORDER BY id")), "3\n5");
+        assert_eq!(rows(c, &format!("{full} ORDER BY id")), "4\n5");
+        assert_eq!(rows(c, "SELECT shop,label,code FROM stock WHERE id=5"), "1.0|Tea|x");
+        assert!(error(c, "UPDATE stock SET live=true WHERE id=4").starts_with("23505 "));
+    };
+    check(&mut a);
+    run(&mut a, "BEGIN; UPDATE stock SET live=false WHERE id=5; UPDATE stock SET live=true WHERE id=4; ROLLBACK");
+    run(&mut a, "REINDEX INDEX per_shop");
+    run(&mut a, "VACUUM");
+    let again = reopened(&db);
+    let mut c = again.connect();
+    check(&mut c);
+    run(&mut c, "DROP INDEX per_shop; UPDATE stock SET live=true WHERE id=4");
+    assert_eq!(rows(&mut c, "SELECT count(*) FROM stock WHERE live"), "4");
+}
+
+#[test]
 fn computed_index_scans_follow_snapshots_and_rebuilds() {
     let db = fresh();
     let mut a = db.connect();

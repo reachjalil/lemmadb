@@ -1053,11 +1053,14 @@ impl Work<'_> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
-        if let Some(function) = create.key.function() {
-            function.check(old.columns[columns[0]].kind)?;
+        for (i, &at) in columns.iter().enumerate() {
+            if let Some(function) = create.key.function(i) {
+                function.check(old.columns[at].kind)?;
+            }
         }
-        let decimals = matches!(create.key, IndexKey::Direct | IndexKey::Filter(_));
-        let compared = if create.unique { &columns[..create.columns.len()] } else { &columns };
+        let expression = matches!(create.key, IndexKey::Expression(..));
+        let decimals = expression || matches!(create.key, IndexKey::Direct | IndexKey::Filter(_));
+        let compared = if create.unique || expression { &columns[..create.columns.len()] } else { &columns };
         check_scales(&old, compared, decimals, Some(create.columns[0].at))?;
         let index_name =
             create.name.as_ref().map(|n| Name::new(super::schema::join(super::schema::of(&old.name), &n.text), n.at));
@@ -1070,13 +1073,13 @@ impl Work<'_> {
             Some(name) => return Err(exists(&name.text)),
             None => {
                 let part =
-                    create.key.function().map_or_else(|| joined(&old, &columns), |function| function.name().into());
+                    if expression { create.key.labels(&old, &columns).join("_") } else { joined(&old, &columns) };
                 free_name(&old.name, &part, "idx", |name| self.is_taken(&old, name))
             }
         };
         let key = match &create.key {
             IndexKey::Direct => IndexKey::Direct,
-            IndexKey::Expression(function, tests) => IndexKey::Expression(*function, old.index_tests(tests)?),
+            IndexKey::Expression(functions, tests) => IndexKey::Expression(functions.clone(), old.index_tests(tests)?),
             IndexKey::Hash => IndexKey::Hash,
             IndexKey::Filter(tests) => IndexKey::Filter(old.index_tests(tests)?),
             IndexKey::Partial(column, op, n) => {
@@ -1369,12 +1372,12 @@ impl Work<'_> {
             Some(index) if index.is_key => is_taken(),
             Some(index) if !index.unique => Error::new("42809", format!("\"{name}\" is not a unique index"))
                 .detail("Cannot create a primary key or unique constraint using such an index."),
+            Some(index) if matches!(index.key, IndexKey::Expression(..)) => {
+                Error::new("42809", format!("index \"{}\" contains expressions", super::schema::bare(name)))
+                    .detail("Cannot create a primary key or unique constraint using such an index.")
+            }
             Some(index) if index.included != 0 => {
                 return Err(Error::unsupported("a constraint using an index with INCLUDE"));
-            }
-            Some(index) if index.key.function().is_some() => {
-                Error::new("42809", format!("index \"{name}\" contains expressions"))
-                    .detail("Cannot create a primary key or unique constraint using such an index.")
             }
             Some(_) => return Ok(place.unwrap_or_default()),
             None => match row_named(self.turn.db(), self.transaction.xid, name) {
@@ -1936,7 +1939,8 @@ impl Work<'_> {
         }
         let is_there = |index: &&Index| index.columns.contains(&at);
         draft.table.indexes.iter().filter(is_there).try_for_each(|index| {
-            check_scales(&draft.table, index.tree_columns(), draft.table.decimal_index(index), None)
+            let decimals = draft.table.decimal_index(index) || matches!(index.key, IndexKey::Expression(..));
+            check_scales(&draft.table, index.tree_columns(), decimals, None)
         })?;
         Ok(at)
     }

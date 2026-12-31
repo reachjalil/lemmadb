@@ -32,12 +32,35 @@ impl IndexFunction {
         Err(super::bind::no_function(self.name(), &[arg], at))
     }
 
-    fn apply(self, value: &Value) -> Value {
+    pub(super) fn apply(self, value: &Value) -> Value {
         let Value::Text(bytes) = value else { return Value::Null };
         Value::Text(match self {
             Self::Lower(_) => bytes.to_ascii_lowercase(),
             Self::Upper(_) => bytes.to_ascii_uppercase(),
         })
+    }
+}
+
+impl<C> IndexKey<C> {
+    /// Index attributes use the function's name, numbered when earlier attributes have claimed it.
+    pub(super) fn labels(&self, table: &Table, columns: &[usize]) -> Vec<String> {
+        let mut labels = Vec::new();
+        for (i, &at) in columns.iter().enumerate() {
+            let base = match self.function(i) {
+                Some(function) => function.name(),
+                None => table.columns[at].name.text.as_str(),
+            };
+            let mut name = base.to_string();
+            let mut suffix = 0;
+            while labels.contains(&name) {
+                suffix += 1;
+                let number = suffix.to_string();
+                let prefix = super::lex::clip(base, super::lex::LONGEST - number.len());
+                name = format!("{prefix}{number}");
+            }
+            labels.push(name);
+        }
+        labels
     }
 }
 
@@ -123,7 +146,13 @@ impl Table {
             let at = index.columns[0];
             let text = self.columns[at].kind == Type::Text;
             let ok = match index.key {
-                IndexKey::Expression(..) => text,
+                IndexKey::Expression(ref functions, _) => {
+                    functions.len() == index.parts().len()
+                        && functions
+                            .iter()
+                            .zip(index.parts())
+                            .all(|(f, &at)| f.is_none() || self.columns[at].kind == Type::Text)
+                }
                 IndexKey::Filter(_) => true,
                 IndexKey::Partial(test, ..) => integer(test) && (integer(at) || text),
                 IndexKey::Hash => text || integer(at),
@@ -137,15 +166,23 @@ impl Table {
     }
 
     pub(super) fn parts_of(&self, index: &Index, row: &[Value]) -> Row {
-        if let Some(function) = index.key.function() {
-            return vec![function.apply(&row[index.columns[0]])];
-        }
-        index.parts().iter().map(|&at| self.columns[at].kind.bare(&row[at])).collect()
+        index
+            .parts()
+            .iter()
+            .enumerate()
+            .map(|(i, &at)| match index.key.function(i) {
+                Some(function) => function.apply(&row[at]),
+                None => self.columns[at].kind.bare(&row[at]),
+            })
+            .collect()
     }
 
     /// A foreign key supplies comparison values in index order, even if its columns have another scale.
     pub(super) fn tree_key(&self, index: &Index, parts: Row) -> Row {
-        if self.decimal_index(index) || matches!(index.key, IndexKey::Filter(_)) {
+        if self.decimal_index(index)
+            || matches!(index.key, IndexKey::Filter(_))
+            || matches!(index.key, IndexKey::Expression(..)) && index.parts().len() > 1
+        {
             vec![index.encoded_key(&parts)]
         } else {
             parts
@@ -163,7 +200,11 @@ impl Table {
             let value = &row[index.columns[0]];
             let key = match index.key {
                 _ if !index.includes(row) => Value::Null,
-                IndexKey::Expression(function, _) => function.apply(value),
+                // The original one-column trees contain the text itself.
+                IndexKey::Expression(ref functions, _) => match functions.as_slice() {
+                    [Some(function)] => function.apply(value),
+                    _ => index.encoded_key(&self.parts_of(index, row)),
+                },
                 IndexKey::Partial(at, op, bound) => {
                     let test = &row[at];
                     if matches!(test, Value::Int(_)) && super::eval::holds(op, compare(test, &Value::Int(bound))) {
@@ -172,9 +213,8 @@ impl Table {
                         Value::Null
                     }
                 }
-                IndexKey::Filter(_) => index.encoded_key(&self.parts_of(index, row)),
                 IndexKey::Hash => bucket(value),
-                IndexKey::Direct => index.encoded_key(&self.parts_of(index, row)),
+                IndexKey::Direct | IndexKey::Filter(_) => index.encoded_key(&self.parts_of(index, row)),
             };
             row.push(key);
         }
@@ -189,6 +229,11 @@ impl Table {
 }
 
 impl Index {
+    pub(super) fn column_sql(&self, table: &Table, position: usize) -> String {
+        let name = super::print::quoted_name(&table.columns[self.columns[position]].name.text);
+        super::print::index_column(name, self.key.function(position))
+    }
+
     pub(super) fn includes(&self, row: &[Value]) -> bool {
         self.key.tests().iter().all(|(at, t)| t.matches(&row[*at]))
     }
@@ -201,9 +246,9 @@ impl Index {
         encode_row(parts).map_or(Value::Null, Value::Text)
     }
 
-    /// The engine compares every column of a unique tree, so its INCLUDE values stay in the row.
+    /// Unique trees and computed expressions leave INCLUDE values in the visible row.
     pub(super) fn tree_columns(&self) -> &[usize] {
-        if self.unique { self.parts() } else { &self.columns }
+        if self.unique || matches!(self.key, IndexKey::Expression(..)) { self.parts() } else { &self.columns }
     }
 
     pub(super) fn parts(&self) -> &[usize] {
@@ -215,16 +260,21 @@ impl Index {
         if !self.key.tests().iter().all(|(at, t)| exps.contains(&t.required(*at))) {
             return None;
         }
-        if matches!(self.key, IndexKey::Direct | IndexKey::Filter(_)) {
+        if matches!(self.key, IndexKey::Direct | IndexKey::Filter(_) | IndexKey::Expression(..)) {
             // The binder already removed the scale from both sides of each comparison.
-            let part = |&at: &usize| {
+            let part = |(i, &at): (usize, &usize)| {
                 let kind = table.columns[at].kind;
                 let column = Exp::Column(at);
-                let key = if kind.needs_key() { Exp::Call(Op::Bare(kind), vec![column]) } else { column };
+                let key = match self.key.function(i) {
+                    Some(IndexFunction::Lower(_)) => Exp::Call(Op::Lower, vec![column]),
+                    Some(IndexFunction::Upper(_)) => Exp::Call(Op::Upper, vec![column]),
+                    None if kind.needs_key() => Exp::Call(Op::Bare(kind), vec![column]),
+                    None => column,
+                };
                 constant(key, exps, work)
             };
-            let parts = self.parts().iter().map(part).collect::<Option<Row>>()?;
-            return encode_row(&parts).map(Value::Text);
+            let parts = self.parts().iter().enumerate().map(part).collect::<Option<Row>>()?;
+            return table.tree_key(self, parts).pop();
         }
         if let IndexKey::Partial(at, op, bound) = self.key {
             let required = Exp::Call(Op::Compare(op), vec![Exp::Column(at), Exp::value(Value::Int(bound))]);
@@ -232,13 +282,7 @@ impl Index {
                 return None;
             }
         }
-        let column = Exp::Column(self.columns[0]);
-        let key = match self.key.function() {
-            Some(IndexFunction::Lower(_)) => Exp::Call(Op::Lower, vec![column]),
-            Some(IndexFunction::Upper(_)) => Exp::Call(Op::Upper, vec![column]),
-            None => column,
-        };
-        let value = constant(key, exps, work)?;
+        let value = constant(Exp::Column(self.columns[0]), exps, work)?;
         Some(if self.key == IndexKey::Hash { bucket(&value) } else { value })
     }
 }
