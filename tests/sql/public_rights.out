@@ -1,0 +1,116 @@
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE TABLE catalog_items(id serial, label text, comment text);
+INSERT INTO catalog_items(label,comment) VALUES ('paper','note');
+CREATE ROLE guest NOINHERIT;
+GRANT SELECT(id,label) ON catalog_items TO PUBLIC;
+GRANT USAGE ON SEQUENCE catalog_items_id_seq TO PUBLIC;
+GRANT INSERT(label) ON catalog_items TO guest;
+CREATE USER later_reader;
+SELECT has_table_privilege('guest','catalog_items','SELECT'),has_column_privilege('guest','catalog_items','label','SELECT');
+ has_table_privilege | has_column_privilege 
+---------------------+----------------------
+ f                   | t
+(1 row)
+
+SELECT has_column_privilege('public','catalog_items','id','SELECT');
+ has_column_privilege 
+----------------------
+ t
+(1 row)
+
+SELECT has_sequence_privilege('public','catalog_items_id_seq','USAGE');
+ has_sequence_privilege 
+------------------------
+ t
+(1 row)
+
+SELECT has_table_privilege('public','catalog_items','SELECT');
+ has_table_privilege 
+---------------------
+ f
+(1 row)
+
+SET ROLE guest;
+SELECT id,label FROM catalog_items;
+ id | label 
+----+-------
+  1 | paper
+(1 row)
+
+SELECT * FROM catalog_items;
+ERROR:  42501: permission denied for table catalog_items
+INSERT INTO catalog_items(label) VALUES ('pen') RETURNING id;
+ id 
+----
+  2
+(1 row)
+
+RESET ROLE;
+PREPARE labels AS SELECT label FROM catalog_items ORDER BY id;
+SET ROLE later_reader;
+EXECUTE labels;
+ label 
+-------
+ paper
+ pen
+(2 rows)
+
+SELECT nextval('catalog_items_id_seq');
+ nextval 
+---------
+       3
+(1 row)
+
+RESET ROLE;
+GRANT SELECT(label) ON catalog_items TO guest;
+BEGIN;
+REVOKE SELECT(label) ON catalog_items FROM PUBLIC;
+SET LOCAL ROLE later_reader;
+EXECUTE labels;
+ERROR:  42501: permission denied for table catalog_items
+ROLLBACK;
+SET ROLE later_reader;
+EXECUTE labels;
+ label 
+-------
+ paper
+ pen
+(2 rows)
+
+RESET ROLE;
+REVOKE ALL ON catalog_items FROM PUBLIC;
+REVOKE USAGE ON SEQUENCE catalog_items_id_seq FROM PUBLIC;
+SET ROLE later_reader;
+EXECUTE labels;
+ERROR:  42501: permission denied for table catalog_items
+SELECT nextval('catalog_items_id_seq');
+ERROR:  42501: permission denied for sequence catalog_items_id_seq
+RESET ROLE;
+SET ROLE guest;
+SELECT label FROM catalog_items ORDER BY label;
+ label 
+-------
+ paper
+ pen
+(2 rows)
+
+SELECT id FROM catalog_items;
+ERROR:  42501: permission denied for table catalog_items
+INSERT INTO catalog_items(label) VALUES ('book');
+ERROR:  42501: permission denied for sequence catalog_items_id_seq
+RESET ROLE;
+GRANT SELECT ON catalog_items TO PUBLIC;
+REVOKE SELECT ON catalog_items FROM guest;
+SET ROLE guest;
+SELECT * FROM catalog_items ORDER BY id;
+ id | label | comment 
+----+-------+---------
+  1 | paper | note
+  2 | pen   | 
+(2 rows)
+
+RESET ROLE;
+DEALLOCATE labels;
+REVOKE ALL ON catalog_items FROM PUBLIC;
+DROP TABLE catalog_items;
+DROP ROLE guest,later_reader;

@@ -144,8 +144,10 @@ def stored_expressions(program, args):
             CREATE TABLE labels(id serial PRIMARY KEY, title text, hidden text);
             GRANT INSERT(title), SELECT(id,title) ON labels TO uploader;
             GRANT USAGE ON SEQUENCE labels_id_seq TO uploader;
+            GRANT SELECT(title) ON labels TO PUBLIC;
             CREATE SEQUENCE batch;
             GRANT SELECT, UPDATE ON SEQUENCE batch TO uploader;
+            GRANT USAGE ON SEQUENCE batch TO PUBLIC;
             GRANT editors TO report_reader WITH SET FALSE;
             GRANT SELECT, INSERT ON price TO editors;
             CREATE TABLE legacy(price numeric);
@@ -170,6 +172,7 @@ def stored_expressions(program, args):
                 SELECT has_column_privilege('labels','hidden','SELECT'), nextval('batch');
                 RESET ROLE;
                 SET ROLE report_reader;
+                SELECT title, nextval('batch') FROM labels;
                 SELECT current_user, id FROM price WHERE id=1;
                 SELECT pg_has_role('editors','SET'), pg_has_role('editors','USAGE');
                 INSERT INTO price VALUES (5);
@@ -183,7 +186,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
-                "12", "12", "t", "1|sent", "f|1", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
+                "12", "12", "t", "1|sent", "f|1", "sent|2", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
             ], said
 
 

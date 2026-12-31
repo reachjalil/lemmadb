@@ -292,6 +292,18 @@ def login_privileges(server):
             ]):
                 yield ("inherit", step, sql), result(member.ask(sql)[0])
 
+            for sql in ("PREPARE all_notes AS SELECT body FROM notes", "EXECUTE all_notes",
+                        "PREPARE erase_notes AS DELETE FROM notes", "EXECUTE erase_notes"):
+                yield ("prepare", sql), result(member.ask(sql)[0])
+            owner.rows("CREATE SEQUENCE note_ids")
+            for action, direction in [("GRANT", "TO"), ("REVOKE", "FROM")]:
+                owner.rows(f"{action} SELECT(body) ON notes {direction} PUBLIC; "
+                           f"{action} USAGE ON SEQUENCE note_ids {direction} PUBLIC")
+                for sql in ("EXECUTE all_notes", "SELECT id,body FROM notes", "SELECT nextval('note_ids')",
+                            "SELECT has_column_privilege('notes','body','SELECT')",
+                            "SELECT has_sequence_privilege('note_ids','USAGE')", "SELECT id FROM notes"):
+                    yield ("public", action, sql), result(member.ask(sql)[0])
+
 
 def scoped_privileges(server):
     """Combine independent rights, revoke them under prepared queries and restart."""

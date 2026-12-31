@@ -1002,11 +1002,16 @@ from the file. `ALTER ROLE reporter NOLOGIN` stops new logins. Existing sessions
 A login can switch to another role only through memberships that allow `SET`.
 `RESET ROLE` restores the privileges of the original login.
 
-`CREATE ROLE reader` creates a local role that cannot log in. It starts with no access
-to application tables. Run `GRANT SELECT ON city TO reader`, then `SET ROLE reader`.
+`CREATE ROLE reader` creates a local role that cannot log in. It starts with only
+the privileges granted to `PUBLIC`. Run `GRANT SELECT ON city TO reader`, then `SET ROLE reader`.
 `SELECT current_user, session_user` shows the active role and original login.
 `SET LOCAL ROLE reader` lasts until the transaction ends. `RESET ROLE` returns to
 the login. Use `REVOKE SELECT ON city FROM reader` before `DROP ROLE reader`.
+
+A grant to `PUBLIC` applies to every role, including roles created later and roles with
+`NOINHERIT`. For example, `GRANT SELECT (name) ON city TO PUBLIC` lets everyone read
+the names. `REVOKE SELECT (name) ON city FROM PUBLIC` leaves separate grants to individual
+roles and groups in place.
 
 To give several roles the same permissions, grant them membership in a group.
 

@@ -115,7 +115,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         }
         if matches!(text_at(row, 0), "reader" | "table-grant" | "column-grant" | "sequence-grant") {
             let grant = super::roles::permission(row)?;
-            if super::roles::find(db, xid, &grant.role).is_none() {
+            if grant.role != "public" && super::roles::find(db, xid, &grant.role).is_none() {
                 return Err(misfit("a table grant has no role"));
             }
             continue;

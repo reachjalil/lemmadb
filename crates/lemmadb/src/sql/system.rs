@@ -1495,6 +1495,7 @@ impl Work<'_> {
         }
         .filter(|who| *who != "postgres" && (settings.restricted || *who != self.context.login.user));
         if let Some(who) = who
+            && (who != "public" || *kind == Type::Regrole)
             && super::roles::find(self.turn.view(), self.transaction.xid, who).is_none()
         {
             return Err(Error::new("42704", format!("role \"{who}\" does not exist")));

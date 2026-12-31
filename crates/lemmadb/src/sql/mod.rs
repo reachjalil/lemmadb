@@ -356,10 +356,14 @@ impl Connection {
             };
             let known = mem::take(&mut self.known);
             let mut work = Work::new(&store, turn, (transaction, known), context, self.limits.clone(), false);
+            // PostgreSQL checks relation privileges at execution. Bind again with the active role then.
+            work.describing = self.settings.selected_role().is_some();
             // As before it runs: it may have waited for its turn, and for longer than it has.
             let ready = work.limits.check().and_then(|()| work.bind(&statement));
             let columns = ready.map(|ready| {
-                cache = select::prepared::Cache::new(&statement, &work, &ready).map(Box::new);
+                if !work.describing {
+                    cache = select::prepared::Cache::new(&statement, &work, &ready).map(Box::new);
+                }
                 ready.columns().map(<[Column]>::to_vec)
             });
             let Work { mut turn, context: settled, transaction, known, notices, .. } = work;

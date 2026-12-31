@@ -51,6 +51,11 @@ pub struct Permission {
 }
 
 impl Permission {
+    // PUBLIC applies to current and future roles, independent of membership or INHERIT.
+    fn applies_to(&self, who: &str) -> bool {
+        self.role == "public" || self.role == who
+    }
+
     pub fn sql(&self, table: Name) -> Statement {
         let right = Privilege { right: self.right, column: self.column.as_ref().map(|col| Name::new(col, 0)) };
         Statement::TableGrant(vec![table], vec![Name::new(&self.role, 0)], vec![right], self.sequence, true)
@@ -240,11 +245,12 @@ impl Work<'_> {
     }
 
     pub fn select_role(&mut self, role: &str, local: bool) -> Result<Answer, Error> {
-        if role != "postgres" && find(self.turn.view(), self.transaction.xid, role).is_none() {
+        let restricted = self.context.settings.borrow().restricted;
+        if !(restricted && role == "postgres") && find(self.turn.view(), self.transaction.xid, role).is_none() {
             return Err(Error::new("22023", format!("role \"{role}\" does not exist")));
         }
         let login = &self.context.login.user;
-        if self.context.settings.borrow().restricted {
+        if restricted {
             let links = memberships(self.turn.view(), self.transaction.xid)?;
             if !reachable(links.iter().map(|(_, link)| link), login, "SET").contains(role) {
                 return Err(Error::new("42501", format!("permission denied to set role \"{role}\"")));
@@ -324,7 +330,9 @@ impl Work<'_> {
     ) -> Result<Answer, Error> {
         self.guard_objects()?;
         for role in roles {
-            self.role_inherits(&role.text)?;
+            if role.text != "public" {
+                self.role_inherits(&role.text)?;
+            }
         }
         for name in tables {
             let sought = self.sought(name).to_string();
@@ -360,7 +368,7 @@ impl Work<'_> {
         if grants.peek().is_none() {
             return Ok(false);
         }
-        if grants.clone().any(|grant| grant.role == who) {
+        if grants.clone().any(|grant| grant.applies_to(who)) {
             return Ok(true);
         }
         let links = memberships(self.turn.view(), self.transaction.xid)?;
@@ -375,7 +383,7 @@ impl Work<'_> {
     }
 
     pub fn require(&self, table: &Table, right: &str) -> Result<(), Error> {
-        if !self.permitted(table, |grant| grant.right == right && grant.column.is_none())? {
+        if !self.describing && !self.permitted(table, |grant| grant.right == right && grant.column.is_none())? {
             return Err(denied(&table.name));
         }
         Ok(())
@@ -383,20 +391,23 @@ impl Work<'_> {
 
     /// None means the entire table. Resolve inherited rights once for all columns.
     fn allowed_columns<'t>(&self, table: &'t Table, right: &str) -> Result<Option<HashSet<&'t str>>, Error> {
+        if self.describing {
+            return Ok(None);
+        }
         let settings = self.context.settings.borrow();
         let Some(who) = settings.selected_role() else { return Ok(None) };
         let mut columns = HashSet::new();
         let grants = table.grants.iter().filter(|grant| grant.right == right);
-        if grants.clone().any(|grant| grant.role == who && grant.column.is_none()) {
+        if grants.clone().any(|grant| grant.applies_to(who) && grant.column.is_none()) {
             return Ok(None);
         }
-        let links = if grants.clone().any(|grant| grant.role != who) {
+        let links = if grants.clone().any(|grant| !grant.applies_to(who)) {
             memberships(self.turn.view(), self.transaction.xid)?
         } else {
             Vec::new()
         };
         let roles = reachable(links.iter().map(|(_, link)| link), who, "USAGE");
-        for grant in grants.filter(|grant| roles.contains(grant.role.as_str())) {
+        for grant in grants.filter(|grant| grant.applies_to(who) || roles.contains(grant.role.as_str())) {
             let Some(column) = grant.column.as_deref() else { return Ok(None) };
             columns.insert(column);
         }

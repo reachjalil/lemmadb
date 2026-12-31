@@ -199,6 +199,8 @@ pub struct Work<'a> {
     since: Option<Instant>,
     /// Whether this is the only statement of its transaction, which ends with it
     pub is_alone: bool,
+    /// Only resolving the types and names reported by PREPARE. No executable plan is kept.
+    pub describing: bool,
     /// Whether it has waited, so that rows may have changed since it read them
     waited: bool,
     pub notices: Vec<Error>,
@@ -499,6 +501,7 @@ impl<'a> Work<'a> {
             notices: Vec::new(),
             asked: Vec::new(),
             is_refused: false,
+            describing: false,
             locks: Locks::default(),
             plan: RefCell::default(),
             subplans: RefCell::default(),

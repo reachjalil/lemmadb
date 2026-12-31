@@ -22,7 +22,8 @@ of those before it, from 0.1.0 on.
 - Add a foreign key or `CHECK` with `NOT VALID` to enforce it on new writes.
   Run `VALIDATE CONSTRAINT` once older rows meet the rule. Composite foreign
   keys accept `MATCH FULL`.
-- Grant privileges on individual columns and sequences. Memberships track
+- Grant table, column and sequence privileges to roles or to every role with
+  `PUBLIC`. Memberships track
   `INHERIT` and `SET` separately. `RESET ROLE` restores the login's privileges.
 - `CREATE USER` and `CREATE ROLE ... LOGIN` allow a database role to log in.
   Use `--password-file users --login-roles` to require a password and a matching
