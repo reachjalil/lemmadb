@@ -477,8 +477,10 @@ impl Connection {
 
     /// Every table by its name, each with its indexes, as the statements that make them.
     pub fn tables(&mut self) -> Result<Vec<(CreateTable, Vec<CreateIndex>)>, Error> {
-        let answers =
-            self.run("SELECT parent, sql FROM lemma_schema WHERE sql IS NOT NULL ORDER BY parent, kind DESC, name")?;
+        let answers = self.run(
+            "SELECT parent, sql FROM lemma_schema WHERE sql IS NOT NULL \
+             AND kind IN ('table', 'index', 'decimal-index', 'decimal-unique') ORDER BY parent, kind DESC, name",
+        )?;
         let mut tables: Vec<(CreateTable, Vec<CreateIndex>)> = Vec::new();
         for row in 0..answers[0].rows.len() {
             let sql = answers[0].text(row, 1).unwrap_or_default();

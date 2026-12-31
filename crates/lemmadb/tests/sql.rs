@@ -3725,9 +3725,15 @@ fn range_partitions_route_rows_and_follow_the_catalog_snapshot() {
                 .starts_with("42P17 ")
         );
     }
-    for stmt in
-        ["CREATE INDEX i ON early(id)", "ALTER TABLE events ADD status int", "ALTER TABLE late RENAME TO new_name"]
-    {
+    run(&mut a, "CREATE INDEX i ON early(id)");
+    run(&mut a, "CREATE UNIQUE INDEX event_id ON events(id)");
+    assert_eq!(rows(&mut b, "SELECT val FROM events WHERE id=-1"), "one");
+    assert!(error(&mut b, "INSERT INTO events VALUES('again',-1)").starts_with("23505 "));
+    for stmt in [
+        "CREATE INDEX lowered ON events(lower(val))",
+        "ALTER TABLE events ADD status int",
+        "ALTER TABLE late RENAME TO new_name",
+    ] {
         assert!(error(&mut a, stmt).starts_with("0A000 "), "{stmt}");
     }
     assert!(error(&mut a, "UPDATE late SET id=-1").starts_with("23514 "));
@@ -3738,6 +3744,11 @@ fn range_partitions_route_rows_and_follow_the_catalog_snapshot() {
     assert_eq!(rows(&mut a, "SELECT id FROM events ORDER BY id"), "2\n4");
     let opened = reopened(&db);
     assert_eq!(rows(&mut opened.connect(), "SELECT count(*) FROM events"), "2");
+    assert!(error(&mut opened.connect(), "INSERT INTO late VALUES ('again',2)").starts_with("23505 "));
+    assert_eq!(
+        rows(&mut opened.connect(), "SELECT indexname FROM pg_indexes WHERE tablename='early' ORDER BY indexname"),
+        "early_id_idx\ni"
+    );
 }
 
 #[test]
