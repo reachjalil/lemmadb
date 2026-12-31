@@ -2099,3 +2099,37 @@ fn enum_parameters_use_the_label_in_both_formats() {
     assert_eq!(client.ask(&ask), ["1", "2", "D a", "C SELECT 1", "Z I"]);
     client.query("DROP TABLE lanes; DROP TYPE lane");
 }
+
+#[test]
+fn binary_copy_frames_can_split_anywhere_in_a_field_or_header() {
+    let mut c = Client::connect(server());
+    c.query("CREATE TABLE pieces(n int PRIMARY KEY, v bytea)");
+    c.send(&query("COPY pieces FROM STDIN WITH (FORMAT 'binary')"));
+    let formats = vec![1, 0, 2, 0, 1, 0, 1];
+    assert_eq!(c.message(), Some((b'G', formats.clone())));
+    let header = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
+    let row = b"\0\x02\0\0\0\x04\0\0\0\x05\0\0\0\x03\xff\0\x01";
+    let end = b"\xff\xff";
+    let mut extended = header.to_vec();
+    extended[18] = 2;
+    extended.extend([1, 2]);
+    for piece in [extended.as_slice(), row, end] {
+        for byte in piece.chunks(1) {
+            c.send(&message(b'd', &[byte]));
+        }
+    }
+    assert_eq!(c.ask(&[message(b'c', &[])]), ["C COPY 1", "Z I"]);
+    c.send(&query("COPY pieces TO STDOUT BINARY"));
+    assert_eq!(c.message(), Some((b'H', formats)));
+    let mut data = Vec::new();
+    while let Some((kind, body)) = c.message() {
+        if kind == b'c' {
+            break;
+        }
+        assert_eq!(kind, b'd');
+        data.extend(body);
+    }
+    assert_eq!(data, [header.as_slice(), row, end].concat());
+    assert_eq!(c.answers(), ["C COPY 1", "Z I"]);
+    c.query("DROP TABLE pieces");
+}

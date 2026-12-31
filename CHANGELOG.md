@@ -6,6 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Send and receive binary `COPY` streams over a PostgreSQL connection.
+  Text and CSV imports use the same transaction and trigger rules.
+
 - Subscribe with `LISTEN` and send messages with `NOTIFY` or `pg_notify`.
   An idle client can receive a message as soon as the sender commits.
   Embedded programs can call `Connection::notifications()`.

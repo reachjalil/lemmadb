@@ -1,13 +1,14 @@
-//! Text and CSV COPY in a single simple-query message. Only the client supplies or receives bytes.
+//! Text, CSV and binary COPY in a single simple-query message. Only the client supplies or receives bytes.
 //! Parameters keep the contents of a field out of the SQL parser.
 use super::{Body, ENOUGH, LARGEST, Session, Stop, message, put_tag, violation};
 use crate::sql::CopyStep;
 use crate::sql::lex::{self, Kind, Word};
 use crate::sql::types::check_text;
-use crate::{Column, Error, Value};
+use crate::{Column, Error, Type, Value};
 
 #[derive(Default)]
 struct Options {
+    binary: bool,
     csv: bool,
     header: bool,
     force: bool,
@@ -104,10 +105,10 @@ impl Words<'_, '_> {
         };
         Ok((format!("SELECT {columns} FROM {table}"), Some(insert)))
     }
-    fn options(&mut self, input: bool) -> Result<Options, Error> {
+    fn options(&mut self, input: bool, binary: bool) -> Result<Options, Error> {
         self.eat("with");
         let paren = self.eat("(");
-        let mut options = Options::default();
+        let mut options = Options { binary, ..Options::default() };
         let mut null = None;
         let mut seen = std::collections::HashSet::new();
         while let Some(word) = self.words.first() {
@@ -118,11 +119,22 @@ impl Words<'_, '_> {
                 return Err(unknown());
             }
             if self.eat("format") {
-                if self.eat("csv") {
+                if self.eat("binary") {
+                    options.binary = true;
+                } else if self.eat("csv") {
                     options.csv = true;
+                } else if self.words.first().is_some_and(|w| w.kind == Kind::Text) {
+                    match self.literal()?.to_ascii_lowercase().as_str() {
+                        "binary" => options.binary = true,
+                        "csv" => options.csv = true,
+                        "text" => {}
+                        _ => return Err(unknown()),
+                    }
                 } else {
                     self.need("text")?;
                 }
+            } else if !paren && self.eat("binary") {
+                options.binary = true;
             } else if self.eat("csv") {
                 options.csv = true;
             } else if self.eat("header") {
@@ -156,6 +168,30 @@ impl Words<'_, '_> {
         self.eat(";");
         if !matches!(self.words,[w] if w.kind==Kind::End) {
             return Err(unknown());
+        }
+        if options.binary {
+            if options.csv || binary && (seen.contains("format") || seen.contains("binary")) {
+                return Err(Error::new("42601", "conflicting or redundant options"));
+            }
+            if options.delimiter != 0 {
+                return Err(Error::new("42601", "cannot specify DELIMITER in BINARY mode"));
+            }
+            if null.is_some() {
+                return Err(Error::new("42601", "cannot specify NULL in BINARY mode"));
+            }
+            if options.header {
+                return Err(Error::new("0A000", "cannot specify HEADER in BINARY mode"));
+            }
+            if options.quote != 0 {
+                return Err(Error::new("0A000", "COPY QUOTE requires CSV mode"));
+            }
+            if options.escape != 0 {
+                return Err(Error::new("0A000", "COPY ESCAPE requires CSV mode"));
+            }
+            if options.force {
+                return Err(Error::new("0A000", "COPY FORCE_QUOTE requires CSV mode"));
+            }
+            return Ok(options);
         }
         if options.delimiter == 0 {
             options.delimiter = if options.csv { b',' } else { b'\t' };
@@ -304,6 +340,57 @@ impl Options {
     }
 }
 
+const SIGNATURE: &[u8] = b"PGCOPY\n\xff\r\n\0";
+
+fn bad_copy(why: &str) -> Error {
+    Error::new("22P04", why)
+}
+
+fn binary_header(bytes: &[u8]) -> Result<&[u8], Error> {
+    let mut body = Body(bytes.strip_prefix(SIGNATURE).ok_or_else(|| bad_copy("COPY file signature not recognized"))?);
+    let flags = body.int32().map_err(|_| bad_copy("invalid COPY file header (missing flags)"))?;
+    if flags & (1 << 16) != 0 {
+        return Err(bad_copy("invalid COPY file header (WITH OIDS)"));
+    }
+    if flags >> 16 != 0 {
+        return Err(bad_copy("unrecognized critical flags in COPY file header"));
+    }
+    let length = body
+        .int32()
+        .ok()
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| bad_copy("invalid COPY file header (missing length)"))?;
+    body.take(length).map_err(|_| bad_copy("invalid COPY file header (wrong length)"))?;
+    Ok(body.0)
+}
+
+fn binary_row(rest: &mut &[u8], kinds: &[Type]) -> Result<Option<Vec<Value>>, Error> {
+    let mut body = Body(rest);
+    let Ok(count) = body.int16() else { return Ok(None) };
+    let count = count as i16;
+    if count == -1 {
+        if !body.0.is_empty() {
+            return Err(bad_copy("received copy data after EOF marker"));
+        }
+        return Ok(None);
+    }
+    if count as usize != kinds.len() {
+        return Err(bad_copy(&format!("row field count is {count}, expected {}", kinds.len())));
+    }
+    let mut row = Vec::with_capacity(kinds.len());
+    let short = |_| bad_copy("unexpected EOF in COPY data");
+    for kind in kinds {
+        let length = body.int32().map_err(short)?;
+        row.push(match length {
+            -1 => Value::Null,
+            ..0 => return Err(bad_copy("invalid field size")),
+            _ => kind.outside().receive(body.take(length as usize).map_err(short)?)?,
+        });
+    }
+    *rest = body.0;
+    Ok(Some(row))
+}
+
 impl Session<'_> {
     pub(super) fn copy(&mut self, sql: &str) -> Result<bool, Stop> {
         let (tokens, problem) = lex::words(sql);
@@ -314,6 +401,7 @@ impl Session<'_> {
         if let Some(error) = problem {
             return Err(error.into());
         }
+        let binary = words.eat("binary");
         let (select, insert) = words.source()?;
         let input = words.eat("from");
         if input {
@@ -322,7 +410,7 @@ impl Session<'_> {
             words.need("to")?;
             words.need("stdout")?;
         }
-        let options = words.options(input)?;
+        let options = words.options(input, binary)?;
         let query = self.sql.prepare(&select, &[]).map_err(Stop::Sql)?;
         let columns = query.columns.as_deref().ok_or_else(unknown)?;
         if !query.params.is_empty() || columns.is_empty() || columns.len() > i16::MAX as usize {
@@ -332,13 +420,26 @@ impl Session<'_> {
             self.copy_in(insert.ok_or_else(unknown)?, columns, &options)?
         } else {
             let answer = self.sql.execute_and_sync(&query, &[]).map_err(Stop::Sql)?;
-            self.copy_start(b'H', columns.len());
+            self.copy_start(b'H', columns.len(), options.binary);
+            if options.binary {
+                message(&mut self.client.out, b'd', |out| {
+                    out.extend(SIGNATURE);
+                    out.extend([0; 8]);
+                });
+            }
             if options.header {
                 self.copy_row(&options, columns.iter().map(|col| Some(col.name.clone())), true)?;
             }
             for row in &answer.rows {
-                let data = columns.iter().zip(row).map(|(col, v)| col.kind.print_in(v, answer.style));
-                self.copy_row(&options, data, false)?;
+                if options.binary {
+                    self.client.write_row(b'd', columns, &[true], row, answer.style)?;
+                } else {
+                    let data = columns.iter().zip(row).map(|(col, v)| col.kind.print_in(v, answer.style));
+                    self.copy_row(&options, data, false)?;
+                }
+            }
+            if options.binary {
+                message(&mut self.client.out, b'd', |out| out.extend((-1i16).to_be_bytes()));
             }
             message(&mut self.client.out, b'c', |_| {});
             answer.rows.len()
@@ -347,11 +448,13 @@ impl Session<'_> {
         Ok(true)
     }
 
-    fn copy_start(&mut self, tag: u8, count: usize) {
+    fn copy_start(&mut self, tag: u8, count: usize, binary: bool) {
         message(&mut self.client.out, tag, |out| {
-            out.push(0);
+            out.push(u8::from(binary));
             out.extend((count as i16).to_be_bytes());
-            out.resize(out.len() + count * 2, 0);
+            for _ in 0..count {
+                out.extend(i16::from(binary).to_be_bytes());
+            }
         });
     }
 
@@ -407,10 +510,9 @@ impl Session<'_> {
         let places = (1..=columns.len()).map(|i| format!("${i}")).collect::<Vec<_>>().join(",");
         let params = columns.iter().map(|c| Some(c.kind)).collect::<Vec<_>>();
         let mut write = self.sql.prepare(&format!("{insert} VALUES ({places})"), &params).map_err(Stop::Sql)?;
-        self.copy_start(b'G', columns.len());
+        self.copy_start(b'G', columns.len(), opts.binary);
         let data = self.copy_data()?;
-        check_text(&data)?;
-        let mut tail = data.as_slice();
+        let mut tail = if opts.binary { binary_header(&data)? } else { check_text(&data)?.as_bytes() };
         if opts.header && !tail.is_empty() {
             opts.row(&mut tail, columns, true)?;
         }
@@ -422,6 +524,12 @@ impl Session<'_> {
         super::put_notices(&mut self.client.out, &before.notices);
         write.copy = Some(CopyStep::Row);
         while !tail.is_empty() {
+            if opts.binary {
+                let Some(row) = binary_row(&mut tail, &write.params)? else { break };
+                self.sql.execute(&write, &row).map_err(Stop::Sql)?;
+                count += 1;
+                continue;
+            }
             if !opts.csv && [b"\\.".as_slice(), b"\\.\n", b"\\.\r", b"\\.\r\n"].contains(&tail) {
                 break;
             }

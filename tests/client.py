@@ -126,6 +126,7 @@ class Client:
             return lost.error or {"M": str(lost)}
 
     def _expect(self):
+        self.copy_format = None
         self.stdin, self.stdout = None, bytearray()
         self.found, self.notices, self.done, self.open = [], [], False, None
 
@@ -148,11 +149,14 @@ class Client:
         self.unread = self.unread[at:]
 
     def _message(self, kind, body):
+        if kind in (b"G", b"H"):
+            self.copy_format = body
         if kind == b"G":
             if self.stdin is None:
                 self._send((b"f", b"missing COPY input\0"))
             else:
-                self._send((b"d", self.stdin.encode()), (b"c", b""))
+                data = self.stdin.encode() if isinstance(self.stdin, str) else self.stdin
+                self._send((b"d", data), (b"c", b""))
         elif kind == b"d":
             self.stdout.extend(body)
         elif kind == b"T":

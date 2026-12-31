@@ -401,8 +401,20 @@ impl Client {
 
     /// Adds one row, and sends what is ready once that is enough.
     fn row(&mut self, columns: &[Column], formats: &[bool], row: &[Value], style: Style) -> Result<(), Stop> {
+        self.write_row(b'D', columns, formats, row, style)
+    }
+
+    // A binary COPY row has the same count, lengths and values as a DataRow.
+    fn write_row(
+        &mut self,
+        tag: u8,
+        columns: &[Column],
+        formats: &[bool],
+        row: &[Value],
+        style: Style,
+    ) -> Result<(), Stop> {
         let start = self.out.len();
-        message(&mut self.out, b'D', |out| {
+        message(&mut self.out, tag, |out| {
             put_int16(out, row.len());
             for (i, (column, value)) in columns.iter().zip(row).enumerate() {
                 let bytes = if is_binary(formats, i) {

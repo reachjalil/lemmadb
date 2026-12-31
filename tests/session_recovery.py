@@ -7,6 +7,7 @@ Use fresh databases with normal disk synchronization. A process crash leaves the
 The separate power tests cover loss of unflushed writes.
 """
 import argparse
+import struct
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from itertools import compress, product
@@ -485,6 +486,41 @@ def schema_creators(server):
             yield ("create in schema", step, sql), result(client.ask(sql)[0])
 
 
+def binary_copy(server):
+    """Compare the bytes in both COPY directions, including an import that fails after one row."""
+    with closing(server.connect()) as client:
+        columns = "(id int PRIMARY KEY, value text, raw bytea, n numeric, d date, a int[], j jsonb)"
+        client.rows(f"CREATE TABLE to_send{columns}; CREATE TABLE received{columns}")
+        client.rows(r"""INSERT INTO to_send VALUES (1,'café', '\x00ff', -12.340, '2001-02-03', '{1,NULL,3}', '{"x":2}'),
+                        (2,NULL,NULL,NULL,NULL,NULL,NULL), (3,'','','0','infinity','{}','null')""")
+        send = "COPY (SELECT * FROM to_send ORDER BY id) TO STDOUT WITH (FORMAT binary)"
+        take = "COPY received FROM STDIN WITH (FORMAT binary)"
+        yield "export binary", result(client.ask(send)[0])
+        data = bytes(client.stdout)
+        yield "binary stream", (client.copy_format, data)
+        yield "import binary", (result(client.ask(take, stdin=data)[0]), client.copy_format)
+        yield "read back binary", client.rows("SELECT * FROM received ORDER BY id")
+        client.rows("TRUNCATE received")
+        header = b"PGCOPY\n\xff\r\n\0" + bytes(8)
+        for label, bad in [
+            ("bad signature", b"wrong"), ("no flags", header[:11]), ("no length", header[:15]),
+            ("old oids", header[:11] + struct.pack("!II", 65536, 0)),
+            ("unknown flags", header[:11] + struct.pack("!II", 131072, 0)),
+            ("negative extension", header[:15] + struct.pack("!i", -1)),
+            ("short extension", header[:15] + struct.pack("!i", 2) + b"x"),
+            ("wrong width", header + bytes(2)), ("negative field", header + struct.pack("!hi", 7, -2)),
+            ("short row", data[:-5]), ("after trailer", data + b"x"),
+        ]:
+            yield ("bad binary", label), result(client.ask(take, stdin=bad)[0])
+        yield "binary rollback", client.rows("SELECT count(*) FROM received")
+        for option in ["HEADER", "DELIMITER ' '", "NULL 'x'", "QUOTE 'X'", "ESCAPE 'X'"]:
+            query = f"COPY received TO STDOUT (FORMAT binary, {option})"
+            yield ("binary option", option), result(client.ask(query)[0])
+        yield "empty binary", result(client.ask("COPY BINARY received TO STDOUT")[0])
+        yield "empty stream", bytes(client.stdout)
+        client.rows("DROP TABLE received, to_send")
+
+
 def notifications(server):
     """A notification carries the sender's process number and reaches idle clients without a query."""
     with closing(server.connect()) as first, closing(server.connect()) as second, closing(server.connect()) as sender:
@@ -812,6 +848,7 @@ def check(server):
         results.update(schema_sessions(server))
         results.update(renamed_schema(server))
         results.update(notifications(server))
+        results.update(binary_copy(server))
         results.update(schema_creators(server))
         results.update(delegated_rights(server))
         results.update(deferred_keys(server))
