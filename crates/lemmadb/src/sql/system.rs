@@ -1185,7 +1185,11 @@ impl Listing {
                     child.table.is_default_partition()
                         && child.table.bound.as_ref().is_some_and(|(_, b)| b.parent.text == it.table.name)
                 });
-                let strategy = if it.table.partition_by == super::ast::PartitionBy::List { "l" } else { "r" };
+                let (strategy, method) = match it.table.partition_by {
+                    super::ast::PartitionBy::List => ("l", 403),
+                    super::ast::PartitionBy::Range => ("r", 403),
+                    super::ast::PartitionBy::Hash => ("h", 405),
+                };
                 let [_, _, _, collation] = traits(kind);
                 Some(vec![
                     it.number(),
@@ -1193,7 +1197,7 @@ impl Listing {
                     int(1),
                     default.map_or(int(0), Listed::number),
                     vector(vec![int(at + 1)]),
-                    vector(vec![class(kind, 403)]),
+                    vector(vec![class(kind, method)]),
                     vector(vec![collation]),
                     Value::Null,
                 ])
@@ -2305,7 +2309,7 @@ impl Work<'_> {
             },
             Fact::PartitionKey => part()?.and_then(|(it, part)| {
                 let at = it.table.partition_key?;
-                let by = if it.table.partition_by == super::ast::PartitionBy::List { "LIST" } else { "RANGE" };
+                let by = it.table.partition_by;
                 (part.what == What::Table).then(|| format!("{by} ({})", it.table.columns[at].name))
             }),
             Fact::PartitionRoot => {

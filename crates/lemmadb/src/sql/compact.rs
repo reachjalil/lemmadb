@@ -229,6 +229,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                     | "partition-index"
                     | "relation-owner"
                     | "partition-fk"
+                    | "hash-child"
                     | "list-child"
                     | "range-child"
                     | "schema-child"
@@ -319,7 +320,12 @@ pub fn drop_index(
                         || rows_of(db, xid, text_at(&row, 2)).iter().any(|(_, entry)| {
                             matches!(
                                 text_at(entry, 0),
-                                "list-child" | "range-child" | "schema-child" | "partition-index" | "partition-fk"
+                                "hash-child"
+                                    | "list-child"
+                                    | "range-child"
+                                    | "schema-child"
+                                    | "partition-index"
+                                    | "partition-fk"
                             )
                         })
                     {

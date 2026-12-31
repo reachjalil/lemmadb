@@ -407,6 +407,9 @@ INSERT INTO t VALUES (1) ON CONFLICT (lower(b), a, upper(c)) WHERE live DO NOTHI
 INSERT INTO t VALUES (1) ON CONFLICT (lower(a)) DO NOTHING
 CREATE TEMP TABLE n (a integer)
 CREATE TABLE history (day integer) PARTITION BY RANGE (day)
+CREATE TABLE cells (k integer) PARTITION BY HASH (k)
+CREATE TABLE cell_one PARTITION OF cells FOR VALUES WITH (modulus 4, remainder 1)
+ALTER TABLE cells ATTACH PARTITION cell_two FOR VALUES WITH (modulus 4, remainder 2)
 CREATE TABLE codes (code text) PARTITION BY LIST (code)
 CREATE TABLE assigned PARTITION OF codes FOR VALUES IN ('a', 'b', NULL)
 CREATE TABLE remaining PARTITION OF codes DEFAULT

@@ -611,7 +611,7 @@ impl Table {
                 grants.push(grant);
                 continue;
             }
-            if matches!(text_at(row, 0), "list-child" | "range-child" | "schema-child") {
+            if matches!(text_at(row, 0), "hash-child" | "list-child" | "range-child" | "schema-child") {
                 let Some(Statement::CreatePartition(child, false, mut bounds)) = statement(row)? else {
                     return Err(wrong());
                 };
@@ -621,7 +621,8 @@ impl Table {
                     || super::schema::physical(&child) != name
                     || at >= create.columns.len()
                     || !bounds.valid(create.columns[at].kind)
-                    || bounds.is_list() != (text_at(row, 0) == "list-child")
+                    || bounds.label() != text_at(row, 0)
+                        && !(bounds.label() == "range-child" && text_at(row, 0) == "schema-child")
                 {
                     return Err(wrong());
                 }
@@ -852,18 +853,17 @@ impl Table {
         entries.extend(self.grants.iter().map(|grant| grant.row(&self.name)));
         entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
         if let Some((at, bounds)) = &self.bound {
-            let label = if bounds.is_list() { "list-child:" } else { "range-child:" };
+            let label = format!("{}:", bounds.label());
             let key = format!("{label:64}{}", self.name);
             let child = named(&self.name);
             let mut bounds = bounds.clone();
             bounds.parent = named(&bounds.parent.text);
             // Earlier readers would match a qualified parent to a table in public.
-            let kind = if bounds.is_list() {
-                "list-child"
-            } else if child.schema.is_some() || bounds.parent.schema.is_some() {
+            let kind = if bounds.label() == "range-child" && (child.schema.is_some() || bounds.parent.schema.is_some())
+            {
                 "schema-child"
             } else {
-                "range-child"
+                bounds.label()
             };
             let sql = Statement::CreatePartition(child, false, bounds).to_string();
             entries.push(entry(kind, &key, &self.name, *at, Some(sql)));
