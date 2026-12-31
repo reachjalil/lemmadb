@@ -6,6 +6,7 @@ use super::catalog::{Index, Table, misfit};
 use super::define::no_relation;
 use super::define::{Draft, free_name, joined};
 use super::run::{Work, clipped};
+use super::schema::bare;
 use crate::{Answer, Error, Type, Value};
 use std::sync::Arc;
 
@@ -43,7 +44,8 @@ impl Table {
             )
             .detail(format!(
                 r#"{kind} constraint on table "{}" lacks column "{}" which is part of the partition key."#,
-                self.name, self.columns[at].name.text
+                bare(&self.name),
+                self.columns[at].name.text
             )));
         }
         Ok(())
@@ -94,7 +96,7 @@ impl Table {
                 .find(|child| child.bound.as_ref().is_some_and(|(_, b)| b.accepts(&row[at])))
                 .ok_or_else(|| {
                     let value = self.columns[at].kind.print(&row[at]).unwrap_or_else(|| "null".into());
-                    Error::new("23514", format!("no partition of relation \"{}\" found for row", self.name))
+                    Error::new("23514", format!("no partition of relation \"{}\" found for row", bare(&self.name)))
                         .detail(format!(
                             "Partition key of the failing row contains ({}) = ({value}).",
                             self.columns[at].name.text
@@ -113,7 +115,7 @@ impl Table {
                 .collect();
             return Err(Error::new(
                 "23514",
-                format!("new row for relation \"{}\" violates partition constraint", self.name),
+                format!("new row for relation \"{}\" violates partition constraint", bare(&self.name)),
             )
             .detail(format!("Failing row contains ({}).", values.join(", ")))
             .relation(&self.name));
@@ -131,7 +133,7 @@ impl Work<'_> {
         if index.primary && child.indexes.iter().any(|i| i.primary) {
             return Err(Error::new(
                 "42P16",
-                format!(r#"multiple primary keys for table "{}" are not allowed"#, child.name),
+                format!(r#"multiple primary keys for table "{}" are not allowed"#, bare(&child.name)),
             ));
         }
         let label = if index.primary {
@@ -219,19 +221,17 @@ impl Work<'_> {
     }
 
     pub(super) fn create_partition(&mut self, name: &Name, skip: bool, bounds: &Bounds) -> Result<Answer, Error> {
-        if self.for_create(name)?.text.contains(super::schema::SEP) {
-            return Err(Error::unsupported("partitions in user schemas"));
-        }
-        if self.is_there(name, skip)? {
+        let name = self.for_create(name)?;
+        if self.is_there(&name, skip)? {
             return self.tagged("CREATE TABLE");
         }
-        let (parent, at) = self.partition_parent(name, bounds)?;
+        let (parent, at) = self.partition_parent(&name, bounds)?;
         let mut table = Table {
-            name: name.text.clone(),
+            name: name.text,
             columns: parent.columns.clone(),
             checks: parent.checks.clone(),
             foreign: parent.foreign.clone(),
-            bound: Some((at, bounds.clone())),
+            bound: Some((at, Bounds { parent: Name::new(&parent.name, 0), ..*bounds })),
             ..Table::default()
         };
         for index in &parent.indexes {
@@ -250,26 +250,34 @@ impl Work<'_> {
         let (parent, _) =
             self.close(target)?.filter(|(t, _)| t.name == target).ok_or_else(|| no_relation(&bounds.parent.shown()))?;
         let Some(at) = parent.range else {
-            return Err(Error::new("42P17", format!("\"{target}\" is not partitioned")));
+            return Err(Error::new("42P17", format!("\"{}\" is not partitioned", bare(target))));
         };
         self.guard_objects()?;
         if bounds.low >= bounds.high {
-            return Err(Error::new("42P17", format!("empty range bound specified for partition \"{}\"", name.text)));
+            return Err(Error::new(
+                "42P17",
+                format!("empty range bound specified for partition \"{}\"", bare(&name.text)),
+            )
+            .at(bounds.low_at)
+            .detail(format!(
+                "Specified lower bound ({}) is greater than or equal to upper bound ({}).",
+                bounds.low, bounds.high
+            )));
         }
         for value in [bounds.low, bounds.high] {
             parent.columns[at].kind.parse(&value.to_string())?;
         }
         let parent = self.with_children(parent, false)?;
-        for child in &parent.children {
-            if let Some((_, other)) = &child.bound
-                && bounds.low < other.high
-                && other.low < bounds.high
-            {
-                return Err(Error::new(
-                    "42P17",
-                    format!("partition \"{}\" would overlap partition \"{}\"", name.text, child.name),
-                ));
-            }
+        let overlaps = parent.children.iter().filter_map(|child| {
+            let (_, other) = child.bound.as_ref()?;
+            (bounds.low < other.high && other.low < bounds.high).then_some((other.low, child))
+        });
+        if let Some((low, child)) = overlaps.min_by_key(|(low, _)| *low) {
+            return Err(Error::new(
+                "42P17",
+                format!("partition \"{}\" would overlap partition \"{}\"", bare(&name.text), bare(&child.name)),
+            )
+            .at(if bounds.low < low { bounds.high_at } else { bounds.low_at }));
         }
         Ok((parent, at))
     }
@@ -304,13 +312,13 @@ impl Work<'_> {
             if !bounds.accepts(&row[at]) {
                 return Err(Error::new(
                     "23514",
-                    format!("partition constraint of relation \"{}\" is violated by some row", child.name),
+                    format!("partition constraint of relation \"{}\" is violated by some row", bare(&child.name)),
                 )
                 .relation(&child.name));
             }
         }
         let mut draft = Draft::of(&child);
-        draft.table.bound = Some((at, bounds.clone()));
+        draft.table.bound = Some((at, Bounds { parent: Name::new(&parent.name, 0), ..*bounds }));
         draft.table.foreign = parent.foreign.clone();
         for index in &parent.indexes {
             self.copy_index(&mut draft.table, index)?;
@@ -352,7 +360,7 @@ impl Work<'_> {
                 }
                 let parent = self.with_children(table, false)?;
                 for child in &parent.children {
-                    if !all.iter().any(|name| name.text == child.name) {
+                    if !all.iter().any(|name| self.sought(name) == child.name) {
                         all.push(Name::known(&child.name));
                     }
                 }

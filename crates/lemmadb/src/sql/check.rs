@@ -194,6 +194,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 | "relation-owner"
                 | "partition-fk"
                 | "range-child"
+                | "schema-child"
                 | "deferred-key"
                 | "constraint-options"
         ) {
@@ -270,6 +271,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
                 | "relation-owner"
                 | "partition-fk"
                 | "range-child"
+                | "schema-child"
                 | "reader"
                 | "table-grant"
                 | "delegated-grant"

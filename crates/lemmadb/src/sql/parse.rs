@@ -1721,11 +1721,13 @@ impl Parser<'_> {
         if !self.eat("for values from (") {
             return self.refuse("partitions without integer range bounds");
         }
+        let low_at = self.at();
         let low = self.partition_value()?;
         self.expect(") to (")?;
+        let high_at = self.at();
         let high = self.partition_value()?;
         self.expect(")")?;
-        Ok(Bounds { parent, low, high })
+        Ok(Bounds { parent, low, high, low_at, high_at })
     }
 
     fn create_table(&mut self) -> Parsed<Statement> {

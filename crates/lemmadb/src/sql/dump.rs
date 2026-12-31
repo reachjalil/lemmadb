@@ -346,21 +346,12 @@ fn create_tables<'a>(out: &mut dyn Write, tables: impl Iterator<Item = &'a Table
     let mut defaults = Vec::new();
     let mut partitions = Vec::new();
     for table in tables {
-        if let Some((_, bounds)) = &table.bound {
-            partitions.push(
-                super::ast::Statement::CreatePartition(super::schema::qualified(&table.name), false, bounds.clone())
-                    .to_string(),
-            );
-            for entry in table.entries() {
-                if super::catalog::is_index(&entry)
-                    && table.indexes[super::catalog::number_at(&entry, 3)].parent.is_none()
-                {
-                    partitions.push(text_at(&entry, 4).to_owned());
-                }
-            }
-            continue;
-        }
         let mut create = table.clone();
+        // Attach after creating the indexes so a leaf keeps the names it had before attachment.
+        if let Some((_, mut bounds)) = create.bound.take() {
+            bounds.parent = super::schema::qualified(&bounds.parent.text);
+            partitions.push(Statement::AttachPartition(super::schema::qualified(&table.name), bounds));
+        }
         create.foreign.clear();
         create.checks.retain(|check| !check.not_valid);
         for column in &mut create.columns {

@@ -208,6 +208,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                     | "relation-owner"
                     | "partition-fk"
                     | "range-child"
+                    | "schema-child"
                     | "reader"
                     | "table-grant"
                     | "delegated-grant"
@@ -290,9 +291,15 @@ pub fn drop_index(
             let mut parents = Vec::new();
             let rewrite = rows.iter().any(|id| {
                 db.get(xid, SCHEMA, *id).is_some_and(|row| {
-                    if rows_of(db, xid, text_at(&row, 2)).iter().any(|(_, entry)| {
-                        matches!(text_at(entry, 0), "range-child" | "partition-index" | "partition-fk")
-                    }) {
+                    // The transactional path identifies the parent index or constraint that depends on a key.
+                    if text_at(&row, 4).is_empty()
+                        || rows_of(db, xid, text_at(&row, 2)).iter().any(|(_, entry)| {
+                            matches!(
+                                text_at(entry, 0),
+                                "range-child" | "schema-child" | "partition-index" | "partition-fk"
+                            )
+                        })
+                    {
                         return true;
                     }
                     if let Some((_, parent)) = row_named(db, xid, text_at(&row, 2)) {
@@ -343,12 +350,6 @@ pub fn named(db: &Db, xid: u64, drop: &Drop, is_open: bool) -> Result<(Vec<u64>,
         };
         if text_at(&row, 0) == "table" {
             return Err(is_not(name, "index", sort_of(&row)));
-        }
-        // The index of a key has no text of its own.
-        if text_at(&row, 4).is_empty() {
-            let what = format!("constraint {name} on table {}", text_at(&row, 2));
-            let error = Error::new("2BP01", format!("cannot drop index {name} because {what} requires it"));
-            return Err(error.hint(format!("You can drop {what} instead.")));
         }
         if !rows.contains(&id) {
             rows.push(id);

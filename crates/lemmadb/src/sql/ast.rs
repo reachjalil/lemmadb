@@ -347,11 +347,19 @@ pub struct CreateTable {
     pub foreign: Vec<ForeignKey>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Bounds {
     pub parent: Name,
     pub low: i64,
     pub high: i64,
+    pub low_at: usize,
+    pub high_at: usize,
+}
+
+impl PartialEq for Bounds {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.parent, self.low, self.high) == (&other.parent, other.low, other.high)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

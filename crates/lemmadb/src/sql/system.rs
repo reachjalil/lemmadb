@@ -1233,7 +1233,8 @@ impl Listed {
             keys.iter().map(|&at| format!("{}{direction}", self.key_text(part, at))).collect::<Vec<_>>().join(", ");
         let method = if index.key == IndexKey::Hash { "hash" } else { "btree" };
         let filter = self.index_filter(part).map_or(String::new(), |test| format!(" WHERE {test}"));
-        format!("CREATE {unique}INDEX {name} ON {schema}{table} USING {method} ({keys}){include}{nulls}{filter}")
+        let only = if self.table.range.is_some() { "ONLY " } else { "" };
+        format!("CREATE {unique}INDEX {name} ON {only}{schema}{table} USING {method} ({keys}){include}{nulls}{filter}")
     }
 
     /// A constraint as it stands behind its name. PostgreSQL leaves out some parentheses if it is to be pretty.

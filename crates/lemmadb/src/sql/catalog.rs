@@ -480,19 +480,20 @@ impl Table {
                 grants.push(grant);
                 continue;
             }
-            if text_at(row, 0) == "range-child" {
-                let Some(Statement::CreatePartition(child, false, bounds)) = statement(row)? else {
+            if matches!(text_at(row, 0), "range-child" | "schema-child") {
+                let Some(Statement::CreatePartition(child, false, mut bounds)) = statement(row)? else {
                     return Err(wrong());
                 };
                 let at = number_at(row, 3);
                 if range.is_some()
                     || bound.is_some()
-                    || child.text != name
+                    || super::schema::physical(&child) != name
                     || at >= create.columns.len()
                     || bounds.low >= bounds.high
                 {
                     return Err(wrong());
                 }
+                bounds.parent = Name::new(super::schema::physical(&bounds.parent), 0);
                 bound = Some((at, bounds));
                 continue;
             }
@@ -717,8 +718,14 @@ impl Table {
         entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
         if let Some((at, bounds)) = &self.bound {
             let key = format!("{:64}{}", "range-child:", self.name);
-            let sql = Statement::CreatePartition(named(&self.name), false, bounds.clone()).to_string();
-            entries.push(entry("range-child", &key, &self.name, *at, Some(sql)));
+            let child = named(&self.name);
+            let mut bounds = bounds.clone();
+            bounds.parent = named(&bounds.parent.text);
+            // Earlier readers would match a qualified parent to a table in public.
+            let kind =
+                if child.schema.is_some() || bounds.parent.schema.is_some() { "schema-child" } else { "range-child" };
+            let sql = Statement::CreatePartition(child, false, bounds).to_string();
+            entries.push(entry(kind, &key, &self.name, *at, Some(sql)));
         }
         entries.insert(0, own(Statement::CreateTable(create)));
         entries

@@ -1,0 +1,237 @@
+-- Two roots can have the same name. A leaf can be in a third schema.
+CREATE SCHEMA east;
+CREATE SCHEMA west;
+CREATE SCHEMA "Old Sales";
+CREATE TABLE east.sales(id int PRIMARY KEY, product text) PARTITION BY RANGE(id);
+CREATE TABLE west.sales(id int PRIMARY KEY, product text) PARTITION BY RANGE(id);
+CREATE TABLE east.recent PARTITION OF east.sales FOR VALUES FROM (0) TO (10);
+SET search_path=west,east,public;
+CREATE TABLE recent PARTITION OF sales FOR VALUES FROM (0) TO (10);
+INSERT INTO east.sales VALUES (1,'east');
+INSERT INTO sales VALUES (1,'west');
+CREATE INDEX by_product ON east.sales(product);
+CREATE INDEX by_product ON sales(product);
+CREATE TABLE "Old Sales".recent(id int NOT NULL, product text);
+INSERT INTO "Old Sales".recent VALUES(12,'old');
+ALTER TABLE sales ATTACH PARTITION "Old Sales".recent FOR VALUES FROM (10) TO (20);
+CREATE TABLE old_sales PARTITION OF east.sales FOR VALUES FROM (10) TO (20);
+RESET search_path;
+INSERT INTO east.sales VALUES (13,'older');
+INSERT INTO west.sales VALUES (16,'late');
+UPDATE east.sales SET id=15 WHERE id=1;
+SELECT * FROM east.sales ORDER BY id;
+ id | product 
+----+---------
+ 13 | older
+ 15 | east
+(2 rows)
+
+SELECT * FROM west.sales ORDER BY id;
+ id | product 
+----+---------
+  1 | west
+ 12 | old
+ 16 | late
+(3 rows)
+
+SELECT * FROM west.old_sales ORDER BY id;
+ id | product 
+----+---------
+ 13 | older
+ 15 | east
+(2 rows)
+
+SELECT * FROM "Old Sales".recent ORDER BY id;
+ id | product 
+----+---------
+ 12 | old
+ 16 | late
+(2 rows)
+
+INSERT INTO west.sales VALUES (1,'again');
+ERROR:  23505: duplicate key value violates unique constraint "recent_pkey"
+DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  west
+TABLE NAME:  recent
+CONSTRAINT NAME:  recent_pkey
+INSERT INTO west.sales VALUES (20,'missing');
+ERROR:  23514: no partition of relation "sales" found for row
+DETAIL:  Partition key of the failing row contains (id) = (20).
+SCHEMA NAME:  west
+TABLE NAME:  sales
+INSERT INTO east.recent VALUES (20,'outside');
+ERROR:  23514: new row for relation "recent" violates partition constraint
+DETAIL:  Failing row contains (20, outside).
+SCHEMA NAME:  east
+TABLE NAME:  recent
+CREATE UNIQUE INDEX wrong_key ON east.sales(product);
+ERROR:  0A000: UNIQUE constraint on partitioned table must include all partitioning columns
+DETAIL:  UNIQUE constraint on table "sales" lacks column "id" which is part of the partition key.
+CREATE TABLE east.summer PARTITION OF east.sales FOR VALUES FROM (5) TO (12);
+ERROR:  42P17: partition "summer" would overlap partition "recent"
+LINE 1: ...t.summer PARTITION OF east.sales FOR VALUES FROM (5) TO (12)...
+                                                             ^
+CREATE TABLE east.summer PARTITION OF east.sales FOR VALUES FROM (-5) TO (3);
+ERROR:  42P17: partition "summer" would overlap partition "recent"
+LINE 1: ....summer PARTITION OF east.sales FOR VALUES FROM (-5) TO (3);
+                                                                    ^
+SELECT indexdef FROM pg_indexes WHERE schemaname='east' AND tablename='sales' ORDER BY indexname;
+                              indexdef                              
+--------------------------------------------------------------------
+ CREATE INDEX by_product ON ONLY east.sales USING btree (product)
+ CREATE UNIQUE INDEX sales_pkey ON ONLY east.sales USING btree (id)
+(2 rows)
+
+SELECT inhrelid::regclass, inhparent::regclass FROM pg_inherits ORDER BY inhrelid::regclass::text;
+            inhrelid            |    inhparent    
+--------------------------------+-----------------
+ "Old Sales".recent             | west.sales
+ "Old Sales".recent_pkey        | west.sales_pkey
+ "Old Sales".recent_product_idx | west.by_product
+ east.recent                    | east.sales
+ east.recent_pkey               | east.sales_pkey
+ east.recent_product_idx        | east.by_product
+ west.old_sales                 | east.sales
+ west.old_sales_pkey            | east.sales_pkey
+ west.old_sales_product_idx     | east.by_product
+ west.recent                    | west.sales
+ west.recent_pkey               | west.sales_pkey
+ west.recent_product_idx        | west.by_product
+(12 rows)
+
+DROP INDEX east.recent_product_idx;
+ERROR:  2BP01: cannot drop index east.recent_product_idx because index east.by_product requires it
+HINT:  You can drop index east.by_product instead.
+DROP INDEX east.recent_pkey;
+ERROR:  2BP01: cannot drop index east.recent_pkey because index east.sales_pkey requires it
+HINT:  You can drop index east.sales_pkey instead.
+DROP INDEX east.sales_pkey;
+ERROR:  2BP01: cannot drop index east.sales_pkey because constraint sales_pkey on table east.sales requires it
+HINT:  You can drop constraint sales_pkey on table east.sales instead.
+BEGIN;
+DROP INDEX east.by_product;
+TRUNCATE west.sales;
+SELECT * FROM east.sales ORDER BY id;
+ id | product 
+----+---------
+ 13 | older
+ 15 | east
+(2 rows)
+
+SELECT * FROM west.sales ORDER BY id;
+ id | product 
+----+---------
+(0 rows)
+
+ROLLBACK;
+SET search_path=east,west;
+DROP INDEX west.by_product;
+DROP TABLE east.sales;
+SELECT * FROM west.sales ORDER BY id;
+ id | product 
+----+---------
+  1 | west
+ 12 | old
+ 16 | late
+(3 rows)
+
+SELECT schemaname,tablename,indexname FROM pg_indexes WHERE schemaname IN ('east','west','Old Sales') ORDER BY 1,2,3;
+ schemaname | tablename |  indexname  
+------------+-----------+-------------
+ Old Sales  | recent    | recent_pkey
+ west       | recent    | recent_pkey
+ west       | sales     | sales_pkey
+(3 rows)
+
+VACUUM;
+SELECT * FROM west.sales ORDER BY id;
+ id | product 
+----+---------
+  1 | west
+ 12 | old
+ 16 | late
+(3 rows)
+
+DROP TABLE west.sales;
+RESET search_path;
+DROP SCHEMA east;
+DROP SCHEMA west;
+DROP SCHEMA "Old Sales";
+-- An unqualified parent is resolved once, even for a public child.
+CREATE SCHEMA store;
+CREATE TABLE public.bins (id int PRIMARY KEY) PARTITION BY RANGE (id);
+CREATE TABLE store.bins (id int PRIMARY KEY) PARTITION BY RANGE (id);
+SET search_path=store,public;
+CREATE TABLE public.bin PARTITION OF bins FOR VALUES FROM (1) TO (6);
+CREATE TABLE bin PARTITION OF public.bins FOR VALUES FROM (1) TO (6);
+CREATE TABLE IF NOT EXISTS store.bin PARTITION OF public.bins FOR VALUES FROM (6) TO (9);
+NOTICE:  42P07: relation "bin" already exists, skipping
+CREATE TABLE store.blank PARTITION OF store.bins FOR VALUES FROM (6) TO (6);
+ERROR:  42P17: empty range bound specified for partition "blank"
+LINE 1: ...re.blank PARTITION OF store.bins FOR VALUES FROM (6) TO (6);
+                                                             ^
+DETAIL:  Specified lower bound (6) is greater than or equal to upper bound (6).
+CREATE TABLE store.outside (id int PRIMARY KEY);
+INSERT INTO store.outside VALUES(7);
+ALTER TABLE bins ATTACH PARTITION outside FOR VALUES FROM (8) TO (12);
+ERROR:  23514: partition constraint of relation "outside" is violated by some row
+SCHEMA NAME:  store
+TABLE NAME:  outside
+ALTER TABLE bins ATTACH PARTITION outside FOR VALUES FROM (6) TO (12);
+RESET search_path;
+INSERT INTO bins VALUES(1);
+INSERT INTO store.bins VALUES(2);
+SELECT * FROM bin ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SELECT * FROM store.bin ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+SELECT * FROM store.bins ORDER BY id;
+ id 
+----
+  2
+  7
+(2 rows)
+
+BEGIN;
+DROP TABLE store.bins,store.bin;
+SELECT * FROM bins ORDER BY id;
+ id 
+----
+(0 rows)
+
+ROLLBACK;
+BEGIN;
+TRUNCATE store.bins,store.bin;
+SELECT * FROM bin;
+ id 
+----
+(0 rows)
+
+SELECT * FROM store.bin;
+ id 
+----
+(0 rows)
+
+ROLLBACK;
+DROP TABLE bins;
+SELECT * FROM store.bins ORDER BY id;
+ id 
+----
+  2
+  7
+(2 rows)
+
+DROP SCHEMA store;
+ERROR:  2BP01: cannot drop schema store because other objects depend on it
+DETAIL:  table store.bins depends on schema store
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP SCHEMA store CASCADE;
+NOTICE:  00000: drop cascades to table store.bins

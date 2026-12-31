@@ -36,7 +36,7 @@ const MOST_KEYS: usize = 32;
 pub type Entries = Vec<(u64, Row)>;
 
 pub fn exists(name: &str) -> Error {
-    Error::new("42P07", format!("relation \"{name}\" already exists"))
+    Error::new("42P07", format!("relation \"{}\" already exists", super::schema::bare(name)))
 }
 
 /// The same error as for a query, but PostgreSQL gives no place here.
@@ -741,8 +741,17 @@ impl Work<'_> {
         // Each of these goes with its table, so nobody hears of it.
         let owned = self.owned_sequences();
         all.retain(|(_, name)| !owned.contains(name));
-        let mut shown: Vec<String> =
-            all.iter().map(|(what, name)| format!("{what} {}", self.described(name))).collect();
+        let mut shown = Vec::new();
+        for (what, name) in &all {
+            // PostgreSQL names a partition separately only when its parent stays.
+            if *what == "table"
+                && let Ok(Some(table)) = self.kept().table(self.turn.view(), self.transaction.xid, name)
+                && table.bound.as_ref().is_some_and(|(_, b)| super::schema::of(&b.parent.text) == schema)
+            {
+                continue;
+            }
+            shown.push(format!("{what} {}", self.described(name)));
+        }
         let mut types = Vec::new();
         for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
             if schema != "public" {
@@ -832,9 +841,6 @@ impl Work<'_> {
                 .map_err(|e| if e.code == "42501" { e.at(create.name.at) } else { e })?,
             ..create.clone()
         };
-        if create.name.text.contains(super::schema::SEP) && create.range.is_some() {
-            return Err(Error::unsupported("partitioned tables in user schemas"));
-        }
         if !self.is_there(&create.name, create.if_not_exists)? {
             let table = self.checked(create, false)?;
             self.put_new(table, Vec::new())?;
@@ -1127,12 +1133,17 @@ impl Work<'_> {
             self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);
             let Some((old, entries)) = found else { continue };
             if let Some(index) = old.indexes.iter().find(|i| i.name == name) {
-                if let Some(parent) = &index.parent {
-                    return Err(Error::new(
-                        "2BP01",
-                        format!("cannot drop index {name} because index {parent} requires it"),
-                    )
-                    .hint(format!("You can drop index {parent} instead.")));
+                let required = if let Some(parent) = &index.parent {
+                    Some(format!("index {}", self.described(parent)))
+                } else if index.is_key {
+                    Some(format!("constraint {} on table {}", super::schema::bare(name), self.described(&old.name)))
+                } else {
+                    None
+                };
+                if let Some(what) = required {
+                    let name = self.described(name);
+                    let error = Error::new("2BP01", format!("cannot drop index {name} because {what} requires it"));
+                    return Err(error.hint(format!("You can drop {what} instead.")));
                 }
                 self.child_indexes(&old, index, false)?;
             }
@@ -1178,7 +1189,7 @@ impl Work<'_> {
                 if drop.what == "table"
                     && let Ok(table) = self.kept().read(&rows)
                     && let Some((_, bounds)) = &table.bound
-                    && !names.iter().any(|n| n.text == bounds.parent.text)
+                    && !resolved_names.iter().any(|(_, n)| *n == bounds.parent.text)
                 {
                     removed_leaves.push((name, bounds.parent.text.clone()));
                 }
