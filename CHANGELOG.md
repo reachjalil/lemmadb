@@ -6,7 +6,9 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
-- Create composite types, cast rows to them and select individual fields.
+- Insert through a view of one table. Use `WITH CHECK OPTION` to keep
+  inserted and updated rows visible through the view.
+- Store composite values in columns, cast rows and read or update individual fields.
 - Insert into array elements, slices and nested `jsonb` paths. Update array
   elements and slices, including in `ON CONFLICT DO UPDATE`.
 - Partition a table by hash on an integer, boolean, text or varchar column.

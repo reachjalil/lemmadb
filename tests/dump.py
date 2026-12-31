@@ -210,6 +210,8 @@ def stored_expressions(program, args):
             CREATE TRIGGER log_id AFTER INSERT ON dispatch.trips
               FOR EACH ROW EXECUTE FUNCTION dispatch.log_id();
             CREATE TYPE dispatch.destination AS (zone text, stop integer);
+            CREATE TABLE dispatch.places(id integer PRIMARY KEY, dest dispatch.destination);
+            INSERT INTO dispatch.places VALUES (1,ROW('east', 2));
             CREATE TABLE dispatch.loads(id integer PRIMARY KEY, units integer[]) PARTITION BY HASH(id);
             CREATE TABLE dispatch.lo PARTITION OF dispatch.loads FOR VALUES WITH (modulus 2, remainder 0);
             CREATE TABLE dispatch.hi PARTITION OF dispatch.loads FOR VALUES WITH (modulus 2, remainder 1);
@@ -324,7 +326,8 @@ def stored_expressions(program, args):
                 SELECT convalidated FROM pg_constraint WHERE conname='low_price';
                 ALTER TABLE legacy VALIDATE CONSTRAINT legacy_fk;
                 SELECT convalidated FROM pg_constraint WHERE conname='legacy_fk';
-                SELECT (ROW('east', 2)::dispatch.destination).zone;
+                UPDATE dispatch.places SET dest.stop=3 WHERE id=1;
+                SELECT (dest).zone, (dest).stop FROM dispatch.places;
                 SELECT units FROM dispatch.loads WHERE id=1;
                 SELECT ispopulated,hasindexes FROM pg_matviews WHERE schemaname='dispatch' AND matviewname='totals';
                 REFRESH MATERIALIZED VIEW dispatch.totals;
@@ -342,7 +345,7 @@ def stored_expressions(program, args):
                 "pallet", "84", "3|2", "11", "editors", "editors", "editors", "editors", "1",
                 "3", "first_range_id_lower_idx", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
                 "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t",
-                "east", "[0:2]={3,NULL,7}", "f|t", "1|3", "2|8", "2|4|done", "4|8|done"
+                "east|3", "[0:2]={3,NULL,7}", "f|t", "1|3", "2|8", "2|4|done", "4|8|done"
             ], said
 
 
