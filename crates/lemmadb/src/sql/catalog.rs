@@ -391,6 +391,18 @@ impl Table {
                 domain.shown()
             )));
         }
+        for column in &mut create.columns {
+            if let Some(label) = &mut column.label
+                && column.identity.is_some()
+            {
+                label.text = super::schema::join(super::schema::of(name), &label.text);
+            }
+            for option in &mut column.options {
+                if let super::ast::Counting::Called(seq) = option {
+                    *seq = Name::new(super::schema::physical(seq), 0);
+                }
+            }
+        }
         for key in &mut create.foreign {
             key.parent = Name::new(super::schema::physical(&key.parent), 0);
         }
@@ -610,6 +622,18 @@ impl Table {
             checks,
             foreign: self.foreign.clone(),
         };
+        for column in &mut create.columns {
+            if let Some(label) = &mut column.label
+                && column.identity.is_some()
+            {
+                label.text = super::schema::bare(&label.text).to_string();
+            }
+            for option in &mut column.options {
+                if let super::ast::Counting::Called(seq) = option {
+                    *seq = super::schema::stored(&seq.text);
+                }
+            }
+        }
         for key in &mut create.foreign {
             key.parent = super::schema::stored(&key.parent.text);
         }

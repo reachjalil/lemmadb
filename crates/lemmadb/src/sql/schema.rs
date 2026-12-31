@@ -149,7 +149,9 @@ impl Work<'_> {
         let mut fallback = String::new();
         for schema in self.path_names() {
             let candidate = join(&schema, &name.text);
-            if row_named(self.turn.view(), self.transaction.xid, &candidate).is_some() {
+            if row_named(self.turn.view(), self.transaction.xid, &candidate).is_some()
+                || self.implied(&candidate).is_some()
+            {
                 return candidate;
             }
             if schema == "public" {

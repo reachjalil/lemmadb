@@ -214,13 +214,18 @@ impl Sequence {
     /// Reads the definition from the catalog, where the number of its table in the engine stands beside it.
     pub fn read(create: &CreateSequence, number: usize) -> Result<Sequence, Error> {
         let (name, range) = (super::schema::physical(&create.name), Range::told(None, &create.options)?);
-        let owner = owner_in(&create.options).flatten();
+        let owner =
+            owner_in(&create.options).flatten().map(|(name, col)| (Name::new(super::schema::physical(&name), 0), col));
         Ok(Sequence { table: name.clone(), name, counter: (number, 0), range, owner })
     }
 
     pub fn definition(&self) -> CreateSequence {
         let mut options = self.range.options();
-        options.extend(self.owner.is_some().then(|| Counting::Owner(self.owner.clone())));
+        options.extend(
+            self.owner
+                .as_ref()
+                .map(|(name, col)| Counting::Owner(Some((super::schema::stored(&name.text), col.clone())))),
+        );
         CreateSequence { name: super::schema::stored(&self.name), if_not_exists: false, options }
     }
 
@@ -310,7 +315,7 @@ impl Table {
 
     /// The columns that take their numbers from this sequence, by their default or as an identity
     fn users(&self, sequence: &str) -> Vec<usize> {
-        let (all, name) = (0..self.columns.len(), Name::known(sequence).to_string());
+        let (all, name) = (0..self.columns.len(), super::schema::qualified(sequence).to_string());
         let uses = |at: &usize| {
             let column = &self.columns[*at];
             let mut found = column.called() == Some(sequence);
@@ -337,7 +342,7 @@ impl ColumnDef {
 
 /// `nextval` of this sequence, as a default
 pub fn next_of(name: &str) -> Expr {
-    let args = vec![Expr { at: 0, node: Node::Text(Name::known(name).to_string()) }];
+    let args = vec![Expr { at: 0, node: Node::Text(super::schema::qualified(name).to_string()) }];
     let call = Call::new(Name::new("nextval", 0), args);
     Expr { at: 0, node: Node::Call(Box::new(call)) }
 }
@@ -421,11 +426,12 @@ impl Work<'_> {
     }
 
     /// The table with a column that counts with the sequence of this name, if that has no entry of its own
-    pub fn implied(&mut self, name: &str) -> Option<Arc<Table>> {
+    pub fn implied(&self, name: &str) -> Option<Arc<Table>> {
         if !name.trim_end_matches(|last: char| last.is_ascii_digit()).ends_with("_seq") {
             return None;
         }
-        let (db, xid, shown) = (self.turn.view(), self.transaction.xid, Name::new(name, 0).to_string());
+        let (db, xid, shown) =
+            (self.turn.view(), self.transaction.xid, Name::new(super::schema::bare(name), 0).to_string());
         db.scan(xid, SCHEMA)?.iter().find_map(|(_, row)| {
             let table = text_at(row, 1);
             // The name begins with that of the table, of which the end can be cut off, or it is in the text.
@@ -655,6 +661,11 @@ impl Work<'_> {
 
     /// Writes the definition of a sequence in the place of these rows, with a new counter that begins like this.
     fn put_sequence(&mut self, old: Entries, sequence: Sequence, state: State) -> Result<Counter, Error> {
+        if let Some((table, _)) = &sequence.owner
+            && super::schema::of(&table.text) != super::schema::of(&sequence.name)
+        {
+            return Err(Error::new("55000", "sequence must be in same schema as table it is linked to"));
+        }
         let mut table = Table::of(sequence.clone());
         if !old.is_empty() {
             let previous = self.kept().read(&old)?;
@@ -786,6 +797,9 @@ impl Work<'_> {
         if let Some(default) = &mut table.columns[at].default {
             each_name(default, &mut |text| names.extend(relation_name(text, 0)));
         }
+        for name in &mut names {
+            *name = Name::new(self.sought(name), name.at);
+        }
         for Name { text: name, .. } in &names {
             match table.counts_with(name) {
                 Some(at) => self.unfold(table, at)?,
@@ -794,7 +808,7 @@ impl Work<'_> {
         }
         self.new_default(table, at)?;
         if let Some(default) = &mut table.columns[at].default {
-            let mut names = names.iter().map(|name| Name::known(&name.text).to_string());
+            let mut names = names.iter().map(|name| super::schema::qualified(&name.text).to_string());
             each_name(default, &mut |text| *text = names.next().unwrap_or_default());
         }
         Ok(())
@@ -834,12 +848,12 @@ impl Work<'_> {
         }
         self.write_definition(entries, &table)?;
         self.known.given.get_mut().rename(&old.name, new);
-        let name = Name::known(&old.name).to_string();
+        let name = super::schema::qualified(&old.name).to_string();
         self.change_users(&old.name, "", |column| {
             column.options.iter_mut().for_each(|option| *option = Counting::Called(Name::new(new, 0)));
             let mut rename = |text: &mut String| {
                 if *text == name {
-                    *text = Name::known(new).to_string();
+                    *text = super::schema::qualified(new).to_string();
                 }
             };
             column.default.iter_mut().for_each(|default| each_name(default, &mut rename));

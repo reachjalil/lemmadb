@@ -158,6 +158,14 @@ def stored_expressions(program, args):
             CREATE INDEX current_label ON depot.assigned(label) WHERE label IS NOT NULL;
             CREATE VIEW depot.contents AS SELECT label FROM depot.assigned;
             CREATE SEQUENCE depot.ticket START 84;
+            CREATE SCHEMA stock;
+            CREATE TABLE depot.saved(id serial PRIMARY KEY);
+            CREATE TABLE stock.saved(id serial PRIMARY KEY);
+            CREATE TABLE stock.receipt(id int GENERATED ALWAYS AS IDENTITY (START WITH 10));
+            INSERT INTO depot.saved DEFAULT VALUES;
+            INSERT INTO depot.saved DEFAULT VALUES;
+            INSERT INTO stock.saved DEFAULT VALUES;
+            INSERT INTO stock.receipt DEFAULT VALUES;
             CREATE TABLE assigned(id int PRIMARY KEY, label text, gone int);
             CREATE UNIQUE INDEX current_label ON assigned(label) WHERE gone IS NULL;
             ALTER TABLE assigned OWNER TO editors;
@@ -196,6 +204,8 @@ def stored_expressions(program, args):
                 SELECT has_schema_privilege('editors','depot','USAGE');
                 SELECT * FROM depot.contents;
                 SELECT nextval('depot.ticket');
+                SELECT nextval('depot.saved_id_seq'),nextval('stock.saved_id_seq');
+                INSERT INTO stock.receipt DEFAULT VALUES RETURNING id;
                 SELECT relowner::regrole FROM pg_class
                   WHERE relnamespace='public'::regnamespace AND relname IN ('assigned','assigned_names','assigned_seq','current_label') ORDER BY relname;
                 SELECT id FROM assigned WHERE label='ticket' AND gone IS NULL;
@@ -234,7 +244,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
-                "t", "pallet", "84", "editors", "editors", "editors", "editors", "1",
+                "t", "pallet", "84", "3|2", "11", "editors", "editors", "editors", "editors", "1",
                 "3", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
                 "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
             ], said

@@ -1727,7 +1727,7 @@ impl Work<'_> {
         };
         let own = it.table.counting(at).map(|sequence| sequence.name);
         let name = own.or_else(|| listing.tables.iter().find(is_its).map(|other| other.table.name.clone()));
-        Ok(name.map(|name| Name::known(&name).to_string()))
+        Ok(name.map(|name| super::schema::qualified(&name).to_string()))
     }
 
     /// The role that owns an object, as shown by pg_get_userbyid.

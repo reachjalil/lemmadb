@@ -247,7 +247,7 @@ fn expand_stars(select: &mut Select, tables: &Tables) {
     for join in &mut select.from {
         let source = &mut join.source;
         let (From::Table(name), Some(alias)) = (&source.from, &source.alias) else { continue };
-        let Some(table) = tables.get(&name.text).filter(|_| name.is_in("public")) else { continue };
+        let Some(table) = tables.get(&super::schema::physical(name)) else { continue };
         if source.columns.len() >= table.columns.len() {
             continue;
         }
@@ -298,11 +298,9 @@ fn views(out: &mut dyn Write, tables: &Tables) -> Result<(), Error> {
         select.each(&mut |part| {
             let Part::Source(source) = part else { return };
             let From::Table(name) = &source.from else { return };
-            if name.is_in("public")
-                && let Some(other) = tables.get(&name.text)
-            {
+            if let Some(other) = tables.get(&super::schema::physical(name)) {
                 if other.view.is_some() {
-                    reads.insert(name.text.clone());
+                    reads.insert(super::schema::physical(name));
                 }
                 project(source, other);
             }
@@ -397,6 +395,7 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     for sequence in standalone() {
         if let Some((table, column)) = &sequence.owner {
             let name = super::schema::qualified(&sequence.name);
+            let table = super::schema::stored(&table.text);
             writeln!(out, "ALTER SEQUENCE {name} OWNED BY {table}.{column};")?;
         }
     }

@@ -963,8 +963,17 @@ impl Work<'_> {
     }
 
     fn count_in(&mut self, table: &Table, column: &mut ColumnDef, options: &[Counting]) -> Result<(), Error> {
-        let named =
-            |option: &Counting| if let Counting::Called(name) = option { Some(name.text.clone()) } else { None };
+        let named = |option: &Counting| {
+            if let Counting::Called(name) = option {
+                Some(if name.schema.is_some() {
+                    super::schema::physical(name)
+                } else {
+                    super::schema::join(super::schema::of(&table.name), &name.text)
+                })
+            } else {
+                None
+            }
+        };
         let name = match options.iter().find_map(named) {
             Some(name) if self.is_taken(table, &name) => return Err(exists(&name)),
             Some(name) => name,
