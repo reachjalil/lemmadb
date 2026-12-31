@@ -75,6 +75,9 @@ pub struct Transaction {
     /// Rows updated here, plus inserted and deleted children for repeatable reads.
     pub own_children: HashSet<(usize, u64)>,
     pub(super) constraints: super::foreign::Constraints,
+    /// COPY writes each row in a separate step and fires its queued triggers at the end.
+    pub(super) after_rows: Vec<super::triggers::After>,
+    pub(super) after_bytes: usize,
     pub new_labels: HashSet<(u64, String)>,
     pub new_enums: HashSet<u64>,
     /// The counters that it has moved to a new table, each with the one before. That one moves along.
@@ -107,6 +110,8 @@ impl Transaction {
             own_children: HashSet::new(),
             constraints: Default::default(),
             new_labels: HashSet::new(),
+            after_rows: Vec::new(),
+            after_bytes: 0,
             new_enums: HashSet::new(),
             moved,
             claims: false,
@@ -880,7 +885,7 @@ impl<'a> Work<'a> {
             Statement::CreateTableAs(create) => {
                 Ready::CreateTableAs(create, Box::new(select::bind(self, &create.select, false)?.0))
             }
-            Statement::Insert(insert) => Ready::Insert(self.bind_insert(insert)?),
+            Statement::Insert(insert) => Ready::Insert(self.bind_insert(insert, &[])?),
             Statement::Update(update) => {
                 let (alias, filter) = (&update.alias, &update.filter);
                 Ready::Change(self.bind_change(
@@ -1005,7 +1010,7 @@ impl<'a> Work<'a> {
         exps.iter().map(|exp| exp.eval(&[], self)).collect()
     }
 
-    fn bind_insert(&mut self, insert: &ast::Insert) -> Result<Insert, Error> {
+    fn bind_insert(&mut self, insert: &ast::Insert, sources: &[Source]) -> Result<Insert, Error> {
         let target = self.claimed_table(&insert.table)?;
         self.require_columns(&target, "INSERT", &[])?;
         if target.view.is_some() {
@@ -1038,7 +1043,7 @@ impl<'a> Work<'a> {
                     }
                     let places: Vec<Option<usize>> = row.iter().map(|value| Some(value.as_ref()?.at)).collect();
                     check_count(insert, targets.len(), &places)?;
-                    sets.push(self.bind_row(table, &targets, row, rows.len() == 1, &mut defaults)?);
+                    sets.push(self.bind_row(table, &targets, row, rows.len() == 1, &mut defaults, sources)?);
                 }
                 targets.truncate(rows[0].len());
                 Supply::Values(sets)
@@ -1123,8 +1128,9 @@ impl<'a> Work<'a> {
         row: &[Option<Expr>],
         is_alone: bool,
         defaults: &mut HashMap<usize, Exp>,
+        sources: &[Source],
     ) -> Result<Set, Error> {
-        let mut binder = Binder::new(&[], self, "VALUES");
+        let mut binder = Binder::new(sources, self, "VALUES");
         binder.phase = Phase::Writes;
         if is_alone {
             binder.calls = Err(ALONE);
@@ -1383,11 +1389,17 @@ impl<'a> Work<'a> {
         if matches!(ready, Ready::CreateTableAs(..) | Ready::Other(_)) {
             self.turn.rest_on_all();
         }
+        if copy.is_some() {
+            self.makes(self.transaction.after_bytes)?;
+        }
         let answer = match (copy, ready) {
             (Some(super::CopyStep::Row), Ready::Insert(insert)) => self.insert(insert, &[]),
-            (Some(step), Ready::Insert(insert)) => self
-                .fire_statement(&insert.rules.table, Event::Insert, matches!(step, super::CopyStep::Before), &[])
-                .and_then(|()| self.tagged("COPY")),
+            (Some(step), Ready::Insert(insert)) => {
+                let before = matches!(step, super::CopyStep::Before);
+                let rows = if before { Ok(()) } else { self.fire_rows(&[]) };
+                rows.and_then(|()| self.fire_statement(&insert.rules.table, Event::Insert, before, &[]))
+                    .and_then(|()| self.tagged("COPY"))
+            }
             _ => self.answer_to(ready),
         };
         // After an error too, since the numbers that it has used are gone.
@@ -1569,12 +1581,19 @@ impl<'a> Work<'a> {
         })
     }
 
-    pub(super) fn trigger_insert(&mut self, source: &Table, statement: &ast::Insert) -> Result<(), Error> {
+    pub(super) fn trigger_insert(
+        &mut self,
+        source: &Table,
+        statement: &ast::Insert,
+        sources: &[Source],
+    ) -> Result<(), Error> {
         self.require_schema_usage(&statement.table)?;
-        let insert = self.bind_insert(statement)?;
+        let insert = self.bind_insert(statement, sources)?;
         let target = &insert.rules.table;
-        if target.name == source.name || target.has_statement_trigger(Event::Insert) {
-            return Err(Error::unsupported("recursive or chained statement triggers"));
+        if target.name == source.name
+            || target.triggers.iter().any(|(t, on)| *on && (!t.row || !t.before) && t.events.contains(&Event::Insert))
+        {
+            return Err(Error::unsupported("recursive or chained triggers"));
         }
         let answer = self.insert(&insert, &[])?;
         self.notices.extend(answer.notices);
@@ -1655,6 +1674,9 @@ impl<'a> Work<'a> {
             Some((columns, items)) => (Some(columns.clone()), self.project(rows, items)?),
             None => (None, Vec::new()),
         };
+        if !events.is_empty() {
+            self.fire_rows(&rules.updated)?;
+        }
         for &event in events.iter().rev() {
             self.fire_statement(&rules.table, event, false, &rules.updated)?;
         }
@@ -1712,7 +1734,7 @@ impl<'a> Work<'a> {
         touched: &mut HashSet<(usize, u64)>,
     ) -> Result<Option<Row>, Error> {
         let mut row = row;
-        super::triggers::fire(&insert.rules.before, true, &mut row, self)?;
+        super::triggers::fire(&insert.rules.before, None, &mut row, self)?;
         stored_zeros(&insert.rules.table, &mut row);
         insert.rules.check(&row, self).map_err(|e| insert.rules.table.local_error(e))?;
         let table = insert.rules.table.route(&row, self)?;
@@ -1727,7 +1749,7 @@ impl<'a> Work<'a> {
             self.check_temp_keys(table, &row, None)?;
             self.makes(select::bytes_of(&row))?;
             let id = self.known.temporary.change(&table.name, None, Some(&row));
-            self.changed(table, id, None, Some(&row));
+            self.changed(table, id, None, Some(&row))?;
             if insert.conflict.is_some() {
                 touched.insert((table.number, id));
             }
@@ -1752,7 +1774,7 @@ impl<'a> Work<'a> {
                 Outcome::Row(id) => {
                     self.wrote(size)?;
                     self.check_keys(table, &row, None);
-                    self.changed(table, id, None, Some(&row));
+                    self.changed(table, id, None, Some(&row))?;
                     if insert.conflict.is_some() {
                         touched.insert((table.number, id));
                     }
@@ -1863,13 +1885,13 @@ impl<'a> Work<'a> {
         }
         let Some(new) = self.merged(update, &old, row)? else { return Ok(Some(None)) };
         let mut new = new;
-        super::triggers::fire(&insert.rules.before, false, &mut new, self)?;
+        super::triggers::fire(&insert.rules.before, Some(&old), &mut new, self)?;
         stored_zeros(&insert.rules.table, &mut new);
         insert.rules.check(&new, self).map_err(|e| table.local_error(e))?;
         if table.temporary() {
             self.check_temp_keys(table, &new, Some(id))?;
             self.makes(select::bytes_of(&new))?;
-            self.changed(table, id, Some(&old), Some(&new));
+            self.changed(table, id, Some(&old), Some(&new))?;
             self.known.temporary.change(&table.name, Some(id), Some(&new));
             touched.insert((table.number, id));
             return Ok(Some(Some(new)));
@@ -1883,7 +1905,7 @@ impl<'a> Work<'a> {
             Outcome::Done => {
                 self.wrote(size)?;
                 self.check_keys(table, &new, Some((id, &old)));
-                self.changed(table, id, Some(&old), Some(&new));
+                self.changed(table, id, Some(&old), Some(&new))?;
                 touched.insert((table.number, id));
                 Ok(Some(Some(new)))
             }
@@ -2006,14 +2028,14 @@ impl<'a> Work<'a> {
                     self.check_temp_keys(table, &new, Some(id))?;
                 }
                 let value = change.set.as_ref().map(|_| &new);
-                self.changed(table, id, Some(&row), value);
+                self.changed(table, id, Some(&row), value)?;
                 self.known.temporary.change(&table.name, Some(id), value);
                 return Ok(Some(new));
             }
             let before = self.turn.db().mark(xid);
             let mut size = GONE;
             let outcome = if change.set.is_some() {
-                super::triggers::fire(&change.rules.before, false, &mut new, self)?;
+                super::triggers::fire(&change.rules.before, Some(&row), &mut new, self)?;
                 stored_zeros(&change.rules.table, &mut new);
                 change.rules.check(&new, self)?;
                 let destination = change.rules.table.route(&new, self)?;
@@ -2038,7 +2060,7 @@ impl<'a> Work<'a> {
                     if change.set.is_some() {
                         self.check_keys(table, &new, Some((id, &row)));
                     }
-                    self.changed(table, id, Some(&row), change.set.as_ref().map(|_| &new));
+                    self.changed(table, id, Some(&row), change.set.as_ref().map(|_| &new))?;
                     return Ok(Some(new));
                 }
                 Outcome::Missing => return Ok(None),
@@ -2145,8 +2167,8 @@ impl<'a> Work<'a> {
             Outcome::Row(id) => id,
             other => return Err(failure(other)),
         };
-        self.changed(table, id, Some(old), Some(new));
-        self.changed(destination, new_id, None, Some(new));
+        self.changed(table, id, Some(old), Some(new))?;
+        self.changed(destination, new_id, None, Some(new))?;
         Ok(Outcome::Done)
     }
 
@@ -2166,7 +2188,7 @@ impl<'a> Work<'a> {
                 || table.columns.iter().any(|column| column.kind.is_float() || column.generated.is_some()))
         {
             changed = copy_row(row);
-            super::triggers::fire(&self.before(table, &[])?, false, &mut changed, self)?;
+            super::triggers::fire(&self.before(table, &[])?, Some(old), &mut changed, self)?;
             stored_zeros(table, &mut changed);
             Some(&changed)
         } else {
@@ -2187,7 +2209,7 @@ impl<'a> Work<'a> {
             if let Some(row) = new {
                 self.check_temp_keys(table, row, Some(id))?;
             }
-            self.changed(table, id, Some(old), new);
+            self.changed(table, id, Some(old), new)?;
             self.known.temporary.change(&table.name, Some(id), new);
             return Ok(());
         }
@@ -2216,7 +2238,7 @@ impl<'a> Work<'a> {
                 if let Some(row) = new {
                     self.check_keys(table, row, Some((id, old)));
                 }
-                self.changed(table, id, Some(old), new);
+                self.changed(table, id, Some(old), new)?;
                 return Ok(());
             }
             self.wait_or_fail(outcome, table, new.unwrap_or(old), Some(id), mark)?;

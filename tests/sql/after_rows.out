@@ -1,0 +1,151 @@
+CREATE TABLE orders(id int PRIMARY KEY, qty int, total int GENERATED ALWAYS AS (qty*2) STORED);
+CREATE TABLE history(seq serial, marker text, op text, id int, was int, now_qty int, total int);
+CREATE FUNCTION record_row() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO history(marker, op, id, was, now_qty, total)
+    VALUES(TG_NAME, TG_OP, coalesce(NEW.id, OLD.id), OLD.qty, NEW.qty, NEW.total);
+    RETURN NULL;
+END $$;
+CREATE FUNCTION finish_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO history(marker, op) VALUES(TG_LEVEL, TG_OP);
+    RETURN NULL;
+END $$;
+CREATE FUNCTION adjust_qty() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.qty := NEW.qty + coalesce(OLD.qty,1);
+    RETURN NEW;
+END $$;
+CREATE TRIGGER adjust BEFORE INSERT OR UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION adjust_qty();
+CREATE TRIGGER z_row AFTER INSERT OR DELETE OR UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION record_row();
+CREATE TRIGGER a_qty AFTER UPDATE OF qty ON orders FOR EACH ROW EXECUTE FUNCTION record_row();
+CREATE TRIGGER finish AFTER INSERT OR UPDATE OR DELETE ON orders EXECUTE FUNCTION finish_rows();
+SELECT tgname, tgtype, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid='orders'::regclass ORDER BY tgname;
+ tgname | tgtype |                                                     pg_get_triggerdef                                                     
+--------+--------+---------------------------------------------------------------------------------------------------------------------------
+ a_qty  |     17 | CREATE TRIGGER a_qty AFTER UPDATE OF qty ON public.orders FOR EACH ROW EXECUTE FUNCTION record_row()
+ adjust |     23 | CREATE TRIGGER adjust BEFORE INSERT OR UPDATE ON public.orders FOR EACH ROW EXECUTE FUNCTION adjust_qty()
+ finish |     28 | CREATE TRIGGER finish AFTER INSERT OR DELETE OR UPDATE ON public.orders FOR EACH STATEMENT EXECUTE FUNCTION finish_rows()
+ z_row  |     29 | CREATE TRIGGER z_row AFTER INSERT OR DELETE OR UPDATE ON public.orders FOR EACH ROW EXECUTE FUNCTION record_row()
+(4 rows)
+
+INSERT INTO orders VALUES(1,2),(2,4) RETURNING *;
+ id | qty | total 
+----+-----+-------
+  1 |   3 |     6
+  2 |   5 |    10
+(2 rows)
+
+INSERT INTO orders VALUES(2,8),(3,10) ON CONFLICT(id) DO UPDATE SET qty=excluded.qty RETURNING *;
+ id | qty | total 
+----+-----+-------
+  2 |  14 |    28
+  3 |  11 |    22
+(2 rows)
+
+INSERT INTO orders VALUES(3,5) ON CONFLICT DO NOTHING;
+UPDATE orders SET id=4 WHERE id=3;
+UPDATE orders SET qty=1 WHERE id=1;
+DELETE FROM orders WHERE id=4;
+DELETE FROM orders WHERE false;
+SELECT marker,op,id,was,now_qty,total FROM history ORDER BY seq;
+  marker   |   op   | id | was | now_qty | total 
+-----------+--------+----+-----+---------+-------
+ z_row     | INSERT |  1 |     |       3 |     6
+ z_row     | INSERT |  2 |     |       5 |    10
+ STATEMENT | INSERT |    |     |         |      
+ a_qty     | UPDATE |  2 |   5 |      14 |    28
+ z_row     | UPDATE |  2 |   5 |      14 |    28
+ z_row     | INSERT |  3 |     |      11 |    22
+ STATEMENT | UPDATE |    |     |         |      
+ STATEMENT | INSERT |    |     |         |      
+ STATEMENT | INSERT |    |     |         |      
+ z_row     | UPDATE |  4 |  11 |      22 |    44
+ STATEMENT | UPDATE |    |     |         |      
+ a_qty     | UPDATE |  1 |   3 |       4 |     8
+ z_row     | UPDATE |  1 |   3 |       4 |     8
+ STATEMENT | UPDATE |    |     |         |      
+ z_row     | DELETE |  4 |  22 |         |      
+ STATEMENT | DELETE |    |     |         |      
+ STATEMENT | DELETE |    |     |         |      
+(17 rows)
+
+TRUNCATE history;
+BEGIN;
+DELETE FROM orders;
+ROLLBACK;
+COPY orders(id,qty) FROM STDIN;
+SELECT marker,op,id,was,now_qty,total FROM history ORDER BY seq;
+  marker   |   op   | id | was | now_qty | total 
+-----------+--------+----+-----+---------+-------
+ z_row     | INSERT |  5 |     |       5 |    10
+ z_row     | INSERT |  6 |     |       6 |    12
+ STATEMENT | INSERT |    |     |         |      
+(3 rows)
+
+CREATE FUNCTION reject_row() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'reject % % -> %', TG_OP, OLD.qty, NEW.qty;
+END $$;
+CREATE TRIGGER zz_stop AFTER DELETE ON orders FOR EACH ROW EXECUTE FUNCTION reject_row();
+DELETE FROM orders WHERE id=5;
+ERROR:  P0001: reject DELETE 5 -> <NULL>
+SELECT * FROM orders ORDER BY id;
+ id | qty | total 
+----+-----+-------
+  1 |   4 |     8
+  2 |  14 |    28
+  5 |   5 |    10
+  6 |   6 |    12
+(4 rows)
+
+SELECT count(*) FROM history;
+ count 
+-------
+     3
+(1 row)
+
+DROP TABLE orders;
+DROP TABLE history;
+DROP FUNCTION record_row();
+DROP FUNCTION finish_rows();
+DROP FUNCTION adjust_qty();
+DROP FUNCTION reject_row();
+CREATE TABLE source_rows(id int PRIMARY KEY, label text);
+CREATE TABLE child_rows(id int REFERENCES source_rows ON DELETE CASCADE, label text);
+CREATE TABLE log_rows(op text, id int, label text);
+CREATE FUNCTION remember_row() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO log_rows VALUES(TG_OP, coalesce(NEW.id,OLD.id), upper(coalesce(NEW.label,OLD.label)));
+    RETURN OLD;
+END $$;
+CREATE TRIGGER remember AFTER INSERT OR DELETE ON child_rows FOR EACH ROW EXECUTE FUNCTION remember_row();
+INSERT INTO source_rows VALUES(1,'a');
+INSERT INTO child_rows VALUES(1,'it''s here');
+DELETE FROM source_rows;
+SELECT * FROM log_rows ORDER BY op;
+   op   | id |   label   
+--------+----+-----------
+ DELETE |  1 | IT'S HERE
+ INSERT |  1 | IT'S HERE
+(2 rows)
+
+CREATE OR REPLACE FUNCTION remember_row() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO log_rows VALUES(TG_OP, NEW.missing, NULL);
+    RETURN NEW;
+END $$;
+INSERT INTO source_rows VALUES(2,'b');
+INSERT INTO child_rows VALUES(2,'x');
+ERROR:  42703: record "new" has no field "missing"
+PL/pgSQL function remember_row() line 3 at SQL statement
+SELECT count(*) FROM child_rows;
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE child_rows;
+DROP TABLE log_rows;
+DROP TABLE source_rows;
+DROP FUNCTION remember_row();

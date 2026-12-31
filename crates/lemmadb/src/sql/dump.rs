@@ -193,7 +193,8 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
     for row in table.entries() {
         if matches!(
             text_at(&row, 0),
-            "before-row"
+            "after-row"
+                | "before-row"
                 | "statement-trigger"
                 | "column-trigger"
                 | "domain-column"

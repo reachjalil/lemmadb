@@ -3646,6 +3646,50 @@ fn statement_triggers_survive_vacuum_and_only_run_on_execution() {
 }
 
 #[test]
+fn after_row_triggers_survive_vacuum_and_run_as_the_writer() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE counts(n int); CREATE TABLE audit(n int)");
+    run(
+        &mut me,
+        "CREATE FUNCTION record_count() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN INSERT INTO audit VALUES(NEW.n); RETURN NEW; END'",
+    );
+    run(&mut me, "CREATE TRIGGER record AFTER INSERT ON counts FOR EACH ROW EXECUTE FUNCTION record_count()");
+    run(&mut me, "ALTER TABLE counts DISABLE TRIGGER record");
+    assert!(error(&mut me, "DROP FUNCTION record_count()").starts_with("2BP01 "));
+    run(&mut me, "VACUUM");
+    let again = reopened(&db);
+    let mut me = again.connect();
+    run(&mut me, "INSERT INTO counts VALUES (1); ALTER TABLE counts ENABLE TRIGGER record");
+    run(&mut me, "CREATE ROLE writer; GRANT INSERT ON counts TO writer; SET ROLE writer");
+    assert!(error(&mut me, "INSERT INTO counts VALUES(2),(3)").starts_with("42501 "));
+    run(&mut me, "RESET ROLE; GRANT INSERT ON audit TO writer; SET ROLE writer");
+    run(&mut me, "INSERT INTO counts VALUES(4),(5); RESET ROLE");
+    assert_eq!(rows(&mut me, "SELECT n FROM counts ORDER BY n"), "1\n4\n5");
+    assert_eq!(rows(&mut me, "SELECT n FROM audit ORDER BY n"), "4\n5");
+}
+
+#[test]
+fn after_row_triggers_wait_for_the_last_row_and_discard_failed_events() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE counts(n int PRIMARY KEY)");
+    run(
+        &mut me,
+        "CREATE FUNCTION reject_count() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN RAISE EXCEPTION ''rejected %'', NEW.n; END'",
+    );
+    run(&mut me, "CREATE TRIGGER reject AFTER INSERT ON counts FOR EACH ROW EXECUTE FUNCTION reject_count()");
+    run(&mut me, "BEGIN; SAVEPOINT s");
+    assert!(error(&mut me, "INSERT INTO counts VALUES(1),(1)").starts_with("23505 "));
+    run(&mut me, "ROLLBACK TO s");
+    assert_eq!(error(&mut me, "INSERT INTO counts VALUES(2)"), "P0001 rejected 2");
+    run(&mut me, "ROLLBACK TO s; DROP TRIGGER reject ON counts; INSERT INTO counts VALUES(3); COMMIT");
+    assert_eq!(rows(&mut me, "SELECT n FROM counts"), "3");
+}
+
+#[test]
 fn update_triggers_follow_renames_through_vacuum_and_restart() {
     let db = fresh();
     let mut me = db.connect();

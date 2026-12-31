@@ -208,7 +208,8 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
         for (at, (_, row)) in rows_of(old, xid, name).into_iter().enumerate() {
             if matches!(
                 text_at(&row, 0),
-                "before-row"
+                "after-row"
+                    | "before-row"
                     | "statement-trigger"
                     | "column-trigger"
                     | "domain-column"

@@ -3950,7 +3950,7 @@ impl Parser<'_> {
             if events.contains(&Event::Truncate) {
                 return stop(Error::new("0A000", "TRUNCATE FOR EACH ROW triggers are not supported"));
             }
-            if !before || events.contains(&Event::Delete) {
+            if before && events.contains(&Event::Delete) {
                 return self.refuse("this row trigger");
             }
         } else {
@@ -4116,6 +4116,7 @@ pub(super) fn trigger_body(routine: &super::routines::Routine) -> Result<super::
             parser.expect("; return new ;")?;
             Action::Assign(name, Box::new(value))
         } else {
+            let start = parser.at();
             let action = if parser.eat("insert into") {
                 if routine.immutable {
                     return parser.refuse("INSERT in an immutable trigger function");
@@ -4124,23 +4125,32 @@ pub(super) fn trigger_body(routine: &super::routines::Routine) -> Result<super::
                 let columns = if parser.is("(") { parser.tuple(Parser::insert_column)? } else { Vec::new() };
                 parser.expect("values")?;
                 let row = parser.tuple(|parser| parser.scalar(routine).map(Some))?;
+                let sql = routine.body[start..parser.at()].trim_end();
+                let line = routine.body[..start].bytes().filter(|&b| b == b'\n').count() + 1;
                 parser.expect(";")?;
-                Action::Insert(Box::new(Insert {
-                    table,
-                    alias: None,
-                    columns,
-                    overriding: None,
-                    rows: Rows::Values(vec![row]),
-                    conflict: None,
-                    returning: Vec::new(),
-                }))
+                let context = format!(
+                    "SQL statement \"{sql}\"\nPL/pgSQL function {}() line {line} at SQL statement",
+                    routine.name
+                );
+                Action::Insert(
+                    Box::new(Insert {
+                        table,
+                        alias: None,
+                        columns,
+                        overriding: None,
+                        rows: Rows::Values(vec![row]),
+                        conflict: None,
+                        returning: Vec::new(),
+                    }),
+                    context,
+                )
             } else if parser.eat("raise") {
                 let exception = parser.eat("exception");
                 if !exception {
                     parser.expect("notice")?;
                 }
                 let message = parser.string_literal()?;
-                let args = if parser.eat(",") { parser.list(Parser::name)? } else { Vec::new() };
+                let args = if parser.eat(",") { parser.list(Parser::table)? } else { Vec::new() };
                 parser.expect(";")?;
                 Action::Raise { exception, message, args }
             } else {

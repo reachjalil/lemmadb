@@ -2,12 +2,14 @@
 //! An assignment sees the NEW row left by the previous trigger, before any constraint checks.
 
 use super::ast::{Assign, ColumnDef, Expr, Insert, Name, Node, Rows, Statement};
-use super::bind::Binder;
+use super::bind::{Binder, Source};
 use super::catalog::{SCHEMA, Table, entry, misfit, number_at, statement, text_at};
 use super::define::{Draft, no_relation};
 use super::eval::Exp;
 use super::run::{Row, Work, column_of, source};
 use crate::{Answer, Error, Value};
+use lemmadb_core::lemma_row::{copy_row, copy_value};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -30,7 +32,7 @@ impl Event {
 
 pub enum Action {
     Assign(Name, Box<Expr>),
-    Insert(Box<Insert>),
+    Insert(Box<Insert>, String),
     Raise { exception: bool, message: String, args: Vec<Name> },
     Nothing,
 }
@@ -79,7 +81,9 @@ impl Trigger {
     }
 
     fn kind(&self) -> &'static str {
-        if !self.columns.is_empty() {
+        if self.row && !self.before {
+            "after-row"
+        } else if !self.columns.is_empty() {
             "column-trigger"
         } else if self.row {
             "before-row"
@@ -101,7 +105,15 @@ impl Trigger {
         })
     }
 
-    fn message(&self, table: &Table, event: Event, format: &str, args: &[Name]) -> Result<String, Error> {
+    fn message(
+        &self,
+        table: &Table,
+        event: Event,
+        format: &str,
+        args: &[Name],
+        row: Option<&After>,
+        work: &Work,
+    ) -> Result<String, Error> {
         let mut out = String::new();
         let mut args = args.iter();
         let mut chars = format.chars().peekable();
@@ -110,6 +122,14 @@ impl Trigger {
                 out.push(ch);
             } else {
                 let name = args.next().ok_or_else(|| Error::new("42601", "too few parameters specified for RAISE"))?;
+                if let Some(record) = &name.schema {
+                    let row = row.ok_or_else(|| Error::unsupported("row fields in a statement trigger"))?;
+                    let at = field(table, record, name)?;
+                    let value = row.record(record)?.map_or(&Value::Null, |row| &row[at]);
+                    let text = table.columns[at].kind.print_in(value, work.context.style.get());
+                    out.push_str(text.as_deref().unwrap_or("<NULL>"));
+                    continue;
+                }
                 let value =
                     self.variable(table, event, name).ok_or_else(|| Error::unsupported("this RAISE argument"))?;
                 out.push_str(value);
@@ -126,20 +146,25 @@ impl Trigger {
             return Err(Error::unsupported("this trigger INSERT"));
         };
         for value in rows.iter_mut().flatten().flatten() {
-            let mut valid = true;
+            let mut valid = Ok(());
             value.each(&mut |part| {
-                if let Node::Column(source, name) = &part.node {
-                    valid &= source.is_none();
-                    if let Some(text) = self.variable(table, event, name) {
+                if valid.is_ok()
+                    && let Node::Column(source, name) = &part.node
+                {
+                    if let Some(record) = source {
+                        valid = if self.row && record.schema.is_none() {
+                            field(table, &record.text, name).map(|_| ())
+                        } else {
+                            Err(Error::unsupported("this trigger variable"))
+                        };
+                    } else if let Some(text) = self.variable(table, event, name) {
                         part.node = if name.text == "tg_nargs" { Node::Int(0) } else { Node::Text(text.to_string()) };
                     } else {
-                        valid = false;
+                        valid = Err(Error::unsupported("this trigger variable"));
                     }
                 }
             });
-            if !valid {
-                return Err(Error::unsupported("this statement trigger variable"));
-            }
+            valid?;
         }
         Ok(())
     }
@@ -169,18 +194,64 @@ pub fn read(row: &[Value]) -> Result<(Trigger, bool), Error> {
     Err(misfit("invalid trigger definition"))
 }
 
+fn field(table: &Table, record: &str, name: &Name) -> Result<usize, Error> {
+    if !matches!(record, "new" | "old") {
+        return Err(Error::unsupported("this trigger record"));
+    }
+    table
+        .column(&name.text)
+        .ok_or_else(|| Error::new("42703", format!("record \"{record}\" has no field \"{}\"", name.text)))
+}
+
+#[derive(Clone)]
+pub struct After {
+    table: Arc<Table>,
+    event: Event,
+    old: Option<Arc<Row>>,
+    new: Option<Arc<Row>>,
+}
+
+impl After {
+    fn record(&self, name: &str) -> Result<Option<&Row>, Error> {
+        match name {
+            "new" => Ok(self.new.as_deref()),
+            "old" => Ok(self.old.as_deref()),
+            _ => Err(Error::unsupported("this trigger record")),
+        }
+    }
+
+    fn sources(&self) -> [Source; 2] {
+        [("old", &self.old), ("new", &self.new)].map(|(name, row)| {
+            let mut record = source(&self.table, Some(&Name::new(name, 0)), 0);
+            for (i, field) in record.columns.iter_mut().enumerate() {
+                field.exp = Exp::value(row.as_ref().map_or(Value::Null, |row| copy_value(&row[i])));
+            }
+            record
+        })
+    }
+}
+
 pub struct Before {
+    uses_old: bool,
     insert: bool,
     update: bool,
     column: usize,
     value: Exp,
 }
 
-pub fn fire(all: &[Before], insert: bool, row: &mut Row, work: &Work) -> Result<(), Error> {
+pub fn fire(all: &[Before], old: Option<&Row>, row: &mut Row, work: &Work) -> Result<(), Error> {
     for trigger in all {
-        let applies = if insert { trigger.insert } else { trigger.update };
+        let applies = if old.is_none() { trigger.insert } else { trigger.update };
         if applies {
+            let width = row.len();
+            if trigger.uses_old {
+                match old {
+                    Some(old) => row.extend(copy_row(&old[..width])),
+                    None => row.resize_with(width * 2, || Value::Null),
+                }
+            }
             row[trigger.column] = trigger.value.eval(row, work)?;
+            row.truncate(width);
         }
     }
     Ok(())
@@ -226,7 +297,7 @@ impl Work<'_> {
             return Err(Error::new("42P17", format!("function {} must return type trigger", routine.name)));
         }
         let action = super::parse::trigger_body(&routine)?;
-        if trigger.row != matches!(action, Action::Assign(..)) {
+        if (trigger.row && trigger.before) != matches!(action, Action::Assign(..)) {
             return Err(Error::unsupported("this function for the trigger level"));
         }
         Ok(action)
@@ -248,22 +319,86 @@ impl Work<'_> {
             {
                 continue;
             }
-            self.limits.check()?;
-            match self.trigger_action(trigger)? {
-                Action::Nothing => {}
-                Action::Raise { exception, message, args } => {
-                    let message = trigger.message(table, event, &message, &args)?;
-                    if exception {
-                        return Err(Error::new("P0001", message));
-                    }
-                    self.notices.push(Error::new("00000", message));
+            self.fire_action(trigger, table, event, None)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue_row(&mut self, table: &Arc<Table>, old: Option<&Row>, new: Option<&Row>) -> Result<(), Error> {
+        if table.triggers.is_empty() {
+            return Ok(());
+        }
+        let event = if old.is_none() {
+            Event::Insert
+        } else if new.is_none() {
+            Event::Delete
+        } else {
+            Event::Update
+        };
+        if table.triggers.iter().any(|(t, on)| *on && t.row && !t.before && t.events.contains(&event)) {
+            let bytes = old.iter().chain(new.iter()).map(|r| super::select::bytes_of(r)).sum::<usize>()
+                + std::mem::size_of::<After>();
+            self.transaction.after_bytes += bytes;
+            self.makes(bytes)?;
+            let save = |row: &Row| Arc::new(copy_row(&row[..table.columns.len()]));
+            self.transaction.after_rows.push(After {
+                table: table.clone(),
+                event,
+                old: old.map(save),
+                new: new.map(save),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn fire_rows(&mut self, updated: &[String]) -> Result<(), Error> {
+        self.transaction.after_bytes = 0;
+        for row in std::mem::take(&mut self.transaction.after_rows) {
+            for (t, on) in &row.table.triggers {
+                if *on
+                    && t.row
+                    && !t.before
+                    && t.events.contains(&row.event)
+                    && (row.event != Event::Update || t.matches_update(updated))
+                {
+                    self.fire_action(t, &row.table, row.event, Some(&row))?;
                 }
-                Action::Insert(mut insert) => {
-                    trigger.values(table, event, &mut insert)?;
-                    self.trigger_insert(table, &insert)?;
-                }
-                Action::Assign(..) => unreachable!(),
             }
+        }
+        Ok(())
+    }
+
+    fn fire_action(
+        &mut self,
+        trigger: &Trigger,
+        table: &Table,
+        event: Event,
+        row: Option<&After>,
+    ) -> Result<(), Error> {
+        self.limits.check()?;
+        match self.trigger_action(trigger)? {
+            Action::Nothing => {}
+            Action::Raise { exception, message, args } => {
+                let message = trigger.message(table, event, &message, &args, row, self)?;
+                if exception {
+                    return Err(Error::new("P0001", message));
+                }
+                self.notices.push(Error::new("00000", message));
+            }
+            Action::Insert(mut insert, context) => {
+                trigger
+                    .values(table, event, &mut insert)
+                    .and_then(|()| {
+                        let sources = row.map(After::sources);
+                        self.trigger_insert(table, &insert, sources.as_slice().as_flattened())
+                    })
+                    .map_err(|mut error| {
+                        error.context = Some(context.into());
+                        error.at = None;
+                        error
+                    })?;
+            }
+            Action::Assign(..) => unreachable!(),
         }
         Ok(())
     }
@@ -271,7 +406,7 @@ impl Work<'_> {
     pub fn before(&mut self, table: &Table, updated: &[String]) -> Result<Vec<Before>, Error> {
         let mut all = Vec::new();
         for (trigger, enabled) in &table.triggers {
-            if !enabled || !trigger.row {
+            if !enabled || !trigger.row || !trigger.before {
                 continue;
             }
             let Action::Assign(name, expr) = self.trigger_action(trigger)? else { unreachable!() };
@@ -279,11 +414,17 @@ impl Work<'_> {
             if table.columns[column].generated.is_some() {
                 return Err(Error::unsupported("a trigger assignment to a generated column"));
             }
-            let sources = [source(table, Some(&Name::new("new", 0)), 0)];
+            let mut old = source(table, Some(&Name::new("old", 0)), table.columns.len());
+            // Keep an unqualified name bound to NEW, as in existing definitions.
+            for field in &mut old.columns {
+                field.is_merged = true;
+            }
+            let sources = [source(table, Some(&Name::new("new", 0)), 0), old];
             let mut binder = Binder::new(&sources, self, "a function body");
             let value = binder.expr(&expr)?;
             let value = binder.assign(value, &name.text, table.columns[column].kind, "expression")?;
             all.push(Before {
+                uses_old: value.has(&|e| matches!(e, Exp::Column(i) if *i >= table.columns.len())),
                 column,
                 value,
                 insert: trigger.events.contains(&Event::Insert),
@@ -319,7 +460,7 @@ impl Work<'_> {
             let mut binder = Binder::new(&sources, self, "generation expression");
             let value = binder.expr(expr)?;
             let value = binder.assign(value, &definition.name.text, definition.kind, "expression")?;
-            all.push(Before { column, value, insert: true, update: true });
+            all.push(Before { uses_old: false, column, value, insert: true, update: true });
         }
         Ok(all)
     }
@@ -368,7 +509,7 @@ impl Work<'_> {
         };
         if add.is_some() || enabled == Some(true) {
             for (trigger, on) in triggers {
-                if *on && !trigger.row && trigger.name.text == name.text {
+                if *on && (!trigger.row || !trigger.before) && trigger.name.text == name.text {
                     self.trigger_action(trigger)?;
                 }
             }
@@ -381,7 +522,7 @@ impl Work<'_> {
     pub fn check_trigger_users(&mut self, name: &Name) -> Result<(), Error> {
         self.guard_objects()?;
         for (_, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
-            if matches!(text_at(&row, 0), "before-row" | "statement-trigger" | "column-trigger")
+            if matches!(text_at(&row, 0), "after-row" | "before-row" | "statement-trigger" | "column-trigger")
                 && read(&row)?.0.function.text == name.text
             {
                 return Err(Error::new(

@@ -613,7 +613,13 @@ pub struct Changed {
 }
 
 impl Work<'_> {
-    pub fn changed(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) {
+    pub fn changed(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) -> Result<(), Error> {
+        self.queue_row(table, old, new)?;
+        self.note_change(table, id, old, new);
+        Ok(())
+    }
+
+    fn note_change(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) {
         if table.temporary() {
             if !table.foreign.is_empty()
                 || old.is_some() && self.known.temporary.references(&table.name).next().is_some()

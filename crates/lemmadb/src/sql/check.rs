@@ -212,6 +212,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             && !matches!(
                 text_at(row, 0),
                 "table"
+                    | "after-row"
                     | "before-row"
                     | "statement-trigger"
                     | "column-trigger"
@@ -298,7 +299,8 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
     if triggers.iter().any(|(_, row)| {
         !matches!(
             text_at(row, 0),
-            "before-row"
+            "after-row"
+                | "before-row"
                 | "statement-trigger"
                 | "column-trigger"
                 | "domain-column"
