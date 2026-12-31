@@ -106,17 +106,30 @@ pub fn sha(bits: usize, bytes: &[u8]) -> Vec<u8> {
 /// The hash that PostgreSQL has for a text, which is the public one called lookup3. Programs make the number of a lock
 /// from a name with it.
 pub fn hash(bytes: &[u8]) -> i32 {
-    let mut state = [0x9e3779b9_u32.wrapping_add(bytes.len() as u32).wrapping_add(3_923_095); 3];
-    let (blocks, rest) = bytes.as_chunks::<12>();
-    for block in blocks {
-        for (at, byte) in block.iter().enumerate() {
-            state[at / 4] = state[at / 4].wrapping_add(u32::from(*byte) << (8 * (at % 4)));
-        }
+    seeded_hash(bytes, 0) as i32
+}
+
+/// The extended lookup3 hash used by PostgreSQL's hash operator classes.
+pub(super) fn seeded_hash(bytes: &[u8], seed: u64) -> u64 {
+    fn mix(state: &mut [u32; 3]) {
         for (at, turns) in [(0, 4), (1, 6), (2, 8), (0, 16), (1, 19), (2, 4)] {
             let (next, last) = ((at + 1) % 3, (at + 2) % 3);
             state[at] = state[at].wrapping_sub(state[last]) ^ state[last].rotate_left(turns);
             state[last] = state[last].wrapping_add(state[next]);
         }
+    }
+    let mut state = [0x9e3779b9_u32.wrapping_add(bytes.len() as u32).wrapping_add(3_923_095); 3];
+    if seed != 0 {
+        state[0] = state[0].wrapping_add((seed >> 32) as u32);
+        state[1] = state[1].wrapping_add(seed as u32);
+        mix(&mut state);
+    }
+    let (blocks, rest) = bytes.as_chunks::<12>();
+    for block in blocks {
+        for (at, byte) in block.iter().enumerate() {
+            state[at / 4] = state[at / 4].wrapping_add(u32::from(*byte) << (8 * (at % 4)));
+        }
+        mix(&mut state);
     }
     for (at, byte) in rest.iter().enumerate() {
         // The first byte of the last word stays free.
@@ -126,5 +139,5 @@ pub fn hash(bytes: &[u8]) -> i32 {
         let last = (at + 2) % 3;
         state[at] = (state[at] ^ state[last]).wrapping_sub(state[last].rotate_left(turns));
     }
-    state[2] as i32
+    (u64::from(state[1]) << 32) | u64::from(state[2])
 }

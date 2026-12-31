@@ -460,11 +460,24 @@ impl Display for Statement {
     }
 }
 
+impl Display for PartitionBy {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        out.write_str(match self {
+            Self::List => "LIST",
+            Self::Hash => "HASH",
+            Self::Range => "RANGE",
+        })
+    }
+}
+
 impl Display for Bounds {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         match &self.values {
             PartitionValues::Range(low, high) => write!(out, "FOR VALUES FROM ({low}) TO ({high})"),
             PartitionValues::List(values) => write!(out, "FOR VALUES IN ({})", list(values)),
+            PartitionValues::Hash { modulus, remainder } => {
+                write!(out, "FOR VALUES WITH (modulus {modulus}, remainder {remainder})")
+            }
             PartitionValues::Default => out.write_str("DEFAULT"),
         }
     }
@@ -476,7 +489,6 @@ impl Display for CreateTable {
         parts.extend(self.constraints(false));
         write!(out, "CREATE TABLE {}{} ({})", when(self.if_not_exists, "IF NOT EXISTS "), self.name, list(&parts))?;
         if let Some((by, key)) = &self.partition {
-            let by = if *by == PartitionBy::List { "LIST" } else { "RANGE" };
             write!(out, " PARTITION BY {by} ({key})")?;
         }
         Ok(())

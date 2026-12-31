@@ -1,0 +1,296 @@
+CREATE TABLE buckets(k int, v text PRIMARY KEY) PARTITION BY HASH (k);
+ERROR:  0A000: PRIMARY KEY constraint on partitioned table must include all partitioning columns
+DETAIL:  PRIMARY KEY constraint on table "buckets" lacks column "k" which is part of the partition key.
+CREATE TABLE buckets(k int, v text, UNIQUE(k,v)) PARTITION BY HASH (k);
+CREATE TABLE fallback PARTITION OF buckets DEFAULT;
+ERROR:  42P16: a hash-partitioned table may not have a default partition
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES IN (1);
+ERROR:  42P16: invalid bound specification for a hash partition
+LINE 1: CREATE TABLE wrong PARTITION OF buckets FOR VALUES IN (1);
+                                                           ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 0, remainder 0);
+ERROR:  42P16: modulus for hash partition must be an integer value greater than zero
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus -2, remainder 0);
+ERROR:  42601: syntax error at or near "-"
+LINE 1: ...ong PARTITION OF buckets FOR VALUES WITH (modulus -2, remain...
+                                                             ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 2, remainder -1);
+ERROR:  42601: syntax error at or near "-"
+LINE 1: ...TITION OF buckets FOR VALUES WITH (modulus 2, remainder -1);
+                                                                   ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 2, remainder 2);
+ERROR:  42P16: remainder for hash partition must be less than modulus
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 2);
+ERROR:  42601: remainder for hash partition must be specified
+LINE 1: ...REATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modu...
+                                                             ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (remainder 1);
+ERROR:  42601: modulus for hash partition must be specified
+LINE 1: ...REATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (rema...
+                                                             ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 3, modulus 2, remainder 0);
+ERROR:  42710: modulus for hash partition provided more than once
+LINE 1: ... PARTITION OF buckets FOR VALUES WITH (modulus 3, modulus 2,...
+                                                             ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 3, remainder 2, remainder 0);
+ERROR:  42710: remainder for hash partition provided more than once
+LINE 1: ... buckets FOR VALUES WITH (modulus 3, remainder 2, remainder ...
+                                                             ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (other 2, remainder 0);
+ERROR:  42601: unrecognized hash partition bound specification "other"
+LINE 1: ...TABLE wrong PARTITION OF buckets FOR VALUES WITH (other 2, r...
+                                                             ^
+CREATE TABLE b0 PARTITION OF buckets FOR VALUES WITH (modulus 2, remainder 0);
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 3, remainder 1);
+ERROR:  42P17: every hash partition modulus must be a factor of the next larger modulus
+DETAIL:  The new modulus 3 is not divisible by 2, the modulus of existing partition "b0".
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 4, remainder 2);
+ERROR:  42P17: partition "wrong" would overlap partition "b0"
+LINE 1: ...REATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modu...
+                                                             ^
+CREATE TABLE b1 PARTITION OF buckets FOR VALUES WITH (remainder 1, modulus 4);
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 2, remainder 1);
+ERROR:  42P17: partition "wrong" would overlap partition "b1"
+LINE 1: ...REATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modu...
+                                                             ^
+CREATE TABLE wrong PARTITION OF buckets FOR VALUES WITH (modulus 6, remainder 3);
+ERROR:  42P17: every hash partition modulus must be a factor of the next larger modulus
+DETAIL:  The new modulus 6 is not divisible by 4, the modulus of existing partition "b1".
+INSERT INTO buckets SELECT i, 'batch' FROM generate_series(-10,10) i;
+ERROR:  23514: no partition of relation "buckets" found for row
+DETAIL:  Partition key of the failing row contains (k) = (-10).
+SCHEMA NAME:  public
+TABLE NAME:  buckets
+CREATE TABLE b3 PARTITION OF buckets FOR VALUES WITH (modulus 4, remainder 3);
+INSERT INTO buckets SELECT i, 'batch' FROM generate_series(-10,10) i;
+INSERT INTO buckets VALUES(NULL,'missing');
+SELECT * FROM b0 ORDER BY k;
+ k  |    v    
+----+---------
+ -7 | batch
+ -6 | batch
+ -4 | batch
+ -3 | batch
+ -2 | batch
+  0 | batch
+  1 | batch
+  2 | batch
+    | missing
+(9 rows)
+
+SELECT * FROM b1 ORDER BY k;
+ k  |   v   
+----+-------
+ -8 | batch
+ -1 | batch
+  3 | batch
+  5 | batch
+  8 | batch
+  9 | batch
+(6 rows)
+
+SELECT * FROM b3 ORDER BY k;
+  k  |   v   
+-----+-------
+ -10 | batch
+  -9 | batch
+  -5 | batch
+   4 | batch
+   6 | batch
+   7 | batch
+  10 | batch
+(7 rows)
+
+INSERT INTO b3 VALUES(NULL,'bad');
+ERROR:  23514: new row for relation "b3" violates partition constraint
+DETAIL:  Failing row contains (null, bad).
+SCHEMA NAME:  public
+TABLE NAME:  b3
+INSERT INTO buckets VALUES(1,'batch');
+ERROR:  23505: duplicate key value violates unique constraint "b0_k_v_key"
+DETAIL:  Key (k, v)=(1, batch) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  b0
+CONSTRAINT NAME:  b0_k_v_key
+SELECT partstrat,partattrs,partclass,partcollation,partdefid,pg_get_partkeydef(partrelid) FROM pg_partitioned_table WHERE partrelid='buckets'::regclass;
+ partstrat | partattrs | partclass | partcollation | partdefid | pg_get_partkeydef 
+-----------+-----------+-----------+---------------+-----------+-------------------
+ h         | 1         | 10020     | 0             |         0 | HASH (k)
+(1 row)
+
+SELECT relname,pg_partition_root(oid::regclass)::text,pg_get_expr(relpartbound,oid) FROM pg_class WHERE relname IN ('b0','b1','b3') ORDER BY relname;
+ relname | pg_partition_root |               pg_get_expr                
+---------+-------------------+------------------------------------------
+ b0      | buckets           | FOR VALUES WITH (modulus 2, remainder 0)
+ b1      | buckets           | FOR VALUES WITH (modulus 4, remainder 1)
+ b3      | buckets           | FOR VALUES WITH (modulus 4, remainder 3)
+(3 rows)
+
+UPDATE buckets SET k=4 WHERE k=1;
+ERROR:  23505: duplicate key value violates unique constraint "b3_k_v_key"
+DETAIL:  Key (k, v)=(4, batch) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  b3
+CONSTRAINT NAME:  b3_k_v_key
+SELECT * FROM b3 ORDER BY k;
+  k  |   v   
+-----+-------
+ -10 | batch
+  -9 | batch
+  -5 | batch
+   4 | batch
+   6 | batch
+   7 | batch
+  10 | batch
+(7 rows)
+
+INSERT INTO buckets VALUES(4,'batch') ON CONFLICT(k,v) DO NOTHING;
+COPY buckets FROM STDIN;
+SELECT * FROM buckets WHERE v='extra' ORDER BY k;
+ k  |   v   
+----+-------
+  3 | extra
+ 10 | extra
+(2 rows)
+
+ALTER TABLE buckets DETACH PARTITION b1;
+ALTER TABLE buckets ATTACH PARTITION b1 DEFAULT;
+ERROR:  42P16: a hash-partitioned table may not have a default partition
+ALTER TABLE buckets ATTACH PARTITION b1 FOR VALUES WITH (modulus 8,remainder 1);
+ERROR:  23514: partition constraint of relation "b1" is violated by some row
+SCHEMA NAME:  public
+TABLE NAME:  b1
+ALTER TABLE buckets ATTACH PARTITION b1 FOR VALUES WITH (modulus 4,remainder 1);
+SELECT * FROM b1 ORDER BY k;
+ k  |   v   
+----+-------
+ -8 | batch
+ -1 | batch
+  3 | batch
+  3 | extra
+  5 | batch
+  8 | batch
+  9 | batch
+(7 rows)
+
+DROP TABLE buckets;
+CREATE TABLE tags(k text) PARTITION BY HASH(k);
+CREATE TABLE t0 PARTITION OF tags FOR VALUES WITH (modulus 3,remainder 0);
+CREATE TABLE t1 PARTITION OF tags FOR VALUES WITH (modulus 3,remainder 1);
+CREATE TABLE t2 PARTITION OF tags FOR VALUES WITH (modulus 3,remainder 2);
+INSERT INTO tags VALUES(''),('a'),('short'),('é'),('abcde123456'),('abcdefghijkl'),('abcdefghijklm'),('abcdefghijklmnopqrstuvwx'),(NULL);
+SELECT * FROM t0 ORDER BY k;
+      k      
+-------------
+ abcde123456
+ short
+ 
+(3 rows)
+
+SELECT * FROM t1 ORDER BY k;
+            k             
+--------------------------
+ abcdefghijkl
+ abcdefghijklm
+ abcdefghijklmnopqrstuvwx
+ é
+(4 rows)
+
+SELECT * FROM t2 ORDER BY k;
+ k 
+---
+ 
+ a
+(2 rows)
+
+SELECT partstrat,partclass,partcollation FROM pg_partitioned_table WHERE partrelid='tags'::regclass;
+ partstrat | partclass | partcollation 
+-----------+-----------+---------------
+ h         | 10037     | 100
+(1 row)
+
+DROP TABLE tags;
+CREATE TABLE ids(k bigint) PARTITION BY HASH(k);
+CREATE TABLE i0 PARTITION OF ids FOR VALUES WITH (modulus 2,remainder 0);
+CREATE TABLE i1 PARTITION OF ids FOR VALUES WITH (modulus 2,remainder 1);
+INSERT INTO ids VALUES(-9223372036854775808),(-4294967297),(-2),(0),(2),(4294967298),(9223372036854775807);
+SELECT * FROM i0 ORDER BY k;
+          k          
+---------------------
+         -4294967297
+                  -2
+                   0
+                   2
+ 9223372036854775807
+(5 rows)
+
+SELECT * FROM i1 ORDER BY k;
+          k           
+----------------------
+ -9223372036854775808
+           4294967298
+(2 rows)
+
+DROP TABLE ids;
+CREATE TABLE flags(k bool) PARTITION BY HASH(k);
+CREATE TABLE f0 PARTITION OF flags FOR VALUES WITH (modulus 3,remainder 0);
+CREATE TABLE f1 PARTITION OF flags FOR VALUES WITH (modulus 3,remainder 1);
+CREATE TABLE f2 PARTITION OF flags FOR VALUES WITH (modulus 3,remainder 2);
+INSERT INTO flags VALUES(true),(false),(NULL);
+SELECT * FROM f0 ORDER BY k;
+ k 
+---
+ 
+(1 row)
+
+SELECT * FROM f1 ORDER BY k;
+ k 
+---
+(0 rows)
+
+SELECT * FROM f2 ORDER BY k;
+ k 
+---
+ f
+ t
+(2 rows)
+
+DROP TABLE flags;
+CREATE TABLE probes(k smallint) PARTITION BY HASH (k);
+CREATE TABLE h1 PARTITION OF probes FOR VALUES WITH (modulus 8,remainder 1);
+CREATE TABLE invalid PARTITION OF probes FOR VALUES WITH (modulus 3,remainder 1);
+ERROR:  42P17: every hash partition modulus must be a factor of the next larger modulus
+DETAIL:  The new modulus 3 is not a factor of 8, the modulus of existing partition "h1".
+CREATE TABLE invalid PARTITION OF probes FOR VALUES WITH (modulus 2147483648,remainder 1);
+ERROR:  42601: syntax error at or near "2147483648"
+LINE 1: ...alid PARTITION OF probes FOR VALUES WITH (modulus 2147483648...
+                                                             ^
+CREATE TABLE invalid PARTITION OF probes FOR VALUES WITH (modulus 3,remainder 2147483648);
+ERROR:  42601: syntax error at or near "2147483648"
+LINE 1: ...ON OF probes FOR VALUES WITH (modulus 3,remainder 2147483648...
+                                                             ^
+CREATE TABLE invalid PARTITION OF probes FOR VALUES WITH (modulus 8,remainder 1);
+ERROR:  42P17: partition "invalid" would overlap partition "h1"
+LINE 1: ...EATE TABLE invalid PARTITION OF probes FOR VALUES WITH (modu...
+                                                             ^
+CREATE TABLE h0 PARTITION OF probes FOR VALUES WITH (modulus 2,remainder 0);
+INSERT INTO probes VALUES(0),(-1);
+ERROR:  23514: no partition of relation "probes" found for row
+DETAIL:  Partition key of the failing row contains (k) = (-1).
+SCHEMA NAME:  public
+TABLE NAME:  probes
+INSERT INTO probes VALUES(0),(-2),(1);
+SELECT * FROM h0 ORDER BY k;
+ k  
+----
+ -2
+  0
+  1
+(3 rows)
+
+SELECT * FROM h1;
+ k 
+---
+(0 rows)
+
+DROP TABLE probes;

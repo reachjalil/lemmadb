@@ -1801,6 +1801,46 @@ impl Parser<'_> {
             return Ok(Bounds { parent, at, values: PartitionValues::Default, low_at: at, high_at: at });
         }
         let keyword = self.word(2).at;
+        if self.eat("for values with") {
+            let mut modulus = None;
+            let mut remainder = None;
+            self.tuple(|p| {
+                let name = p.name()?;
+                let token = p.word(0);
+                let Ok(crate::Value::Int(value)) = Type::Int4.parse(&token.text) else { return Err(p.unexpected()) };
+                if token.kind != Kind::Number || value < 0 {
+                    return Err(p.unexpected());
+                }
+                p.next += 1;
+                let slot = match name.text.as_str() {
+                    "modulus" => &mut modulus,
+                    "remainder" => &mut remainder,
+                    other => {
+                        return stop(
+                            Error::new(
+                                "42601",
+                                format!(r#"unrecognized hash partition bound specification "{other}""#),
+                            )
+                            .at(name.at),
+                        );
+                    }
+                };
+                if slot.replace(value as u32).is_some() {
+                    return stop(
+                        Error::new("42710", format!("{} for hash partition provided more than once", name.text))
+                            .at(name.at),
+                    );
+                }
+                Ok(())
+            })?;
+            let missing =
+                |what| Error::new("42601", format!("{what} for hash partition must be specified")).at(keyword);
+            let values = PartitionValues::Hash {
+                modulus: modulus.ok_or_else(|| missing("modulus"))?,
+                remainder: remainder.ok_or_else(|| missing("remainder"))?,
+            };
+            return Ok(Bounds { parent, at: keyword, values, low_at: at, high_at: at });
+        }
         if self.eat("for values in") {
             let entries = self.tuple(|p| {
                 let at = p.at();
@@ -1862,8 +1902,12 @@ impl Parser<'_> {
         if !self.eat("( )") {
             self.tuple(|parser| parser.column_or_constraint(&mut table))?;
         }
-        if self.eat("partition by range (|partition by list (") {
-            let by = if self.words[self.next - 2].text == "list" { PartitionBy::List } else { PartitionBy::Range };
+        if self.eat("partition by range (|partition by list (|partition by hash (") {
+            let by = match self.words[self.next - 2].text.as_ref() {
+                "list" => PartitionBy::List,
+                "hash" => PartitionBy::Hash,
+                _ => PartitionBy::Range,
+            };
             if self.is_sign(1, "(") {
                 return self.refuse("partition key expressions");
             }

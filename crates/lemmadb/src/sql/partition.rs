@@ -10,9 +10,11 @@ use super::schema::bare;
 use crate::{Answer, Error, Type, Value};
 use std::sync::Arc;
 
-/// PostgreSQL numbers leaves by their smallest non-null key, then NULL, then DEFAULT.
+/// PostgreSQL orders hash leaves by modulus and remainder. List leaves start with
+/// the smallest non-null key, followed by NULL and DEFAULT.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum First<'a> {
+    Hash(u32, u32),
     Integer(i64),
     Text(&'a str),
     Flag(bool),
@@ -23,6 +25,7 @@ pub(super) enum First<'a> {
 impl Bounds {
     pub(super) fn first(&self) -> First<'_> {
         match &self.values {
+            PartitionValues::Hash { modulus, remainder } => First::Hash(*modulus, *remainder),
             PartitionValues::Range(low, _) => First::Integer(*low),
             PartitionValues::Default => First::Default,
             PartitionValues::List(values) => values
@@ -38,12 +41,25 @@ impl Bounds {
         }
     }
 
-    pub(super) fn is_list(&self) -> bool {
-        !matches!(self.values, PartitionValues::Range(..))
+    fn strategy(&self) -> PartitionBy {
+        match self.values {
+            PartitionValues::Range(..) => PartitionBy::Range,
+            PartitionValues::Hash { .. } => PartitionBy::Hash,
+            PartitionValues::List(..) | PartitionValues::Default => PartitionBy::List,
+        }
+    }
+
+    pub(super) fn label(&self) -> &'static str {
+        match self.strategy() {
+            PartitionBy::Range => "range-child",
+            PartitionBy::List => "list-child",
+            PartitionBy::Hash => "hash-child",
+        }
     }
 
     pub(super) fn valid(&self, kind: Type) -> bool {
         match &self.values {
+            PartitionValues::Hash { modulus, remainder } => remainder < modulus,
             PartitionValues::Range(low, high) => low < high,
             PartitionValues::List(values) => {
                 !values.is_empty()
@@ -100,7 +116,7 @@ impl Bounds {
                     .collect::<Vec<_>>();
                 format!("FOR VALUES IN ({})", entries.join(", "))
             }
-            PartitionValues::Default => "DEFAULT".to_string(),
+            PartitionValues::Hash { .. } | PartitionValues::Default => self.to_string(),
         }
     }
 
@@ -114,6 +130,9 @@ impl Bounds {
                 (Node::Bool(b), Value::Flag(v)) => b == v,
                 _ => false,
             }),
+            PartitionValues::Hash { modulus, remainder } => {
+                partition_hash(value) % u64::from(*modulus) == u64::from(*remainder)
+            }
             PartitionValues::Default => false,
         }
     }
@@ -127,8 +146,34 @@ impl Bounds {
     }
 }
 
+/// One partition key. A NULL contributes nothing to the row hash. For all other
+/// values PostgreSQL combines the extended hash with an initial row hash of zero.
+fn partition_hash(value: &Value) -> u64 {
+    const SEED: u64 = 0x7a5b22367996dcfd;
+    let hash = match value {
+        Value::Null => return 0,
+        Value::Text(bytes) => super::sums::seeded_hash(bytes, SEED),
+        Value::Flag(flag) => super::sums::seeded_hash(&u32::from(*flag).to_le_bytes(), SEED),
+        Value::Int(n) => {
+            // Fold the upper word so equal smallint, integer and bigint values hash alike.
+            let high = (*n >> 32) as u32;
+            let folded = (*n as u32) ^ if *n < 0 { !high } else { high };
+            super::sums::seeded_hash(&folded.to_le_bytes(), SEED)
+        }
+    };
+    hash.wrapping_add(0x49a0f4dd15e5a8e3)
+}
+
 fn explicit<'a>(children: &'a [Arc<Table>], value: &Value) -> Option<&'a Arc<Table>> {
-    children.iter().find(|child| child.bound.as_ref().is_some_and(|(_, b)| b.accepts(value)))
+    let mut hash = None;
+    children.iter().find(|child| {
+        child.bound.as_ref().is_some_and(|(_, b)| match b.values {
+            PartitionValues::Hash { modulus, remainder } => {
+                *hash.get_or_insert_with(|| partition_hash(value)) % u64::from(modulus) == u64::from(remainder)
+            }
+            _ => b.accepts(value),
+        })
+    })
 }
 
 pub(super) fn destination<'a>(children: &'a [Arc<Table>], value: &Value) -> Option<&'a Arc<Table>> {
@@ -187,7 +232,7 @@ impl Table {
                 return Err(Error::unsupported("noninteger partition keys"));
             }
             if !matches!(kind, Type::Text | Type::Varchar(_) | Type::Bool) {
-                return Err(Error::unsupported("this list partition key type"));
+                return Err(Error::unsupported("this partition key type"));
             }
         }
         self.partition_by = *by;
@@ -336,12 +381,12 @@ impl Work<'_> {
         let Some(at) = table.partition_key else { return Ok(table) };
         let listing = self.kept().list(self.turn.view(), self.transaction.xid);
         let mut children = listing.partitions(&table.name)?;
-        if table.partition_by == PartitionBy::List {
+        if table.partition_by != PartitionBy::Range {
             order_partitions(&mut children);
         }
         for child in &children {
             if child.bound.as_ref().map(|pair| pair.0) != Some(at)
-                || child.bound.as_ref().is_some_and(|(_, b)| b.is_list() != (table.partition_by == PartitionBy::List))
+                || child.bound.as_ref().is_some_and(|(_, b)| b.strategy() != table.partition_by)
                 || child.columns != table.columns
                 || child.checks != table.checks
                 || child.foreign != table.foreign
@@ -423,16 +468,20 @@ impl Work<'_> {
         let mut bounds = bounds.clone();
         bounds.parent = Name::new(&parent.name, 0);
         let kind = parent.columns[at].kind;
-        if bounds.is_list() != (parent.partition_by == PartitionBy::List) {
+        if bounds.strategy() != parent.partition_by {
             if bounds.values == PartitionValues::Default {
+                if parent.partition_by == PartitionBy::Hash {
+                    return Err(Error::new("42P16", "a hash-partitioned table may not have a default partition"));
+                }
                 return Err(Error::unsupported("a default range partition"));
             }
-            let by = if bounds.is_list() { "range" } else { "list" };
+            let by = parent.partition_by.to_string().to_lowercase();
             return Err(Error::new("42P16", format!("invalid bound specification for a {by} partition")).at(bounds.at));
         }
         bounds.normalize(kind)?;
         let leaf = bare(&name.text);
         match &bounds.values {
+            PartitionValues::Hash { modulus, remainder } => check_hash(&parent, leaf, bounds.at, *modulus, *remainder)?,
             PartitionValues::Range(low, high) => check_range(&parent, kind, leaf, &bounds, *low, *high)?,
             PartitionValues::List(values) => {
                 for item in values {
@@ -640,6 +689,39 @@ fn check_range(parent: &Table, kind: Type, name: &str, bounds: &Bounds, low: i64
     });
     if let Some((first, child)) = overlaps.min_by_key(|(first, _)| *first) {
         return Err(overlap(name, child, if low < first { bounds.high_at } else { bounds.low_at }));
+    }
+    Ok(())
+}
+
+fn check_hash(parent: &Table, name: &str, at: usize, modulus: u32, remainder: u32) -> Result<(), Error> {
+    if modulus == 0 {
+        return Err(Error::new("42P16", "modulus for hash partition must be an integer value greater than zero"));
+    }
+    if remainder >= modulus {
+        return Err(Error::new("42P16", "remainder for hash partition must be less than modulus"));
+    }
+    // Moduli form a divisibility chain. Check the nearest smaller and larger
+    // entries before testing overlap, without allocating a slot for every bucket.
+    let partitions = parent.children.iter().filter_map(|child| {
+        let (_, bounds) = child.bound.as_ref()?;
+        let PartitionValues::Hash { modulus, remainder } = bounds.values else { return None };
+        Some((modulus, remainder, child))
+    });
+    let smaller = partitions.clone().rfind(|(m, _, _)| *m <= modulus);
+    let larger = partitions.clone().find(|(m, _, _)| *m > modulus);
+    for (other, _, child) in [smaller, larger].into_iter().flatten() {
+        if !other.max(modulus).is_multiple_of(other.min(modulus)) {
+            let msg = "every hash partition modulus must be a factor of the next larger modulus";
+            let rule = if other < modulus { "divisible by" } else { "a factor of" };
+            return Err(Error::new("42P17", msg).detail(format!(
+                r#"The new modulus {modulus} is not {rule} {other}, the modulus of existing partition "{}"."#,
+                bare(&child.name)
+            )));
+        }
+    }
+    let conflicts = partitions.filter(|(m, r, _)| remainder % modulus.min(*m) == *r % modulus.min(*m));
+    if let Some((_, _, child)) = conflicts.min_by_key(|(_, r, _)| *r) {
+        return Err(overlap(name, child, at));
     }
     Ok(())
 }

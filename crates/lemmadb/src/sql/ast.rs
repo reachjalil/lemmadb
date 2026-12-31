@@ -367,11 +367,13 @@ pub enum PartitionBy {
     #[default]
     Range,
     List,
+    Hash,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PartitionValues {
     Range(i64, i64),
+    Hash { modulus: u32, remainder: u32 },
     List(Vec<Expr>),
     Default,
 }

@@ -4840,3 +4840,26 @@ fn unsupported_composite_dependencies_fail_before_publication() {
     let copy = reopened(&db);
     assert_eq!(rows(&mut copy.connect(), "SELECT to_regtype('pair') IS NULL"), "t");
 }
+
+#[test]
+fn hash_partitions_preserve_mixed_moduli_and_check_membership_after_restart() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE SCHEMA bins; CREATE TABLE bins.items(k integer PRIMARY KEY) PARTITION BY HASH(k)");
+    run(&mut a, "CREATE TABLE bins.low PARTITION OF bins.items FOR VALUES WITH(modulus 2,remainder 0)");
+    run(&mut a, "CREATE TABLE bins.high PARTITION OF bins.items FOR VALUES WITH(modulus 4,remainder 3)");
+    run(&mut a, "INSERT INTO bins.items VALUES (1),(-10)");
+    run(&mut a, "VACUUM");
+    let again = reopened(&db);
+    let mut a = again.connect();
+    assert_eq!(rows(&mut a, "SELECT k FROM bins.low"), "1");
+    assert_eq!(rows(&mut a, "SELECT k FROM bins.high"), "-10");
+    assert!(error(&mut a, "INSERT INTO bins.low VALUES (4)").starts_with("23514 "));
+    assert!(error(&mut a, "INSERT INTO bins.items VALUES (3)").starts_with("23514 "));
+    assert!(error(&mut a, "INSERT INTO bins.items VALUES (1)").starts_with("23505 "));
+    run(&mut a, "CREATE TABLE bins.mid PARTITION OF bins.items FOR VALUES WITH(remainder 1,modulus 4)");
+    run(&mut a, "INSERT INTO bins.items VALUES (3)");
+    assert_eq!(rows(&mut a, "SELECT k FROM bins.mid"), "3");
+    run(&mut a, "UPDATE bins.items SET k=4 WHERE k=1");
+    assert_eq!(rows(&mut a, "SELECT k FROM bins.high ORDER BY k"), "-10\n4");
+}
