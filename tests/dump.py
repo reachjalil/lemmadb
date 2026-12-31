@@ -176,6 +176,18 @@ def stored_expressions(program, args):
             CREATE INDEX current_label ON depot.assigned(label) WHERE label IS NOT NULL;
             CREATE VIEW depot.contents AS SELECT label FROM depot.assigned;
             CREATE SEQUENCE depot.ticket START 84;
+            CREATE SCHEMA incoming;
+            CREATE TYPE incoming.state AS ENUM ('new','closed');
+            ALTER TYPE incoming.state ADD VALUE 'sent' BEFORE 'closed';
+            CREATE DOMAIN incoming.units AS int CHECK (VALUE > 0);
+            CREATE TABLE incoming.routes(id int, label text, n incoming.units);
+            CREATE UNIQUE INDEX route_label ON incoming.routes(id, lower(label)) INCLUDE(n);
+            INSERT INTO incoming.routes VALUES(4,'north',5);
+            CREATE TABLE route_changes(op text, origin text);
+            CREATE FUNCTION log_route() RETURNS trigger LANGUAGE plpgsql AS
+              $$ BEGIN INSERT INTO route_changes VALUES(TG_OP, TG_TABLE_SCHEMA); RETURN NULL; END $$;
+            CREATE TRIGGER route_update AFTER UPDATE ON incoming.routes FOR EACH STATEMENT EXECUTE FUNCTION log_route();
+            ALTER SCHEMA incoming RENAME TO dispatch;
             CREATE SCHEMA stock;
             CREATE TABLE depot.saved(id serial PRIMARY KEY);
             CREATE TABLE stock.saved(id serial PRIMARY KEY);
@@ -219,6 +231,13 @@ def stored_expressions(program, args):
         for target in (copy, pg):
             load(psql, target, sql)
             query = """
+                SELECT enum_range(NULL::dispatch.state)::text;
+                SELECT domain_schema,domain_name FROM information_schema.columns
+                  WHERE table_schema='dispatch' AND column_name='n';
+                INSERT INTO dispatch.routes VALUES(4,'NORTH',7) ON CONFLICT(id,lower(label)) DO NOTHING;
+                UPDATE dispatch.routes SET n=n+1;
+                SELECT id,label,n FROM dispatch.routes;
+                SELECT op,origin FROM route_changes;
                 SELECT has_schema_privilege('editors','depot','USAGE');
                 SELECT nspowner::regrole FROM pg_namespace WHERE nspname='bins';
                 SELECT has_schema_privilege('uploader','bins','CREATE'),has_schema_privilege('uploader','bins','USAGE');
@@ -276,6 +295,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
+                "{new,sent,closed}", "dispatch|units", "4|north|6", "UPDATE|dispatch",
                 "t", "editors", "t|t", "uploader", "new", "New", "t|t", "packages", "packed", "parcel", "started", "checking", "done",
                 "pallet", "84", "3|2", "11", "editors", "editors", "editors", "editors", "1",
                 "3", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
