@@ -6,6 +6,15 @@ use super::parse::{AND, BARE, CAST, COLLATE, COMPARE, IS, MATCH, NOT, OR, OTHER,
 use super::types::{Math, Type};
 use std::fmt::{Display, Formatter, Result};
 
+impl Display for TypeMove {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        match self {
+            Self::Rename(name) => write!(out, "RENAME TO {name}"),
+            Self::SetSchema(schema) => write!(out, "SET SCHEMA {schema}"),
+        }
+    }
+}
+
 fn list<T: Display>(parts: &[T]) -> String {
     parts.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
 }
@@ -267,15 +276,28 @@ impl Display for Statement {
                     if let Some(default) = &domain.default {
                         write!(out, " DEFAULT {default}")?;
                     }
-                    if domain.required {
+                    if let Some(label) = &domain.required {
+                        if label.text != super::define::free_name(&name.text, "", "not_null", |_| false) {
+                            write!(out, " CONSTRAINT {label}")?;
+                        }
                         out.write_str(" NOT NULL")?;
                     }
-                    for test in &domain.checks {
+                    // A rename leaves existing constraint names in place.
+                    let explicit = domain
+                        .checks
+                        .iter()
+                        .enumerate()
+                        .any(|(i, (label, _))| label.text != super::domains::check_name(&name.text, i));
+                    for (label, test) in &domain.checks {
+                        if explicit {
+                            write!(out, " CONSTRAINT {label}")?;
+                        }
                         write!(out, " CHECK ({test})")?;
                     }
                     Ok(())
                 }
                 super::domains::Change::Add(test) => write!(out, "ALTER DOMAIN {name} ADD CHECK ({test})"),
+                super::domains::Change::Move(change) => write!(out, "ALTER DOMAIN {name} {change}"),
                 super::domains::Change::Drop => write!(out, "DROP DOMAIN {name}"),
             },
             Statement::Enum(name, action) => match action {
@@ -293,6 +315,7 @@ impl Display for Statement {
                 EnumAction::Rename(old, new) => {
                     write!(out, "ALTER TYPE {name} RENAME VALUE {} TO {}", literal(old), literal(new))
                 }
+                EnumAction::Move(change) => write!(out, "ALTER TYPE {name} {change}"),
                 EnumAction::Drop(exists) => write!(out, "DROP TYPE {}{name}", when(*exists, "IF EXISTS ")),
             },
             Statement::CreateSequence(create) => {

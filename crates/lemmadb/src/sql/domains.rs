@@ -1,7 +1,7 @@
 //! Domain values use the base type's encoding. The catalog retains the domain name and
 //! base type for each dependent column. Writers bind the current checks under the table claim.
 
-use super::ast::{Expr, Name, Statement};
+use super::ast::{Expr, Name, Statement, TypeMove};
 use super::bind::{Binder, CHECKS, DEFAULTS, Field, Source};
 use super::catalog::{SCHEMA, Table, entry, misfit, number_at, row_named, statement, text_at};
 use super::enums::{in_schema, key};
@@ -16,15 +16,16 @@ use std::slice;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Domain {
     pub base: Type,
-    pub required: bool,
+    pub required: Option<Name>,
     pub default: Option<Expr>,
-    pub checks: Vec<Expr>,
+    pub checks: Vec<(Name, Expr)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Create(Box<Domain>),
     Add(Box<Expr>),
+    Move(TypeMove),
     Drop,
 }
 
@@ -32,7 +33,7 @@ pub enum Change {
 pub struct Rule {
     pub(super) name: Name,
     required: bool,
-    checks: Vec<Exp>,
+    checks: Vec<(String, Exp)>,
 }
 
 pub(super) fn check_name(name: &str, at: usize) -> String {
@@ -47,12 +48,11 @@ impl Rule {
             return Err(Error::new("23502", format!("domain {name} does not allow null values"))
                 .domain(&physical(&self.name), None));
         }
-        for (i, test) in self.checks.iter().enumerate() {
+        for (constraint, test) in &self.checks {
             if let Value::Flag(false) = test.eval(slice::from_ref(value), work)? {
-                let constraint = check_name(&self.name.text, i);
                 let name = work.type_display(&self.name);
                 let message = format!("value for domain {name} violates check constraint \"{constraint}\"");
-                return Err(Error::new("23514", message).domain(&physical(&self.name), Some(constraint)));
+                return Err(Error::new("23514", message).domain(&physical(&self.name), Some(constraint.clone())));
             }
         }
         Ok(())
@@ -60,15 +60,33 @@ impl Rule {
 }
 
 impl Domain {
+    pub(super) fn unused_name(&self, domain: &Name, tag: &str) -> Name {
+        let taken = |candidate: &str| {
+            self.required.as_ref().is_some_and(|n| n.text == candidate)
+                || self.checks.iter().any(|(n, _)| n.text == candidate)
+        };
+        Name::new(super::define::free_name(&domain.text, "", tag, taken), 0)
+    }
+
     pub(super) fn compile(&self, name: &Name, work: &mut Work) -> Result<Rule, Error> {
         let column = Field::new("value".into(), self.base, Exp::Column(0));
         let inputs = [Source { columns: vec![column], ..Source::default() }];
         let mut binder = Binder::new(&inputs, work, CHECKS);
         let mut checks = Vec::new();
-        for expr in &self.checks {
-            checks.push(binder.condition(expr, "CHECK")?);
+        let mut names = std::collections::HashSet::new();
+        if let Some(label) = &self.required {
+            names.insert(&label.text);
         }
-        Ok(Rule { name: name.clone(), required: self.required, checks })
+        for (label, expr) in &self.checks {
+            if !names.insert(&label.text) {
+                return Err(Error::new(
+                    "42710",
+                    format!("constraint \"{}\" for domain \"{}\" already exists", label.text, name.text),
+                ));
+            }
+            checks.push((label.text.clone(), binder.condition(expr, "CHECK")?));
+        }
+        Ok(Rule { name: name.clone(), required: self.required.is_some(), checks })
     }
 
     pub(super) fn row(&self, name: &Name) -> Row {
@@ -107,7 +125,7 @@ pub fn definition(row: &[Value]) -> Result<(Name, Domain), Error> {
 }
 
 pub fn binding(table: &str, at: usize, name: &Name, base: Type) -> Row {
-    let domain = Domain { base, required: false, default: None, checks: Vec::new() };
+    let domain = Domain { base, required: None, default: None, checks: Vec::new() };
     let key = format!("{:64}{at}:{table}", "domain-column:");
     let kind = if in_schema(name) { "schema-domain-column" } else { "domain-column" };
     entry(kind, &key, table, at, Some(domain.sql(name)))
@@ -124,12 +142,19 @@ impl Work<'_> {
 
     pub(super) fn domain_columns(&self, name: &Name) -> Result<Vec<(String, usize)>, Error> {
         let mut dependents = Vec::new();
-        for (_, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
-            if is_binding(text_at(&row, 0)) && physical(&definition(&row)?.0) == physical(name) {
-                dependents.push((text_at(&row, 2).to_string(), number_at(&row, 3)));
+        let xid = self.transaction.xid;
+        let key = physical(name);
+        for (_, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
+            if is_binding(text_at(&row, 0)) && physical(&definition(&row)?.0) == key {
+                let table = text_at(&row, 2);
+                let (_, relation) =
+                    row_named(self.turn.view(), xid, table).ok_or_else(|| misfit("missing table for domain column"))?;
+                dependents.push((number_at(&relation, 3), table.to_string(), number_at(&row, 3)));
             }
         }
-        Ok(dependents)
+        // Rewriting a binding must not change the order in which dependency errors name the tables.
+        dependents.sort_by_key(|(table, _, at)| (*table, std::cmp::Reverse(*at)));
+        Ok(dependents.into_iter().map(|(_, table, at)| (table, at)).collect())
     }
 
     pub(super) fn domain_dependency(&self, name: &Name, table: &str, at: usize) -> Result<String, Error> {
@@ -173,11 +198,41 @@ impl Work<'_> {
         Ok(rules)
     }
 
+    /// Retarget all bindings under the table claims without converting stored values.
+    pub(super) fn move_domain_columns(&mut self, old: &Name, new: &Name, domain: &Domain) -> Result<(), Error> {
+        let tables = self.close_each(|work| {
+            let mut tables: Vec<_> = work.domain_columns(old)?.into_iter().map(|(table, _)| table).collect();
+            tables.sort();
+            tables.dedup();
+            Ok(tables)
+        })?;
+        let old_key = physical(old);
+        for table in tables {
+            self.limits.check()?;
+            let (before, entries) = self.close(&table)?.ok_or_else(|| failure(Outcome::Conflict))?;
+            let mut after = Table::clone(&before);
+            for column in &mut after.columns {
+                if column.domain.as_ref().is_some_and(|n| physical(n) == old_key) {
+                    column.domain = Some(new.clone());
+                    // Older readers take the default from the column for a public domain.
+                    if !in_schema(new) && column.default.is_none() {
+                        column.default.clone_from(&domain.default);
+                    }
+                }
+            }
+            self.write_definition(entries, &after)?;
+        }
+        Ok(())
+    }
+
     pub fn change_domain(&mut self, name: &Name, action: &Change) -> Result<Answer, Error> {
         self.settle(false)?;
         self.guard_objects()?;
         self.turn.rest_on_all();
         let xid = self.transaction.xid;
+        if let Change::Move(change) = action {
+            return self.move_type(name, change, true);
+        }
         if let Change::Create(domain) = action {
             let name = self.new_type_name(name)?;
             domain.compile(&name, self)?;
@@ -213,7 +268,7 @@ impl Work<'_> {
             self.drop_entry(id)?;
             return self.tagged("DROP DOMAIN");
         };
-        domain.checks.push(*test.clone());
+        domain.checks.push((domain.unused_name(&name, "check"), *test.clone()));
         let rules = domain.compile(&name, self)?;
         dependents.sort();
         for (table, at) in dependents {

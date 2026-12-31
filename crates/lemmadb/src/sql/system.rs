@@ -526,7 +526,7 @@ fn domain_type(row: &mut Row, domain: &super::domains::Domain, array: bool, syst
     row[6] = text("d");
     row[15] = named_number(2597, "domain_in");
     row[17] = named_number(2598, "domain_recv");
-    row[24] = Value::Flag(domain.required);
+    row[24] = Value::Flag(domain.required.is_some());
     row[25] = int(oid);
     row[26] = int(domain.base.modifier());
     row[27] = int(u8::from(domain.base.element().is_some()));
@@ -955,13 +955,13 @@ impl Listing {
             .iter()
             .filter_map(|item| Some((item, item.domain.as_ref()?)))
             .flat_map(|(item, domain)| {
-                let required = domain.required.then_some((0, None));
-                let checks = domain.checks.iter().enumerate().map(|(i, expr)| (i, Some(expr)));
-                required.into_iter().chain(checks).map(move |(i, expr)| (item, i, expr))
+                let required = domain.required.as_ref().map(|label| (label, None));
+                let checks = domain.checks.iter().map(|(label, expr)| (label, Some(expr)));
+                required.into_iter().chain(checks).map(move |(label, expr)| (item, label, expr))
             })
-            .map(move |(item, at, expr)| {
+            .map(move |(item, label, expr)| {
                 id += 1;
-                DomainConstraint { id, item, at, expr }
+                DomainConstraint { id, item, label, expr }
             })
     }
 
@@ -1614,7 +1614,7 @@ impl Listed {
 struct DomainConstraint<'a> {
     id: u32,
     item: &'a UserType,
-    at: usize,
+    label: &'a Name,
     expr: Option<&'a Expr>,
 }
 
@@ -1642,14 +1642,13 @@ impl DomainConstraint<'_> {
     }
 
     fn row(&self) -> Row {
-        let name = &self.item.name;
-        let (name, kind, expression) = match self.expr {
-            Some(expr) => (super::domains::check_name(name, self.at), "c", text(&Self::check(expr, false))),
-            None => (super::define::free_name(name, "", "not_null", |_| false), "n", Value::Null),
+        let (kind, expression) = match self.expr {
+            Some(expr) => ("c", text(&Self::check(expr, false))),
+            None => ("n", Value::Null),
         };
         vec![
             int(self.id),
-            text(&name),
+            text(&self.label.text),
             int(namespace_oid(&self.item.schema)),
             text(kind),
             Value::Flag(false),

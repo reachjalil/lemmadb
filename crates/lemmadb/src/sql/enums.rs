@@ -1,7 +1,7 @@
 //! Enum definitions live in the transactional catalog. An expression compares the rank first
 //! and keeps the label after it for output. Ranks are local to a statement, never stored in rows.
 
-use super::ast::{EnumAction, Name, Statement};
+use super::ast::{EnumAction, Name, Statement, TypeMove};
 use super::catalog::{SCHEMA, entry, misfit, row_named, statement, text_at};
 use super::run::{Row, Work, failure, size_in_log};
 use super::schema::{physical, stored};
@@ -221,11 +221,62 @@ impl Work<'_> {
         definition(id, &row)
     }
 
+    /// Both ALTER TYPE and ALTER DOMAIN keep the type and implicit array identifiers.
+    pub(super) fn move_type(&mut self, name: &Name, change: &TypeMove, domain_only: bool) -> Result<Answer, Error> {
+        let tag = if domain_only { "ALTER DOMAIN" } else { "ALTER TYPE" };
+        let Some((id, row)) = self.type_entry(name)? else {
+            return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())));
+        };
+        let full = text_at(&row, 1).strip_prefix(&key("")).ok_or_else(|| misfit("invalid type name"))?;
+        let old = stored(full);
+        let is_domain = super::domains::is_domain(text_at(&row, 0));
+        if domain_only && !is_domain {
+            return Err(Error::new("42809", format!("{} is not a domain", self.type_display(&old))));
+        }
+        let schema = old.schema.as_deref().unwrap_or("public");
+        let wanted = match change {
+            TypeMove::Rename(target) => target.clone().of(Name::new(schema, 0)),
+            TypeMove::SetSchema(target) if target.text == schema => return self.tagged(tag),
+            TypeMove::SetSchema(target) => old.clone().of(target.clone()),
+        };
+        let new = self.new_type_name(&wanted).map_err(|mut error| {
+            if error.code == "42710"
+                && let TypeMove::SetSchema(target) = change
+            {
+                error.message.push_str(&format!(" in schema \"{}\"", target.text));
+            }
+            error
+        })?;
+        let row = if is_domain {
+            let (_, domain) = super::domains::definition(&row)?;
+            self.move_domain_columns(&old, &new, &domain)?;
+            let row = domain.row(&new);
+            super::domains::definition(&row)?;
+            row
+        } else {
+            let mut labels = definition(id, &row)?;
+            labels.name = new;
+            let row = labels.row();
+            definition(id, &row)?;
+            row
+        };
+        let size = size_in_log(&row);
+        match self.turn.update(self.transaction.xid, SCHEMA, id, row) {
+            Outcome::Done => self.wrote_definition(size)?,
+            Outcome::Blocked(_) | Outcome::Missing => return Err(failure(Outcome::Conflict)),
+            other => return Err(failure(other)),
+        }
+        self.tagged(tag)
+    }
+
     pub fn change_enum(&mut self, name: &Name, action: &EnumAction) -> Result<Answer, Error> {
         let xid = self.transaction.xid;
         self.settle(false)?;
         self.guard_objects()?;
         self.turn.rest_on_all();
+        if let EnumAction::Move(change) = action {
+            return self.move_type(name, change, false);
+        }
         if let EnumAction::Create(labels) = action {
             let name = self.new_type_name(name)?;
             let key = key(&physical(&name));
@@ -276,7 +327,7 @@ impl Work<'_> {
                     self.transaction.new_labels.insert((id, new.clone()));
                 }
             }
-            EnumAction::Create(_) => unreachable!(),
+            EnumAction::Move(_) | EnumAction::Create(_) => unreachable!(),
         }
         validate(&found.labels)?;
         let row = found.row();

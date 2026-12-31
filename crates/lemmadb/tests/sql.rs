@@ -3513,6 +3513,42 @@ fn enum_definitions_survive_compaction_and_restart() {
 }
 
 #[test]
+fn moved_types_preserve_ids_and_checks_on_all_columns() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE SCHEMA warehouse; CREATE SCHEMA inventory");
+    run(&mut me, "CREATE TYPE warehouse.phase AS ENUM ('new', 'sold')");
+    run(&mut me, "ALTER TYPE warehouse.phase ADD VALUE 'held' BEFORE 'sold'");
+    run(&mut me, "CREATE DOMAIN warehouse.qty AS int NOT NULL DEFAULT 2 CHECK (VALUE > 0)");
+    run(&mut me, "CREATE TABLE cart (a warehouse.qty, b warehouse.qty DEFAULT 4)");
+    run(&mut me, "CREATE TABLE warehouse.line (n warehouse.qty)");
+    run(&mut me, "INSERT INTO cart DEFAULT VALUES");
+    let before = rows(&mut me, "SELECT 'warehouse.qty'::regtype::oid, 'warehouse.phase'::regtype::oid");
+    run(&mut me, "BEGIN; ALTER TYPE warehouse.phase SET SCHEMA inventory");
+    run(&mut me, "ALTER DOMAIN warehouse.qty RENAME TO units; SAVEPOINT s");
+    run(&mut me, "ALTER DOMAIN warehouse.units SET SCHEMA public; ROLLBACK TO s");
+    run(&mut me, "ALTER DOMAIN warehouse.units SET SCHEMA inventory; COMMIT");
+    run(&mut me, "ALTER DOMAIN inventory.units ADD CHECK (VALUE < 8)");
+    assert_eq!(before, rows(&mut me, "SELECT 'inventory.units'::regtype::oid, 'inventory.phase'::regtype::oid"));
+    run(&mut me, "CREATE DOMAIN warehouse.qty AS int CHECK (VALUE < 0)");
+    assert!(error(&mut me, "ALTER DOMAIN inventory.units RENAME TO phase").starts_with("42710 "));
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        let query = "SELECT a,b,pg_typeof(a),pg_typeof(b),enum_range(NULL::inventory.phase) FROM cart";
+        assert_eq!(rows(&mut other, query), "2|4|inventory.units|inventory.units|{new,held,sold}");
+        assert_eq!(rows(&mut other, "INSERT INTO cart DEFAULT VALUES RETURNING a,b"), "2|4");
+        assert!(error(&mut other, "INSERT INTO cart VALUES(1,0)").contains("qty_check"));
+        assert!(error(&mut other, "INSERT INTO warehouse.line VALUES(8)").contains("units_check"));
+        assert!(error(&mut other, "DROP DOMAIN inventory.units").starts_with("2BP01 "));
+        run(&mut other, "DROP DOMAIN warehouse.qty");
+    }
+}
+
+#[test]
 fn named_types_keep_their_bindings_across_restart_and_vacuum() {
     let db = fresh();
     let mut me = db.connect();

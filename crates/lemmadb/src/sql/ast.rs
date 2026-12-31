@@ -224,7 +224,9 @@ impl Statement {
             Statement::Function(..) => ("CREATE", "function"),
             Statement::DropFunction(..) => ("DROP", "function"),
             Statement::Domain(_, super::domains::Change::Create(_)) => ("CREATE", "domain"),
-            Statement::Domain(_, super::domains::Change::Add(_)) => ("ALTER", "domain"),
+            Statement::Domain(_, super::domains::Change::Add(_) | super::domains::Change::Move(_)) => {
+                ("ALTER", "domain")
+            }
             Statement::Domain(_, super::domains::Change::Drop) => ("DROP", "domain"),
             Statement::Enum(_, EnumAction::Create(_)) => ("CREATE", "type"),
             Statement::Enum(_, EnumAction::Drop(_)) => ("DROP", "type"),
@@ -1222,7 +1224,14 @@ pub enum Binary {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum TypeMove {
+    Rename(Name),
+    SetSchema(Name),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum EnumAction {
+    Move(TypeMove),
     Create(Vec<String>),
     Add(String, Option<(bool, String)>),
     Rename(String, String),

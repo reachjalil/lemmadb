@@ -1,0 +1,178 @@
+CREATE SCHEMA staff;
+CREATE SCHEMA archive;
+CREATE TYPE staff.state AS ENUM ('open', 'closed');
+ALTER TYPE staff.state ADD VALUE 'ready' BEFORE 'closed';
+CREATE TYPE archive.phase AS ENUM ('old');
+CREATE TABLE original AS SELECT oid, typarray FROM pg_type WHERE oid='staff.state'::regtype;
+ALTER TYPE staff.state RENAME TO phase;
+SELECT enum_range(NULL::staff.phase), to_regtype('staff.state');
+     enum_range      | to_regtype 
+---------------------+------------
+ {open,ready,closed} | 
+(1 row)
+
+ALTER TYPE staff.phase SET SCHEMA archive;
+ERROR:  42710: type "phase" already exists in schema "archive"
+ALTER TYPE staff.phase SET SCHEMA missing;
+ERROR:  3F000: schema "missing" does not exist
+ALTER TYPE staff.phase SET SCHEMA staff;
+DROP TYPE archive.phase;
+ALTER TYPE staff.phase SET SCHEMA archive;
+SELECT t.oid::regtype, t.oid=o.oid, t.typarray=o.typarray, t.typarray::regtype
+FROM original o JOIN pg_type t ON t.oid='archive.phase'::regtype;
+      oid      | ?column? | ?column? |    typarray     
+---------------+----------+----------+-----------------
+ archive.phase | t        | t        | archive.phase[]
+(1 row)
+
+SET search_path=archive,public;
+BEGIN;
+ALTER TYPE phase RENAME TO "New Phase";
+ALTER TYPE "New Phase" SET SCHEMA public;
+SELECT enum_range(NULL::public."New Phase"), to_regtype('archive.phase');
+     enum_range      | to_regtype 
+---------------------+------------
+ {open,ready,closed} | 
+(1 row)
+
+ROLLBACK;
+SELECT enum_range(NULL::phase);
+     enum_range      
+---------------------
+ {open,ready,closed}
+(1 row)
+
+RESET search_path;
+DROP TABLE original;
+CREATE DOMAIN staff.amount AS integer DEFAULT 3 NOT NULL CHECK (VALUE > 0);
+CREATE TABLE staff.orders(id int, n staff.amount);
+CREATE TABLE history(a staff.amount, b staff.amount DEFAULT 4);
+INSERT INTO history DEFAULT VALUES;
+CREATE TABLE original AS SELECT oid, typarray FROM pg_type WHERE oid='staff.amount'::regtype;
+ALTER DOMAIN staff.amount RENAME TO units;
+ALTER DOMAIN staff.units ADD CHECK (VALUE < 10);
+SELECT conname, contype FROM pg_constraint WHERE contypid='staff.units'::regtype ORDER BY 1;
+     conname     | contype 
+-----------------+---------
+ amount_check    | c
+ amount_not_null | n
+ units_check     | c
+(3 rows)
+
+ALTER DOMAIN staff.units SET SCHEMA archive;
+SELECT t.oid::regtype, t.oid=o.oid, t.typarray=o.typarray, t.typarray::regtype
+FROM original o JOIN pg_type t ON t.oid='archive.units'::regtype;
+      oid      | ?column? | ?column? |    typarray     
+---------------+----------+----------+-----------------
+ archive.units | t        | t        | archive.units[]
+(1 row)
+
+SELECT conname, connamespace::regnamespace, contype FROM pg_constraint WHERE contypid='archive.units'::regtype ORDER BY 1;
+     conname     | connamespace | contype 
+-----------------+--------------+---------
+ amount_check    | archive      | c
+ amount_not_null | archive      | n
+ units_check     | archive      | c
+(3 rows)
+
+INSERT INTO history DEFAULT VALUES;
+INSERT INTO history VALUES (0,3);
+ERROR:  23514: value for domain archive.units violates check constraint "amount_check"
+SCHEMA NAME:  archive
+DATATYPE NAME:  units
+CONSTRAINT NAME:  amount_check
+INSERT INTO staff.orders VALUES (1,10);
+ERROR:  23514: value for domain archive.units violates check constraint "units_check"
+SCHEMA NAME:  archive
+DATATYPE NAME:  units
+CONSTRAINT NAME:  units_check
+SELECT a,b,pg_typeof(a),pg_typeof(b) FROM history;
+ a | b |   pg_typeof   |   pg_typeof   
+---+---+---------------+---------------
+ 3 | 4 | archive.units | archive.units
+ 3 | 4 | archive.units | archive.units
+(2 rows)
+
+SELECT table_schema, table_name, column_name, domain_schema, domain_name
+FROM information_schema.columns WHERE domain_name='units' ORDER BY 1,2,3;
+ table_schema | table_name | column_name | domain_schema | domain_name 
+--------------+------------+-------------+---------------+-------------
+ public       | history    | a           | archive       | units
+ public       | history    | b           | archive       | units
+ staff        | orders     | n           | archive       | units
+(3 rows)
+
+BEGIN;
+ALTER DOMAIN archive.units RENAME TO "Item Count";
+ALTER DOMAIN archive."Item Count" SET SCHEMA public;
+INSERT INTO history DEFAULT VALUES RETURNING a,b;
+ a | b 
+---+---
+ 3 | 4
+(1 row)
+
+SELECT 0::"Item Count";
+ERROR:  23514: value for domain "Item Count" violates check constraint "amount_check"
+SCHEMA NAME:  public
+DATATYPE NAME:  Item Count
+CONSTRAINT NAME:  amount_check
+ROLLBACK;
+SELECT pg_typeof(1::archive.units), to_regtype('staff.amount');
+   pg_typeof   | to_regtype 
+---------------+------------
+ archive.units | 
+(1 row)
+
+ALTER DOMAIN archive.units RENAME TO phase;
+ERROR:  42710: type "phase" already exists
+ALTER DOMAIN archive.units SET SCHEMA missing;
+ERROR:  3F000: schema "missing" does not exist
+DROP DOMAIN archive.units;
+ERROR:  2BP01: cannot drop type archive.units because other objects depend on it
+DETAIL:  column n of table staff.orders depends on type archive.units
+column b of table history depends on type archive.units
+column a of table history depends on type archive.units
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE history;
+DROP TABLE staff.orders;
+DROP TABLE original;
+DROP SCHEMA staff;
+DROP SCHEMA archive CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to type archive.phase
+drop cascades to type archive.units
+-- Explicit constraint names must also survive a rename and a schema move.
+CREATE SCHEMA sourcing;
+CREATE DOMAIN sourcing.counted AS integer CONSTRAINT floor_ok CHECK (VALUE >= 2);
+ALTER TYPE sourcing.counted RENAME TO pieces;
+ALTER TYPE sourcing.pieces SET SCHEMA public;
+CREATE DOMAIN counted AS int CHECK (VALUE<0);
+SELECT 1::pieces;
+ERROR:  23514: value for domain pieces violates check constraint "floor_ok"
+SCHEMA NAME:  public
+DATATYPE NAME:  pieces
+CONSTRAINT NAME:  floor_ok
+SELECT conname, contypid::regtype FROM pg_constraint WHERE contypid='pieces'::regtype;
+ conname  | contypid 
+----------+----------
+ floor_ok | pieces
+(1 row)
+
+ALTER DOMAIN pieces RENAME TO pieces;
+ERROR:  42710: type "pieces" already exists
+ALTER DOMAIN pieces SET SCHEMA public;
+CREATE TYPE label AS ENUM ('x');
+ALTER DOMAIN label RENAME TO color;
+ERROR:  42809: label is not a domain
+ALTER TYPE label RENAME TO pieces;
+ERROR:  42710: type "pieces" already exists
+ALTER TYPE label RENAME TO label;
+ERROR:  42710: type "label" already exists
+ALTER TYPE sourcing.absent SET SCHEMA public;
+ERROR:  42704: type "sourcing.absent" does not exist
+ALTER DOMAIN sourcing.absent RENAME TO replacement;
+ERROR:  42704: type "sourcing.absent" does not exist
+DROP TYPE label;
+DROP DOMAIN counted;
+DROP DOMAIN pieces;
+DROP SCHEMA sourcing;

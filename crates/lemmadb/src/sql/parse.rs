@@ -755,6 +755,9 @@ impl Parser<'_> {
         }
         if self.eat("alter domain") {
             let name = self.table()?;
+            if let Some(change) = self.type_move()? {
+                return Ok(Statement::Domain(name, super::domains::Change::Move(change)));
+            }
             if !self.eat("add check (") {
                 return self.refuse("this ALTER DOMAIN action");
             }
@@ -849,7 +852,9 @@ impl Parser<'_> {
             Some("alter type") => {
                 self.expect("alter type")?;
                 let name = self.table()?;
-                let action = if self.eat("add value") {
+                let action = if let Some(change) = self.type_move()? {
+                    EnumAction::Move(change)
+                } else if self.eat("add value") {
                     let label = self.string_literal()?;
                     let place = if self.is("before|after") {
                         let before = self.eat("before");
@@ -1260,15 +1265,22 @@ impl Parser<'_> {
             let name = self.table()?;
             self.eat("as");
             let base = self.kind()?;
-            let mut definition = super::domains::Domain { base, default: None, required: false, checks: Vec::new() };
+            let mut definition = super::domains::Domain { base, default: None, required: None, checks: Vec::new() };
             loop {
+                let label = if self.eat("constraint") { Some(self.name()?) } else { None };
                 if self.eat("not null") {
-                    definition.required = true;
-                } else if definition.default.is_none() && self.eat("default") {
+                    if definition.required.is_some() {
+                        return self.refuse("multiple NOT NULL constraints on a domain");
+                    }
+                    definition.required = Some(label.unwrap_or_else(|| definition.unused_name(&name, "not_null")));
+                } else if label.is_none() && definition.default.is_none() && self.eat("default") {
                     definition.default = Some(self.domain_expr()?);
                 } else if self.eat("check (") {
-                    definition.checks.push(self.domain_expr()?);
+                    let label = label.unwrap_or_else(|| definition.unused_name(&name, "check"));
+                    definition.checks.push((label, self.domain_expr()?));
                     self.expect(")")?;
+                } else if label.is_some() {
+                    return self.refuse("this named domain constraint");
                 } else {
                     break;
                 }
@@ -2160,6 +2172,16 @@ impl Parser<'_> {
                 ReferenceAction::SetDefault
             };
             Ok(action)
+        }
+    }
+
+    fn type_move(&mut self) -> Parsed<Option<TypeMove>> {
+        if self.eat("rename to") {
+            Ok(Some(TypeMove::Rename(self.name()?)))
+        } else if self.eat("set schema") {
+            Ok(Some(TypeMove::SetSchema(self.name()?)))
+        } else {
+            Ok(None)
         }
     }
 
