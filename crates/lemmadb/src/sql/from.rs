@@ -14,7 +14,7 @@ use super::select::{
 };
 use super::select::{kinds_of, labelled, rename, set, sides, values};
 use super::subquery::{Args, Scope, handed};
-use super::system::{function, system};
+use super::system::{Fact, TREE_FIELDS, function, system};
 use super::types::Type;
 use crate::{Column, Error};
 use std::mem;
@@ -191,6 +191,16 @@ fn reads<'f>(work: &mut Work, from: &'f From, alias: Option<&Name>) -> Result<(&
                 return Err(Error::new("42601", message).at(call.name.at));
             }
             let mut calls = Binder::new(&[], work, FROM).calls(call)?;
+            if let [it] = calls.as_slice()
+                && let Exp::Call(Op::Rows, expressions) = &it.exp
+                && let [Exp::Call(Op::System(Fact::PartitionTree(None)), args)] = expressions.as_slice()
+            {
+                let mut relation = args[0].clone();
+                plain(&mut relation);
+                let mut columns: Vec<_> = TREE_FIELDS.iter().map(|(name, kind)| column(name, *kind)).collect();
+                columns.extend(is_counted.then(|| column("ordinality", Type::Int8)));
+                return Ok((&call.name.text, Reads::PartitionTree(relation, *is_counted), columns));
+            }
             // If there is only one column, an alias names it too, unless the function has a name for it.
             let name = &alias.filter(|_| calls.len() == 1).unwrap_or(&call.name).text;
             let own = on_json::columns(&call.name.text);
@@ -495,9 +505,12 @@ impl Tables {
             work.meet_views(relation, schema, &mut source, names.len());
         }
         let label = match from {
-            Reads::Table(_) | Reads::System(_) | Reads::With(..) | Reads::Call(..) | Reads::Records(..) => {
-                labelled(own, name)
-            }
+            Reads::Table(_)
+            | Reads::System(_)
+            | Reads::With(..)
+            | Reads::Call(..)
+            | Reads::PartitionTree(..)
+            | Reads::Records(..) => labelled(own, name),
             _ => source.shown().to_string(),
         };
         self.inputs.push(Input::new(from, label, first, kinds, scope.args));

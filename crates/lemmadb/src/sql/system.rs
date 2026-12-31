@@ -145,8 +145,11 @@ pub enum Fact {
     Published,
     /// `pg_get_serial_sequence`
     Sequence,
+    PartitionConstraint,
     PartitionKey,
     PartitionRoot,
+    PartitionAncestors,
+    PartitionTree(Option<usize>),
     /// `pg_get_triggerdef`
     Trigger,
     /// `format_type`
@@ -210,6 +213,23 @@ const ENCODINGS: &str = "SQL_ASCII EUC_JP EUC_CN EUC_KR EUC_TW EUC_JIS_2004 UTF8
 
 fn text(text: &str) -> Value {
     Value::Text(text.into())
+}
+
+/// The composite form returned by SELECT pg_partition_tree(...).
+fn tree_record(row: &Row) -> Value {
+    let fields = TREE_FIELDS
+        .iter()
+        .zip(row)
+        .map(|((_, kind), value)| {
+            let Some(field) = kind.print(value) else { return String::new() };
+            if field.contains(['"', '\\', ',', '(', ')']) || field.contains(char::is_whitespace) {
+                format!("\"{}\"", field.replace('"', "\"\"").replace('\\', "\\\\"))
+            } else {
+                field
+            }
+        })
+        .collect::<Vec<_>>();
+    text(&format!("({})", fields.join(",")))
 }
 
 fn int(number: impl TryInto<i64>) -> Value {
@@ -384,6 +404,9 @@ enum What {
     Foreign,
     Default,
 }
+
+pub(super) const TREE_FIELDS: [(&str, Type); 4] =
+    [("relid", Type::Regclass), ("parentrelid", Type::Regclass), ("isleaf", Type::Bool), ("level", Type::Int4)];
 
 const RELATIONS: &[What] = &[What::Composite, What::Table, What::View, What::Index, What::Sequence];
 const CONSTRAINTS: &[What] = &[What::Check, What::NotNull, What::Key, What::Foreign];
@@ -949,6 +972,20 @@ impl Listing {
         Some((&self.tables[*at], &self.tables[*at].parts[*part]))
     }
 
+    /// A root has no parent. A standalone index on a leaf has no place in the tree.
+    fn partition(&self, value: &Value) -> Option<(&Part, Option<&Part>)> {
+        let Value::Text(id) = value else { return None };
+        let (it, part) = self.part(number_in(id))?;
+        if !matches!(part.what, What::Table | What::Index) {
+            return None;
+        }
+        if it.table.partition_key.is_some() {
+            return Some((part, None));
+        }
+        let parent = it.partition_parent(part)?;
+        Some((part, Some(self.named(parent)?.1)))
+    }
+
     /// A temporary name can't change a permanent table's number, even on a hash collision.
     fn for_session(&self, temporary: &super::temporary::Temporary) -> Listing {
         let mut listing = self.clone();
@@ -1498,6 +1535,14 @@ impl Listed {
         Some(row)
     }
 
+    fn partition_parent(&self, part: &Part) -> Option<&str> {
+        match part.what {
+            What::Table => self.table.bound.as_ref().map(|(_, bounds)| bounds.parent.text.as_str()),
+            What::Index => self.table.indexes[part.at].parent.as_deref(),
+            _ => None,
+        }
+    }
+
     fn has_triggers(&self, listing: &Listing) -> bool {
         !self.table.triggers.is_empty()
             || !self.table.foreign.is_empty()
@@ -1540,7 +1585,7 @@ impl Listed {
             int(if is_table { self.table.checks.len() } else { 0 }),
             Value::Flag((is_table || letter == "p") && self.has_triggers(listing)),
             Value::Flag(
-                letter == "p"
+                matches!(letter, "p" | "I")
                     && listing
                         .tables
                         .iter()
@@ -2220,6 +2265,48 @@ impl Work<'_> {
         Ok(named_number(number, &self.name_of(number, to)?))
     }
 
+    fn regclass(&self, part: &Part) -> Result<Value, Error> {
+        Ok(named_number(part.number, &self.name_of(part.number, Type::Regclass)?))
+    }
+
+    /// Level zero is the requested relation, even when it is itself a leaf.
+    pub(super) fn partition_tree(&self, relation: &Value, counted: bool) -> Result<Vec<Row>, Error> {
+        let listing = self.listed()?;
+        let Some((part, parent)) = listing.partition(relation) else { return Ok(Vec::new()) };
+        let mut rows = Vec::new();
+        let mut add = |part: &Part, parent: Option<&Part>, level: i64| -> Result<(), Error> {
+            let mut row = vec![
+                self.regclass(part)?,
+                parent.map_or(Ok(Value::Null), |p| self.regclass(p))?,
+                Value::Flag(parent.is_some()),
+                Value::Int(level),
+            ];
+            if counted {
+                row.push(int(rows.len() + 1));
+            }
+            self.makes(select::bytes_of(&row))?;
+            rows.push(row);
+            Ok(())
+        };
+        add(part, parent, 0)?;
+        if parent.is_none() {
+            let mut children = Vec::new();
+            for child in &listing.tables {
+                self.limits.check()?;
+                if let Some(leaf) =
+                    child.parts.iter().find(|p| p.what == part.what && child.partition_parent(p) == Some(&part.name))
+                {
+                    children.push((child.table.number, leaf));
+                }
+            }
+            children.sort_by_key(|(number, _)| *number);
+            for (_, leaf) in children {
+                add(leaf, Some(part), 1)?;
+            }
+        }
+        Ok(rows)
+    }
+
     /// What a function says about something in the catalog. It is NULL if there is no such thing.
     pub fn asked(&self, fact: Fact, args: &[Value]) -> Result<Value, Error> {
         let (first, is_known) = (args.first().map_or(0, number) as u32, !args.iter().any(is_null));
@@ -2310,29 +2397,46 @@ impl Work<'_> {
                 Err(error) if !["0A000", "42601"].contains(&error.code) => None,
                 found => return found,
             },
+            Fact::PartitionConstraint => {
+                let listing = self.listed()?;
+                part()?.and_then(|(it, part)| {
+                    if part.what != What::Table {
+                        return None;
+                    }
+                    let (at, bounds) = it.table.bound.as_ref()?;
+                    let (_, parent) = listing.named(&bounds.parent.text)?;
+                    let siblings = listing
+                        .tables
+                        .iter()
+                        .filter_map(|child| child.table.bound.as_ref().map(|(_, bound)| bound))
+                        .filter(|b| b.parent.text == bounds.parent.text);
+                    bounds.constraint(&it.table.columns[*at], parent.number, siblings)
+                })
+            }
             Fact::PartitionKey => part()?.and_then(|(it, part)| {
                 let at = it.table.partition_key?;
                 let by = it.table.partition_by;
                 (part.what == What::Table).then(|| format!("{by} ({})", it.table.columns[at].name))
             }),
             Fact::PartitionRoot => {
-                let Value::Text(kept) = &args[0] else { return Ok(Value::Null) };
-                let listing = self.listed()?;
-                let Some((it, part)) = listing.part(number_in(kept)) else { return Ok(Value::Null) };
-                let parent = match part.what {
-                    What::Table => it.table.bound.as_ref().map(|(_, b)| &b.parent.text),
-                    What::Index => it.table.indexes[part.at].parent.as_ref(),
-                    _ => return Ok(Value::Null),
-                };
-                let oid = if let Some(name) = parent {
-                    let Some((_, root)) = listing.named(name) else { return Ok(Value::Null) };
-                    root.number
-                } else if it.table.partition_key.is_some() {
-                    part.number
-                } else {
-                    return Ok(Value::Null);
-                };
-                return Ok(named_number(oid, &self.name_of(oid, Type::Regclass)?));
+                let Some((part, parent)) = self.listed()?.partition(&args[0]) else { return Ok(Value::Null) };
+                return self.regclass(parent.unwrap_or(part));
+            }
+            Fact::PartitionAncestors => {
+                let Some((part, parent)) = self.listed()?.partition(&args[0]) else { return Ok(Value::Null) };
+                let mut ancestors = vec![self.regclass(part)?];
+                if let Some(parent) = parent {
+                    ancestors.push(self.regclass(parent)?);
+                }
+                return Ok(Array::list(ancestors)?.keep(Type::Regclass));
+            }
+            Fact::PartitionTree(field) => {
+                let rows = self.partition_tree(&args[0], false)?;
+                let values = rows.into_iter().map(|mut row| match field {
+                    Some(at) => row.swap_remove(at),
+                    None => tree_record(&row),
+                });
+                return Ok(Array::list(values)?.keep(field.map_or(Type::Record, |at| TREE_FIELDS[at].1)));
             }
             Fact::Trigger => self.listed()?.tables.iter().find_map(|it| {
                 let name = &it.table.name;

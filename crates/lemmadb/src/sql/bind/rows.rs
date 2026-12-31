@@ -8,6 +8,7 @@ use crate::sql::ast::{Call, Expr, Name, Node};
 use crate::sql::eval::{Exp, Op, is_random};
 use crate::sql::select::{Input, Reads};
 use crate::sql::subquery::{Args, handed};
+use crate::sql::system::{Fact, TREE_FIELDS};
 use crate::sql::types::Type::{Int2, Int4, Record, Text};
 use crate::{Error, Type, Value};
 use std::mem;
@@ -213,7 +214,7 @@ impl Binder<'_, '_> {
         Ok(Typed::call(Op::Composite, args, kind, at))
     }
 
-    /// A field of a named composite or of the information schema's expanded array.
+    /// A field of a named composite, expanded array or partition tree row.
     pub fn field(&mut self, inner: &Expr, name: &Name) -> Result<Typed, Error> {
         let place = FIELDS.iter().position(|field| *field == name.text);
         let none = || {
@@ -225,6 +226,20 @@ impl Binder<'_, '_> {
         {
             let [entry, count] = self.expanded(call, inner.at)?;
             return self.listed(if place.ok_or_else(none)? == 0 { entry } else { count });
+        }
+        if let Node::Call(call) = &inner.node
+            && call.name.text == "pg_partition_tree"
+            && !call.name.is_in("public")
+        {
+            let mut it = self.call(call, inner.at)?;
+            if let Exp::Call(Op::Rows, rows) = &mut it.exp
+                && let [Exp::Call(Op::System(Fact::PartitionTree(field)), _)] = rows.as_mut_slice()
+            {
+                let index = TREE_FIELDS.iter().position(|(n, _)| *n == name.text).ok_or_else(none)?;
+                *field = Some(index);
+                it.kind = TREE_FIELDS[index].1;
+                return self.listed(it);
+            }
         }
         let it = self.expr(inner)?;
         if let Type::Composite(id) = it.kind {
