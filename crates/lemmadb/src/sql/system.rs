@@ -1215,7 +1215,7 @@ impl Listing {
                         text(it.table.owner.as_deref().unwrap_or(&login.user)),
                         Value::Null,
                         Value::Flag(!it.table.indexes.is_empty()),
-                        Value::Flag(true),
+                        Value::Flag(!it.table.no_data),
                         it.definition().map_or(Value::Null, |sql| text(&sql)),
                     ]
                 }))
@@ -1486,7 +1486,7 @@ impl Listed {
             "p"
         } else if self.table.partition_key.is_some() && part.what == What::Index {
             "I"
-        } else if self.table.materialized {
+        } else if self.table.materialized && part.what == What::View {
             "m"
         } else {
             part.letter()
@@ -1509,7 +1509,7 @@ impl Listed {
             int(if is_own { OWNER } else { self.table.owner.as_deref().map_or_else(|| login_oid(login), role_oid) }),
             int(method),
             int(if is_own || matches!(letter, "v" | "p" | "I") { 0 } else { part.number }),
-            Value::Flag((is_table || letter == "p") && !self.table.indexes.is_empty()),
+            Value::Flag(matches!(letter, "r" | "p" | "m") && !self.table.indexes.is_empty()),
             text(if self.table.temporary() { "t" } else { "p" }),
             text(letter),
             int(count),
@@ -1522,6 +1522,7 @@ impl Listed {
                         .iter()
                         .any(|child| child.table.bound.as_ref().is_some_and(|(_, b)| b.parent.text == self.table.name)),
             ),
+            Value::Flag(letter != "m" || !self.table.no_data),
             text(if (is_table || letter == "p") && !is_own { "d" } else { "n" }),
             Value::Flag(
                 is_table && self.table.bound.is_some()

@@ -619,12 +619,16 @@ impl Connection {
                         | Statement::DetachPartition(..)
                         | Statement::CreateSequence(..)
                         | Statement::CreateView(..)
+                        | Statement::Refresh { .. }
                         | Statement::Function(..)
                         | Statement::DropFunction(..)
                         | Statement::SchemaGrant(..)
                         | Statement::AlterSchemaOwner(..)
                         | Statement::RenameSchema(..)
-                        | Statement::Drop(ast::Drop { what: "table" | "sequence" | "view" | "schema" | "index", .. })
+                        | Statement::Drop(ast::Drop {
+                            what: "table" | "sequence" | "view" | "materialized view" | "schema" | "index",
+                            ..
+                        })
                         | Statement::TableGrant(..)
                         | Statement::Membership(..)
                         | Statement::AlterRole(_, None, None, Some(_))

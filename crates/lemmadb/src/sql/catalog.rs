@@ -93,6 +93,8 @@ pub struct Table {
     pub view: Option<Box<Select>>,
     /// A materialized view has a physical row for each result at its last refresh.
     pub materialized: bool,
+    /// WITH NO DATA prevents reads until the next refresh with data.
+    pub no_data: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -142,6 +144,9 @@ pub fn rows_of(db: &Db, xid: u64, table: &str) -> Vec<(u64, Row)> {
     rows
 }
 
+/// Earlier readers do not restore indexes of materialized views.
+pub(super) const MATERIALIZED_INDEX: &str = "materialized-index";
+
 /// Older readers refuse a decimal index before they can use its hidden column as an ordinary key.
 pub(super) const DECIMAL_INDEX: &str = "decimal-index";
 
@@ -163,7 +168,9 @@ const PARTITION_EXPRESSION: &str = "partition-expression-index";
 
 impl Table {
     pub(super) fn index_kind(&self, index: &Index) -> &'static str {
-        if let IndexKey::Expression(_, ref tests) = index.key {
+        if self.materialized {
+            MATERIALIZED_INDEX
+        } else if let IndexKey::Expression(_, ref tests) = index.key {
             if self.partition_key.is_some() || index.parent.is_some() {
                 PARTITION_EXPRESSION
             } else if index.columns.len() > 1 {
@@ -194,6 +201,7 @@ pub(super) fn is_index(row: &[Value]) -> bool {
     matches!(
         text_at(row, 0),
         "index"
+            | MATERIALIZED_INDEX
             | DECIMAL_INDEX
             | DECIMAL_UNIQUE
             | EXPRESSION_INDEX
@@ -428,6 +436,8 @@ impl Table {
         let own = &rows[0].1;
         let name = text_at(own, 1);
         let wrong = || misfit(&format!("\"{name}\" has an index or a definition of another one"));
+        let mut view = None;
+        let mut no_data = false;
         let mut create = match statement(own)? {
             Some(Statement::CreateTable(create)) if super::schema::physical(&create.name) == name => create,
             Some(Statement::CreateSequence(create)) if super::schema::physical(&create.name) == name => {
@@ -445,15 +455,30 @@ impl Table {
                 if !create.temporary && super::schema::physical(&create.name) == name =>
             {
                 let columns = create.columns.into_iter().map(|name| ColumnDef::new(name, Type::Unknown)).collect();
-                let (name, number, view) = (name.to_string(), number_at(own, 3), Some(create.select));
-                return Ok(Table {
-                    name,
-                    number,
+                if !create.materialized {
+                    return Ok(Table {
+                        name: name.to_string(),
+                        number: number_at(own, 3),
+                        columns,
+                        view: Some(create.select),
+                        ..Table::default()
+                    });
+                }
+                // A materialized view uses the same index definitions as a table.
+                if rows[1..].iter().any(|(_, row)| !is_index(row)) {
+                    return Err(wrong());
+                }
+                view = Some(create.select);
+                no_data = create.no_data;
+                CreateTable {
+                    partition: None,
+                    name: create.name,
+                    if_not_exists: false,
                     columns,
-                    view,
-                    materialized: create.materialized,
-                    ..Table::default()
-                });
+                    keys: Vec::new(),
+                    checks: Vec::new(),
+                    foreign: Vec::new(),
+                }
             }
             _ => return Err(wrong()),
         };
@@ -477,7 +502,9 @@ impl Table {
             }
             column.kind = kind;
         }
-        if let Some(column) = create.columns.iter().find(|c| c.kind == Type::Unknown) {
+        if view.is_none()
+            && let Some(column) = create.columns.iter().find(|c| c.kind == Type::Unknown)
+        {
             let Some(domain) = &column.domain else { return Err(wrong()) };
             return Err(Error::new(
                 "0A000",
@@ -666,6 +693,9 @@ impl Table {
         let (name, number, columns) = (name.to_string(), number_at(own, 3), create.columns);
         triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
         Ok(Table {
+            materialized: view.is_some(),
+            view,
+            no_data,
             partition_fk,
             partition_key,
             partition_by,
@@ -701,18 +731,6 @@ impl Table {
             return entries;
         }
         let named = super::schema::stored;
-        if let Some(select) = &self.view {
-            let columns = self.columns.iter().map(|column| column.name.clone()).collect();
-            let (name, select) = (named(&self.name), select.clone());
-            return vec![own(Statement::CreateView(CreateView {
-                temporary: false,
-                name,
-                replaces: false,
-                columns,
-                select,
-                materialized: self.materialized,
-            }))];
-        }
         let (name, columns, mut checks) = (named(&self.name), self.columns.clone(), self.checks.clone());
         // A table that gets another name keeps its checks, so they don't name it.
         for check in &mut checks {
@@ -837,7 +855,20 @@ impl Table {
             let sql = Statement::CreatePartition(child, false, bounds).to_string();
             entries.push(entry(kind, &key, &self.name, *at, Some(sql)));
         }
-        entries.insert(0, own(Statement::CreateTable(create)));
+        let definition = if let Some(select) = &self.view {
+            Statement::CreateView(CreateView {
+                temporary: false,
+                name: create.name,
+                replaces: false,
+                columns: create.columns.into_iter().map(|column| column.name).collect(),
+                select: select.clone(),
+                materialized: self.materialized,
+                no_data: self.no_data,
+            })
+        } else {
+            Statement::CreateTable(create)
+        };
+        entries.insert(0, own(definition));
         entries
     }
 

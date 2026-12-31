@@ -81,7 +81,7 @@ pub(super) fn joined(table: &Table, columns: &[usize]) -> String {
 }
 
 /// Report the first spelling of the repeated key, including its decimal places.
-fn twice<'r>(table: &Table, rows: &'r [Row], index: &Index) -> Option<&'r Row> {
+pub(super) fn twice<'r>(table: &Table, rows: &'r [Row], index: &Index) -> Option<&'r Row> {
     let mut seen = std::collections::HashMap::new();
     for row in rows {
         if !index.includes(row) {
@@ -99,7 +99,7 @@ fn twice<'r>(table: &Table, rows: &'r [Row], index: &Index) -> Option<&'r Row> {
 }
 
 /// Refuses rows with the same key in a unique index.
-fn check_unique<'i>(
+pub(super) fn check_unique<'i>(
     table: &Table,
     indexes: impl IntoIterator<Item = &'i Index>,
     rows: &[Row],
@@ -497,7 +497,7 @@ impl Work<'_> {
         self.for_change(name, Mode::Close)
     }
 
-    fn for_change(&mut self, name: &str, mode: Mode) -> Result<Option<(Arc<Table>, Entries)>, Error> {
+    pub(super) fn for_change(&mut self, name: &str, mode: Mode) -> Result<Option<(Arc<Table>, Entries)>, Error> {
         while let Some((_, row)) = row_named(self.turn.db(), self.transaction.xid, name) {
             let entries = self.claim_mode(text_at(&row, 2), mode)?;
             if entries.iter().any(|(_, row)| text_at(row, 1) == name) {
@@ -1102,7 +1102,7 @@ impl Work<'_> {
         if name == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
-        let (old, entries) = if let Some(table) = self.local_relation(&create.table) {
+        let (mut old, entries) = if let Some(table) = self.local_relation(&create.table) {
             if !matches!(create.key, IndexKey::Direct | IndexKey::Filter(_) | IndexKey::Expression(..)) {
                 return Err(Error::unsupported("this index on a temporary table"));
             }
@@ -1116,7 +1116,9 @@ impl Work<'_> {
         if !old.temporary() {
             self.require_create(super::schema::of(&old.name))?;
         }
-        if old.sorts() != "tables" {
+        if old.materialized {
+            self.settle_view(&mut old)?;
+        } else if old.sorts() != "tables" {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
             return Err(error.detail(not_for(old.sorts())));
         }
@@ -1134,7 +1136,7 @@ impl Work<'_> {
         let expression = matches!(create.key, IndexKey::Expression(..));
         let decimals = expression || matches!(create.key, IndexKey::Direct | IndexKey::Filter(_));
         let compared = if create.unique || expression { &columns[..create.columns.len()] } else { &columns };
-        check_scales(&old, compared, decimals, Some(create.columns[0].at))?;
+        check_scales(&old, compared, decimals && !old.materialized, Some(create.columns[0].at))?;
         let index_name =
             create.name.as_ref().map(|n| Name::new(super::schema::join(super::schema::of(&old.name), &n.text), n.at));
         let name = match &index_name {
@@ -1212,7 +1214,10 @@ impl Work<'_> {
             let target = if name.is_empty() { own.clone() } else { Name::known(name) };
             let one = Drop { names: vec![target], ..drop.clone() };
             self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);
-            let Some((old, entries)) = found else { continue };
+            let Some((mut old, entries)) = found else { continue };
+            if old.materialized {
+                self.settle_view(&mut old)?;
+            }
             if let Some(index) = old.indexes.iter().find(|i| i.name == name) {
                 let required = if let Some(parent) = &index.parent {
                     Some(format!("index {}", self.described(parent)))
@@ -1508,7 +1513,10 @@ impl Work<'_> {
             if alter.what == "sequence" && old.sequence.is_none() {
                 return Err(not_sequence(name));
             }
-            if alter.what == "view" && old.view.is_none() {
+            if alter.what == "materialized view" && !old.materialized {
+                return Err(is_not(name, "materialized view", ""));
+            }
+            if alter.what == "view" && (old.view.is_none() || old.materialized) {
                 return Err(is_not(name, "view", ""));
             }
             let mut table = (*old).clone();

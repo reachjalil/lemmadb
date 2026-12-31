@@ -11,8 +11,9 @@ use super::catalog::{SCHEMA, Table, number_at, sort_of};
 use super::define::{self, Entries, is_not, named_columns, put_literal, unplaced};
 use super::eval::internal;
 use super::parse::{asks_lock, asks_sequence};
-use super::run::{Work, failure};
+use super::run::{Row, Work, failure};
 use super::select::{Query, bind};
+use crate::tables::Mode;
 use crate::{Answer, Column, Error};
 use lemmadb_core::lemma_core::Outcome;
 use std::cell::Cell;
@@ -336,8 +337,14 @@ impl Work<'_> {
         let create = &CreateView { name: target, ..create.clone() };
         let too_many = "CREATE VIEW specifies more column names than columns";
         let (name, named) = (create.name.text.clone(), named_columns(&create.columns, &columns, too_many)?);
-        let mut view =
-            Table { name, columns: named, view: Some(select), materialized: create.materialized, ..Table::default() };
+        let mut view = Table {
+            name,
+            columns: named,
+            view: Some(select),
+            materialized: create.materialized,
+            no_data: create.no_data,
+            ..Table::default()
+        };
         define::check_columns(&view)?;
         columns.iter_mut().zip(&view.columns).for_each(|(column, own)| column.name.clone_from(&own.name.text));
         if temporary {
@@ -362,9 +369,10 @@ impl Work<'_> {
                 Vec::new()
             }
         };
-        let count = if create.materialized { Some(self.populate(&view)?) } else { None };
+        let count = if create.materialized { Some(self.populate(&view, false)?) } else { None };
         self.write_view(entries, &view, &columns)?;
         match count {
+            _ if create.no_data => self.tagged("CREATE MATERIALIZED VIEW"),
             Some(count) => self.tagged(&format!("SELECT {count}")),
             None => self.tagged("CREATE VIEW"),
         }
@@ -417,40 +425,134 @@ impl Work<'_> {
         self.tagged("CREATE VIEW")
     }
 
-    fn populate(&mut self, view: &Table) -> Result<usize, Error> {
+    fn populate(&mut self, view: &Table, concurrently: bool) -> Result<usize, Error> {
+        if view.no_data {
+            return Ok(0);
+        }
         let query = self.open(view)?;
-        let rows = self.query(&query)?;
+        let mut rows = self.query(&query)?;
+        for row in &mut rows {
+            super::run::stored_zeros(view, row);
+        }
         let count = rows.len();
-        for row in rows {
+        let style = self.context.style.get();
+        if concurrently {
+            for index in view.indexes.iter().filter(|index| index.unique) {
+                if let Some(row) = define::twice(view, &rows, index) {
+                    // A complete duplicate must violate the required unique index. Only then compare whole rows.
+                    self.check_repeated_rows(view, &rows)?;
+                    return Err(super::run::duplicate(view, index, row, style));
+                }
+            }
+        } else {
+            define::check_unique(view, &view.indexes, &rows, style)?;
+        }
+        for mut row in rows {
             self.limits.check()?;
+            view.append_keys(&mut row);
             self.wrote(super::run::size_in_log(&row))?;
             self.add_row(view.number, row)?;
         }
         Ok(count)
     }
 
-    pub fn refresh(&mut self, name: &Name) -> Result<Answer, Error> {
-        let Some((old, entries)) = self.close(&self.sought(name))? else {
-            return Err(Error::new("42P01", format!("relation \"{}\" does not exist", name.text)));
-        };
-        if !old.materialized || old.name != name.text {
-            return Err(Error::new("42809", format!("\"{}\" is not a materialized view", name.text)));
+    /// PostgreSQL checks repeated complete rows before it tries to insert by unique key.
+    fn check_repeated_rows(&self, view: &Table, rows: &[Row]) -> Result<(), Error> {
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            self.limits.check()?;
+            if row.iter().any(super::eval::is_null) || seen.insert(lemmadb_core::lemma_row::encode_row(row)) {
+                continue;
+            }
+            let column = |(value, column): (&crate::Value, &super::ast::ColumnDef)| {
+                let text = column.kind.print_in(value, self.context.style.get()).unwrap_or_default();
+                if text.is_empty() || text.chars().any(|c| c.is_whitespace() || "(),\"\\".contains(c)) {
+                    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\"\""))
+                } else {
+                    text
+                }
+            };
+            let values = row.iter().zip(&view.columns).map(column).collect::<Vec<_>>().join(",");
+            let name = super::schema::bare(&view.name);
+            let what =
+                format!("new data for materialized view \"{name}\" contains duplicate rows without any null columns");
+            return Err(Error::new("21000", what).detail(format!("Row: ({values})")));
         }
+        Ok(())
+    }
+
+    pub fn refresh(&mut self, name: &Name, concurrently: bool, no_data: bool) -> Result<Answer, Error> {
+        let resolved = self.sought(name);
+        // An exclusive lock admits ordinary readers, but serializes refreshes and index changes.
+        let mode = if concurrently { Mode::Lock(super::ast::TableLock::Exclusive as u8) } else { Mode::Change };
+        let Some((old, entries)) = self.for_change(&resolved, mode)? else {
+            return Err(Error::new("42P01", format!("relation \"{}\" does not exist", name.shown())));
+        };
+        if !old.materialized || old.name != resolved {
+            return Err(Error::new("0A000", format!("\"{}\" is not a materialized view", name.text)));
+        }
+        self.require_schema_usage(name)?;
+        if let Some(who) = self.context.settings.borrow().selected_role()
+            && !self.owns_relation(&old, who)?
+        {
+            return Err(Error::new("42501", format!("permission denied for materialized view {}", name.text)));
+        }
+        if concurrently {
+            if old.no_data {
+                return Err(Error::new(
+                    "0A000",
+                    "CONCURRENTLY cannot be used when the materialized view is not populated",
+                ));
+            }
+            if no_data {
+                return Err(Error::new(
+                    "42601",
+                    "REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together",
+                ));
+            }
+            if !old.indexes.iter().any(|index| index.unique && index.key == super::ast::IndexKey::Direct) {
+                let target = super::schema::qualified(&old.name);
+                let message = format!("cannot refresh materialized view \"{target}\" concurrently");
+                return Err(Error::new("55000", message).hint(
+                    "Create a unique index with no WHERE clause on one or more columns of the materialized view.",
+                ));
+            }
+        }
+        let previous = self.context.settings.borrow().clone();
+        if let Some(owner) = &old.owner {
+            Arc::make_mut(&mut self.context.settings.borrow_mut()).select_role(owner, true);
+        }
+        let result = self.refresh_as_owner(old, entries, concurrently, no_data);
+        self.context.settings.replace(previous);
+        result
+    }
+
+    fn refresh_as_owner(
+        &mut self,
+        mut old: Arc<Table>,
+        entries: Entries,
+        concurrently: bool,
+        no_data: bool,
+    ) -> Result<Answer, Error> {
+        self.settle_view(&mut old)?;
         let mut fresh = (*old).clone();
+        fresh.no_data = no_data;
         let mut sources = Vec::new();
         if let Some(select) = &mut fresh.view {
             select.each(&mut |part| {
-                if let Part::Source(Source { from: From::Table(source), .. }) = part {
+                if let Part::Source(Source { from: From::Table(source), .. }) = part
+                    && source.schema.is_some()
+                {
                     sources.push(source.clone());
                 }
             });
         }
         for source in sources {
-            self.claim(&self.sought(&source), false)?;
+            self.claim_mode(&self.sought(&source), Mode::Read)?;
         }
         // Keep the old rows visible until this transaction commits the replacement definition.
         self.make(&mut fresh)?;
-        self.populate(&fresh)?;
+        self.populate(&fresh, concurrently)?;
         self.transaction.made.push(old.number);
         self.write_definition(entries, &fresh)?;
         self.tagged("REFRESH MATERIALIZED VIEW")

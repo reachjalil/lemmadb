@@ -378,7 +378,7 @@ impl Work<'_> {
             Statement::Trigger(name, ..)
             | Statement::ChangeTrigger(name, ..)
             | Statement::Reindex(name)
-            | Statement::Refresh(name) => local(name),
+            | Statement::Refresh { name, .. } => local(name),
             Statement::Drop(drop) if !matches!(drop.what, "table" | "view") => drop.names.iter().any(local),
             _ => false,
         };

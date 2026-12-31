@@ -160,6 +160,10 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         }
         Some(sequence) => (Reads::Values(vec![work.row_of(sequence).map(Exp::value).into()]), columns),
         None if table.view.is_some() => {
+            if table.no_data && work.context.values.is_some() {
+                return Err(Error::new("55000", format!("materialized view \"{}\" has not been populated", name.text))
+                    .hint("Use the REFRESH MATERIALIZED VIEW command."));
+            }
             let query = work.open(&table)?;
             let kinds = columns.into_iter().zip(&query.columns);
             let columns = kinds.map(|(column, own)| Column { kind: own.kind, ..column }).collect();

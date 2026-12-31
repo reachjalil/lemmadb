@@ -320,7 +320,7 @@ pg_class 1259
   reltablespace oid=0, relpages integer=0, reltuples real=-1, relallvisible integer=0, relallfrozen integer=0,
   reltoastrelid oid=0, relhasindex boolean, relisshared boolean=f, relpersistence "char", relkind "char", relnatts
   smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean, relhassubclass boolean, relrowsecurity
-  boolean=f, relforcerowsecurity boolean=f, relispopulated boolean=t, relreplident "char", relispartition boolean,
+  boolean=f, relforcerowsecurity boolean=f, relispopulated boolean, relreplident "char", relispartition boolean,
   relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions text[]=NULL, relpartbound
   pg_node_tree
 

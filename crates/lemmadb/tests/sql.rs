@@ -3956,6 +3956,76 @@ fn materialized_results_survive_source_changes_and_compaction() {
 }
 
 #[test]
+fn concurrent_refresh_publishes_once_and_keeps_old_snapshots() {
+    let db = fresh();
+    let (mut writer, mut reader, mut other) = (db.connect(), db.connect(), db.connect());
+    let refresh = "REFRESH MATERIALIZED VIEW CONCURRENTLY counts";
+    let read = "SELECT id,qty FROM counts ORDER BY id";
+    run(
+        &mut writer,
+        "SET lock_timeout='1s'; CREATE TABLE stock(id int,qty int); INSERT INTO stock VALUES(1,2),(2,3);
+        CREATE MATERIALIZED VIEW counts AS SELECT * FROM stock;
+        CREATE UNIQUE INDEX counts_id ON counts(id);
+        UPDATE stock SET qty=12 WHERE id=1; DELETE FROM stock WHERE id=2; INSERT INTO stock VALUES(3,4)",
+    );
+    run(&mut reader, "SET lock_timeout='1s'; BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(rows(&mut reader, read), "1|2\n2|3");
+    run(&mut other, "SET lock_timeout='50ms'");
+    run(&mut writer, "BEGIN; SAVEPOINT keep");
+    run(&mut writer, refresh);
+    assert_eq!(rows(&mut writer, read), "1|12\n3|4");
+    assert_eq!(rows(&mut other, read), "1|2\n2|3");
+    assert!(error(&mut other, refresh).starts_with("55P03 "));
+    run(&mut writer, "ROLLBACK TO keep");
+    assert_eq!(rows(&mut writer, read), "1|2\n2|3");
+    run(&mut writer, refresh);
+    run(&mut writer, "COMMIT");
+    assert_eq!(rows(&mut other, read), "1|12\n3|4");
+    assert_eq!(rows(&mut reader, read), "1|2\n2|3");
+    run(&mut reader, "COMMIT");
+    assert_eq!(rows(&mut reader, read), "1|12\n3|4");
+    run(&mut writer, "BEGIN; REFRESH MATERIALIZED VIEW counts");
+    assert!(error(&mut other, read).starts_with("55P03 "));
+    run(&mut writer, "ROLLBACK");
+}
+
+#[test]
+fn materialized_indexes_and_population_survive_restart_and_compaction() {
+    let db = fresh();
+    let mut c = db.connect();
+    let refresh = "REFRESH MATERIALIZED VIEW CONCURRENTLY daily";
+    run(&mut c, "CREATE TABLE entries(id int,label text); INSERT INTO entries VALUES (1,'Day')");
+    assert_eq!(
+        run(&mut c, "CREATE MATERIALIZED VIEW daily AS SELECT * FROM entries WITH NO DATA"),
+        "CREATE MATERIALIZED VIEW"
+    );
+    run(
+        &mut c,
+        "CREATE UNIQUE INDEX daily_id ON daily(id);
+        CREATE UNIQUE INDEX daily_name ON daily(lower(label));
+        CREATE INDEX daily_positive ON daily(id) WHERE id>0",
+    );
+    run(&mut c, "VACUUM");
+    let db = reopened(&db);
+    let mut c = db.connect();
+    assert!(error(&mut c, "SELECT * FROM daily").starts_with("55000 "));
+    assert!(error(&mut c, refresh).starts_with("0A000 "));
+    run(&mut c, "REFRESH MATERIALIZED VIEW daily; INSERT INTO entries VALUES (2,'day')");
+    assert!(error(&mut c, refresh).starts_with("23505 "));
+    assert_eq!(rows(&mut c, "SELECT * FROM daily WHERE lower(label)='day'"), "1|Day");
+    run(&mut c, "UPDATE entries SET label='Night' WHERE id=2");
+    run(&mut c, refresh);
+    run(&mut c, "VACUUM");
+    let db = reopened(&db);
+    let mut c = db.connect();
+    assert_eq!(rows(&mut c, "SELECT * FROM daily WHERE id=2"), "2|Night");
+    assert_eq!(rows(&mut c, "SELECT * FROM daily WHERE lower(label)='night'"), "2|Night");
+    run(&mut c, refresh);
+    run(&mut c, "DROP INDEX daily_id");
+    assert!(error(&mut c, refresh).starts_with("55000 "));
+}
+
+#[test]
 fn partial_indexes_recheck_the_exact_comparison_after_recovery() {
     let db = fresh();
     let mut me = db.connect();

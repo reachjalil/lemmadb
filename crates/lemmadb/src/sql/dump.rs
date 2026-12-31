@@ -454,6 +454,8 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
         if let Some(owner) = &table.owner {
             let kind = if table.sequence.is_some() {
                 "SEQUENCE"
+            } else if table.materialized {
+                "MATERIALIZED VIEW"
             } else if table.view.is_some() {
                 "VIEW"
             } else {

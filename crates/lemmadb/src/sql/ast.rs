@@ -122,7 +122,11 @@ pub enum Statement {
     Enum(Name, EnumAction),
     CreateSequence(CreateSequence),
     CreateView(CreateView),
-    Refresh(Name),
+    Refresh {
+        name: Name,
+        concurrently: bool,
+        no_data: bool,
+    },
     AlterTable(AlterTable),
     Drop(Drop),
     /// `CREATE SCHEMA public`, with IF NOT EXISTS if the flag is set
@@ -239,7 +243,7 @@ impl Statement {
             Statement::Enum(..) => ("ALTER", "type"),
             Statement::CreateSequence(_) => ("CREATE", "sequence"),
             Statement::CreateView(create) if create.materialized => ("CREATE", "materialized view"),
-            Statement::Refresh(_) => ("REFRESH", "materialized view"),
+            Statement::Refresh { .. } => ("REFRESH", "materialized view"),
             Statement::CreateView(_) => ("CREATE", "view"),
             Statement::CreateSchema(..) => ("CREATE", "schema"),
             Statement::AlterSchemaOwner(..) | Statement::RenameSchema(..) => ("ALTER", "schema"),
@@ -440,6 +444,7 @@ pub struct CreateTableAs {
 pub struct CreateView {
     pub temporary: bool,
     pub materialized: bool,
+    pub no_data: bool,
     pub name: Name,
     /// `OR REPLACE`
     pub replaces: bool,

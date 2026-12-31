@@ -1,0 +1,116 @@
+CREATE TABLE metrics(id int, count_now int, label text);
+INSERT INTO metrics VALUES (1,11,'a'),(2,12,'b');
+CREATE MATERIALIZED VIEW recent AS SELECT * FROM metrics;
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent;
+ERROR:  55000: cannot refresh materialized view "public.recent" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+CREATE INDEX plain ON recent(id);
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent;
+ERROR:  55000: cannot refresh materialized view "public.recent" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+CREATE UNIQUE INDEX filtered ON recent(id) WHERE id > 0;
+CREATE UNIQUE INDEX folded ON recent(lower(label));
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent;
+ERROR:  55000: cannot refresh materialized view "public.recent" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+CREATE UNIQUE INDEX metrics_id ON recent(id);
+SELECT matviewname,hasindexes,ispopulated FROM pg_matviews WHERE matviewname='recent';
+ matviewname | hasindexes | ispopulated 
+-------------+------------+-------------
+ recent      | t          | t
+(1 row)
+
+SELECT relname,relkind,relhasindex FROM pg_class WHERE relname IN ('recent','metrics_id') ORDER BY 1;
+  relname   | relkind | relhasindex 
+------------+---------+-------------
+ metrics_id | i       | f
+ recent     | m       | t
+(2 rows)
+
+UPDATE metrics SET count_now=18 WHERE id=1;
+DELETE FROM metrics WHERE id=2;
+INSERT INTO metrics VALUES (3,13,'c');
+BEGIN;
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent;
+SELECT * FROM recent ORDER BY id;
+ id | count_now | label 
+----+-----------+-------
+  1 |        18 | a
+  3 |        13 | c
+(2 rows)
+
+ROLLBACK;
+SELECT * FROM recent ORDER BY id;
+ id | count_now | label 
+----+-----------+-------
+  1 |        11 | a
+  2 |        12 | b
+(2 rows)
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent WITH DATA;
+SELECT * FROM recent ORDER BY id;
+ id | count_now | label 
+----+-----------+-------
+  1 |        18 | a
+  3 |        13 | c
+(2 rows)
+
+INSERT INTO metrics VALUES (1,19,'d');
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent;
+ERROR:  23505: duplicate key value violates unique constraint "filtered"
+DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  recent
+CONSTRAINT NAME:  filtered
+SELECT * FROM recent ORDER BY id;
+ id | count_now | label 
+----+-----------+-------
+  1 |        18 | a
+  3 |        13 | c
+(2 rows)
+
+REFRESH MATERIALIZED VIEW recent;
+ERROR:  23505: could not create unique index "filtered"
+DETAIL:  Key (id)=(1) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  recent
+CONSTRAINT NAME:  filtered
+DELETE FROM metrics WHERE label='d';
+DROP INDEX metrics_id;
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent;
+ERROR:  55000: cannot refresh materialized view "public.recent" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+DROP INDEX filtered,folded;
+CREATE UNIQUE INDEX pair ON recent(id,label);
+INSERT INTO metrics VALUES (1,14,'new');
+REFRESH MATERIALIZED VIEW CONCURRENTLY recent;
+SELECT * FROM recent ORDER BY id,label;
+ id | count_now | label 
+----+-----------+-------
+  1 |        18 | a
+  1 |        14 | new
+  3 |        13 | c
+(3 rows)
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY metrics;
+ERROR:  0A000: "metrics" is not a materialized view
+DROP MATERIALIZED VIEW recent;
+DROP TABLE metrics;
+CREATE TABLE shared(id int, label text);
+INSERT INTO shared VALUES (1,'same');
+CREATE MATERIALIZED VIEW mirror AS SELECT * FROM shared;
+CREATE UNIQUE INDEX mirror_id ON mirror(id);
+INSERT INTO shared VALUES (1,'same');
+REFRESH MATERIALIZED VIEW CONCURRENTLY mirror;
+ERROR:  21000: new data for materialized view "mirror" contains duplicate rows without any null columns
+DETAIL:  Row: (1,same)
+DELETE FROM shared;
+INSERT INTO shared VALUES (NULL,'one'),(NULL,'two');
+REFRESH MATERIALIZED VIEW CONCURRENTLY mirror;
+SELECT * FROM mirror ORDER BY label;
+ id | label 
+----+-------
+    | one
+    | two
+(2 rows)
+

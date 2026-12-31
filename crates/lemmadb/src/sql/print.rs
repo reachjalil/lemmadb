@@ -337,12 +337,17 @@ impl Display for Statement {
                 write!(out, "CREATE SEQUENCE {}{}", when(create.if_not_exists, "IF NOT EXISTS "), create.name)?;
                 out.write_str(&told(&create.options))
             }
-            Statement::Refresh(name) => write!(out, "REFRESH MATERIALIZED VIEW {name}"),
+            Statement::Refresh { name, concurrently, no_data } => {
+                let mode = when(*concurrently, "CONCURRENTLY ");
+                let data = when(*no_data, " WITH NO DATA");
+                write!(out, "REFRESH MATERIALIZED VIEW {mode}{name}{data}")
+            }
             Statement::CreateView(create) => {
                 let (or, columns) = (when(create.replaces, "OR REPLACE "), tuple(&create.columns));
                 let materialized = when(create.materialized, "MATERIALIZED ");
                 let temp = when(create.temporary, "TEMP ");
-                write!(out, "CREATE {or}{temp}{materialized}VIEW {}{columns} AS {}", create.name, create.select)
+                let data = when(create.no_data, " WITH NO DATA");
+                write!(out, "CREATE {or}{temp}{materialized}VIEW {}{columns} AS {}{data}", create.name, create.select)
             }
             Statement::AttachPartition(name, bounds) => {
                 write!(out, "ALTER TABLE {} ATTACH PARTITION {name} {bounds}", bounds.parent)

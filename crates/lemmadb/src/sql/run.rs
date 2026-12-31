@@ -446,7 +446,7 @@ impl Index {
     }
 }
 
-fn duplicate(table: &Table, index: &Index, row: &[Value], style: Style) -> Error {
+pub(super) fn duplicate(table: &Table, index: &Index, row: &[Value], style: Style) -> Error {
     if index.exclusion {
         let shown = index.detail(table, row, style);
         return Error::new(
@@ -1539,7 +1539,9 @@ impl<'a> Work<'a> {
             Ready::Other(Statement::Domain(name, change)) => self.change_domain(name, change),
             Ready::Other(Statement::Enum(name, action)) => self.change_enum(name, action),
             Ready::Other(Statement::CreateSequence(create)) => self.create_sequence(create),
-            Ready::Other(Statement::Refresh(name)) => self.refresh(name),
+            Ready::Other(Statement::Refresh { name, concurrently, no_data }) => {
+                self.refresh(name, *concurrently, *no_data)
+            }
             Ready::Other(Statement::CreateView(create)) => self.create_view(create),
             Ready::Other(Statement::AlterTable(alter)) => self.alter(alter),
             Ready::Other(Statement::CreateSchema(name, if_not_exists, owner)) => {

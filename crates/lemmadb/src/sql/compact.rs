@@ -329,7 +329,10 @@ pub fn drop_index(
                     }
                     matches!(
                         text_at(&row, 0),
-                        super::catalog::DECIMAL_INDEX | super::catalog::DECIMAL_UNIQUE | super::catalog::INCLUDE_UNIQUE
+                        super::catalog::DECIMAL_INDEX
+                            | super::catalog::DECIMAL_UNIQUE
+                            | super::catalog::INCLUDE_UNIQUE
+                            | super::catalog::MATERIALIZED_INDEX
                     ) || matches!(super::catalog::statement(&row),
                     Ok(Some(super::ast::Statement::CreateIndex(index))) if index.key != super::ast::IndexKey::Direct)
                 })

@@ -1,0 +1,103 @@
+CREATE SCHEMA reports;
+CREATE TABLE measures(id int, n int);
+CREATE MATERIALIZED VIEW reports.recent AS SELECT * FROM measures WITH NO DATA;
+SELECT matviewname,hasindexes,ispopulated FROM pg_matviews WHERE schemaname='reports';
+ matviewname | hasindexes | ispopulated 
+-------------+------------+-------------
+ recent      | f          | f
+(1 row)
+
+SELECT relname,relispopulated FROM pg_class WHERE relname='recent';
+ relname | relispopulated 
+---------+----------------
+ recent  | f
+(1 row)
+
+SELECT * FROM reports.recent;
+ERROR:  55000: materialized view "recent" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+REFRESH MATERIALIZED VIEW CONCURRENTLY reports.recent;
+ERROR:  0A000: CONCURRENTLY cannot be used when the materialized view is not populated
+CREATE UNIQUE INDEX recent_id ON reports.recent(id);
+REFRESH MATERIALIZED VIEW CONCURRENTLY reports.recent;
+ERROR:  0A000: CONCURRENTLY cannot be used when the materialized view is not populated
+REFRESH MATERIALIZED VIEW reports.recent;
+SELECT * FROM reports.recent;
+ id | n 
+----+---
+(0 rows)
+
+INSERT INTO measures VALUES (1,9);
+REFRESH MATERIALIZED VIEW CONCURRENTLY reports.recent;
+SELECT * FROM reports.recent;
+ id | n 
+----+---
+  1 | 9
+(1 row)
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY reports.recent WITH NO DATA;
+ERROR:  42601: REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together
+BEGIN;
+REFRESH MATERIALIZED VIEW reports.recent WITH NO DATA;
+SELECT matviewname,hasindexes,ispopulated FROM pg_matviews WHERE schemaname='reports';
+ matviewname | hasindexes | ispopulated 
+-------------+------------+-------------
+ recent      | t          | f
+(1 row)
+
+ROLLBACK;
+SELECT * FROM reports.recent;
+ id | n 
+----+---
+  1 | 9
+(1 row)
+
+REFRESH MATERIALIZED VIEW reports.recent WITH NO DATA;
+SELECT * FROM reports.recent;
+ERROR:  55000: materialized view "recent" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+REFRESH MATERIALIZED VIEW CONCURRENTLY reports.recent;
+ERROR:  0A000: CONCURRENTLY cannot be used when the materialized view is not populated
+REFRESH MATERIALIZED VIEW reports.recent WITH DATA;
+SELECT * FROM reports.recent;
+ id | n 
+----+---
+  1 | 9
+(1 row)
+
+DROP INDEX reports.recent_id;
+REFRESH MATERIALIZED VIEW CONCURRENTLY reports.recent;
+ERROR:  55000: cannot refresh materialized view "reports.recent" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+DROP MATERIALIZED VIEW reports.recent;
+DROP TABLE measures;
+DROP SCHEMA reports;
+CREATE ROLE report_owner;
+CREATE ROLE guest_reader;
+CREATE SCHEMA stats AUTHORIZATION report_owner;
+GRANT USAGE ON SCHEMA stats TO guest_reader;
+SET ROLE report_owner;
+CREATE TABLE stats.input(id int);
+INSERT INTO stats.input VALUES (1);
+CREATE MATERIALIZED VIEW stats.output AS SELECT * FROM stats.input;
+CREATE UNIQUE INDEX output_id ON stats.output(id);
+INSERT INTO stats.input VALUES (2);
+REFRESH MATERIALIZED VIEW CONCURRENTLY stats.output;
+SELECT * FROM stats.output ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+RESET ROLE;
+ALTER MATERIALIZED VIEW stats.output OWNER TO report_owner;
+SET ROLE guest_reader;
+REFRESH MATERIALIZED VIEW CONCURRENTLY stats.output;
+ERROR:  42501: permission denied for materialized view output
+RESET ROLE;
+DROP MATERIALIZED VIEW stats.output;
+DROP TABLE stats.input;
+DROP SCHEMA stats;
+DROP ROLE guest_reader;
+DROP ROLE report_owner;

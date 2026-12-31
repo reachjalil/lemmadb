@@ -391,7 +391,10 @@ CREATE TABLE t (a integer, CONSTRAINT fk FOREIGN KEY (a) REFERENCES u(id))
 ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES u(id) ON UPDATE CASCADE
 CREATE UNIQUE INDEX IF NOT EXISTS i ON t (a, b)
 CREATE MATERIALIZED VIEW v AS SELECT 1
+CREATE MATERIALIZED VIEW v AS SELECT 1 WITH NO DATA
 REFRESH MATERIALIZED VIEW v
+REFRESH MATERIALIZED VIEW CONCURRENTLY v
+REFRESH MATERIALIZED VIEW v WITH NO DATA
 DROP MATERIALIZED VIEW v
 CREATE INDEX ON t (a)
 CREATE INDEX i ON t (a DESC)
@@ -1260,6 +1263,7 @@ impl Random {
             15 => Statement::CreateView(CreateView {
                 temporary: self.flag(),
                 materialized: false,
+                no_data: false,
                 name: self.table_name(),
                 replaces: self.flag(),
                 columns: self.some(0, Random::name),

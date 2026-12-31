@@ -738,8 +738,13 @@ impl Parser<'_> {
             return self.grant();
         }
         if self.eat("refresh materialized view") {
-            self.without("concurrently")?;
-            return self.table().map(Statement::Refresh);
+            let concurrently = self.eat("concurrently");
+            let name = self.table()?;
+            let no_data = self.eat("with no data");
+            if !no_data {
+                self.eat("with data");
+            }
+            return Ok(Statement::Refresh { name, concurrently, no_data });
         }
         if self.eat("alter function") {
             let name = self.table()?;
@@ -800,7 +805,7 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
-            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|\
+            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|alter materialized view|\
             alter database|lock|truncate|reindex index|alter type|listen|unlisten|notify",
         );
         match first {
@@ -885,7 +890,9 @@ impl Parser<'_> {
                 self.without("concurrently")?;
                 self.table().map(Statement::Reindex)
             }
-            Some("alter table" | "alter index" | "alter sequence" | "alter view") => self.alter(),
+            Some("alter table" | "alter index" | "alter sequence" | "alter view" | "alter materialized view") => {
+                self.alter()
+            }
             Some("alter database") => self.alter_database(),
             Some("lock") => self.lock_tables(),
             Some("truncate") => self.truncate(),
@@ -1337,8 +1344,10 @@ impl Parser<'_> {
         if self.eat("materialized view") {
             let mut view = self.create_view(false)?;
             view.materialized = true;
-            self.without("with no data")?;
-            self.eat("with data");
+            view.no_data = self.eat("with no data");
+            if !view.no_data {
+                self.eat("with data");
+            }
             return Ok(Statement::CreateView(view));
         }
         if self.is("view|temp view|temporary view|or replace view|or replace temp view|or replace temporary view") {
@@ -1371,7 +1380,7 @@ impl Parser<'_> {
         self.expect("as")?;
         let select = self.whole_query()?;
         self.without("with cascaded check option|with check option|with local check option")?;
-        Ok(CreateView { name, replaces, columns, select, materialized: false, temporary: false })
+        Ok(CreateView { name, replaces, columns, select, materialized: false, temporary: false, no_data: false })
     }
 
     fn create_schema(&mut self) -> Parsed<Statement> {
@@ -1879,7 +1888,7 @@ impl Parser<'_> {
 
     fn alter(&mut self) -> Parsed<Statement> {
         self.expect("alter")?;
-        let what = self.phrase("table|index|sequence|view").ok_or_else(|| self.unexpected())?;
+        let what = self.phrase("table|index|sequence|view|materialized view").ok_or_else(|| self.unexpected())?;
         self.eat(what);
         let if_exists = self.eat("if exists");
         let name = self.only_table()?;
@@ -1893,6 +1902,8 @@ impl Parser<'_> {
             return Ok(Statement::AttachPartition(child, self.partition_bounds(name)?));
         }
         let actions = match what {
+            "materialized view" if self.is("owner") => vec![self.new_owner()?],
+            "materialized view" => return self.refuse("ALTER MATERIALIZED VIEW with anything but OWNER TO"),
             "table" | "view" if self.eat("rename") => vec![self.rename()?],
             _ if self.eat("rename to") => vec![Action::Rename(self.name()?)],
             "index" => return self.refuse("ALTER INDEX with anything but RENAME TO"),
