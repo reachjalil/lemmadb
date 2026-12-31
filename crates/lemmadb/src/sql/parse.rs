@@ -101,14 +101,13 @@ impl Binary {
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
 const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
-    declare|discard|do|fetch|grant|import foreign schema|listen|load|merge|move|notify|\
-    reassign|refresh|reindex|revoke|security label|table|unlisten";
+    declare|discard|do|fetch|grant|import foreign schema|load|merge|move|\
+    reassign|refresh|reindex|revoke|security label|table";
 
 /// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
 /// doesn't have.
-const NOTHING: [(&str, &str); 6] = [
+const NOTHING: [(&str, &str); 5] = [
     ("close all", "CLOSE CURSOR ALL"),
-    ("unlisten *", "UNLISTEN"),
     ("discard plans", "DISCARD PLANS"),
     ("discard sequences", "DISCARD SEQUENCES"),
     ("discard temp", "DISCARD TEMP"),
@@ -796,7 +795,7 @@ impl Parser<'_> {
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
             vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|\
-            alter database|lock|truncate|reindex index|alter type",
+            alter database|lock|truncate|reindex index|alter type|listen|unlisten|notify",
         );
         match first {
             Some("with") => {
@@ -891,6 +890,20 @@ impl Parser<'_> {
             Some("prepare") => self.prepare(),
             Some("execute") => self.execute(),
             Some("deallocate") => self.deallocate(),
+            Some("listen") => {
+                self.expect("listen")?;
+                self.name().map(Statement::Listen)
+            }
+            Some("unlisten") => {
+                self.expect("unlisten")?;
+                Ok(Statement::Unlisten(if self.eat("*") { None } else { Some(self.name()?) }))
+            }
+            Some("notify") => {
+                self.expect("notify")?;
+                let channel = self.name()?;
+                let payload = if self.eat(",") { Some(self.string_literal()?) } else { None };
+                Ok(Statement::Notify(channel, payload))
+            }
             Some("discard all") => self.expect("discard all").map(|_| Statement::DiscardAll),
             Some(_) => self.finish(),
             None => self.without(STATEMENTS).and(Err(self.unexpected())),

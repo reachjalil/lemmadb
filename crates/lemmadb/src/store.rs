@@ -99,6 +99,7 @@ pub struct Store {
     failed: Condvar,
     /// What `sql` remembers about the content, so that it reads no definition twice
     pub kept: Mutex<Kept>,
+    pub(crate) notifications: crate::sql::notify::Hub,
 }
 
 /// Those who only read and let somebody go first
@@ -384,8 +385,21 @@ impl Store {
         let (ended, freed, flushed, failed) = Default::default();
         let (waiting, aside, came_in) = Default::default();
         let (defined, sessions) = Default::default();
-        let store =
-            Store { engine, defined, sessions, waiting, aside, came_in, progress, ended, freed, flushed, failed, kept };
+        let store = Store {
+            engine,
+            defined,
+            sessions,
+            waiting,
+            aside,
+            came_in,
+            progress,
+            ended,
+            freed,
+            flushed,
+            failed,
+            kept,
+            notifications: Default::default(),
+        };
         Ok((store, Recovered { good, cut: rest.len() as u64, behind }))
     }
 

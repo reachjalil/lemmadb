@@ -157,6 +157,9 @@ pub enum Statement {
     Show(Name),
     /// Forgets the prepared statement with this name, or all of them.
     Deallocate(Option<Name>),
+    Listen(Name),
+    Unlisten(Option<Name>),
+    Notify(Name, Option<String>),
     /// Makes the session as it was when the client connected.
     DiscardAll,
     /// CREATE DATABASE and its kin, with the name of the database

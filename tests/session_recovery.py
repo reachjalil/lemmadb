@@ -485,6 +485,46 @@ def schema_creators(server):
             yield ("create in schema", step, sql), result(client.ask(sql)[0])
 
 
+def notifications(server):
+    """A notification carries the sender's process number and reaches idle clients without a query."""
+    with closing(server.connect()) as first, closing(server.connect()) as second, closing(server.connect()) as sender:
+        def received(client, count):
+            processes = {first.process: "first", second.process: "second", sender.process: "sender"}
+            return [(processes[pid], name, text) for pid, name, text in client.take_notifications(count)]
+
+        first.rows("LISTEN events; LISTEN other")
+        second.rows("BEGIN; LISTEN events")
+        sender.rows("BEGIN; NOTIFY events, 'one'; NOTIFY events, 'two'; SAVEPOINT s; NOTIFY events, 'gone'; "
+                    "ROLLBACK TO s; NOTIFY events, 'one'")
+        yield "before sender commits", first.take_notifications(1, 0.12)
+        sender.rows("COMMIT")
+        yield "idle listener", received(first, 2)
+        second.rows("COMMIT")
+        first.rows("BEGIN")
+        sender.rows("BEGIN; NOTIFY events, 'gone'; ROLLBACK")
+        yield "bound notify", result(sender.ask("SELECT pg_notify($1, $2)", ["events", "été"])[0])
+        yield "second listener", received(second, 1)
+        yield "waiting listener", first.take_notifications(1, 0.12)
+        first.rows("ROLLBACK")
+        yield "listener rolled back", received(first, 1)
+        second.rows("BEGIN; UNLISTEN *")
+        first.rows("NOTIFY events")
+        yield "sender is a listener", received(first, 1)
+        second.rows("COMMIT")
+        first.rows("BEGIN; UNLISTEN other; ROLLBACK")
+        sender.rows("NOTIFY events; NOTIFY other, 'different'")
+        yield "two channels", received(first, 2)
+        second.rows("SELECT 1")
+        yield "unsubscribed", received(second, 0)
+        sender.rows("BEGIN; LISTEN events; NOTIFY events, 'last'; COMMIT")
+        yield "subscribe and send", received(sender, 1)
+        yield "both listeners", received(first, 1)
+        first.rows("DISCARD ALL")
+        sender.rows("NOTIFY events, 'later'")
+        first.rows("SELECT 1")
+        yield "discard channels", received(first, 0)
+
+
 def renamed_schema(server):
     """Check what an existing connection sees during a rename and after a rollback."""
     with closing(server.connect()) as owner, closing(server.connect()) as client:
@@ -771,6 +811,7 @@ def check(server):
         results.update(relation_owners(server))
         results.update(schema_sessions(server))
         results.update(renamed_schema(server))
+        results.update(notifications(server))
         results.update(schema_creators(server))
         results.update(delegated_rights(server))
         results.update(deferred_keys(server))

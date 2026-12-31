@@ -1,0 +1,116 @@
+-- A change of channel takes effect at commit. Names follow the rules for identifiers.
+SELECT pg_listening_channels() ORDER BY 1;
+ pg_listening_channels 
+-----------------------
+(0 rows)
+
+LISTEN News;
+LISTEN news;
+LISTEN "News";
+SELECT * FROM pg_listening_channels() ORDER BY 1;
+ pg_listening_channels 
+-----------------------
+ News
+ news
+(2 rows)
+
+BEGIN;
+UNLISTEN news;
+LISTEN orders;
+SELECT pg_listening_channels() ORDER BY 1;
+ pg_listening_channels 
+-----------------------
+ News
+ news
+(2 rows)
+
+SAVEPOINT s;
+UNLISTEN *;
+LISTEN other;
+ROLLBACK TO s;
+COMMIT;
+SELECT pg_listening_channels() ORDER BY 1;
+ pg_listening_channels 
+-----------------------
+ News
+ orders
+(2 rows)
+
+BEGIN;
+UNLISTEN *;
+ROLLBACK;
+SELECT pg_listening_channels() ORDER BY 1;
+ pg_listening_channels 
+-----------------------
+ News
+ orders
+(2 rows)
+
+UNLISTEN absent;
+UNLISTEN *;
+SELECT pg_listening_channels() ORDER BY 1;
+ pg_listening_channels 
+-----------------------
+(0 rows)
+
+BEGIN READ ONLY;
+LISTEN "order status";
+NOTIFY other, 'it''s done';
+COMMIT;
+SELECT * FROM pg_catalog.pg_listening_channels();
+ pg_listening_channels 
+-----------------------
+ order status
+(1 row)
+
+DISCARD ALL;
+SELECT pg_listening_channels() ORDER BY 1;
+ pg_listening_channels 
+-----------------------
+(0 rows)
+
+NOTIFY news;
+SELECT pg_notify('news', NULL);
+ pg_notify 
+-----------
+ 
+(1 row)
+
+SELECT pg_notify(NULL, 'empty');
+ERROR:  22023: channel name cannot be empty
+SELECT pg_notify('', 'empty');
+ERROR:  22023: channel name cannot be empty
+SELECT pg_notify(repeat('a', 63), 'ok');
+ pg_notify 
+-----------
+ 
+(1 row)
+
+SELECT pg_notify(repeat('a', 64), 'bad');
+ERROR:  22023: channel name too long
+SELECT pg_notify('a', repeat('x', 7999));
+ pg_notify 
+-----------
+ 
+(1 row)
+
+SELECT pg_notify('a', repeat('é', 4000));
+ERROR:  22023: payload string too long
+SELECT pg_notification_queue_usage();
+ pg_notification_queue_usage 
+-----------------------------
+                           0
+(1 row)
+
+NOTIFY news, 1;
+ERROR:  42601: syntax error at or near "1"
+LINE 1: NOTIFY news, 1;
+                     ^
+UNLISTEN;
+ERROR:  42601: syntax error at or near ";"
+LINE 1: UNLISTEN;
+                ^
+LISTEN *;
+ERROR:  42601: syntax error at or near "*"
+LINE 1: LISTEN *;
+               ^

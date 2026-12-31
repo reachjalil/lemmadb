@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 pub use lemmadb_core::lemma_row::Value;
 pub use sql::types::Type;
-pub use sql::{Connection, Prepared, Status};
+pub use sql::{Connection, Notification, Prepared, Status};
 pub use store::{CancelToken, Recovered};
 
 /// An open database. Clones share it.

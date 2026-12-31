@@ -246,6 +246,8 @@ pub struct Known {
     /// The listing that the session used last, so that it needn't ask the others for it
     pub listing: Option<Dated>,
     pub given: RefCell<Given>,
+    pub(super) events: RefCell<super::notify::Pending>,
+    pub(super) channels: super::notify::Channels,
 }
 
 impl Known {

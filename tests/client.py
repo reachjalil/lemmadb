@@ -37,6 +37,7 @@ class Client:
         self.socket = socket.create_connection(("127.0.0.1", port), timeout=seconds)
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.unread = b""
+        self.notifications = []
         self.settings = {}
         self.process = None  # The number that pg_stat_activity knows the session by
         self.status = None  # I for idle, T in a transaction, E in one that failed
@@ -106,6 +107,16 @@ class Client:
             raise Lost(f"no answer after {seconds} s")
         return self.found
 
+    def take_notifications(self, count, seconds=5):
+        """Read notifications even when there is no query in progress."""
+        until = time.monotonic() + seconds
+        while len(self.notifications) < count:
+            if not select.select([self.socket], [], [], max(0, until - time.monotonic()))[0]:
+                break
+            self._read()
+        found, self.notifications = self.notifications, []
+        return found
+
     def farewell(self):
         """The error with which the server ends this session, which it says without being asked"""
         self._expect()
@@ -162,6 +173,9 @@ class Client:
         elif kind == b"S":
             name, value = body[:-1].decode().split("\0")
             self.settings[name] = value
+        elif kind == b"A":
+            channel, payload = body[4:-1].decode().split("\0")
+            self.notifications.append((struct.unpack_from("!i", body)[0], channel, payload))
         elif kind == b"K":
             self.process = struct.unpack_from("!i", body)[0]
         elif kind == b"R" and body[:4] != b"\0\0\0\0":

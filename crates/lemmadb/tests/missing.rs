@@ -177,7 +177,6 @@ DELETE FROM t RETURNING WITH (old AS o) o.a
 SELECT * FROM pg_stats
 SELECT * FROM pg_catalog.pg_stats
 COPY t FROM STDIN BINARY
-LISTEN news
 ";
 
 #[test]

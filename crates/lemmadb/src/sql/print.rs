@@ -415,6 +415,11 @@ impl Display for Statement {
             Statement::Show(name) => write!(out, "SHOW {name}"),
             Statement::Deallocate(None) => out.write_str("DEALLOCATE ALL"),
             Statement::Deallocate(Some(name)) => write!(out, "DEALLOCATE {name}"),
+            Statement::Listen(name) => write!(out, "LISTEN {name}"),
+            Statement::Unlisten(None) => out.write_str("UNLISTEN *"),
+            Statement::Unlisten(Some(name)) => write!(out, "UNLISTEN {name}"),
+            Statement::Notify(name, None) => write!(out, "NOTIFY {name}"),
+            Statement::Notify(name, Some(text)) => write!(out, "NOTIFY {name}, {}", literal(text)),
             Statement::DiscardAll => out.write_str("DISCARD ALL"),
             Statement::Nothing(text, _) => out.write_str(&text.to_uppercase()),
             Statement::Database(name, action) => {

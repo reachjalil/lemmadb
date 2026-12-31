@@ -787,6 +787,14 @@ A session has a lock until it has given it back as often as it took it, or until
 
 The number is a `bigint`. `hashtext('schema')` makes one of a text, the same as in PostgreSQL.
 
+## Notifications
+
+Run `LISTEN orders` on one connection and commit before checking for new orders. On another connection, run `NOTIFY orders, '42'` in the transaction that writes order 42. The first connection receives the message once both transactions have ended. A rollback on the sending side cancels the message. You can also send a parameter with `SELECT pg_notify('orders', $1)`.
+
+A session subscribes and unsubscribes at commit. Use `SELECT pg_listening_channels()` to list its channels, `UNLISTEN orders` to leave one, or `UNLISTEN *` to leave all of them. `DISCARD ALL` and disconnecting remove all subscriptions. A session can hear its own messages. Within a transaction, the first copy of each channel and payload pair takes its place in line and later copies are ignored.
+
+Any session in the database can listen. Keep private data out of the payload. A channel name takes up to 63 bytes and the payload up to 7,999 bytes in UTF-8. The database keeps a shared 64 MiB queue in memory. A listener that stays in a transaction can fill it and cause a sending transaction to fail. `pg_notification_queue_usage()` gives the fraction in use. The queue does not survive a restart. Store the order in a table so a listener can catch up when it reconnects.
+
 ## Prepared statements
 
 `PREPARE` gives a query or a change a name, and `EXECUTE` runs it with values for its parameters:
@@ -1412,7 +1420,7 @@ Each of these is refused by name:
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-Extensions, `LISTEN` and `NOTIFY` are unsupported.
+Extensions are unsupported.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

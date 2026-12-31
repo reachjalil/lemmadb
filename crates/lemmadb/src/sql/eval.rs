@@ -111,6 +111,9 @@ impl PartialEq for Const {
 /// if an argument is NULL.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
+    Notify,
+    Channels,
+    QueueUsage,
     Range(super::types::ranges::Action, Type),
     And,
     Or,
@@ -275,8 +278,10 @@ pub fn is_outer(part: &Exp) -> bool {
 /// Whether it gives another value each time, or changes something
 pub fn is_random(part: &Exp) -> bool {
     use Op::{Clock, Configure, Count, Lock, Random, RandomUuid};
-    matches!(part, Exp::Call(Random | RandomUuid | Clock | Configure | Count(_) | Lock(_), _))
-        || matches!(part, Exp::Sub(sub, _) if sub.is_random)
+    matches!(
+        part,
+        Exp::Call(Random | RandomUuid | Clock | Configure | Op::Notify | Op::QueueUsage | Count(_) | Lock(_), _)
+    ) || matches!(part, Exp::Sub(sub, _) if sub.is_random)
 }
 
 /// Whether it reads or changes a setting. What it gives depends on what has run before it.
@@ -345,6 +350,9 @@ impl Exp {
             | Op::Setting
             | Op::Configure
             | Op::Schema
+            | Op::Notify
+            | Op::Channels
+            | Op::QueueUsage
             | Op::Count(_)
             | Op::Lock(_) => true,
             Op::Show(_) | Op::Pattern(_) => true,
@@ -481,6 +489,9 @@ impl Op {
             }
         }
         let value = match self {
+            Op::Notify => room.work.pg_notify(values)?,
+            Op::Channels => room.work.channels()?,
+            Op::QueueUsage => room.work.queue_usage(),
             Op::Count(ask) => room.work.count(ask, values)?,
             Op::Lock(hold) => room.work.hold(hold, values)?,
             Op::System(fact) => room.work.asked(fact, values)?,

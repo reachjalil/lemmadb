@@ -434,6 +434,9 @@ const FUNCTIONS: &[Function] = &[
     ("pg_get_userbyid", &[Oid], Type::Name, Op::System(Fact::User)),
     ("pg_is_in_recovery", &[], Bool, Op::Known),
     ("pg_is_other_temp_schema", &[Oid], Bool, Op::System(Fact::Never)),
+    ("pg_listening_channels", &[], Text, Op::Channels),
+    ("pg_notification_queue_usage", &[], Float8, Op::QueueUsage),
+    ("pg_notify", &[Text, Text], Void, Op::Notify),
     ("pg_partition_ancestors", &[Regclass], Regclass, Op::Rows),
     ("pg_partition_root", &[Regclass], Regclass, Op::System(Fact::Nothing)),
     ("pg_relation_is_publishable", &[Regclass], Bool, Op::System(Fact::Published)),
@@ -2390,6 +2393,9 @@ impl<'a, 'w> Binder<'a, 'w> {
                 Typed::new(Exp::value(self.known(name)), TIMESTAMPTZ, at).cast(kind, false)
             }
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
+            Op::Notify if self.place == ARGUMENTS => {
+                return Err(Error::unsupported("pg_notify in the arguments of EXECUTE").at(at));
+            }
             Op::Count(_) if self.place == ARGUMENTS => {
                 return Err(Error::unsupported("a number of a sequence in the arguments of EXECUTE,").at(at));
             }
@@ -2402,6 +2408,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 let name = Exp::Call(op, args).eval(&[], self.work);
                 Typed::new(name.map_or_else(failed, Exp::value), kind, at)
             }
+            Op::Channels => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
             Op::Json(act, _) if act.has_rows() => Typed::call(Op::Rows, vec![Exp::Call(op, args)], kind, at),
             // Those about the parts of a table, and none has any
             Op::Rows => Typed::call(op, vec![Exp::Call(Op::System(Fact::Nothing), args)], kind, at),

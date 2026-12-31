@@ -1085,3 +1085,59 @@ fn readers_that_never_stop_leave_room_for_a_writer() {
         assert!(readers.into_iter().all(|it| it.join().unwrap() == 599));
     });
 }
+
+#[test]
+fn notifications_wait_for_the_disk_and_preserve_commit_order() {
+    for broken in [false, true] {
+        let (mut held, mut listener) =
+            beside(("BEGIN; UPDATE t SET v = 11 WHERE id = 1; NOTIFY changed, 'first'; COMMIT", "LISTEN changed", ""));
+        let me = listener.0.as_mut().unwrap();
+        assert!(me.notifications().is_empty());
+        let mut sender = Session::new(&held.db);
+        let mut second = sender.ask("NOTIFY changed, 'second'");
+        assert!(second.waits());
+        assert!(me.notifications().is_empty());
+        held.disk.state().broken = broken;
+        let outcome = held.go_on();
+        if broken {
+            assert_eq!(outcome, "58030");
+            let _ = sender.hear(second);
+            assert!(me.notifications().iter().all(|event| event.payload != "first"));
+        } else {
+            assert_eq!(outcome, "COMMIT");
+            assert_eq!(sender.hear(second), "NOTIFY");
+            let events = me.notifications();
+            assert_eq!(events.iter().map(|event| event.payload.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+            assert_eq!(said(me, "SELECT v FROM t WHERE id = 1"), "11");
+        }
+    }
+}
+
+#[test]
+fn notifications_rollback_with_data_and_expire_with_the_session() {
+    let db = Database::memory();
+    let mut sender = db.connect();
+    let mut listener = db.connect();
+    listener.run("LISTEN changed").unwrap();
+    sender.run("CREATE TABLE p(id int PRIMARY KEY); CREATE TABLE c(pid int REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)").unwrap();
+    let failed = sender.run("BEGIN; NOTIFY changed; INSERT INTO c VALUES (1); COMMIT").err().unwrap();
+    assert_eq!(failed.code, "23503");
+    assert!(sender.run("SELECT pg_notify('changed','lost'), 1 / 0").is_err());
+    assert!(listener.notifications().is_empty());
+    sender.run("BEGIN; SAVEPOINT s; NOTIFY changed, 'kept'; ROLLBACK TO s; NOTIFY changed, 'kept'; COMMIT").unwrap();
+    let prepared = sender.prepare("SELECT pg_notify('changed', $1)", &[]).unwrap();
+    sender.execute(&prepared, &[lemmadb::Value::Text(b"bound".to_vec())]).unwrap();
+    assert_eq!(listener.notifications().len(), 1);
+    sender.sync().unwrap();
+    assert_eq!(listener.notifications()[0].payload, "bound");
+    sender.run("NOTIFY changed").unwrap();
+    assert_eq!(said(&mut sender, "SELECT pg_notification_queue_usage() > 0"), "t");
+    drop(listener);
+    assert_eq!(said(&mut sender, "SELECT pg_notification_queue_usage()"), "0");
+    let mut later = db.connect();
+    later.run("LISTEN changed").unwrap();
+    assert!(later.notifications().is_empty());
+    let mut elsewhere = Database::memory().connect();
+    elsewhere.run("NOTIFY changed").unwrap();
+    assert!(later.notifications().is_empty());
+}

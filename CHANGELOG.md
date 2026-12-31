@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Subscribe with `LISTEN` and send messages with `NOTIFY` or `pg_notify`.
+  An idle client can receive a message as soon as the sender commits.
+  Embedded programs can call `Connection::notifications()`.
+
 - Rename a user schema with `ALTER SCHEMA ... RENAME TO`. Tables, views,
   partitions, indexes, sequences and grants follow it. Sessions keep their
   last sequence values even if another connection reuses the old name.

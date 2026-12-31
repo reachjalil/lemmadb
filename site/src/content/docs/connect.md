@@ -228,7 +228,7 @@ The top four in this table are those of our tests, which run with each change. A
 
 `pg` for Ruby worked too, on an earlier day, but we didn't write down its version.
 
-Use a simple query for text or CSV `COPY`. Prepared statements cannot carry a copy stream. `LISTEN` is unavailable. In 0.2.0 you can't begin a read-only transaction, begin one inside of another, or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
+Use a simple query for text or CSV `COPY`. Prepared statements cannot carry a copy stream. Keep a dedicated connection for [notifications](/docs/sql#notifications). In 0.2.0 you can't begin a read-only transaction, begin one inside of another, or send a list as one parameter either. [What most tools run into](#what-most-of-them-run-into) has more of that.
 
 ## With an ORM or another tool
 
@@ -506,7 +506,7 @@ HikariCP, the pool of Spring Boot, closes a connection after each error with the
 | Protocol version | 3.0 to 3.2 |
 | Canceling a statement | Yes, as with Ctrl-C in `psql`. It stops between two rows, but first it finishes a step such as reading a table or sorting. If it waits for another transaction, it stops at once. While it waits for its turn, it hears neither a cancel nor its `statement_timeout` until the statements at work have ended, and sometimes a few that came later. `VACUUM`, `CREATE INDEX` and `DROP INDEX` run to their end once they have begun |
 | `COPY` | Send one simple query. Use `FROM STDIN` to load a table or `TO STDOUT` to export a table or a SELECT. Both support text and CSV. An import buffers up to 64 MiB. Binary data, files on the server and programs are unavailable. |
-| `LISTEN` and `NOTIFY` | Not yet |
+| `LISTEN` and `NOTIFY` | The server sends the process number, channel and payload after commit. Idle listeners check the queue every 50 ms. |
 | Passwords and TLS | Optional SCRAM-SHA-256 on loopback. A driver that insists on TLS can't connect |
 | Replication | No |
 

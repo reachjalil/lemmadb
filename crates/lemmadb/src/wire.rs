@@ -16,7 +16,7 @@ use crate::sql::{Connection, Login, OTHER_COLUMNS, PreparedText, Settings, Statu
 use crate::{Answer, CancelToken, Column, Database, Error, Type, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -567,7 +567,7 @@ impl<'a> Session<'a> {
         self.check_seat()?;
         self.ready()?;
         loop {
-            let message = self.client.message(self.sql.patience());
+            let message = self.receive();
             // A Sync belongs to what came before it, and that can have been the last statement here.
             if !matches!(message, Ok((b'S', _))) {
                 self.check_seat()?;
@@ -652,6 +652,49 @@ impl<'a> Session<'a> {
         Ok(self.client.flush()?)
     }
 
+    // Only idle listeners wake up to deliver messages. Once a byte arrives the usual reader owns
+    // the whole packet, including a header that comes in several pieces.
+    fn receive(&mut self) -> Result<(u8, Vec<u8>), Stop> {
+        let patience = self.sql.patience();
+        if !self.sql.listening() {
+            return self.client.message(patience);
+        }
+        let (time, late) = patience.unzip();
+        let began = Instant::now();
+        let remaining = || time.map(|t| t.saturating_sub(began.elapsed()));
+        let interval = Duration::from_millis(50);
+        loop {
+            let left = remaining().unwrap_or(interval);
+            if left.is_zero() || !self.client.input.buffer().is_empty() {
+                break;
+            }
+            self.client.wait_for(Some(interval.min(left)))?;
+            match self.client.input.fill_buf() {
+                Ok(_) => break,
+                Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                    self.check_seat()?;
+                    if self.deliver() {
+                        self.client.flush()?;
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.client.message(remaining().zip(late))
+    }
+
+    fn deliver(&mut self) -> bool {
+        let events = self.sql.notifications();
+        for event in &events {
+            message(&mut self.client.out, b'A', |out| {
+                out.extend_from_slice(&event.pid.to_be_bytes());
+                put_string(out, &event.channel);
+                put_string(out, &event.payload);
+            });
+        }
+        !events.is_empty()
+    }
+
     /// Says that the server waits for the client, and sends all answers so far.
     fn ready(&mut self) -> io::Result<()> {
         let status = match self.sql.status() {
@@ -667,6 +710,7 @@ impl<'a> Session<'a> {
             put_settings(&mut self.client.out, self.sql.settings(), Some(&self.known));
             self.known = self.sql.settings().clone();
         }
+        self.deliver();
         message(&mut self.client.out, b'Z', |out| out.push(status));
         self.client.flush()
     }

@@ -20,6 +20,7 @@
 //! | `catalog` | What tables and indexes there are |
 //! | `define` | CREATE, ALTER, DROP and TRUNCATE |
 //! | `sequence` | What counts for `nextval`, `serial` and identities |
+//! | `notify` | Subscriptions and messages between sessions |
 //! | `locks` | Advisory locks, as `pg_advisory_lock` takes them |
 //! | `view` | Queries with a name, and what becomes of them when a table changes |
 //! | `check` | Whether the catalog fits the engine's tables |
@@ -46,6 +47,8 @@ mod index;
 mod json;
 pub(crate) mod lex;
 mod locks;
+pub(crate) mod notify;
+pub use notify::Notification;
 pub mod parse;
 mod partition;
 mod pattern;
@@ -679,6 +682,18 @@ impl Connection {
                 self.take_snapshot()?;
                 self.deallocate(name.as_ref())?
             }
+            Statement::Listen(name) => {
+                self.known.events.get_mut().listen(&name.text);
+                tagged("LISTEN", None)
+            }
+            Statement::Unlisten(name) => {
+                self.known.events.get_mut().unlisten(name.as_ref().map(|name| name.text.clone()));
+                tagged("UNLISTEN", None)
+            }
+            Statement::Notify(name, payload) => {
+                self.known.events.get_mut().send(self.login.pid, &name.text, payload.as_deref().unwrap_or(""))?;
+                tagged("NOTIFY", None)
+            }
             Statement::Nothing(text, tag) => {
                 match *text {
                     "discard temp" | "discard temporary" => self.known.temporary = temporary::Temporary::default(),
@@ -698,6 +713,7 @@ impl Connection {
             Statement::DiscardAll => {
                 Arc::make_mut(&mut self.settings).reset(true);
                 self.known.given.take();
+                self.known.events.get_mut().unlisten(None);
                 self.known.temporary = temporary::Temporary::default();
                 self.deallocate(None)?;
                 self.unlock_session()?;
@@ -890,11 +906,17 @@ impl Connection {
     }
 
     fn commit(&mut self) -> Result<(), Error> {
-        if self.transaction.is_none()
-            && let Err(error) = self.known.temporary.check_commit()
-        {
-            self.rollback()?;
-            return Err(error);
+        let store = self.store.clone();
+        let mut ticket = None;
+        if self.transaction.is_none() {
+            let pending = self.known.events.take();
+            ticket = match self.known.temporary.check_commit().and_then(|()| store.notifications.reserve(pending)) {
+                Ok(ticket) => ticket,
+                Err(error) => {
+                    self.rollback()?;
+                    return Err(error);
+                }
+            };
         }
         self.release_reads()?;
         self.leave();
@@ -902,9 +924,11 @@ impl Connection {
             self.unlock(0)?;
             self.known.temporary.commit();
             self.committed_temp = self.known.temporary.clone();
+            if let Some(ticket) = ticket {
+                ticket.publish(self.login.session, &mut self.known.channels);
+            }
             return Ok(());
         };
-        let store = self.store.clone();
         let turn = store.enter()?;
         self.close(&store, turn, transaction)
     }
@@ -923,15 +947,22 @@ impl Connection {
         } else {
             Ok(())
         };
-        if let Err(error) = checked.and_then(|()| self.known.temporary.check_commit()) {
-            turn.abort(transaction.xid, transaction.written);
-            turn.rest_on_all();
-            self.settings = self.settings.back_to(&self.before);
-            self.known.temporary = self.committed_temp.clone();
-            turn.answer()?;
-            self.unlock(0)?;
-            return Err(error);
-        }
+        let pending = self.known.events.take();
+        let reserved = checked
+            .and_then(|()| self.known.temporary.check_commit())
+            .and_then(|()| store.notifications.reserve(pending));
+        let ticket = match reserved {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                turn.abort(transaction.xid, transaction.written);
+                turn.rest_on_all();
+                self.settings = self.settings.back_to(&self.before);
+                self.known.temporary = self.committed_temp.clone();
+                turn.answer()?;
+                self.unlock(0)?;
+                return Err(error);
+            }
+        };
         // Validation and commit share the exclusive turn. Readers can be ordered at their snapshot.
         // A writer retries even for an unrelated commit, since this check covers every table and predicate.
         if self.isolation == Isolation::Serializable
@@ -967,6 +998,9 @@ impl Connection {
         }
         self.known.temporary.commit();
         self.committed_temp = self.known.temporary.clone();
+        if let Some(ticket) = ticket {
+            ticket.publish(self.login.session, &mut self.known.channels);
+        }
         self.shorten(is_due);
         Ok(())
     }
@@ -980,6 +1014,7 @@ impl Connection {
 
     /// Ends the transaction without its changes. An error says that the disk doesn't have the numbers that it has taken.
     fn rollback(&mut self) -> Result<(), Error> {
+        self.known.events.take();
         self.release_reads()?;
         self.known.temporary = self.committed_temp.clone();
         if self.state != State::Idle {
@@ -1152,6 +1187,9 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        if !self.known.channels.0.is_empty() {
+            self.store.notifications.leave(self.login.session);
+        }
         let _ = self.rollback().and_then(|()| self.unlock_session());
     }
 }
