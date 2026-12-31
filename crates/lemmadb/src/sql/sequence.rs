@@ -130,12 +130,23 @@ impl Range {
         if by == 0 {
             return wrong("INCREMENT must not be zero".to_string());
         }
-        let (usual, (lowest, highest)) = (Range::of(kind, by), limits(kind));
+        let (mut usual, (lowest, highest)) = (Range::of(kind, by), limits(kind));
         let mut new = Range { kind, by, ..old.unwrap_or(usual) };
-        // Where the old type ended, the new one goes on to its own end.
-        let ends = limits(old.map_or(kind, |old| old.kind));
-        new.least = if new.least == ends.0 { lowest } else { new.least };
-        new.most = if new.most == ends.1 { highest } else { new.most };
+        // AS carries an endpoint to the new type's limit even when NO MINVALUE or
+        // NO MAXVALUE would ordinarily pick a different bound after a direction change.
+        if let Some(old) = old
+            && options.iter().any(|option| matches!(option, Counting::As(_)))
+        {
+            let ends = limits(old.kind);
+            if old.least == ends.0 {
+                usual.least = lowest;
+                new.least = lowest;
+            }
+            if old.most == ends.1 {
+                usual.most = highest;
+                new.most = highest;
+            }
+        }
         let mut start = old.map(|old| old.start);
         for option in options {
             match *option {

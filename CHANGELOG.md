@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- When `ALTER SEQUENCE` changes the type and reverses the increment, a bound at
+  the old type's limit follows the new type's limit, including with `NO MAXVALUE`
+  or `NO MINVALUE`. Explicit numeric bounds still take precedence.
+
 - Primary keys and unique and nonunique indexes compare `numeric` and `numeric[]`
   by value. A unique key rejects `1.00` after `1.0`. Queries keep the original digits.
   `CREATE UNIQUE INDEX` also accepts `NULLS NOT DISTINCT`.
