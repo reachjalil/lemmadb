@@ -6,6 +6,10 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Comparisons and arithmetic can skip a scalar or array subquery or a sequence
+  call when a constant `NULL` determines the result. For example,
+  `SELECT nextval('ticket') + NULL::bigint` leaves the sequence unchanged.
+
 - When `ALTER SEQUENCE` changes the type and reverses the increment, a bound at
   the old type's limit follows the new type's limit, including with `NO MAXVALUE`
   or `NO MINVALUE`. Explicit numeric bounds still take precedence.

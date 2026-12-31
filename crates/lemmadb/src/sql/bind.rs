@@ -823,6 +823,42 @@ fn keeps(from: Type, to: Type) -> bool {
     from == to || is_wider_integer || is_same_text || is_same_time || from.is_float() && to == Float8
 }
 
+/// Only consider syntax that can give a constant NULL. The bound types decide whether it does.
+fn may_be_null(expr: &Expr) -> bool {
+    match &expr.node {
+        Node::Null => true,
+        Node::Cast(inner, _) | Node::Collate(inner, _) => may_be_null(inner),
+        Node::Binary(Binary::Math(_), a, b) => {
+            matches!(a.node, Node::Null | Node::Cast(..)) && may_be_null(a)
+                || matches!(b.node, Node::Null | Node::Cast(..)) && may_be_null(b)
+        }
+        Node::Call(call) => call.name.text == "nullif",
+        _ => false,
+    }
+}
+
+/// A separate constant error such as 1/0 still precedes the NULL result.
+fn can_wait(exp: &Exp) -> bool {
+    match exp {
+        Exp::Sub(_, args) => args.is_empty(),
+        Exp::Call(Op::Count(_), args) => args.iter().all(|arg| matches!(arg, Exp::Const(_))),
+        Exp::Call(Op::Cast(..) | Op::Bare(_) | Op::Math(..) | Op::Compare(_), args) => {
+            let mut delayed = false;
+            for arg in args {
+                if matches!(arg, Exp::Const(_)) {
+                    continue;
+                }
+                if !can_wait(arg) {
+                    return false;
+                }
+                delayed = true;
+            }
+            delayed
+        }
+        _ => false,
+    }
+}
+
 /// Takes away the casts that change nothing. They only tell expressions from each other, and an index fits without.
 pub fn plain(exp: &mut Exp) {
     while let Exp::Call(Op::Cast(from, to, _), args) = exp
@@ -1032,6 +1068,8 @@ pub struct Binder<'a, 'w> {
     pub phase: Phase,
     /// The name of the column of each subquery that is a value, by its place in the text
     names: Vec<(usize, String)>,
+    /// A strict operator may discard this subquery after checking both operand types.
+    defer_subquery: bool,
 }
 
 /// The place inside of an aggregate
@@ -1061,6 +1099,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             named_windows: Vec::new(),
             sources,
             hidden: 0,
+            defer_subquery: false,
             work,
             aggregates,
             places,
@@ -1277,8 +1316,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Prefix(math, inner) => self.prefix(*math, inner, at, false),
             Node::QualifiedPrefix(math, inner) => self.prefix(*math, inner, at, true),
             Node::Binary(how, left, right) if !matches!(how, Binary::And | Binary::Or) => {
-                let (left, right) = (self.expr(left)?, self.expr(right)?);
-                self.binary(*how, left, right, at)
+                self.binary_expr(*how, left, right, at)
             }
             Node::Query(select) => self.one_value(select, at),
             Node::Array(items) => self.array(items, None, at),
@@ -1369,7 +1407,7 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             Node::Exists(select) => {
                 let (query, args) = self.subquery(select, at)?;
-                truth(self.work.subquery(query.without_items(), args, Asks::Exists, select))
+                truth(self.work.subquery(query.without_items(), args, Asks::Exists, select, false))
             }
             Node::Between(inner, low, high, not) => truth(self.between([inner, low, high], *not, at)?),
             _ => unreachable!(),
@@ -1420,14 +1458,18 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn all_values(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
         let (query, args) = self.subquery(select, at)?;
         let kind = only_column(&query, at)?.kind;
-        Ok(Typed::new(self.work.subquery(query, args, Asks::Array(kind), select), kind.array(), at))
+        Ok(Typed::new(
+            self.work.subquery(query, args, Asks::Array(kind), select, self.defer_subquery),
+            kind.array(),
+            at,
+        ))
     }
 
     fn one_value(&mut self, select: &Select, at: usize) -> Result<Typed, Error> {
         let (query, args) = self.subquery(select, at)?;
         let Column { kind, name, .. } = only_column(&query, at)?;
         self.names.push((at, name));
-        Ok(Typed::new(self.work.subquery(query, args, Asks::Value, select), kind, at))
+        Ok(Typed::new(self.work.subquery(query, args, Asks::Value, select, self.defer_subquery), kind, at))
     }
 
     /// `left = ANY (SELECT ...)`, which is the same as IN, or another comparison. `sign` is for the error if the types
@@ -1442,7 +1484,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         };
         let mut both = self.alike(vec![left, Typed::new(Exp::Column(0), kind, at)], sign, at)?.0;
         let own = both.pop().expect("there are as many as before");
-        both.push(self.work.subquery(query, args, Asks::Set(own), select));
+        both.push(self.work.subquery(query, args, Asks::Set(own), select, false));
         Ok(Exp::Call(any(how), both))
     }
 
@@ -1672,6 +1714,36 @@ impl<'a, 'w> Binder<'a, 'w> {
 
     fn convert_all(&mut self, args: impl IntoIterator<Item = Typed>, kind: Type) -> Result<Vec<Exp>, Error> {
         args.into_iter().map(|arg| Ok(self.convert(arg, kind)?.exp)).collect()
+    }
+
+    /// A literal NULL can decide a strict operation before a scalar subquery or a sequence runs.
+    /// Bind both sides first so a bad name, a wrong type or a missing grant still fails.
+    fn binary_expr(&mut self, how: Binary, left: &Expr, right: &Expr, at: usize) -> Result<Typed, Error> {
+        let i = if may_be_null(right) {
+            1
+        } else if may_be_null(left) {
+            0
+        } else {
+            let (a, b) = (self.expr(left)?, self.expr(right)?);
+            return self.binary(how, a, b, at);
+        };
+        let saved = self.defer_subquery;
+        self.defer_subquery = true;
+        let args = self.expr(left).and_then(|a| self.expr(right).map(|b| (a, b)));
+        self.defer_subquery = saved;
+        let (a, b) = args?;
+        let mut result = self.binary(how, a, b, at)?;
+        if let Exp::Call(Op::Compare(_) | Op::Math(..), args) = &result.exp
+            && args.len() == 2
+            && can_wait(&args[1 - i])
+            && !args[i].has(&|part| {
+                !matches!(part, Exp::Const(_) | Exp::Call(Op::Compare(_) | Op::Math(..) | Op::Case | Op::Bare(_), _))
+            })
+            && matches!(args[i].eval(&[], self.work), Ok(Value::Null))
+        {
+            result.exp = Exp::value(Value::Null);
+        }
+        Ok(result)
     }
 
     pub fn binary(&mut self, how: Binary, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {

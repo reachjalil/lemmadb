@@ -450,3 +450,59 @@ ERROR:  42804: column "id" is of type integer but expression is of type text
 LINE 1: UPDATE city SET id = (SELECT name FROM city);
                              ^
 HINT:  You will need to rewrite or cast the expression.
+-- The value of a strict operator is known before its subquery runs.
+SELECT (SELECT 1/0) = NULL::int, NULL::int - (SELECT 1/0);
+ ?column? | ?column? 
+----------+----------
+          |         
+(1 row)
+
+SELECT (SELECT 1/0) = nullif(1 + 2, 3), (SELECT 1/0) + (NULL::int + 1);
+ ?column? | ?column? 
+----------+----------
+          |         
+(1 row)
+
+SELECT (SELECT 1/0) IS DISTINCT FROM NULL::int;
+ERROR:  22012: division by zero
+SELECT (SELECT 1/0) = (SELECT NULL::int);
+ERROR:  22012: division by zero
+SELECT (SELECT 1/0) = nullif(1, 2);
+ERROR:  22012: division by zero
+SELECT 1/0 = NULL::int;
+ERROR:  22012: division by zero
+SELECT (SELECT no_such_column) = NULL::int;
+ERROR:  42703: column "no_such_column" does not exist
+LINE 1: SELECT (SELECT no_such_column) = NULL::int;
+                       ^
+CREATE VIEW no_match AS SELECT a.id FROM city a JOIN city b
+  ON ARRAY(SELECT x FROM (VALUES ('-Infinity'::real)) AS v(x))::integer[]
+     = nullif('{NULL}'::integer[], '{NULL}'::integer[]);
+SELECT * FROM no_match;
+ id 
+----
+(0 rows)
+
+DROP VIEW no_match;
+CREATE SEQUENCE calls;
+SELECT nextval('calls') + NULL::bigint, NULL::bigint = nextval('calls');
+ ?column? | ?column? 
+----------+----------
+          | 
+(1 row)
+
+SELECT nextval('calls');
+ nextval 
+---------
+       1
+(1 row)
+
+DROP SEQUENCE calls;
+SELECT 1 / (SELECT 0) = NULL::int;
+ ?column? 
+----------
+ 
+(1 row)
+
+SELECT 1 / 0 + (SELECT 1) = NULL::int;
+ERROR:  22012: division by zero

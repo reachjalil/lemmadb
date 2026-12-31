@@ -197,7 +197,7 @@ impl Work<'_> {
     }
 
     /// What a subquery is in an expression: its answer, or itself if that depends on the row
-    pub fn subquery(&self, query: Query, args: Args, asks: Asks, select: &Select) -> Exp {
+    pub fn subquery(&self, query: Query, args: Args, asks: Asks, select: &Select, defer: bool) -> Exp {
         let (args, places): (Vec<Exp>, _) = args.into_iter().unzip();
         // One that gets nothing from outside runs only once.
         let is_random = !args.is_empty() && query.has(&is_random);
@@ -208,7 +208,7 @@ impl Work<'_> {
             let kind = if args.is_empty() { "InitPlan" } else { "SubPlan" };
             self.subplans.borrow_mut().push((kind, sub.clone()));
         }
-        if !args.is_empty() || has_settings {
+        if defer || !args.is_empty() || has_settings {
             return Exp::Sub(sub, args);
         }
         let answer = self.ask(&sub);

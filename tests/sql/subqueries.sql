@@ -113,3 +113,23 @@ CREATE TABLE bad (a int CHECK (a > (SELECT 1)));
 CREATE TABLE bad (a int, CHECK (EXISTS (SELECT 1)));
 CREATE TABLE bad (a int DEFAULT (SELECT 1));
 UPDATE city SET id = (SELECT name FROM city);
+
+-- The value of a strict operator is known before its subquery runs.
+SELECT (SELECT 1/0) = NULL::int, NULL::int - (SELECT 1/0);
+SELECT (SELECT 1/0) = nullif(1 + 2, 3), (SELECT 1/0) + (NULL::int + 1);
+SELECT (SELECT 1/0) IS DISTINCT FROM NULL::int;
+SELECT (SELECT 1/0) = (SELECT NULL::int);
+SELECT (SELECT 1/0) = nullif(1, 2);
+SELECT 1/0 = NULL::int;
+SELECT (SELECT no_such_column) = NULL::int;
+CREATE VIEW no_match AS SELECT a.id FROM city a JOIN city b
+  ON ARRAY(SELECT x FROM (VALUES ('-Infinity'::real)) AS v(x))::integer[]
+     = nullif('{NULL}'::integer[], '{NULL}'::integer[]);
+SELECT * FROM no_match;
+DROP VIEW no_match;
+CREATE SEQUENCE calls;
+SELECT nextval('calls') + NULL::bigint, NULL::bigint = nextval('calls');
+SELECT nextval('calls');
+DROP SEQUENCE calls;
+SELECT 1 / (SELECT 0) = NULL::int;
+SELECT 1 / 0 + (SELECT 1) = NULL::int;
