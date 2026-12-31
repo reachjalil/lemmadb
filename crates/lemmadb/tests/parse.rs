@@ -359,6 +359,8 @@ REVOKE GRANT OPTION FOR CREATE ON SCHEMA shipments FROM packer GRANTED BY CURREN
 GRANT CREATE ON SCHEMA ledger TO keeper
 REVOKE ALL ON SCHEMA ledger FROM keeper
 SELECT * FROM other.t
+SELECT 1::other.mood
+CREATE TRIGGER g BEFORE INSERT ON t FOR EACH STATEMENT EXECUTE FUNCTION f()
 CREATE EXTENSION plpgsql
 CREATE EXTENSION IF NOT EXISTS plpgsql
 DROP SCHEMA IF EXISTS a, \"B\"
@@ -531,11 +533,15 @@ fn some_errors_have_a_code_of_their_own() {
         (unknown.code, unknown.at, unknown.message.as_str()),
         ("42704", Some(18), "type \"foo\" does not exist")
     );
+    let unknown = Database::memory().connect().run("SELECT 1::other.mood").err().unwrap();
+    assert_eq!(
+        (unknown.code, unknown.at, unknown.message.as_str()),
+        ("3F000", Some(10), "schema \"other\" does not exist")
+    );
     let errors = [
         ("SELECT E'a\\u12'", "22025", Some(10), "invalid Unicode escape"),
         ("SELECT E'\\xff'", "22021", None, "invalid byte sequence for encoding \"UTF8\": 0xff"),
         ("SELECT 1, other.f(1)", "3F000", Some(10), "schema \"other\" does not exist"),
-        ("SELECT 1::other.mood", "3F000", Some(10), "schema \"other\" does not exist"),
         ("SELECT $0", "42P02", Some(7), "there is no parameter $0"),
         ("CREATE TABLE t (a varchar(0))", "22023", Some(18), "length for type varchar must be at least 1"),
         ("CREATE TABLE t (a int(11))", "42601", Some(21), "syntax error at or near \"(\""),

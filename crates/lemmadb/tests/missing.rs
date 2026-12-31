@@ -120,7 +120,6 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto
 DROP EXTENSION plpgsql
 SELECT * FROM pg_stat_activity
 CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT (SELECT 1)'
-CREATE TRIGGER g BEFORE INSERT ON t EXECUTE FUNCTION f()
 GRANT USAGE ON SCHEMA information_schema TO v
 CREATE INDEX ON t (length(a))
 CREATE INDEX ON t (a) WHERE a IS NOT NULL OR a = 1
@@ -187,6 +186,8 @@ fn what_is_missing_is_refused_by_its_name() {
     me.run("CREATE TABLE t (a int); CREATE TABLE u (a int PRIMARY KEY); CREATE TABLE exact (a numeric, b int)")
         .unwrap();
     me.run("CREATE SEQUENCE s; CREATE TABLE docs (j jsonb); CREATE VIEW v AS SELECT a FROM t").unwrap();
+    let missing = me.run("CREATE TRIGGER g BEFORE INSERT ON t EXECUTE FUNCTION f()").err().unwrap();
+    assert_eq!((missing.code, missing.message.as_str()), ("42883", "function f() does not exist"));
     for sql in MISSING.trim().lines() {
         let Err(error) = me.run(sql) else { panic!("{sql} is taken now, so proofs/claims.json has to say so") };
         assert_eq!(error.code, "0A000", "{sql}: {error}");

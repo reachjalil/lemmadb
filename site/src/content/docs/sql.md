@@ -73,7 +73,24 @@ differ only in case. The expression can be `lower` or `upper` on one text
 column. You can choose `DESC` or `NULLS NOT DISTINCT` and add a filter.
 Use the same filter in the conflict target. The matching conditions can
 appear in a different order. LemmaDB does not infer that one inequality
-implies another. Extra keys and `INCLUDE` are unsupported on expressions.
+implies another.
+
+You can mix these expressions with ordinary columns and add `INCLUDE`.
+For example, this index allows the same label in different stores. Within
+one store, `Blue` and `BLUE` conflict. Temporary tables support the same
+checks and keep their rows local to the session.
+
+```sql run
+CREATE TABLE product_labels (store int, label text, price int);
+CREATE UNIQUE INDEX by_store ON product_labels (store, lower(label)) INCLUDE (price);
+INSERT INTO product_labels VALUES (1, 'Blue', 5), (2, 'Blue', 9);
+INSERT INTO product_labels VALUES (1, 'BLUE', 7)
+  ON CONFLICT (store, lower(label)) DO UPDATE SET price = excluded.price;
+SELECT * FROM product_labels ORDER BY store;
+DROP TABLE product_labels;
+```
+
+Lookups use equality on every key. Mixed sort directions are unsupported.
 
 ```sql run
 CREATE TABLE colors (name text);
@@ -261,7 +278,34 @@ expressions, foreign keys on the same table and altering the table are unsupport
 A `BEFORE INSERT` or `BEFORE UPDATE` trigger can assign one column of `NEW` and return the changed row.
 The expression can use the proposed values. LemmaDB runs the triggers in name order before checking constraints.
 Use `ALTER TABLE ... DISABLE TRIGGER name` or `ENABLE TRIGGER name` to change one.
-Statement triggers, `AFTER` triggers and access to `OLD` are unsupported.
+Row triggers cannot run after a change or read `OLD`.
+
+### Statement triggers
+
+On ordinary permanent tables a statement trigger runs once per event, even
+when no rows change. It can run before or after `INSERT`, `UPDATE`, `DELETE`
+or `TRUNCATE`. An upsert with `DO UPDATE` fires both insert and update events.
+`COPY FROM` fires one insert event for the whole copy.
+
+```sql run
+CREATE TABLE shipments (id int);
+CREATE TABLE changes (operation text, source_table text);
+CREATE FUNCTION record_change() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN INSERT INTO changes VALUES (TG_OP, TG_TABLE_NAME); RETURN NULL; END $$;
+CREATE TRIGGER changed AFTER INSERT OR DELETE ON shipments
+  FOR EACH STATEMENT EXECUTE FUNCTION record_change();
+INSERT INTO shipments VALUES (1), (2);
+DELETE FROM shipments WHERE id = 3;
+SELECT * FROM changes ORDER BY operation;
+DROP TABLE shipments;
+DROP FUNCTION record_change();
+DROP TABLE changes;
+```
+
+Use a no-argument trigger function in `public`. The supported PL/pgSQL
+block can insert one audit row, raise a notice or raise an exception before
+returning. Recursive or chained statement writes, transition tables, `WHEN`
+and statement triggers on cascading foreign key changes are unsupported.
 
 ### Enum expressions
 
@@ -436,7 +480,7 @@ SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 
 In front of `public` the name of the database can stand, as in `shop.public.city`. One statement can't reach another database.
 
-Use `CREATE SCHEMA` for a separate set of tables, views, indexes and sequences.
+Use `CREATE SCHEMA` for a separate set of tables, views, indexes, sequences, enums and domains.
 The first available schema on `search_path` receives new tables. For reads,
 LemmaDB searches in order and skips missing schemas and those the role
 cannot use. Each session has its own path.
@@ -480,7 +524,25 @@ change and `CASCADE` removes grants that lose their last source of authority.
 Changing the owner of `public` and revoking its default `USAGE` from
 `PUBLIC` are unsupported.
 
-Use `public` for functions and types. Dropping `public` with `CASCADE` clears
+The database owner can rename a user schema. Grants, views and foreign keys
+follow the rename, including references from other schemas. A session's
+`search_path` keeps its original list of names. Update it if needed.
+
+```sql run
+CREATE SCHEMA supply;
+CREATE DOMAIN supply.units AS int CHECK (VALUE > 0);
+CREATE TYPE supply.phase AS ENUM ('packed', 'sent');
+CREATE TABLE stock_count (n supply.units);
+ALTER SCHEMA supply RENAME TO dispatch;
+INSERT INTO stock_count VALUES (2);
+SELECT pg_typeof(n), enum_range(NULL::dispatch.phase) FROM stock_count;
+DROP TABLE stock_count;
+DROP SCHEMA dispatch CASCADE;
+```
+
+Drop dependent columns in other schemas before dropping a domain's schema.
+Keep functions in `public`. Renaming `public` is unsupported.
+Dropping `public` with `CASCADE` clears
 its contents and leaves the schema available. Identifiers cannot contain U+001F.
 
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, behind `ARRAY`, and in `FROM`:
@@ -1057,7 +1119,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger` lists user row triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For tables and views, `pg_class.reltype` links to the composite row type in `pg_type`. Its `typarray` identifies the array type. Use names for long-lived references because a rewrite or compaction can change local type numbers. Standalone composite types are unsupported. For enums in `public`, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger` lists row and statement triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For tables and views, `pg_class.reltype` links to the composite row type in `pg_type`. Its `typarray` identifies the array type. Use names for long-lived references because a rewrite or compaction can change local type numbers. Standalone composite types are unsupported. For enums and domains, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -1067,7 +1129,7 @@ FROM information_schema.columns WHERE table_name = 'city'
 ORDER BY ordinal_position;
 ```
 
-Its views are `tables`, `columns`, `schemata`, `sequences`, `table_constraints`, `check_constraints`, `referential_constraints`, `key_column_usage`, `constraint_column_usage`, `constraint_table_usage`, `table_privileges`, `column_privileges`, `role_table_grants`, `role_column_grants`, `views`, `triggers`, `routines` and `information_schema_catalog_name`. As in PostgreSQL, they list the catalog's own tables too, so a query should say `table_schema = 'public'`.
+Its views are `tables`, `columns`, `schemata`, `sequences`, `domains`, `domain_constraints`, `column_domain_usage`, `domain_udt_usage`, `table_constraints`, `check_constraints`, `referential_constraints`, `key_column_usage`, `constraint_column_usage`, `constraint_table_usage`, `table_privileges`, `column_privileges`, `role_table_grants`, `role_column_grants`, `views`, `triggers`, `routines` and `information_schema_catalog_name`. As in PostgreSQL, they list the catalog's own tables too, so a query should say `table_schema = 'public'`.
 
 Some tables of `pg_catalog` are missing, such as `pg_operator` and `pg_stat_activity`, and some views of `information_schema`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
 
@@ -1338,7 +1400,7 @@ Each of these is refused by name:
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no statement triggers, no extensions, and no `LISTEN` and `NOTIFY`.
+Extensions, `LISTEN` and `NOTIFY` are unsupported.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

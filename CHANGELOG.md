@@ -6,6 +6,18 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Rename a user schema with `ALTER SCHEMA ... RENAME TO`. Tables, views,
+  partitions, indexes, sequences and grants follow it. Sessions keep their
+  last sequence values even if another connection reuses the old name.
+- Create enums and domains in named schemas. Inspect their labels, constraints
+  and column dependencies through the system catalogs.
+- Mix columns with `lower` and `upper` in a single index on a permanent or
+  temporary table. Filters, `INCLUDE` and matching conflict targets work too.
+- Run a statement trigger before or after an insert, update, delete or
+  truncate. A trigger can log an event, raise a notice or reject a change.
+  Older readers reject the new entries for named types, mixed expression
+  indexes and statement triggers.
+
 - Use `WITH GRANT OPTION` and `GRANTED BY` on schemas. Revoke grant options
   with `RESTRICT` or follow dependent grants with `CASCADE`.
 - Filter unique indexes on `lower` and `upper`. A matching `ON CONFLICT`

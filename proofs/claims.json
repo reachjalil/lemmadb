@@ -1115,10 +1115,10 @@
       "id": "sql-schemas",
       "area": "sql",
       "label": "tested",
-      "says": "Sessions resolve tables by schema and search path. Schemas can change owner. Roles can delegate USAGE and CREATE and revoke dependent grants.",
-      "means": "PostgreSQL 19 comparisons cover duplicate names, visibility, rollback, cascading drops, new and existing sessions, role membership and dump restoration.",
+      "says": "User schemas can change name or owner. Roles can delegate USAGE and CREATE and revoke dependent grants.",
+      "means": "Comparisons cover search paths, quoted names, schema grants, foreign keys, partition and view references, sequence values across sessions, rollback, crash recovery and dump restoration.",
       "theorems": [],
-      "tests": ["tests/sql/namespaces.sql", "tests/sql/namespace_rights.sql", "tests/sql/namespace_keys.sql", "tests/sql/namespace_serial.sql", "tests/sql/schema_owners.sql", "tests/sql/schema_delegation.sql", "tests/sql/schema_grant_paths.sql", "tests/sql/schema_members.sql", "tests/sql/schema_create.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+      "tests": ["tests/sql/schema_rename.sql", "tests/sql/schema_move_keys.sql", "tests/sql/schema_quoted_catalog.sql", "tests/sql/namespaces.sql", "tests/sql/namespace_rights.sql", "tests/sql/namespace_keys.sql", "tests/sql/namespace_serial.sql", "tests/sql/schema_owners.sql", "tests/sql/schema_delegation.sql", "tests/sql/schema_grant_paths.sql", "tests/sql/schema_members.sql", "tests/sql/schema_create.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-partial-owners",
@@ -1142,10 +1142,10 @@
       "id": "sql-expression-keys",
       "area": "sql",
       "label": "tested",
-      "says": "Unique indexes on lower or upper of a text column enforce uniqueness and can be named by an ON CONFLICT expression.",
-      "means": "The comparisons cover ASCII case conversion on one column, updates, null handling, rollback, restart and restored indexes. Matching filters and overlapping indexes are covered. Extra keys on these expressions are unsupported.",
+      "says": "Indexes can combine plain keys, lower and upper on text, a filter and INCLUDE columns. Unique indexes can arbitrate ON CONFLICT.",
+      "means": "Comparisons cover ASCII case conversion, overlapping indexes, reordered conflict targets, null handling, temporary tables, rollback, restart and restored indexes. Lookups require equality on every key.",
       "theorems": [],
-      "tests": ["tests/sql/expression_keys.sql", "tests/sql/filtered_expression.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+      "tests": ["tests/sql/multi_expression.sql", "tests/sql/temp_expression.sql", "tests/sql/expression_keys.sql", "tests/sql/filtered_expression.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-unique-include",
@@ -1157,11 +1157,29 @@
       "tests": ["tests/sql/unique_include.sql", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
     },
     {
+      "id": "sql-named-types",
+      "area": "sql",
+      "label": "tested",
+      "says": "Named schemas can contain enums and domains. Columns retain their domain checks when a schema changes name.",
+      "means": "Tests compare label order, literal casts, search paths, column bindings, domain checks, catalog views, rollback, restart and restored dumps.",
+      "theorems": [],
+      "tests": ["tests/sql/schema_types.sql", "tests/sql/schema_rename_types.sql", "tests/sql/schema_domain_catalog.sql", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
+    },
+    {
+      "id": "sql-statement-triggers",
+      "area": "sql",
+      "label": "tested",
+      "says": "Ordinary permanent tables can fire a statement trigger before or after an insert, update, delete or truncate, even for zero rows.",
+      "means": "Comparisons cover event order, COPY FROM, upserts, notices, exceptions and simple audit inserts. Trigger functions support a subset of PL/pgSQL. Chained statement writes and transition tables are unsupported.",
+      "theorems": [],
+      "tests": ["tests/sql/statement_triggers.sql", "crates/lemmadb/tests/sql.rs", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
+    },
+    {
       "id": "sql-schema-limits",
       "area": "sql",
       "label": "missing",
-      "says": "Statement triggers, functions with subqueries, standalone composite types and schema creation with nested statements are missing.",
-      "means": "Keep types and functions in public. The public schema has fixed ownership and PUBLIC usage.",
+      "says": "Standalone composite types, enum columns, functions with subqueries and schema creation with nested statements are missing.",
+      "means": "Functions stay in public. The public schema has a fixed name and owner and PUBLIC usage.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -1179,7 +1197,7 @@
       "area": "sql",
       "label": "tested",
       "says": "The tested pg_catalog and information_schema queries agree with PostgreSQL 19.",
-      "means": "Queries cover schemas, columns, constraints, index flags, ownership, sequences, materialized views, enum labels, composite row types, array types and user row triggers. Object numbers are local. Expressions can differ in casts and formatting. Internal foreign key triggers are absent from pg_trigger.",
+      "means": "Queries cover schemas, columns, constraints, index flags, ownership, sequences, materialized views, enum labels, composite row types, array types and user row and statement triggers. Object numbers are local. Expressions can differ in casts and formatting. Internal foreign key triggers are absent from pg_trigger.",
       "theorems": [],
       "tests": ["tests/sql/catalog.sql", "tests/sql/namespace_catalog.sql", "tests/sql/enum_catalog.sql", "tests/sql/row_types.sql", "tests/sql/catalog_objects.sql", "tests/sql/information_schema.sql", "tests/sql/psql.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
