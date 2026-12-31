@@ -187,7 +187,7 @@ enum Qualified {
 const OWN: &str = "pg_catalog|public";
 
 /// Where tables can be: those that somebody has made, and the two schemas of the catalog
-pub(super) const SCHEMAS: &str = "public|pg_catalog|information_schema";
+pub(super) const SCHEMAS: &str = "public|pg_catalog|information_schema|pg_temp";
 
 /// The names of the order that every text has here
 const ORDERS: [&str; 4] = ["C", "POSIX", "default", "ucs_basic"];
@@ -1195,7 +1195,15 @@ impl Parser<'_> {
             let Statement::CreateTable(table) = self.create_table()? else {
                 return self.refuse("CREATE TEMP TABLE AS");
             };
-            return Ok(Statement::CreateTemp(table));
+            let action = if self.eat("on commit delete rows") {
+                OnCommit::Delete
+            } else if self.eat("on commit drop") {
+                OnCommit::Drop
+            } else {
+                self.eat("on commit preserve rows");
+                OnCommit::Preserve
+            };
+            return Ok(Statement::CreateTemp(table, action));
         }
         if self.eat("domain") {
             let name = self.table()?;

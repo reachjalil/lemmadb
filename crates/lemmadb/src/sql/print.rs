@@ -181,8 +181,13 @@ impl Display for Statement {
                 bounds.low,
                 bounds.high
             ),
-            Statement::CreateTemp(create) => {
-                out.write_str(&create.to_string().replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))
+            Statement::CreateTemp(create, action) => {
+                out.write_str(&create.to_string().replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))?;
+                out.write_str(match action {
+                    OnCommit::Preserve => "",
+                    OnCommit::Delete => " ON COMMIT DELETE ROWS",
+                    OnCommit::Drop => " ON COMMIT DROP",
+                })
             }
             Statement::CreateTableAs(create) => create.fmt(out),
             Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),

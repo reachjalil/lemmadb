@@ -361,6 +361,56 @@ def scoped_privileges(server):
             yield ("permissions after restart", sql), result(fresh.ask(sql)[0])
 
 
+def temporary_keys(server):
+    """Each login shadows the same permanent table and gets its own keys and commit actions."""
+    with closing(server.connect()) as owner:
+        owner.rows("CREATE TABLE worklist(id int PRIMARY KEY, note text); INSERT INTO worklist VALUES (99,'base'); "
+                   "CREATE ROLE first_login LOGIN; CREATE ROLE next_login LOGIN; "
+                   "GRANT SELECT ON worklist TO first_login,next_login")
+    create = "CREATE TEMP TABLE worklist(id int PRIMARY KEY, note text UNIQUE)"
+    read = "SELECT * FROM worklist ORDER BY id"
+    with closing(server.connect(user="first_login")) as a, closing(server.connect(user="next_login")) as b:
+        for step, (client, sql) in enumerate([
+            (a, create), (b, read), (b, create), (a, "INSERT INTO worklist VALUES (1,'a')"),
+            (b, "INSERT INTO worklist VALUES (1,'b')"), (a, read), (b, read),
+            (a, "INSERT INTO worklist VALUES (1,'duplicate')"), (b, "INSERT INTO worklist VALUES (2,'b')"),
+            (a, "INSERT INTO worklist VALUES(2,NULL),(3,NULL)"), (a, "UPDATE worklist SET id=1 WHERE id=2"),
+            (a, "INSERT INTO worklist VALUES(2,'edit') ON CONFLICT(id) DO UPDATE SET note=excluded.note"),
+            (a, "INSERT INTO worklist VALUES(2,'a') ON CONFLICT(id) DO UPDATE SET note=excluded.note"),
+            (a, "INSERT INTO worklist VALUES(4,'x'),(4,'y') ON CONFLICT(id) DO UPDATE SET note=excluded.note"),
+            (a, read), (a, "BEGIN"), (a, "SAVEPOINT x"), (a, "TRUNCATE worklist"),
+            (b, read), (a, "ROLLBACK TO x"), (a, read), (a, "DROP TABLE worklist"), (a, read),
+            (b, read), (a, "ROLLBACK"), (a, read), (a, "CREATE UNIQUE INDEX work_key ON worklist(note,id)"),
+            (b, "CREATE UNIQUE INDEX work_key ON worklist(note,id)"), (a, "DROP INDEX work_key"),
+            (a, "SELECT * FROM public.worklist"), (b, "SELECT * FROM pg_temp.worklist"),
+            (a, "DISCARD TEMP"), (a, read), (b, read), (b, "DROP INDEX work_key"),
+            (b, "BEGIN"), (b, "CREATE TEMP TABLE per_tx(id int PRIMARY KEY) ON COMMIT DELETE ROWS"),
+            (b, "INSERT INTO per_tx VALUES(1)"), (b, "SELECT * FROM per_tx"), (b, "COMMIT"),
+            (b, "SELECT * FROM per_tx"), (b, read), (a, "SELECT * FROM per_tx"),
+        ]):
+            yield ("temporary", step, sql), result(client.ask(sql)[0])
+    with closing(server.connect(user="next_login")) as fresh:
+        for sql in [read, "SELECT * FROM per_tx"]:
+            yield ("reconnect", sql), result(fresh.ask(sql)[0])
+
+
+def delegated_rights(server):
+    with closing(server.connect()) as owner, closing(server.connect(user="first_login")) as grantor, \
+            closing(server.connect(user="next_login")) as reader:
+        owner.rows("CREATE TABLE shared_values(id int, note text); INSERT INTO shared_values VALUES(1,'kept'); "
+                   "GRANT SELECT(id) ON shared_values TO first_login WITH GRANT OPTION")
+        read = "SELECT id FROM shared_values"
+        revoke = "REVOKE GRANT OPTION FOR SELECT(id) ON shared_values FROM first_login"
+        grant = "GRANT SELECT(id) ON shared_values TO next_login"
+        for step, (client,sql) in enumerate([
+            (grantor, grant), (reader, read), (reader, "SELECT note FROM shared_values"),
+            (owner, revoke), (reader, read), (owner, "BEGIN"), (owner, revoke + " CASCADE"),
+            (owner, "ROLLBACK"), (reader, read), (owner, revoke + " CASCADE"),
+            (reader, read), (grantor, read), (grantor, grant), (reader, read),
+        ]):
+            yield ("delegation", step, sql), result(client.ask(sql)[0])
+
+
 def deferred_keys(server):
     """Check the final committed rows across two sessions and a lost transaction."""
     with closing(server.connect()) as a, closing(server.connect()) as b:
@@ -421,6 +471,9 @@ def recover(server):
                     raise AssertionError(f"{server.name} did not acknowledge entry {entry}")
 
     with closing(server.connect()) as client:
+        client.rows("CREATE TABLE buckets(id int PRIMARY KEY, amount int) PARTITION BY RANGE(id); "
+                    "CREATE TABLE small_bucket PARTITION OF buckets FOR VALUES FROM (0) TO (10); "
+                    "CREATE INDEX amount_lookup ON buckets(amount); INSERT INTO buckets VALUES(2,30)")
         client.rows("CREATE TABLE ledger (id int PRIMARY KEY, worker int NOT NULL)")
         client.rows("CREATE INDEX posted ON ledger (worker) WHERE id >= 0")
         client.rows("UPDATE account SET balance = 0")
@@ -430,7 +483,8 @@ def recover(server):
     expected = [(str(i), str(i // rounds)) for i in range(workers * rounds)]
     for crash in range(2):
         with closing(server.connect()) as a, closing(server.connect()) as b, closing(server.connect()) as waiting:
-            a.rows("BEGIN; LOCK account; UPDATE account SET balance = -1")
+            a.rows("CREATE TEMP TABLE buckets(id int PRIMARY KEY); INSERT INTO buckets VALUES(1)")
+            a.rows("BEGIN; DROP INDEX amount_lookup; LOCK account; UPDATE account SET balance = -1")
             b.rows("BEGIN; DELETE FROM ledger WHERE id = 0; INSERT INTO ledger VALUES (-1, -1)")
             waiting.send("UPDATE account SET balance = -2")
             if waiting.answered(0.05):
@@ -438,6 +492,10 @@ def recover(server):
             server.kill()
         server.start()
         with closing(server.connect()) as fresh:
+            assert fresh.rows("SELECT id FROM buckets WHERE amount=30") == [("2",)]
+            assert fresh.rows("SELECT indexname FROM pg_indexes WHERE tablename='small_bucket' ORDER BY indexname") == [
+                ("small_bucket_amount_idx",), ("small_bucket_pkey",)]
+            fresh.rows("INSERT INTO buckets VALUES(2,50) ON CONFLICT(id) DO NOTHING")
             fresh.rows("BEGIN; LOCK account, ledger NOWAIT")
             actual = fresh.rows("SELECT * FROM ledger ORDER BY id")
             balance = fresh.rows("SELECT balance FROM account WHERE id = 1")
@@ -488,6 +546,8 @@ def check(server):
         results.update(table_privileges(server))
         results.update(scoped_privileges(server))
         results.update(login_privileges(server))
+        results.update(temporary_keys(server))
+        results.update(delegated_rights(server))
         results.update(deferred_keys(server))
         recover(server)
         lost_reply(server)

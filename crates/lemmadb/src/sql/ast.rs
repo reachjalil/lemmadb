@@ -69,6 +69,13 @@ impl PartialEq for Name {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OnCommit {
+    Preserve,
+    Delete,
+    Drop,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Statement {
     /// With the words that it begins with, `BEGIN` or `START TRANSACTION`, which are its answer too. What it doesn't say
@@ -92,7 +99,7 @@ pub enum Statement {
     CreateTable(CreateTable),
     CreatePartition(Name, bool, Bounds),
     AttachPartition(Name, Bounds),
-    CreateTemp(CreateTable),
+    CreateTemp(CreateTable, OnCommit),
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
     Reindex(Name),
@@ -181,7 +188,7 @@ impl Statement {
     /// The first words of a statement that changes a definition or a whole table
     pub fn definition(&self) -> Option<String> {
         let (verb, what) = match self {
-            Statement::CreateTable(_) | Statement::CreatePartition(..) | Statement::CreateTemp(_) => {
+            Statement::CreateTable(_) | Statement::CreatePartition(..) | Statement::CreateTemp(..) => {
                 ("CREATE", "table")
             }
             Statement::AttachPartition(..) => ("ALTER", "table"),

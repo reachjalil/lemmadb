@@ -1395,7 +1395,7 @@ impl<'a> Work<'a> {
                 self.select_role(&super::settings::joined(&name.text, values)?, *local)
             }
             Ready::Other(Statement::SetConstraints(names, deferred)) => self.set_constraints(names, *deferred),
-            Ready::Other(Statement::CreateTemp(create)) => self.create_temp(create),
+            Ready::Other(Statement::CreateTemp(create, action)) => self.create_temp(create, *action),
             Ready::Other(Statement::AttachPartition(name, bounds)) => self.attach_partition(name, bounds),
             Ready::Other(Statement::CreatePartition(name, skip, bounds)) => self.create_partition(name, *skip, bounds),
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
@@ -1527,10 +1527,16 @@ impl<'a> Work<'a> {
         let table = insert.rules.table.route(row, self)?;
         let mut new = Some(copy_row(row));
         if let Some(conflict @ Conflict { update: Some(update), .. }) = &insert.conflict {
-            let (db, xid) = (self.turn.view(), self.transaction.xid);
-            let mut indexes = table.indexes.iter().filter(|index| conflict.is_about(index));
-            if let Some((_, old)) = indexes.find_map(|index| holder(db, xid, table, index, row, None)) {
-                new = self.merged(update, &old, row)?;
+            for index in table.indexes.iter().filter(|index| conflict.is_about(index)) {
+                let found = if table.temporary() {
+                    self.temp_holder(table, index, row, None)?
+                } else {
+                    holder(self.turn.view(), self.transaction.xid, table, index, row, None)
+                };
+                if let Some((_, old)) = found {
+                    new = self.merged(update, &old, row)?;
+                    break;
+                }
             }
         }
         let items = insert.returning.as_ref().map_or(&[][..], |(_, items)| items);
@@ -1547,6 +1553,35 @@ impl<'a> Work<'a> {
             }
             None => self.answer(tag, None, Vec::new()),
         })
+    }
+
+    fn temp_holder(
+        &self,
+        table: &Table,
+        index: &Index,
+        row: &[Value],
+        own: Option<u64>,
+    ) -> Result<Option<(u64, Row)>, Error> {
+        let key = table.parts_of(index, row);
+        if !index.nulls_equal && key.iter().any(is_null) {
+            return Ok(None);
+        }
+        for (id, other) in self.known.temporary.borrowed(&table.name) {
+            self.limits.check()?;
+            if Some(id) != own && compare_rows(&table.parts_of(index, other), &key) == 1 {
+                return Ok(Some((id, copy_row(other))));
+            }
+        }
+        Ok(None)
+    }
+
+    fn check_temp_keys(&self, table: &Table, row: &[Value], own: Option<u64>) -> Result<(), Error> {
+        for index in table.indexes.iter().filter(|i| i.unique) {
+            if self.temp_holder(table, index, row, own)?.is_some() {
+                return Err(table.local_error(duplicate(table, index, row, self.context.style.get())));
+            }
+        }
+        Ok(())
     }
 
     fn check_null_keys(&self, table: &Table, row: &[Value], own: Option<u64>) -> Result<(), Error> {
@@ -1573,8 +1608,19 @@ impl<'a> Work<'a> {
         insert.rules.check(&row, self).map_err(|e| insert.rules.table.local_error(e))?;
         let table = insert.rules.table.route(&row, self)?;
         if table.temporary() {
+            if let Some(conflict) = &insert.conflict {
+                for index in table.indexes.iter().filter(|i| conflict.is_about(i)) {
+                    if let Some(found) = self.temp_holder(table, index, &row, None)? {
+                        return self.insert_or_update(insert, conflict, &row, found, touched).map(Option::flatten);
+                    }
+                }
+            }
+            self.check_temp_keys(table, &row, None)?;
             self.makes(select::bytes_of(&row))?;
-            self.known.temporary.change(&table.name, None, Some(&row));
+            let id = self.known.temporary.change(&table.name, None, Some(&row));
+            if insert.conflict.is_some() {
+                touched.insert((table.number, id));
+            }
             return Ok(Some(row));
         }
         let (xid, number) = (self.transaction.xid, table.number);
@@ -1701,14 +1747,21 @@ impl<'a> Work<'a> {
             return Err(Error::new("21000", message).hint(hint));
         }
         // Also if the condition isn't true, nobody else may change that row now.
-        if !self.lock_row(table, id, &old)? {
+        if !table.temporary() && !self.lock_row(table, id, &old)? {
             return Ok(None);
         }
         let Some(new) = self.merged(update, &old, row)? else { return Ok(Some(None)) };
         let mut new = new;
         super::triggers::fire(&insert.rules.before, false, &mut new, self)?;
         stored_zeros(&insert.rules.table, &mut new);
-        insert.rules.check(&new, self)?;
+        insert.rules.check(&new, self).map_err(|e| table.local_error(e))?;
+        if table.temporary() {
+            self.check_temp_keys(table, &new, Some(id))?;
+            self.makes(select::bytes_of(&new))?;
+            self.known.temporary.change(&table.name, Some(id), Some(&new));
+            touched.insert((table.number, id));
+            return Ok(Some(Some(new)));
+        }
         table.route(&new, self)?;
         self.check_null_keys(table, &new, Some(id))?;
         let before = self.turn.db().mark(self.transaction.xid);
@@ -1837,6 +1890,7 @@ impl<'a> Work<'a> {
                 if change.set.is_some() {
                     stored_zeros(table, &mut new);
                     change.rules.check(&new, self).map_err(|e| table.local_error(e))?;
+                    self.check_temp_keys(table, &new, Some(id))?;
                 }
                 self.known.temporary.change(&table.name, Some(id), change.set.as_ref().map(|_| &new));
                 return Ok(Some(new));

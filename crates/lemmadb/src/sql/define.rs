@@ -408,6 +408,9 @@ impl Work<'_> {
     /// Whether a relation has this name, in the catalog or in the new definition of this table
     pub fn is_taken(&mut self, table: &Table, name: &str) -> bool {
         let is_own = name == table.name || table.indexes.iter().any(|index| index.name == name);
+        if table.temporary() {
+            return is_own || self.known.temporary.taken(name);
+        }
         let named = row_named(self.turn.db(), self.transaction.xid, name);
         is_own
             || name == SCHEMA_NAME
@@ -800,7 +803,7 @@ impl Work<'_> {
 
     pub fn create_table(&mut self, create: &CreateTable) -> Result<Answer, Error> {
         if !self.is_there(&create.name, create.if_not_exists)? {
-            let table = self.checked(create)?;
+            let table = self.checked(create, false)?;
             self.put_new(table, Vec::new())?;
         }
         self.tagged("CREATE TABLE")
@@ -813,15 +816,10 @@ impl Work<'_> {
         let too_many = "too many column names were specified";
         let columns = named_columns(&create.columns, &query.columns, too_many)?;
         let (name, keys, checks) = (create.name.clone(), Vec::new(), Vec::new());
-        let table = self.checked(&CreateTable {
-            range: None,
-            name,
-            if_not_exists: false,
-            columns,
-            keys,
-            checks,
-            foreign: Vec::new(),
-        })?;
+        let table = self.checked(
+            &CreateTable { range: None, name, if_not_exists: false, columns, keys, checks, foreign: Vec::new() },
+            false,
+        )?;
         let rows = if create.is_empty { Vec::new() } else { self.query(query)? };
         let count = rows.len();
         self.put_new(table, rows)?;
@@ -841,13 +839,16 @@ impl Work<'_> {
     }
 
     /// The definition of a new table, with names for all its keys and checks
-    pub(super) fn checked(&mut self, create: &CreateTable) -> Result<Table, Error> {
+    pub(super) fn checked(&mut self, create: &CreateTable, temporary: bool) -> Result<Table, Error> {
         if let Some(key) = create.keys.iter().find(|key| key.index.is_some()) {
             return Err(Error::new("0A000", "cannot use an existing index in CREATE TABLE").at(key.name.at));
         }
         check_width(create.columns.len())?;
         let (name, columns) = (create.name.text.clone(), create.columns.clone());
         let mut table = Table { name, columns, ..Table::default() };
+        if temporary {
+            table.number = usize::MAX;
+        }
         let keys = settled(&create.keys);
         // PostgreSQL looks at the columns of the keys before all else.
         keys.iter().try_for_each(|key| key_columns(&table, key).map(|_| ()))?;
@@ -974,8 +975,16 @@ impl Work<'_> {
         if name == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
-        let found = self.for_change(name, Mode::Build)?.filter(|(table, _)| table.name == *name);
-        let (old, entries) = found.ok_or_else(|| no_relation(&create.table.shown()))?;
+        let (old, entries) = if let Some(table) = self.known.temporary.find(&create.table) {
+            if create.key != IndexKey::Direct {
+                return Err(Error::unsupported("computed temporary indexes"));
+            }
+            (table, Vec::new())
+        } else {
+            self.for_change(name, Mode::Build)?
+                .filter(|(table, _)| table.name == *name)
+                .ok_or_else(|| no_relation(&create.table.shown()))?
+        };
         if old.sorts() != "tables" {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
             return Err(error.detail(not_for(old.sorts())));
@@ -1022,6 +1031,14 @@ impl Work<'_> {
             ..Index::default()
         });
         let index = draft.table.indexes.last().unwrap();
+        if old.temporary() {
+            if index.unique {
+                let rows = self.known.temporary.rows(&old.name).map(|(_, r)| r).collect::<Vec<_>>();
+                check_unique(&old, [index], &rows, self.context.style.get()).map_err(|e| old.local_error(e))?;
+            }
+            self.known.temporary.replace(draft.table);
+            return self.tagged("CREATE INDEX");
+        }
         old.check_partition_index(index)?;
         self.child_indexes(&old, index, true)?;
         self.put(&old, entries, draft)?;
@@ -1039,6 +1056,9 @@ impl Work<'_> {
     pub fn drop_index(&mut self, drop: &Drop) -> Result<Answer, Error> {
         let is_open = self.context.settings.borrow().is_open();
         for (own, name) in self.once(&drop.names) {
+            if self.known.temporary.drop_index(own)? {
+                continue;
+            }
             let found = self.for_change(name, Mode::Change)?;
             let one = Drop { names: vec![own.clone()], ..drop.clone() };
             self.notices.extend(compact::named(self.turn.db(), self.transaction.xid, &one, is_open)?.1);

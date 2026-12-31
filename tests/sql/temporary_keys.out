@@ -1,0 +1,93 @@
+CREATE TABLE todo(id int PRIMARY KEY);
+INSERT INTO todo VALUES(90);
+CREATE TEMP TABLE todo(id int PRIMARY KEY, note text UNIQUE) ON COMMIT PRESERVE ROWS;
+INSERT INTO todo VALUES(1, 'first'),(2,NULL),(3,NULL);
+INSERT INTO todo VALUES(1,'next') ON CONFLICT(id) DO UPDATE SET note=excluded.note RETURNING *;
+ id | note 
+----+------
+  1 | next
+(1 row)
+
+INSERT INTO todo VALUES(5,'next') ON CONFLICT DO NOTHING;
+SELECT * FROM todo ORDER BY id;
+ id | note 
+----+------
+  1 | next
+  2 | 
+  3 | 
+(3 rows)
+
+BEGIN;
+SAVEPOINT s;
+CREATE UNIQUE INDEX note_id ON todo(note,id);
+UPDATE todo SET id=id+10;
+ROLLBACK TO s;
+SELECT * FROM todo ORDER BY id;
+ id | note 
+----+------
+  1 | next
+  2 | 
+  3 | 
+(3 rows)
+
+CREATE TEMP TABLE scratch(id int PRIMARY KEY) ON COMMIT DELETE ROWS;
+CREATE TEMP TABLE transient(id int) ON COMMIT DROP;
+INSERT INTO scratch VALUES (5);
+INSERT INTO transient VALUES (6);
+SELECT * FROM scratch,transient;
+ id | id 
+----+----
+  5 |  6
+(1 row)
+
+COMMIT;
+SELECT count(*) FROM scratch;
+ count 
+-------
+     0
+(1 row)
+
+SELECT * FROM transient;
+ERROR:  42P01: relation "transient" does not exist
+LINE 1: SELECT * FROM transient;
+                      ^
+BEGIN;
+INSERT INTO scratch VALUES (6);
+ROLLBACK;
+SELECT count(*) FROM scratch;
+ count 
+-------
+     0
+(1 row)
+
+CREATE UNIQUE INDEX note_id ON todo(note,id);
+DROP INDEX note_id;
+INSERT INTO todo VALUES(6,'last');
+SELECT * FROM todo ORDER BY id;
+ id | note 
+----+------
+  1 | next
+  2 | 
+  3 | 
+  6 | last
+(4 rows)
+
+CREATE TEMP TABLE costs(amount numeric UNIQUE NULLS NOT DISTINCT);
+INSERT INTO costs VALUES(1.00),(NULL);
+INSERT INTO costs VALUES(1.0),(NULL),(2) ON CONFLICT(amount) DO NOTHING;
+SELECT amount FROM costs ORDER BY amount;
+ amount 
+--------
+   1.00
+      2
+       
+(3 rows)
+
+DISCARD TEMP;
+SELECT * FROM todo;
+ id 
+----
+ 90
+(1 row)
+
+DROP TABLE todo;

@@ -3686,12 +3686,15 @@ fn temporary_table_shadows_only_unqualified_access() {
     run(&mut a, "CREATE TEMP TABLE t(n int); INSERT INTO t VALUES (2)");
     for ddl in [
         "ALTER TABLE t ADD COLUMN extra int",
-        "CREATE INDEX i ON t (n)",
+        "CREATE INDEX i ON t (lower(n))",
         "CREATE TABLE child (n int REFERENCES t)",
         "CREATE VIEW hidden AS SELECT * FROM t",
     ] {
         assert!(error(&mut a, ddl).starts_with("0A000 "), "{ddl}");
     }
+    run(&mut a, "CREATE UNIQUE INDEX i ON t(n)");
+    assert!(error(&mut a, "INSERT INTO t VALUES(2)").starts_with("23505 "));
+    run(&mut a, "DROP INDEX i");
     assert_eq!(rows(&mut a, "SELECT * FROM v"), "1");
     assert_eq!(rows(&mut a, "SELECT * FROM t"), "2");
     run(&mut a, "BEGIN; INSERT INTO t VALUES (3)");

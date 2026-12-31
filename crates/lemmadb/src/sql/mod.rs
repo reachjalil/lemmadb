@@ -590,7 +590,8 @@ impl Connection {
             {
                 return Err(Error::new("42501","permission denied to alter role").detail("To change another role's password, the current user must have the CREATEROLE attribute and the ADMIN option on the role."));
             }
-            if self.settings.selected_role().is_some()
+            if let Some(who) = self.settings.selected_role()
+                && !self.known.temporary.owns(who, statement)
                 && !matches!(
                     statement,
                     Statement::Truncate(..) | Statement::TableGrant(..) | Statement::AlterRole(_, None, None, Some(_))
@@ -868,6 +869,7 @@ impl Connection {
         self.leave();
         let Some(transaction) = self.transaction.take() else {
             self.unlock(0)?;
+            self.known.temporary.commit();
             self.committed_temp = self.known.temporary.clone();
             return Ok(());
         };
@@ -928,6 +930,7 @@ impl Connection {
             self.settings = self.settings.back_to(&self.before);
             return Err(run::too_large());
         }
+        self.known.temporary.commit();
         self.committed_temp = self.known.temporary.clone();
         self.shorten(is_due);
         Ok(())

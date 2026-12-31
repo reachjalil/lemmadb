@@ -66,6 +66,7 @@ pub struct Kept {
 
 #[derive(Clone, Debug, Default)]
 pub struct Table {
+    pub temp_owner: Option<String>,
     pub range: Option<usize>,
     pub bound: Option<(usize, super::ast::Bounds)>,
     /// Populated only when binding a parent against a statement's snapshot.

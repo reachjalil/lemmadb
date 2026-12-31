@@ -460,6 +460,9 @@ impl Work<'_> {
     }
 
     pub fn allows(&self, who: &str, table: &Table, wanted: impl Fn(&Permission) -> bool) -> Result<bool, Error> {
+        if table.temp_owner.as_deref() == Some(who) {
+            return Ok(true);
+        }
         let mut grants = table.grants.iter().filter(|grant| wanted(grant)).peekable();
         if grants.peek().is_none() {
             return Ok(false);
@@ -492,6 +495,9 @@ impl Work<'_> {
         }
         let settings = self.context.settings.borrow();
         let Some(who) = settings.selected_role() else { return Ok(None) };
+        if table.temp_owner.as_deref() == Some(who) {
+            return Ok(None);
+        }
         let mut columns = HashSet::new();
         let grants = table.grants.iter().filter(|grant| grant.right == right);
         if grants.clone().any(|grant| grant.applies_to(who) && grant.column.is_none()) {
