@@ -1,7 +1,7 @@
 //! A range parent has no rows of its own. Each child is an engine table with
 //! the same columns. Its catalog entry records the parent and the two bounds.
 
-use super::ast::{Bounds, CreateTable, Name};
+use super::ast::{Bounds, CreateTable, IndexKey, Name};
 use super::catalog::{Index, Table, misfit};
 use super::define::no_relation;
 use super::define::{Draft, free_name, joined};
@@ -33,10 +33,12 @@ impl Index {
 impl Table {
     pub(super) fn check_partition_index(&self, index: &Index) -> Result<(), Error> {
         let Some(at) = self.range else { return Ok(()) };
-        if index.key != super::ast::IndexKey::Direct {
-            return Err(Error::unsupported("computed partition indexes"));
+        if !matches!(index.key, IndexKey::Direct | IndexKey::Expression(..)) {
+            return Err(Error::unsupported("this index on a partitioned table"));
         }
-        if index.unique && !index.columns[..index.columns.len() - index.included].contains(&at) {
+        // Child trees enforce uniqueness only if equal keys route to the same child.
+        let plain = |(i, &column): (usize, &usize)| column == at && index.key.function(i).is_none();
+        if index.unique && !index.parts().iter().enumerate().any(plain) {
             let kind = if index.primary { "PRIMARY KEY" } else { "UNIQUE" };
             return Err(Error::new(
                 "0A000",
@@ -143,7 +145,13 @@ impl Work<'_> {
         } else {
             "idx"
         };
-        let columns = if index.primary { String::new() } else { joined(child, &index.columns) };
+        let columns = if index.primary {
+            String::new()
+        } else if matches!(index.key, IndexKey::Expression(..)) {
+            index.key.labels(child, &index.columns).join("_")
+        } else {
+            joined(child, &index.columns)
+        };
         let name = free_name(&child.name, &columns, label, |name| self.is_taken(child, name) || name == index.name);
         child.indexes.push(Index {
             name,

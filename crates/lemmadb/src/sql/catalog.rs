@@ -157,10 +157,15 @@ pub(super) const FILTERED_EXPRESSION: &str = "filtered-expression-index";
 /// Earlier readers only know an expression in an index with one column.
 const COMPOSITE_EXPRESSION: &str = "composite-expression-index";
 
+/// Older readers cannot restore a partitioned expression index from a dump.
+const PARTITION_EXPRESSION: &str = "partition-expression-index";
+
 impl Table {
     pub(super) fn index_kind(&self, index: &Index) -> &'static str {
         if let IndexKey::Expression(_, ref tests) = index.key {
-            if index.columns.len() > 1 {
+            if self.range.is_some() || index.parent.is_some() {
+                PARTITION_EXPRESSION
+            } else if index.columns.len() > 1 {
                 COMPOSITE_EXPRESSION
             } else if !tests.is_empty() {
                 FILTERED_EXPRESSION
@@ -193,6 +198,7 @@ pub(super) fn is_index(row: &[Value]) -> bool {
             | EXPRESSION_INDEX
             | FILTERED_EXPRESSION
             | COMPOSITE_EXPRESSION
+            | PARTITION_EXPRESSION
             | INCLUDE_UNIQUE
     )
 }

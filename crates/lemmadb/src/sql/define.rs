@@ -1048,7 +1048,21 @@ impl Work<'_> {
         if !old.indexes.iter().any(|item| item.name == name) {
             return Err(Error::new("42809", format!("\"{name}\" is not an index")));
         }
-        self.put_rows(&old, entries, Draft::of(&old))?;
+        if old.range.is_some() {
+            if !self.is_alone {
+                return Err(Error::new("25001", "REINDEX INDEX cannot run inside a transaction block"));
+            }
+            self.guard_objects()?;
+            let parent = self.with_children(old, false)?;
+            for child in &parent.children {
+                let (table, entries) = self
+                    .for_change(&child.name, Mode::Reindex)?
+                    .ok_or_else(|| super::catalog::misfit("missing partition"))?;
+                self.put_rows(&table, entries, Draft::of(&table))?;
+            }
+        } else {
+            self.put_rows(&old, entries, Draft::of(&old))?;
+        }
         self.tagged("REINDEX")
     }
 

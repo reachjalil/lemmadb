@@ -4026,8 +4026,9 @@ fn range_partitions_route_rows_and_follow_the_catalog_snapshot() {
     run(&mut a, "CREATE UNIQUE INDEX event_id ON events(id)");
     assert_eq!(rows(&mut b, "SELECT val FROM events WHERE id=-1"), "one");
     assert!(error(&mut b, "INSERT INTO events VALUES('again',-1)").starts_with("23505 "));
+    run(&mut a, "CREATE INDEX lowered ON events(lower(val))");
     for stmt in [
-        "CREATE INDEX lowered ON events(lower(val))",
+        "CREATE UNIQUE INDEX incomplete ON events(lower(val)) INCLUDE(id)",
         "ALTER TABLE events ADD status int",
         "ALTER TABLE late RENAME TO new_name",
     ] {
@@ -4044,8 +4045,50 @@ fn range_partitions_route_rows_and_follow_the_catalog_snapshot() {
     assert!(error(&mut opened.connect(), "INSERT INTO late VALUES ('again',2)").starts_with("23505 "));
     assert_eq!(
         rows(&mut opened.connect(), "SELECT indexname FROM pg_indexes WHERE tablename='early' ORDER BY indexname"),
-        "early_id_idx\ni"
+        "early_id_idx\nearly_lower_idx\ni"
     );
+}
+
+#[test]
+fn partition_expression_keys_follow_the_destination_and_survive_restart() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE stock(day int, label text, n int, live bool) PARTITION BY RANGE(day)");
+    run(&mut a, "CREATE TABLE early PARTITION OF stock FOR VALUES FROM (0) TO (10)");
+    run(&mut a, "CREATE UNIQUE INDEX by_day ON stock(day, lower(label)) INCLUDE(n) WHERE live");
+    run(&mut a, "CREATE TABLE late(day int, label text, n int, live bool)");
+    run(&mut a, "CREATE INDEX own_key ON late(upper(label))");
+    run(&mut a, "CREATE UNIQUE INDEX kept ON late(day, lower(label)) INCLUDE(n) WHERE live");
+    run(&mut a, "INSERT INTO late VALUES(12,'Tea',1,false)");
+    run(&mut a, "ALTER TABLE stock ATTACH PARTITION late FOR VALUES FROM (10) TO (20)");
+    run(&mut a, "BEGIN; INSERT INTO late VALUES(12,'Tea',2,true)");
+    run(&mut b, "INSERT INTO stock VALUES(2,'Tea',3,true)");
+    let add = "INSERT INTO stock VALUES(12,'tea',4,true) ON CONFLICT (lower(label),day)
+               WHERE live DO UPDATE SET n=excluded.n";
+    assert_eq!(waits(&mut b, add, || drop(run(&mut a, "COMMIT"))), Ok("INSERT 0 1".into()));
+    assert!(error(&mut a, "UPDATE stock SET day=12 WHERE n=3").starts_with("23505 "));
+    run(&mut a, "UPDATE stock SET day=13 WHERE n=3");
+    let check = |c: &mut Connection| {
+        let query = "SELECT n FROM stock WHERE lower(label)='tea' AND day=12 AND live";
+        let plan = rows(c, &format!("EXPLAIN {query}"));
+        assert!(plan.contains("Index Scan using kept "), "{plan}");
+        assert_eq!(rows(c, query), "4");
+        assert_eq!(rows(c, "SELECT n FROM late WHERE upper(label)='TEA' ORDER BY n"), "1\n3\n4");
+        assert_eq!(rows(c, "SELECT count(*) FROM early"), "0");
+        assert!(error(c, "UPDATE late SET live=true WHERE n=1").starts_with("23505 "));
+    };
+    check(&mut a);
+    run(&mut a, "BEGIN; UPDATE late SET n=n WHERE n=3");
+    assert_eq!(waits(&mut b, "REINDEX INDEX by_day", || drop(run(&mut a, "COMMIT"))), Ok("REINDEX".into()));
+    check(&mut b);
+    run(&mut a, "REINDEX INDEX kept");
+    run(&mut a, "VACUUM");
+    let again = reopened(&db);
+    let mut c = again.connect();
+    check(&mut c);
+    run(&mut c, "DROP INDEX by_day; UPDATE late SET live=true WHERE n=1");
+    assert_eq!(rows(&mut c, "SELECT n FROM late WHERE upper(label)='TEA' AND live ORDER BY n"), "1\n3\n4");
+    assert_eq!(rows(&mut c, "SELECT indexname FROM pg_indexes WHERE tablename='late'"), "own_key");
 }
 
 #[test]

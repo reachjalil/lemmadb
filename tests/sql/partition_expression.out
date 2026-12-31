@@ -1,0 +1,227 @@
+CREATE TABLE entries(day int, id int, label text, active bool) PARTITION BY RANGE(day);
+CREATE TABLE early PARTITION OF entries FOR VALUES FROM (0) TO (10);
+INSERT INTO entries VALUES(2,1,'Tea',true),(2,2,'tea',false),(3,3,'Tea',true);
+CREATE UNIQUE INDEX missing_day ON entries (lower(label));
+ERROR:  0A000: UNIQUE constraint on partitioned table must include all partitioning columns
+DETAIL:  UNIQUE constraint on table "entries" lacks column "day" which is part of the partition key.
+CREATE UNIQUE INDEX included_day ON entries (upper(label)) INCLUDE(day);
+ERROR:  0A000: UNIQUE constraint on partitioned table must include all partitioning columns
+DETAIL:  UNIQUE constraint on table "entries" lacks column "day" which is part of the partition key.
+CREATE UNIQUE INDEX day_label ON entries(lower(label),day) INCLUDE(id) WHERE active;
+CREATE INDEX labels ON entries(upper(label));
+CREATE TABLE late PARTITION OF entries FOR VALUES FROM (10) TO (20);
+SELECT indexname,indexdef FROM pg_indexes WHERE tablename IN ('entries','early','late') ORDER BY indexname;
+       indexname        |                                                       indexdef                                                       
+------------------------+----------------------------------------------------------------------------------------------------------------------
+ day_label              | CREATE UNIQUE INDEX day_label ON ONLY public.entries USING btree (lower(label), day) INCLUDE (id) WHERE active
+ early_lower_day_id_idx | CREATE UNIQUE INDEX early_lower_day_id_idx ON public.early USING btree (lower(label), day) INCLUDE (id) WHERE active
+ early_upper_idx        | CREATE INDEX early_upper_idx ON public.early USING btree (upper(label))
+ labels                 | CREATE INDEX labels ON ONLY public.entries USING btree (upper(label))
+ late_lower_day_id_idx  | CREATE UNIQUE INDEX late_lower_day_id_idx ON public.late USING btree (lower(label), day) INCLUDE (id) WHERE active
+ late_upper_idx         | CREATE INDEX late_upper_idx ON public.late USING btree (upper(label))
+(6 rows)
+
+SELECT inhrelid::regclass,inhparent::regclass FROM pg_inherits
+  WHERE inhparent IN ('day_label'::regclass,'labels'::regclass) ORDER BY inhrelid::regclass::text;
+        inhrelid        | inhparent 
+------------------------+-----------
+ early_lower_day_id_idx | day_label
+ early_upper_idx        | labels
+ late_lower_day_id_idx  | day_label
+ late_upper_idx         | labels
+(4 rows)
+
+INSERT INTO entries VALUES (2,4,'TEA',true);
+ERROR:  23505: duplicate key value violates unique constraint "early_lower_day_id_idx"
+DETAIL:  Key (lower(label), day)=(tea, 2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  early
+CONSTRAINT NAME:  early_lower_day_id_idx
+INSERT INTO early VALUES (2,4,'TEA',true);
+ERROR:  23505: duplicate key value violates unique constraint "early_lower_day_id_idx"
+DETAIL:  Key (lower(label), day)=(tea, 2) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  early
+CONSTRAINT NAME:  early_lower_day_id_idx
+INSERT INTO entries VALUES (2,4,'TEA',true) ON CONFLICT (day,lower(label)) WHERE active
+  DO UPDATE SET id=excluded.id RETURNING *;
+ day | id | label | active 
+-----+----+-------+--------
+   2 |  4 | Tea   | t
+(1 row)
+
+INSERT INTO entries VALUES (12,5,'TEA',true),(13,6,'TEA',true);
+UPDATE entries SET day=12 WHERE id=4;
+ERROR:  23505: duplicate key value violates unique constraint "late_lower_day_id_idx"
+DETAIL:  Key (lower(label), day)=(tea, 12) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  late
+CONSTRAINT NAME:  late_lower_day_id_idx
+UPDATE entries SET day=14 WHERE id=4 RETURNING *;
+ day | id | label | active 
+-----+----+-------+--------
+  14 |  4 | Tea   | t
+(1 row)
+
+SELECT * FROM entries WHERE upper(label)='TEA' ORDER BY id;
+ day | id | label | active 
+-----+----+-------+--------
+   2 |  2 | tea   | f
+   3 |  3 | Tea   | t
+  14 |  4 | Tea   | t
+  12 |  5 | TEA   | t
+  13 |  6 | TEA   | t
+(5 rows)
+
+SELECT id FROM entries WHERE day=14 AND lower(label)='tea' AND active;
+ id 
+----
+  4
+(1 row)
+
+BEGIN;
+DROP INDEX day_label;
+INSERT INTO late VALUES(14,10,'TEA',true);
+ROLLBACK;
+INSERT INTO late VALUES(14,10,'TEA',true);
+ERROR:  23505: duplicate key value violates unique constraint "late_lower_day_id_idx"
+DETAIL:  Key (lower(label), day)=(tea, 14) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  late
+CONSTRAINT NAME:  late_lower_day_id_idx
+DROP INDEX early_upper_idx;
+ERROR:  2BP01: cannot drop index early_upper_idx because index labels requires it
+HINT:  You can drop index labels instead.
+CREATE TABLE extra(day int, id int, label text, active bool);
+CREATE UNIQUE INDEX local_key ON extra(lower(label),day) INCLUDE(id) WHERE active;
+CREATE INDEX other_key ON extra(lower(label));
+INSERT INTO extra VALUES (22,7,'Tea',true);
+ALTER TABLE entries ATTACH PARTITION extra FOR VALUES FROM (20) TO (30);
+SELECT indexname FROM pg_indexes WHERE tablename='extra' ORDER BY indexname;
+    indexname    
+-----------------
+ extra_upper_idx
+ local_key
+ other_key
+(3 rows)
+
+BEGIN;
+REINDEX INDEX day_label;
+ERROR:  25001: REINDEX INDEX cannot run inside a transaction block
+ROLLBACK;
+REINDEX INDEX day_label;
+SELECT inhparent::regclass FROM pg_inherits WHERE inhrelid='local_key'::regclass;
+ inhparent 
+-----------
+ day_label
+(1 row)
+
+INSERT INTO entries VALUES (22,8,'tea',true) ON CONFLICT (day,lower(label)) WHERE active
+  DO UPDATE SET id=excluded.id RETURNING *;
+ day | id | label | active 
+-----+----+-------+--------
+  22 |  8 | Tea   | t
+(1 row)
+
+INSERT INTO extra VALUES(22,9,'TEA',true);
+ERROR:  23505: duplicate key value violates unique constraint "local_key"
+DETAIL:  Key (lower(label), day)=(tea, 22) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  extra
+CONSTRAINT NAME:  local_key
+DROP INDEX labels;
+DROP INDEX day_label;
+SELECT indexname FROM pg_indexes WHERE tablename IN ('early','late','extra','entries') ORDER BY indexname;
+ indexname 
+-----------
+ other_key
+(1 row)
+
+DROP TABLE entries;
+-- Duplicates in one partition must undo the whole index build.
+CREATE TABLE stock(day int, label text) PARTITION BY RANGE(day);
+CREATE TABLE first_stock PARTITION OF stock FOR VALUES FROM (0) TO (10);
+CREATE TABLE last_stock PARTITION OF stock FOR VALUES FROM (10) TO (20);
+INSERT INTO stock VALUES (1,'Tag'),(11,'TAG'),(11,'tag');
+CREATE UNIQUE INDEX per_day ON stock(day,upper(label));
+ERROR:  23505: could not create unique index "last_stock_day_upper_idx"
+DETAIL:  Key (day, upper(label))=(11, TAG) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  last_stock
+CONSTRAINT NAME:  last_stock_day_upper_idx
+SELECT indexname FROM pg_indexes WHERE tablename IN ('stock','first_stock','last_stock') ORDER BY indexname;
+ indexname 
+-----------
+(0 rows)
+
+INSERT INTO stock VALUES (1,'tag');
+SELECT * FROM stock ORDER BY day,label;
+ day | label 
+-----+-------
+   1 | Tag
+   1 | tag
+  11 | TAG
+  11 | tag
+(4 rows)
+
+DROP TABLE stock;
+-- Attachment checks a child's existing rows before linking its index.
+CREATE TABLE pending(day int, label text) PARTITION BY RANGE(day);
+CREATE UNIQUE INDEX per_day ON pending(day,lower(label)) NULLS NOT DISTINCT;
+CREATE TABLE incoming(day int, label text);
+INSERT INTO incoming VALUES (12,NULL),(12,NULL);
+ALTER TABLE pending ATTACH PARTITION incoming FOR VALUES FROM (10) TO (20);
+ERROR:  23505: could not create unique index "incoming_day_lower_idx"
+DETAIL:  Key (day, lower(label))=(12, null) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  incoming
+CONSTRAINT NAME:  incoming_day_lower_idx
+SELECT count(*) FROM pending;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM incoming;
+ count 
+-------
+     2
+(1 row)
+
+SELECT indexname FROM pg_indexes WHERE tablename='incoming';
+ indexname 
+-----------
+(0 rows)
+
+DELETE FROM incoming;
+INSERT INTO incoming VALUES (12,NULL);
+ALTER TABLE pending ATTACH PARTITION incoming FOR VALUES FROM (10) TO (20);
+INSERT INTO pending VALUES (12,NULL) ON CONFLICT (lower(label),day) DO UPDATE SET label='New' RETURNING *;
+ day | label 
+-----+-------
+  12 | New
+(1 row)
+
+INSERT INTO pending VALUES (12,'NEW');
+ERROR:  23505: duplicate key value violates unique constraint "incoming_day_lower_idx"
+DETAIL:  Key (day, lower(label))=(12, new) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  incoming
+CONSTRAINT NAME:  incoming_day_lower_idx
+DROP TABLE pending;
+CREATE TABLE tags(day int, id int, tag text) PARTITION BY RANGE(day);
+CREATE UNIQUE INDEX day_tag ON tags(day,lower(tag));
+CREATE TABLE low_tags PARTITION OF tags FOR VALUES FROM (0) TO (10);
+CREATE TABLE high_tags PARTITION OF tags FOR VALUES FROM (10) TO (20);
+INSERT INTO tags VALUES (1,1,NULL),(10,2,NULL);
+UPDATE tags SET day=10 WHERE id=1;
+INSERT INTO tags VALUES (10,3,NULL) ON CONFLICT (day,lower(tag)) DO NOTHING;
+SELECT * FROM high_tags ORDER BY id;
+ day | id | tag 
+-----+----+-----
+  10 |  1 | 
+  10 |  2 | 
+  10 |  3 | 
+(3 rows)
+
+DROP TABLE tags;
