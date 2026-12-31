@@ -420,6 +420,28 @@ impl Display for Statement {
             Statement::Update(update) => update.fmt(out),
             Statement::Delete(delete) => delete.fmt(out),
             Statement::Select(select) => select.fmt(out),
+            Statement::Declare(declare) => {
+                let scroll = match declare.scroll {
+                    Some(true) => " SCROLL",
+                    Some(false) => " NO SCROLL",
+                    None => "",
+                };
+                let hold = when(declare.hold, " WITH HOLD");
+                write!(out, "DECLARE {}{scroll} CURSOR{hold} FOR {}", declare.name, declare.select)
+            }
+            Statement::Fetch { name, direction, moving } => {
+                out.write_str(if *moving { "MOVE " } else { "FETCH " })?;
+                match direction {
+                    Direction::Absolute(n) => write!(out, "ABSOLUTE {n}")?,
+                    Direction::Relative(n) => write!(out, "RELATIVE {n}")?,
+                    Direction::Forward(n) => write!(out, "FORWARD {n}")?,
+                    Direction::Backward(n) => write!(out, "BACKWARD {n}")?,
+                    Direction::All { backward } => out.write_str(if *backward { "BACKWARD ALL" } else { "ALL" })?,
+                }
+                write!(out, " FROM {name}")
+            }
+            Statement::Close(Some(name)) => write!(out, "CLOSE {name}"),
+            Statement::Close(None) => out.write_str("CLOSE ALL"),
             Statement::Returning(name, change, select) => write!(out, "WITH {name} AS ({change}) {select}"),
             Statement::With(with, inner) => write!(out, "{with}{inner}"),
             Statement::Explain(inner) => write!(out, "EXPLAIN {inner}"),

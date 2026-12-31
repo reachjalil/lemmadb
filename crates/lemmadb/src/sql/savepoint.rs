@@ -124,6 +124,7 @@ impl Connection {
         self.known.events.get_mut().truncate(savepoint.events);
         let (number, locks) = (savepoint.number, savepoint.locks);
         self.savepoints.close(number);
+        self.known.cursors.rollback_to(number);
         if self.transaction.is_some() {
             let store = self.store.clone();
             let mut turn = store.enter()?;

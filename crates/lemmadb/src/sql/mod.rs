@@ -35,6 +35,7 @@ mod bind;
 mod catalog;
 mod check;
 mod compact;
+mod cursor;
 mod define;
 mod domains;
 mod dump;
@@ -201,6 +202,7 @@ pub(crate) enum CopyStep {
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
     pub(crate) copy: Option<CopyStep>,
+    cursor_text: Option<Arc<str>>,
     literals: Style,
     statement: Statement,
     pub params: Vec<Type>,
@@ -228,6 +230,7 @@ pub(crate) fn prepare_store(store: &Arc<Store>) -> Result<(), Error> {
 
 /// What a statement comes with: the values of its parameters, and where it stands among others.
 struct Call<'a> {
+    sql: Option<&'a str>,
     prepared: Option<&'a Prepared>,
     values: &'a [Value],
     /// Whether it is the only one of its transaction
@@ -280,6 +283,10 @@ impl Connection {
         self.limits.token(&self.store)
     }
 
+    pub(crate) fn cursors(&mut self) -> &mut cursor::Cursors {
+        &mut self.known.cursors
+    }
+
     /// Runs every statement in the text and gives an answer for each. Without a BEGIN, they are one
     /// transaction together, as in PostgreSQL.
     pub fn run(&mut self, sql: &str) -> Result<Vec<Answer>, Error> {
@@ -296,7 +303,7 @@ impl Connection {
         let count = statements.len();
         for (at, (_, statement)) in statements.iter().enumerate() {
             let (is_alone, is_last) = (count == 1 && self.state == State::Idle, at + 1 == count);
-            let call = Call { prepared: None, values: &[], is_alone, is_last };
+            let call = Call { sql: Some(sql), prepared: None, values: &[], is_alone, is_last };
             each(self.step(statement, call).map_err(|error| self.refused(sql, error))?);
         }
         Ok(())
@@ -345,12 +352,20 @@ impl Connection {
         let mut statements = self.read(sql)?;
         let several = Error::new("42601", "cannot insert multiple commands into a prepared statement");
         let last = statements.pop().map(|(_, statement)| statement);
-        let prepared =
-            if statements.is_empty() { last.map(|it| self.describe(it, params)) } else { Some(Err(several)) };
+        let prepared = if statements.is_empty() {
+            last.map(|it| self.describe(it, params, Some(sql)))
+        } else {
+            Some(Err(several))
+        };
         prepared.transpose().map_err(|error| self.refused(sql, error))
     }
 
-    fn describe(&mut self, statement: Statement, params: &[Option<Type>]) -> Result<Prepared, Error> {
+    fn describe(
+        &mut self,
+        statement: Statement,
+        params: &[Option<Type>],
+        text: Option<&str>,
+    ) -> Result<Prepared, Error> {
         let mut seen = self.store.defined();
         let mut cache = None;
         self.check_state(Some(&statement))?;
@@ -393,7 +408,9 @@ impl Connection {
                 self.keep(&mut turn, transaction, is_whole_after(&statement, &columns))?;
                 turn.answer()?;
             }
-            columns?
+            columns?.filter(|_| !matches!(statement, Statement::Declare(_)))
+        } else if let Statement::Fetch { name, moving: false, .. } = &statement {
+            Some(self.known.cursors.columns(name)?)
         } else if let Statement::Execute(name, _) = &statement {
             // If it isn't there, that is an error once this runs.
             self.statements.get(&name.text).and_then(|named| Some(named.columns()?.to_vec()))
@@ -401,7 +418,17 @@ impl Connection {
             self.settings.columns(&statement).transpose()?
         };
         context.check_params()?;
-        Ok(Prepared { copy: None, literals: context.literals, statement, params: context.params, columns, seen, cache })
+        let cursor_text = text.filter(|_| matches!(statement, Statement::Declare(_))).map(Arc::from);
+        Ok(Prepared {
+            cursor_text,
+            copy: None,
+            literals: context.literals,
+            statement,
+            params: context.params,
+            columns,
+            seen,
+            cache,
+        })
     }
 
     /// Settles a prepared statement again if a table has changed since. So a client hears before its first answer that
@@ -414,7 +441,7 @@ impl Connection {
         let Some(prepared) = kept.prepared.as_ref().filter(is_old) else { return Ok(kept) };
         self.begin_message();
         let params: Vec<_> = prepared.params.iter().copied().map(Some).collect();
-        let now = self.describe(prepared.statement.clone(), &params);
+        let now = self.describe(prepared.statement.clone(), &params, prepared.cursor_text.as_deref());
         let now = now.and_then(|now| if now.columns == prepared.columns { Ok(now) } else { Err(other_columns()) });
         let prepared = Some(now.map_err(|error| self.failed(error))?);
         let (text, size) = (kept.text.clone(), kept.size);
@@ -459,7 +486,13 @@ impl Connection {
         self.begin_message();
         let result = check_values(&prepared.params, params).and_then(|_| {
             let is_alone = self.state == State::Idle;
-            let call = Call { prepared: Some(prepared), values: params, is_alone, is_last };
+            let call = Call {
+                sql: prepared.cursor_text.as_deref(),
+                prepared: Some(prepared),
+                values: params,
+                is_alone,
+                is_last,
+            };
             self.step(&prepared.statement, call)
         });
         result.map_err(|error| self.failed(error))
@@ -678,7 +711,7 @@ impl Connection {
             }
             Statement::Show(name) => self.settings.show(&name.text, self.isolation)?,
             Statement::Prepare(name, kinds, statement) => {
-                let prepared = Some(self.describe((**statement).clone(), kinds)?);
+                let prepared = Some(self.describe((**statement).clone(), kinds, None)?);
                 let size = statement.to_string().len();
                 let kept = PreparedText { text: String::new(), size, prepared, unused: Vec::new() };
                 self.add_statement(&name.text, kept)?;
@@ -690,6 +723,9 @@ impl Connection {
                 self.take_snapshot()?;
                 self.deallocate(name.as_ref())?
             }
+            Statement::Declare(declare) => self.declare(statement, declare, call)?,
+            Statement::Fetch { name, direction, moving } => self.fetch(name, *direction, *moving, call.prepared)?,
+            Statement::Close(name) => self.close_cursor(name.as_ref())?,
             Statement::Listen(name) => {
                 self.known.events.get_mut().listen(&name.text);
                 tagged("LISTEN", None)
@@ -706,7 +742,6 @@ impl Connection {
                 match *text {
                     "discard temp" | "discard temporary" => self.known.temporary = temporary::Temporary::default(),
                     "discard sequences" => drop(self.known.given.take()),
-                    "close all" => self.savepoints.close(0),
                     _ => {}
                 }
                 tagged(tag, None)
@@ -724,6 +759,7 @@ impl Connection {
                 self.known.events.get_mut().unlisten(None);
                 self.known.temporary = temporary::Temporary::default();
                 self.deallocate(None)?;
+                self.close_cursor(None)?;
                 self.unlock_session()?;
                 // An error in the next statement of a pipeline doesn't take this back.
                 self.commit()?;
@@ -810,7 +846,7 @@ impl Connection {
             return Err(other_columns());
         }
         let values = self.arguments(name, args, &prepared.params)?;
-        let call = Call { prepared: Some(prepared), values: &values, ..call };
+        let call = Call { sql: prepared.cursor_text.as_deref(), prepared: Some(prepared), values: &values, ..call };
         let answer = self.step(&prepared.statement, call);
         // Its places are in the text that was prepared, and not in this one.
         answer.map_err(|error| Error { at: None, ..error })
@@ -914,6 +950,12 @@ impl Connection {
     }
 
     fn commit(&mut self) -> Result<(), Error> {
+        let result = self.commit_transaction();
+        self.known.cursors.finish(result.is_ok());
+        result
+    }
+
+    fn commit_transaction(&mut self) -> Result<(), Error> {
         let store = self.store.clone();
         let mut ticket = None;
         if self.transaction.is_none() {
@@ -1022,6 +1064,7 @@ impl Connection {
 
     /// Ends the transaction without its changes. An error says that the disk doesn't have the numbers that it has taken.
     fn rollback(&mut self) -> Result<(), Error> {
+        self.known.cursors.finish(false);
         self.known.events.take();
         self.release_reads()?;
         self.known.temporary = self.committed_temp.clone();
@@ -1153,7 +1196,9 @@ impl Connection {
                 Some(cache) => cache.bind(&mut work, statement)?,
                 None => work.bind(statement)?,
             };
-            if call.prepared.is_some_and(|it| it.columns.as_deref() != ready.columns()) {
+            if !matches!(statement, Statement::Declare(_))
+                && call.prepared.is_some_and(|it| it.columns.as_deref() != ready.columns())
+            {
                 return Err(other_columns());
             }
             work.run(&ready, call.prepared.and_then(|it| it.copy))
@@ -1176,7 +1221,9 @@ impl Connection {
         } else if answer.is_ok() && call.is_last && self.state == State::Implicit && wanted.is_empty() {
             self.leave();
             turn.leave_others()?;
-            self.close(&store, turn, transaction)?;
+            let closed = self.close(&store, turn, transaction);
+            self.known.cursors.finish(closed.is_ok());
+            closed?;
         } else {
             if answer.is_err() {
                 turn.rest_on_all();
@@ -1227,6 +1274,7 @@ pub(crate) fn no_statement(name: &str) -> Error {
 fn only_reads(statement: &Statement) -> bool {
     match statement {
         Statement::Select(select) => !select.counts && select.locking.is_none(),
+        Statement::Declare(_) => true,
         Statement::Explain(explained) => only_reads(explained),
         _ => false,
     }

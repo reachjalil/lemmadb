@@ -900,6 +900,23 @@ impl<'a> Work<'a> {
         let writes = statement.target().is_some() || matches!(statement, Statement::CreateTableAs(_));
         self.is_refused |= writes && self.context.settings.borrow().read_only;
         Ok(match statement {
+            Statement::Declare(declare) => {
+                if let Some(lock) = &declare.select.locking {
+                    let clause = ast::lock_clause(lock.mode);
+                    let (what, kind) = if declare.hold {
+                        ("CURSOR WITH HOLD", "Holdable")
+                    } else if declare.scroll == Some(true) {
+                        ("SCROLL CURSOR", "Scrollable")
+                    } else {
+                        return Err(Error::unsupported("row locking in a cursor query").at(declare.name.at));
+                    };
+                    return Err(Error::new("0A000", format!("DECLARE {what} ... {clause} is not supported"))
+                        .detail(format!("{kind} cursors must be READ ONLY.")));
+                }
+                self.context.reading_statement = true;
+                self.context.in_cursor = true;
+                Ready::Query(Box::new(select::bind(self, &declare.select, false)?.0))
+            }
             Statement::Select(select) => {
                 self.context.reading_statement = super::only_reads(statement);
                 Ready::Query(Box::new(select::bind(self, select, false)?.0))

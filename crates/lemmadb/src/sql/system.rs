@@ -2063,6 +2063,9 @@ impl Work<'_> {
         system: &'static System,
         preds: &[Pred],
     ) -> Result<Box<dyn Iterator<Item = Row> + '_>, Error> {
+        if system.name == "pg_cursors" {
+            return Ok(Box::new(self.known.cursors.rows()));
+        }
         self.listed()?.rows(system, &self.context, preds)
     }
 

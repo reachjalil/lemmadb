@@ -102,14 +102,12 @@ impl Binary {
 
 // What PostgreSQL has and LemmaDB doesn't, by the place where it could stand. Between two bars is a phrase.
 
-const STATEMENTS: &str = "alter|analyze|call|checkpoint|close|cluster|comment|copy|\
-    declare|discard|do|fetch|grant|import foreign schema|load|merge|move|\
+const STATEMENTS: &str = "alter|analyze|call|checkpoint|cluster|comment|copy|\
+    discard|do|grant|import foreign schema|load|merge|\
     reassign|refresh|reindex|revoke|security label|table";
 
-/// What there is nothing to do for, with its tag: it ends cursors, temporary tables and the like, which LemmaDB
-/// doesn't have.
-const NOTHING: [(&str, &str); 5] = [
-    ("close all", "CLOSE CURSOR ALL"),
+/// Session resets and their command tags.
+const NOTHING: [(&str, &str); 4] = [
     ("discard plans", "DISCARD PLANS"),
     ("discard sequences", "DISCARD SEQUENCES"),
     ("discard temp", "DISCARD TEMP"),
@@ -807,7 +805,7 @@ impl Parser<'_> {
         }
         let first = self.phrase(
             "with|insert|update|delete|begin|start|commit|end|rollback|abort|savepoint|release|create|drop|set|reset|show|\
-            vacuum|explain|prepare|execute|deallocate|discard all|alter table|alter index|alter sequence|alter view|alter materialized view|\
+            vacuum|explain|prepare|execute|deallocate|declare|fetch|move|close|discard all|alter table|alter index|alter sequence|alter view|alter materialized view|\
             alter database|lock|truncate|reindex index|alter type|listen|unlisten|notify",
         );
         match first {
@@ -920,6 +918,12 @@ impl Parser<'_> {
             Some("reset" | "show") => self.reset_or_show(),
             Some("vacuum") => self.vacuum(),
             Some("explain") => self.explain(),
+            Some("declare") => self.declare(),
+            Some("fetch" | "move") => self.fetch(),
+            Some("close") => {
+                self.expect("close")?;
+                Ok(Statement::Close(if self.eat("all") { None } else { Some(self.name()?) }))
+            }
             Some("prepare") => self.prepare(),
             Some("execute") => self.execute(),
             Some("deallocate") => self.deallocate(),
@@ -1255,6 +1259,66 @@ impl Parser<'_> {
         } else {
             Err(self.unexpected())
         }
+    }
+
+    fn declare(&mut self) -> Parsed<Statement> {
+        self.expect("declare")?;
+        let name = self.name()?;
+        let mut scroll = None;
+        while !self.eat("cursor") {
+            self.without("binary")?;
+            if self.eat("insensitive") {
+                continue;
+            }
+            let yes = !self.eat("no");
+            self.expect("scroll")?;
+            if scroll.replace(yes).is_some_and(|before| before != yes) {
+                return stop(Error::new("42P11", "cannot specify both SCROLL and NO SCROLL"));
+            }
+        }
+        let hold = self.eat("with hold");
+        if !hold {
+            self.eat("without hold");
+        }
+        self.expect("for")?;
+        let mut select = self.whole_query()?;
+        if self.eat("for") {
+            self.locking(&mut select)?;
+        }
+        Ok(Statement::Declare(Declaration { name, scroll, hold, select }))
+    }
+
+    fn fetch(&mut self) -> Parsed<Statement> {
+        let moving = self.eat("move");
+        if !moving {
+            self.expect("fetch")?;
+        }
+        let direction = if self.eat("first") {
+            Direction::Absolute(1)
+        } else if self.eat("last") {
+            Direction::Absolute(-1)
+        } else if self.eat("absolute") {
+            Direction::Absolute(self.size()?)
+        } else if self.eat("relative") {
+            Direction::Relative(self.size()?)
+        } else if self.eat("prior") {
+            Direction::Backward(1)
+        } else if self.eat("next") {
+            Direction::Forward(1)
+        } else {
+            let backward = self.eat("backward");
+            if !backward {
+                self.eat("forward");
+            }
+            if self.eat("all") {
+                Direction::All { backward }
+            } else {
+                let count = if self.word(0).kind == Kind::Number || self.is("-") { self.size()? } else { 1 };
+                if backward { Direction::Backward(count) } else { Direction::Forward(count) }
+            }
+        };
+        self.eat("from|in");
+        Ok(Statement::Fetch { name: self.name()?, direction, moving })
     }
 
     fn prepare(&mut self) -> Parsed<Statement> {

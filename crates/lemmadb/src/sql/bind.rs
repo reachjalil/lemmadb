@@ -89,6 +89,7 @@ pub struct Context {
     /// The level of the transaction
     pub isolation: Isolation,
     pub reading_statement: bool,
+    pub in_cursor: bool,
     pub work_mem: usize,
     /// How literals are read, which is settled at PREPARE. All else goes by the settings when the statement runs.
     pub literals: Style,
@@ -130,6 +131,7 @@ impl Context {
             login,
             isolation,
             reading_statement: false,
+            in_cursor: false,
             work_mem: settings.work_mem(),
             literals: style,
             style: Cell::new(style),
@@ -2605,6 +2607,21 @@ impl<'a, 'w> Binder<'a, 'w> {
             .chain(system::ways(name, args.len()))
             .collect();
         let (args, (_, kind, op)) = self.choose(ways, shown, args, at)?;
+        if self.work.context.in_cursor
+            && matches!(
+                op,
+                Op::Clock
+                    | Op::Configure
+                    | Op::Count(_)
+                    | Op::Lock(_)
+                    | Op::Notify
+                    | Op::Random
+                    | Op::RandomUuid
+                    | Op::QueueUsage
+            )
+        {
+            return Err(Error::unsupported("a volatile function in a cursor query").at(at));
+        }
         if let Op::System(_) = op {
             self.work.list();
         }

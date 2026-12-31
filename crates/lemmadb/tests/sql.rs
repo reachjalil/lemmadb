@@ -5093,3 +5093,66 @@ fn json_paths_survive_restart_and_refuse_unsupported_expressions() {
     }
     assert!(error(&mut a, "CREATE INDEX path_idx ON docs(path)").starts_with("42704 "));
 }
+
+#[test]
+fn cursor_snapshots_are_private_and_hold_only_committed_rows() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE pages (id int PRIMARY KEY); INSERT INTO pages VALUES(1),(2),(3)");
+    assert_eq!(
+        run(&mut a, "BEGIN; DECLARE page SCROLL CURSOR WITH HOLD FOR SELECT id FROM pages ORDER BY id"),
+        "DECLARE CURSOR"
+    );
+    assert_eq!(error(&mut b, "FETCH page"), r#"34000 cursor "page" does not exist"#);
+    run(&mut b, "UPDATE pages SET id=4 WHERE id=2");
+    assert_eq!(run(&mut a, "MOVE 1 FROM page"), "MOVE 1");
+    assert_eq!(run(&mut a, "MOVE 0 FROM page"), "MOVE 1");
+    assert_eq!(rows(&mut a, "FETCH NEXT page"), "2");
+    run(&mut a, "COMMIT");
+    assert_eq!(rows(&mut a, "FETCH ALL page"), "3");
+    assert_eq!(run(&mut a, "MOVE BACKWARD ALL page"), "MOVE 3");
+    assert_eq!(run(&mut a, "MOVE BACKWARD ALL page"), "MOVE 0");
+    assert_eq!(rows(&mut a, "FETCH 1 page"), "1");
+    run(&mut a, "BEGIN; DECLARE pending CURSOR WITH HOLD FOR SELECT id FROM pages; ROLLBACK");
+    assert_eq!(rows(&mut a, "SELECT name FROM pg_cursors"), "page");
+    assert_eq!(run(&mut a, "CLOSE page"), "CLOSE CURSOR");
+    assert_eq!(rows(&mut b, "SELECT * FROM pages ORDER BY id"), "1\n3\n4");
+}
+
+#[test]
+fn prepared_cursor_fetch_checks_shape_before_moving() {
+    let mut c = Database::memory().connect();
+    run(&mut c, "BEGIN");
+    let open = c.prepare("DECLARE page CURSOR FOR SELECT $1::int AS id", &[]).unwrap();
+    assert!(open.columns.is_none());
+    assert_eq!(open.params, [Type::Int4]);
+    c.execute_and_sync(&open, &[Value::Int(42)]).unwrap();
+    let fetch = c.prepare("FETCH NEXT FROM page", &[]).unwrap();
+    assert_eq!(fetch.columns.as_ref().unwrap()[0].kind, Type::Int4);
+    assert_eq!(table(&c.execute_and_sync(&fetch, &[]).unwrap()), "42");
+    run(&mut c, "CLOSE page; DECLARE page CURSOR FOR SELECT 'raw'::text AS id; SAVEPOINT before_fetch");
+    let err = c.execute_and_sync(&fetch, &[]).err().unwrap();
+    assert_eq!(err.code, "0A000");
+    assert_eq!(rows(&mut c, "ROLLBACK TO before_fetch; FETCH page"), "raw");
+    run(&mut c, "COMMIT");
+    assert_eq!(c.execute_and_sync(&fetch, &[]).err().unwrap().code, "34000");
+}
+
+#[test]
+fn a_cursor_does_not_run_a_volatile_expression_early() {
+    let mut c = Database::memory().connect();
+    run(&mut c, "CREATE SEQUENCE ticket; CREATE TABLE stream(id int)");
+    for sql in [
+        "DECLARE p CURSOR FOR SELECT nextval('ticket')",
+        "DECLARE p CURSOR FOR SELECT (SELECT nextval('ticket'))",
+        "DECLARE p CURSOR FOR SELECT set_config('search_path','private',false)",
+        "DECLARE p CURSOR FOR SELECT pg_notify('test','early')",
+        "DECLARE p CURSOR FOR SELECT * FROM stream FOR UPDATE",
+        "DECLARE p BINARY CURSOR FOR SELECT 1",
+    ] {
+        run(&mut c, "BEGIN");
+        assert!(error(&mut c, sql).starts_with("0A000 "), "{sql}");
+        run(&mut c, "ROLLBACK");
+    }
+    assert_eq!(rows(&mut c, "SELECT nextval('ticket')"), "1");
+}

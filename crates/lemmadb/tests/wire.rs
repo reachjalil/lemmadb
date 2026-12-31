@@ -2248,3 +2248,61 @@ fn composite_parameters_use_the_named_oid_and_apply_member_lengths() {
     assert_eq!(client.ask(&ask), [error, "Z I"]);
     client.query("DROP TYPE packed_item");
 }
+
+#[test]
+fn sql_cursors_and_protocol_portals_share_names_and_close_each_other() {
+    let mut client = Client::connect(server());
+    client.query("BEGIN; DECLARE page CURSOR FOR SELECT 1; SAVEPOINT before_bind");
+    let open = [parse("source", "SELECT 2", &[]), bind("page", "source", &[], &[], &[]), sync()];
+    assert_eq!(client.ask(&open), ["1", "E ERROR 42P03 cursor \"page\" already exists", "Z E"]);
+    client.query("ROLLBACK TO before_bind");
+    assert_eq!(client.ask(&[close(b'P', "page"), sync()]), ["3", "Z T"]);
+    assert_eq!(client.ask(&[bind("page", "source", &[], &[], &[]), sync()]), ["2", "Z T"]);
+    client.query("SAVEPOINT before_declare");
+    assert_eq!(
+        client.query("DECLARE page CURSOR FOR SELECT 3"),
+        ["E ERROR 42P03 cursor \"page\" already exists", "Z E"]
+    );
+    client.query("ROLLBACK TO before_declare");
+    assert_eq!(client.query("CLOSE page"), ["C CLOSE CURSOR", "Z T"]);
+    assert_eq!(client.ask(&[execute("page", 0), sync()]), ["E ERROR 34000 portal \"page\" does not exist", "Z E"]);
+}
+
+#[test]
+fn sql_fetch_describes_and_delivers_rows_through_a_protocol_portal() {
+    let mut client = Client::connect(server());
+    client.query("BEGIN");
+    let open = [
+        parse("open", "DECLARE cur SCROLL CURSOR FOR SELECT id FROM generate_series(1, $1::int) AS s(id)", &[]),
+        describe(b'S', "open"),
+        bind("", "open", &[], &[Some(b"4")], &[]),
+        execute("", 0),
+        sync(),
+    ];
+    assert_eq!(client.ask(&open), ["1", "t 23", "n", "2", "C DECLARE CURSOR", "Z T"]);
+    let read = [
+        parse("read", "FETCH 3 FROM cur", &[]),
+        describe(b'S', "read"),
+        bind("rows", "read", &[], &[], &[]),
+        describe(b'P', "rows"),
+        execute("rows", 2),
+        execute("rows", 0),
+        sync(),
+    ];
+    assert_eq!(client.ask(&read), ["1", "t", "T id:23", "2", "T id:23", "D 1", "D 2", "s", "D 3", "C FETCH 1", "Z T"]);
+    assert_eq!(client.query("FETCH ALL cur"), ["T id:23", "D 4", "C FETCH 1", "Z T"]);
+}
+
+#[test]
+fn the_protocol_can_resume_a_sql_cursor_and_inspect_bound_portals() {
+    let mut client = Client::connect(server());
+    client.query("BEGIN; DECLARE page SCROLL CURSOR FOR SELECT 1 AS k");
+    let read = [describe(b'P', "page"), execute("page", 1), sync()];
+    assert_eq!(client.ask(&read), ["T k:23", "D 1", "s", "Z T"]);
+    assert_eq!(client.ask(&[execute("page", 0), sync()]), ["C SELECT 0", "Z T"]);
+    assert_eq!(client.query("FETCH PRIOR page"), ["T k:23", "D 1", "C FETCH 1", "Z T"]);
+    client.query("CLOSE page");
+    client.ask(&[parse("source", "SELECT 2 AS k", &[]), bind("p", "source", &[], &[], &[]), sync()]);
+    let shown = client.query("SELECT name, statement, is_scrollable FROM pg_cursors");
+    assert_eq!(shown[1], "D p|SELECT 2 AS k|f");
+}

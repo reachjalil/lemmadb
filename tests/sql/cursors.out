@@ -1,0 +1,269 @@
+CREATE TABLE tickets (id int PRIMARY KEY, note text);
+INSERT INTO tickets SELECT i, 'item' || i FROM generate_series(1,5) i;
+DECLARE pending CURSOR FOR SELECT 1;
+ERROR:  25P01: DECLARE CURSOR can only be used in transaction blocks
+FETCH pending;
+ERROR:  34000: cursor "pending" does not exist
+MOVE NEXT FROM pending;
+ERROR:  34000: cursor "pending" does not exist
+CLOSE pending;
+ERROR:  34000: cursor "pending" does not exist
+BEGIN;
+DECLARE pending SCROLL CURSOR WITHOUT HOLD FOR SELECT id,note FROM tickets ORDER BY id;
+UPDATE tickets SET note='later' WHERE id=2;
+FETCH FORWARD 0 IN pending;
+ id | note 
+----+------
+(0 rows)
+
+FETCH pending;
+ id | note  
+----+-------
+  1 | item1
+(1 row)
+
+FETCH NEXT FROM pending;
+ id | note  
+----+-------
+  2 | item2
+(1 row)
+
+FETCH RELATIVE 0 FROM pending;
+ id | note  
+----+-------
+  2 | item2
+(1 row)
+
+FETCH PRIOR IN pending;
+ id | note  
+----+-------
+  1 | item1
+(1 row)
+
+FETCH FORWARD 2 pending;
+ id | note  
+----+-------
+  2 | item2
+  3 | item3
+(2 rows)
+
+FETCH 0 pending;
+ id | note  
+----+-------
+  3 | item3
+(1 row)
+
+FETCH BACKWARD -1 FROM pending;
+ id | note  
+----+-------
+  4 | item4
+(1 row)
+
+FETCH -2 pending;
+ id | note  
+----+-------
+  3 | item3
+  2 | item2
+(2 rows)
+
+MOVE FORWARD 1 FROM pending;
+FETCH BACKWARD ALL pending;
+ id | note  
+----+-------
+  2 | item2
+  1 | item1
+(2 rows)
+
+FETCH FIRST FROM pending;
+ id | note  
+----+-------
+  1 | item1
+(1 row)
+
+FETCH LAST pending;
+ id | note  
+----+-------
+  5 | item5
+(1 row)
+
+FETCH FORWARD 1 pending;
+ id | note 
+----+------
+(0 rows)
+
+FETCH BACKWARD 2 pending;
+ id | note  
+----+-------
+  5 | item5
+  4 | item4
+(2 rows)
+
+FETCH ABSOLUTE -2 pending;
+ id | note  
+----+-------
+  4 | item4
+(1 row)
+
+FETCH RELATIVE -2 pending;
+ id | note  
+----+-------
+  2 | item2
+(1 row)
+
+FETCH ABSOLUTE 0 pending;
+ id | note 
+----+------
+(0 rows)
+
+FETCH 5 pending;
+ id | note  
+----+-------
+  1 | item1
+  2 | item2
+  3 | item3
+  4 | item4
+  5 | item5
+(5 rows)
+
+FETCH BACKWARD pending;
+ id | note  
+----+-------
+  4 | item4
+(1 row)
+
+MOVE ALL IN pending;
+FETCH RELATIVE -1 IN pending;
+ id | note  
+----+-------
+  5 | item5
+(1 row)
+
+FETCH ABSOLUTE -9 FROM pending;
+ id | note 
+----+------
+(0 rows)
+
+FETCH RELATIVE 2 FROM pending;
+ id | note  
+----+-------
+  2 | item2
+(1 row)
+
+MOVE BACKWARD ALL IN pending;
+FETCH ALL FROM pending;
+ id | note  
+----+-------
+  1 | item1
+  2 | item2
+  3 | item3
+  4 | item4
+  5 | item5
+(5 rows)
+
+CLOSE pending;
+DECLARE "Pool" INSENSITIVE SCROLL CURSOR WITH HOLD FOR SELECT id FROM tickets ORDER BY id;
+MOVE 2 "Pool";
+DECLARE gone CURSOR FOR VALUES (9);
+COMMIT;
+FETCH gone;
+ERROR:  34000: cursor "gone" does not exist
+FETCH NEXT IN "Pool";
+ id 
+----
+  3
+(1 row)
+
+BEGIN;
+FETCH LAST "Pool";
+ id 
+----
+  5
+(1 row)
+
+ROLLBACK;
+FETCH PRIOR FROM "Pool";
+ id 
+----
+  4
+(1 row)
+
+CLOSE "Pool";
+FETCH "Pool";
+ERROR:  34000: cursor "Pool" does not exist
+DECLARE kept CURSOR WITH HOLD FOR SELECT count(*) FROM tickets;
+FETCH ALL kept;
+ count 
+-------
+     5
+(1 row)
+
+CLOSE ALL;
+FETCH kept;
+ERROR:  34000: cursor "kept" does not exist
+BEGIN;
+DECLARE outer_rows SCROLL CURSOR FOR SELECT id FROM tickets ORDER BY id;
+FETCH FROM outer_rows;
+ id 
+----
+  1
+(1 row)
+
+SAVEPOINT s;
+DECLARE inner_rows CURSOR WITH HOLD FOR SELECT 1;
+FETCH 2 FROM outer_rows;
+ id 
+----
+  2
+  3
+(2 rows)
+
+ROLLBACK TO s;
+FETCH inner_rows;
+ERROR:  34000: cursor "inner_rows" does not exist
+ROLLBACK TO s;
+FETCH NEXT FROM outer_rows;
+ id 
+----
+  4
+(1 row)
+
+CLOSE outer_rows;
+ROLLBACK TO s;
+FETCH outer_rows;
+ERROR:  34000: cursor "outer_rows" does not exist
+ROLLBACK;
+BEGIN;
+DECLARE forward_rows NO SCROLL CURSOR FOR SELECT id FROM tickets ORDER BY id;
+FETCH NEXT forward_rows;
+ id 
+----
+  1
+(1 row)
+
+FETCH PRIOR forward_rows;
+ERROR:  55000: cursor can only scan forward
+HINT:  Declare it with SCROLL option to enable backward scan.
+ROLLBACK;
+BEGIN;
+DECLARE forward_rows NO SCROLL CURSOR FOR SELECT id FROM tickets ORDER BY id;
+FETCH FIRST forward_rows;
+ id 
+----
+  1
+(1 row)
+
+FETCH 0 forward_rows;
+ERROR:  55000: cursor can only scan forward
+HINT:  Declare it with SCROLL option to enable backward scan.
+ROLLBACK;
+BEGIN;
+DECLARE repeated CURSOR FOR SELECT 1;
+DECLARE repeated CURSOR FOR SELECT 2;
+ERROR:  42P03: cursor "repeated" already exists
+ROLLBACK;
+BEGIN;
+DECLARE old CURSOR WITH HOLD FOR SELECT 1;
+ROLLBACK;
+FETCH old;
+ERROR:  34000: cursor "old" does not exist
+DROP TABLE tickets;

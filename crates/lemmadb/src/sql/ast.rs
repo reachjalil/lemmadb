@@ -145,6 +145,13 @@ pub enum Statement {
     Update(Update),
     Delete(Delete),
     Select(Box<Select>),
+    Declare(Declaration),
+    Fetch {
+        name: Name,
+        direction: Direction,
+        moving: bool,
+    },
+    Close(Option<Name>),
     /// `WITH` before an INSERT, UPDATE or DELETE. A SELECT has its own.
     With(With, Box<Statement>),
     Returning(Name, Box<Statement>, Box<Select>),
@@ -177,6 +184,23 @@ pub enum Statement {
     Nothing(&'static str, &'static str),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub name: Name,
+    pub scroll: Option<bool>,
+    pub hold: bool,
+    pub select: Box<Select>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Direction {
+    Forward(i32),
+    Backward(i32),
+    All { backward: bool },
+    Absolute(i32),
+    Relative(i32),
+}
+
 impl Statement {
     /// Whether it looks at tables as soon as it is prepared. The others have no parameters to settle, and after a SET,
     /// for example, the transaction can still change its isolation.
@@ -185,6 +209,7 @@ impl Statement {
         matches!(
             self,
             Select(_)
+                | Statement::Declare(_)
                 | Insert(_)
                 | Update(_)
                 | Delete(_)

@@ -253,6 +253,7 @@ pub fn sort_of(row: &[Value]) -> &'static str {
 /// numbers that sequences have given it
 #[derive(Default)]
 pub struct Known {
+    pub(super) cursors: super::cursor::Cursors,
     pub(super) temporary: super::temporary::Temporary,
     /// When a definition was changed last, as a position in the log
     at: u64,

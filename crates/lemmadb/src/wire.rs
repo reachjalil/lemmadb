@@ -598,6 +598,9 @@ impl<'a> Session<'a> {
                 self.skipping = b"PBDECH".contains(&kind);
                 self.expected = (b'B', Body(&bytes).string().unwrap_or_default().to_string());
             }
+            for name in self.sql.cursors().closed.drain(..) {
+                self.portals.remove(&name);
+            }
             if let Some(number) = self.sql.savepoints.closed.take() {
                 self.portals.retain(|_, portal| portal.behind < number);
             }
@@ -719,6 +722,7 @@ impl<'a> Session<'a> {
         // A portal is gone when its transaction is.
         if status == b'I' {
             self.portals.clear();
+            self.sql.cursors().clear_bound();
         }
         if self.known != *self.sql.settings() {
             put_settings(&mut self.client.out, self.sql.settings(), Some(&self.known));
@@ -824,12 +828,15 @@ impl<'a> Session<'a> {
         }
         if name.is_empty() {
             self.portals.remove("");
-        } else if self.portals.contains_key(name) {
-            return Err(Error::new("42P03", format!("cursor \"{name}\" already exists")).into());
+        } else {
+            self.sql.cursors().check_name(name)?;
         }
         check_room(&self.portals, name, "portals")?;
         self.check_kept(size)?;
         let behind = self.sql.savepoints.count;
+        if !name.is_empty() {
+            self.sql.cursors().bind(name, behind, statement.clone());
+        }
         self.portals.insert(name.to_string(), Portal { statement, params, formats, size, rest: None, behind });
         message(&mut self.client.out, b'2', |_| {});
         Ok(())
@@ -838,6 +845,13 @@ impl<'a> Session<'a> {
     fn describe(&mut self, mut body: Body) -> Result<(), Stop> {
         let (kind, name) = (body.byte()?, body.string()?);
         body.end()?;
+        if kind == b'P' && self.sql.cursors().description(name).is_some() {
+            self.sql.check_state(None)?;
+            if let Some(columns) = self.sql.cursors().description(name) {
+                put_columns(&mut self.client.out, columns, &[]);
+            }
+            return Ok(());
+        }
         let portal = self.portals.get(name).filter(|_| kind == b'P');
         let mut statement = match kind {
             b'S' => self.statement(name)?,
@@ -867,6 +881,19 @@ impl<'a> Session<'a> {
     fn execute(&mut self, mut body: Body) -> Result<(), Stop> {
         let (name, limit) = (body.string()?, body.int32()?);
         body.end()?;
+        if self.sql.cursors().description(name).is_some() {
+            let answer = self.sql.execute_cursor(name, limit)?;
+            let columns = answer.columns.as_deref().unwrap_or_default();
+            for row in &answer.rows {
+                self.client.row(columns, &[], row, answer.style)?;
+            }
+            if limit > 0 && answer.rows.len() == limit as usize {
+                message(&mut self.client.out, b's', |_| {});
+            } else {
+                put_tag(&mut self.client.out, &format!("SELECT {}", answer.rows.len()));
+            }
+            return Ok(());
+        }
         let out = &mut self.client.out;
         let portal = self.portals.get_mut(name).ok_or_else(|| no_portal(&self.sql, name))?;
         let Some(prepared) = &portal.statement.prepared else {
@@ -875,11 +902,13 @@ impl<'a> Session<'a> {
         };
         if portal.rest.is_none() {
             // Drivers send the Sync along. If all of it is here already, its commit shares a flush with the statement.
+            self.sql.cursors().running = (!name.is_empty()).then(|| name.to_string());
             let answer = if self.client.input.buffer().starts_with(SYNC) {
                 self.sql.execute_and_sync(prepared, &portal.params)
             } else {
                 self.sql.execute(prepared, &portal.params)
             };
+            self.sql.cursors().running = None;
             let answer = answer.map_err(|error| Stop::within(&portal.statement.text, error))?;
             put_notices(out, &answer.notices);
             portal.rest = Some((answer.tag, answer.rows.into_iter(), answer.style));
@@ -917,7 +946,10 @@ impl<'a> Session<'a> {
         body.end()?;
         match kind {
             b'S' => drop(self.sql.statements.remove(name)),
-            b'P' => drop(self.portals.remove(name)),
+            b'P' => {
+                self.sql.cursors().remove(name);
+                self.portals.remove(name);
+            }
             _ => return Err(violation(format!("invalid CLOSE message subtype {kind}")).into()),
         }
         message(&mut self.client.out, b'3', |_| {});
