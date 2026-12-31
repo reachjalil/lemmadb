@@ -401,6 +401,13 @@ impl Work<'_> {
             blocked(reported, child, &constraint, &shown, action == Restrict)
         };
         let root = self.with_children(child.clone(), true)?;
+        if !matches!(action, NoAction | Restrict) {
+            use super::triggers::Event::{Delete, Update};
+            let event = if action == ReferenceAction::Cascade && new.is_none() { Delete } else { Update };
+            if root.has_statement_trigger(event) {
+                return Err(Error::unsupported("statement triggers on cascading foreign key changes"));
+            }
+        }
         let tables = if root.range.is_some() { root.children.as_slice() } else { std::slice::from_ref(&root) };
         for child in tables {
             for id in self.matching_children(child, fits, mode, error)? {

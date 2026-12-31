@@ -1276,32 +1276,7 @@ impl Parser<'_> {
             return Ok(Statement::Domain(name, super::domains::Change::Create(Box::new(definition))));
         }
         if self.eat("trigger") {
-            let name = self.name()?;
-            if !self.eat("before") {
-                return self.refuse("a trigger other than BEFORE");
-            }
-            let (mut insert, mut update) = (false, false);
-            loop {
-                if !insert && self.eat("insert") {
-                    insert = true;
-                } else if !update && self.eat("update") {
-                    update = true;
-                } else {
-                    return self.refuse("this trigger event");
-                }
-                if !self.eat("or") {
-                    break;
-                }
-            }
-            self.expect("on")?;
-            let table = self.table()?;
-            if !self.eat("for each row|for row") {
-                return self.refuse("a statement trigger");
-            }
-            self.expect("execute function|procedure")?;
-            let function = self.table()?;
-            self.expect("( )")?;
-            return Ok(Statement::Trigger(table, super::triggers::Trigger { name, function, insert, update }));
+            return self.create_trigger();
         }
         if self.is("function|or replace function") {
             let replace = self.eat("or replace");
@@ -3894,6 +3869,64 @@ pub(super) fn routine_body(routine: &super::routines::Routine) -> Result<super::
 }
 
 impl Parser<'_> {
+    fn create_trigger(&mut self) -> Parsed<Statement> {
+        use super::triggers::{Event, Trigger};
+        let name = self.name()?;
+        let before = self.eat("before");
+        if !before && !self.eat("after") {
+            return self.refuse("this trigger timing");
+        }
+        let mut events = Vec::new();
+        loop {
+            let event = if self.eat("insert") {
+                Event::Insert
+            } else if self.eat("update") {
+                self.without("of")?;
+                Event::Update
+            } else if self.eat("delete") {
+                Event::Delete
+            } else if self.eat("truncate") {
+                Event::Truncate
+            } else {
+                return self.refuse("this trigger event");
+            };
+            if events.contains(&event) {
+                let word = &self.words[self.next - 1];
+                let text = &self.sql[word.at..word.end];
+                return stop(
+                    Error::new("42601", format!("duplicate trigger events specified at or near \"{text}\""))
+                        .at(word.at),
+                );
+            }
+            events.push(event);
+            if !self.eat("or") {
+                break;
+            }
+        }
+        events.sort_by_key(|event| *event as i32);
+        self.expect("on")?;
+        let table = self.table()?;
+        self.without("referencing")?;
+        let row = self.eat("for each row|for row");
+        if row {
+            if events.contains(&Event::Truncate) {
+                return stop(Error::new("0A000", "TRUNCATE FOR EACH ROW triggers are not supported"));
+            }
+            if !before || events.contains(&Event::Delete) {
+                return self.refuse("this row trigger");
+            }
+        } else {
+            self.eat("for each statement|for statement");
+        }
+        self.without("when")?;
+        self.expect("execute function|procedure")?;
+        let function = self.table()?;
+        if !self.eat("( )") {
+            return self.refuse("trigger arguments");
+        }
+        Ok(Statement::Trigger(table, Trigger { name, function, before, row, events }))
+    }
+
     fn create_routine(&mut self, replace: bool) -> Parsed<Statement> {
         let name = self.table()?;
         if super::bind::is_function(&name.text)
@@ -4033,16 +4066,60 @@ impl Parser<'_> {
     }
 }
 
-pub(super) fn trigger_body(routine: &super::routines::Routine) -> Result<(Name, Expr), Error> {
+pub(super) fn trigger_body(routine: &super::routines::Routine) -> Result<super::triggers::Action, Error> {
+    use super::triggers::Action;
     let mut parser = Parser::new(&routine.body);
-    let mut read = || -> Parsed<(Name, Expr)> {
-        parser.expect("begin new .")?;
-        let name = parser.name()?;
-        parser.expect(":=|=")?;
-        let value = parser.scalar(routine)?;
-        parser.expect("; return new ; end")?;
+    let mut read = || -> Parsed<Action> {
+        parser.expect("begin")?;
+        let action = if parser.eat("new .") {
+            let name = parser.name()?;
+            parser.expect(":=|=")?;
+            let value = parser.scalar(routine)?;
+            parser.expect("; return new ;")?;
+            Action::Assign(name, Box::new(value))
+        } else {
+            let action = if parser.eat("insert into") {
+                if routine.immutable {
+                    return parser.refuse("INSERT in an immutable trigger function");
+                }
+                let table = parser.table()?;
+                let columns = if parser.is("(") { parser.tuple(Parser::insert_column)? } else { Vec::new() };
+                parser.expect("values")?;
+                let row = parser.tuple(|parser| parser.scalar(routine).map(Some))?;
+                parser.expect(";")?;
+                Action::Insert(Box::new(Insert {
+                    table,
+                    alias: None,
+                    columns,
+                    overriding: None,
+                    rows: Rows::Values(vec![row]),
+                    conflict: None,
+                    returning: Vec::new(),
+                }))
+            } else if parser.eat("raise") {
+                let exception = parser.eat("exception");
+                if !exception {
+                    parser.expect("notice")?;
+                }
+                let message = parser.string_literal()?;
+                let args = if parser.eat(",") { parser.list(Parser::name)? } else { Vec::new() };
+                parser.expect(";")?;
+                Action::Raise { exception, message, args }
+            } else {
+                Action::Nothing
+            };
+            if parser.eat("return") {
+                if !parser.eat("null ;|new ;|old ;") {
+                    return parser.refuse("this statement trigger return value");
+                }
+            } else if !matches!(action, Action::Raise { exception: true, .. }) {
+                return parser.refuse("this trigger function body");
+            }
+            action
+        };
+        parser.expect("end")?;
         parser.end_body()?;
-        Ok((name, value))
+        Ok(action)
     };
     read().map_err(|error| *error)
 }

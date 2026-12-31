@@ -186,8 +186,17 @@ const MOST_KEPT: usize = 64 << 20;
 /// One with less than this is always kept, since a connection can only have so many.
 const LITTLE: usize = 64 << 10;
 
+/// COPY sends one prepared insert per input row, between two statement events.
+#[derive(Clone, Copy)]
+pub(crate) enum CopyStep {
+    Before,
+    Row,
+    After,
+}
+
 /// A statement that is ready to run, with the types of its parameters and of its answer.
 pub struct Prepared {
+    pub(crate) copy: Option<CopyStep>,
     literals: Style,
     statement: Statement,
     pub params: Vec<Type>,
@@ -388,7 +397,7 @@ impl Connection {
             self.settings.columns(&statement).transpose()?
         };
         context.check_params()?;
-        Ok(Prepared { literals: context.literals, statement, params: context.params, columns, seen, cache })
+        Ok(Prepared { copy: None, literals: context.literals, statement, params: context.params, columns, seen, cache })
     }
 
     /// Settles a prepared statement again if a table has changed since. So a client hears before its first answer that
@@ -1104,7 +1113,7 @@ impl Connection {
             if call.prepared.is_some_and(|it| it.columns.as_deref() != ready.columns()) {
                 return Err(other_columns());
             }
-            work.run(&ready)
+            work.run(&ready, call.prepared.and_then(|it| it.copy))
         });
         let Work { mut turn, transaction, known, context, mut notices, locks, .. } = work;
         self.known = known;

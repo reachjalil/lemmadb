@@ -222,15 +222,14 @@ impl Display for Statement {
             Statement::Reindex(index) => write!(out, "REINDEX INDEX {index}"),
             Statement::CreateIndex(create) => create.fmt(out),
             Statement::Trigger(table, trigger) => {
-                let events = match (trigger.insert, trigger.update) {
-                    (true, true) => "INSERT OR UPDATE",
-                    (true, false) => "INSERT",
-                    _ => "UPDATE",
-                };
+                let events = trigger.events.iter().map(|event| event.name()).collect::<Vec<_>>().join(" OR ");
                 write!(
                     out,
-                    "CREATE TRIGGER {} BEFORE {events} ON {table} FOR EACH ROW EXECUTE FUNCTION {}()",
-                    trigger.name, trigger.function
+                    "CREATE TRIGGER {} {} {events} ON {table} FOR EACH {} EXECUTE FUNCTION {}()",
+                    trigger.name,
+                    trigger.timing(),
+                    trigger.level(),
+                    trigger.function
                 )
             }
             Statement::ChangeTrigger(table, name, None) => write!(out, "DROP TRIGGER {name} ON {table}"),

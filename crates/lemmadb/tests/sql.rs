@@ -3584,6 +3584,83 @@ fn triggers_survive_restart_and_protect_the_function() {
 }
 
 #[test]
+fn statement_triggers_survive_vacuum_and_only_run_on_execution() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE counts(n int); CREATE TABLE audit(event text)");
+    run(
+        &mut me,
+        "CREATE FUNCTION record_event() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN INSERT INTO audit VALUES(TG_OP); RETURN NULL; END'",
+    );
+    run(&mut me, "CREATE TRIGGER record_all AFTER INSERT OR DELETE ON counts EXECUTE FUNCTION record_event()");
+    run(&mut me, "ALTER TABLE counts DISABLE TRIGGER record_all");
+    assert!(error(&mut me, "DROP FUNCTION record_event()").starts_with("2BP01 "));
+    run(&mut me, "VACUUM");
+    let again = reopened(&db);
+    let mut me = again.connect();
+    run(&mut me, "INSERT INTO counts VALUES (1),(2)");
+    run(&mut me, "ALTER TABLE counts ENABLE TRIGGER record_all");
+    run(&mut me, "EXPLAIN DELETE FROM counts");
+    let prepared = me.prepare("DELETE FROM counts WHERE false", &[]).unwrap();
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM audit"), "0");
+    me.execute_and_sync(&prepared, &[]).unwrap();
+    assert_eq!(rows(&mut me, "SELECT event FROM audit"), "DELETE");
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM counts"), "2");
+}
+
+#[test]
+fn unsupported_statement_triggers_cannot_leave_partial_writes() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(
+        &mut me,
+        "CREATE TABLE counts(n int PRIMARY KEY); CREATE TABLE audit(n int REFERENCES counts ON DELETE CASCADE)",
+    );
+    run(
+        &mut me,
+        "CREATE FUNCTION record_event() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN INSERT INTO audit VALUES(1); RETURN NULL; END'",
+    );
+    run(&mut me, "CREATE TRIGGER record_all AFTER INSERT ON counts EXECUTE FUNCTION record_event()");
+    run(&mut me, "CREATE TRIGGER nested AFTER INSERT ON audit EXECUTE FUNCTION record_event()");
+    assert!(error(&mut me, "INSERT INTO counts VALUES(1)").starts_with("0A000 "));
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM counts"), "0");
+    assert_eq!(rows(&mut me, "SELECT count(*) FROM audit"), "0");
+    run(&mut me, "DROP TRIGGER nested ON audit; INSERT INTO counts VALUES(1)");
+    run(&mut me, "CREATE TRIGGER nested AFTER DELETE ON audit EXECUTE FUNCTION record_event()");
+    assert!(error(&mut me, "DELETE FROM counts").starts_with("0A000 "));
+    assert_eq!(rows(&mut me, "SELECT n FROM counts"), "1");
+    assert_eq!(rows(&mut me, "SELECT n FROM audit"), "1");
+    let unsupported =
+        "CREATE TRIGGER x AFTER UPDATE ON counts REFERENCING NEW TABLE AS changed EXECUTE FUNCTION record_event()";
+    assert!(error(&mut me, unsupported).starts_with("0A000 "));
+    let qualified = "CREATE TRIGGER x AFTER UPDATE ON counts EXECUTE FUNCTION missing.record_event()";
+    assert!(error(&mut me, qualified).starts_with("0A000 "));
+}
+
+#[test]
+fn trigger_writes_use_the_callers_privileges() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE counts(n int); CREATE SCHEMA logs; CREATE TABLE logs.audit(event text)");
+    run(
+        &mut me,
+        "CREATE FUNCTION record_event() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN INSERT INTO logs.audit VALUES(TG_OP); RETURN NULL; END'",
+    );
+    run(&mut me, "CREATE TRIGGER record_all AFTER INSERT ON counts EXECUTE FUNCTION record_event()");
+    run(&mut me, "CREATE ROLE writer; GRANT INSERT ON counts TO writer; SET ROLE writer");
+    assert!(error(&mut me, "INSERT INTO counts VALUES(1)").starts_with("42501 "));
+    run(&mut me, "RESET ROLE; GRANT INSERT ON logs.audit TO writer; SET ROLE writer");
+    assert!(error(&mut me, "INSERT INTO counts VALUES(2)").starts_with("42501 "));
+    run(&mut me, "RESET ROLE; GRANT USAGE ON SCHEMA logs TO writer; SET ROLE writer");
+    run(&mut me, "INSERT INTO counts VALUES(3); RESET ROLE");
+    assert_eq!(rows(&mut me, "SELECT n FROM counts"), "3");
+    assert_eq!(rows(&mut me, "SELECT event FROM logs.audit"), "INSERT");
+}
+
+#[test]
 fn domain_checks_follow_the_catalog_after_rollback_and_restart() {
     let db = fresh();
     let mut me = db.connect();

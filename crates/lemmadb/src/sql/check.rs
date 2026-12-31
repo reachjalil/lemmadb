@@ -213,6 +213,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 text_at(row, 0),
                 "table"
                     | "before-row"
+                    | "statement-trigger"
                     | "domain-column"
                     | "schema-domain-column"
                     | "partition-index"
@@ -297,6 +298,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
         !matches!(
             text_at(row, 0),
             "before-row"
+                | "statement-trigger"
                 | "domain-column"
                 | "schema-domain-column"
                 | "partition-index"

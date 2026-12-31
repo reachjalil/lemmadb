@@ -1,0 +1,229 @@
+CREATE TABLE ledger(id int PRIMARY KEY, n int);
+CREATE TABLE audit(seq serial, timing text, operation text, level_name text, marker text, origin text);
+CREATE FUNCTION mark_events() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO audit(timing, operation, level_name, marker, origin)
+    VALUES (TG_WHEN, TG_OP, TG_LEVEL, TG_NAME, TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER bad BEFORE TRUNCATE ON ledger FOR EACH ROW EXECUTE FUNCTION mark_events();
+ERROR:  0A000: TRUNCATE FOR EACH ROW triggers are not supported
+CREATE TRIGGER bad AFTER INSERT OR INSERT ON ledger EXECUTE FUNCTION mark_events();
+ERROR:  42601: duplicate trigger events specified at or near "INSERT"
+LINE 1: CREATE TRIGGER bad AFTER INSERT OR INSERT ON ledger EXECUTE ...
+                                           ^
+CREATE TRIGGER z_first BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON ledger FOR EACH STATEMENT EXECUTE FUNCTION mark_events();
+CREATE TRIGGER a_first BEFORE INSERT ON ledger EXECUTE FUNCTION mark_events();
+CREATE TRIGGER last_event AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON ledger FOR STATEMENT EXECUTE FUNCTION mark_events();
+CREATE FUNCTION bump() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.n := NEW.n+1; RETURN NEW; END $$;
+CREATE TRIGGER bump_row BEFORE INSERT ON ledger FOR EACH ROW EXECUTE FUNCTION bump();
+SELECT tgname, tgtype, tgenabled FROM pg_trigger WHERE tgrelid = 'ledger'::regclass ORDER BY tgname;
+   tgname   | tgtype | tgenabled 
+------------+--------+-----------
+ a_first    |      6 | O
+ bump_row   |      7 | O
+ last_event |     60 | O
+ z_first    |     62 | O
+(4 rows)
+
+SELECT pg_get_triggerdef(oid), pg_get_triggerdef(oid, true) FROM pg_trigger
+WHERE tgrelid='ledger'::regclass ORDER BY tgname;
+                                                             pg_get_triggerdef                                                             |                                                         pg_get_triggerdef                                                          
+-------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------
+ CREATE TRIGGER a_first BEFORE INSERT ON public.ledger FOR EACH STATEMENT EXECUTE FUNCTION mark_events()                                   | CREATE TRIGGER a_first BEFORE INSERT ON ledger FOR EACH STATEMENT EXECUTE FUNCTION mark_events()
+ CREATE TRIGGER bump_row BEFORE INSERT ON public.ledger FOR EACH ROW EXECUTE FUNCTION bump()                                               | CREATE TRIGGER bump_row BEFORE INSERT ON ledger FOR EACH ROW EXECUTE FUNCTION bump()
+ CREATE TRIGGER last_event AFTER INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.ledger FOR EACH STATEMENT EXECUTE FUNCTION mark_events() | CREATE TRIGGER last_event AFTER INSERT OR DELETE OR UPDATE OR TRUNCATE ON ledger FOR EACH STATEMENT EXECUTE FUNCTION mark_events()
+ CREATE TRIGGER z_first BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.ledger FOR EACH STATEMENT EXECUTE FUNCTION mark_events()   | CREATE TRIGGER z_first BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON ledger FOR EACH STATEMENT EXECUTE FUNCTION mark_events()
+(4 rows)
+
+SELECT trigger_name, event_manipulation, action_order, action_statement, action_orientation, action_timing
+FROM information_schema.triggers WHERE event_object_table = 'ledger' ORDER BY trigger_name, event_manipulation;
+ trigger_name | event_manipulation | action_order |        action_statement        | action_orientation | action_timing 
+--------------+--------------------+--------------+--------------------------------+--------------------+---------------
+ a_first      | INSERT             |            1 | EXECUTE FUNCTION mark_events() | STATEMENT          | BEFORE
+ bump_row     | INSERT             |            1 | EXECUTE FUNCTION bump()        | ROW                | BEFORE
+ last_event   | DELETE             |            1 | EXECUTE FUNCTION mark_events() | STATEMENT          | AFTER
+ last_event   | INSERT             |            1 | EXECUTE FUNCTION mark_events() | STATEMENT          | AFTER
+ last_event   | UPDATE             |            1 | EXECUTE FUNCTION mark_events() | STATEMENT          | AFTER
+ z_first      | DELETE             |            1 | EXECUTE FUNCTION mark_events() | STATEMENT          | BEFORE
+ z_first      | INSERT             |            2 | EXECUTE FUNCTION mark_events() | STATEMENT          | BEFORE
+ z_first      | UPDATE             |            1 | EXECUTE FUNCTION mark_events() | STATEMENT          | BEFORE
+(8 rows)
+
+INSERT INTO ledger VALUES (1,0),(2,4) RETURNING *;
+ id | n 
+----+---
+  1 | 1
+  2 | 5
+(2 rows)
+
+UPDATE ledger SET n=n+1 WHERE id=7;
+DELETE FROM ledger WHERE false;
+INSERT INTO ledger SELECT 3,1 WHERE false;
+SELECT timing, operation, level_name, marker, origin FROM audit ORDER BY seq;
+ timing | operation | level_name |   marker   |    origin     
+--------+-----------+------------+------------+---------------
+ BEFORE | INSERT    | STATEMENT  | a_first    | public.ledger
+ BEFORE | INSERT    | STATEMENT  | z_first    | public.ledger
+ AFTER  | INSERT    | STATEMENT  | last_event | public.ledger
+ BEFORE | UPDATE    | STATEMENT  | z_first    | public.ledger
+ AFTER  | UPDATE    | STATEMENT  | last_event | public.ledger
+ BEFORE | DELETE    | STATEMENT  | z_first    | public.ledger
+ AFTER  | DELETE    | STATEMENT  | last_event | public.ledger
+ BEFORE | INSERT    | STATEMENT  | a_first    | public.ledger
+ BEFORE | INSERT    | STATEMENT  | z_first    | public.ledger
+ AFTER  | INSERT    | STATEMENT  | last_event | public.ledger
+(10 rows)
+
+TRUNCATE audit;
+INSERT INTO ledger VALUES (1,10),(3,20) ON CONFLICT(id) DO UPDATE SET n=excluded.n RETURNING *;
+ id | n  
+----+----
+  1 | 11
+  3 | 21
+(2 rows)
+
+INSERT INTO ledger VALUES (4,30) ON CONFLICT(id) DO UPDATE SET n=excluded.n;
+INSERT INTO ledger VALUES (1,40) ON CONFLICT DO NOTHING;
+SELECT timing, operation, marker FROM audit ORDER BY seq;
+ timing | operation |   marker   
+--------+-----------+------------
+ BEFORE | INSERT    | a_first
+ BEFORE | INSERT    | z_first
+ BEFORE | UPDATE    | z_first
+ AFTER  | UPDATE    | last_event
+ AFTER  | INSERT    | last_event
+ BEFORE | INSERT    | a_first
+ BEFORE | INSERT    | z_first
+ BEFORE | UPDATE    | z_first
+ AFTER  | UPDATE    | last_event
+ AFTER  | INSERT    | last_event
+ BEFORE | INSERT    | a_first
+ BEFORE | INSERT    | z_first
+ AFTER  | INSERT    | last_event
+(13 rows)
+
+TRUNCATE audit;
+BEGIN;
+ALTER TABLE ledger DISABLE TRIGGER last_event;
+UPDATE ledger SET n=9;
+SELECT timing, operation, marker FROM audit ORDER BY seq;
+ timing | operation | marker  
+--------+-----------+---------
+ BEFORE | UPDATE    | z_first
+(1 row)
+
+ROLLBACK;
+CREATE FUNCTION reject_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'change rejected'; RETURN NULL; END $$;
+CREATE TRIGGER reject_delete AFTER DELETE ON ledger EXECUTE PROCEDURE reject_change();
+DELETE FROM ledger WHERE id=1;
+ERROR:  P0001: change rejected
+SELECT * FROM ledger ORDER BY id;
+ id | n  
+----+----
+  1 | 11
+  2 |  5
+  3 | 21
+  4 | 31
+(4 rows)
+
+SELECT count(*) FROM audit;
+ count 
+-------
+     0
+(1 row)
+
+DROP TRIGGER reject_delete ON ledger;
+DROP FUNCTION reject_change();
+TRUNCATE ledger;
+SELECT timing, operation, marker FROM audit ORDER BY seq;
+ timing | operation |   marker   
+--------+-----------+------------
+ BEFORE | TRUNCATE  | z_first
+ AFTER  | TRUNCATE  | last_event
+(2 rows)
+
+TRUNCATE audit;
+COPY ledger FROM STDIN;
+SELECT count(*) FROM audit;
+ count 
+-------
+     3
+(1 row)
+
+COPY ledger FROM STDIN;
+SELECT * FROM ledger ORDER BY id;
+ id | n  
+----+----
+  1 |  9
+  2 | 10
+(2 rows)
+
+SELECT timing, operation, marker FROM audit ORDER BY seq;
+ timing | operation |   marker   
+--------+-----------+------------
+ BEFORE | INSERT    | a_first
+ BEFORE | INSERT    | z_first
+ AFTER  | INSERT    | last_event
+ BEFORE | INSERT    | a_first
+ BEFORE | INSERT    | z_first
+ AFTER  | INSERT    | last_event
+(6 rows)
+
+CREATE FUNCTION announce() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'statement finished'; RETURN NULL; END $$;
+CREATE TRIGGER finished AFTER UPDATE ON ledger EXECUTE FUNCTION announce();
+UPDATE ledger SET n=n WHERE false;
+NOTICE:  00000: statement finished
+CREATE OR REPLACE FUNCTION announce() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE NOTICE '% % % on %.% (%%)', TG_WHEN, TG_OP, TG_LEVEL, TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    RETURN NEW;
+END $$;
+UPDATE ledger SET n=n WHERE false;
+NOTICE:  00000: AFTER UPDATE STATEMENT on public.ledger (%)
+CREATE TABLE other_ledger(id int);
+CREATE TRIGGER early BEFORE TRUNCATE ON other_ledger EXECUTE FUNCTION mark_events();
+CREATE TRIGGER late AFTER TRUNCATE ON other_ledger EXECUTE FUNCTION mark_events();
+TRUNCATE audit;
+TRUNCATE ledger, other_ledger;
+SELECT timing, operation, marker, origin FROM audit ORDER BY seq;
+ timing | operation |   marker   |       origin        
+--------+-----------+------------+---------------------
+ BEFORE | TRUNCATE  | z_first    | public.ledger
+ BEFORE | TRUNCATE  | early      | public.other_ledger
+ AFTER  | TRUNCATE  | last_event | public.ledger
+ AFTER  | TRUNCATE  | late       | public.other_ledger
+(4 rows)
+
+TRUNCATE audit;
+INSERT INTO ledger SELECT seq, 1 FROM audit;
+SELECT count(*) FROM ledger;
+ count 
+-------
+     0
+(1 row)
+
+INSERT INTO ledger VALUES (5,3);
+TRUNCATE audit;
+UPDATE ledger SET n=n+1 FROM audit;
+NOTICE:  00000: AFTER UPDATE STATEMENT on public.ledger (%)
+SELECT n FROM ledger ORDER BY id;
+ n 
+---
+ 4
+(1 row)
+
+TRUNCATE audit;
+DELETE FROM ledger USING audit;
+SELECT count(*) FROM ledger;
+ count 
+-------
+     1
+(1 row)
+
+DROP TABLE other_ledger;
+DROP TABLE ledger;
+DROP FUNCTION announce();
+DROP FUNCTION mark_events();
+DROP FUNCTION bump();
+DROP TABLE audit;

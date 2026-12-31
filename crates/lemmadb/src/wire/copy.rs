@@ -1,6 +1,7 @@
 //! Text and CSV COPY in a single simple-query message. Only the client supplies or receives bytes.
 //! Parameters keep the contents of a field out of the SQL parser.
 use super::{Body, ENOUGH, LARGEST, Session, Stop, message, put_tag, violation};
+use crate::sql::CopyStep;
 use crate::sql::lex::{self, Kind, Word};
 use crate::sql::types::check_text;
 use crate::{Column, Error, Value};
@@ -405,7 +406,7 @@ impl Session<'_> {
     fn copy_in(&mut self, insert: String, columns: &[Column], opts: &Options) -> Result<usize, Stop> {
         let places = (1..=columns.len()).map(|i| format!("${i}")).collect::<Vec<_>>().join(",");
         let params = columns.iter().map(|c| Some(c.kind)).collect::<Vec<_>>();
-        let write = self.sql.prepare(&format!("{insert} VALUES ({places})"), &params).map_err(Stop::Sql)?;
+        let mut write = self.sql.prepare(&format!("{insert} VALUES ({places})"), &params).map_err(Stop::Sql)?;
         self.copy_start(b'G', columns.len());
         let data = self.copy_data()?;
         check_text(&data)?;
@@ -415,6 +416,11 @@ impl Session<'_> {
         }
         let style = self.sql.style();
         let mut count = 0;
+        let empty = columns.iter().map(|_| Value::Null).collect::<Vec<_>>();
+        write.copy = Some(CopyStep::Before);
+        let before = self.sql.execute(&write, &empty).map_err(Stop::Sql)?;
+        super::put_notices(&mut self.client.out, &before.notices);
+        write.copy = Some(CopyStep::Row);
         while !tail.is_empty() {
             if !opts.csv && [b"\\.".as_slice(), b"\\.\n", b"\\.\r", b"\\.\r\n"].contains(&tail) {
                 break;
@@ -430,6 +436,9 @@ impl Session<'_> {
             self.sql.execute(&write, &row).map_err(Stop::Sql)?;
             count += 1;
         }
+        write.copy = Some(CopyStep::After);
+        let after = self.sql.execute(&write, &empty).map_err(Stop::Sql)?;
+        super::put_notices(&mut self.client.out, &after.notices);
         self.sql.sync().map_err(Stop::Sql)?;
         Ok(count)
     }

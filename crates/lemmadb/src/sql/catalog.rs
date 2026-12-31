@@ -558,7 +558,7 @@ impl Table {
                 bound = Some((at, bounds));
                 continue;
             }
-            if text_at(row, 0) == "before-row" {
+            if matches!(text_at(row, 0), "before-row" | "statement-trigger") {
                 triggers.push(super::triggers::read(row)?);
                 continue;
             }

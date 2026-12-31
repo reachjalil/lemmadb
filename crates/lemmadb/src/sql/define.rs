@@ -1275,6 +1275,7 @@ impl Work<'_> {
         }
         let names = self.with_partitions(names, only)?;
         let all = self.truncated(&names, cascades)?;
+        let mut targets = Vec::new();
         for (own, resolved) in self.once(&all) {
             let name = resolved.as_str();
             self.limits.check()?;
@@ -1289,6 +1290,15 @@ impl Work<'_> {
             self.transaction.constraints.check_change(name, "TRUNCATE")?;
             let old = self.kept().read(&entries)?;
             self.require(&old, "TRUNCATE")?;
+            targets.push((old, entries));
+        }
+        use super::triggers::Event;
+        for (table, _) in &targets {
+            self.fire_statement(table, Event::Truncate, true)?;
+        }
+        let mut after = Vec::new();
+        for (old, entries) in targets {
+            let name = old.name.as_str();
             let mut draft = Draft::of(&old);
             self.make(&mut draft.table)?;
             if restarts {
@@ -1304,6 +1314,12 @@ impl Work<'_> {
                 self.move_counters(&old, &draft);
             }
             self.write_definition(entries, &draft.table)?;
+            if old.has_statement_trigger(Event::Truncate) {
+                after.push(old);
+            }
+        }
+        for table in after {
+            self.fire_statement(&table, Event::Truncate, false)?;
         }
         self.tagged("TRUNCATE TABLE")
     }

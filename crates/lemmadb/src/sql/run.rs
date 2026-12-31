@@ -16,6 +16,7 @@ use super::select::{self, Condition, Query, columns_of, labelled, outputs, passe
 use super::sequence::{Asked, Phase};
 use super::subquery::{Queries, Stage, Sub};
 use super::system::{self, Listing};
+use super::triggers::Event;
 use super::types::{Style, Type};
 use crate::store::{Limits, Store, Turn};
 use crate::tables::{Mode, RowAction};
@@ -1371,7 +1372,7 @@ impl<'a> Work<'a> {
 
     // ---- Work
 
-    pub fn run(&mut self, ready: &Ready) -> Result<Answer, Error> {
+    pub fn run(&mut self, ready: &Ready, copy: Option<super::CopyStep>) -> Result<Answer, Error> {
         self.check_locks(ready)?;
         if let Some(what) = ready.writes() {
             self.context.settings.borrow().check_writes(what)?;
@@ -1379,7 +1380,13 @@ impl<'a> Work<'a> {
         if matches!(ready, Ready::CreateTableAs(..) | Ready::Other(_)) {
             self.turn.rest_on_all();
         }
-        let answer = self.answer_to(ready);
+        let answer = match (copy, ready) {
+            (Some(super::CopyStep::Row), Ready::Insert(insert)) => self.insert(insert, &[]),
+            (Some(step), Ready::Insert(insert)) => self
+                .fire_statement(&insert.rules.table, Event::Insert, matches!(step, super::CopyStep::Before))
+                .and_then(|()| self.tagged("COPY")),
+            _ => self.answer_to(ready),
+        };
         // After an error too, since the numbers that it has used are gone.
         let only_reads = matches!(ready, Ready::Query(_)) && !self.takes_numbers();
         if !only_reads && !matches!(ready, Ready::Explain(..)) {
@@ -1407,11 +1414,20 @@ impl<'a> Work<'a> {
             }
             Ready::Returning(change, number, query) => {
                 let answer = self.answer_to(change)?;
+                self.notices.extend(answer.notices);
                 self.keep_returning(*number, answer.rows)?;
                 let rows = self.query(query)?;
                 Ok(self.answer(format!("SELECT {}", rows.len()), Some(query.columns.clone()), rows))
             }
-            Ready::Insert(insert) => self.insert(insert),
+            Ready::Insert(insert) => {
+                // ON CONFLICT DO UPDATE fires both events even when no row conflicts.
+                let events: &[Event] = if insert.conflict.as_ref().is_some_and(|conflict| conflict.update.is_some()) {
+                    &[Event::Insert, Event::Update]
+                } else {
+                    &[Event::Insert]
+                };
+                self.insert(insert, events)
+            }
             Ready::Change(change) => self.change(change),
             Ready::CreateTableAs(create, query) => self.create_table_as(create, query),
             Ready::Explain(inner, columns) => {
@@ -1550,9 +1566,27 @@ impl<'a> Work<'a> {
         })
     }
 
-    fn insert(&mut self, insert: &Insert) -> Result<Answer, Error> {
+    pub(super) fn trigger_insert(&mut self, source: &Table, statement: &ast::Insert) -> Result<(), Error> {
+        self.require_schema_usage(&statement.table)?;
+        let insert = self.bind_insert(statement)?;
+        let target = &insert.rules.table;
+        if target.name == source.name || target.has_statement_trigger(Event::Insert) {
+            return Err(Error::unsupported("recursive or chained statement triggers"));
+        }
+        let answer = self.insert(&insert, &[])?;
+        self.notices.extend(answer.notices);
+        Ok(())
+    }
+
+    fn insert(&mut self, insert: &Insert, events: &[Event]) -> Result<Answer, Error> {
+        let table = &insert.rules.table;
+        // The input query uses the statement snapshot, before a trigger can insert into a source table.
+        let rows = self.new_rows(insert)?;
+        for &event in events {
+            self.fire_statement(table, event, true)?;
+        }
         let (mut touched, mut done) = (HashSet::new(), Vec::new());
-        for (own, source, ready) in self.new_rows(insert)? {
+        for (own, source, ready) in rows {
             self.limits.check()?;
             let row = match ready {
                 Some(row) => self.numbered(own.iter().chain(&insert.fills), row?, &source)?,
@@ -1560,7 +1594,7 @@ impl<'a> Work<'a> {
             };
             done.extend(self.insert_row(insert, row, &mut touched)?.map(|row| shown(&insert.returning, row)));
         }
-        self.done(format!("INSERT 0 {}", done.len()), &insert.returning, done)
+        self.done(table, events, format!("INSERT 0 {}", done.len()), &insert.returning, done)
     }
 
     /// Does what a statement that writes has to do before, so that its subqueries see nothing of what it writes. The
@@ -1605,15 +1639,23 @@ impl<'a> Work<'a> {
     }
 
     /// The answer of a statement that has written rows. RETURNING gives them as they are now.
-    fn done(&mut self, tag: String, returning: &Returning, rows: Vec<Row>) -> Result<Answer, Error> {
+    fn done(
+        &mut self,
+        table: &Table,
+        events: &[Event],
+        tag: String,
+        returning: &Returning,
+        rows: Vec<Row>,
+    ) -> Result<Answer, Error> {
         self.check_foreign()?;
-        Ok(match returning {
-            Some((columns, items)) => {
-                let rows = self.project(rows, items)?;
-                self.answer(tag, Some(columns.clone()), rows)
-            }
-            None => self.answer(tag, None, Vec::new()),
-        })
+        let (columns, rows) = match returning {
+            Some((columns, items)) => (Some(columns.clone()), self.project(rows, items)?),
+            None => (None, Vec::new()),
+        };
+        for &event in events.iter().rev() {
+            self.fire_statement(table, event, false)?;
+        }
+        Ok(self.answer(tag, columns, rows))
     }
 
     fn temp_holder(
@@ -1904,20 +1946,21 @@ impl<'a> Work<'a> {
     fn change(&mut self, change: &Change) -> Result<Answer, Error> {
         let mut done = Vec::new();
         let root = &change.rules.table;
+        let event = if change.set.is_some() { Event::Update } else { Event::Delete };
         let tables = if root.range.is_some() { root.children.as_slice() } else { std::slice::from_ref(root) };
         // Read every child before changing any row. Joined inputs may include the parent itself.
         let mut inputs = Vec::new();
         for table in tables {
             inputs.push((table, self.found(change, table)?));
         }
+        self.fire_statement(root, event, true)?;
         for (table, rows) in inputs {
             for found in rows {
                 self.limits.check()?;
                 done.extend(self.change_row(change, table, found)?.map(|row| shown(&change.returning, row)));
             }
         }
-        let what = if change.set.is_some() { "UPDATE" } else { "DELETE" };
-        self.done(format!("{what} {}", done.len()), &change.returning, done)
+        self.done(root, &[event], format!("{} {}", event.name(), done.len()), &change.returning, done)
     }
 
     /// Changes or deletes one row, and gives the new one, or the one that is gone. After a wait it looks at the

@@ -194,6 +194,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
         if matches!(
             text_at(&row, 0),
             "before-row"
+                | "statement-trigger"
                 | "domain-column"
                 | "schema-domain-column"
                 | "partition-index"

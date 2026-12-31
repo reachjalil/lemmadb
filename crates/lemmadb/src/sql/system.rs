@@ -144,6 +144,8 @@ pub enum Fact {
     Published,
     /// `pg_get_serial_sequence`
     Sequence,
+    /// `pg_get_triggerdef`
+    Trigger,
     /// `format_type`
     Type,
     /// `oidvectortypes`
@@ -1081,11 +1083,57 @@ impl Listing {
                     ]
                 }))
             }
+            "information_schema.triggers" => {
+                let settings = context.settings.borrow();
+                let roles = settings
+                    .selected_role()
+                    .map(|role| super::roles::reachable(self.memberships.iter(), role, "USAGE"));
+                let mut rows = Vec::new();
+                for (it, _) in parts(&[What::Table]) {
+                    let table = &it.table;
+                    if let Some(roles) = &roles
+                        && !table.owner.as_deref().is_some_and(|name| roles.contains(name))
+                        && !table.grants.iter().any(|grant| {
+                            grant.right != "SELECT"
+                                && !grant.sequence
+                                && (grant.role == "public" || roles.contains(grant.role.as_str()))
+                        })
+                    {
+                        continue;
+                    }
+                    let mut order = HashMap::new();
+                    for (trigger, _) in &table.triggers {
+                        for &event in &trigger.events {
+                            if event == super::triggers::Event::Truncate {
+                                continue;
+                            }
+                            let group = (trigger.before, trigger.row, event as i32);
+                            let rank = order.entry(group).or_insert(0);
+                            *rank += 1;
+                            rows.push(vec![
+                                text(&login.database),
+                                text(it.namespace()),
+                                text(&trigger.name.text),
+                                text(event.name()),
+                                text(&login.database),
+                                text(it.namespace()),
+                                text(super::schema::bare(&table.name)),
+                                int(*rank),
+                                Value::Null,
+                                text(&format!("EXECUTE FUNCTION {}()", quoted_name(&trigger.function.text))),
+                                text(trigger.level()),
+                                text(trigger.timing()),
+                            ]);
+                        }
+                    }
+                }
+                Box::new(rows.into_iter())
+            }
             "pg_trigger" => Box::new(parts(&[What::Table]).flat_map(|(it, part)| {
                 it.table.triggers.iter().map(move |(trigger, enabled)| {
                     let number = wanted(What::Table, "", &trigger.key(&it.table.name));
                     let function = wanted(What::Table, "", &format!("routine\\0{}", trigger.function.text));
-                    let flags = 3 + 4 * i32::from(trigger.insert) + 16 * i32::from(trigger.update);
+                    let flags = trigger.flags();
                     vec![
                         int(number),
                         int(part.number),
@@ -2050,6 +2098,23 @@ impl Work<'_> {
                 Err(error) if !["0A000", "42601"].contains(&error.code) => None,
                 found => return found,
             },
+            Fact::Trigger => self.listed()?.tables.iter().find_map(|it| {
+                let name = &it.table.name;
+                let (trigger, _) = it
+                    .table
+                    .triggers
+                    .iter()
+                    .find(|(trigger, _)| wanted(What::Table, "", &trigger.key(name)) == first)?;
+                let mut trigger = trigger.clone();
+                trigger.function.schema = (!self.context.settings.borrow().is_open()).then(|| "public".into());
+                let bare = super::schema::bare(name);
+                let table = if flag(1) && self.is_visible(it.namespace(), bare) {
+                    Name::new(bare, 0)
+                } else {
+                    super::schema::qualified(name)
+                };
+                Some(Statement::Trigger(table, trigger).to_string())
+            }),
             Fact::Constraint => {
                 let found = part()?.filter(|(_, part)| CONSTRAINTS.contains(&part.what));
                 if let Some((it, part)) = found {
