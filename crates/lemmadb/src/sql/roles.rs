@@ -398,6 +398,16 @@ impl Work<'_> {
                 continue;
             };
             for (entry_id, row) in self.turn.view().scan(xid, SCHEMA).unwrap_or_default() {
+                if text_at(&row, 0) == "relation-owner" && text_at(&row, 4) == role {
+                    let name = text_at(&row, 2);
+                    let kind =
+                        row_named(self.turn.view(), xid, name).map_or("table", |(_, r)| super::catalog::sort_of(&r));
+                    return Err(Error::new(
+                        "2BP01",
+                        format!("role \"{role}\" cannot be dropped because some objects depend on it"),
+                    )
+                    .detail(format!("owner of {kind} {}", self.described(name))));
+                }
                 if matches!(text_at(&row, 0), "membership" | "admin-membership") {
                     let link = membership(&row)?;
                     if link.grantor.as_ref() == Some(role) && link.member != *role {
@@ -676,8 +686,36 @@ impl Work<'_> {
         self.tagged(if matches!(action, GrantAction::Grant { .. }) { "GRANT" } else { "REVOKE" })
     }
 
-    pub fn allows(&self, who: &str, table: &Table, wanted: impl Fn(&Permission) -> bool) -> Result<bool, Error> {
+    pub(super) fn owns_relation(&self, table: &Table, who: &str) -> Result<bool, Error> {
         if table.temp_owner.as_deref() == Some(who) {
+            return Ok(true);
+        }
+        let Some(owner) = &table.owner else { return Ok(false) };
+        if owner == who {
+            return Ok(true);
+        }
+        let links = memberships(self.turn.view(), self.transaction.xid)?;
+        Ok(reachable(links.iter().map(|(_, l)| l), who, "USAGE").contains(owner.as_str()))
+    }
+
+    pub(super) fn require_owner(&self, table: &Table) -> Result<(), Error> {
+        if let Some(who) = self.context.settings.borrow().selected_role()
+            && !self.owns_relation(table, who)?
+        {
+            let kind = if table.sequence.is_some() {
+                "sequence"
+            } else if table.view.is_some() {
+                "view"
+            } else {
+                "table"
+            };
+            return Err(Error::new("42501", format!("must be owner of {kind} {}", table.name)));
+        }
+        Ok(())
+    }
+
+    pub fn allows(&self, who: &str, table: &Table, wanted: impl Fn(&Permission) -> bool) -> Result<bool, Error> {
+        if self.owns_relation(table, who)? {
             return Ok(true);
         }
         let mut grants = table.grants.iter().filter(|grant| wanted(grant)).peekable();
@@ -712,7 +750,7 @@ impl Work<'_> {
         }
         let settings = self.context.settings.borrow();
         let Some(who) = settings.selected_role() else { return Ok(None) };
-        if table.temp_owner.as_deref() == Some(who) {
+        if self.owns_relation(table, who)? {
             return Ok(None);
         }
         let mut columns = HashSet::new();
@@ -835,7 +873,12 @@ impl Work<'_> {
         let column = item.column.as_ref().map(|name| name.text.clone());
         let right = item.right;
         let option = matches!(action, GrantAction::Grant { option: true });
-        let grantor = if let Some(who) = source.role.as_deref() {
+        let owner = match source.role.as_deref() {
+            None => true,
+            Some(who) if source.explicit => table.owner.as_deref() == Some(who),
+            Some(who) => self.owns_relation(table, who)?,
+        };
+        let grantor = if let Some(who) = source.role.as_deref().filter(|_| !owner) {
             let links = memberships(self.turn.view(), self.transaction.xid)?;
             let groups = reachable(links.iter().map(|(_, link)| link), who, "USAGE");
             let mut available = before.iter().filter(|g| {

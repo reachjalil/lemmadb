@@ -1,0 +1,38 @@
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE ROLE keeper;
+CREATE ROLE backup_owner;
+CREATE TABLE handover(id int);
+ALTER TABLE handover OWNER TO keeper;
+DROP ROLE keeper;
+ERROR:  2BP01: role "keeper" cannot be dropped because some objects depend on it
+DETAIL:  owner of table handover
+SET ROLE backup_owner;
+ALTER TABLE handover ADD COLUMN note text;
+ERROR:  42501: must be owner of table handover
+DROP TABLE handover;
+ERROR:  42501: must be owner of table handover
+RESET ROLE;
+SET ROLE keeper;
+ALTER TABLE handover ADD COLUMN note text;
+CREATE INDEX notes ON handover(note);
+ERROR:  42501: permission denied for schema public
+INSERT INTO handover VALUES(1,'ok');
+GRANT SELECT ON handover TO backup_owner;
+RESET ROLE;
+ALTER TABLE handover OWNER TO backup_owner;
+SELECT has_table_privilege('keeper','handover','UPDATE'),has_table_privilege('backup_owner','handover','UPDATE');
+ has_table_privilege | has_table_privilege 
+---------------------+---------------------
+ f                   | t
+(1 row)
+
+SELECT relname,relowner::regrole FROM pg_class WHERE relname IN ('handover','notes') ORDER BY 1;
+ relname  |   relowner   
+----------+--------------
+ handover | backup_owner
+(1 row)
+
+SET ROLE backup_owner;
+DROP TABLE handover;
+RESET ROLE;
+DROP ROLE keeper,backup_owner;

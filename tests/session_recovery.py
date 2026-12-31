@@ -437,6 +437,27 @@ def temporary_references(server):
             yield ("permanent reference", step, sql), result(owner.ask(sql)[0])
 
 
+def relation_owners(server):
+    """Changes to owners and filtered keys must reach already connected users."""
+    with closing(server.connect()) as owner, closing(server.connect(user="first_login")) as a, closing(server.connect(user="next_login")) as b:
+        owner.rows("GRANT USAGE ON SCHEMA public TO PUBLIC; CREATE TABLE tickets(id int PRIMARY KEY, name text, closed int); "
+                   "CREATE UNIQUE INDEX current_ticket ON tickets(name) WHERE closed IS NULL; "
+                   "ALTER TABLE tickets OWNER TO first_login; CREATE SEQUENCE ticket_id; ALTER SEQUENCE ticket_id OWNER TO first_login")
+        read = "SELECT id FROM tickets WHERE name='a' AND closed IS NULL"
+        for step, (client, sql) in enumerate([
+            (a, "INSERT INTO tickets VALUES(1,'a',NULL),(2,'a',1)"), (a, "SELECT nextval('ticket_id')"),
+            (b, read), (b, "SELECT nextval('ticket_id')"), (a, "GRANT SELECT ON tickets TO next_login"),
+            (b, read), (a, "BEGIN"), (a, "UPDATE tickets SET closed=2 WHERE id=1"),
+            (a, "UPDATE tickets SET closed=NULL WHERE id=2"), (b, read), (a, read), (a, "ROLLBACK"), (b, read),
+            (a, "PREPARE current_row AS " + read), (a, "EXECUTE current_row"),
+            (owner, "ALTER TABLE tickets OWNER TO next_login"), (a, "EXECUTE current_row"),
+            (owner, "ALTER SEQUENCE ticket_id OWNER TO next_login"), (a, "SELECT nextval('ticket_id')"),
+            (b, "SELECT nextval('ticket_id')"), (b, "UPDATE tickets SET closed=NULL WHERE id=2"),
+            (a, "DROP TABLE tickets"), (b, read), (b, "DROP TABLE tickets"), (b, "DROP SEQUENCE ticket_id"),
+        ]):
+            yield ("owner", step, sql), result(client.ask(sql)[0])
+
+
 def delegated_rights(server):
     with closing(server.connect()) as owner, closing(server.connect(user="first_login")) as grantor, \
             closing(server.connect(user="next_login")) as reader:
@@ -616,6 +637,7 @@ def check(server):
         results.update(login_privileges(server))
         results.update(temporary_keys(server))
         results.update(temporary_references(server))
+        results.update(relation_owners(server))
         results.update(delegated_rights(server))
         results.update(deferred_keys(server))
         recover(server)

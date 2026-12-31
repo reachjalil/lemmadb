@@ -179,6 +179,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
             "before-row"
                 | "domain-column"
                 | "partition-index"
+                | "relation-owner"
                 | "partition-fk"
                 | "reader"
                 | "table-grant"
@@ -409,6 +410,16 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     counters(out, &db, &all)?;
     views(out, &tables)?;
     for table in tables.values() {
+        if let Some(owner) = &table.owner {
+            let kind = if table.sequence.is_some() {
+                "SEQUENCE"
+            } else if table.view.is_some() {
+                "VIEW"
+            } else {
+                "TABLE"
+            };
+            writeln!(out, "ALTER {kind} {} OWNER TO {};", Name::known(&table.name), Name::new(owner, 0))?;
+        }
         grants(out, table)?;
         for (trigger, enabled) in &table.triggers {
             writeln!(out, "{};", trigger.sql(&table.name))?;

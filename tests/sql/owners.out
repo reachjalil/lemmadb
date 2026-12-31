@@ -1,0 +1,75 @@
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE ROLE lead;
+CREATE ROLE visitor;
+CREATE TABLE folders(id int PRIMARY KEY, title text);
+CREATE SEQUENCE serials;
+CREATE VIEW titles AS SELECT title FROM folders;
+ALTER TABLE folders OWNER TO lead;
+ALTER SEQUENCE serials OWNER TO lead;
+ALTER VIEW titles OWNER TO lead;
+SELECT tableowner FROM pg_tables WHERE tablename='folders';
+ tableowner 
+------------
+ lead
+(1 row)
+
+SELECT relname, relowner::regrole FROM pg_class WHERE relname IN ('folders','folders_pkey','titles','serials') ORDER BY relname;
+   relname    | relowner 
+--------------+----------
+ folders      | lead
+ folders_pkey | lead
+ serials      | lead
+ titles       | lead
+(4 rows)
+
+SELECT has_table_privilege('lead','folders','SELECT'),has_sequence_privilege('lead','serials','USAGE');
+ has_table_privilege | has_sequence_privilege 
+---------------------+------------------------
+ t                   | t
+(1 row)
+
+SET ROLE lead;
+INSERT INTO folders VALUES(1,'alpha');
+SELECT * FROM folders;
+ id | title 
+----+-------
+  1 | alpha
+(1 row)
+
+SELECT nextval('serials');
+ nextval 
+---------
+       1
+(1 row)
+
+GRANT SELECT ON folders TO visitor;
+RESET ROLE;
+SET ROLE visitor;
+SELECT * FROM folders;
+ id | title 
+----+-------
+  1 | alpha
+(1 row)
+
+UPDATE folders SET title='new';
+ERROR:  42501: permission denied for table folders
+RESET ROLE;
+BEGIN;
+ALTER TABLE folders OWNER TO visitor;
+SELECT tableowner FROM pg_tables WHERE tablename='folders';
+ tableowner 
+------------
+ visitor
+(1 row)
+
+ROLLBACK;
+SELECT tableowner FROM pg_tables WHERE tablename='folders';
+ tableowner 
+------------
+ lead
+(1 row)
+
+DROP VIEW titles;
+DROP TABLE folders;
+DROP SEQUENCE serials;
+DROP ROLE visitor,lead;

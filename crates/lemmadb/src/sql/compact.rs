@@ -201,6 +201,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                 "before-row"
                     | "domain-column"
                     | "partition-index"
+                    | "relation-owner"
                     | "partition-fk"
                     | "range-child"
                     | "reader"

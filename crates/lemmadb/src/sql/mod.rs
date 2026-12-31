@@ -597,6 +597,9 @@ impl Connection {
                 && !matches!(
                     statement,
                     Statement::Truncate(..)
+                        | Statement::AlterTable(..)
+                        | Statement::CreateIndex(..)
+                        | Statement::Drop(ast::Drop { what: "table" | "sequence" | "view", .. })
                         | Statement::TableGrant(..)
                         | Statement::Membership(..)
                         | Statement::AlterRole(_, None, None, Some(_))

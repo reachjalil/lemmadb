@@ -197,6 +197,11 @@ impl Work<'_> {
         if names.iter().any(|name| temp.find(name).is_none()) {
             return Err(Error::unsupported("mixing temporary and permanent tables in DROP or TRUNCATE"));
         }
+        if !truncate {
+            for table in names.iter().filter_map(|name| temp.find(name)) {
+                self.require_owner(&table)?;
+            }
+        }
         let mut selected: Vec<_> = names.iter().map(|n| n.text.clone()).collect();
         let mut i = 0;
         while i < selected.len() {
@@ -270,6 +275,7 @@ impl Work<'_> {
     }
 
     pub(super) fn alter_temp(&mut self, old: &Table, alter: &AlterTable) -> Result<Answer, Error> {
+        self.require_owner(old)?;
         self.transaction.constraints.check_events(&old.name, "ALTER TABLE", true)?;
         let mut table = old.clone();
         let mut validate = Vec::new();

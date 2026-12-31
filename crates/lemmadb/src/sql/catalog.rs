@@ -67,6 +67,7 @@ pub struct Kept {
 #[derive(Clone, Debug, Default)]
 pub struct Table {
     pub partition_fk: bool,
+    pub owner: Option<String>,
     pub temp_owner: Option<String>,
     pub range: Option<usize>,
     pub bound: Option<(usize, super::ast::Bounds)>,
@@ -315,6 +316,25 @@ fn index_on(column: &str, unique: &str) -> String {
 impl Table {
     /// Reads the definition from the rows of the catalog, the table's own first.
     pub fn read(rows: &[(u64, Row)]) -> Result<Table, Error> {
+        let owner = |row: &Row| text_at(row, 0) == "relation-owner";
+        let Some((_, record)) = rows.iter().find(|(_, row)| owner(row)) else { return Self::read_base(rows) };
+        let without: Vec<_> = rows
+            .iter()
+            .filter(|(_, row)| !owner(row))
+            .map(|(id, r)| (*id, lemmadb_core::lemma_row::copy_row(r)))
+            .collect();
+        if without.is_empty() || without.len() + 1 != rows.len() {
+            return Err(misfit("invalid owner record"));
+        }
+        let mut table = Self::read_base(&without)?;
+        if text_at(record, 1) != format!("{:64}{}", "owner:", table.name) || text_at(record, 4).is_empty() {
+            return Err(misfit("invalid relation owner"));
+        }
+        table.owner = Some(text_at(record, 4).to_string());
+        Ok(table)
+    }
+
+    fn read_base(rows: &[(u64, Row)]) -> Result<Table, Error> {
         let own = &rows[0].1;
         let name = text_at(own, 1);
         let wrong = || misfit(&format!("\"{name}\" has an index or a definition of another one"));
@@ -529,6 +549,15 @@ impl Table {
 
     /// The rows of the catalog that `read` takes, the table's own first
     pub fn entries(&self) -> Vec<Row> {
+        let mut rows = self.base_entries();
+        if let Some(owner) = &self.owner {
+            let key = format!("{:64}{}", "owner:", self.name);
+            rows.push(entry("relation-owner", &key, &self.name, 0, Some(owner.clone())));
+        }
+        rows
+    }
+
+    fn base_entries(&self) -> Vec<Row> {
         let own =
             |statement: Statement| entry("table", &self.name, &self.name, self.number, Some(statement.to_string()));
         if let Some(sequence) = &self.sequence {

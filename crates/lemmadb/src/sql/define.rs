@@ -998,6 +998,10 @@ impl Work<'_> {
                 .filter(|(table, _)| table.name == *name)
                 .ok_or_else(|| no_relation(&create.table.shown()))?
         };
+        self.require_owner(&old)?;
+        if !old.temporary() && self.context.settings.borrow().selected_role().is_some() {
+            return Err(Error::new("42501", "permission denied for schema public"));
+        }
         if old.sorts() != "tables" {
             let error = Error::new("42809", format!("cannot create index on relation \"{name}\""));
             return Err(error.detail(not_for(old.sorts())));
@@ -1110,6 +1114,10 @@ impl Work<'_> {
             }
             self.unfold_named(name, "")?;
             let rows = self.claim_mode(name, Mode::Change)?;
+            if !rows.is_empty() && self.context.settings.borrow().selected_role().is_some() {
+                let table = self.kept().read(&rows)?;
+                self.require_owner(&table)?;
+            }
             if rows.first().is_none_or(|(_, row)| sort_of(row) != drop.what) {
                 self.no_such(own, drop.what, drop.if_exists)?;
             } else if drop.what == "sequence" {
@@ -1321,6 +1329,21 @@ impl Work<'_> {
             self.skipped(Error { code: "00000", ..no_relation(&alter.name.text) });
             return self.tagged(&tag);
         };
+        self.require_owner(&old)?;
+        if let [Action::Owner(role)] = &alter.actions[..]
+            && old.name == name
+        {
+            if alter.what == "sequence" && old.sequence.is_none() {
+                return Err(not_sequence(name));
+            }
+            if alter.what == "view" && old.view.is_none() {
+                return Err(is_not(name, "view", ""));
+            }
+            let mut table = (*old).clone();
+            self.transfer(&mut table, role.as_ref())?;
+            self.write_definition(entries, &table)?;
+            return self.tagged(&tag);
+        }
         if old.range.is_none()
             || name != old.name
             || !alter.actions.iter().all(|action| match action {
@@ -1374,10 +1397,6 @@ impl Work<'_> {
                 self.alter_sequence(sequence, entries, options)?;
                 return self.tagged(&tag);
             }
-            (Some(_), [Action::Owner(role)]) => {
-                self.check_owner(role.as_ref())?;
-                return self.tagged(&tag);
-            }
             (Some(_), _) => return Err(refused("a sequence").at(alter.name.at)),
             (None, [Action::Count(_)]) => {
                 return Err(not_sequence(name));
@@ -1390,7 +1409,6 @@ impl Work<'_> {
             _ if old.name != *name => return Err(refused("an index").at(alter.name.at)),
             (None, [Action::RenameColumn(from, to)]) => rename_column(&mut draft.table, from, to)?,
             (None, [Action::RenameConstraint(from, to)]) => self.rename_constraint(&mut draft.table, from, to)?,
-            (None, [Action::Owner(role)]) => self.check_owner(role.as_ref())?,
             (None, _) if old.view.is_some() => return Err(refused("a view").at(alter.name.at)),
             (None, actions) => self.redefine(&old, &mut draft, actions)?,
         }
@@ -1561,7 +1579,7 @@ impl Work<'_> {
                     };
                     key.initially_deferred = *timing;
                 }
-                Action::Owner(role) => self.check_owner(role.as_ref())?,
+                Action::Owner(role) => self.transfer(&mut draft.table, role.as_ref())?,
                 _ => {}
             }
         }
@@ -1569,11 +1587,35 @@ impl Work<'_> {
     }
 
     /// Ownership stays with the trusted login.
-    fn check_owner(&self, role: Option<&Name>) -> Result<(), Error> {
-        match role.filter(|role| role.text != self.context.login.user) {
-            Some(role) => Err(Error::new("42704", format!("role \"{}\" does not exist", role.text))),
-            None => Ok(()),
+    fn transfer(&self, table: &mut Table, role: Option<&Name>) -> Result<(), Error> {
+        let settings = self.context.settings.borrow();
+        let target =
+            role.map(|n| n.text.as_str()).or_else(|| settings.selected_role()).unwrap_or(&self.context.login.user);
+        let owner = if target == "postgres" || !settings.restricted && target == self.context.login.user {
+            None
+        } else if super::roles::find(self.turn.view(), self.transaction.xid, target).is_some() {
+            Some(target.to_owned())
+        } else {
+            return Err(Error::new("42704", format!("role \"{target}\" does not exist")));
+        };
+        if settings.selected_role().is_some() && table.owner != owner {
+            return Err(Error::new("42501", format!("must be able to SET ROLE \"{target}\"")));
         }
+        if table.owner != owner {
+            // Grants issued by the owner follow the object. None records that grantor.
+            for grant in &mut table.grants {
+                if grant.grantor.is_some() && grant.grantor == owner {
+                    grant.grantor = None;
+                }
+                if owner.as_deref() == Some(grant.role.as_str()) {
+                    grant.option = false;
+                }
+            }
+            table.grants.sort();
+            table.grants.dedup();
+            table.owner = owner;
+        }
+        Ok(())
     }
 
     /// ADD GENERATED .. AS IDENTITY

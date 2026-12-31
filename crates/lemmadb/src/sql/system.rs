@@ -767,14 +767,19 @@ impl Listing {
                 vec![
                     text(it.schema),
                     text(&it.table.name),
-                    text(&login.user),
+                    text(it.table.owner.as_deref().unwrap_or(&login.user)),
                     Value::Flag(!it.table.indexes.is_empty()),
                 ]
             })),
             "pg_views" => {
                 Box::new(parts(&[What::View]).filter(|(it, _)| !it.table.materialized).map(move |(it, _)| {
                     let definition = it.definition().map_or(Value::Null, |definition| text(&definition));
-                    vec![text(it.schema), text(&it.table.name), text(&login.user), definition]
+                    vec![
+                        text(it.schema),
+                        text(&it.table.name),
+                        text(it.table.owner.as_deref().unwrap_or(&login.user)),
+                        definition,
+                    ]
                 }))
             }
             _ => return Ok(Box::new(system.rows.iter().map(|row| row.iter().map(copy_value).collect()))),
@@ -903,7 +908,7 @@ impl Listed {
             text(&part.name),
             int(schema),
             int(ROW_TYPES.get(&part.number).copied().unwrap_or(0)),
-            int(if is_own { OWNER } else { login_oid(login) }),
+            int(if is_own { OWNER } else { self.table.owner.as_deref().map_or_else(|| login_oid(login), role_oid) }),
             int(method),
             int(if is_own || matches!(letter, "v" | "p" | "I") { 0 } else { part.number }),
             Value::Flag((is_table || letter == "p") && !self.table.indexes.is_empty()),

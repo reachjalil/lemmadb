@@ -106,6 +106,12 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::roles::definition(row)?;
             continue;
         }
+        if text_at(row, 0) == "relation-owner" {
+            if super::roles::find(db, xid, text_at(row, 4)).is_none() {
+                return Err(misfit("a relation owner is missing"));
+            }
+            continue;
+        }
         if text_at(row, 0) == "role-password" {
             super::roles::check_password(db, xid, row)?;
             continue;
@@ -151,6 +157,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 | "before-row"
                 | "domain-column"
                 | "partition-index"
+                | "relation-owner"
                 | "partition-fk"
                 | "range-child"
                 | "deferred-key"
@@ -222,6 +229,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
             "before-row"
                 | "domain-column"
                 | "partition-index"
+                | "relation-owner"
                 | "partition-fk"
                 | "range-child"
                 | "reader"

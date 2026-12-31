@@ -151,6 +151,14 @@ def stored_expressions(program, args):
             CREATE ROLE editors NOINHERIT;
             CREATE USER uploader PASSWORD NULL;
             CREATE ROLE archive_group;
+            CREATE TABLE assigned(id int PRIMARY KEY, label text, gone int);
+            CREATE UNIQUE INDEX current_label ON assigned(label) WHERE gone IS NULL;
+            ALTER TABLE assigned OWNER TO editors;
+            INSERT INTO assigned VALUES (1,'ticket',NULL),(2,'ticket',42);
+            CREATE SEQUENCE assigned_seq;
+            ALTER SEQUENCE assigned_seq OWNER TO editors;
+            CREATE VIEW assigned_names AS SELECT label FROM assigned;
+            ALTER VIEW assigned_names OWNER TO editors;
             GRANT archive_group TO editors WITH ADMIN OPTION;
             GRANT archive_group TO uploader WITH SET FALSE GRANTED BY editors;
             GRANT archive_group TO editors WITH INHERIT FALSE;
@@ -178,6 +186,9 @@ def stored_expressions(program, args):
         for target in (copy, pg):
             load(psql, target, sql)
             query = """
+                SELECT relowner::regrole FROM pg_class
+                  WHERE relname IN ('assigned','assigned_names','assigned_seq','current_label') ORDER BY relname;
+                SELECT id FROM assigned WHERE label='ticket' AND gone IS NULL;
                 SELECT id FROM ranges WHERE label='three';
                 SELECT indexname FROM pg_indexes WHERE tablename='first_range' ORDER BY indexname;
                 INSERT INTO ranges VALUES(3,'skip') ON CONFLICT(id) DO NOTHING;
@@ -213,6 +224,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
+                "editors", "editors", "editors", "editors", "1",
                 "3", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
                 "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
             ], said

@@ -656,7 +656,9 @@ impl Work<'_> {
     fn put_sequence(&mut self, old: Entries, sequence: Sequence, state: State) -> Result<Counter, Error> {
         let mut table = Table::of(sequence.clone());
         if !old.is_empty() {
-            table.grants = self.kept().read(&old)?.grants.clone();
+            let previous = self.kept().read(&old)?;
+            table.owner = previous.owner.clone();
+            table.grants = previous.grants.clone();
         }
         self.make(&mut table)?;
         let sequence = Sequence { counter: (table.number, 0), ..sequence };
