@@ -1143,9 +1143,9 @@
       "area": "sql",
       "label": "tested",
       "says": "Indexes can combine plain keys, lower and upper on text, a filter and INCLUDE columns. Unique indexes can arbitrate ON CONFLICT.",
-      "means": "Comparisons cover ASCII case conversion, overlapping indexes, reordered conflict targets, null handling, temporary tables, rollback, restart and restored indexes. Lookups require equality on every key.",
+      "means": "Comparisons cover ASCII case conversion, overlapping indexes, reordered conflict targets, null handling, temporary tables, partition attachment, REINDEX, rollback, restart and restored indexes. Lookups require equality on every key.",
       "theorems": [],
-      "tests": ["tests/sql/multi_expression.sql", "tests/sql/temp_expression.sql", "tests/sql/expression_keys.sql", "tests/sql/filtered_expression.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+      "tests": ["tests/sql/partition_expression.sql", "tests/sql/multi_expression.sql", "tests/sql/temp_expression.sql", "tests/sql/expression_keys.sql", "tests/sql/filtered_expression.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-unique-include",
@@ -1160,19 +1160,19 @@
       "id": "sql-named-types",
       "area": "sql",
       "label": "tested",
-      "says": "Named schemas can contain enums and domains. Columns retain their domain checks when a schema changes name.",
+      "says": "Enums and domains can change name or schema. Columns retain their domain checks.",
       "means": "Tests compare label order, literal casts, search paths, column bindings, domain checks, catalog views, rollback, restart and restored dumps.",
       "theorems": [],
-      "tests": ["tests/sql/schema_types.sql", "tests/sql/schema_rename_types.sql", "tests/sql/schema_domain_catalog.sql", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
+      "tests": ["tests/sql/move_types.sql", "tests/sql/schema_types.sql", "tests/sql/schema_rename_types.sql", "tests/sql/schema_domain_catalog.sql", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
     },
     {
       "id": "sql-statement-triggers",
       "area": "sql",
       "label": "tested",
       "says": "Ordinary permanent tables can fire a statement trigger before or after an insert, update, delete or truncate, even for zero rows.",
-      "means": "Comparisons cover event order, COPY FROM, upserts, notices, exceptions and simple audit inserts. Trigger functions support a subset of PL/pgSQL. Chained statement writes and transition tables are unsupported.",
+      "means": "Comparisons cover UPDATE OF lists, event order, COPY FROM, upserts, notices, exceptions and simple audit inserts. Trigger functions support a subset of PL/pgSQL. Chained statement writes and transition tables are unsupported.",
       "theorems": [],
-      "tests": ["tests/sql/statement_triggers.sql", "crates/lemmadb/tests/sql.rs", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
+      "tests": ["tests/sql/trigger_columns.sql", "tests/sql/statement_triggers.sql", "crates/lemmadb/tests/sql.rs", "tests/dump.py", "tests/session_recovery.py", "sql-scripts"]
     },
     {
       "id": "sql-schema-limits",

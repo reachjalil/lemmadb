@@ -661,11 +661,15 @@ def recover(server):
                     "CREATE DOMAIN freight.units AS int CHECK (VALUE > 0); "
                     "CREATE TABLE freight.trips(id int, label text, n freight.units); "
                     "CREATE UNIQUE INDEX trip_code ON freight.trips(id,upper(label)) INCLUDE(n); "
+                    "ALTER DOMAIN freight.units RENAME TO items; ALTER TYPE freight.state RENAME TO progress; "
                     "INSERT INTO freight.trips VALUES(8,'east',2); CREATE TABLE trip_updates(origin text); "
                     "CREATE FUNCTION log_trip() RETURNS trigger LANGUAGE plpgsql AS "
                     "$$ BEGIN INSERT INTO trip_updates VALUES(TG_TABLE_SCHEMA); RETURN NULL; END $$; "
-                    "CREATE TRIGGER trip_log AFTER UPDATE ON freight.trips EXECUTE FUNCTION log_trip(); "
-                    "ALTER SCHEMA freight RENAME TO transit")
+                    "CREATE TRIGGER trip_log AFTER UPDATE OF n ON freight.trips EXECUTE FUNCTION log_trip(); "
+                    "CREATE TABLE freight.bins(id int, code text) PARTITION BY RANGE(id); "
+                    "CREATE TABLE freight.bin_rows PARTITION OF freight.bins FOR VALUES FROM (0) TO (10); "
+                    "CREATE UNIQUE INDEX bin_key ON freight.bins(id,lower(code)); "
+                    "INSERT INTO freight.bins VALUES (3,'A'); ALTER SCHEMA freight RENAME TO transit")
         client.rows("VACUUM")
         client.rows("CREATE TABLE buckets(id int PRIMARY KEY, amount int) PARTITION BY RANGE(id); "
                     "CREATE TABLE small_bucket PARTITION OF buckets FOR VALUES FROM (0) TO (10); "
@@ -688,10 +692,12 @@ def recover(server):
             server.kill()
         server.start()
         with closing(server.connect()) as fresh:
-            assert fresh.rows("SELECT enum_range(NULL::transit.state)::text") == [("{ready,sent}",)]
+            fresh.rows("INSERT INTO transit.bins VALUES(3,'a') ON CONFLICT(lower(code),id) DO NOTHING")
+            assert fresh.rows("SELECT code FROM transit.bins") == [("A",)]
+            assert fresh.rows("SELECT enum_range(NULL::transit.progress)::text") == [("{ready,sent}",)]
             fresh.rows("INSERT INTO transit.trips VALUES(8,'EAST',9) ON CONFLICT(id,upper(label)) DO NOTHING")
             assert fresh.ask("INSERT INTO transit.trips VALUES(9,'west',0)")[0].outcome == "23514"
-            fresh.rows("UPDATE transit.trips SET n=n+1")
+            fresh.rows("UPDATE transit.trips SET label=label; UPDATE transit.trips SET n=n+1")
             assert fresh.rows("SELECT label,n FROM transit.trips") == [("east", str(crash + 3))]
             assert fresh.rows("SELECT origin FROM trip_updates") == [("transit",)] * (crash + 1)
             fresh.rows("INSERT INTO parcels_index VALUES(3,'ONE',NULL) ON CONFLICT(lower(label)) WHERE gone IS NULL DO NOTHING; "

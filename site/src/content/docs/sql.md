@@ -204,8 +204,11 @@ LemmaDB checks every existing row against the new bounds first.
 A write to a child must stay within its bounds. Dropping or truncating the
 parent also drops or truncates its children. Use finite integer bounds and
 a single integer partition key. A primary key or unique index on the parent must
-include that column. Direct column indexes on the parent apply to current and
-future children. Drop the parent index to remove the attached indexes together.
+include that column as a plain key. An `INCLUDE` column does not count.
+Indexes on the parent apply to current and future children. For example,
+`CREATE UNIQUE INDEX by_label ON events (id, lower(label))` checks each
+pair in its partition. Run `REINDEX INDEX by_label` outside a transaction
+block to rebuild the child indexes. Drop the parent index to remove the attached indexes together.
 Children can also have their own indexes.
 
 Define a foreign key on the parent to enforce it in every partition, including
@@ -279,6 +282,10 @@ A `BEFORE INSERT` or `BEFORE UPDATE` trigger can assign one column of `NEW` and 
 The expression can use the proposed values. LemmaDB runs the triggers in name order before checking constraints.
 Use `ALTER TABLE ... DISABLE TRIGGER name` or `ENABLE TRIGGER name` to change one.
 Row triggers cannot run after a change or read `OLD`.
+
+For row or statement triggers, use `UPDATE OF qty, price` to watch particular
+columns. Even `SET qty = qty` counts as an update of `qty`. If you watch a
+stored generated column, assigning one of its inputs counts too.
 
 ### Statement triggers
 
@@ -540,7 +547,12 @@ DROP TABLE stock_count;
 DROP SCHEMA dispatch CASCADE;
 ```
 
-Drop dependent columns in other schemas before dropping a domain's schema.
+Use `ALTER TYPE dispatch.phase RENAME TO stage` to rename an enum and
+`ALTER DOMAIN dispatch.units SET SCHEMA public` to move a domain.
+Both commands accept `RENAME TO` and `SET SCHEMA`. Columns keep using
+their original domain. Its existing constraints keep their names.
+
+Remove dependencies in other schemas before dropping a domain's schema.
 Keep functions in `public`. Renaming `public` is unsupported.
 Dropping `public` with `CASCADE` clears
 its contents and leaves the schema available. Identifiers cannot contain U+001F.
@@ -1129,7 +1141,7 @@ FROM information_schema.columns WHERE table_name = 'city'
 ORDER BY ordinal_position;
 ```
 
-Its views are `tables`, `columns`, `schemata`, `sequences`, `domains`, `domain_constraints`, `column_domain_usage`, `domain_udt_usage`, `table_constraints`, `check_constraints`, `referential_constraints`, `key_column_usage`, `constraint_column_usage`, `constraint_table_usage`, `table_privileges`, `column_privileges`, `role_table_grants`, `role_column_grants`, `views`, `triggers`, `routines` and `information_schema_catalog_name`. As in PostgreSQL, they list the catalog's own tables too, so a query should say `table_schema = 'public'`.
+Its views are `tables`, `columns`, `schemata`, `sequences`, `domains`, `domain_constraints`, `column_domain_usage`, `domain_udt_usage`, `table_constraints`, `check_constraints`, `referential_constraints`, `key_column_usage`, `constraint_column_usage`, `constraint_table_usage`, `table_privileges`, `column_privileges`, `role_table_grants`, `role_column_grants`, `views`, `triggers`, `triggered_update_columns`, `routines` and `information_schema_catalog_name`. As in PostgreSQL, they list the catalog's own tables too, so a query should say `table_schema = 'public'`.
 
 Some tables of `pg_catalog` are missing, such as `pg_operator` and `pg_stat_activity`, and some views of `information_schema`. A query of these is refused, and an open transaction stays open then, unlike after any other error.
 

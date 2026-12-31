@@ -127,6 +127,7 @@ def stored_expressions(program, args):
               PARTITION BY RANGE(id);
             CREATE TABLE first_range PARTITION OF ranges FOR VALUES FROM (1) TO (8);
             CREATE INDEX by_label ON ranges(label);
+            CREATE UNIQUE INDEX label_per_id ON ranges(id,lower(label));
             CREATE INDEX local_id ON first_range(id);
             INSERT INTO ranges VALUES (3, 'three');
             CREATE TABLE range_links (n int REFERENCES ranges(id) ON UPDATE CASCADE) PARTITION BY RANGE(n);
@@ -186,8 +187,12 @@ def stored_expressions(program, args):
             CREATE TABLE route_changes(op text, origin text);
             CREATE FUNCTION log_route() RETURNS trigger LANGUAGE plpgsql AS
               $$ BEGIN INSERT INTO route_changes VALUES(TG_OP, TG_TABLE_SCHEMA); RETURN NULL; END $$;
-            CREATE TRIGGER route_update AFTER UPDATE ON incoming.routes FOR EACH STATEMENT EXECUTE FUNCTION log_route();
+            CREATE TRIGGER route_update AFTER UPDATE OF n ON incoming.routes FOR EACH STATEMENT EXECUTE FUNCTION log_route();
+            ALTER TYPE incoming.state RENAME TO status;
+            ALTER DOMAIN incoming.units RENAME TO quantity;
             ALTER SCHEMA incoming RENAME TO dispatch;
+            ALTER TYPE dispatch.status SET SCHEMA depot;
+            ALTER DOMAIN dispatch.quantity SET SCHEMA depot;
             CREATE SCHEMA stock;
             CREATE TABLE depot.saved(id serial PRIMARY KEY);
             CREATE TABLE stock.saved(id serial PRIMARY KEY);
@@ -231,10 +236,12 @@ def stored_expressions(program, args):
         for target in (copy, pg):
             load(psql, target, sql)
             query = """
-                SELECT enum_range(NULL::dispatch.state)::text;
+                SELECT enum_range(NULL::depot.status)::text;
+                SELECT conname FROM pg_constraint WHERE contypid='depot.quantity'::regtype;
                 SELECT domain_schema,domain_name FROM information_schema.columns
                   WHERE table_schema='dispatch' AND column_name='n';
                 INSERT INTO dispatch.routes VALUES(4,'NORTH',7) ON CONFLICT(id,lower(label)) DO NOTHING;
+                UPDATE dispatch.routes SET label=label;
                 UPDATE dispatch.routes SET n=n+1;
                 SELECT id,label,n FROM dispatch.routes;
                 SELECT op,origin FROM route_changes;
@@ -295,10 +302,10 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
-                "{new,sent,closed}", "dispatch|units", "4|north|6", "UPDATE|dispatch",
+                "{new,sent,closed}", "units_check", "depot|quantity", "4|north|6", "UPDATE|dispatch",
                 "t", "editors", "t|t", "uploader", "new", "New", "t|t", "packages", "packed", "parcel", "started", "checking", "done",
                 "pallet", "84", "3|2", "11", "editors", "editors", "editors", "editors", "1",
-                "3", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
+                "3", "first_range_id_lower_idx", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
                 "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
             ], said
 
