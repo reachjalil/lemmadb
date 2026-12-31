@@ -421,25 +421,27 @@ impl Session<'_> {
         } else {
             let answer = self.sql.execute_and_sync(&query, &[]).map_err(Stop::Sql)?;
             self.copy_start(b'H', columns.len(), options.binary);
-            if options.binary {
-                message(&mut self.client.out, b'd', |out| {
-                    out.extend(SIGNATURE);
-                    out.extend([0; 8]);
-                });
-            }
+            // Drivers read one row from each message. The first carries the header too, even for an empty copy.
+            let mut header = [0; 19];
+            header[..SIGNATURE.len()].copy_from_slice(SIGNATURE);
+            let mut prefix = header.as_slice();
             if options.header {
                 self.copy_row(&options, columns.iter().map(|col| Some(col.name.clone())), true)?;
             }
             for row in &answer.rows {
                 if options.binary {
-                    self.client.write_row(b'd', columns, &[true], row, answer.style)?;
+                    self.client.write_row(b'd', prefix, columns, &[true], row, answer.style)?;
+                    prefix = &[];
                 } else {
                     let data = columns.iter().zip(row).map(|(col, v)| col.kind.print_in(v, answer.style));
                     self.copy_row(&options, data, false)?;
                 }
             }
             if options.binary {
-                message(&mut self.client.out, b'd', |out| out.extend((-1i16).to_be_bytes()));
+                message(&mut self.client.out, b'd', |out| {
+                    out.extend(prefix);
+                    out.extend((-1i16).to_be_bytes());
+                });
             }
             message(&mut self.client.out, b'c', |_| {});
             answer.rows.len()

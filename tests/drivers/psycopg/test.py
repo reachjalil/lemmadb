@@ -99,6 +99,22 @@ with psycopg.connect(URL, autocommit=True, row_factory=dict_row) as connection:
                 assert name == "lamp"
     assert connection.execute("SELECT count FROM item WHERE id = 1").fetchone() == {"count": 11}
 
+    with connection.cursor() as cursor:
+        with cursor.copy("COPY item(name, count, raw) FROM STDIN (FORMAT binary)") as copy:
+            copy.set_types(["text", "int4", "bytea"])
+            copy.write_row(("box", 9, b"\x00\xff"))
+            copy.write_row(("tray", 15, None))
+        with cursor.copy("COPY (SELECT name, count, raw FROM item WHERE name IN ('box','tray') ORDER BY name) "
+                         "TO STDOUT (FORMAT binary)") as copy:
+            copy.set_types(["text", "int4", "bytea"])
+            assert list(copy.rows()) == [("box", 9, b"\x00\xff"), ("tray", 15, None)]
+
+    with psycopg.connect(URL, autocommit=True) as listener:
+        listener.execute("LISTEN changes")
+        connection.execute("SELECT pg_notify('changes', %s)", ["two rows"])
+        event, = listener.notifies(timeout=5, stop_after=1)
+        assert (event.channel, event.payload, event.pid) == ("changes", "two rows", connection.info.backend_pid)
+
     # Once a table is gone, this driver forgets what it has prepared, and says so with DEALLOCATE ALL.
     connection.execute("SELECT count(*) FROM item", prepare=True)
     connection.execute("DROP TABLE item")

@@ -213,7 +213,7 @@ The top four in this table are those of our tests, which run with each change. A
 |---|---|---|
 | `node-postgres` for JavaScript | 8.23.1 | Nothing |
 | `psycopg` 3 for Python | 3.3.10 | Nothing |
-| `pgx` for Go | 5.13.0 | Nothing. `CopyFrom` is refused |
+| `pgx` for Go | 5.13.0 | `CopyFrom` and `WaitForNotification` work with the development build |
 | `tokio-postgres` for Rust | 0.7.19 | Nothing |
 | `postgres.js` 4 for JavaScript | 4.3.0 | Nothing |
 | `postgres.js` 3 for JavaScript | 3.4.11 | `fetch_types: false` |

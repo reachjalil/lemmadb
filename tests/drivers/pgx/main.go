@@ -154,6 +154,30 @@ func main() {
 		log.Fatalf("it may not write, and the answer is %v", err)
 	}
 
+	// CopyFrom streams a binary row for each entry, with the types the server described.
+	copied, err := db.CopyFrom(ctx, pgx.Identifier{"item"}, []string{"name", "count", "raw"},
+		pgx.CopyFromRows([][]any{{"box", int32(9), []byte{0, 255}}, {"tray", int32(15), nil}}))
+	must(err)
+	expect("rows copied", copied, int64(2))
+	var raw []byte
+	must(db.QueryRow(ctx, "SELECT raw FROM item WHERE name='box'").Scan(&raw))
+	expect("bytes copied", string(raw), string([]byte{0, 255}))
+
+	other, err := pgx.Connect(ctx, os.Getenv("DATABASE_URL"))
+	must(err)
+	_, err = other.Exec(ctx, "LISTEN changes")
+	must(err)
+	_, err = db.Exec(ctx, "SELECT pg_notify('changes', $1)", "two rows")
+	must(err)
+	timeout, cancel := context.WithTimeout(ctx, 5*time.Second)
+	event, err := other.WaitForNotification(timeout)
+	cancel()
+	must(err)
+	expect("sender", event.PID, db.PgConn().PID())
+	expect("channel", event.Channel, "changes")
+	expect("message", event.Payload, "two rows")
+	must(other.Close(ctx))
+
 	_, err = db.Exec(ctx, "DROP TABLE item")
 	must(err)
 	must(db.Close(ctx))

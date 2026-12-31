@@ -2121,15 +2121,14 @@ fn binary_copy_frames_can_split_anywhere_in_a_field_or_header() {
     assert_eq!(c.ask(&[message(b'c', &[])]), ["C COPY 1", "Z I"]);
     c.send(&query("COPY pieces TO STDOUT BINARY"));
     assert_eq!(c.message(), Some((b'H', formats)));
-    let mut data = Vec::new();
-    while let Some((kind, body)) = c.message() {
-        if kind == b'c' {
-            break;
-        }
-        assert_eq!(kind, b'd');
-        data.extend(body);
-    }
-    assert_eq!(data, [header.as_slice(), row, end].concat());
+    assert_eq!(c.message(), Some((b'd', [header.as_slice(), row].concat())));
+    assert_eq!(c.message(), Some((b'd', end.to_vec())));
+    assert_eq!(c.message(), Some((b'c', vec![])));
     assert_eq!(c.answers(), ["C COPY 1", "Z I"]);
+    c.send(&query("COPY (SELECT n FROM pieces WHERE false) TO STDOUT (FORMAT binary)"));
+    assert_eq!(c.message(), Some((b'H', vec![1, 0, 1, 0, 1])));
+    assert_eq!(c.message(), Some((b'd', [header.as_slice(), end].concat())));
+    assert_eq!(c.message(), Some((b'c', vec![])));
+    assert_eq!(c.answers(), ["C COPY 0", "Z I"]);
     c.query("DROP TABLE pieces");
 }
