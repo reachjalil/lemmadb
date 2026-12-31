@@ -28,7 +28,14 @@ of those before it, from 0.1.0 on.
 - `CREATE USER` and `CREATE ROLE ... LOGIN` allow a database role to log in.
   Use `--password-file users --login-roles` to require a password and a matching
   login role in each database. The `postgres` account remains the owner.
-  Older readers refuse logs with new decimal keys, constraint options, grants or login roles.
+- Delegate table, column and sequence privileges with `WITH GRANT OPTION`.
+  Revoke dependent grants with `CASCADE`.
+- Set login passwords with `CREATE ROLE` or `ALTER ROLE` on a trusted local connection.
+  An SQL password overrides the file in its database. Dumps reset it to `NULL`.
+- Build indexes on range partitions. Unique keys must include the partition key.
+- Temporary tables support primary keys, unique indexes and `ON COMMIT` actions.
+  Older readers refuse logs with new decimal keys, constraint options, grants,
+  password settings, indexed partitions or login roles.
 - For `<@` and `@>`, an untyped container beside a scalar can mean a range or a
   multirange. LemmaDB now reports the ambiguity with SQLSTATE `42725`.
 

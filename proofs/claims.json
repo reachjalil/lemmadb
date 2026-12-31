@@ -1097,16 +1097,25 @@
       "id": "sql-deferred-roles",
       "area": "sql",
       "label": "tested",
-      "says": "Foreign keys can wait for commit. Foreign keys and checks can validate old rows later. Local login roles and groups can inherit table, column and sequence grants.",
-      "means": "PostgreSQL 19 comparisons cover deferred checks, MATCH FULL, NOT VALID, validation, rollback, nested memberships and revocation between sessions. RESET ROLE restores the login. Strict password-file mode requires a LOGIN role in the target database except for postgres.",
+      "says": "Foreign keys can wait for commit. Foreign keys and checks can validate old rows later. Local login roles and groups can inherit and delegate table, column and sequence privileges.",
+      "means": "PostgreSQL 19 comparisons cover deferred checks, MATCH FULL, NOT VALID, validation, rollback, nested memberships, grant options and cascading revocation between sessions. RESET ROLE restores the login. Strict password-file mode requires a LOGIN role in the target database except for postgres.",
       "theorems": [],
-      "tests": ["tests/sql/foreign_keys.sql", "tests/sql/roles.sql", "tests/sql/grants.sql", "tests/sql/column_rights.sql", "tests/sql/sequence_rights.sql", "tests/sql/login_roles.sql", "tests/sql/public_rights.sql", "tests/login.py", "tests/sql/validate_fk.sql", "tests/sql/validate_check.sql", "tests/dump.py", "tests/session_recovery.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/foreign_keys.sql", "tests/sql/roles.sql", "tests/sql/grants.sql", "tests/sql/column_rights.sql", "tests/sql/sequence_rights.sql", "tests/sql/login_roles.sql", "tests/sql/grant_options.sql", "tests/sql/role_password.sql", "tests/sql/public_rights.sql", "tests/login.py", "tests/sql/validate_fk.sql", "tests/sql/validate_check.sql", "tests/dump.py", "tests/session_recovery.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+    },
+    {
+      "id": "sql-partition-temp-keys",
+      "area": "sql",
+      "label": "tested",
+      "says": "Range partitions maintain child indexes. Temporary keys and commit actions belong to one session.",
+      "means": "Direct column indexes on single integer ranges, parent key checks, attachment, rollback, duplicate rows, upserts and restart. Two logins can use the same temporary table and index names independently.",
+      "theorems": [],
+      "tests": ["tests/sql/partition_indexes.sql", "tests/sql/temporary_keys.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-schemas",
       "area": "sql",
       "label": "missing",
-      "says": "Statement triggers, functions with subqueries, schemas besides public, SQL password changes and grant delegation are missing.",
+      "says": "Statement triggers, functions with subqueries, user-defined schemas and role membership delegation are missing.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
@@ -1151,8 +1160,8 @@
       "id": "protocol-passwords",
       "area": "protocol",
       "label": "tested",
-      "says": "With a password file the server checks SCRAM-SHA-256 before opening a database.",
-      "means": "For printable ASCII passwords, the example in RFC 7677 and the logins in the tests. An unknown name and a wrong password both get 28P01. All users who sign in have the same access.",
+      "says": "With a password file the server checks SCRAM-SHA-256 before accepting SQL.",
+      "means": "For printable ASCII passwords, the example in RFC 7677 and the logins in the tests. An unknown name and a wrong password both get 28P01. In strict mode the server reads the database verifier before login. Tests cover password changes, rollback, disabled passwords, dump and restart.",
       "theorems": [],
       "tests": ["tests/login.py", "crates/lemmadb/src/wire/scram.rs"]
     },

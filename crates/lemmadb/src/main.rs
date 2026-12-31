@@ -54,9 +54,10 @@ always there.
 
 By default the server trusts the supplied name. With --password-file PATH it reads one
 user:password per line at startup. Use printable ASCII passwords and keep the file
-private. SCRAM-SHA-256 checks the password before the client can open a database.
+private. SCRAM-SHA-256 checks the password before the client can run SQL.
 Add --login-roles to require a LOGIN role in the requested database for every user
-except postgres. Without this flag, names outside the role catalog have full access.
+except postgres. SQL passwords override file entries for other users in that mode.
+Without this flag, names outside the role catalog have full access.
 There is no TLS. Queries and results travel in plain text. A password file requires
 a loopback address.
 

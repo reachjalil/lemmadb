@@ -145,14 +145,18 @@ Use `ALTER TABLE ... ATTACH PARTITION` to attach a table with the same columns.
 LemmaDB checks every existing row against the new bounds first.
 A write to a child must stay within its bounds. Dropping or truncating the
 parent also drops or truncates its children. Use finite integer bounds and
-plain columns, optionally with `NOT NULL`. Indexes, triggers, other constraints,
-defaults, generated columns, changing a partition definition, row locks on
-the parent and nested partitions are unsupported.
+a single integer partition key. A primary key or unique index on the parent must
+include that column. Direct column indexes on the parent apply to current and
+future children. Drop the parent index to remove the attached indexes together.
+Children can also have their own indexes. Triggers, foreign keys, check constraints,
+defaults, generated columns, row locks on the parent and nested partitions are unsupported.
 
 ### Temporary tables
 
 A temporary table belongs to one connection. If a permanent table has the same
-name, use `public.name` to reach it. Rows survive a commit. Rollback and savepoints
+name, use `public.name` to reach it. Rows survive a commit by default (`ON COMMIT PRESERVE ROWS`).
+Choose `ON COMMIT DELETE ROWS` to empty the table at commit or `ON COMMIT DROP`
+to remove it. Use an explicit transaction with either option. Rollback and savepoints
 restore the previous rows and definitions. Closing the connection, `DISCARD TEMP`
 or `DISCARD ALL` removes the tables.
 
@@ -164,10 +168,11 @@ DROP TABLE notes;
 ```
 
 Rows stay in memory and never enter the database log or dump. You can use
-`DEFAULT`, `NOT NULL` and `CHECK`. The session catalog and errors
-use the schema name `pg_temp` without a session number. Keys, indexes,
-domains, identity and generated columns, triggers, views, `ALTER TABLE` and
-`ON COMMIT` clauses on these tables are unsupported. Keep temporary and permanent
+`DEFAULT`, `NOT NULL`, `CHECK`, primary keys, unique constraints and direct
+column indexes. Temporary indexes enforce uniqueness by scanning local rows.
+The session catalog and errors use the schema name `pg_temp` without a session number.
+Foreign keys, domains, identity and generated columns, triggers, views and
+`ALTER TABLE` on these tables are unsupported. Keep temporary and permanent
 tables in separate `DROP` and `TRUNCATE` statements.
 
 ### Scalar functions
@@ -998,7 +1003,12 @@ database. Include `postgres` in the password file and connect as that owner to s
 the other users. Without `--login-roles`, a name outside the role catalog gets full access.
 
 `CREATE USER reporter` is short for `CREATE ROLE reporter LOGIN`. The password comes
-from the file. `ALTER ROLE reporter NOLOGIN` stops new logins. Existing sessions stay open.
+from the file unless you set it with `CREATE USER`, `CREATE ROLE`, `ALTER USER` or
+`ALTER ROLE` and the `PASSWORD` clause. Users can change their own passwords.
+Use printable ASCII on a trusted local connection. SQL travels in plain text.
+The log stores a salted SCRAM-SHA-256 verifier. `PASSWORD NULL` disables password
+login, including the file entry. Set passwords again after restoring an SQL dump.
+`ALTER ROLE reporter NOLOGIN` stops new logins. Existing sessions stay open.
 A login can switch to another role only through memberships that allow `SET`.
 `RESET ROLE` restores the privileges of the original login.
 
@@ -1042,8 +1052,13 @@ sequence separately, for example `GRANT USAGE ON SEQUENCE city_id_seq TO contrib
 `nextval` accepts `USAGE` or `UPDATE`. `currval` and `lastval` accept `USAGE` or
 `SELECT`. `setval` requires `UPDATE`. Generating an identity value needs no sequence grant.
 
-Roles belong to one database. SQL password changes, ownership changes and grant
-delegation remain unsupported.
+Add `WITH GRANT OPTION` to let a role pass a table, column or sequence privilege to
+another role. Use `REVOKE GRANT OPTION FOR SELECT ON city FROM contributor` to
+withdraw that right while keeping read access. If other grants depend on it, the
+command fails unless you add `CASCADE`. Independent grants still apply.
+
+Roles belong to one database. Changing ownership and delegating role membership
+with `ADMIN OPTION` remain unsupported.
 
 ## Settings
 
@@ -1209,7 +1224,7 @@ Each of these is refused by name:
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no statement triggers, no SQL password changes, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no statement triggers, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

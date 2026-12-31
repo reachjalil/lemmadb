@@ -26,7 +26,7 @@ $ lemmadb serve other --listen 0.0.0.0:5432
 lemmadb: won't listen on 0.0.0.0:5432, since other machines could reach it and there are no passwords and no TLS in this mode. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container.
 ```
 
-To require a password, keep a private file called `users` with one `user:password` per line. Use printable ASCII passwords. Include `postgres` in the file. Start the server with `lemmadb serve shop --password-file users --login-roles`. It reads the file once, so restart it after changing a password. Connect as `postgres` to [create the other login roles](/docs/sql#roles) in each database. SCRAM-SHA-256 checks the password before opening the database. Queries and results still travel in plain text.
+To require a password, keep a private file called `users` with one `user:password` per line. Use printable ASCII passwords. Include `postgres` in the file. Start the server with `lemmadb serve shop --password-file users --login-roles`. It reads the file once, so restart it after editing the file. Connect as `postgres` to [create the other login roles](/docs/sql#roles) in each database. For these users, SQL password changes take effect at commit and override the file. SCRAM-SHA-256 checks the password at login. SQL statements, including password changes, and results still travel in plain text. Use only a trusted local connection.
 
 Without a password file, `--anyone` lets it take every address. That is for a container whose port only your machine can reach. If the machine has other users, they can connect too. Don't put anything into the database that they may not see.
 
@@ -56,7 +56,7 @@ shop=> SELECT name, cents FROM item ORDER BY cents DESC;
 shop=> \q
 ```
 
-Without a password file, you can connect under any name except a [local `NOLOGIN` role](/docs/sql#roles).
+[Local roles](/docs/sql#roles) with an SQL password setting require `--login-roles` to connect. A `NOLOGIN` role cannot connect.
 Without `--login-roles`, names outside the role catalog have full access. Only use that mode with trusted clients. `session_user` shows the login and `current_user` shows the active role. The name of the database, here `shop`, says [which tables you get](#several-databases).
 
 What `psql` does by itself works: files with `-f`, variables, `\gset`, `\if`, `\x`, `\bind`, `\watch` and every format of its output. The Tab key completes the names of tables and columns. `psql` asks [the catalog](/docs/sql#the-catalog) for them.
