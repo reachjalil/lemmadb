@@ -423,6 +423,7 @@ pub struct CreateTableAs {
 /// `CREATE VIEW name (columns) AS` a query
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateView {
+    pub temporary: bool,
     pub materialized: bool,
     pub name: Name,
     /// `OR REPLACE`

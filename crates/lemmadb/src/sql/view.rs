@@ -7,7 +7,7 @@
 
 use super::ast::{CreateView, Expr, From, Item, Join, Name, Node, Part, Select, Source};
 use super::bind::{self, is_aggregate};
-use super::catalog::{SCHEMA, Table, number_at, row_named, sort_of};
+use super::catalog::{SCHEMA, Table, number_at, sort_of};
 use super::define::{self, Entries, is_not, named_columns, put_literal, unplaced};
 use super::eval::internal;
 use super::parse::{asks_lock, asks_sequence};
@@ -283,7 +283,6 @@ impl Work<'_> {
     }
 
     pub fn create_view(&mut self, create: &CreateView) -> Result<Answer, Error> {
-        let create = &CreateView { name: self.for_create(&create.name)?, ..create.clone() };
         let (mut select, mut relations, mut refused) = (create.select.clone(), Vec::new(), None);
         select.each(&mut |part| match part {
             Part::Source(Source { from: From::Table(name), .. }) => relations.push(name.clone()),
@@ -298,13 +297,19 @@ impl Work<'_> {
             _ => {}
         });
         refused.map_or(Ok(()), Err)?;
-        let named = row_named(self.turn.view(), self.transaction.xid, &self.sought(&create.name));
-        if create.replaces && named.is_some() {
+        if create.replaces
+            && !create.temporary
+            && super::catalog::row_named(self.turn.view(), self.transaction.xid, &self.sought(&create.name)).is_some()
+        {
             // The view that goes can't be the first thing that somebody uses here, and the tables come first below.
             self.settle(true)?;
         }
         // Until this transaction ends, nobody can change what it reads.
-        relations.iter().try_for_each(|name| self.claim(&self.sought(name), false).map(|_| ()))?;
+        for name in &relations {
+            if self.local_relation(name).is_none() {
+                self.claim(&self.sought(name), false)?;
+            }
+        }
         let mut columns = Vec::new();
         self.context.views.entries = Some(Vec::new());
         let read = |work: &mut Self| bind(work, &create.select, false).map(|(query, _)| columns = query.columns);
@@ -312,12 +317,32 @@ impl Work<'_> {
         let entries = self.context.views.entries.take().unwrap_or_default();
         let rewritten = rewritten?;
         settle(&mut select, &entries, &rewritten)?;
+        let sources = entries.iter().filter_map(|(_, source)| match &source.from {
+            From::Table(name) => Some(name),
+            _ => None,
+        });
+        let local = sources.clone().find(|name| name.is_in("pg_temp"));
+        let temporary = create.temporary
+            || create.name.is_in("pg_temp")
+            || local.is_some()
+            || create.name.schema.is_none() && self.search_path(true).first().is_some_and(|s| s == "pg_temp");
+        if temporary && create.materialized {
+            return Err(Error::unsupported("a temporary materialized view").at(create.name.at));
+        }
+        if temporary && sources.into_iter().any(|name| !name.is_in("pg_temp")) {
+            return Err(Error::unsupported("a temporary view with permanent dependencies").at(create.name.at));
+        }
+        let target = if temporary { create.name.clone() } else { self.for_create(&create.name)? };
+        let create = &CreateView { name: target, ..create.clone() };
         let too_many = "CREATE VIEW specifies more column names than columns";
         let (name, named) = (create.name.text.clone(), named_columns(&create.columns, &columns, too_many)?);
         let mut view =
             Table { name, columns: named, view: Some(select), materialized: create.materialized, ..Table::default() };
         define::check_columns(&view)?;
         columns.iter_mut().zip(&view.columns).for_each(|(column, own)| column.name.clone_from(&own.name.text));
+        if temporary {
+            return self.create_temp_view(create, view, &columns, local);
+        }
         let old = if create.replaces { self.close(&self.sought(&create.name))? } else { None };
         let entries = match old {
             Some((old, _)) if old.view.is_none() || old.materialized => {
@@ -343,6 +368,53 @@ impl Work<'_> {
             Some(count) => self.tagged(&format!("SELECT {count}")),
             None => self.tagged("CREATE VIEW"),
         }
+    }
+
+    fn create_temp_view(
+        &mut self,
+        create: &CreateView,
+        mut view: Table,
+        columns: &[Column],
+        local: Option<&Name>,
+    ) -> Result<Answer, Error> {
+        if create.name.schema.is_some() && !create.name.is_in("pg_temp") {
+            return Err(Error::new("42P16", "cannot create temporary relation in non-temporary schema"));
+        }
+        if create.name.text == super::catalog::SCHEMA_NAME || super::system::system(&Name::new(&view.name, 0)).is_some()
+        {
+            return Err(Error::unsupported("a temporary view with a catalog name").at(create.name.at));
+        }
+        if !create.temporary
+            && !create.name.is_in("pg_temp")
+            && let Some(name) = local
+            && let Some(table) = self.known.temporary.find(name)
+        {
+            let kind = if table.view.is_some() { "view" } else { "table" };
+            self.notices.push(
+                Error::new("00000", format!("view \"{}\" will be a temporary view", view.name))
+                    .detail(format!("It depends on temporary {kind} {}.", name.text)),
+            );
+        }
+        view.number = usize::MAX;
+        view.temp_owner = self.creator();
+        let old = self.known.temporary.find(&create.name);
+        if create.replaces
+            && let Some(old) = old
+        {
+            if old.view.is_none() {
+                return Err(Error { hint: None, ..is_not(&view.name, "view", "") });
+            }
+            self.require_owner(&old)?;
+            check_columns(&self.only_named(|work| work.open(&old))?.columns, columns)?;
+            view.temp_owner.clone_from(&old.temp_owner);
+            self.known.temporary.replace(view);
+        } else {
+            if self.known.temporary.taken(&view.name) {
+                return Err(define::exists(&view.name));
+            }
+            self.known.temporary.insert(view, super::ast::OnCommit::Preserve);
+        }
+        self.tagged("CREATE VIEW")
     }
 
     fn populate(&mut self, view: &Table) -> Result<usize, Error> {

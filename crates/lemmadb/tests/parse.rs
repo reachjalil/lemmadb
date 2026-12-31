@@ -1249,6 +1249,7 @@ impl Random {
                 options: self.counting(false),
             }),
             15 => Statement::CreateView(CreateView {
+                temporary: self.flag(),
                 materialized: false,
                 name: self.table_name(),
                 replaces: self.flag(),

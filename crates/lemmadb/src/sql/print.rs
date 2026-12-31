@@ -343,7 +343,8 @@ impl Display for Statement {
             Statement::CreateView(create) => {
                 let (or, columns) = (when(create.replaces, "OR REPLACE "), tuple(&create.columns));
                 let materialized = when(create.materialized, "MATERIALIZED ");
-                write!(out, "CREATE {or}{materialized}VIEW {}{columns} AS {}", create.name, create.select)
+                let temp = when(create.temporary, "TEMP ");
+                write!(out, "CREATE {or}{temp}{materialized}VIEW {}{columns} AS {}", create.name, create.select)
             }
             Statement::AttachPartition(name, bounds) => write!(
                 out,

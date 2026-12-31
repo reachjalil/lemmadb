@@ -381,6 +381,11 @@ impl Work<'_> {
     }
 
     pub fn path_names(&self) -> Vec<String> {
+        self.search_path(false)
+    }
+
+    /// Include pg_temp when explicitly requested for relation lookup or creation.
+    pub(super) fn search_path(&self, include_temp: bool) -> Vec<String> {
         let settings = self.context.settings.borrow();
         let role = settings.selected_role();
         let mut path = Vec::new();
@@ -389,6 +394,7 @@ impl Work<'_> {
                 schema = role.unwrap_or(&self.context.login.user).to_string()
             }
             if (matches!(schema.as_str(), "public" | "pg_catalog" | "information_schema")
+                || include_temp && schema == "pg_temp"
                 || self.has_schema(&schema) && role.is_none_or(|who| self.schema_access(&schema, who)))
                 && !path.contains(&schema)
             {

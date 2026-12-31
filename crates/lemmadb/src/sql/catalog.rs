@@ -440,7 +440,9 @@ impl Table {
                 }
                 return Ok(table);
             }
-            Some(Statement::CreateView(create)) if super::schema::physical(&create.name) == name => {
+            Some(Statement::CreateView(create))
+                if !create.temporary && super::schema::physical(&create.name) == name =>
+            {
                 let columns = create.columns.into_iter().map(|name| ColumnDef::new(name, Type::Unknown)).collect();
                 let (name, number, view) = (name.to_string(), number_at(own, 3), Some(create.select));
                 return Ok(Table {
@@ -699,6 +701,7 @@ impl Table {
             let columns = self.columns.iter().map(|column| column.name.clone()).collect();
             let (name, select) = (named(&self.name), select.clone());
             return vec![own(Statement::CreateView(CreateView {
+                temporary: false,
                 name,
                 replaces: false,
                 columns,

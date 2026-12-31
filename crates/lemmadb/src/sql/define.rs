@@ -1102,7 +1102,7 @@ impl Work<'_> {
         if name == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));
         }
-        let (old, entries) = if let Some(table) = self.known.temporary.find(&create.table) {
+        let (old, entries) = if let Some(table) = self.local_relation(&create.table) {
             if !matches!(create.key, IndexKey::Direct | IndexKey::Filter(_) | IndexKey::Expression(..)) {
                 return Err(Error::unsupported("this index on a temporary table"));
             }
@@ -1238,8 +1238,8 @@ impl Work<'_> {
     /// DROP TABLE, DROP SEQUENCE and DROP VIEW. This closes each of them first, since what others are writing to it
     /// would be gone without a word.
     pub fn drop_relations(&mut self, drop: &Drop) -> Result<Answer, Error> {
-        if drop.what == "table" && self.remove_temp(&drop.names, false, drop.cascades)? {
-            return self.tagged("DROP TABLE");
+        if matches!(drop.what, "table" | "view") && self.remove_temp(&drop.names, drop.what, drop.cascades)? {
+            return self.tagged(if drop.what == "view" { "DROP VIEW" } else { "DROP TABLE" });
         }
         let (mut sequences, mut gone, mut views) = (Vec::new(), Vec::new(), Vec::new());
         let names = if drop.what == "table" { self.with_partitions(&drop.names, &[])? } else { drop.names.clone() };
@@ -1314,7 +1314,7 @@ impl Work<'_> {
                 self.require(&table, "TRUNCATE")?;
             }
         }
-        if self.remove_temp(names, true, cascades)? {
+        if self.remove_temp(names, "truncate", cascades)? {
             return self.tagged("TRUNCATE TABLE");
         }
         let names = self.with_partitions(names, only)?;
@@ -1485,7 +1485,7 @@ impl Work<'_> {
 /// ALTER TABLE, ALTER INDEX, ALTER SEQUENCE and ALTER VIEW
 impl Work<'_> {
     pub fn alter(&mut self, alter: &AlterTable) -> Result<Answer, Error> {
-        if let Some(table) = self.known.temporary.find(&alter.name) {
+        if let Some(table) = self.local_relation(&alter.name) {
             return self.alter_temp(&table, alter);
         }
         let (tag, name) = (format!("ALTER {}", alter.what.to_uppercase()), self.sought(&alter.name));

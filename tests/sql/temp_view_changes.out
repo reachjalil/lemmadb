@@ -1,0 +1,112 @@
+CREATE TEMP TABLE inputs(a int);
+INSERT INTO inputs VALUES (3);
+CREATE TEMP VIEW converted(v) AS SELECT a*2 FROM inputs;
+CREATE VIEW scaled AS SELECT v*3 AS n FROM converted;
+NOTICE:  00000: view "scaled" will be a temporary view
+DETAIL:  It depends on temporary view converted.
+CREATE OR REPLACE TEMP VIEW converted AS SELECT a*3 AS z FROM inputs;
+ERROR:  42P16: cannot change name of view column "v" to "z"
+HINT:  Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.
+CREATE OR REPLACE TEMP VIEW converted AS SELECT a*3 AS v, a+2 AS extra FROM inputs;
+SELECT * FROM scaled;
+ n  
+----
+ 27
+(1 row)
+
+ALTER VIEW converted RENAME COLUMN v TO changed;
+ALTER VIEW converted RENAME TO values_now;
+SELECT * FROM scaled;
+ n  
+----
+ 27
+(1 row)
+
+SELECT * FROM values_now;
+ changed | extra 
+---------+-------
+       9 |     5
+(1 row)
+
+TRUNCATE values_now;
+ERROR:  42809: "values_now" is not a table
+DROP TABLE values_now;
+ERROR:  42809: "values_now" is not a table
+HINT:  Use DROP VIEW to remove a view.
+DROP VIEW inputs;
+ERROR:  42809: "inputs" is not a view
+HINT:  Use DROP TABLE to remove a table.
+DROP VIEW scaled;
+DROP VIEW values_now;
+DROP TABLE inputs;
+CREATE TEMP VIEW pg_temp.ready AS SELECT true AS yes;
+SELECT * FROM ready;
+ yes 
+-----
+ t
+(1 row)
+
+DROP VIEW pg_temp.ready;
+BEGIN;
+CREATE TEMP VIEW stage AS SELECT 1 AS id;
+ROLLBACK;
+SELECT to_regclass('stage');
+ to_regclass 
+-------------
+ 
+(1 row)
+
+CREATE TABLE shadow(n int);
+INSERT INTO shadow VALUES (19);
+CREATE TEMP VIEW shadow AS SELECT 23 AS n;
+CREATE TEMP VIEW copy_shadow AS SELECT * FROM shadow;
+SET search_path=public,pg_temp;
+SELECT * FROM shadow;
+ n  
+----
+ 19
+(1 row)
+
+SELECT * FROM pg_temp.shadow;
+ n  
+----
+ 23
+(1 row)
+
+SELECT * FROM copy_shadow;
+ n  
+----
+ 23
+(1 row)
+
+SELECT to_regclass('shadow') = to_regclass('public.shadow') AS same;
+ same 
+------
+ t
+(1 row)
+
+SET search_path=pg_temp,public;
+CREATE VIEW stage AS SELECT 123 AS n;
+SELECT relname,relpersistence FROM pg_class WHERE relname='stage';
+ relname | relpersistence 
+---------+----------------
+ stage   | t
+(1 row)
+
+SELECT * FROM shadow;
+ n  
+----
+ 23
+(1 row)
+
+RESET search_path;
+DROP VIEW shadow CASCADE;
+NOTICE:  00000: drop cascades to view copy_shadow
+DROP TABLE shadow;
+DISCARD TEMP;
+SELECT to_regclass('stage');
+ to_regclass 
+-------------
+ 
+(1 row)
+

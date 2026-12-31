@@ -1,0 +1,200 @@
+CREATE VIEW output_rows AS SELECT 42 AS n;
+CREATE TEMP VIEW output_rows AS SELECT 7 AS n;
+SELECT n FROM output_rows;
+ n 
+---
+ 7
+(1 row)
+
+SELECT n FROM pg_temp.output_rows;
+ n 
+---
+ 7
+(1 row)
+
+SELECT n FROM public.output_rows;
+ n  
+----
+ 42
+(1 row)
+
+SELECT relname,relkind,relpersistence FROM pg_class WHERE relname='output_rows' ORDER BY 3;
+   relname   | relkind | relpersistence 
+-------------+---------+----------------
+ output_rows | v       | p
+ output_rows | v       | t
+(2 rows)
+
+CREATE TEMP VIEW output_rows AS SELECT 6 AS n;
+ERROR:  42P07: relation "output_rows" already exists
+CREATE TEMP VIEW public.nope AS SELECT 1 AS n;
+ERROR:  42P16: cannot create temporary relation in non-temporary schema
+CREATE OR REPLACE TEMPORARY VIEW output_rows AS SELECT 9 AS n;
+SELECT n FROM output_rows;
+ n 
+---
+ 9
+(1 row)
+
+BEGIN;
+SAVEPOINT saved;
+CREATE OR REPLACE TEMP VIEW output_rows AS SELECT 10 AS n;
+SELECT n FROM output_rows;
+ n  
+----
+ 10
+(1 row)
+
+ROLLBACK TO saved;
+SELECT n FROM output_rows;
+ n 
+---
+ 9
+(1 row)
+
+DROP VIEW output_rows;
+SELECT n FROM output_rows;
+ n  
+----
+ 42
+(1 row)
+
+ROLLBACK;
+SELECT n FROM output_rows;
+ n 
+---
+ 9
+(1 row)
+
+CREATE TEMP VIEW result AS SELECT n+1 AS value FROM output_rows;
+DROP VIEW output_rows;
+ERROR:  2BP01: cannot drop view output_rows because other objects depend on it
+DETAIL:  view result depends on view output_rows
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP VIEW output_rows CASCADE;
+NOTICE:  00000: drop cascades to view result
+SELECT n FROM output_rows;
+ n  
+----
+ 42
+(1 row)
+
+DROP VIEW output_rows;
+CREATE TEMP TABLE measurements(n int);
+INSERT INTO measurements VALUES(1),(2);
+CREATE VIEW totals AS SELECT sum(n) AS total FROM measurements;
+NOTICE:  00000: view "totals" will be a temporary view
+DETAIL:  It depends on temporary table measurements.
+SELECT * FROM totals;
+ total 
+-------
+     3
+(1 row)
+
+INSERT INTO measurements VALUES(4);
+SELECT * FROM totals;
+ total 
+-------
+     7
+(1 row)
+
+CREATE TEMP VIEW other_totals AS SELECT total*2 AS doubled FROM totals;
+SELECT * FROM other_totals;
+ doubled 
+---------
+      14
+(1 row)
+
+DROP TABLE measurements;
+ERROR:  2BP01: cannot drop table measurements because other objects depend on it
+DETAIL:  view totals depends on table measurements
+view other_totals depends on view totals
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE measurements CASCADE;
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to view totals
+drop cascades to view other_totals
+SELECT to_regclass('totals'),to_regclass('other_totals');
+ to_regclass | to_regclass 
+-------------+-------------
+             | 
+(1 row)
+
+BEGIN;
+CREATE TEMP TABLE scratch(n int) ON COMMIT DROP;
+CREATE TEMP VIEW current_data AS SELECT * FROM scratch;
+COMMIT;
+SELECT to_regclass('current_data');
+ to_regclass 
+-------------
+ 
+(1 row)
+
+CREATE TEMP VIEW current_data AS SELECT 1 AS n;
+DISCARD TEMP;
+SELECT to_regclass('current_data');
+ to_regclass 
+-------------
+ 
+(1 row)
+
+CREATE TEMP VIEW first_one AS SELECT 5 AS a;
+CREATE OR REPLACE VIEW first_one AS SELECT 6 AS a;
+SELECT * FROM first_one;
+ a 
+---
+ 5
+(1 row)
+
+SELECT * FROM public.first_one;
+ a 
+---
+ 6
+(1 row)
+
+DROP VIEW first_one;
+DROP VIEW IF EXISTS first_one;
+CREATE TEMP TABLE batch(i int) ON COMMIT DELETE ROWS;
+CREATE TEMP VIEW sizes AS SELECT count(*) AS amount FROM batch;
+BEGIN;
+INSERT INTO batch VALUES (1),(2);
+SELECT * FROM sizes;
+ amount 
+--------
+      2
+(1 row)
+
+COMMIT;
+SELECT * FROM sizes;
+ amount 
+--------
+      0
+(1 row)
+
+CREATE TEMP VIEW short_names AS WITH batch(i) AS (VALUES(7)) SELECT i FROM batch;
+DROP TABLE batch CASCADE;
+NOTICE:  00000: drop cascades to view sizes
+SELECT i FROM short_names;
+ i 
+---
+ 7
+(1 row)
+
+CREATE TEMP VIEW root_view AS SELECT 1 AS i;
+CREATE TEMP VIEW left_side AS SELECT * FROM root_view;
+CREATE TEMP VIEW right_side AS SELECT * FROM root_view;
+CREATE TEMP VIEW joined AS SELECT * FROM left_side JOIN right_side USING (i);
+CREATE TEMP VIEW individual AS SELECT * FROM left_side;
+DROP VIEW root_view;
+ERROR:  2BP01: cannot drop view root_view because other objects depend on it
+DETAIL:  view left_side depends on view root_view
+view individual depends on view left_side
+view right_side depends on view root_view
+view joined depends on view right_side
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP VIEW root_view CASCADE;
+NOTICE:  00000: drop cascades to 4 other objects
+DETAIL:  drop cascades to view left_side
+drop cascades to view individual
+drop cascades to view right_side
+drop cascades to view joined

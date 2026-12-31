@@ -91,7 +91,6 @@ SELECT pg_advisory_lock(1), clock_timestamp()
 SELECT pg_advisory_lock(1), set_config('lock_timeout', '1s', false)
 SELECT pg_typeof(pg_try_advisory_lock(1))
 CREATE VIEW n AS SELECT pg_try_advisory_lock(1)
-CREATE TEMP VIEW n AS SELECT 1
 REFRESH MATERIALIZED VIEW CONCURRENTLY n
 CREATE RECURSIVE VIEW n (a) AS SELECT 1
 CREATE VIEW n WITH (security_barrier = true) AS SELECT 1

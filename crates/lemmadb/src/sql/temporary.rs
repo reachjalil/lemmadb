@@ -1,13 +1,13 @@
-//! Session-local tables. A transaction and each savepoint keep the previous map.
+//! Session-local tables and views. A transaction and each savepoint keep the previous map.
 //! The first write copies only the map and the changed table's row references.
 
-use super::ast::{Action, AlterTable, CreateTable, Name, OnCommit, Statement};
+use super::ast::{Action, AlterTable, CreateTable, From, Name, OnCommit, Part, Statement};
 use super::catalog::{SCHEMA_NAME, Table};
-use super::define::exists;
+use super::define::{exists, is_not};
 use super::run::{Row, Work};
 use crate::{Answer, Error};
 use lemmadb_core::lemma_row::copy_row;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
@@ -21,6 +21,7 @@ struct Local {
     committed: Arc<BTreeMap<u64, Arc<Row>>>,
     next: u64,
     action: OnCommit,
+    order: u64,
 }
 
 impl Table {
@@ -50,7 +51,11 @@ impl Temporary {
         }
         let dropped: Vec<_> =
             self.0.iter().filter(|(_, t)| t.action == OnCommit::Drop).map(|(n, _)| n.clone()).collect();
-        self.drop_tables(&dropped);
+        if !dropped.is_empty() {
+            let mut all = dropped;
+            all.extend(self.dependent_views(&all).into_iter().map(|(name, _)| name));
+            self.drop_tables(&all);
+        }
         for local in Arc::make_mut(&mut self.0).values_mut() {
             if local.action == OnCommit::Delete {
                 local.rows = Arc::default();
@@ -138,6 +143,70 @@ impl Temporary {
         self.tables().filter(move |table| table.foreign.iter().any(|k| k.parent.text == parent))
     }
 
+    pub(super) fn insert(&mut self, table: Table, action: OnCommit) {
+        let order = self.0.values().map(|local| local.order).max().unwrap_or(0) + 1;
+        let local =
+            Local { table: Arc::new(table), rows: Arc::default(), committed: Arc::default(), next: 0, action, order };
+        Arc::make_mut(&mut self.0).insert(local.table.name.clone(), local);
+    }
+
+    /// Walk only qualified references. A WITH query can have the same name as a table.
+    fn dependent_views(&self, roots: &[String]) -> Vec<(String, String)> {
+        let mut readers: HashMap<String, Vec<&str>> = HashMap::new();
+        let mut views: Vec<_> = self.0.values().filter(|local| local.table.view.is_some()).collect();
+        views.sort_by_key(|it| it.order);
+        for local in views {
+            if let Some(mut view) = local.table.view.clone() {
+                view.each(&mut |part| {
+                    if let Part::Source(source) = part
+                        && let From::Table(name) = &source.from
+                        && name.is_in("pg_temp")
+                    {
+                        readers.entry(name.text.clone()).or_default().push(&local.table.name);
+                    }
+                });
+            }
+        }
+        // PostgreSQL visits newer dependencies first and reports removals in reverse order.
+        let mut seen: HashSet<_> = roots.iter().map(String::as_str).collect();
+        let mut todo: Vec<_> = roots.iter().map(|root| (root.as_str(), None, false)).collect();
+        let mut lost = Vec::new();
+        while let Some((name, parent, leaving)) = todo.pop() {
+            if leaving {
+                if let Some(parent) = parent {
+                    lost.push((name.to_owned(), String::from(parent)));
+                }
+            } else if parent.is_none() || seen.insert(name) {
+                todo.push((name, parent, true));
+                if let Some(children) = readers.remove(name) {
+                    todo.extend(children.into_iter().map(|child| (child, Some(name), false)));
+                }
+            }
+        }
+        lost.reverse();
+        lost
+    }
+
+    fn rename_view(&mut self, old: &str, new: &str) {
+        let tables = Arc::make_mut(&mut self.0);
+        let mut own = tables.remove(old).expect("temporary view");
+        Arc::make_mut(&mut own.table).name = new.to_owned();
+        tables.insert(new.to_owned(), own);
+        for local in tables.values_mut().filter(|local| local.table.view.is_some()) {
+            if let Some(view) = &mut Arc::make_mut(&mut local.table).view {
+                view.each(&mut |part| {
+                    if let Part::Source(source) = part
+                        && let From::Table(name) = &mut source.from
+                        && name.is_in("pg_temp")
+                        && name.text == old
+                    {
+                        name.text = new.to_owned();
+                    }
+                });
+            }
+        }
+    }
+
     fn drop_tables(&mut self, names: &[String]) {
         if names.is_empty() {
             return;
@@ -171,6 +240,22 @@ impl Temporary {
 }
 
 impl Work<'_> {
+    /// pg_temp comes first unless it has been placed explicitly on the path.
+    pub(super) fn local_first(&self, name: &Name) -> bool {
+        if name.schema.is_some() {
+            return name.is_in("pg_temp");
+        }
+        let path = self.search_path(true);
+        let Some(at) = path.iter().position(|s| s == "pg_temp") else { return true };
+        let full = self.sought(name);
+        !path[..at].iter().any(|s| s == super::schema::of(&full))
+            || super::catalog::row_named(self.turn.view(), self.transaction.xid, &full).is_none()
+    }
+
+    pub(super) fn local_relation(&self, name: &Name) -> Option<Arc<Table>> {
+        self.known.temporary.find(name).filter(|_| self.local_first(name))
+    }
+
     pub(super) fn drop_temp_index(&mut self, name: &Name) -> Result<bool, Error> {
         let Some(table) = self.known.temporary.index_table(name) else { return Ok(false) };
         if let Some(who) = self.context.settings.borrow().selected_role()
@@ -194,20 +279,29 @@ impl Work<'_> {
         Ok(true)
     }
 
-    pub(super) fn remove_temp(&mut self, names: &[Name], truncate: bool, cascade: bool) -> Result<bool, Error> {
+    pub(super) fn remove_temp(&mut self, names: &[Name], kind: &str, cascade: bool) -> Result<bool, Error> {
+        let truncate = kind == "truncate";
         let temp = &self.known.temporary;
-        if !names.iter().any(|name| temp.find(name).is_some()) {
+        if !names.iter().any(|name| self.local_relation(name).is_some()) {
             return Ok(false);
         }
-        if names.iter().any(|name| temp.find(name).is_none()) {
+        if names.iter().any(|name| self.local_relation(name).is_none()) {
             return Err(Error::unsupported("mixing temporary and permanent tables in DROP or TRUNCATE"));
         }
-        if !truncate {
-            for table in names.iter().filter_map(|name| temp.find(name)) {
+        for table in names.iter().filter_map(|name| temp.find(name)) {
+            let actual = if table.view.is_some() { "view" } else { "table" };
+            if truncate && actual == "view" {
+                return Err(Error::new("42809", format!("\"{}\" is not a table", table.name)));
+            }
+            if !truncate {
+                if actual != kind {
+                    return Err(is_not(&table.name, kind, actual));
+                }
                 self.require_owner(&table)?;
             }
         }
         let mut selected: Vec<_> = names.iter().map(|n| n.text.clone()).collect();
+        let lost = if truncate { Vec::new() } else { temp.dependent_views(&selected) };
         let mut i = 0;
         while i < selected.len() {
             let parent = selected[i].clone();
@@ -253,6 +347,21 @@ impl Work<'_> {
                 }
             }
         } else {
+            if !lost.is_empty() {
+                let details = lost
+                    .iter()
+                    .map(|(child, parent)| {
+                        let what = if temp.0[parent].table.view.is_some() { "view" } else { "table" };
+                        (format!("view {child}"), format!("{what} {parent}"))
+                    })
+                    .collect::<Vec<_>>();
+                let what = match &selected[..] {
+                    [name] => format!("{kind} {name} because other objects depend on it"),
+                    _ => "desired object(s) because other objects depend on them".to_string(),
+                };
+                self.report_dependencies(&what, &details, cascade)?;
+                selected.extend(lost.into_iter().map(|(view, _)| view));
+            }
             self.known.temporary.drop_tables(&selected);
         }
         Ok(true)
@@ -262,7 +371,7 @@ impl Work<'_> {
         if self.known.temporary.is_empty() {
             return Ok(());
         }
-        let local = |name: &Name| self.known.temporary.find(name).is_some();
+        let local = |name: &Name| self.local_relation(name).is_some();
         let unsupported = match statement {
             Statement::TableGrant(tables, ..) => tables.iter().any(local),
             Statement::Reindex(name) if self.known.temporary.index_table(name).is_some() => true,
@@ -270,7 +379,7 @@ impl Work<'_> {
             | Statement::ChangeTrigger(name, ..)
             | Statement::Reindex(name)
             | Statement::Refresh(name) => local(name),
-            Statement::Drop(drop) if drop.what != "table" => drop.names.iter().any(local),
+            Statement::Drop(drop) if !matches!(drop.what, "table" | "view") => drop.names.iter().any(local),
             _ => false,
         };
         if unsupported {
@@ -281,6 +390,12 @@ impl Work<'_> {
 
     pub(super) fn alter_temp(&mut self, old: &Table, alter: &AlterTable) -> Result<Answer, Error> {
         self.require_owner(old)?;
+        if old.view.is_some() {
+            return self.alter_temp_view(old, alter);
+        }
+        if alter.what == "view" {
+            return Err(Error { hint: None, ..is_not(&old.name, "view", "") });
+        }
         self.transaction.constraints.check_events(&old.name, "ALTER TABLE", true)?;
         let mut table = old.clone();
         let mut validate = Vec::new();
@@ -349,6 +464,32 @@ impl Work<'_> {
         self.tagged("ALTER TABLE")
     }
 
+    fn alter_temp_view(&mut self, old: &Table, alter: &AlterTable) -> Result<Answer, Error> {
+        if alter.what != "view" {
+            return Err(Error::unsupported("this change to a temporary view"));
+        }
+        match &alter.actions[..] {
+            [Action::Rename(to)] => {
+                if to.text == SCHEMA_NAME || super::system::system(to).is_some() {
+                    return Err(Error::unsupported("a temporary view with a catalog name").at(to.at));
+                }
+                if self.known.temporary.taken(&to.text) {
+                    return Err(exists(&to.text));
+                }
+                self.known.temporary.rename_view(&old.name, &to.text);
+            }
+            [Action::RenameColumn(from, to)] => {
+                let at = super::run::column_of(old, from)?;
+                let mut view = old.clone();
+                view.columns[at].name = to.clone();
+                super::define::check_columns(&view)?;
+                self.known.temporary.replace(view);
+            }
+            _ => return Err(Error::unsupported("this change to a temporary view")),
+        }
+        self.tagged("ALTER VIEW")
+    }
+
     pub(super) fn create_temp(&mut self, create: &CreateTable, action: OnCommit) -> Result<Answer, Error> {
         let name = &create.name;
         if name.schema.is_some() {
@@ -377,8 +518,7 @@ impl Work<'_> {
         for (at, index) in table.indexes.iter_mut().enumerate() {
             index.number = at;
         }
-        let local = Local { table: Arc::new(table), rows: Arc::default(), committed: Arc::default(), next: 0, action };
-        Arc::make_mut(&mut self.known.temporary.0).insert(name.text.clone(), local);
+        self.known.temporary.insert(table, action);
         self.tagged("CREATE TABLE")
     }
 }

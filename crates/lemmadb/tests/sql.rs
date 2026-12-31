@@ -4189,19 +4189,78 @@ fn temporary_expression_keys_and_their_errors_belong_to_one_session() {
 }
 
 #[test]
+fn temporary_views_are_local_through_rollback_compaction_and_restart() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE VIEW current_rows AS SELECT 11 AS i");
+    let before = db.log_bytes().unwrap();
+    let query = "SELECT * FROM current_rows";
+    for (session, value) in [(&mut a, 1), (&mut b, 2)] {
+        run(
+            session,
+            &format!(
+                "CREATE TEMP TABLE inputs(i int); INSERT INTO inputs VALUES ({value});
+             CREATE TEMP VIEW current_rows AS SELECT i FROM inputs;
+             CREATE VIEW twice AS SELECT i * 2 AS j FROM current_rows"
+            ),
+        );
+    }
+    assert_eq!(rows(&mut a, query), "1");
+    assert_eq!(rows(&mut b, query), "2");
+    run(&mut a, "BEGIN; SAVEPOINT s; DROP TABLE inputs CASCADE");
+    assert_eq!(rows(&mut a, query), "11");
+    run(&mut a, "ROLLBACK TO s; COMMIT");
+    assert_eq!(rows(&mut a, "SELECT * FROM twice"), "2");
+    assert_eq!(rows(&mut b, "SELECT * FROM twice"), "4");
+    assert_eq!(db.log_bytes().unwrap(), before);
+    drop(b);
+    assert_eq!(rows(&mut db.connect(), query), "11");
+    run(&mut a, "VACUUM");
+    assert_eq!(rows(&mut a, query), "1");
+    let mut after = reopened(&db).connect();
+    assert_eq!(rows(&mut after, query), "11");
+    assert!(error(&mut after, "SELECT * FROM twice").starts_with("42P01 "));
+    assert!(error(&mut after, "SELECT * FROM pg_temp.current_rows").starts_with("42P01 "));
+}
+
+#[test]
+fn temporary_view_access_and_dependencies() {
+    let db = fresh();
+    let mut c = db.connect();
+    run(&mut c, "CREATE ROLE local_reader; CREATE TABLE saved(i int); CREATE TEMP TABLE batch(i int)");
+    for ddl in [
+        "CREATE TEMP VIEW v AS SELECT * FROM saved",
+        "CREATE VIEW v AS SELECT * FROM saved JOIN batch USING (i)",
+        "CREATE MATERIALIZED VIEW v AS SELECT * FROM batch",
+    ] {
+        assert!(error(&mut c, ddl).starts_with("0A000 "), "{ddl}");
+    }
+    run(&mut c, "SET ROLE local_reader; CREATE TEMP VIEW v AS SELECT 1 AS i");
+    assert_eq!(rows(&mut c, "SELECT * FROM v"), "1");
+    run(&mut c, "RESET ROLE; CREATE ROLE another_reader; SET ROLE another_reader");
+    for sql in
+        ["SELECT * FROM v", "DROP VIEW v", "ALTER VIEW v RENAME TO t", "CREATE OR REPLACE TEMP VIEW v AS SELECT 2 AS i"]
+    {
+        assert!(error(&mut c, sql).starts_with("42501 "), "{sql}");
+    }
+    run(&mut c, "RESET ROLE");
+    assert_eq!(rows(&mut c, "SELECT * FROM v"), "1");
+}
+
+#[test]
 fn temporary_table_shadows_only_unqualified_access() {
     let db = fresh();
     let mut a = db.connect();
     run(&mut a, "CREATE TABLE t (n int PRIMARY KEY); INSERT INTO t VALUES (1); CREATE VIEW v AS SELECT * FROM t");
     run(&mut a, "CREATE TEMP TABLE t(n int); INSERT INTO t VALUES (2)");
     assert!(error(&mut a, "CREATE INDEX i ON t (lower(n))").starts_with("42883 "));
-    for ddl in [
-        "ALTER TABLE t ADD COLUMN extra int",
-        "CREATE INDEX i ON t USING hash (n)",
-        "CREATE VIEW hidden AS SELECT * FROM t",
-    ] {
+    for ddl in ["ALTER TABLE t ADD COLUMN extra int", "CREATE INDEX i ON t USING hash (n)"] {
         assert!(error(&mut a, ddl).starts_with("0A000 "), "{ddl}");
     }
+    run(&mut a, "CREATE VIEW hidden AS SELECT * FROM t");
+    assert_eq!(rows(&mut a, "SELECT * FROM hidden"), "2");
+    assert!(error(&mut db.connect(), "SELECT * FROM hidden").starts_with("42P01 "));
+    run(&mut a, "DROP VIEW hidden");
     assert!(error(&mut a, "CREATE TABLE child (n int REFERENCES t)").starts_with("42P16 "));
     run(&mut a, "CREATE UNIQUE INDEX i ON t(n)");
     assert!(error(&mut a, "INSERT INTO t VALUES(2)").starts_with("23505 "));

@@ -1341,9 +1341,13 @@ impl Parser<'_> {
             self.eat("with data");
             return Ok(Statement::CreateView(view));
         }
-        let replaces = self.eat("or replace view");
-        if replaces || self.eat("view") {
-            return self.create_view(replaces).map(Statement::CreateView);
+        if self.is("view|temp view|temporary view|or replace view|or replace temp view|or replace temporary view") {
+            let replaces = self.eat("or replace");
+            let temporary = self.eat("temp|temporary");
+            self.expect("view")?;
+            let mut view = self.create_view(replaces)?;
+            view.temporary = temporary;
+            return Ok(Statement::CreateView(view));
         }
         let unique = self.eat("unique");
         if self.eat("index") {
@@ -1367,7 +1371,7 @@ impl Parser<'_> {
         self.expect("as")?;
         let select = self.whole_query()?;
         self.without("with cascaded check option|with check option|with local check option")?;
-        Ok(CreateView { name, replaces, columns, select, materialized: false })
+        Ok(CreateView { name, replaces, columns, select, materialized: false, temporary: false })
     }
 
     fn create_schema(&mut self) -> Parsed<Statement> {

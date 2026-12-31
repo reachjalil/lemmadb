@@ -986,6 +986,20 @@ impl Work<'_> {
             }
         }
         lost.extend(views);
+        self.report_dependencies(what, &lost, cascades)?;
+        for name in gone {
+            draft.users(name).into_iter().for_each(|at| draft.columns[at].default = None);
+            self.change_users(name, &draft.name, |column| column.default = None)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn report_dependencies(
+        &mut self,
+        what: &str,
+        lost: &[(String, String)],
+        cascades: bool,
+    ) -> Result<(), Error> {
         if !cascades && !lost.is_empty() {
             let details: Vec<String> = lost.iter().map(|(it, on)| format!("{it} depends on {on}")).collect();
             let error = Error::new("2BP01", format!("cannot drop {what}")).detail(details.join("\n"));
@@ -1000,10 +1014,6 @@ impl Work<'_> {
                 Some(Error::new("00000", count).detail(all.join("\n")))
             }
         });
-        for name in gone {
-            draft.users(name).into_iter().for_each(|at| draft.columns[at].default = None);
-            self.change_users(name, &draft.name, |column| column.default = None)?;
-        }
         Ok(())
     }
 }

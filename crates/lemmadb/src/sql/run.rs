@@ -566,12 +566,9 @@ impl<'a> Work<'a> {
 
     /// The table with this name, for a statement that reads it
     pub fn table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
-        if !self.context.views.is_reading()
-            && let Some(table) = self.known.temporary.find(name)
+        if (!self.context.views.is_reading() || name.is_in("pg_temp"))
+            && let Some(table) = self.local_relation(name)
         {
-            if self.context.views.is_making() {
-                return Err(Error::unsupported("views on temporary tables"));
-            }
             return Ok(table);
         }
         loop {
@@ -739,7 +736,7 @@ impl<'a> Work<'a> {
         let mut todo: Vec<_> = names.iter().rev().cloned().collect();
         let mut expanded = HashSet::new();
         while let Some((name, only)) = todo.pop() {
-            if self.known.temporary.find(&name).is_some() {
+            if self.local_relation(&name).is_some() {
                 continue;
             }
             let table = self.lock_one(&name, only, mode, nowait)?;
@@ -949,7 +946,7 @@ impl<'a> Work<'a> {
 
     /// The table that a statement writes to. `what` it does is only for an error.
     fn claimed_table(&mut self, name: &Name) -> Result<Arc<Table>, Error> {
-        if let Some(table) = self.known.temporary.find(name) {
+        if let Some(table) = self.local_relation(name) {
             return Ok(table);
         }
         if name.text == SCHEMA_NAME {

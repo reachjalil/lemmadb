@@ -1957,11 +1957,11 @@ impl Work<'_> {
     /// Whether a query finds something in this schema without naming that
     fn is_visible(&self, schema: &str, name: &str) -> bool {
         match schema {
-            "pg_temp" => true,
+            "pg_temp" => self.local_first(&Name::new(name, 0)),
             "pg_catalog" => true,
             _ => {
                 self.sought(&Name::new(name, 0)) == super::schema::join(schema, name)
-                    && !self.known.temporary.taken(name)
+                    && !(self.known.temporary.taken(name) && self.local_first(&Name::new(name, 0)))
                     && system(&Name::new(name, 0)).is_none()
             }
         }
@@ -2139,6 +2139,7 @@ impl Work<'_> {
         if (name.schema.is_none() || name.is_in("pg_temp"))
             && !self.known.temporary.is_empty()
             && let Some(part) = self.listed()?.temporary(&name.text)
+            && self.local_first(name)
         {
             return Ok(Some(part.number));
         }

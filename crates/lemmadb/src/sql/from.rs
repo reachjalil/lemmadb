@@ -480,7 +480,11 @@ impl Tables {
         }
         if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
             let resolved = work.sought(relation);
-            let schema = system(relation).map_or_else(|| super::schema::of(&resolved), |system| system.names().0);
+            let schema = if work.local_relation(relation).is_some() {
+                "pg_temp"
+            } else {
+                system(relation).map_or_else(|| super::schema::of(&resolved), |system| system.names().0)
+            };
             if alias.is_none() {
                 source.schema = schema.to_string();
             }
