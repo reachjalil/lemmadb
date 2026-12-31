@@ -3,10 +3,11 @@
 
 use super::array::Array;
 use super::json::{self, Kept, Node};
-use super::{Type, check_text};
+use super::{Math, Type, check_text, numeric};
 use crate::store::Limits;
 use crate::{Error, Value};
 use std::fmt::Write;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum KindOfPath {
@@ -20,6 +21,16 @@ pub enum KindOfPath {
 enum Step {
     Member(Option<String>),
     All,
+    Select(Vec<Selection>),
+    Method(Method),
+}
+
+struct Selection {
+    start: Endpoint,
+    end: Option<Endpoint>,
+}
+
+enum Endpoint {
     Index(String),
     Last(Option<(char, String)>),
 }
@@ -77,10 +88,11 @@ fn digits(rest: &mut &str) -> Result<String, Error> {
     Ok(value)
 }
 
-fn subscript(rest: &mut &str) -> Result<Step, Error> {
-    let step = if consume(rest, "*") {
-        Step::All
-    } else if consume(rest, "last") {
+fn endpoint(rest: &mut &str) -> Result<Endpoint, Error> {
+    if rest.starts_with(['*', ',']) {
+        return Err(syntax(rest));
+    }
+    if consume(rest, "last") {
         let offset = if consume(rest, "-") {
             Some(('-', digits(rest)?))
         } else if consume(rest, "+") {
@@ -88,19 +100,47 @@ fn subscript(rest: &mut &str) -> Result<Step, Error> {
         } else {
             None
         };
-        Step::Last(offset)
-    } else {
-        let negative = consume(rest, "-");
-        if !negative {
-            consume(rest, "+");
-        }
-        let n = digits(rest)?;
-        Step::Index(if negative && n != "0" { format!("-{n}") } else { n })
-    };
-    if !consume(rest, "]") {
-        return Err(if rest.is_empty() { syntax(rest) } else { unsupported() });
+        return Ok(Endpoint::Last(offset));
     }
-    Ok(step)
+    let negative = consume(rest, "-");
+    if !negative {
+        consume(rest, "+");
+    }
+    let n = digits(rest)?;
+    Ok(Endpoint::Index(if negative && n != "0" { format!("-{n}") } else { n }))
+}
+
+fn subscript(rest: &mut &str) -> Result<Step, Error> {
+    if consume(rest, "*") {
+        if !consume(rest, "]") {
+            return Err(syntax(rest));
+        }
+        return Ok(Step::All);
+    }
+    let mut selections = Vec::new();
+    loop {
+        let before = *rest;
+        let start = endpoint(rest)?;
+        let at = before.len() - rest.len();
+        let end = if consume(rest, "to") {
+            if !before[..at].ends_with([' ', '\r', '\t', '\n'])
+                || before[at + 2..].starts_with(|c: char| c.is_alphanumeric())
+            {
+                return Err(syntax(""));
+            }
+            Some(endpoint(rest)?)
+        } else {
+            None
+        };
+        selections.push(Selection { start, end });
+        if consume(rest, "]") {
+            break;
+        }
+        if !consume(rest, ",") {
+            return Err(if rest.is_empty() { syntax(rest) } else { unsupported() });
+        }
+    }
+    Ok(Step::Select(selections))
 }
 
 fn member(rest: &mut &str) -> Result<Step, Error> {
@@ -131,6 +171,20 @@ fn member(rest: &mut &str) -> Result<Step, Error> {
         }
         let key = rest[..n].to_string();
         *rest = blank(&rest[n..]);
+        if consume(rest, "(") {
+            let method = match key.to_ascii_lowercase().as_str() {
+                "type" => Method::Type,
+                "size" => Method::Size,
+                "abs" => Method::Abs,
+                "ceiling" => Method::Ceiling,
+                "floor" => Method::Floor,
+                _ => return Err(unsupported()),
+            };
+            if !consume(rest, ")") {
+                return Err(unsupported());
+            }
+            return Ok(Step::Method(method));
+        }
         key
     };
     Ok(Step::Member(Some(key)))
@@ -197,9 +251,21 @@ pub fn parse(text: &str) -> Result<Value, Error> {
                 json::quote(&key, &mut out);
             }
             Step::All => out.push_str("[*]"),
-            Step::Index(n) => write!(out, "[{n}]").unwrap(),
-            Step::Last(None) => out.push_str("[last]"),
-            Step::Last(Some((sign, n))) => write!(out, "[last {sign} {n}]").unwrap(),
+            Step::Select(entries) => {
+                out.push('[');
+                for (at, item) in entries.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    item.start.print(&mut out);
+                    if let Some(end) = &item.end {
+                        out.push_str(" to ");
+                        end.print(&mut out);
+                    }
+                }
+                out.push(']');
+            }
+            Step::Method(method) => write!(out, ".{}()", method.name()).unwrap(),
         }
     }
     if out.len() > MOST_BYTES {
@@ -208,8 +274,16 @@ pub fn parse(text: &str) -> Result<Value, Error> {
     Ok(Value::Text(out.into()))
 }
 
-impl Step {
-    fn index(&self, count: usize) -> Result<Option<usize>, Error> {
+impl Endpoint {
+    fn print(&self, out: &mut String) {
+        match self {
+            Self::Index(n) => out.push_str(n),
+            Self::Last(None) => out.push_str("last"),
+            Self::Last(Some((sign, n))) => write!(out, "last {sign} {n}").unwrap(),
+        }
+    }
+
+    fn index(&self, count: usize) -> Result<i32, Error> {
         // A subscript can be arbitrarily large in the path. Check its integer
         // range only when a value reaches this step.
         let outside = || Error::new("22033", "jsonpath array subscript is out of integer range");
@@ -220,19 +294,137 @@ impl Step {
             Self::Last(None) => last,
             Self::Last(Some(('-', n))) => last - number(n)?,
             Self::Last(Some((_, n))) => last + number(n)?,
-            _ => return Err(unsupported()),
         };
-        if i32::try_from(n).is_err() {
-            return Err(outside());
+        i32::try_from(n).map_err(|_| outside())
+    }
+}
+
+impl Selection {
+    /// Reject a bad strict range before emitting any of it. Lax endpoints are
+    /// clipped before iteration so even the full int4 range visits at most n items.
+    fn bounds(&self, n: usize, strict: bool) -> Result<Option<(usize, usize)>, Error> {
+        let first = self.start.index(n)?;
+        let last = self.end.as_ref().map(|end| end.index(n)).transpose()?.unwrap_or(first);
+        if strict && (first < 0 || last < first || last as usize >= n) {
+            return Err(Error::new("22033", "jsonpath array subscript is out of bounds"));
         }
-        Ok((0..=last).contains(&n).then_some(n as usize))
+        let start = first.max(0) as usize;
+        let stop = (i64::from(last) + 1).max(0) as usize;
+        Ok(stop.min(n).checked_sub(start).filter(|count| *count > 0).map(|count| (start, count)))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Method {
+    Type,
+    Size,
+    Abs,
+    Ceiling,
+    Floor,
+}
+
+impl Method {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Size => "size",
+            Self::Abs => "abs",
+            Self::Ceiling => "ceiling",
+            Self::Floor => "floor",
+        }
+    }
+
+    fn apply(self, mut value: Kept, strict: bool, limits: &Limits) -> Result<Item<'static>, Error> {
+        let node = value.step().ok_or_else(unsupported)?;
+        let result = match self {
+            Self::Type => json::parse(&format!("\"{}\"", node.sort()))?,
+            Self::Size => match node {
+                Node::Array(n) => json::numeric_value((n as i128).into()),
+                _ if !strict => json::numeric_value(1.into()),
+                _ => return Err(Error::new("22039", "jsonpath item method .size() can only be applied to an array")),
+            },
+            _ => {
+                let Node::Number(key, places) = node else {
+                    return Err(Error::new(
+                        "22036",
+                        format!("jsonpath item method .{}() can only be applied to a numeric value", self.name()),
+                    ));
+                };
+                let op = match self {
+                    Self::Abs => Math::Abs,
+                    Self::Ceiling => Math::Ceil,
+                    _ => Math::Floor,
+                };
+                json::numeric_value(numeric::call(op, numeric::read(key, Some(places)), 0.into(), limits)?)
+            }
+        };
+        let Value::Text(bytes) = result else { return Err(unsupported()) };
+        Ok(Item::Scalar(bytes.into()))
+    }
+}
+
+#[derive(Clone)]
+enum Item<'a> {
+    Input(Kept<'a>),
+    Scalar(Rc<[u8]>),
+}
+
+impl<'a> Item<'a> {
+    fn kept(&self) -> Kept<'_> {
+        match self {
+            Self::Input(v) => *v,
+            Self::Scalar(bytes) => Kept::of(bytes),
+        }
+    }
+
+    fn container(&self) -> Option<(Node<'a>, Kept<'a>)> {
+        let Self::Input(mut cursor) = *self else { return None };
+        if !cursor.is_container() {
+            return None;
+        }
+        Some((cursor.step()?, cursor))
+    }
+}
+
+/// Repeated indexes can revisit a subtree exponentially often even when the
+/// final step finds nothing. Count intermediate visits and bytes scanned too.
+struct Budget<'a> {
+    limits: &'a Limits,
+    visits: usize,
+    scanned: usize,
+}
+
+impl Budget<'_> {
+    fn visit(&mut self) -> Result<(), Error> {
+        self.limits.check()?;
+        self.visits += 1;
+        if self.visits > 10_000_000 {
+            return Err(Error::new("54000", "too many JSON path steps during evaluation"));
+        }
+        Ok(())
+    }
+
+    fn take<'a>(&mut self, cursor: &mut Kept<'a>) -> Result<Kept<'a>, Error> {
+        self.visit()?;
+        let item = cursor.take_checked(Some(self.limits))?.ok_or_else(unsupported)?;
+        self.scan(item.bytes_len())?;
+        Ok(item)
+    }
+
+    fn scan(&mut self, bytes: usize) -> Result<(), Error> {
+        self.scanned += bytes;
+        if self.scanned > 1 << 30 {
+            return Err(Error::new("54000", "JSON path scanned too many bytes"));
+        }
+        Ok(())
     }
 }
 
 /// Visit one child at a time. Pending siblings occupy one frame per step,
 /// even for a wide array. A lax member access unwraps just one array level.
 enum Task<'a> {
-    Visit(Kept<'a>, usize),
+    Visit(Item<'a>, usize),
+    Selection(Item<'a>, usize, usize),
     Children(Kept<'a>, usize, usize, Children),
 }
 
@@ -248,13 +440,38 @@ impl Path {
         &self,
         root: Kept<'a>,
         limits: &Limits,
-        mut emit: impl FnMut(Kept<'a>) -> Result<bool, Error>,
+        mut emit: impl FnMut(Item<'a>) -> Result<bool, Error>,
     ) -> Result<(), Error> {
-        let mut stack = vec![Task::Visit(root, 0)];
+        let mut stack = vec![Task::Visit(Item::Input(root), 0)];
+        let mut work = Budget { limits, visits: 0, scanned: 0 };
         while let Some(task) = stack.pop() {
-            limits.check()?;
+            work.visit()?;
             let (value, at, unwrapped) = match task {
                 Task::Visit(value, at) => (value, at, false),
+                Task::Selection(value, at, index) => {
+                    let Step::Select(items) = &self.steps[at] else { return Err(unsupported()) };
+                    let array = match value.container() {
+                        Some((Node::Array(n), cursor)) => Some((n, cursor)),
+                        _ if self.strict => {
+                            return Err(Error::new("22039", "jsonpath array accessor can only be applied to an array"));
+                        }
+                        _ => None,
+                    };
+                    if index + 1 < items.len() {
+                        stack.push(Task::Selection(value.clone(), at, index + 1));
+                    }
+                    let n = array.map_or(1, |(n, _)| n);
+                    let Some((start, count)) = items[index].bounds(n, self.strict)? else { continue };
+                    if let Some((_, mut cursor)) = array {
+                        for _ in 0..start {
+                            work.take(&mut cursor)?;
+                        }
+                        stack.push(Task::Children(cursor, count, at + 1, Children::Elements));
+                    } else {
+                        stack.push(Task::Visit(value, at + 1));
+                    }
+                    continue;
+                }
                 Task::Children(mut cursor, left, at, children) => {
                     if left == 0 {
                         continue;
@@ -262,7 +479,7 @@ impl Path {
                     if matches!(children, Children::Members) {
                         cursor.step();
                     }
-                    let Some(value) = cursor.take_checked(Some(limits))? else { return Err(unsupported()) };
+                    let value = Item::Input(work.take(&mut cursor)?);
                     if left > 1 {
                         stack.push(Task::Children(cursor, left - 1, at, children));
                     }
@@ -275,21 +492,36 @@ impl Path {
                 }
                 continue;
             };
-            let mut cursor = value;
-            let node = cursor.step().ok_or_else(unsupported)?;
-            let next = match (step, node) {
-                (Step::Member(None), Node::Object(n)) => {
+            let next = match (step, value.container()) {
+                (Step::Select(_), _) => {
+                    stack.push(Task::Selection(value, at, 0));
+                    continue;
+                }
+                (Step::Method(Method::Abs | Method::Floor | Method::Ceiling), Some((Node::Array(n), cursor)))
+                    if !self.strict && !unwrapped =>
+                {
+                    stack.push(Task::Children(cursor, n, at, Children::Unwrap));
+                    continue;
+                }
+                (Step::Method(method), _) => {
+                    let input = value.kept();
+                    if !input.is_container() {
+                        work.scan(input.bytes_len())?;
+                    }
+                    Some(method.apply(input, self.strict, limits)?)
+                }
+                (Step::Member(None), Some((Node::Object(n), cursor))) => {
                     stack.push(Task::Children(cursor, n, at + 1, Children::Members));
                     continue;
                 }
-                (Step::Member(Some(key)), Node::Object(n)) => {
+                (Step::Member(Some(key)), Some((Node::Object(n), mut cursor))) => {
                     let mut found = None;
                     for _ in 0..n {
                         limits.check()?;
                         let Some(Node::String(name)) = cursor.step() else { return Err(unsupported()) };
-                        let item = cursor.take_checked(Some(limits))?;
+                        let item = work.take(&mut cursor)?;
                         if name == key.as_bytes() {
-                            found = item;
+                            found = Some(Item::Input(item));
                             break;
                         }
                     }
@@ -298,7 +530,7 @@ impl Path {
                     }
                     found
                 }
-                (Step::Member(_), Node::Array(n)) if !self.strict && !unwrapped => {
+                (Step::Member(_), Some((Node::Array(n), cursor))) if !self.strict && !unwrapped => {
                     stack.push(Task::Children(cursor, n, at, Children::Unwrap));
                     continue;
                 }
@@ -312,7 +544,7 @@ impl Path {
                 (Step::Member(Some(_)), _) => {
                     return Err(Error::new("2203A", "jsonpath member accessor can only be applied to an object"));
                 }
-                (Step::All, Node::Array(n)) => {
+                (Step::All, Some((Node::Array(n), cursor))) => {
                     stack.push(Task::Children(cursor, n, at + 1, Children::Elements));
                     continue;
                 }
@@ -323,23 +555,6 @@ impl Path {
                     ));
                 }
                 (Step::All, _) => Some(value),
-                (_, Node::Array(n)) => {
-                    if let Some(place) = step.index(n)? {
-                        for _ in 0..place {
-                            limits.check()?;
-                            cursor.take_checked(Some(limits))?;
-                        }
-                        cursor.take_checked(Some(limits))?
-                    } else if self.strict {
-                        return Err(Error::new("22033", "jsonpath array subscript is out of bounds"));
-                    } else {
-                        None
-                    }
-                }
-                _ if self.strict => {
-                    return Err(Error::new("22039", "jsonpath array accessor can only be applied to an array"));
-                }
-                _ => step.index(1)?.map(|_| value),
             };
             if let Some(next) = next {
                 stack.push(Task::Visit(next, at + 1));
@@ -363,17 +578,22 @@ impl KindOfPath {
         let exists = matches!(self, Self::Exists | Self::Operator);
         let one = exists || self == Self::First;
         let mut values = Vec::new();
+        let mut bytes = 0;
         let result = path.walk(root, limits, |value| {
             if !one || values.is_empty() {
                 if values.len() >= 2_000_000 {
                     return Err(Error::new("54000", "too many matches in JSON path"));
                 }
+                bytes += value.kept().bytes_len();
+                if bytes > 64 << 20 {
+                    return Err(Error::new("54000", "JSON path result is too large"));
+                }
                 values.push(value);
             }
-            Ok(!one || path.strict)
+            Ok(!exists || path.strict)
         });
         if let Err(error) = result {
-            if !silent || !matches!(error.code, "2203A" | "2203C" | "22039" | "22033") {
+            if !silent || !matches!(error.code, "2203A" | "2203C" | "22039" | "22033" | "22036") {
                 return Err(error);
             }
             if exists {
@@ -382,9 +602,9 @@ impl KindOfPath {
         }
         match self {
             Self::Operator | Self::Exists => Ok(Value::Flag(!values.is_empty())),
-            Self::First => Ok(values.first().map_or(Value::Null, |v| v.keep())),
-            Self::Array => json::made(false, values.into_iter().map(|v| (&[][..], v))),
-            Self::Rows => Ok(Array::list(values.into_iter().map(Kept::keep))?.keep(Type::Jsonb)),
+            Self::First => Ok(values.first().map_or(Value::Null, |v| v.kept().keep())),
+            Self::Array => json::made(false, values.iter().map(|v| (&[][..], v.kept()))),
+            Self::Rows => Ok(Array::list(values.iter().map(|v| v.kept().keep()))?.keep(Type::Jsonb)),
         }
     }
 }

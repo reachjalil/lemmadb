@@ -1,0 +1,344 @@
+SELECT '$[1, 0,1, last - 1, last]'::jsonpath,'$[1 to 3, 4, last-2 to last]'::jsonpath;
+        jsonpath        |           jsonpath           
+------------------------+------------------------------
+ $[1,0,1,last - 1,last] | $[1 to 3,4,last - 2 to last]
+(1 row)
+
+SELECT '$[last - 2 to last + 1]'::jsonpath,'$[-3 TO 2]'::jsonpath,'$[0 to -2]'::jsonpath;
+        jsonpath         |  jsonpath  |  jsonpath  
+-------------------------+------------+------------
+ $[last - 2 to last + 1] | $[-3 to 2] | $[0 to -2]
+(1 row)
+
+SELECT jsonb_path_query_array('[10,20,30,40]', '$[2,1,2,3,0]');
+ jsonb_path_query_array 
+------------------------
+ [30, 20, 30, 40, 10]
+(1 row)
+
+SELECT jsonb_path_query_array('[10,20,30,40]', '$[0 to 2, last, 1 to last]');
+    jsonb_path_query_array    
+------------------------------
+ [10, 20, 30, 40, 20, 30, 40]
+(1 row)
+
+SELECT jsonb_path_query_array('[10,20,30,40]', '$[last - 2 to last, last + 1, -1]');
+ jsonb_path_query_array 
+------------------------
+ [20, 30, 40]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]', '$[-4 to 5]'), jsonb_path_query_array('[1,2,3]', '$[2 to 0]'), jsonb_path_query_array('[1,2,3]', '$[-5 to -1]');
+ jsonb_path_query_array | jsonb_path_query_array | jsonb_path_query_array 
+------------------------+------------------------+------------------------
+ [1, 2, 3]              | []                     | []
+(1 row)
+
+SELECT jsonb_path_query_array('[]','$[0 to last]'), jsonb_path_query_array('[1]','$[last to last]'),jsonb_path_query_array('null','$[0,1,last]');
+ jsonb_path_query_array | jsonb_path_query_array | jsonb_path_query_array 
+------------------------+------------------------+------------------------
+ []                     | [1]                    | [null, null]
+(1 row)
+
+SELECT jsonb_path_query_array('{"k":1}','$[-1 to 5,0,last]'),jsonb_path_query_array('42','$[0 to 0, -1, 0]');
+     jsonb_path_query_array     | jsonb_path_query_array 
+--------------------------------+------------------------
+ [{"k": 1}, {"k": 1}, {"k": 1}] | [42, 42]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','$[-2147483648 to 2147483647]');
+ jsonb_path_query_array 
+------------------------
+ [1, 2, 3]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','$[2147483647 to 2147483647]');
+ jsonb_path_query_array 
+------------------------
+ []
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','$[0 to 2147483648]');
+ERROR:  22033: jsonpath array subscript is out of integer range
+SELECT jsonb_path_query_array('[1,2,3]','$[0,2147483648,1]','{}',true);
+ jsonb_path_query_array 
+------------------------
+ [1]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','strict $[1 to 4]');
+ERROR:  22033: jsonpath array subscript is out of bounds
+SELECT jsonb_path_query_array('[1,2,3]','strict $[2 to 1]');
+ERROR:  22033: jsonpath array subscript is out of bounds
+SELECT jsonb_path_query_array('[]','strict $[0 to last]');
+ERROR:  22033: jsonpath array subscript is out of bounds
+SELECT jsonb_path_query_array('[1,2,3]','strict $[-1 to 2]');
+ERROR:  22033: jsonpath array subscript is out of bounds
+SELECT jsonb_path_query_array('[1,2,3]','strict $[0,2 to 4,1]','{}',true);
+ jsonb_path_query_array 
+------------------------
+ [1]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','strict $[0 to 5]','{}',true);
+ jsonb_path_query_array 
+------------------------
+ []
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','strict $[0,1,3,2]','{}',true);
+ jsonb_path_query_array 
+------------------------
+ [1, 2]
+(1 row)
+
+SELECT jsonb_path_query_first('[1,2,3]','strict $[0,4]');
+ERROR:  22033: jsonpath array subscript is out of bounds
+SELECT jsonb_path_query_first('[1,2,3]','$[0,2147483648]');
+ERROR:  22033: jsonpath array subscript is out of integer range
+SELECT jsonb_path_exists('[1,2,3]','$[0,2147483648]');
+ jsonb_path_exists 
+-------------------
+ t
+(1 row)
+
+SELECT '[1]'::jsonb @? '$[0,2147483648]', '[1]'::jsonb @? 'strict $[0,1]';
+ ?column? | ?column? 
+----------+----------
+ t        | 
+(1 row)
+
+SELECT jsonb_path_query_array('[{"x":[1,2]},{"x":[3,4,5]}]','$[1,0,1].x[0 to last,0]');
+      jsonb_path_query_array       
+-----------------------------------
+ [3, 4, 5, 3, 1, 2, 1, 3, 4, 5, 3]
+(1 row)
+
+SELECT jsonb_path_query_array('[[1,2,3], [4,5], [], [6]]','$[*][last - 1 to last]');
+ jsonb_path_query_array 
+------------------------
+ [2, 3, 4, 5, 6]
+(1 row)
+
+SELECT * FROM jsonb_path_query('[10,20,30]','$[last, 0 to last, 1]') WITH ORDINALITY;
+ jsonb_path_query | ordinality 
+------------------+------------
+ 30               |          1
+ 10               |          2
+ 20               |          3
+ 30               |          4
+ 20               |          5
+(5 rows)
+
+SELECT '$[1,]'::jsonpath;
+ERROR:  42601: syntax error at or near "]" of jsonpath input
+LINE 1: SELECT '$[1,]'::jsonpath;
+               ^
+SELECT '$[1 to]'::jsonpath;
+ERROR:  42601: syntax error at or near "]" of jsonpath input
+LINE 1: SELECT '$[1 to]'::jsonpath;
+               ^
+SELECT '$[1 to 2'::jsonpath;
+ERROR:  42601: syntax error at end of jsonpath input
+LINE 1: SELECT '$[1 to 2'::jsonpath;
+               ^
+SELECT '$[*,1]'::jsonpath;
+ERROR:  42601: syntax error at or near "," of jsonpath input
+LINE 1: SELECT '$[*,1]'::jsonpath;
+               ^
+SELECT '$[0, *]'::jsonpath;
+ERROR:  42601: syntax error at or near "*" of jsonpath input
+LINE 1: SELECT '$[0, *]'::jsonpath;
+               ^
+SELECT '$.type()'::jsonpath, '$.size()'::jsonpath, '$.abs()'::jsonpath;
+ jsonpath | jsonpath | jsonpath 
+----------+----------+----------
+ $.type() | $.size() | $.abs()
+(1 row)
+
+SELECT '$.TYPE()'::jsonpath;
+ jsonpath 
+----------
+ $.type()
+(1 row)
+
+SELECT jsonb_path_query_array('[true,null,"foo",1,1.50,[],{}]','$[*].type()');
+                        jsonb_path_query_array                        
+----------------------------------------------------------------------
+ ["boolean", "null", "string", "number", "number", "array", "object"]
+(1 row)
+
+SELECT jsonb_path_query_array('[true,null,"foo",1,1.50,[],{}]','$[*].size()');
+ jsonb_path_query_array 
+------------------------
+ [1, 1, 1, 1, 1, 0, 1]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','$.type()'), jsonb_path_query_array('[1,2,3]','$.size()');
+ jsonb_path_query_array | jsonb_path_query_array 
+------------------------+------------------------
+ ["array"]              | [3]
+(1 row)
+
+SELECT jsonb_path_query_array('true','strict $.size()');
+ERROR:  22039: jsonpath item method .size() can only be applied to an array
+SELECT jsonb_path_query_array('{}','strict $.size()');
+ERROR:  22039: jsonpath item method .size() can only be applied to an array
+SELECT jsonb_path_query_array('{"x":[1,2],"y":[]}', 'strict $.*.size()');
+ jsonb_path_query_array 
+------------------------
+ [2, 0]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2]','$.size().type()'),jsonb_path_query_array('[1,2]','$.type().size()');
+ jsonb_path_query_array | jsonb_path_query_array 
+------------------------+------------------------
+ ["number"]             | [1]
+(1 row)
+
+SELECT jsonb_path_query_array('[[1,2],[3],[]]','$[0 to last].size()');
+ jsonb_path_query_array 
+------------------------
+ [2, 1, 0]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2,3]','$.type()[0]');
+ jsonb_path_query_array 
+------------------------
+ ["array"]
+(1 row)
+
+SELECT jsonb_path_query_array('{"type": "a","size": 1}','$.type'),jsonb_path_query_array('{"type": "a","size": 1}','$.size');
+ jsonb_path_query_array | jsonb_path_query_array 
+------------------------+------------------------
+ ["a"]                  | [1]
+(1 row)
+
+SELECT jsonb_path_query_array('[1.2,-2,-3.80,4.00]','$.abs()');
+ jsonb_path_query_array 
+------------------------
+ [1.2, 2, 3.80, 4.00]
+(1 row)
+
+SELECT jsonb_path_query_array('[1.2,-2,-3.80,4.00]','$[*].ceiling()');
+ jsonb_path_query_array 
+------------------------
+ [2, -2, -3, 4]
+(1 row)
+
+SELECT jsonb_path_query_array('[1.2,-2,-3.80,4.00]','$[*].floor()');
+ jsonb_path_query_array 
+------------------------
+ [1, -2, -4, 4]
+(1 row)
+
+SELECT jsonb_path_query_array('true','$.abs()');
+ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+SELECT jsonb_path_query_array('[2]','strict $.abs()');
+ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+SELECT jsonb_path_query_array('["3"]','$.floor()');
+ERROR:  22036: jsonpath item method .floor() can only be applied to a numeric value
+SELECT jsonb_path_query_array('[1,2]','$.ceiling().type()');
+ jsonb_path_query_array 
+------------------------
+ ["number", "number"]
+(1 row)
+
+SELECT jsonb_path_query_array('[1.20,2.51,-1.02]','$.abs().floor()');
+ jsonb_path_query_array 
+------------------------
+ [1, 2, 1]
+(1 row)
+
+SELECT jsonb_path_query_array('[1.20,-2.51,[],false]','$.abs()','{}',true);
+ jsonb_path_query_array 
+------------------------
+ [1.20, 2.51]
+(1 row)
+
+SELECT jsonb_path_query_array('[[1,-2],[-3]]','$.abs()');
+ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+SELECT jsonb_path_query_array('[true,null]','$.ceiling()');
+ERROR:  22036: jsonpath item method .ceiling() can only be applied to a numeric value
+SELECT jsonb_path_query_array('["abc",2,3]','$[*].abs()','{}',true);
+ jsonb_path_query_array 
+------------------------
+ []
+(1 row)
+
+SELECT jsonb_path_query_first('[5,false]','$.abs()');
+ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+SELECT jsonb_path_exists('[5,false]','$.abs()');
+ jsonb_path_exists 
+-------------------
+ t
+(1 row)
+
+SELECT jsonb_path_query_array('[2,4]','$.size()[0,0]');
+ jsonb_path_query_array 
+------------------------
+ [2, 2]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2]','$.size()[0,0].type()');
+ jsonb_path_query_array 
+------------------------
+ ["number", "number"]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2]','$.type().type()');
+ jsonb_path_query_array 
+------------------------
+ ["string"]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2]','strict $.size()[0]');
+ERROR:  22039: jsonpath array accessor can only be applied to an array
+SELECT jsonb_path_query_array('[1,2]','strict $.size().x');
+ERROR:  2203A: jsonpath member accessor can only be applied to an object
+SELECT jsonb_path_query_array('[1,2]','strict $.type().size()');
+ERROR:  22039: jsonpath item method .size() can only be applied to an array
+SELECT '$.size ( )'::jsonpath, '$.floor()'::jsonpath;
+ jsonpath | jsonpath  
+----------+-----------
+ $.size() | $.floor()
+(1 row)
+
+SELECT '$.abs()[0,0]'::jsonpath;
+   jsonpath   
+--------------
+ $.abs()[0,0]
+(1 row)
+
+SELECT '$.floor().ceiling()'::jsonpath;
+      jsonpath       
+---------------------
+ $.floor().ceiling()
+(1 row)
+
+SELECT '$[1to2]'::jsonpath;
+ERROR:  42601: syntax error at end of jsonpath input
+LINE 1: SELECT '$[1to2]'::jsonpath;
+               ^
+SELECT '$[1 to2]'::jsonpath;
+ERROR:  42601: syntax error at end of jsonpath input
+LINE 1: SELECT '$[1 to2]'::jsonpath;
+               ^
+SELECT '$[1 TO last]'::jsonpath;
+   jsonpath   
+--------------
+ $[1 to last]
+(1 row)
+
+SELECT '$[last to 0]'::jsonpath;
+   jsonpath   
+--------------
+ $[last to 0]
+(1 row)
+
+SELECT jsonb_path_query_array('[1,2]','$[last - 1 to 2]');
+ jsonb_path_query_array 
+------------------------
+ [1, 2]
+(1 row)
+

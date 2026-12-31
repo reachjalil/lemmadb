@@ -5122,7 +5122,7 @@ fn json_paths_survive_restart_and_refuse_unsupported_expressions() {
         rows(&mut a, "SELECT path, doc @? path, jsonb_path_query_first(doc,path) FROM docs"),
         r#"$."a"[last]|t|2.00"#
     );
-    for path in ["$[*] ? (@.x == 1)", "$.**.x", "$[1 to 2]", "$[1,2]", "$.size()", "$variable", "$.x == 3"] {
+    for path in ["$[*] ? (@.x == 1)", "$.**.x", "$.keyvalue()", "$.datetime()", "$[1 + 2]", "$variable", "$.x == 3"] {
         let sql = format!("SELECT doc @? '{path}' FROM docs");
         assert!(error(&mut a, &sql).starts_with("0A000 "), "{sql}");
     }
@@ -5215,4 +5215,23 @@ fn merge_counts_changes_and_rolls_back_the_whole_statement() {
     let again = reopened(&db);
     let mut c = again.connect();
     assert_eq!(rows(&mut c, "SELECT * FROM counts ORDER BY id"), "1|1\n2|6\n3|5");
+}
+
+#[test]
+fn path_ranges_and_methods_keep_their_order_across_restart() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE TABLE paths (id int, path jsonpath)");
+    run(&mut a, "INSERT INTO paths VALUES(1,'$[last,0 to last - 1,1].abs()'),(2,'$.size()'),(3,'$[*].type()')");
+    run(&mut a, "VACUUM");
+    let restored = reopened(&db);
+    let mut a = restored.connect();
+    assert_eq!(
+        rows(&mut a, "SELECT jsonb_path_query_array('[1.20,-3,5]',path) FROM paths ORDER BY id"),
+        "[5, 1.20, 3, 3]\n[3]\n[\"number\", \"number\", \"number\"]"
+    );
+    assert_eq!(rows(&mut a, "SELECT jsonb_path_query_array('[2,1]','$[-2147483648 to 2147483647]')"), "[2, 1]");
+    let path = String::from("$") + &"[0,0]".repeat(11);
+    let very_wide = format!("SELECT jsonb_path_query_array(to_jsonb(repeat('a',65536)),'{path}')");
+    assert!(error(&mut a, &very_wide).starts_with("54000 "));
 }

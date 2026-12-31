@@ -361,15 +361,19 @@ impl Image {
             Some(b'f') => self.bytes.push(FALSE),
             _ => {
                 let number = numeric::parse(token).unwrap_or_else(|| Err(reader.wrong("")))?;
-                if let Value::Text(kept) = number.keep() {
-                    let (key, places) = kept.split_at(numeric::bare(&kept).len());
-                    self.bytes.push(NUMBER);
-                    self.bytes.extend(key);
-                    self.number(key, u16::from_be_bytes([places[0], places[1]]));
-                }
+                self.add_number(number);
             }
         }
         Ok(())
+    }
+
+    fn add_number(&mut self, number: numeric::Numeric) {
+        if let Value::Text(kept) = number.keep() {
+            let (key, places) = kept.split_at(numeric::bare(&kept).len());
+            self.bytes.push(NUMBER);
+            self.bytes.extend(key);
+            self.number(key, u16::from_be_bytes([places[0], places[1]]));
+        }
     }
 
     fn pad(&mut self, count: usize) -> Result<(), Error> {
@@ -509,6 +513,13 @@ pub fn parse(text: &str) -> Result<Value, Error> {
     Ok(image.keep())
 }
 
+/// Keep a path method's result directly, including its decimal places.
+pub(super) fn numeric_value(number: numeric::Numeric) -> Value {
+    let mut image = Image::default();
+    image.add_number(number);
+    image.keep()
+}
+
 /// A `jsonb` or a part of one, from which one value after the other is taken
 #[derive(Clone, Copy)]
 pub struct Kept<'a> {
@@ -553,6 +564,14 @@ impl<'a> Kept<'a> {
     pub fn of(kept: &'a [u8]) -> Kept<'a> {
         let bytes = array::bare(kept);
         Kept { bytes, places: kept[bytes.len()..].split_last_chunk::<4>().map_or(&[], |(places, _)| places) }
+    }
+
+    pub(super) fn is_container(self) -> bool {
+        matches!(self.bytes.first(), Some(&(ALONE | ARRAY | OBJECT)))
+    }
+
+    pub(super) fn bytes_len(self) -> usize {
+        self.bytes.len() + self.places.len()
     }
 
     pub fn keep(self) -> Value {
