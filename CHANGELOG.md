@@ -6,6 +6,18 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Partial unique indexes enforce uniqueness among rows that match the filter.
+  An `ON CONFLICT` target can include the same filter.
+- Transfer a table, view or sequence to a role with `ALTER ... OWNER TO`.
+  Indexes follow the table. Dumps preserve these owners.
+- Create schemas, set the search path and grant or revoke schema `USAGE`.
+  Tables, views, sequences and indexes can share names across schemas.
+- Inspect schema names, constraint namespaces, index flags, materialized
+  views and user row triggers through the system catalogs.
+- Databases using the new definitions require a reader that supports them.
+  Rust callers now get a `String` in `Names.schema`. The statement tree
+  keeps the schema name, partial index tests and conflict filters.
+
 - A foreign key can reference a range-partitioned table or apply to its
   partitions. Cascading updates can move rows between ranges. Partitions
   inherit checks and defaults that do not call sequences. After using

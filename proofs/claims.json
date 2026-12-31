@@ -1114,9 +1114,27 @@
     {
       "id": "sql-schemas",
       "area": "sql",
+      "label": "tested",
+      "says": "Sessions resolve tables by schema and search path. Schema USAGE can be granted to roles and revoked.",
+      "means": "PostgreSQL 19 comparisons cover duplicate names, visibility, rollback, cascading drops, new and existing sessions, role membership and dump restoration.",
+      "theorems": [],
+      "tests": ["tests/sql/namespaces.sql", "tests/sql/namespace_rights.sql", "tests/sql/namespace_keys.sql", "tests/sql/namespace_serial.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+    },
+    {
+      "id": "sql-partial-owners",
+      "area": "sql",
+      "label": "tested",
+      "says": "Partial indexes can enforce uniqueness. Tables, views and sequences can change owner.",
+      "means": "The comparisons cover matching filters in conflict targets, rows entering and leaving the index, rollback, ownership changes, prepared queries and restored dumps.",
+      "theorems": [],
+      "tests": ["tests/sql/partial_keys.sql", "tests/sql/partial_unique.sql", "tests/sql/owners.sql", "tests/sql/owner_changes.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+    },
+    {
+      "id": "sql-schema-limits",
+      "area": "sql",
       "label": "missing",
-      "says": "Statement triggers, functions with subqueries, user-defined schemas and grants on custom schemas are missing.",
-      "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
+      "says": "Statement triggers, functions with subqueries, schema ownership changes and CREATE privileges on schemas are missing.",
+      "means": "User schemas support USAGE grants. Keep partitioned tables, types and functions in public.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]
     },
@@ -1133,10 +1151,10 @@
       "id": "sql-catalog-rows",
       "area": "sql",
       "label": "tested",
-      "says": "What pg_catalog and information_schema say about tables, columns, indexes, constraints and types is what PostgreSQL 18 says.",
-      "means": "For the tables of the two that LemmaDB has, with all of their columns, and for the questions in the tests' scripts; the numbers of tables, indexes and constraints are LemmaDB's own, and the text of a check lacks the casts that PostgreSQL adds. So \\d in psql shows a table as it does with PostgreSQL 18.",
+      "says": "The tested pg_catalog and information_schema queries agree with PostgreSQL 19.",
+      "means": "Queries cover schemas, columns, constraints, index flags, ownership, sequences, materialized views and user row triggers. Object numbers are local. Expressions can differ in casts and formatting. Internal foreign key triggers are absent from pg_trigger.",
       "theorems": [],
-      "tests": ["tests/sql/catalog.sql", "tests/sql/information_schema.sql", "tests/sql/psql.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/catalog.sql", "tests/sql/namespace_catalog.sql", "tests/sql/catalog_objects.sql", "tests/sql/information_schema.sql", "tests/sql/psql.sql", "tests/system.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-catalog",

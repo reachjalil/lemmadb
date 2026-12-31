@@ -38,15 +38,28 @@ A primary key or unique index treats `1.0` and `1.00` as duplicates. Use
 Creating or dropping this index rewrites the table in one transaction, up to 64 MiB.
 Older versions refuse to open a database with this index.
 
-Three more forms support equality searches on one nonunique key. Use `lower(name) = 'lima'`
-on a text column for a case-insensitive lookup of ASCII letters. To use the partial index below,
-include the same condition in the query, as in `id = 2 AND people > 0`. The condition can compare
-one integer column with an integer constant using `=`, `<>`, `<`, `<=`, `>` or `>=`. A hash index on `name`
-finds the bucket for `name = 'Lima'` in a tree and rechecks the original values to rule out collisions.
+A partial index includes rows that pass its `WHERE` condition. A partial unique
+index checks for duplicates only among those rows. For example, a ticket
+number can belong to several closed tickets and one open ticket.
 
-Partial and hash indexes accept an integer or `text` key. Each of these three forms stores one
-extra field in each row. A row outside the partial index has a null key. Creating, rebuilding
-or dropping one rewrites the table, which must fit in one 64 MiB transaction.
+```sql run
+CREATE TABLE tickets (number int, closed date);
+CREATE UNIQUE INDEX open_ticket ON tickets (number) WHERE closed IS NULL;
+INSERT INTO tickets VALUES (10, NULL), (10, CURRENT_DATE);
+INSERT INTO tickets VALUES (10, NULL)
+  ON CONFLICT (number) WHERE closed IS NULL DO NOTHING;
+DROP TABLE tickets;
+```
+
+Use the same condition in the query or conflict target. Filters can combine
+null tests, boolean flags and supported integer and text comparisons with
+`AND`. More general expressions, including `OR`, remain unsupported.
+
+For case-insensitive searches on ASCII letters, index `lower(name)` and
+query `lower(name) = 'lima'`. A hash index on `name` finds the bucket for
+`name = 'Lima'` in a tree and checks the original values for collisions.
+These computed keys and partial indexes store an extra field in each row.
+Building or removing them rewrites the table in one transaction of up to 64 MiB.
 
 ```sql run
 CREATE TABLE country (
@@ -387,7 +400,7 @@ SELECT country.name, seen.name AS city, visits
 
 Behind a `LEFT JOIN` or a `FULL JOIN`, what is in parentheses is joined by itself, and so is what stands before a `RIGHT JOIN`. So write the table first there that has [an index](#tables-and-indexes) for the condition behind `ON`.
 
-All tables are in the schema `public`. Its name can stand in front of a table's, and there in front of a column too, as many tools write it:
+A schema groups tables and other objects under one name. You can name the schema in a query, even before a column reference.
 
 ```sql run
 SELECT public.city.name FROM public.city WHERE public.city.id = 1;
@@ -395,7 +408,28 @@ SELECT public.city.name FROM public.city WHERE public.city.id = 1;
 
 In front of `public` the name of the database can stand, as in `shop.public.city`. One statement can't reach another database.
 
-Tools that keep a history of their changes often begin with `CREATE SCHEMA IF NOT EXISTS public`. That gives a notice, since the schema is there. No other one can be made. `DROP SCHEMA public CASCADE` drops all tables, sequences and views, and after it `CREATE SCHEMA public` works. That is how some tools start anew.
+Use `CREATE SCHEMA` for a separate set of tables, views, indexes and sequences.
+The first available schema on `search_path` receives new tables. For reads,
+LemmaDB searches in order and skips missing schemas and those the role
+cannot use. Each session has its own path.
+
+```sql run
+CREATE SCHEMA inventory;
+CREATE TABLE inventory.products (id int PRIMARY KEY);
+SET search_path = inventory, public;
+INSERT INTO products VALUES (7);
+SELECT current_schema(), id FROM inventory.products;
+RESET search_path;
+DROP TABLE inventory.products;
+DROP SCHEMA inventory;
+```
+
+Grant `USAGE` on the schema and the appropriate privileges on each object.
+For example, a reader needs both `GRANT USAGE ON SCHEMA inventory TO reader`
+and `GRANT SELECT ON inventory.products TO reader`. Schema ownership,
+`CREATE` grants and partitioned tables in user schemas remain unsupported.
+Use `public` for functions and types. Dropping `public` with `CASCADE` clears
+its contents and leaves the schema available. Identifiers cannot contain U+001F.
 
 A query in parentheses can stand for one value, behind `IN`, behind `EXISTS`, behind `ANY` or `ALL` of a comparison, behind `ARRAY`, and in `FROM`:
 
@@ -1081,7 +1115,10 @@ For example, `REVOKE editors FROM reporter GRANTED BY manager` leaves any
 independent grant from another role in place. You must have the privileges of
 the named grantor. To grant membership, that role needs the `ADMIN` option.
 You can also use `CURRENT_ROLE`, `CURRENT_USER` or `SESSION_USER`.
-Ownership changes remain unsupported.
+Use `ALTER TABLE city OWNER TO editors` to transfer a table and its indexes.
+The new owner can change the table and grant privileges. `ALTER VIEW` and
+`ALTER SEQUENCE` accept the same clause. Transfer or drop the objects a
+role owns before dropping the role.
 A dump cannot replay a dependent membership if the grantor lost its last
 `ADMIN` option through `GRANT ... WITH ADMIN FALSE`. Use `REVOKE` with
 `CASCADE` to remove dependent grants together.
@@ -1095,7 +1132,7 @@ A dump cannot replay a dependent membership if the grantor lost its last
 | `transaction_isolation`, `default_transaction_isolation` | `read committed`, `repeatable read` and `read uncommitted` |
 | `transaction_read_only`, `default_transaction_read_only` | `on` and `off` |
 | `application_name` | Anything. Nothing depends on it. Letters outside of ASCII are written out as `\xc3`, as in PostgreSQL |
-| `search_path` | `public`, `pg_catalog`, `"$user"` and `''`, in any order. Without `public`, a table is only found if its schema is in front of its name, as in `public.city` |
+| `search_path` | An ordered list of schema names. The default is `"$user", public`. |
 | `client_min_messages` | PostgreSQL's levels. With `warning` you get no notices |
 | `TimeZone` | The name of a [time zone](#time-zones), or how many hours one is ahead of UTC |
 | `client_encoding` | `UTF8`, and `SQL_ASCII`, with which nothing is converted. Every text is in UTF-8 with both |
@@ -1246,11 +1283,10 @@ Each of these is refused by name:
 | `SELECT to_char(added, 'YYYY-MM') FROM city` | `left(added::text, 7)` |
 | `UPDATE city SET people = 0 RETURNING old.people` | `SELECT` it first, in the same `REPEATABLE READ` transaction |
 | `SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` | `SET LOCAL default_transaction_read_only = on` |
-| `CREATE SCHEMA shop` | A part of each table's name, as in `shop_city` |
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no statement triggers, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no statement triggers, no schema ownership changes, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

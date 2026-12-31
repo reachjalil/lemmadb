@@ -64,11 +64,11 @@ Programs connect with a driver for PostgreSQL. Four are tested with each change:
 
 | | |
 |---|---|
-| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, advisory locks, unique and multi-column indexes, decimal primary keys, deferrable foreign keys, `NOT VALID` and `VALIDATE CONSTRAINT`, login roles with local SQL passwords, role memberships with `ADMIN OPTION`, delegated grants with `GRANTED BY`, indexed range partitions and temporary tables with foreign keys, `CHECK`, identity columns, sequences, views, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `row_number`, `rank`, `dense_rank`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
+| **Works** | `CREATE DATABASE`, `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, transactions with savepoints, advisory locks, partial and multi-column unique indexes, decimal primary keys, user schemas, table, sequence and view ownership, deferrable foreign keys, `NOT VALID` and `VALIDATE CONSTRAINT`, login roles with local SQL passwords, role memberships with `ADMIN OPTION`, delegated grants with `GRANTED BY`, indexed range partitions and temporary tables with foreign keys, `CHECK`, identity columns, sequences, views, inner, cross and outer joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `VALUES`, `GROUP BY`, `HAVING`, `row_number`, `rank`, `dense_rank`, `RETURNING`, `ON CONFLICT` and `PREPARE` |
 | **Types** | `boolean`, `smallint`, `integer`, `bigint`, `numeric`, `real`, `double precision`, `text`, `varchar`, `char`, `bytea`, `uuid`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `json`, `jsonb`, arrays of these types, `int4range`, `int8range`, `daterange`, `numrange` and `int4multirange` |
 | **Isolation** | `READ COMMITTED`, `REPEATABLE READ` and `SERIALIZABLE`. A serializable writer may need to retry after an unrelated commit |
 | **Limits by design** | All rows are in memory, a start reads the whole log, and one statement at a time writes |
-| **Not yet** | Some window functions, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), ownership changes and TLS |
+| **Not yet** | Some window functions, parts of `pg_catalog` (so `pg_dump` and some ORMs' schema tools), schema ownership and TLS |
 
 Error codes and messages follow PostgreSQL 19, and what isn't supported is refused with an error that names it.
 It is not a drop-in replacement for PostgreSQL.
@@ -151,7 +151,7 @@ Run `python3 site/scripts/parts.py --check` to check these numbers against the s
 These are lines with code in them. Comments, empty lines, imports and tests don't count. Of the definitions and proofs,
 431 lines are about a small model of the disk and the [proof for a batch of commits](engine/lemma_core/specs/Lemmas/Batch.antt).
 The engine decides which operation comes next, how many bytes a flush confirms and when a reply can leave.
-The ordinary Rust around the engine has about 32,900 lines, and no proof covers those. We test how it supplies the bytes,
+The ordinary Rust around the engine has about 37,200 lines, and no proof covers those. We test how it supplies the bytes,
 performs the calls and checks the position needed by each reply.
 
 A planted bug is a small mistake with a name, such as `last-table-entry-left-zero`. The tests get a copy of
