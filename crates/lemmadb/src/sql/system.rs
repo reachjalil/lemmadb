@@ -872,8 +872,13 @@ impl Listing {
         listing
     }
 
-    fn temporary(&self, name: &str) -> Option<&Listed> {
-        self.tables.iter().rev().take_while(|it| it.table.temporary()).find(|it| it.table.name == name)
+    fn temporary(&self, name: &str) -> Option<&Part> {
+        self.tables
+            .iter()
+            .rev()
+            .take_while(|it| it.table.temporary())
+            .flat_map(|it| &it.parts)
+            .find(|part| RELATIONS.contains(&part.what) && part.name == name)
     }
 
     /// The permanent relation with this name. A collision puts it behind its preferred number.
@@ -929,7 +934,6 @@ impl Listing {
                             .iter()
                             .filter(|it| it.parts.iter().any(|part| super::schema::bare(&part.name) == name)),
                     );
-                    found.extend(self.temporary(&name));
                 }
                 _ => {}
             }
@@ -1773,7 +1777,7 @@ impl Work<'_> {
     pub fn number(&mut self, table: &Table) -> u32 {
         self.list();
         if table.temporary() {
-            return self.listed().ok().and_then(|all| all.temporary(&table.name)).map_or(0, |it| it.parts[0].number);
+            return self.listed().ok().and_then(|all| all.temporary(&table.name)).map_or(0, |part| part.number);
         }
         self.listing.as_ref().and_then(|listing| listing.named(&table.name)).map_or(0, |(_, part)| part.number)
     }
@@ -1814,7 +1818,7 @@ impl Work<'_> {
             "pg_catalog" => true,
             _ => {
                 self.sought(&Name::new(name, 0)) == super::schema::join(schema, name)
-                    && self.known.temporary.find(&Name::new(name, 0)).is_none()
+                    && !self.known.temporary.taken(name)
                     && system(&Name::new(name, 0)).is_none()
             }
         }
@@ -1991,9 +1995,9 @@ impl Work<'_> {
         }
         if (name.schema.is_none() || name.is_in("pg_temp"))
             && !self.known.temporary.is_empty()
-            && let Some(it) = self.listed()?.temporary(&name.text)
+            && let Some(part) = self.listed()?.temporary(&name.text)
         {
-            return Ok(Some(it.parts[0].number));
+            return Ok(Some(part.number));
         }
         Ok(self.listed()?.named(&self.sought(name)).map(|(_, part)| part.number))
     }

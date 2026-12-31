@@ -60,7 +60,7 @@ impl Temporary {
     }
 
     fn index_table(&self, name: &Name) -> Option<Arc<Table>> {
-        if name.schema.is_some() {
+        if name.schema.is_some() && !name.is_in("pg_temp") {
             return None;
         }
         self.tables().find(|t| t.indexes.iter().any(|i| i.name == name.text))
@@ -90,24 +90,6 @@ impl Temporary {
         }
         let local = Arc::make_mut(&mut self.0).get_mut(&table.name).expect("bound temporary table");
         local.table = Arc::new(table);
-    }
-
-    pub fn drop_index(&mut self, name: &Name) -> Result<bool, Error> {
-        let Some(table) = self.index_table(name) else { return Ok(false) };
-        if let Some(key) = table.indexes.iter().find(|i| i.name == name.text && i.is_key) {
-            return Err(Error::new(
-                "2BP01",
-                format!(
-                    "cannot drop index {} because constraint {} on table {} requires it",
-                    key.name, key.name, table.name
-                ),
-            )
-            .hint(format!("You can drop constraint {} on table {} instead.", key.name, table.name)));
-        }
-        let mut table = (*table).clone();
-        table.indexes.retain(|i| i.name != name.text);
-        self.replace(table);
-        Ok(true)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -189,6 +171,29 @@ impl Temporary {
 }
 
 impl Work<'_> {
+    pub(super) fn drop_temp_index(&mut self, name: &Name) -> Result<bool, Error> {
+        let Some(table) = self.known.temporary.index_table(name) else { return Ok(false) };
+        if let Some(who) = self.context.settings.borrow().selected_role()
+            && !self.owns_relation(&table, who)?
+        {
+            return Err(Error::new("42501", format!("must be owner of index {}", name.text)));
+        }
+        if let Some(key) = table.indexes.iter().find(|i| i.name == name.text && i.is_key) {
+            return Err(Error::new(
+                "2BP01",
+                format!(
+                    "cannot drop index {} because constraint {} on table {} requires it",
+                    key.name, key.name, table.name
+                ),
+            )
+            .hint(format!("You can drop constraint {} on table {} instead.", key.name, table.name)));
+        }
+        let mut table = (*table).clone();
+        table.indexes.retain(|i| i.name != name.text);
+        self.known.temporary.replace(table);
+        Ok(true)
+    }
+
     pub(super) fn remove_temp(&mut self, names: &[Name], truncate: bool, cascade: bool) -> Result<bool, Error> {
         let temp = &self.known.temporary;
         if !names.iter().any(|name| temp.find(name).is_some()) {

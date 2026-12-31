@@ -3899,14 +3899,55 @@ fn temporary_tables_belong_to_the_connection() {
 }
 
 #[test]
+fn temporary_expression_keys_and_their_errors_belong_to_one_session() {
+    let db = fresh();
+    let before = db.log_bytes().unwrap();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    let create = "CREATE TEMP TABLE items(id int, label text, active bool)";
+    let index = "CREATE UNIQUE INDEX folded ON items(lower(label)) WHERE active";
+    let lookup = "SELECT pg_get_indexdef('pg_temp.folded'::regclass,1,true)";
+    let duplicate = |c: &mut Connection, sql: &str| {
+        let failure = c.run(sql).err().unwrap();
+        assert_eq!(failure.code, "23505");
+        assert!(failure.detail.unwrap().contains("(lower(label))=(tea)"));
+        let names = failure.names.unwrap();
+        assert_eq!(names.schema, "pg_temp");
+        assert_eq!(names.table, "items");
+        assert_eq!(names.constraint.as_deref(), Some("folded"));
+    };
+    run(&mut a, create);
+    run(&mut a, "INSERT INTO items VALUES (1,'Tea',true),(2,'TEA',true)");
+    duplicate(&mut a, index);
+    assert!(error(&mut a, lookup).starts_with("42P01 "));
+    run(&mut a, "UPDATE items SET active=false WHERE id=2");
+    run(&mut a, index);
+    assert_eq!(rows(&mut a, lookup), "lower(label)");
+    assert!(error(&mut b, lookup).starts_with("42P01 "));
+    run(&mut b, create);
+    run(&mut b, "CREATE UNIQUE INDEX folded ON items(upper(label))");
+    assert_eq!(rows(&mut b, lookup), "upper(label)");
+    run(&mut b, "INSERT INTO items VALUES (1,'Tea',true)");
+    duplicate(&mut a, "INSERT INTO items VALUES (3,'new',true),(4,'tea',true)");
+    duplicate(&mut a, "UPDATE items SET active=true WHERE id=2");
+    assert_eq!(rows(&mut a, "SELECT * FROM items ORDER BY id"), "1|Tea|t\n2|TEA|f");
+    run(&mut b, "DROP INDEX pg_temp.folded");
+    assert!(error(&mut b, lookup).starts_with("42P01 "));
+    assert_eq!(rows(&mut a, lookup), "lower(label)");
+    run(&mut a, "DISCARD TEMP");
+    assert!(error(&mut a, lookup).starts_with("42P01 "));
+    assert_eq!(db.log_bytes().unwrap(), before);
+}
+
+#[test]
 fn temporary_table_shadows_only_unqualified_access() {
     let db = fresh();
     let mut a = db.connect();
     run(&mut a, "CREATE TABLE t (n int PRIMARY KEY); INSERT INTO t VALUES (1); CREATE VIEW v AS SELECT * FROM t");
     run(&mut a, "CREATE TEMP TABLE t(n int); INSERT INTO t VALUES (2)");
+    assert!(error(&mut a, "CREATE INDEX i ON t (lower(n))").starts_with("42883 "));
     for ddl in [
         "ALTER TABLE t ADD COLUMN extra int",
-        "CREATE INDEX i ON t (lower(n))",
+        "CREATE INDEX i ON t USING hash (n)",
         "CREATE VIEW hidden AS SELECT * FROM t",
     ] {
         assert!(error(&mut a, ddl).starts_with("0A000 "), "{ddl}");

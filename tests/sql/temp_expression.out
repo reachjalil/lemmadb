@@ -1,0 +1,179 @@
+CREATE TABLE catalog_items (id int, label text);
+CREATE INDEX folded ON catalog_items (lower(label));
+INSERT INTO catalog_items VALUES (10,'permanent');
+CREATE TEMP TABLE catalog_items (id int, category numeric, label text, code text, live bool);
+INSERT INTO catalog_items VALUES (1,1.0,'Tea','s',true),(2,1,'tea','S',false),(3,2,'Tea','S',true);
+CREATE UNIQUE INDEX folded ON pg_temp.catalog_items (category, lower(label), upper(code)) INCLUDE (id) WHERE live;
+CREATE INDEX ON catalog_items (upper(code));
+CREATE INDEX bad_key ON catalog_items (lower(id));
+ERROR:  42883: function lower(integer) does not exist
+LINE 1: CREATE INDEX bad_key ON catalog_items (lower(id));
+                                               ^
+DETAIL:  No function of that name accepts the given argument types.
+HINT:  You might need to add explicit type casts.
+SELECT relpersistence,pg_table_is_visible(oid),oid='folded'::regclass AS chosen,
+       oid='pg_temp.folded'::regclass AS local FROM pg_class WHERE relname='folded' ORDER BY relpersistence;
+ relpersistence | pg_table_is_visible | chosen | local 
+----------------+---------------------+--------+-------
+ p              | f                   | f      | f
+ t              | t                   | t      | t
+(2 rows)
+
+SELECT pg_get_indexdef('folded'::regclass,0,true);
+                                                    pg_get_indexdef                                                    
+-----------------------------------------------------------------------------------------------------------------------
+ CREATE UNIQUE INDEX folded ON catalog_items USING btree (category, lower(label), upper(code)) INCLUDE (id) WHERE live
+(1 row)
+
+SELECT indexname FROM pg_indexes WHERE tablename='catalog_items' AND schemaname LIKE 'pg_temp%' ORDER BY indexname;
+        indexname        
+-------------------------
+ catalog_items_upper_idx
+ folded
+(2 rows)
+
+SELECT indkey,indisunique,indnkeyatts,indnatts,pg_get_expr(indexprs,indrelid),pg_get_expr(indpred,indrelid)
+  FROM pg_index WHERE indrelid='pg_temp.catalog_items'::regclass ORDER BY indisunique;
+ indkey  | indisunique | indnkeyatts | indnatts |        pg_get_expr        | pg_get_expr 
+---------+-------------+-------------+----------+---------------------------+-------------
+ 0       | f           |           1 |        1 | upper(code)               | 
+ 2 0 0 1 | t           |           3 |        4 | lower(label), upper(code) | live
+(2 rows)
+
+SELECT attnum,attname FROM pg_attribute WHERE attrelid='folded'::regclass AND attnum>0 ORDER BY attnum;
+ attnum | attname  
+--------+----------
+      1 | category
+      2 | lower
+      3 | upper
+      4 | id
+(4 rows)
+
+INSERT INTO catalog_items VALUES (4,1.00,'TEA','S',true) ON CONFLICT (upper(code),category,lower(label)) WHERE live
+  DO UPDATE SET id=excluded.id RETURNING *;
+ id | category | label | code | live 
+----+----------+-------+------+------
+  4 |      1.0 | Tea   | s    | t
+(1 row)
+
+INSERT INTO catalog_items VALUES (5,1.00,'tea','S',true) ON CONFLICT (category,lower(label),upper(code)) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO catalog_items VALUES (6,1,'TEA','S',false),(7,1,NULL,'S',true),(8,1,NULL,'S',true) ON CONFLICT DO NOTHING;
+SELECT * FROM catalog_items ORDER BY id;
+ id | category | label | code | live 
+----+----------+-------+------+------
+  2 |        1 | tea   | S    | f
+  3 |        2 | Tea   | S    | t
+  4 |      1.0 | Tea   | s    | t
+  6 |        1 | TEA   | S    | f
+  7 |        1 |       | S    | t
+  8 |        1 |       | S    | t
+(6 rows)
+
+BEGIN;
+SAVEPOINT keep_index;
+DROP INDEX pg_temp.folded;
+SELECT pg_table_is_visible('public.folded'::regclass);
+ pg_table_is_visible 
+---------------------
+ t
+(1 row)
+
+UPDATE catalog_items SET live=true WHERE id=2 RETURNING *;
+ id | category | label | code | live 
+----+----------+-------+------+------
+  2 |        1 | tea   | S    | t
+(1 row)
+
+ROLLBACK TO keep_index;
+INSERT INTO catalog_items VALUES (9,1,'TEA','s',true) ON CONFLICT DO NOTHING RETURNING *;
+ id | category | label | code | live 
+----+----------+-------+------+------
+(0 rows)
+
+COMMIT;
+SELECT * FROM public.catalog_items;
+ id |   label   
+----+-----------
+ 10 | permanent
+(1 row)
+
+DISCARD TEMP;
+SELECT * FROM catalog_items;
+ id |   label   
+----+-----------
+ 10 | permanent
+(1 row)
+
+SELECT pg_table_is_visible('folded'::regclass);
+ pg_table_is_visible 
+---------------------
+ t
+(1 row)
+
+DROP TABLE catalog_items;
+BEGIN;
+CREATE TEMP TABLE pending (name text, n int) ON COMMIT DELETE ROWS;
+CREATE UNIQUE INDEX label_key ON pending (lower(name)) NULLS NOT DISTINCT;
+INSERT INTO pending VALUES ('note',1),('NOTE',2),(NULL,3),(NULL,4) ON CONFLICT DO NOTHING;
+SELECT * FROM pending ORDER BY n;
+ name | n 
+------+---
+ note | 1
+      | 3
+(2 rows)
+
+CREATE TEMP TABLE transient (val text) ON COMMIT DROP;
+CREATE INDEX transient_key ON transient (upper(val));
+COMMIT;
+SELECT count(*) FROM pending;
+ count 
+-------
+     0
+(1 row)
+
+SELECT relname FROM pg_class WHERE relname IN ('label_key','transient_key') ORDER BY relname;
+  relname  
+-----------
+ label_key
+(1 row)
+
+BEGIN;
+INSERT INTO pending VALUES ('NOTE',5),(NULL,6);
+INSERT INTO pending VALUES ('note',7),(NULL,8) ON CONFLICT (lower(name))
+  DO UPDATE SET n=excluded.n RETURNING *;
+ name | n 
+------+---
+ NOTE | 7
+      | 8
+(2 rows)
+
+SELECT * FROM pending ORDER BY n;
+ name | n 
+------+---
+ NOTE | 7
+      | 8
+(2 rows)
+
+ROLLBACK;
+DROP TABLE pending;
+BEGIN;
+CREATE ROLE temp_reader;
+CREATE TEMP TABLE draft (title text);
+CREATE UNIQUE INDEX draft_key ON draft(lower(title));
+SET ROLE temp_reader;
+SAVEPOINT before_change;
+CREATE INDEX another ON draft(upper(title));
+ERROR:  42501: must be owner of table draft
+ROLLBACK TO before_change;
+DROP INDEX pg_temp.draft_key;
+ERROR:  42501: must be owner of index draft_key
+ROLLBACK TO before_change;
+RESET ROLE;
+SELECT pg_get_indexdef('draft_key'::regclass,1,true);
+ pg_get_indexdef 
+-----------------
+ lower(title)
+(1 row)
+
+ROLLBACK;

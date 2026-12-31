@@ -1059,8 +1059,8 @@ impl Work<'_> {
             return Err(is_catalog(SCHEMA_NAME));
         }
         let (old, entries) = if let Some(table) = self.known.temporary.find(&create.table) {
-            if !matches!(create.key, IndexKey::Direct | IndexKey::Filter(_)) {
-                return Err(Error::unsupported("computed temporary indexes"));
+            if !matches!(create.key, IndexKey::Direct | IndexKey::Filter(_) | IndexKey::Expression(..)) {
+                return Err(Error::unsupported("this index on a temporary table"));
             }
             (table, Vec::new())
         } else {
@@ -1158,7 +1158,7 @@ impl Work<'_> {
         let is_open = self.context.settings.borrow().is_open();
         for (own, resolved) in self.once(&drop.names) {
             let name = resolved.as_str();
-            if self.known.temporary.drop_index(own)? {
+            if self.drop_temp_index(own)? {
                 continue;
             }
             let found = self.for_change(name, Mode::Change)?;
