@@ -371,10 +371,10 @@ pub fn is_catalog(name: &str) -> Error {
 
 impl Table {
     pub(super) fn keeps_keys(&self, old: &[Value], new: &[Value]) -> bool {
-        self.indexes
-            .iter()
-            .filter(|index| index.unique)
-            .all(|index| index.columns.iter().all(|&at| self.columns[at].kind.compare(&old[at], &new[at]) == 1))
+        self.indexes.iter().filter(|index| index.unique).all(|index| {
+            index.includes(old) == index.includes(new)
+                && index.columns.iter().all(|&at| self.columns[at].kind.compare(&old[at], &new[at]) == 1)
+        })
     }
 }
 
@@ -384,10 +384,13 @@ fn null_key(index: &Index, row: &[Value]) -> bool {
 
 /// The rows of a unique index that have the key of this row, other than the row itself
 fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: Option<u64>) -> Option<(u64, Row)> {
+    if !index.includes(row) {
+        return None;
+    }
     let key = table.parts_of(index, row);
     if null_key(index, row) {
         return db.scan(xid, table.number)?.into_iter().find(|(id, other)| {
-            if Some(*id) == own {
+            if Some(*id) == own || !index.includes(other) {
                 return false;
             }
             let candidate = table.parts_of(index, other);
@@ -401,7 +404,12 @@ fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: O
 
 /// A row with the keys of these indexes and no other. A NULL is never in the way.
 fn only_keys(indexes: &[&Index], row: &[Value]) -> Row {
-    let is_key = |column| indexes.iter().any(|index| index.columns.contains(&column));
+    let is_key = |column| {
+        indexes.iter().any(|index| {
+            index.columns.contains(&column)
+                || matches!(&index.key,ast::IndexKey::Filter(tests) if tests.iter().any(|(at,_)|*at==column))
+        })
+    };
     (0..row.len()).map(|column| if is_key(column) { copy_value(&row[column]) } else { Value::Null }).collect()
 }
 
@@ -1113,9 +1121,14 @@ impl<'a> Work<'a> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(table.column(&name.text).ok_or_else(none)?);
         }
+        let tests = table.index_tests(&conflict.predicate)?;
         let same = |index: &&Index| {
             index.unique
                 && !index.exclusion
+                && match &index.key {
+                    ast::IndexKey::Filter(required) => required.iter().all(|test| tests.contains(test)),
+                    _ => true,
+                }
                 && index.columns.iter().all(|column| columns.contains(column))
                 && columns.iter().all(|column| index.columns.contains(column))
         };
@@ -1565,13 +1578,16 @@ impl<'a> Work<'a> {
         row: &[Value],
         own: Option<u64>,
     ) -> Result<Option<(u64, Row)>, Error> {
+        if !index.includes(row) {
+            return Ok(None);
+        }
         let key = table.parts_of(index, row);
         if !index.nulls_equal && key.iter().any(is_null) {
             return Ok(None);
         }
         for (id, other) in self.known.temporary.borrowed(&table.name) {
             self.limits.check()?;
-            if Some(id) != own && compare_rows(&table.parts_of(index, other), &key) == 1 {
+            if Some(id) != own && index.includes(other) && compare_rows(&table.parts_of(index, other), &key) == 1 {
                 return Ok(Some((id, copy_row(other))));
             }
         }
@@ -1680,7 +1696,8 @@ impl<'a> Work<'a> {
     ) -> Result<Option<(u64, Row)>, Error> {
         let xid = self.transaction.xid;
         self.turn.rest_on_all();
-        let all: Vec<&Index> = table.indexes.iter().filter(|index| conflict.is_about(index)).collect();
+        let all: Vec<&Index> =
+            table.indexes.iter().filter(|index| conflict.is_about(index) && index.includes(row)).collect();
         let db = self.turn.db();
         if !is_refused && all.iter().all(|index| holder(db, xid, table, index, row, None).is_none()) {
             return Ok(None);
@@ -2135,7 +2152,7 @@ impl<'a> Work<'a> {
         let is_new = |index: &&Index| {
             old.is_none_or(|(_, old)| {
                 let key = |row: &Row| table.parts_of(index, row);
-                compare_rows(&key(old), &key(row)) != 1
+                !index.includes(old) || compare_rows(&key(old), &key(row)) != 1
             })
         };
         let own = old.map(|(id, _)| id);
@@ -2176,7 +2193,7 @@ impl<'a> Work<'a> {
     fn refused_by<'t>(&mut self, table: &'t Table, row: &Row, own: Option<u64>, before: u64) -> Option<&'t Index> {
         let xid = self.transaction.xid;
         self.turn.db().undo_to(xid, before);
-        table.indexes.iter().filter(|index| index.unique).find(|index| {
+        table.indexes.iter().filter(|index| index.unique && index.includes(row)).find(|index| {
             match self.try_keys(table, index, &only_keys(&[index], row)) {
                 (Outcome::Duplicate, now) => now.is_some_and(|(id, _)| Some(id) != own),
                 (Outcome::Blocked(holds), _) if holds == xid => {

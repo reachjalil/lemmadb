@@ -597,6 +597,35 @@ impl Display for Counting {
     }
 }
 
+pub(super) fn index_predicate(tests: &[(Name, IndexTest)], catalog: bool) -> String {
+    let mut terms = Vec::new();
+    for (name, test) in tests {
+        let term = match test {
+            IndexTest::Integer(op, n) => {
+                let bound = if catalog && i32::try_from(*n).is_err() {
+                    format!("'{n}'::bigint")
+                } else if catalog && *n < 0 {
+                    format!("'{n}'::integer")
+                } else {
+                    n.to_string()
+                };
+                format!("{name} {} {bound}", op.written().0)
+            }
+            IndexTest::Text(op, value) => {
+                format!("{name} {} {}{}", op.written().0, literal(value), when(catalog, "::text"))
+            }
+            IndexTest::Null(not) => format!("{name} IS {}NULL", when(*not, "NOT ")),
+            IndexTest::Flag(yes) => format!("{}{name}", when(!yes, "NOT ")),
+            IndexTest::Is(yes, not) => {
+                format!("{name} IS {}{}", when(*not, "NOT "), if *yes { "TRUE" } else { "FALSE" })
+            }
+        };
+        terms.push(if catalog && !matches!(test, IndexTest::Flag(true)) { format!("({term})") } else { term });
+    }
+    let all = terms.join(" AND ");
+    if catalog && terms.len() > 1 { format!("({all})") } else { all }
+}
+
 impl Display for CreateIndex {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         write!(out, "CREATE {}INDEX ", when(self.unique, "UNIQUE "))?;
@@ -607,7 +636,7 @@ impl Display for CreateIndex {
         let keys = self.columns.iter().map(|name| format!("{name}{direction}")).collect::<Vec<_>>();
         write!(out, "ON {}", self.table)?;
         match &self.key {
-            IndexKey::Direct => write!(out, " ({})", list(&keys))?,
+            IndexKey::Direct | IndexKey::Filter(_) => write!(out, " ({})", list(&keys))?,
             IndexKey::Lower => write!(out, " (lower({}))", self.columns[0])?,
             IndexKey::Hash => write!(out, " USING hash ({})", self.columns[0])?,
             IndexKey::Partial(column, op, n) => {
@@ -619,6 +648,9 @@ impl Display for CreateIndex {
         }
         if self.nulls_equal {
             out.write_str(" NULLS NOT DISTINCT")?;
+        }
+        if let IndexKey::Filter(tests) = &self.key {
+            write!(out, " WHERE {}", index_predicate(tests, false))?;
         }
         Ok(())
     }
@@ -644,6 +676,9 @@ impl Display for Insert {
         }
         if let Some(conflict) = &self.conflict {
             write!(out, " ON CONFLICT{}{}", clause("ON CONSTRAINT", &conflict.constraint), tuple(&conflict.columns))?;
+            if !conflict.predicate.is_empty() {
+                write!(out, " WHERE {}", index_predicate(&conflict.predicate, false))?;
+            }
             match &conflict.update {
                 None => out.write_str(" DO NOTHING")?,
                 Some((set, filter)) => write!(out, " DO UPDATE SET {}{}", list(set), clause("WHERE", filter))?,

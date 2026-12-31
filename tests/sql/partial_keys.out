@@ -1,0 +1,51 @@
+CREATE TABLE ledger(id int, amount numeric, live bool, removed int);
+CREATE UNIQUE INDEX charges ON ledger(amount) WHERE live IS TRUE;
+INSERT INTO ledger VALUES(1,1.0,true,NULL),(2,1,false,1),(3,1,NULL,1);
+INSERT INTO ledger VALUES(4,1.00,true,NULL);
+ERROR:  23505: duplicate key value violates unique constraint "charges"
+DETAIL:  Key (amount)=(1.00) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  ledger
+CONSTRAINT NAME:  charges
+INSERT INTO ledger VALUES(5,1,true,0) ON CONFLICT(amount) WHERE live IS TRUE DO NOTHING;
+INSERT INTO ledger VALUES(6,NULL,true,0),(7,NULL,true,0);
+SELECT * FROM ledger ORDER BY id;
+ id | amount | live | removed 
+----+--------+------+---------
+  1 |    1.0 | t    |        
+  2 |      1 | f    |       1
+  3 |      1 |      |       1
+  6 |        | t    |       0
+  7 |        | t    |       0
+(5 rows)
+
+DROP INDEX charges;
+CREATE UNIQUE INDEX ids ON ledger(id) WHERE removed IS NULL;
+INSERT INTO ledger VALUES(1,3,NULL,1);
+INSERT INTO ledger VALUES(1,3,NULL,NULL);
+ERROR:  23505: duplicate key value violates unique constraint "ids"
+DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  ledger
+CONSTRAINT NAME:  ids
+UPDATE ledger SET removed=NULL WHERE amount=3;
+ERROR:  23505: duplicate key value violates unique constraint "ids"
+DETAIL:  Key (id)=(1) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  ledger
+CONSTRAINT NAME:  ids
+ALTER TABLE ledger RENAME COLUMN removed TO deleted;
+SELECT indexdef FROM pg_indexes WHERE tablename='ledger';
+                                     indexdef                                      
+-----------------------------------------------------------------------------------
+ CREATE UNIQUE INDEX ids ON public.ledger USING btree (id) WHERE (deleted IS NULL)
+(1 row)
+
+ALTER TABLE ledger DROP COLUMN deleted;
+SELECT count(*) FROM pg_indexes WHERE tablename='ledger';
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE ledger;

@@ -1,0 +1,72 @@
+CREATE TABLE inbox(id int PRIMARY KEY, tenant int, address text, active bool, removed int);
+INSERT INTO inbox VALUES(1,1,'a',true,NULL),(2,1,'a',false,NULL),(3,1,'a',true,3);
+CREATE UNIQUE INDEX live_mail ON inbox(tenant,address) WHERE active AND removed IS NULL;
+CREATE INDEX hidden_mail ON inbox(address) WHERE NOT active;
+CREATE INDEX removed_mail ON inbox(address) WHERE removed IS NOT NULL;
+CREATE INDEX by_label ON inbox(id) WHERE address = 'a';
+SELECT indexname,indexdef FROM pg_indexes WHERE tablename='inbox' ORDER BY indexname;
+  indexname   |                                                     indexdef                                                     
+--------------+------------------------------------------------------------------------------------------------------------------
+ by_label     | CREATE INDEX by_label ON public.inbox USING btree (id) WHERE (address = 'a'::text)
+ hidden_mail  | CREATE INDEX hidden_mail ON public.inbox USING btree (address) WHERE (NOT active)
+ inbox_pkey   | CREATE UNIQUE INDEX inbox_pkey ON public.inbox USING btree (id)
+ live_mail    | CREATE UNIQUE INDEX live_mail ON public.inbox USING btree (tenant, address) WHERE (active AND (removed IS NULL))
+ removed_mail | CREATE INDEX removed_mail ON public.inbox USING btree (address) WHERE (removed IS NOT NULL)
+(5 rows)
+
+INSERT INTO inbox VALUES(4,1,'a',true,NULL);
+ERROR:  23505: duplicate key value violates unique constraint "live_mail"
+DETAIL:  Key (tenant, address)=(1, a) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  inbox
+CONSTRAINT NAME:  live_mail
+INSERT INTO inbox VALUES(4,1,'a',NULL,NULL);
+UPDATE inbox SET active=true WHERE id=2;
+ERROR:  23505: duplicate key value violates unique constraint "live_mail"
+DETAIL:  Key (tenant, address)=(1, a) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  inbox
+CONSTRAINT NAME:  live_mail
+UPDATE inbox SET removed=NULL WHERE id=3;
+ERROR:  23505: duplicate key value violates unique constraint "live_mail"
+DETAIL:  Key (tenant, address)=(1, a) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  inbox
+CONSTRAINT NAME:  live_mail
+SELECT id FROM inbox WHERE tenant=1 AND address='a' AND active AND removed IS NULL;
+ id 
+----
+  1
+(1 row)
+
+INSERT INTO inbox VALUES(5,1,'a',true,NULL) ON CONFLICT(tenant,address) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO inbox VALUES(5,1,'a',true,NULL) ON CONFLICT(tenant,address) WHERE active AND removed IS NULL DO UPDATE SET removed=7;
+INSERT INTO inbox VALUES(5,1,'a',true,NULL) ON CONFLICT DO NOTHING;
+BEGIN;
+UPDATE inbox SET active=false WHERE id=5;
+UPDATE inbox SET active=true WHERE id=2;
+SELECT id FROM inbox WHERE tenant=1 AND address='a' AND active AND removed IS NULL;
+ id 
+----
+  2
+(1 row)
+
+ROLLBACK;
+SELECT * FROM inbox ORDER BY id;
+ id | tenant | address | active | removed 
+----+--------+---------+--------+---------
+  1 |      1 | a       | t      |       7
+  2 |      1 | a       | f      |        
+  3 |      1 | a       | t      |       3
+  4 |      1 | a       |        |        
+  5 |      1 | a       | t      |        
+(5 rows)
+
+CREATE UNIQUE INDEX all_mail ON inbox(address) WHERE tenant > 0;
+ERROR:  23505: could not create unique index "all_mail"
+DETAIL:  Key (address)=(a) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  inbox
+CONSTRAINT NAME:  all_mail
+DROP TABLE inbox;

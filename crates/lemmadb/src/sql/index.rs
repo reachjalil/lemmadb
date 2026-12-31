@@ -1,7 +1,7 @@
 //! Computed keys follow the visible columns of a stored row. The engine maintains
 //! the corresponding trees in the same transaction as the row.
 
-use super::ast::{Binary, IndexKey};
+use super::ast::{Binary, IndexKey, IndexTest, Name};
 use super::catalog::{Index, Table};
 use super::eval::{Exp, Op};
 use super::run::{Row, Work};
@@ -19,7 +19,62 @@ fn bucket(value: &Value) -> Value {
     Value::Int(i64::from(code))
 }
 
+impl IndexTest {
+    fn accepts(&self, kind: Type) -> bool {
+        match self {
+            Self::Null(_) => true,
+            Self::Flag(_) | Self::Is(..) => kind == Type::Bool,
+            Self::Text(..) => kind == Type::Text,
+            Self::Integer(..) => matches!(kind, Type::Int2 | Type::Int4 | Type::Int8),
+        }
+    }
+
+    fn matches(&self, value: &Value) -> bool {
+        match self {
+            Self::Null(not) => super::eval::is_null(value) != *not,
+            Self::Flag(want) => matches!(value,Value::Flag(v) if v==want),
+            Self::Is(want, not) => matches!(value,Value::Flag(v) if v==want) != *not,
+            Self::Integer(op, n) => {
+                matches!(value, Value::Int(_)) && super::eval::holds(*op, compare(value, &Value::Int(*n)))
+            }
+            Self::Text(op, s) => {
+                matches!(value, Value::Text(_))
+                    && super::eval::holds(*op, compare(value, &Value::Text(s.as_bytes().to_vec())))
+            }
+        }
+    }
+
+    fn required(&self, at: usize) -> Exp {
+        let col = Exp::Column(at);
+        let (exp, not) = match self {
+            Self::Null(not) => (Exp::Call(Op::IsNull, vec![col]), *not),
+            Self::Flag(want) => (col, !*want),
+            Self::Is(want, not) => (Exp::Call(Op::Is(*want), vec![col]), *not),
+            Self::Integer(op, n) => (Exp::Call(Op::Compare(*op), vec![col, Exp::value(Value::Int(*n))]), false),
+            Self::Text(op, s) => {
+                (Exp::Call(Op::Compare(*op), vec![col, Exp::value(Value::Text(s.as_bytes().to_vec()))]), false)
+            }
+        };
+        if not { Exp::Call(Op::Not, vec![exp]) } else { exp }
+    }
+}
+
 impl Table {
+    pub(super) fn index_tests(&self, tests: &[(Name, IndexTest)]) -> Result<Vec<(usize, IndexTest)>, Error> {
+        tests
+            .iter()
+            .map(|(name, t)| {
+                let at = self.column(&name.text).ok_or_else(|| {
+                    Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at)
+                })?;
+                if !t.accepts(self.columns[at].kind) {
+                    return Err(Error::unsupported("this type in an index predicate"));
+                }
+                Ok((at, t.clone()))
+            })
+            .collect()
+    }
+
     /// A decimal key keeps the comparison bytes of its columns together in one hidden column.
     pub(super) fn decimal_index(&self, index: &Index) -> bool {
         index.key == IndexKey::Direct && index.columns.iter().any(|&at| self.columns[at].kind.each() == NUMERIC)
@@ -47,6 +102,7 @@ impl Table {
             let text = self.columns[at].kind == Type::Text;
             let ok = match index.key {
                 IndexKey::Lower => text,
+                IndexKey::Filter(ref tests) => tests.iter().all(|(at, t)| t.accepts(self.columns[*at].kind)),
                 IndexKey::Partial(test, ..) => integer(test) && (integer(at) || text),
                 IndexKey::Hash => text || integer(at),
                 IndexKey::Direct => self.decimal_index(index),
@@ -64,7 +120,11 @@ impl Table {
 
     /// A foreign key supplies comparison values in index order, even if its columns have another scale.
     pub(super) fn tree_key(&self, index: &Index, parts: Row) -> Row {
-        if self.decimal_index(index) { vec![index.decimal_key(&parts)] } else { parts }
+        if self.decimal_index(index) || matches!(index.key, IndexKey::Filter(_)) {
+            vec![index.encoded_key(&parts)]
+        } else {
+            parts
+        }
     }
 
     pub(super) fn stored(&self, row: &[Value]) -> Row {
@@ -89,8 +149,10 @@ impl Table {
                         Value::Null
                     }
                 }
+                IndexKey::Filter(_) if !index.includes(row) => Value::Null,
+                IndexKey::Filter(_) => index.encoded_key(&self.parts_of(index, row)),
                 IndexKey::Hash => bucket(value),
-                IndexKey::Direct => index.decimal_key(&self.parts_of(index, row)),
+                IndexKey::Direct => index.encoded_key(&self.parts_of(index, row)),
             };
             row.push(key);
         }
@@ -105,7 +167,14 @@ impl Table {
 }
 
 impl Index {
-    fn decimal_key(&self, parts: &[Value]) -> Value {
+    pub(super) fn includes(&self, row: &[Value]) -> bool {
+        match &self.key {
+            IndexKey::Filter(tests) => tests.iter().all(|(at, t)| t.matches(&row[*at])),
+            _ => true,
+        }
+    }
+
+    fn encoded_key(&self, parts: &[Value]) -> Value {
         // A SQL NULL exempts the row from uniqueness. A NULL inside an array is part of the value.
         if self.unique && !self.nulls_equal && parts.iter().any(super::eval::is_null) {
             return Value::Null;
@@ -119,7 +188,12 @@ impl Index {
 
     /// An equality lookup. A partial key is safe only if this query also requires its predicate.
     pub(super) fn lookup(&self, table: &Table, exps: &[Exp], work: &Work) -> Option<Value> {
-        if self.key == IndexKey::Direct {
+        if let IndexKey::Filter(tests) = &self.key
+            && !tests.iter().all(|(at, t)| exps.contains(&t.required(*at)))
+        {
+            return None;
+        }
+        if matches!(self.key, IndexKey::Direct | IndexKey::Filter(_)) {
             // The binder already removed the scale from both sides of each comparison.
             let part = |&at: &usize| {
                 let kind = table.columns[at].kind;

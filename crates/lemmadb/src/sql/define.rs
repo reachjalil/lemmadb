@@ -81,6 +81,9 @@ pub(super) fn joined(table: &Table, columns: &[usize]) -> String {
 fn twice<'r>(table: &Table, rows: &'r [Row], index: &Index) -> Option<&'r Row> {
     let mut seen = std::collections::HashMap::new();
     for row in rows {
+        if !index.includes(row) {
+            continue;
+        }
         if !index.nulls_equal && index.columns.iter().any(|at| is_null(&row[*at])) {
             continue;
         }
@@ -342,6 +345,16 @@ impl Draft {
         self.fills.remove(at);
         self.table.checks.retain_mut(|check| !uses(&mut check.expr, &name));
         self.table.indexes.retain_mut(|index| {
+            if let IndexKey::Filter(tests) = &mut index.key {
+                for (test, _) in tests {
+                    if *test == at {
+                        return false;
+                    }
+                    if *test > at {
+                        *test -= 1;
+                    }
+                }
+            }
             if let IndexKey::Partial(test, ..) = &mut index.key {
                 if *test == at {
                     return false;
@@ -976,7 +989,7 @@ impl Work<'_> {
             return Err(is_catalog(SCHEMA_NAME));
         }
         let (old, entries) = if let Some(table) = self.known.temporary.find(&create.table) {
-            if create.key != IndexKey::Direct {
+            if !matches!(create.key, IndexKey::Direct | IndexKey::Filter(_)) {
                 return Err(Error::unsupported("computed temporary indexes"));
             }
             (table, Vec::new())
@@ -995,7 +1008,7 @@ impl Work<'_> {
             let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text)).at(name.at);
             columns.push(old.column(&name.text).ok_or_else(none)?);
         }
-        let decimals = create.key == IndexKey::Direct;
+        let decimals = matches!(create.key, IndexKey::Direct | IndexKey::Filter(_));
         check_scales(&old, &columns, decimals, Some(create.columns[0].at))?;
         let name = match &create.name {
             Some(name) if !self.is_taken(&old, &name.text) => name.text.clone(),
@@ -1013,6 +1026,7 @@ impl Work<'_> {
             IndexKey::Direct => IndexKey::Direct,
             IndexKey::Lower => IndexKey::Lower,
             IndexKey::Hash => IndexKey::Hash,
+            IndexKey::Filter(tests) => IndexKey::Filter(old.index_tests(tests)?),
             IndexKey::Partial(column, op, n) => {
                 let missing =
                     || Error::new("42703", format!("column \"{}\" does not exist", column.text)).at(column.at);

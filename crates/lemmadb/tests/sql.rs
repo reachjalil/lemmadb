@@ -3902,3 +3902,27 @@ fn role_grants_survive_restart_and_revoke_invalidates_prepared_reads() {
     let db = reopened(&db);
     assert!(error(&mut db.connect(), "SET ROLE reader").starts_with("22023"));
 }
+
+#[test]
+fn a_filtered_unique_index_survives_recovery_and_stays_out_of_unfiltered_reads() {
+    let db = fresh();
+    let mut c = db.connect();
+    run(
+        &mut c,
+        "CREATE TABLE mail(id int PRIMARY KEY, addr text, archived int);
+        CREATE UNIQUE INDEX live ON mail(addr) WHERE archived IS NULL;
+        INSERT INTO mail VALUES(1,'a',NULL),(2,'a',1);",
+    );
+    run(&mut c, "VACUUM");
+    let next = Database::on(Memory(db.log_bytes().unwrap())).unwrap();
+    let mut c = next.connect();
+    let q = "SELECT id FROM mail WHERE addr='a' AND archived IS NULL";
+    assert!(rows(&mut c, &format!("EXPLAIN {q}")).contains("Index Scan using live"));
+    assert_eq!(rows(&mut c, q), "1");
+    assert_eq!(rows(&mut c, "SELECT count(*) FROM mail WHERE addr='a'"), "2");
+    assert!(error(&mut c, "UPDATE mail SET archived=NULL WHERE id=2").starts_with("23505 "));
+    run(&mut c, "BEGIN; UPDATE mail SET archived=2 WHERE id=1; UPDATE mail SET archived=NULL WHERE id=2");
+    assert_eq!(rows(&mut c, q), "2");
+    run(&mut c, "ROLLBACK");
+    assert_eq!(rows(&mut c, q), "1");
+}

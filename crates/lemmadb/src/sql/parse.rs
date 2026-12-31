@@ -1574,23 +1574,22 @@ impl Parser<'_> {
             self.without("nulls not distinct")?;
         }
         self.fill_factor()?;
-        let wrapped = self.is("where (");
-        if self.is("where")
-            && key == IndexKey::Direct
-            && let Some(&(sign, op, _)) = OPERATORS
-                .iter()
-                .find(|(sign, _, priority)| *priority == COMPARE && self.is_sign(2 + usize::from(wrapped), sign))
-        {
-            self.next += 1 + usize::from(wrapped);
-            let column = self.name()?;
-            self.expect(sign)?;
-            key = IndexKey::Partial(column, op, self.index_bound()?);
-            if wrapped {
-                self.expect(")")?;
-            }
+        if key == IndexKey::Direct && self.eat("where") {
+            let tests = self.index_tests()?;
+            key = match tests.as_slice() {
+                // Keep the original physical encoding for existing integer comparisons.
+                [(name, IndexTest::Integer(op, n))]
+                    if !unique && columns.len() == 1 && include.is_empty() && direction != Some(true) =>
+                {
+                    IndexKey::Partial(name.clone(), *op, *n)
+                }
+                _ => IndexKey::Filter(tests),
+            };
         }
         self.without("where")?;
-        if key != IndexKey::Direct && (unique || columns.len() != 1 || !include.is_empty() || direction == Some(true)) {
+        if matches!(key, IndexKey::Hash | IndexKey::Lower)
+            && (unique || columns.len() != 1 || !include.is_empty() || direction == Some(true))
+        {
             return self.refuse("additional options on a computed index");
         }
         Ok(CreateIndex {
@@ -1604,6 +1603,60 @@ impl Parser<'_> {
             include,
             descending: direction.unwrap_or_default(),
         })
+    }
+
+    fn index_tests(&mut self) -> Parsed<Vec<(Name, IndexTest)>> {
+        let mut tests = Vec::new();
+        loop {
+            if self.eat("(") {
+                tests.extend(self.nested(1, Self::index_tests)?);
+                self.expect(")")?;
+            } else {
+                let negated = self.eat("not");
+                let col = self.name()?;
+                let test = if negated {
+                    IndexTest::Flag(false)
+                } else if self.eat("is") {
+                    let not = self.eat("not");
+                    if self.eat("null") {
+                        IndexTest::Null(not)
+                    } else if self.eat("true") {
+                        IndexTest::Is(true, not)
+                    } else if self.eat("false") {
+                        IndexTest::Is(false, not)
+                    } else {
+                        return self.refuse("this IS predicate in an index");
+                    }
+                } else if let Some(&(sign, op, _)) =
+                    OPERATORS.iter().find(|(sign, _, p)| *p == COMPARE && self.is_sign(0, sign))
+                {
+                    self.expect(sign)?;
+                    if self.word(0).kind == Kind::Text
+                        && !(self.is_sign(1, "::") && matches!(self.word(2).text.as_ref(), "integer" | "bigint"))
+                    {
+                        let text = self.string_literal()?;
+                        if self.eat("::") {
+                            self.expect("text")?;
+                        }
+                        IndexTest::Text(op, text)
+                    } else if op == Binary::Equal && self.eat("true") {
+                        IndexTest::Flag(true)
+                    } else if op == Binary::Equal && self.eat("false") {
+                        IndexTest::Flag(false)
+                    } else {
+                        IndexTest::Integer(op, self.index_bound()?)
+                    }
+                } else {
+                    IndexTest::Flag(true)
+                };
+                tests.push((col, test));
+            }
+            self.without("or")?;
+            if !self.eat("and") {
+                break;
+            }
+        }
+        Ok(tests)
     }
 
     /// pg_dump quotes negative integers and constants outside the integer range.
@@ -2891,10 +2944,10 @@ impl Parser<'_> {
         let mut columns = if constraint.is_none() && self.is("(") { self.tuple(Self::key_column)? } else { Vec::new() };
         // PostgreSQL points at the list for a name in it that it doesn't know.
         columns.iter_mut().for_each(|name| name.at = list);
-        self.without("where")?;
+        let predicate = if !columns.is_empty() && self.eat("where") { self.index_tests()? } else { Vec::new() };
         self.expect("do")?;
         if self.eat("nothing") {
-            return Ok(Conflict { constraint, columns, update: None });
+            return Ok(Conflict { predicate, constraint, columns, update: None });
         }
         self.expect("update set")?;
         if columns.is_empty() && constraint.is_none() {
@@ -2902,7 +2955,7 @@ impl Parser<'_> {
             return stop(Error::new("42601", message).hint("For example, ON CONFLICT (column_name).").at(at));
         }
         let set = self.assignments()?;
-        Ok(Conflict { constraint, columns, update: Some((set, self.optional("where")?)) })
+        Ok(Conflict { predicate, constraint, columns, update: Some((set, self.optional("where")?)) })
     }
 
     /// A column in the list behind ON CONFLICT

@@ -1091,6 +1091,10 @@ impl Listed {
 
     fn index_filter(&self, part: &Part) -> Option<String> {
         match self.table.indexes[part.at].key {
+            IndexKey::Filter(ref tests) => Some(super::print::index_predicate(
+                &tests.iter().map(|(at, t)| (self.table.columns[*at].name.clone(), t.clone())).collect::<Vec<_>>(),
+                true,
+            )),
             IndexKey::Partial(at, op, n) => {
                 let bound = if i32::try_from(n).is_err() {
                     format!("'{n}'::bigint")

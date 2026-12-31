@@ -462,6 +462,12 @@ impl Table {
                         IndexKey::Direct => IndexKey::Direct,
                         IndexKey::Lower => IndexKey::Lower,
                         IndexKey::Hash => IndexKey::Hash,
+                        IndexKey::Filter(tests) => IndexKey::Filter(
+                            tests
+                                .into_iter()
+                                .map(|(col, t)| Ok((place(&col).ok_or_else(wrong)?, t)))
+                                .collect::<Result<Vec<_>, Error>>()?,
+                        ),
                         IndexKey::Partial(column, op, n) => IndexKey::Partial(place(&column).ok_or_else(wrong)?, op, n),
                     };
                     (made.columns, made.unique, made.descending, count, key, made.nulls_equal)
@@ -580,6 +586,9 @@ impl Table {
                     IndexKey::Direct => IndexKey::Direct,
                     IndexKey::Lower => IndexKey::Lower,
                     IndexKey::Hash => IndexKey::Hash,
+                    IndexKey::Filter(ref tests) => IndexKey::Filter(
+                        tests.iter().map(|(at, t)| (self.columns[*at].name.clone(), t.clone())).collect(),
+                    ),
                     IndexKey::Partial(at, op, n) => IndexKey::Partial(self.columns[at].name.clone(), op, n),
                 };
                 let index = CreateIndex {

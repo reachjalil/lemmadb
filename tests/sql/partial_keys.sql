@@ -1,0 +1,17 @@
+CREATE TABLE ledger(id int, amount numeric, live bool, removed int);
+CREATE UNIQUE INDEX charges ON ledger(amount) WHERE live IS TRUE;
+INSERT INTO ledger VALUES(1,1.0,true,NULL),(2,1,false,1),(3,1,NULL,1);
+INSERT INTO ledger VALUES(4,1.00,true,NULL);
+INSERT INTO ledger VALUES(5,1,true,0) ON CONFLICT(amount) WHERE live IS TRUE DO NOTHING;
+INSERT INTO ledger VALUES(6,NULL,true,0),(7,NULL,true,0);
+SELECT * FROM ledger ORDER BY id;
+DROP INDEX charges;
+CREATE UNIQUE INDEX ids ON ledger(id) WHERE removed IS NULL;
+INSERT INTO ledger VALUES(1,3,NULL,1);
+INSERT INTO ledger VALUES(1,3,NULL,NULL);
+UPDATE ledger SET removed=NULL WHERE amount=3;
+ALTER TABLE ledger RENAME COLUMN removed TO deleted;
+SELECT indexdef FROM pg_indexes WHERE tablename='ledger';
+ALTER TABLE ledger DROP COLUMN deleted;
+SELECT count(*) FROM pg_indexes WHERE tablename='ledger';
+DROP TABLE ledger;

@@ -502,7 +502,7 @@ pub struct Check {
     pub not_valid: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum IndexKey<C> {
     #[default]
     Direct,
@@ -510,6 +510,16 @@ pub enum IndexKey<C> {
     Hash,
     /// A comparison between an integer column and a constant.
     Partial(C, Binary, i64),
+    Filter(Vec<(C, IndexTest)>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndexTest {
+    Integer(Binary, i64),
+    Text(Binary, String),
+    Null(bool),
+    Flag(bool),
+    Is(bool, bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -599,6 +609,7 @@ pub enum Rows {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict {
+    pub predicate: Vec<(Name, IndexTest)>,
     pub constraint: Option<Name>,
     /// Any unique index if none is named, which only DO NOTHING may leave out
     pub columns: Vec<Name>,

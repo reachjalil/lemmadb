@@ -587,7 +587,7 @@ fn what_is_missing_is_refused_by_its_name() {
         ("CREATE TABLE t (a time(3) with time zone)", 26, "a time with a time zone"),
         ("SELECT 'plus'::regoper", 15, "the type regoper"),
         ("CREATE INDEX i ON t (upper(a))", 21, "an index on an expression"),
-        ("CREATE INDEX i ON t (a) WHERE a IS NULL", 24, "WHERE"),
+        ("CREATE INDEX i ON t (a) WHERE a IS NULL OR b", 40, "OR"),
         ("SELECT * FROM other.t", 14, "a schema other than public"),
         ("SELECT count(a.b.*)", 17, "a row as a value"),
     ];
@@ -1100,9 +1100,14 @@ impl Random {
         let conflict = self.maybe(|random| {
             let update = random.maybe(|random| (random.some(1, Random::assign), random.maybe(|random| random.expr(2))));
             if random.flag() {
-                Conflict { constraint: Some(random.name()), columns: vec![], update }
+                Conflict { predicate: vec![], constraint: Some(random.name()), columns: vec![], update }
             } else {
-                Conflict { constraint: None, columns: random.some(usize::from(update.is_some()), Random::name), update }
+                Conflict {
+                    predicate: vec![],
+                    constraint: None,
+                    columns: random.some(usize::from(update.is_some()), Random::name),
+                    update,
+                }
             }
         });
         Insert {
