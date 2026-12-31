@@ -49,13 +49,13 @@ fn main() -> u8
 | [postgres](results/postgres.json) | Does the engine answer as PostgreSQL does, with several transactions at once and after crashes? | 20,515 answers, 5,196 after a crash, 1,255 through an index after a crash, 783 blocked or refused | [passed at `f9dc615`, 2026-12-29](https://github.com/reachjalil/lemmadb/actions/runs/52515679176) |
 | [postgres-operators](results/postgres-operators.json) | Do WHERE, ORDER BY, LIMIT, joins and aggregates give PostgreSQL's rows? | 3,000 queries, 67,472 rows | [passed at `f9dc615`, 2026-12-29](https://github.com/reachjalil/lemmadb/actions/runs/52515679176) |
 | [postgres-locks](results/postgres-locks.json) | Do the same table locks conflict as in PostgreSQL? | 64 pairs of modes | [passed at `f9dc615`, 2026-12-29](https://github.com/reachjalil/lemmadb/actions/runs/52515679176) |
-| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 502 tests | [passed at `b13cf45`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52964403427) |
-| [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 17 tests | [passed at `b13cf45`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52964403427) |
-| [power-blocks](results/power-blocks.json) | Is all that a client was told still there after a power cut under ext4, XFS and Btrfs? | 21,701 disks, 380 flushes left out, 137 of them noticed | [passed at `b13cf45`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52964403427) |
-| [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 137 scripts | [passed at `b13cf45`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52964403427) |
-| [sql-random](results/sql-random.json) | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | 14,382 answers, 2,444 errors, 102 waits, 121 crashes | [passed at `b13cf45`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52964403427) |
-| [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 3,899 passed, 1 unsupported, 0 with another SQLSTATE, 19 with another output, 4 real differences | [counted at `b13cf45`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52964403427) |
-| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 59 tests | [passed at `b13cf45`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52964403427) |
+| [tests](results/tests.json) | Does the Rust around the engine pass its tests? | 505 tests | [passed at `32415d5`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52971238918) |
+| [crashes](results/crashes.json) | Does a program that is killed 250 times in each of two tests keep every commit that it acknowledged? | 17 tests | [passed at `32415d5`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52971238918) |
+| [power-blocks](results/power-blocks.json) | Is all that a client was told still there after a power cut under ext4, XFS and Btrfs? | 21,552 disks, 380 flushes left out, 137 of them noticed | [passed at `32415d5`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52971238918) |
+| [sql-scripts](results/sql-scripts.json) | Does psql show the same for each script of SQL, with LemmaDB and with PostgreSQL? | 148 scripts | [passed at `32415d5`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52971238918) |
+| [sql-random](results/sql-random.json) | Do random statements get PostgreSQL's answers, with crashes and with several sessions at once? | 14,382 answers, 2,444 errors, 102 waits, 121 crashes | [passed at `32415d5`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52971238918) |
+| [corpus](results/corpus.json) | How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11? | 3,919 statements, 3,899 passed, 1 unsupported, 0 with another SQLSTATE, 19 with another output, 4 real differences | [counted at `32415d5`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52971238918) |
+| [protocol](results/protocol.json) | Does PostgreSQL pass the tests of LemmaDB's protocol too? | 59 tests | [passed at `32415d5`, 2026-12-31](https://github.com/reachjalil/lemmadb/actions/runs/52971238918) |
 
 Each outcome is about the commit beside it. `python3 proofs/table.py --check` says which sources have changed
 since then. An outcome with a link comes from GitHub's machines, and leads to the run there. GitHub keeps what the check
@@ -291,7 +291,7 @@ engine/tools/setup-checker.sh && python3 proofs/record.py && python3 proofs/tabl
 ```
 
 The first part gets Rattle's proof checker and builds it, once. `record.py` runs every check above but the first three,
-`power-blocks` and `corpus`, and `table.py` writes this page from the results. All checks above took 90 minutes
+`power-blocks` and `corpus`, and `table.py` writes this page from the results. All checks above took 87 minutes
 in total. They need Rust, Python and the programs of PostgreSQL 19 in `PG_BIN`. AnTT's second kernel runs on Linux only, and
 `record.py` leaves `theorems-again` out elsewhere. The first three need x86-64 Linux with AVX2 and the Rattle compiler:
 [docs/run.md](../docs/run.md#check-the-code) has the commands. `corpus` fetches a script that isn't ours and runs it,

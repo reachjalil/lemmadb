@@ -2,25 +2,25 @@
   "check": "sql-random",
   "asks": "Do random statements get PostgreSQL's answers, with crashes and with several sessions at once?",
   "command": "python3 tests/random_sql.py --seed 1 --rounds 400 --seconds 3600",
-  "commit": "b13cf453cbfff4b616c4cf7bda561c64f4183ead",
-  "date": "2026-12-31T12:26:58Z",
-  "machine": "Intel(R) Xeon(R) 6973P-C, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "32415d5dfc37049f4c500b5036a47ca1d88bbffb",
+  "date": "2026-12-31T13:15:33Z",
+  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "postgresql": "19.0",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52964403427",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52971238918",
   "counts": {
     "answers": 14382,
     "errors": 2444,
     "waits": 102,
     "crashes": 121
   },
-  "seconds": 113.2,
+  "seconds": 121.4,
   "outcome": "passed",
   "reads": {
     "files": 91,
-    "sha256": "ba7596dbd6f29582929d889b54800abfefc2c4e3dc04f1709666afce127995b0"
+    "sha256": "a78267c77ddcbb0d4b29018b4aa3b7084cd831b49d35696d32e7bf7554e20af0"
   }
 }

@@ -2,15 +2,15 @@
   "check": "corpus",
   "asks": "How many of the SQL statements that the authors of rattleDB chose get the answer of PostgreSQL 17.11?",
   "command": "python3 tests/corpus.py --out /tmp/corpus.json",
-  "commit": "b13cf453cbfff4b616c4cf7bda561c64f4183ead",
-  "date": "2026-12-31T12:27:02Z",
-  "machine": "INTEL(R) XEON(R) PLATINUM 8573C, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "32415d5dfc37049f4c500b5036a47ca1d88bbffb",
+  "date": "2026-12-31T13:15:41Z",
+  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0",
     "postgresql": "19.0",
     "python": "3.14.4"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52964403427",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52971238918",
   "counts": {
     "statements": 3919,
     "passed": 3899,
@@ -19,7 +19,7 @@
     "with another output": 19,
     "real differences": 4
   },
-  "seconds": 98.1,
+  "seconds": 79.9,
   "outcome": "counted",
   "corpus": {
     "commit": "https://github.com/Dampish0/rattledb/tree/29d4534f16ab879559067fb2c8a058ff01ed16e8/tests/regress/sql",
@@ -679,6 +679,6 @@
   },
   "reads": {
     "files": 90,
-    "sha256": "f4ca17bc20fa63372ad31e89d31cb3ae6f1ad486baa4ebb81faabb32ed8173db"
+    "sha256": "ecae4ae7f440e4c36f4f6383d45678f22da4fb33c14048bfbc1cce6f018dcda0"
   }
 }
