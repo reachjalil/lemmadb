@@ -546,3 +546,28 @@ fn composite_dump_keeps_field_names_modifiers_and_schema() {
     assert_eq!(answer.text(0, 0).as_deref(), Some("7"));
     assert_eq!(answer.text(0, 1).as_deref(), Some("1.35"));
 }
+
+#[test]
+fn composite_column_dump_preserves_null_empty_and_escaped_members() {
+    let source = folder("composite-column-source");
+    let target = folder("composite-column-target");
+    let db = Database::open(&source).unwrap();
+    let mut me = db.connect();
+    me.run("CREATE SCHEMA parts; CREATE TYPE parts.entry AS (id int, note text, price numeric(5,2))").unwrap();
+    me.run("CREATE TABLE list (n integer PRIMARY KEY, product parts.entry)").unwrap();
+    me.run(r#"INSERT INTO list VALUES (1,(7,'a,b "c" \''d',1.235)),(2,(8,'',NULL)),(3,NULL),(4,(NULL,NULL,NULL))"#)
+        .unwrap();
+    me.run("VACUUM").unwrap();
+    let mut sql = Vec::new();
+    lemmadb::sql::dump(&source, &mut sql).unwrap();
+    let (_, errors, status) = run(&[target.to_str().unwrap()], sql);
+    assert_eq!(status, 0, "{errors}");
+    let db = Database::open(target).unwrap();
+    let mut other = db.connect();
+    let answer = &other.run("SELECT product,(product).note,(product).price FROM list ORDER BY n").unwrap()[0];
+    assert_eq!(answer.text(0, 1).as_deref(), Some(r#"a,b "c" \'d"#));
+    assert_eq!(answer.text(0, 2).as_deref(), Some("1.24"));
+    assert_eq!(answer.text(1, 1).as_deref(), Some(""));
+    assert_eq!(answer.text(2, 0), None);
+    assert_eq!(answer.text(3, 0).as_deref(), Some("(,,)"));
+}

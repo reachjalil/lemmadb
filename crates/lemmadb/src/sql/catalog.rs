@@ -497,9 +497,9 @@ impl Table {
         };
         for (_, row) in &rows[1..] {
             let (name, kind) = match text_at(row, 0) {
-                "enum-column" => {
+                tag @ ("enum-column" | "composite-column") => {
                     let (name, id) = super::enums::bound(row)?;
-                    (name, Type::Enum(id))
+                    (name, if tag == "enum-column" { Type::Enum(id) } else { Type::Composite(id) })
                 }
                 kind if super::domains::is_binding(kind) => {
                     let (name, domain) = super::domains::definition(row)?;
@@ -568,7 +568,9 @@ impl Table {
                 index.parent = (!parent.is_empty()).then(|| parent.to_owned());
                 continue;
             }
-            if text_at(row, 0) == "enum-column" || super::domains::is_binding(text_at(row, 0)) {
+            if matches!(text_at(row, 0), "enum-column" | "composite-column")
+                || super::domains::is_binding(text_at(row, 0))
+            {
                 continue;
             }
             if text_at(row, 0) == "partition-fk" {
@@ -833,7 +835,8 @@ impl Table {
         for (at, column) in self.columns.iter().enumerate() {
             if let Some(name) = &column.domain {
                 entries.push(match column.kind {
-                    Type::Enum(id) => super::enums::binding(&self.name, at, name, id),
+                    Type::Enum(id) => super::enums::binding("enum-column", &self.name, at, name, id),
+                    Type::Composite(id) => super::enums::binding("composite-column", &self.name, at, name, id),
                     kind => super::domains::binding(&self.name, at, name, kind),
                 });
             }

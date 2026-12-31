@@ -3251,7 +3251,10 @@ impl Parser<'_> {
         let mut field = None;
         while self.eat(".") {
             let name = self.take_name(Class::Reserved)?;
-            field = field.or(Some(name));
+            if field.is_some() {
+                return self.refuse("nested field assignments");
+            }
+            field = Some(name);
         }
         self.expect("=")?;
         Ok(Assign { column, path, field, value: self.value()? })

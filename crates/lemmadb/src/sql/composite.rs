@@ -8,7 +8,7 @@ use super::run::{Row, Work, failure, size_in_log};
 use super::schema::physical;
 use super::types::Type;
 use crate::{Answer, Error, Value};
-use lemmadb_core::lemma_core::Outcome;
+use lemmadb_core::lemma_core::{Db, Outcome};
 
 pub(super) struct Shape {
     pub name: Name,
@@ -35,6 +35,25 @@ impl Shape {
         Ok(())
     }
 
+    pub fn oids(&self) -> Value {
+        Value::Text(self.fields.iter().flat_map(|(_, field)| field.oid().to_be_bytes()).collect())
+    }
+
+    pub fn parse(&self, text: &str, style: super::types::Style) -> Result<Value, Error> {
+        let fields = literal(text, self.fields.len())?;
+        let mut args = vec![self.oids()];
+        for (value, (_, field)) in fields.into_iter().zip(&self.fields) {
+            args.push(match value {
+                Some(text) => {
+                    let value = field.parse_in(&text, style)?;
+                    Value::Text(field.send(&value).ok_or_else(|| misfit("invalid record field"))?)
+                }
+                None => Value::Null,
+            });
+        }
+        pack(&args)
+    }
+
     pub fn row(&self) -> Row {
         let key = key(&physical(&self.name));
         let sql = Statement::Composite(self.name.clone(), self.fields.clone()).to_string();
@@ -54,6 +73,44 @@ pub(super) fn definition(row: &[Value]) -> Result<Shape, Error> {
         }
     }
     Err(misfit("invalid composite type definition"))
+}
+
+/// Check both the catalog binding and every field before admitting a stored record.
+pub(super) fn check_columns(db: &Db, xid: u64, table: &Table) -> Result<(), Error> {
+    let mut columns = Vec::new();
+    for (at, column) in table.columns.iter().enumerate() {
+        let Type::Composite(id) = column.kind else { continue };
+        let row = db.get(xid, SCHEMA, id.into()).ok_or_else(|| misfit("missing composite type"))?;
+        let shape = definition(&row)?;
+        if column.domain.as_ref().map(physical) != Some(physical(&shape.name)) {
+            return Err(misfit("composite column refers to another type"));
+        }
+        columns.push((at, shape));
+    }
+    let bad = || misfit("invalid stored composite value");
+    for (_, row) in db.scan(xid, table.number).ok_or_else(|| misfit("missing composite table"))? {
+        for (at, shape) in &columns {
+            let bytes = match row.get(*at) {
+                Some(Value::Null) => continue,
+                Some(Value::Text(bytes)) => bytes,
+                _ => return Err(bad()),
+            };
+            let mut fields = Fields::read(bytes).ok_or_else(bad)?;
+            for (_, kind) in &shape.fields {
+                let (stored, data) = fields.next().ok_or_else(bad)?;
+                if stored != kind.plain() {
+                    return Err(bad());
+                }
+                if let Some(data) = data {
+                    kind.receive(data).map_err(|_| bad())?;
+                }
+            }
+            if fields.left != 0 || !fields.bytes.is_empty() {
+                return Err(bad());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Work<'_> {
@@ -85,6 +142,9 @@ impl Work<'_> {
             return Err(Error::new("42809", format!("\"{}\" is not a composite type", name.text)));
         }
         let mut shape = definition(&row)?;
+        if !self.type_columns(&shape.name)?.is_empty() {
+            return Err(Error::unsupported("altering attributes of a composite type used by a column"));
+        }
         let position = |name: &Name| shape.fields.iter().position(|(field, _)| field.text == name.text);
         let find = |name: &Name| {
             position(name).ok_or_else(|| Error::new("42703", format!("column \"{}\" does not exist", name.text)))
@@ -246,6 +306,29 @@ pub fn field(bytes: &[u8], index: usize, kind: Type) -> Result<Value, Error> {
         return Err(bad());
     }
     data.map_or(Ok(Value::Null), |bytes| kind.receive(bytes))
+}
+
+/// An assignment to one field of a NULL record starts with every other field NULL.
+pub fn replace(types: &[u8], current: &Value, index: usize, new: &Value) -> Result<Value, Error> {
+    let bad = || misfit("invalid record for field assignment");
+    let mut old = match current {
+        Value::Null => None,
+        Value::Text(bytes) => Some(Fields::read(bytes).ok_or_else(bad)?),
+        _ => return Err(bad()),
+    };
+    let mut args = vec![Value::Text(types.to_vec())];
+    for at in 0..types.len() / 4 {
+        let previous = match &mut old {
+            Some(fields) => fields.next().ok_or_else(bad)?.1,
+            None => None,
+        };
+        args.push(if at == index {
+            lemmadb_core::lemma_row::copy_value(new)
+        } else {
+            previous.map_or(Value::Null, |data| Value::Text(data.to_vec()))
+        });
+    }
+    pack(&args)
 }
 
 pub fn test(value: &Value, not: bool) -> Result<Value, Error> {

@@ -1,0 +1,201 @@
+CREATE SCHEMA shop;
+CREATE TYPE shop.item AS (code integer, description text, price numeric(6,2));
+CREATE TABLE orders (id integer PRIMARY KEY, part shop.item, previous shop.item);
+INSERT INTO orders VALUES (1,ROW(1,'gift',2.345),NULL),(2,(2,'box',4.10),ROW(3,'tape',NULL));
+INSERT INTO orders VALUES (3,'(5,"blue, large",7)',NULL),(4,NULL,NULL);
+SELECT id,part,pg_typeof(part),(part).code,(part).description,(part).price,part IS NULL FROM orders ORDER BY id;
+ id |          part          | pg_typeof | code | description | price | ?column? 
+----+------------------------+-----------+------+-------------+-------+----------
+  1 | (1,gift,2.35)          | shop.item |    1 | gift        |  2.35 | f
+  2 | (2,box,4.10)           | shop.item |    2 | box         |  4.10 | f
+  3 | (5,"blue, large",7.00) | shop.item |    5 | blue, large |  7.00 | f
+  4 |                        | shop.item |      |             |       | t
+(4 rows)
+
+UPDATE orders SET previous=part,part=ROW((part).code+10,upper((part).description),(part).price + 1) WHERE id=1 RETURNING id,part,previous;
+ id |      part      |   previous    
+----+----------------+---------------
+  1 | (11,GIFT,3.35) | (1,gift,2.35)
+(1 row)
+
+UPDATE orders SET part.description='new' WHERE id=4 RETURNING id,part,(part).description;
+ id |  part   | description 
+----+---------+-------------
+  4 | (,new,) | new
+(1 row)
+
+UPDATE orders SET part.price = (part).price + 1.025 WHERE id=3 RETURNING id,part;
+ id |          part          
+----+------------------------
+  3 | (5,"blue, large",8.03)
+(1 row)
+
+UPDATE orders SET part='(7,jacket,999)' WHERE id=2 RETURNING id,part;
+ id |       part        
+----+-------------------
+  2 | (7,jacket,999.00)
+(1 row)
+
+UPDATE orders SET part=ROW(1,'x',10000) WHERE id<3;
+ERROR:  22003: numeric field overflow
+DETAIL:  A field with precision 6, scale 2 must round to an absolute value less than 10^4.
+SELECT id,part FROM orders WHERE (part).price>3 ORDER BY (part).price;
+ id |          part          
+----+------------------------
+  1 | (11,GIFT,3.35)
+  3 | (5,"blue, large",8.03)
+  2 | (7,jacket,999.00)
+(3 rows)
+
+INSERT INTO orders VALUES (5,ROW(1,'x')::shop.item,NULL);
+ERROR:  42846: cannot cast type record to shop.item
+LINE 1: INSERT INTO orders VALUES (5,ROW(1,'x')::shop.item,NULL);
+                                               ^
+DETAIL:  Input has too few columns.
+INSERT INTO orders VALUES (5,'(1,missing)',NULL);
+ERROR:  22P02: malformed record literal: "(1,missing)"
+LINE 1: INSERT INTO orders VALUES (5,'(1,missing)',NULL);
+                                     ^
+DETAIL:  Too few columns.
+INSERT INTO orders VALUES (5,'(x,blue,1)',NULL);
+ERROR:  22P02: invalid input syntax for type integer: "x"
+LINE 1: INSERT INTO orders VALUES (5,'(x,blue,1)',NULL);
+                                     ^
+INSERT INTO orders VALUES (5,'bad',NULL);
+ERROR:  22P02: malformed record literal: "bad"
+LINE 1: INSERT INTO orders VALUES (5,'bad',NULL);
+                                     ^
+DETAIL:  Missing left parenthesis.
+INSERT INTO orders VALUES (5,ROW(6,'spare',2)::shop.item,NULL) RETURNING part;
+      part      
+----------------
+ (6,spare,2.00)
+(1 row)
+
+SELECT attname,atttypid::regtype,attlen,attbyval,attalign,attstorage FROM pg_attribute WHERE attrelid='orders'::regclass AND attnum>0 ORDER BY attnum;
+ attname  | atttypid  | attlen | attbyval | attalign | attstorage 
+----------+-----------+--------+----------+----------+------------
+ id       | integer   |      4 | t        | i        | p
+ part     | shop.item |     -1 | f        | d        | x
+ previous | shop.item |     -1 | f        | d        | x
+(3 rows)
+
+SELECT objsubid,refobjid::regtype,deptype FROM pg_depend WHERE classid='pg_class'::regclass AND objid='orders'::regclass AND refclassid='pg_type'::regclass ORDER BY 1;
+ objsubid | refobjid  | deptype 
+----------+-----------+---------
+        2 | shop.item | n
+        3 | shop.item | n
+(2 rows)
+
+DROP TYPE shop.item;
+ERROR:  2BP01: cannot drop type shop.item because other objects depend on it
+DETAIL:  column previous of table orders depends on type shop.item
+column part of table orders depends on type shop.item
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+BEGIN;
+ALTER TYPE shop.item RENAME TO thing;
+UPDATE orders SET part = NULL WHERE id=1;
+SELECT id,pg_typeof(part),part FROM orders WHERE id=1;
+ id | pg_typeof  | part 
+----+------------+------
+  1 | shop.thing | 
+(1 row)
+
+ROLLBACK;
+SELECT id,pg_typeof(part),part FROM orders WHERE id=1;
+ id | pg_typeof |      part      
+----+-----------+----------------
+  1 | shop.item | (11,GIFT,3.35)
+(1 row)
+
+ALTER SCHEMA shop RENAME TO stock;
+ALTER TYPE stock.item RENAME TO product;
+ALTER TYPE stock.product SET SCHEMA public;
+SELECT id,pg_typeof(part),part FROM orders ORDER BY id;
+ id | pg_typeof |          part          
+----+-----------+------------------------
+  1 | product   | (11,GIFT,3.35)
+  2 | product   | (7,jacket,999.00)
+  3 | product   | (5,"blue, large",8.03)
+  4 | product   | (,new,)
+  5 | product   | (6,spare,2.00)
+(5 rows)
+
+ALTER TABLE orders DROP COLUMN previous;
+ALTER TABLE orders ADD COLUMN extra product;
+UPDATE orders SET extra=part WHERE id=2;
+SELECT id,part,extra FROM orders WHERE id=2;
+ id |       part        |       extra       
+----+-------------------+-------------------
+  2 | (7,jacket,999.00) | (7,jacket,999.00)
+(1 row)
+
+DROP TYPE product;
+ERROR:  2BP01: cannot drop type product because other objects depend on it
+DETAIL:  column extra of table orders depends on type product
+column part of table orders depends on type product
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+PREPARE add_order AS INSERT INTO orders(id,part) VALUES ($1,$2) RETURNING id,part;
+EXECUTE add_order(6,'(1,sale,29.95)');
+ id |      part      
+----+----------------
+  6 | (1,sale,29.95)
+(1 row)
+
+DEALLOCATE add_order;
+COPY orders (id,part) FROM STDIN CSV;
+SELECT id,part FROM orders WHERE id>=6 ORDER BY id;
+ id |      part      
+----+----------------
+  6 | (1,sale,29.95)
+  7 | (2,bulk,15.50)
+(2 rows)
+
+DROP TABLE orders;
+ALTER TYPE product ADD ATTRIBUTE count int;
+DROP TYPE product;
+DROP SCHEMA stock;
+CREATE TYPE dimensions AS (w int, h int);
+CREATE TABLE sheets AS SELECT x AS id, ROW(x,x+1)::dimensions AS size FROM generate_series(1,3) g(x);
+SELECT id,size,(size).w * (size).h AS area FROM sheets ORDER BY id;
+ id | size  | area 
+----+-------+------
+  1 | (1,2) |    2
+  2 | (2,3) |    6
+  3 | (3,4) |   12
+(3 rows)
+
+UPDATE sheets SET size.missing=7 WHERE id=1;
+ERROR:  42703: cannot assign to field "missing" of column "size" because there is no such column in data type dimensions
+LINE 1: UPDATE sheets SET size.missing=7 WHERE id=1;
+                          ^
+UPDATE sheets SET size.h=NULL WHERE id=3 RETURNING size;
+ size 
+------
+ (3,)
+(1 row)
+
+INSERT INTO sheets VALUES (4,ROW(4));
+ERROR:  42846: cannot cast type record to dimensions
+LINE 1: INSERT INTO sheets VALUES (4,ROW(4));
+                                     ^
+DETAIL:  Input has too few columns.
+INSERT INTO sheets VALUES (4,ROW(4,5,6));
+ERROR:  42846: cannot cast type record to dimensions
+LINE 1: INSERT INTO sheets VALUES (4,ROW(4,5,6));
+                                     ^
+DETAIL:  Input has too many columns.
+PREPARE update_sheet AS UPDATE sheets SET size = $1::dimensions WHERE id = $2 RETURNING size;
+EXECUTE update_sheet('(7,4)',1);
+ size  
+-------
+ (7,4)
+(1 row)
+
+DEALLOCATE update_sheet;
+DROP TYPE dimensions;
+ERROR:  2BP01: cannot drop type dimensions because other objects depend on it
+DETAIL:  column size of table sheets depends on type dimensions
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE sheets;
+DROP TYPE dimensions;

@@ -1074,7 +1074,7 @@ impl Listing {
         self.tables.iter().flat_map(move |it| {
             it.table.columns.iter().enumerate().filter_map(move |(at, column)| {
                 let oid = match column.kind {
-                    Type::Enum(_) => column.kind.oid(),
+                    Type::Enum(_) | Type::Composite(_) => column.kind.oid(),
                     _ => self.domain_of(column)?.oid,
                 };
                 Some(vec![int(1259), it.number(), int(at + 1), int(1247), int(oid), int(0), text("n")])
@@ -1399,6 +1399,9 @@ fn numbers(places: &[usize]) -> Vec<Value> {
 }
 
 fn traits(kind: Type) -> [Value; 4] {
+    if matches!(kind, Type::Composite(_)) {
+        return [Value::Flag(false), text("d"), text("x"), int(0)];
+    }
     if matches!(kind, Type::Enum(_)) {
         return [Value::Flag(true), text("i"), text("p"), int(0)];
     }

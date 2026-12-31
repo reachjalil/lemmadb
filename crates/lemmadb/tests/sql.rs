@@ -4825,9 +4825,9 @@ fn unsupported_composite_dependencies_fail_before_publication() {
     let mut me = db.connect();
     run(&mut me, "CREATE TYPE pair AS (x int,y text)");
     for stmt in [
-        "CREATE TABLE t(p pair)",
+        "CREATE TABLE t(p pair PRIMARY KEY)",
+        "CREATE TABLE t(p pair DEFAULT '(1,x)')",
         "CREATE VIEW v AS SELECT ROW(1,'y')::pair AS p",
-        "CREATE TABLE t AS SELECT ROW(1,'y')::pair AS p",
         "CREATE TYPE nested AS (p pair)",
         "ALTER TYPE pair ADD ATTRIBUTE another pair",
         "SELECT ROW(1,'x')::pair = ROW(1,'x')::pair",
@@ -4876,4 +4876,63 @@ fn array_writes_check_bounds_before_extending_and_rollback_on_error() {
     assert_eq!(rows(&mut c, "SELECT scores FROM marks WHERE id=1"), "{1,2}");
     run(&mut c, "UPDATE marks SET scores[-1:0]='{4,5}' WHERE id=1");
     assert_eq!(rows(&mut c, "SELECT scores FROM marks WHERE id=1"), "[-1:2]={4,5,1,2}");
+}
+
+#[test]
+fn composite_columns_keep_fields_across_rollback_rename_and_compaction() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TABLE gap(v int); DROP TABLE gap");
+    run(&mut me, "CREATE SCHEMA stock; CREATE TYPE stock.item AS (qty int, cost numeric(5,2), masks bit(2)[])");
+    run(&mut me, "CREATE TYPE item AS (description text)");
+    run(&mut me, "CREATE TABLE parts(id int PRIMARY KEY, product stock.item, label item)");
+    run(&mut me, "INSERT INTO parts VALUES (1,ROW(2,1.235,ARRAY[B'01',B'11']),ROW('first')),(2,NULL,NULL)");
+    run(&mut me, "BEGIN; SAVEPOINT s; ALTER TYPE stock.item RENAME TO old_item");
+    run(&mut me, "UPDATE parts SET product.cost=5.67 WHERE id=1; ALTER TABLE parts DROP COLUMN label");
+    run(&mut me, "DROP TYPE item; ROLLBACK TO s; COMMIT");
+    run(&mut me, "ALTER SCHEMA stock RENAME TO supplies; ALTER TYPE supplies.item RENAME TO product");
+    run(&mut me, "UPDATE parts SET product.qty=5 WHERE id=2");
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        let query = "SELECT id,pg_typeof(product),(product).qty,(product).cost,(product).masks,(label).description FROM parts ORDER BY id";
+        assert_eq!(rows(&mut other, query), "1|supplies.product|2|1.24|{01,11}|first\n2|supplies.product|5|||");
+        assert!(error(&mut other, "DROP SCHEMA supplies CASCADE").starts_with("0A000 "));
+        assert!(error(&mut other, "DROP TYPE supplies.product").starts_with("2BP01 "));
+        for stmt in [
+            "ALTER TYPE supplies.product ADD ATTRIBUTE note text",
+            "ALTER TYPE supplies.product ALTER ATTRIBUTE cost TYPE numeric(6,2)",
+            "ALTER TYPE supplies.product RENAME ATTRIBUTE qty TO amount",
+            "CREATE INDEX by_product ON parts(product)",
+            "UPDATE parts SET product.qty=1, product.cost=2",
+            "UPDATE parts SET product.qty.qty=1",
+        ] {
+            assert!(error(&mut other, stmt).starts_with("0A000 "), "{stmt}");
+        }
+        assert!(error(&mut other, "UPDATE parts SET product = label").starts_with("42804 "));
+        assert!(error(&mut other, "UPDATE parts SET product.cost = id*600").starts_with("22003 "));
+        assert_eq!(rows(&mut other, query), "1|supplies.product|2|1.24|{01,11}|first\n2|supplies.product|5|||");
+        run(&mut other, "ALTER TABLE parts DROP COLUMN product; ALTER TYPE supplies.product ADD ATTRIBUTE note text");
+        run(&mut other, "DROP TYPE supplies.product; DROP SCHEMA supplies");
+        assert_eq!(rows(&mut other, "SELECT (label).description FROM parts WHERE id=1"), "first");
+    }
+}
+
+#[test]
+fn stored_composite_records_must_match_their_layout() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TYPE sample AS (i integer); CREATE TABLE samples (s sample)");
+    let number = rows(&mut me, "SELECT number FROM lemma_schema WHERE name='samples'").parse().unwrap();
+    for words in [vec![0i32], vec![1, 25, 4, 42], vec![1, 23, 4], vec![1, 23, 0], vec![1, 23, 4, 42, 0]] {
+        let (mut engine, _) = Db::recover(&db.log_bytes().unwrap());
+        let xid = engine.begin(false);
+        let wrong = Value::Text(words.into_iter().flat_map(i32::to_be_bytes).collect());
+        assert!(matches!(engine.insert(xid, number, vec![wrong]), Outcome::Row(_)));
+        assert_eq!(engine.commit(xid), Outcome::Done);
+        assert!(Database::on(Memory(engine.log().to_vec())).is_err_and(|e| e.code == "XX001"));
+    }
 }

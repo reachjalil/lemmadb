@@ -230,6 +230,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                     | "statement-trigger"
                     | "column-trigger"
                     | "enum-column"
+                    | "composite-column"
                     | "domain-column"
                     | "schema-domain-column"
                     | "partition-index"
@@ -287,6 +288,9 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         if own.iter().any(|(_, row)| text_at(row, 0) == "enum-column") {
             super::enums::check_columns(db, xid, &Table::read(&own)?)?;
         }
+        if own.iter().any(|(_, row)| text_at(row, 0) == "composite-column") {
+            super::composite::check_columns(db, xid, &Table::read(&own)?)?;
+        }
         named += own.len();
         has_nameless |= own.iter().filter(|(_, row)| is_index(row)).count() < shape.indexes.len();
     }
@@ -327,6 +331,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
                 | "statement-trigger"
                 | "column-trigger"
                 | "enum-column"
+                | "composite-column"
                 | "domain-column"
                 | "schema-domain-column"
                 | "partition-index"

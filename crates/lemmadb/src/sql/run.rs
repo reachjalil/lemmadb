@@ -999,7 +999,9 @@ impl<'a> Work<'a> {
             return self.next_number(table, column);
         }
         let inherited = match (&definition.default, &definition.domain) {
-            (None, Some(name)) if !matches!(definition.kind, Type::Enum(_)) => self.stored_domain(name)?.default,
+            (None, Some(name)) if !matches!(definition.kind, Type::Enum(_) | Type::Composite(_)) => {
+                self.stored_domain(name)?.default
+            }
             _ => None,
         };
         let Some(default) = definition.default.as_ref().or(inherited.as_ref()) else {
@@ -1158,7 +1160,8 @@ impl<'a> Work<'a> {
         if is_alone {
             binder.calls = Err(ALONE);
         }
-        let values = binder.all(row.iter().map(Option::as_ref))?;
+        let values =
+            binder.all(row.iter().zip(targets).map(|(expr, &at)| (expr.as_ref(), Some(table.columns[at].kind))))?;
         let mut set = Set::new();
         for (i, (column, it)) in targets.iter().zip(values).enumerate() {
             if let Some(target) = columns.get(i).filter(|t| !t.path.is_empty()) {
@@ -1250,7 +1253,10 @@ impl<'a> Work<'a> {
     fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
         let mut binder = Binder::new(sources, self, "UPDATE");
         binder.phase = Phase::Writes;
-        let values = binder.all(set.iter().map(|it| it.value.as_ref()))?;
+        let values = binder.all(set.iter().map(|it| {
+            let target = table.column(&it.column.text).filter(|_| it.field.is_none()).map(|at| table.columns[at].kind);
+            (it.value.as_ref(), target)
+        }))?;
         let mut all = Set::new();
         for (Assign { column: name, path, field, .. }, value) in set.iter().zip(values) {
             let is_table = field.is_some() && sources[0].name == name.text;
@@ -1258,6 +1264,28 @@ impl<'a> Work<'a> {
             let column = column_of(table, name).map_err(|error| if is_table { error.hint(hint) } else { error })?;
             if let Some(field) = field {
                 let what = format!("cannot assign to field \"{}\" of column \"{}\"", field.text, name.text);
+                if let Type::Composite(id) = table.columns[column].kind {
+                    if all.iter().any(|(other, _)| *other == column) {
+                        return Err(Error::unsupported("multiple assignments to one composite column"));
+                    }
+                    let Some(value) = value else {
+                        return Err(Error::unsupported("a default for one composite field"));
+                    };
+                    let shape = self.shape(id)?;
+                    let Some((index, (_, kind))) =
+                        shape.fields.iter().enumerate().find(|(_, (n, _))| n.text == field.text)
+                    else {
+                        let kind = self.type_display(&shape.name);
+                        let message = format!("{what} because there is no such column in data type {kind}");
+                        return Err(Error::new("42703", message).at(name.at));
+                    };
+                    let mut binder = Binder::new(sources, self, "UPDATE");
+                    let member = binder.assign(value, &field.text, *kind, "expression")?;
+                    let args =
+                        vec![Exp::value(shape.oids()), Exp::Column(column), Exp::Call(Op::Send(*kind), vec![member])];
+                    all.push((column, Exp::Call(Op::SetField(index), args)));
+                    continue;
+                }
                 let kind = table.columns[column].kind.name();
                 let message = format!("{what} because its type {kind} is not a composite type");
                 return Err(Error::new("42804", message).at(name.at));
