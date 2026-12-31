@@ -1,5 +1,6 @@
 CREATE TABLE labels (id int PRIMARY KEY, label text, code text);
 CREATE INDEX wrong ON labels (lower(id));
+CREATE INDEX wrong ON labels (upper(id));
 CREATE INDEX absent ON labels (upper(missing));
 INSERT INTO labels VALUES (5, 'Red', 'Green') ON CONFLICT (upper(missing)) DO NOTHING;
 INSERT INTO labels VALUES (5, 'Red', 'Green') ON CONFLICT (lower(id)) DO NOTHING;
