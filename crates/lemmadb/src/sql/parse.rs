@@ -9,6 +9,7 @@ pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::sequence::check_counts;
 use super::types::interval::Interval;
+use super::types::jsonpath::KindOfPath;
 use super::types::{Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, TIMETZ, Type, Zone};
 use crate::Error;
 use std::mem;
@@ -43,7 +44,7 @@ pub(super) const COLLATE: u8 = 12;
 pub(super) const SIGN: u8 = 13;
 pub(super) const CAST: u8 = 14;
 
-static OPERATORS: [(&str, Binary, u8); 41] = [
+static OPERATORS: [(&str, Binary, u8); 42] = [
     ("or", Binary::Or, OR),
     ("and", Binary::And, AND),
     ("=", Binary::Equal, COMPARE),
@@ -75,6 +76,7 @@ static OPERATORS: [(&str, Binary, u8); 41] = [
     ("->>", Binary::Json(Act::Get(true)), OTHER),
     ("#>", Binary::Json(Act::Follow(false)), OTHER),
     ("#>>", Binary::Json(Act::Follow(true)), OTHER),
+    ("@?", Binary::Json(Act::Path(KindOfPath::Operator)), OTHER),
     ("?", Binary::Json(Act::Has), OTHER),
     ("?|", Binary::Json(Act::HasSome(false)), OTHER),
     ("?&", Binary::Json(Act::HasSome(true)), OTHER),
@@ -153,7 +155,7 @@ const VALUES: &str = "all (|any (|grouping (|json (|json_array (|\
 pub(super) const BARE: &str = "current_date|current_time|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_role|current_user|session_user|user";
 
 const TYPES: &str = "aclitem|box|cid|cidr|circle|datemultirange|\
-    inet|int8multirange|jsonpath|line|lseg|\
+    inet|int8multirange|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
     regprocedure|tid|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\

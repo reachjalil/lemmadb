@@ -3,6 +3,7 @@
 use super::eval::{check_size, internal};
 use super::types::array::Array;
 use super::types::json::{Kept, Node, Part, count, find, made, place_in, place_of, quote, without_nulls};
+use super::types::jsonpath::KindOfPath;
 use super::types::{Style, Type, check_text};
 use crate::store::Limits;
 use crate::{Error, Value};
@@ -20,6 +21,7 @@ pub enum Act {
     Subscript(bool),
     /// `?`
     Has,
+    Path(KindOfPath),
     /// `?|`, or `?&` if the flag is set
     HasSome(bool),
     /// `@>`
@@ -149,7 +151,7 @@ fn texts(list: &Value) -> Vec<Vec<u8>> {
 impl Act {
     /// Whether it gives an array whose entries are rows
     pub fn has_rows(self) -> bool {
-        matches!(self, Act::Elements(_) | Act::Each(..) | Act::Keys | Act::Records)
+        matches!(self, Act::Path(KindOfPath::Rows) | Act::Elements(_) | Act::Each(..) | Act::Keys | Act::Records)
     }
 
     /// What it gives for a value of one of the types and the other arguments
@@ -164,6 +166,7 @@ impl Act {
             (Act::Get(_), _) => follow(it, more, limits)?.filter(|_| it.sort() == "object"),
             (Act::Follow(_), [path]) => follow(it, &Array::of(path).entries, limits)?,
             (Act::Subscript(_), path) => follow(it, path, limits)?,
+            (Act::Path(what), _) => return what.query(Kept::of(kept), more, limits),
             _ if self.has_rows() => return self.rows(kind, it),
             _ => return self.on_whole(kind, it, more, limits),
         };

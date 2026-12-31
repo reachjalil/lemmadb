@@ -376,6 +376,7 @@ const FUNCTIONS: &[Function] = &[
     ("get_byte", &[Bytea, Int4], Int4, Op::Place(8)),
     ("hashtext", &[Text], Int4, Op::Hash),
     ("initcap", &[Text], Text, Op::Capitals),
+    ("jsonpath_send", &[Type::Jsonpath], Bytea, Op::Send(Type::Jsonpath)),
     ("jsonb_pretty", &[Type::Jsonb], Text, Op::Json(json::Act::Pretty, Type::Jsonb)),
     ("justify_days", &[Interval], Interval, Op::Justify(true, false)),
     ("justify_hours", &[Interval], Interval, Op::Justify(false, true)),
@@ -2014,6 +2015,7 @@ impl<'a, 'w> Binder<'a, 'w> {
                 Get(as_text) => vec![(Text, act, gives(as_text)), (Int4, act, gives(as_text))],
                 Follow(as_text) => vec![(Text.array(), act, gives(as_text))],
                 _ if kind == Type::Json => Vec::new(),
+                json::Act::Path(_) => vec![(Type::Jsonpath, act, Bool)],
                 Has => vec![(Text, act, Bool)],
                 HasSome(_) => vec![(Text.array(), act, Bool)],
                 RemoveAt => vec![(Text.array(), act, kind)],
@@ -2896,7 +2898,10 @@ impl<'a, 'w> Binder<'a, 'w> {
         let (what, wanted, kind) = match (name, &kinds[..]) {
             ("min" | "max", [kind])
                 if kind.bound().is_none()
-                    && !matches!(kind, Bool | Uuid | Bit(_) | Varbit(_) | Type::Json | Type::Jsonb) =>
+                    && !matches!(
+                        kind,
+                        Bool | Uuid | Bit(_) | Varbit(_) | Type::Json | Type::Jsonb | Type::Jsonpath
+                    ) =>
             {
                 let kind = match args[0].kind {
                     Unknown => Text,
@@ -2965,7 +2970,7 @@ fn common_type(args: &[Typed], operator: &str, at: usize, work: &Work) -> Result
     } else {
         check_row(kind).map_err(|error| error.at(at))?;
     }
-    if matches!(kind, Type::Json | Void) {
+    if matches!(kind, Type::Json | Type::Jsonpath | Void) {
         // PostgreSQL makes an array of what stands in a longer list.
         let other = if args.len() > 2 { &Typed::new(Exp::Column(0), kind, at) } else { &args[1] };
         return Err(no_operator(args.first(), operator, other, at));
@@ -2998,7 +3003,7 @@ pub fn check_compared(kind: Type, what: &str, work: &Work) -> Result<(), Error> 
         return Ok(());
     }
     check_row(kind)?;
-    if !matches!(kind.each(), Type::Json | Void) {
+    if !matches!(kind.each(), Type::Json | Type::Jsonpath | Void) {
         return Ok(());
     }
     let error = Error::new("42883", format!("could not identify {what} for type {}", kind.name()));

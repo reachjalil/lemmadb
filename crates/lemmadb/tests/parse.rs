@@ -434,6 +434,7 @@ WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x
 SELECT a, count(*) FROM t GROUP BY ROLLUP (a)
 SELECT a, count(*) FROM t GROUP BY GROUPING SETS ((a), ())
 SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY a) FROM t
+SELECT doc @? '$.a'::jsonpath FROM docs
 SELECT * FROM json_to_record($1) AS r (a integer, \"B\" character varying(3)[]), f() AS (c numeric(5,1))
 EXPLAIN SELECT DISTINCT a, count(*), sum(DISTINCT b) AS s FROM t AS x JOIN u ON x.a = u.a LEFT JOIN v ON true CROSS JOIN generate_series(1, 3) AS i WHERE a = 1 GROUP BY a, b HAVING count(*) > 1 ORDER BY a DESC NULLS LAST, 2 NULLS FIRST LIMIT 1 OFFSET 2
 SELECT DISTINCT ON (a, b + 1) c FROM t ORDER BY b + 1 DESC, a, c

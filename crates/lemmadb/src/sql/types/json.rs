@@ -598,9 +598,23 @@ impl<'a> Kept<'a> {
 
     /// The next value, with all that stands in it
     pub fn take(&mut self) -> Option<Kept<'a>> {
+        self.take_checked(None).ok().flatten()
+    }
+
+    /// A path can step over a large nested value before it reaches the next sibling.
+    pub(super) fn take_checked(&mut self, limits: Option<&Limits>) -> Result<Option<Kept<'a>>, Error> {
         let (start, mut left) = (*self, 1);
+        let mut visited = 0;
         while left > 0 {
-            left += match self.step()? {
+            if let Some(limits) = limits {
+                visited += 1;
+                if visited == 1024 {
+                    limits.check()?;
+                    visited = 0;
+                }
+            }
+            let Some(node) = self.step() else { return Ok(None) };
+            left += match node {
                 Node::Array(count) => count as u64,
                 Node::Object(count) => 2 * count as u64,
                 _ => 0,
@@ -608,7 +622,7 @@ impl<'a> Kept<'a> {
             left -= 1;
         }
         let bytes = &start.bytes[..start.bytes.len() - self.bytes.len()];
-        Some(Kept { bytes, places: &start.places[..start.places.len() - self.places.len()] })
+        Ok(Some(Kept { bytes, places: &start.places[..start.places.len() - self.places.len()] }))
     }
 
     /// The entries of an array, or of an object with their keys. In an array the keys are empty.

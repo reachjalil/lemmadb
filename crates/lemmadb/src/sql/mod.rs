@@ -1276,7 +1276,10 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
             // Only one string of bytes stands for each of these, and that is what its text gives.
             Value::Text(_)
                 if kind.bound().is_some()
-                    || matches!(*kind, NUMERIC | Type::Interval | Type::Array(_) | Type::Json | Type::Jsonb) =>
+                    || matches!(
+                        *kind,
+                        NUMERIC | Type::Interval | Type::Array(_) | Type::Json | Type::Jsonb | Type::Jsonpath
+                    ) =>
             {
                 kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
             }

@@ -110,7 +110,7 @@ fn names_and_numbers() {
         assert_eq!((array.oid(), array.size()), (of_array, -1));
         assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
-    for name in ["circle", "jsonpath", "point", "", "INT"] {
+    for name in ["circle", "xml", "point", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in [
@@ -452,7 +452,7 @@ fn any_bytes() {
                 Ok(value)
                     if kind == NUMERIC
                         || kind.is_float()
-                        || kind == Type::Jsonb
+                        || matches!(kind, Type::Jsonb | Type::Jsonpath)
                         || kind.bound().is_some()
                         || kind.is_bits() =>
                 {
@@ -467,6 +467,12 @@ fn any_bytes() {
                     assert!(["08P01", "22P03"].contains(&error.code), "{error}")
                 }
                 Err(error) if kind == Type::Letter => assert_eq!((error.code, bytes[0].is_ascii()), ("0A000", false)),
+                Err(error) if kind == Type::Jsonpath => {
+                    assert!(
+                        ["08P01", "22021", "22P02", "XX000", "42601", "0A000"].contains(&error.code),
+                        "{kind} {error}"
+                    );
+                }
                 Err(error) if [Type::Json, Type::Jsonb].contains(&kind) => {
                     assert!(["08P01", "22021", "22P02", "XX000"].contains(&error.code), "{kind} {error}");
                 }
@@ -536,6 +542,7 @@ fn arrays_sort_by_their_entries() {
             Type::Char(_) => &["", " ", "  ", "a", "a ", "a  ", "b", "a b", "\u{1}"],
             Type::Oid => &["0", "1", "2", "255", "256", "4294967295"],
             Type::Letter => &texts[..14],
+            Type::Jsonpath => &["$", "$.title", "strict $[*]", "$[0]", "$.*"],
             Type::Json | Type::Jsonb => {
                 &["1", "1.0", "1.00", "null", "\"a\"", "[]", "{}", "[1.50, {\"a\": -2.0}]", "[1.5, {\"a\": -2}]", "[1]"]
             }
@@ -737,4 +744,28 @@ fn times_with_offsets_sort_by_utc_then_seconds_west() {
         let bytes = [&local.to_be_bytes()[..], &west.to_be_bytes()].concat();
         assert_eq!(TIMETZ.receive(&bytes).err().map(|error| error.code), Some(code));
     }
+}
+
+#[test]
+fn jsonpath_wire_limits_and_cancellation() {
+    let kind = Type::Jsonpath;
+    let path = kind.receive(b"\x01lax $.x[0]").unwrap();
+    assert_eq!(kind.send(&path).unwrap(), b"\x01$.\"x\"[0]");
+    assert_eq!(kind.receive(b"\x02$").err().unwrap().code, "XX000");
+    assert_eq!(kind.parse(&format!("$.\"{}\"", "k".repeat(65536))).err().unwrap().code, "54000");
+    let long = String::from("$") + &"[*]".repeat(1000);
+    let path = kind.parse(&long).unwrap();
+    assert_eq!(kind.parse(&(long + "[*]")).err().unwrap().code, "54000");
+    let root = json::Kept::null();
+    let exists = jsonpath::KindOfPath::Operator;
+    let mut limits = Limits::default();
+    let args = [path];
+    assert!(matches!(exists.query(root, &args, &limits), Ok(Value::Flag(true))));
+    limits.start(Some(Duration::ZERO), None);
+    assert_eq!(exists.query(root, &args, &limits).err().unwrap().code, "57014");
+
+    let nested = format!("[{}null]", "0,".repeat(2000));
+    let Value::Text(bytes) = Type::Jsonb.parse(&nested).unwrap() else { panic!() };
+    let mut cursor = json::Kept::of(&bytes);
+    assert_eq!(cursor.take_checked(Some(&limits)).err().unwrap().code, "57014");
 }

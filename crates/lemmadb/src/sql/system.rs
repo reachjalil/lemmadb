@@ -2741,7 +2741,7 @@ mod tests {
         for kind in (1..FIRST).filter_map(Type::from_oid).filter(|kind| *kind != Type::Unknown) {
             assert!(TRAITS.contains_key(&kind.oid().into()), "add {kind} to pg_type in system.txt");
             // PostgreSQL can't compare values of the first two types, and LemmaDB none of the third.
-            let is_compared = !matches!(kind, Type::Json | Type::Void | Type::Record);
+            let is_compared = !matches!(kind, Type::Json | Type::Jsonpath | Type::Void | Type::Record);
             let is_kept = is_compared && !kind.is_reg() && !kind.is_vector() && kind.element().is_none();
             assert!(!is_kept || number(&class(kind, 403)) > 0, "add an operator class for {kind} to system.txt");
         }

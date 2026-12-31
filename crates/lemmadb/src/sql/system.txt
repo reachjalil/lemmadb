@@ -697,6 +697,10 @@ pg_proc 1255
 | 3836 range_recv 0 s 3 3831 2281,26,23 range_recv
 | 3837 range_send 0 s 1 17 3831 range_send
 | 3916 range_typanalyze 0 s 1 16 2281 range_typanalyze
+| 4001 jsonpath_in 0 i 1 4072 2275 jsonpath_in
+| 4002 jsonpath_recv 0 i 1 4072 2281 jsonpath_recv
+| 4003 jsonpath_out 0 i 1 2275 4072 jsonpath_out
+| 4004 jsonpath_send 0 i 1 17 4072 jsonpath_send
 | 4084 regnamespacein 0 s 1 4089 2275 regnamespacein
 | 4085 regnamespaceout 0 s 1 2275 4089 regnamespaceout
 | 4087 regnamespacerecv 0 i 1 4089 2281 regnamespacerecv
@@ -922,6 +926,8 @@ pg_type 1247
 | 3913 _daterange -1 false b A false 0 6179 3912 0 750 751 2400 2401 0 0 3816 i x 0
 | 3926 int8range -1 false r R false 0 0 0 3927 3834 3835 3836 3837 0 0 3916 d x 0
 | 3927 _int8range -1 false b A false 0 6179 3926 0 750 751 2400 2401 0 0 3816 d x 0
+| 4072 jsonpath -1 false b U false 0 0 0 4073 4001 4003 4002 4004 0 0 0 i x 0
+| 4073 _jsonpath -1 false b A false 0 6179 4072 0 750 751 2400 2401 0 0 3816 i x 0
 | 4089 regnamespace 4 true b N false 0 0 0 4090 4084 4085 4087 4088 0 0 0 i p 0
 | 4090 _regnamespace -1 false b A false 0 6179 4089 0 750 751 2400 2401 0 0 3816 i x 0
 | 4096 regrole 4 true b N false 0 0 0 4097 4098 4092 4094 4095 0 0 0 i p 0

@@ -5073,3 +5073,23 @@ fn composite_comparisons_require_compatible_fields() {
     }
     assert_eq!(rows(&mut me, "SELECT (p).doc FROM events"), "{}");
 }
+
+#[test]
+fn json_paths_survive_restart_and_refuse_unsupported_expressions() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE TABLE docs(doc jsonb, path jsonpath)");
+    run(&mut a, r#"INSERT INTO docs VALUES ('{"a":[1,2.00]}','$.a[last]')"#);
+    run(&mut a, "VACUUM");
+    let again = reopened(&db);
+    let mut a = again.connect();
+    assert_eq!(
+        rows(&mut a, "SELECT path, doc @? path, jsonb_path_query_first(doc,path) FROM docs"),
+        r#"$."a"[last]|t|2.00"#
+    );
+    for path in ["$[*] ? (@.x == 1)", "$.**.x", "$[1 to 2]", "$[1,2]", "$.size()", "$variable", "$.x == 3"] {
+        let sql = format!("SELECT doc @? '{path}' FROM docs");
+        assert!(error(&mut a, &sql).starts_with("0A000 "), "{sql}");
+    }
+    assert!(error(&mut a, "CREATE INDEX path_idx ON docs(path)").starts_with("42704 "));
+}

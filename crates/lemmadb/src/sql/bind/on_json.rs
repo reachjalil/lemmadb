@@ -8,6 +8,7 @@ use crate::sql::json::{Act, Shape};
 use crate::sql::types::Type;
 use crate::sql::types::Type::{Bool, Int4, Json, Jsonb, Text, Unknown};
 use crate::sql::types::json::quote;
+use crate::sql::types::jsonpath::KindOfPath;
 use crate::{Error, Value};
 
 /// Those that make one value of their arguments. Each of them takes any type.
@@ -48,6 +49,18 @@ const PARTS: &[(&str, &[Type], Option<Type>, Act)] = &[
 
 /// The functions with this name that take one apart or change it, for so many arguments
 pub fn ways(name: &str, count: usize) -> Vec<Way> {
+    if let Some(what) = match name {
+        "jsonb_path_exists" => Some(KindOfPath::Exists),
+        "jsonb_path_query" => Some(KindOfPath::Rows),
+        "jsonb_path_query_first" => Some(KindOfPath::First),
+        "jsonb_path_query_array" => Some(KindOfPath::Array),
+        _ => None,
+    } {
+        let mut wanted = vec![Jsonb, Type::Jsonpath, Jsonb, Bool];
+        wanted.truncate(count.max(2));
+        let result = if what == KindOfPath::Exists { Bool } else { Jsonb };
+        return vec![(wanted, result, Op::Json(Act::Path(what), Jsonb))];
+    }
     if let "jsonb_insert" | "jsonb_set" = name {
         let act = if name == "jsonb_set" { Act::Set } else { Act::Insert };
         let mut wanted = vec![Jsonb, Text.array(), Jsonb, Bool];

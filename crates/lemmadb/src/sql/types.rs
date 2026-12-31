@@ -34,6 +34,7 @@ mod date_reader;
 pub mod float;
 pub mod interval;
 pub mod json;
+pub(super) mod jsonpath;
 pub mod numeric;
 pub(crate) mod ranges;
 mod time;
@@ -94,6 +95,7 @@ pub enum Type {
     Json,
     /// What a JSON says
     Jsonb,
+    Jsonpath,
     Date,
     /// A time of day. The number says how many digits of a second it keeps.
     Time(Option<u8>),
@@ -162,7 +164,7 @@ const fn list(oid: u32, modifier: i32) -> Type {
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 38] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 39] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
     (Type::Letter, 18, 1002, 1, &["\"char\""]),
@@ -202,6 +204,7 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 38] = [
     (Type::Bit(None), 1560, 1561, -1, &["bit"]),
     (Type::Varbit(None), 1562, 1563, -1, &["bit varying", "varbit"]),
     (TIMETZ, 1266, 1270, 12, &["time with time zone", "timetz"]),
+    (Type::Jsonpath, 4072, 4073, -1, &["jsonpath"]),
 ];
 
 /// What messages call an array of each type in the table
@@ -450,6 +453,7 @@ impl Type {
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Json => json::check(text).map(|()| Value::Text(text.into()))?,
             Type::Jsonb => json::parse(text)?,
+            Type::Jsonpath => jsonpath::parse(text)?,
             Type::Date | Type::Time(_) | Type::Timetz(_) | Type::Timestamp(_) | Type::Timestamptz(_) => {
                 self.fits(Value::Int(self.parse_time(text, style)?))?
             }
@@ -628,10 +632,10 @@ impl Type {
             Type::Bytea => Value::Text(bytes.to_vec()),
             Type::Json => return self.parse(check_text(bytes)?),
             // The first byte says which way of writing it this is, and there is only one.
-            Type::Jsonb => match bytes {
+            Type::Jsonb | Type::Jsonpath => match bytes {
                 [1, text @ ..] => return self.parse(check_text(text)?),
                 [] => return Err(too_short()),
-                [other, ..] => return Err(Error::new("XX000", format!("unsupported jsonb version number {other}"))),
+                [other, ..] => return Err(Error::new("XX000", format!("unsupported {self} version number {other}"))),
             },
             Type::Name if bytes.len() > 63 => {
                 let detail = "Identifier must be less than 64 characters.";
@@ -651,7 +655,7 @@ impl Type {
             (_, Value::Flag(yes)) => vec![*yes as u8],
             (Type::Numeric(_), Value::Text(_)) => self.number(value).send(),
             (Type::Enum(_) | Type::Char(_), Value::Text(_)) => self.print(value)?.into(),
-            (Type::Jsonb, Value::Text(_)) => ["\u{1}", &self.print(value)?].concat().into(),
+            (Type::Jsonb | Type::Jsonpath, Value::Text(_)) => ["\u{1}", &self.print(value)?].concat().into(),
             (Type::Array(_), _) => Array::of(value).send(self.each()),
             (Type::Bit(_) | Type::Varbit(_), Value::Text(bytes)) => bits::send(bytes),
             (Type::Interval, _) => Interval::of(value).send(),

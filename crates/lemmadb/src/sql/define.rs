@@ -130,7 +130,11 @@ fn check_scales(table: &Table, columns: &[usize], decimals: bool, at: Option<usi
     if columns.iter().any(|&at| matches!(table.columns[at].kind, Type::Composite(_))) {
         return Err(Error::unsupported("an index on a composite column"));
     }
-    if let Some(column) = columns.iter().map(|at| &table.columns[*at]).find(|column| column.kind.each() == Type::Json) {
+    if let Some(column) = columns
+        .iter()
+        .map(|at| &table.columns[*at])
+        .find(|column| matches!(column.kind.each(), Type::Json | Type::Jsonpath))
+    {
         let message = format!("data type {} has no default operator class", column.kind.name());
         let hint =
             "You must specify an operator class for the index or define a default operator class for the data type.";
