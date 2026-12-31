@@ -102,17 +102,29 @@ impl ForeignKey {
 
 impl Work<'_> {
     pub fn add_foreign(&mut self, table: &mut Table, mut key: ForeignKey) -> Result<(), Error> {
-        if self.known.temporary.find(&key.parent).is_some() {
-            return Err(Error::unsupported("foreign keys to temporary tables"));
-        }
-        let name = self.sought(&key.parent);
+        let local = self.known.temporary.find(&key.parent);
+        let temp_self = table.temporary()
+            && key.parent.text == table.name
+            && (key.parent.schema.is_none() || key.parent.is_in("pg_temp"));
+        let name = if local.is_some() || temp_self { &key.parent.text } else { self.sought(&key.parent) };
         let other;
-        let parent = if name == table.name {
+        let parent = if temp_self {
+            &*table
+        } else if let Some(ref target) = local {
+            target.as_ref()
+        } else if !table.temporary() && name == table.name {
             &*table
         } else {
             (other, _) = self.close(name)?.ok_or_else(|| no_relation(&key.parent.shown()))?;
             &other
         };
+        if table.temporary() != parent.temporary() {
+            let kind = if table.temporary() { "temporary" } else { "permanent" };
+            return Err(Error::new("42P16", format!("constraints on {kind} tables may reference only {kind} tables")));
+        }
+        if parent.temporary() && !temp_self {
+            self.require(parent, "REFERENCES")?;
+        }
         if parent.name != name || parent.view.is_some() || parent.sequence.is_some() {
             return Err(Error::new("42809", format!("referenced relation \"{name}\" is not a table")));
         }
@@ -157,6 +169,24 @@ impl Work<'_> {
         self.kept().read(&entries)
     }
 
+    // A foreign key stays in the namespace in which it was defined, even when
+    // a temporary table later hides a permanent one with the same name.
+    fn reference_table(&mut self, source: &Table, name: &str) -> Result<Arc<Table>, Error> {
+        if source.temporary() {
+            self.known.temporary.find(&Name::new(name, 0)).ok_or_else(|| no_relation(name))
+        } else {
+            self.related(name)
+        }
+    }
+
+    fn foreign_row(&self, table: &Table, id: u64) -> Option<Row> {
+        if table.temporary() {
+            self.known.temporary.get(&table.name, id)
+        } else {
+            self.turn.view().get(self.transaction.xid, table.number, id)
+        }
+    }
+
     fn lock_reference(&mut self, table: &Table, id: u64, mode: RowMode) -> Result<bool, Error> {
         self.turn.rest_on_all();
         match self.turn.lock_row(self.transaction.xid, table.number, id, mode, true) {
@@ -173,7 +203,7 @@ impl Work<'_> {
             let name = &key.name.text;
             let msg =
                 format!("insert or update on table \"{}\" violates foreign key constraint \"{name}\"", child.name);
-            Error::new("23503", msg).detail(detail).constraint(&child.name, name)
+            child.local_error(Error::new("23503", msg).detail(detail).constraint(&child.name, name))
         };
         if local.iter().any(|at| is_null(&row[*at])) {
             if key.match_full && local.iter().any(|at| !is_null(&row[*at])) {
@@ -181,12 +211,22 @@ impl Work<'_> {
             }
             return Ok(());
         }
-        let parent = self.related(&key.parent.text)?;
+        let parent = self.reference_table(child, &key.parent.text)?;
         let style = self.context.style.get();
         let missing = || {
             let shown = key_text(child, &local, row, style);
             violation(format!("Key {shown} is not present in table \"{}\".", key.parent.text))
         };
+        if parent.temporary() {
+            let remote = columns(&parent, &key.referenced)?;
+            return self
+                .known
+                .temporary
+                .borrowed(&parent.name)
+                .any(|(_, candidate)| same(child, &local, row, &parent, &remote, candidate))
+                .then_some(())
+                .ok_or_else(missing);
+        }
         let parent = if let Some(at) = parent.range {
             let pos = key
                 .referenced
@@ -233,6 +273,13 @@ impl Work<'_> {
     /// Another row in this statement may now supply the same key.
     fn replaced(&self, parent: &Table, key: &ForeignKey, old: &Row) -> bool {
         let Some(index) = key.index(parent) else { return false };
+        if parent.temporary() {
+            return self
+                .known
+                .temporary
+                .borrowed(&parent.name)
+                .any(|(_, row)| same(parent, &index.columns, old, parent, &index.columns, row));
+        }
         let values = parent.tree_key(index, parent.parts_of(index, old));
         self.turn
             .view()
@@ -249,6 +296,14 @@ impl Work<'_> {
         mode: RowMode,
         blocked: impl Fn(&Self) -> Error,
     ) -> Result<Vec<u64>, Error> {
+        if table.temporary() {
+            return Ok(self
+                .known
+                .temporary
+                .borrowed(&table.name)
+                .filter_map(|(id, row)| fits(row).then_some(id))
+                .collect());
+        }
         self.turn.rest_on_all();
         let matching = |rows: Vec<(u64, Row)>| {
             rows.into_iter().filter_map(|(id, row)| fits(&row).then_some(id)).collect::<Vec<_>>()
@@ -275,6 +330,9 @@ impl Work<'_> {
         mode: RowMode,
         fits: impl Fn(&Row) -> bool,
     ) -> Result<Option<Row>, Error> {
+        if child.temporary() {
+            return Ok(self.foreign_row(child, id).filter(fits));
+        }
         while let Some(row) = self.turn.view().get(self.transaction.xid, child.number, id) {
             if !fits(&row) {
                 break;
@@ -386,6 +444,13 @@ impl Work<'_> {
     }
 }
 
+pub(super) fn truncate_error(parent: &str, name: &str) -> Error {
+    let msg = "cannot truncate a table referenced in a foreign key constraint";
+    let detail = format!("Table \"{name}\" references \"{parent}\".");
+    let hint = format!("Truncate table \"{name}\" at the same time, or use TRUNCATE ... CASCADE.");
+    Error::new("0A000", msg).detail(detail).hint(hint)
+}
+
 fn blocked(parent: &Table, child: &Table, key: &ForeignKey, shown: &str, restrict: bool) -> Error {
     let (code, setting, still) = if restrict { ("23001", "RESTRICT setting of ", "") } else { ("23503", "", "still ") };
     let name = &key.name.text;
@@ -394,7 +459,7 @@ fn blocked(parent: &Table, child: &Table, key: &ForeignKey, shown: &str, restric
         parent.name, child.name
     );
     let detail = format!("Key {shown} is {still}referenced from table \"{}\".", child.name);
-    Error::new(code, msg).detail(detail).constraint(&child.name, name)
+    child.local_error(Error::new(code, msg).detail(detail).constraint(&child.name, name))
 }
 
 fn same(one: &Table, left: &[usize], a: &Row, other: &Table, right: &[usize], b: &Row) -> bool {
@@ -408,7 +473,7 @@ fn same(one: &Table, left: &[usize], a: &Row, other: &Table, right: &[usize], b:
 #[derive(Clone, Default)]
 pub(super) struct Constraints {
     all: Option<bool>,
-    named: HashMap<String, HashMap<String, bool>>,
+    named: HashMap<(bool, String), HashMap<String, bool>>,
     events: Vec<Arc<Pending>>,
 }
 
@@ -434,7 +499,7 @@ impl Constraints {
 
     fn deferred(&self, table: &Table, key: &ForeignKey) -> bool {
         let Some(initial) = key.initially_deferred else { return false };
-        let named = self.named.get(&table.name).and_then(|keys| keys.get(&key.name.text));
+        let named = self.named.get(&(table.temporary(), table.name.clone())).and_then(|keys| keys.get(&key.name.text));
         named.copied().or(self.all).unwrap_or(initial)
     }
 
@@ -443,12 +508,16 @@ impl Constraints {
     }
 
     pub fn check_change(&self, name: &str, operation: &str) -> Result<(), Error> {
+        self.check_events(name, operation, false)
+    }
+
+    pub fn check_events(&self, name: &str, operation: &str, temporary: bool) -> Result<(), Error> {
         // Child events re-read the parent by name. Parent events also need the old parent key.
         let pending = |e: &Arc<Pending>| {
             e.child.name == name
                 || matches!(&e.event, Event::Parent(leaf, ..) if e.key.parent.text == name || leaf == name)
         };
-        if self.events.iter().any(pending) {
+        if self.events.iter().filter(|e| e.child.temporary() == temporary).any(pending) {
             let msg = format!("cannot {operation} \"{name}\" because it has pending trigger events");
             return Err(Error::new("55006", msg));
         }
@@ -465,14 +534,17 @@ impl Work<'_> {
             self.transaction.constraints.all = Some(deferred);
             self.transaction.constraints.named.clear();
         } else {
-            let tables = self.relations("CREATE TABLE");
+            let mut tables = self.relations("CREATE TABLE");
+            tables.extend(self.known.temporary.tables());
             for name in names {
                 let mut found = false;
-                let name = self.sought(name);
-                for table in tables.iter().filter(|table| table.has_constraint(name)) {
+                let local = name.is_in("pg_temp")
+                    || name.schema.is_none() && tables.iter().any(|t| t.temporary() && t.has_constraint(&name.text));
+                let name = if local { &name.text } else { self.sought(name) };
+                for table in tables.iter().filter(|table| table.temporary() == local && table.has_constraint(name)) {
                     found = true;
                     if table.foreign.iter().any(|key| key.name.text == name && key.initially_deferred.is_some()) {
-                        let keys = self.transaction.constraints.named.entry(table.name.clone()).or_default();
+                        let keys = self.transaction.constraints.named.entry((local, table.name.clone())).or_default();
                         keys.insert(name.to_string(), deferred);
                     } else if deferred {
                         return Err(Error::new("42809", format!("constraint \"{name}\" is not deferrable")));
@@ -500,12 +572,12 @@ impl Work<'_> {
             }
             match event {
                 Event::Child(id) => {
-                    if let Some(row) = self.turn.view().get(self.transaction.xid, child.number, *id) {
+                    if let Some(row) = self.foreign_row(child, *id) {
                         self.check_parent(child, key, &row)?;
                     }
                 }
                 Event::Parent(name, old, new) => {
-                    let parent = self.related(name)?;
+                    let parent = self.reference_table(child, name)?;
                     self.check_children(&parent, child, key, old, new.as_ref(), false)?;
                 }
             }
@@ -525,6 +597,22 @@ pub struct Changed {
 
 impl Work<'_> {
     pub fn changed(&mut self, table: &Arc<Table>, id: u64, old: Option<&Row>, new: Option<&Row>) {
+        if table.temporary() {
+            if !table.foreign.is_empty()
+                || old.is_some() && self.known.temporary.references(&table.name).next().is_some()
+            {
+                self.changes.push(Changed {
+                    table: table.clone(),
+                    id,
+                    legacy: old.is_some()
+                        && table.foreign.iter().any(|k| k.not_valid)
+                        && self.known.temporary.committed(&table.name, id),
+                    old: old.map(|row| copy_row(row)),
+                    new: new.map(|row| copy_row(row)),
+                });
+            }
+            return;
+        }
         if let (Some(old), Some(new)) = (old, new) {
             let keeps = table.keeps_keys(old, new);
             if !keeps || !self.is_alone {
@@ -568,8 +656,13 @@ impl Work<'_> {
                 if let Some(old) = &old {
                     let root = table.bound.as_ref().map(|(_, b)| &b.parent.text);
                     for target in std::iter::once(&table.name).chain(root) {
-                        for name in self.child_names(target) {
-                            let child = self.related(&name)?;
+                        let related = if table.temporary() {
+                            self.known.temporary.references(target).map(|t| t.name.clone()).collect()
+                        } else {
+                            self.child_names(target)
+                        };
+                        for name in related {
+                            let child = self.reference_table(&table, &name)?;
                             for key in child.foreign.iter().filter(|key| key.parent.text == *target) {
                                 self.check_children(&table, &child, key, old, new.as_ref(), true)?;
                             }
@@ -583,7 +676,7 @@ impl Work<'_> {
         }
         // A later cascade can change a self-reference again or delete the row.
         for (table, id, old) in pending {
-            if let Some(row) = self.turn.view().get(self.transaction.xid, table.number, id) {
+            if let Some(row) = self.foreign_row(&table, id) {
                 for key in &table.foreign {
                     // Only an unchanged reference from a previously committed version can skip the check.
                     if key.not_valid
@@ -597,7 +690,7 @@ impl Work<'_> {
                         }
                     }
                     if self.transaction.constraints.deferred(&table, key) {
-                        self.related(&key.parent.text)?;
+                        self.reference_table(&table, &key.parent.text)?;
                         self.transaction.constraints.push(&table, key, Event::Child(id));
                     } else {
                         self.check_parent(&table, key, &row)?;
@@ -740,10 +833,7 @@ impl Work<'_> {
                 }
                 let name = &child.name;
                 if !cascade {
-                    let msg = "cannot truncate a table referenced in a foreign key constraint";
-                    let detail = format!("Table \"{name}\" references \"{parent}\".");
-                    let hint = format!("Truncate table \"{name}\" at the same time, or use TRUNCATE ... CASCADE.");
-                    return Err(Error::new("0A000", msg).detail(detail).hint(hint));
+                    return Err(truncate_error(&parent, name));
                 }
                 self.notices.push(Error::new("00000", format!("truncate cascades to table \"{name}\"")));
                 all.push(Name::known(name));

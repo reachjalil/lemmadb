@@ -870,6 +870,12 @@ impl Connection {
     }
 
     fn commit(&mut self) -> Result<(), Error> {
+        if self.transaction.is_none()
+            && let Err(error) = self.known.temporary.check_commit()
+        {
+            self.rollback()?;
+            return Err(error);
+        }
         self.release_reads()?;
         self.leave();
         let Some(transaction) = self.transaction.take() else {
@@ -887,21 +893,24 @@ impl Connection {
     fn close<'a>(&mut self, store: &'a Store, mut turn: Turn<'a>, mut transaction: Transaction) -> Result<(), Error> {
         self.transaction = None;
         // Both an explicit COMMIT and the last statement of an implicit transaction come through here.
-        if transaction.constraints.pending() {
+        let checked = if transaction.constraints.pending() {
             let context = self.context(Vec::new(), None);
             let known = mem::take(&mut self.known);
             let mut work = Work::new(store, turn, (transaction, known), context, self.limits.clone(), false);
             let result = work.check_pending(true);
             (turn, transaction, self.known) = (work.turn, work.transaction, work.known);
-            if let Err(error) = result {
-                turn.abort(transaction.xid, transaction.written);
-                turn.rest_on_all();
-                self.settings = self.settings.back_to(&self.before);
-                self.known.temporary = self.committed_temp.clone();
-                turn.answer()?;
-                self.unlock(0)?;
-                return Err(error);
-            }
+            result
+        } else {
+            Ok(())
+        };
+        if let Err(error) = checked.and_then(|()| self.known.temporary.check_commit()) {
+            turn.abort(transaction.xid, transaction.written);
+            turn.rest_on_all();
+            self.settings = self.settings.back_to(&self.before);
+            self.known.temporary = self.committed_temp.clone();
+            turn.answer()?;
+            self.unlock(0)?;
+            return Err(error);
         }
         // Validation and commit share the exclusive turn. Readers can be ordered at their snapshot.
         // A writer retries even for an unrelated commit, since this check covers every table and predicate.
@@ -912,6 +921,7 @@ impl Connection {
             turn.abort(transaction.xid, transaction.written);
             turn.rest_on_all();
             self.settings = self.settings.back_to(&self.before);
+            self.known.temporary = self.committed_temp.clone();
             turn.answer()?;
             self.unlock(0)?;
             return Err(Error::new("40001", "could not serialize access due to concurrent update")

@@ -1,0 +1,37 @@
+BEGIN;
+CREATE TEMP TABLE t_parent(id int PRIMARY KEY) ON COMMIT DELETE ROWS;
+CREATE TEMP TABLE t_child(id int PRIMARY KEY, p int) ON COMMIT DELETE ROWS;
+INSERT INTO t_child VALUES(1,9);
+ALTER TABLE t_child ADD CONSTRAINT present FOREIGN KEY(p) REFERENCES t_parent ON DELETE CASCADE NOT VALID;
+INSERT INTO t_parent VALUES(9);
+ALTER TABLE t_child VALIDATE CONSTRAINT present;
+ALTER TABLE t_child ALTER CONSTRAINT present DEFERRABLE INITIALLY IMMEDIATE;
+SET CONSTRAINTS present DEFERRED;
+INSERT INTO t_child VALUES(3,10);
+INSERT INTO t_parent VALUES(10);
+SET CONSTRAINTS present IMMEDIATE;
+SELECT * FROM t_child ORDER BY id;
+ id | p  
+----+----
+  1 |  9
+  3 | 10
+(2 rows)
+
+COMMIT;
+SELECT count(*) FROM t_child;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM t_parent;
+ count 
+-------
+     0
+(1 row)
+
+INSERT INTO t_parent VALUES(11);
+ALTER TABLE t_child DROP CONSTRAINT present;
+DROP TABLE t_parent;
+INSERT INTO t_child VALUES(1,22);
+DROP TABLE t_child;

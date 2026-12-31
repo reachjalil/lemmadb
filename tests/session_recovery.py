@@ -394,6 +394,49 @@ def temporary_keys(server):
             yield ("reconnect", sql), result(fresh.ask(sql)[0])
 
 
+def temporary_references(server):
+    """The same names and ids in other sessions cannot satisfy a local reference."""
+    parent = "CREATE TEMP TABLE basket(id int PRIMARY KEY)"
+    child = ("CREATE TEMP TABLE contents(id int PRIMARY KEY, item int CONSTRAINT item_fk REFERENCES basket "
+             "ON UPDATE CASCADE ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED)")
+    read = "SELECT * FROM contents ORDER BY id"
+    with closing(server.connect()) as owner:
+        owner.rows("CREATE TABLE basket(id int PRIMARY KEY); INSERT INTO basket VALUES (99); "
+                   "CREATE TABLE contents(id int PRIMARY KEY, item int REFERENCES basket); "
+                   "INSERT INTO contents VALUES(99,99)")
+    with closing(server.connect(user="first_login")) as a, closing(server.connect(user="next_login")) as b:
+        for step, (client, sql) in enumerate([
+            (a, parent), (b, parent), (a, child), (b, child),
+            (a, "INSERT INTO basket VALUES(1)"), (b, "INSERT INTO basket VALUES(2)"),
+            (a, "INSERT INTO contents VALUES(1,1)"), (b, "INSERT INTO contents VALUES(1,2)"),
+            (a, "INSERT INTO contents VALUES(2,2)"), (a, "INSERT INTO contents VALUES(3,99)"),
+            (a, "BEGIN"), (a, "SAVEPOINT retry"), (a, "INSERT INTO contents VALUES(2,2)"),
+            (a, "SET CONSTRAINTS item_fk IMMEDIATE"), (a, "ROLLBACK TO retry"),
+            (a, "UPDATE basket SET id=4"), (a, read), (b, read), (a, "ROLLBACK"), (a, read),
+            (a, "BEGIN"), (a, "INSERT INTO contents VALUES(3,2)"), (a, "COMMIT"), (a, read),
+            (b, "INSERT INTO contents VALUES(1,1) ON CONFLICT(id) DO UPDATE SET item=excluded.item"), (b, read),
+            (b, "DELETE FROM basket"), (b, read), (a, read), (a, "TRUNCATE basket CASCADE"), (a, read),
+            (a, "DROP TABLE basket CASCADE"), (a, "INSERT INTO contents VALUES(5,1)"), (a, read),
+            (b, "INSERT INTO contents VALUES(1,1)"), (b, read),
+            (b, "CREATE TEMP TABLE queue(id int PRIMARY KEY, item int)"), (b, "INSERT INTO queue VALUES(1,8)"),
+            (b, "ALTER TABLE queue ADD CONSTRAINT q_fk FOREIGN KEY(item) REFERENCES basket"),
+            (b, "ALTER TABLE queue ADD CONSTRAINT q_fk FOREIGN KEY(item) REFERENCES basket NOT VALID"),
+            (b, "UPDATE queue SET id=4"), (b, "ALTER TABLE queue VALIDATE CONSTRAINT q_fk"),
+            (b, "INSERT INTO basket VALUES(8)"), (b, "ALTER TABLE queue VALIDATE CONSTRAINT q_fk"),
+            (b, "DELETE FROM basket"), (b, "SELECT * FROM queue"), (b, "SELECT * FROM basket"),
+            (b, "BEGIN"), (b, "INSERT INTO contents VALUES(2,10)"), (b, "DROP TABLE contents"),
+            (b, "ROLLBACK"), (b, read),
+        ]):
+            yield ("local reference", step, sql), result(client.ask(sql)[0])
+    with closing(server.connect()) as owner:
+        for step, sql in enumerate([read, "DELETE FROM basket", "BEGIN", parent, child, "INSERT INTO basket VALUES(99)",
+                    "DELETE FROM public.basket", "ROLLBACK", read, "BEGIN",
+                    "CREATE TEMP TABLE clear(id int PRIMARY KEY) ON COMMIT DELETE ROWS",
+                    "CREATE TEMP TABLE survive(id int REFERENCES clear)", "INSERT INTO basket VALUES(100)",
+                    "COMMIT", "SELECT * FROM basket ORDER BY id", "DROP TABLE contents,basket"]):
+            yield ("permanent reference", step, sql), result(owner.ask(sql)[0])
+
+
 def delegated_rights(server):
     with closing(server.connect()) as owner, closing(server.connect(user="first_login")) as grantor, \
             closing(server.connect(user="next_login")) as reader:
@@ -560,6 +603,7 @@ def check(server):
         results.update(scoped_privileges(server))
         results.update(login_privileges(server))
         results.update(temporary_keys(server))
+        results.update(temporary_references(server))
         results.update(delegated_rights(server))
         results.update(deferred_keys(server))
         recover(server)

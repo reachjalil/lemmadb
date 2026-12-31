@@ -1083,7 +1083,7 @@ impl Work<'_> {
     /// DROP TABLE, DROP SEQUENCE and DROP VIEW. This closes each of them first, since what others are writing to it
     /// would be gone without a word.
     pub fn drop_relations(&mut self, drop: &Drop) -> Result<Answer, Error> {
-        if drop.what == "table" && self.known.temporary.remove(&drop.names, false)? {
+        if drop.what == "table" && self.remove_temp(&drop.names, false, drop.cascades)? {
             return self.tagged("DROP TABLE");
         }
         let (mut sequences, mut gone, mut views) = (Vec::new(), Vec::new(), Vec::new());
@@ -1150,7 +1150,7 @@ impl Work<'_> {
                 self.require(&table, "TRUNCATE")?;
             }
         }
-        if self.known.temporary.remove(names, true)? {
+        if self.remove_temp(names, true, cascades)? {
             return self.tagged("TRUNCATE TABLE");
         }
         let names = self.with_partitions(names, only)?;
@@ -1292,6 +1292,9 @@ impl Work<'_> {
 /// ALTER TABLE, ALTER INDEX, ALTER SEQUENCE and ALTER VIEW
 impl Work<'_> {
     pub fn alter(&mut self, alter: &AlterTable) -> Result<Answer, Error> {
+        if let Some(table) = self.known.temporary.find(&alter.name) {
+            return self.alter_temp(&table, alter);
+        }
         let (tag, name) = (format!("ALTER {}", alter.what.to_uppercase()), self.sought(&alter.name));
         if name == SCHEMA_NAME {
             return Err(is_catalog(SCHEMA_NAME));

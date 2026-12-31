@@ -1,0 +1,70 @@
+CREATE TABLE real_parent(id int PRIMARY KEY);
+CREATE TEMP TABLE temp_parent(id int PRIMARY KEY);
+CREATE TEMP TABLE wrong(id int REFERENCES real_parent);
+ERROR:  42P16: constraints on temporary tables may reference only temporary tables
+CREATE TABLE wrong_again(id int REFERENCES temp_parent);
+ERROR:  42P16: constraints on permanent tables may reference only permanent tables
+CREATE TEMP TABLE temp_child(pid int REFERENCES temp_parent ON DELETE SET NULL);
+INSERT INTO temp_parent VALUES(1),(2);
+INSERT INTO temp_child VALUES(1),(2);
+TRUNCATE temp_parent;
+ERROR:  0A000: cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "temp_child" references "temp_parent".
+HINT:  Truncate table "temp_child" at the same time, or use TRUNCATE ... CASCADE.
+BEGIN;
+TRUNCATE temp_parent CASCADE;
+NOTICE:  00000: truncate cascades to table "temp_child"
+SELECT count(*) FROM temp_child;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+DELETE FROM temp_parent WHERE id=1;
+SELECT * FROM temp_child ORDER BY pid;
+ pid 
+-----
+   2
+    
+(2 rows)
+
+DROP TABLE temp_parent;
+ERROR:  2BP01: cannot drop table temp_parent because other objects depend on it
+DETAIL:  constraint temp_child_pid_fkey on table temp_child depends on table temp_parent
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+DROP TABLE temp_parent CASCADE;
+NOTICE:  00000: drop cascades to constraint temp_child_pid_fkey on table temp_child
+INSERT INTO temp_child VALUES(1);
+SELECT * FROM temp_child ORDER BY pid;
+ pid 
+-----
+   1
+   2
+    
+(3 rows)
+
+BEGIN;
+CREATE TEMP TABLE ondrop(id int PRIMARY KEY) ON COMMIT DROP;
+CREATE TEMP TABLE keep_me(id int REFERENCES ondrop);
+COMMIT;
+INSERT INTO keep_me VALUES(2);
+SELECT * FROM keep_me;
+ id 
+----
+  2
+(1 row)
+
+BEGIN;
+CREATE TEMP TABLE wipe(id int PRIMARY KEY) ON COMMIT DELETE ROWS;
+CREATE TEMP TABLE retained(id int REFERENCES wipe);
+INSERT INTO wipe VALUES(1);
+INSERT INTO retained VALUES(1);
+COMMIT;
+ERROR:  0A000: unsupported ON COMMIT and foreign key combination
+DETAIL:  Table "retained" references "wipe", but they do not have the same ON COMMIT setting.
+SELECT * FROM retained;
+ERROR:  42P01: relation "retained" does not exist
+LINE 1: SELECT * FROM retained;
+                      ^
+DROP TABLE real_parent;

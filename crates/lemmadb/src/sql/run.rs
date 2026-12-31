@@ -121,7 +121,7 @@ impl Transaction {
     /// Whether the next statement of the session needs this one. READ COMMITTED looks at everything anew for each
     /// statement, so after one that only reads a new transaction does as well.
     pub fn is_needed(&self) -> bool {
-        self.repeatable || self.claims || self.written > 0 || self.constraints.has_modes()
+        self.repeatable || self.claims || self.written > 0 || self.constraints.has_modes() || self.constraints.pending()
     }
 
     /// Begins one in the engine.
@@ -1618,6 +1618,7 @@ impl<'a> Work<'a> {
             self.check_temp_keys(table, &row, None)?;
             self.makes(select::bytes_of(&row))?;
             let id = self.known.temporary.change(&table.name, None, Some(&row));
+            self.changed(table, id, None, Some(&row));
             if insert.conflict.is_some() {
                 touched.insert((table.number, id));
             }
@@ -1758,6 +1759,7 @@ impl<'a> Work<'a> {
         if table.temporary() {
             self.check_temp_keys(table, &new, Some(id))?;
             self.makes(select::bytes_of(&new))?;
+            self.changed(table, id, Some(&old), Some(&new));
             self.known.temporary.change(&table.name, Some(id), Some(&new));
             touched.insert((table.number, id));
             return Ok(Some(Some(new)));
@@ -1892,7 +1894,9 @@ impl<'a> Work<'a> {
                     change.rules.check(&new, self).map_err(|e| table.local_error(e))?;
                     self.check_temp_keys(table, &new, Some(id))?;
                 }
-                self.known.temporary.change(&table.name, Some(id), change.set.as_ref().map(|_| &new));
+                let value = change.set.as_ref().map(|_| &new);
+                self.changed(table, id, Some(&row), value);
+                self.known.temporary.change(&table.name, Some(id), value);
                 return Ok(Some(new));
             }
             let before = self.turn.db().mark(xid);
@@ -2061,6 +2065,16 @@ impl<'a> Work<'a> {
             let checks = self.bind_checks(table, &table.checks)?;
             Rules { table: table.clone(), checks, before: Vec::new(), domains: self.domain_rules(table)? }
                 .check(row, self)?;
+        }
+        if table.temporary() {
+            if let Some(row) = new {
+                self.check_temp_keys(table, row, Some(id))?;
+            }
+            self.changed(table, id, Some(old), new);
+            self.known.temporary.change(&table.name, Some(id), new);
+            return Ok(());
+        }
+        if let Some(row) = new {
             let destination = root.route(row, self)?;
             if destination.number != table.number {
                 self.check_null_keys(destination, row, None)?;
