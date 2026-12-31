@@ -6,6 +6,14 @@ of those before it, from 0.1.0 on.
 
 ## Unreleased
 
+- Use `WITH GRANT OPTION` and `GRANTED BY` on schemas. Revoke grant options
+  with `RESTRICT` or follow dependent grants with `CASCADE`.
+- Filter unique indexes on `lower` and `upper`. A matching `ON CONFLICT`
+  target checks each qualifying unique index.
+- Direct unique B-tree indexes accept `INCLUDE`. Only key columns determine
+  uniqueness. Scans still read the table row.
+- Table and view rows have type and array entries in the system catalogs.
+
 - Create a schema for a role with `AUTHORIZATION`, change its owner and
   grant or revoke `CREATE`. A role can create tables, views, sequences
   and indexes in a schema where it has permission.

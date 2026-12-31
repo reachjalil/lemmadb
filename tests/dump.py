@@ -153,11 +153,15 @@ def stored_expressions(program, args):
             CREATE ROLE archive_group;
             ALTER TYPE phase ADD VALUE 'checking' BEFORE 'done';
             CREATE SCHEMA bins AUTHORIZATION editors;
-            GRANT USAGE, CREATE ON SCHEMA bins TO uploader;
+            GRANT USAGE, CREATE ON SCHEMA bins TO uploader WITH GRANT OPTION;
+            GRANT USAGE ON SCHEMA bins TO report_reader GRANTED BY uploader;
             SET ROLE uploader;
-            CREATE TABLE bins.tags(code text);
-            CREATE UNIQUE INDEX folded_code ON bins.tags(upper(code));
-            INSERT INTO bins.tags VALUES('New');
+            CREATE TABLE bins.tags(code text, gone int);
+            CREATE TABLE bins.packages(n int, label text);
+            CREATE UNIQUE INDEX package_id ON bins.packages(n) INCLUDE(label);
+            INSERT INTO bins.packages VALUES(1,'old');
+            CREATE UNIQUE INDEX folded_code ON bins.tags(upper(code)) WHERE gone IS NULL;
+            INSERT INTO bins.tags VALUES('New',NULL),('NEW',1);
             RESET ROLE;
             CREATE SCHEMA depot;
             CREATE TABLE depot.inventory(n int, code text) PARTITION BY RANGE(n);
@@ -220,8 +224,12 @@ def stored_expressions(program, args):
                 SELECT has_schema_privilege('uploader','bins','CREATE'),has_schema_privilege('uploader','bins','USAGE');
                 SELECT tableowner FROM pg_tables WHERE schemaname='bins' AND tablename='tags';
                 SET ROLE uploader;
-                INSERT INTO bins.tags VALUES('new') ON CONFLICT(upper(code)) DO NOTHING;
-                SELECT code FROM bins.tags;
+                INSERT INTO bins.packages VALUES(1,'new') ON CONFLICT(n) DO UPDATE SET label=excluded.label;
+                SELECT label FROM bins.packages;
+                INSERT INTO bins.tags VALUES('new',NULL) ON CONFLICT(upper(code)) WHERE gone IS NULL DO NOTHING;
+                SELECT code FROM bins.tags WHERE gone IS NULL;
+                SELECT has_schema_privilege('report_reader','bins','USAGE'),has_schema_privilege('bins','USAGE WITH GRANT OPTION');
+                SELECT t.typname FROM pg_class c JOIN pg_type t ON t.oid=c.reltype WHERE c.oid='bins.packages'::regclass;
                 RESET ROLE;
                 SELECT code FROM depot.inventory WHERE n=7;
                 SELECT indexname FROM pg_indexes WHERE schemaname='bins' AND tablename='arrivals';
@@ -268,7 +276,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
-                "t", "editors", "t|t", "uploader", "New", "packed", "parcel", "started", "checking", "done",
+                "t", "editors", "t|t", "uploader", "new", "New", "t|t", "packages", "packed", "parcel", "started", "checking", "done",
                 "pallet", "84", "3|2", "11", "editors", "editors", "editors", "editors", "1",
                 "3", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
                 "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"

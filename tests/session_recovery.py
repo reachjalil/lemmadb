@@ -475,6 +475,11 @@ def schema_creators(server):
             (writer, "SELECT * FROM shipping.loads ORDER BY id"),
             (admin, "ALTER SCHEMA shipping OWNER TO next_login"),
             (owner, rights), (writer, rights), (owner, "DROP SCHEMA shipping CASCADE"),
+            (writer, "GRANT USAGE ON SCHEMA shipping TO first_login WITH GRANT OPTION"),
+            (owner, "GRANT USAGE ON SCHEMA shipping TO PUBLIC"), (owner, rights),
+            (writer, "REVOKE GRANT OPTION FOR USAGE ON SCHEMA shipping FROM first_login"),
+            (writer, "REVOKE GRANT OPTION FOR USAGE ON SCHEMA shipping FROM first_login CASCADE"),
+            (owner, rights), (writer, "GRANT USAGE ON SCHEMA shipping TO first_login WITH GRANT OPTION"),
             (writer, "CREATE TABLE shipping.spare(n int)"), (writer, "DROP TABLE shipping.spare"),
         ]):
             yield ("create in schema", step, sql), result(client.ask(sql)[0])
@@ -604,6 +609,10 @@ def recover(server):
 
     with closing(server.connect()) as client:
         client.rows("CREATE TYPE priority AS ENUM ('low','high'); ALTER TYPE priority ADD VALUE 'medium' BEFORE 'high'")
+        client.rows("CREATE TABLE parcels_index(n int, label text, gone int); "
+                    "CREATE UNIQUE INDEX item_number ON parcels_index(n) INCLUDE(label); "
+                    "CREATE UNIQUE INDEX item_name ON parcels_index(lower(label)) WHERE gone IS NULL; "
+                    "INSERT INTO parcels_index VALUES(1,'One',NULL),(2,'One',1)")
         client.rows("CREATE SCHEMA parcels; CREATE TABLE parcels.outgoing(n int) PARTITION BY RANGE(n); "
                     "CREATE TABLE early_parcels PARTITION OF parcels.outgoing FOR VALUES FROM (0) TO (10); "
                     "CREATE INDEX route ON parcels.outgoing(n); INSERT INTO parcels.outgoing VALUES(3)")
@@ -629,6 +638,11 @@ def recover(server):
             server.kill()
         server.start()
         with closing(server.connect()) as fresh:
+            fresh.rows("INSERT INTO parcels_index VALUES(3,'ONE',NULL) ON CONFLICT(lower(label)) WHERE gone IS NULL DO NOTHING; "
+                       "INSERT INTO parcels_index VALUES(1,'Other',NULL) ON CONFLICT(n) DO NOTHING")
+            assert fresh.rows("SELECT n,label FROM parcels_index ORDER BY n") == [("1","One"),("2","One")]
+            assert fresh.rows("SELECT has_schema_privilege('first_login','shipping','USAGE WITH GRANT OPTION')") == [("t",)]
+            assert fresh.rows("SELECT reltype::regtype FROM pg_class WHERE relname='parcels_index'") == [("parcels_index",)]
             assert fresh.rows("SELECT n FROM parcels.outgoing WHERE n=3") == [("3",)]
             assert fresh.rows("SELECT enumlabel,enumsortorder FROM pg_enum WHERE enumtypid='priority'::regtype "
                               "ORDER BY enumsortorder") == [("low", "1"), ("medium", "1.5"), ("high", "2")]

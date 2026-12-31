@@ -26,9 +26,21 @@ Another script runs each example on this page and compares what comes out.
 
 ## Tables and indexes
 
-A nonunique B-tree can store extra columns with `INCLUDE`. LemmaDB puts those values
-after the search keys in ordinary indexes. Scans still visit the table to check row visibility.
-The same restrictions on column types apply to both parts of the index.
+Use `INCLUDE` to list extra columns on a B-tree index. Only the key columns
+determine uniqueness and match an `ON CONFLICT` target. In a unique index
+the extra values stay in the table row. In a nonunique index they also
+follow the search keys. Scans still visit the table to check row visibility.
+Use plain columns for a unique index with `INCLUDE`. A filter or an expression
+on that index is unsupported.
+
+```sql run
+CREATE TABLE rack (slot int, item text);
+CREATE UNIQUE INDEX one_item ON rack (slot) INCLUDE (item);
+INSERT INTO rack VALUES (1, 'book');
+INSERT INTO rack VALUES (1, 'lamp') ON CONFLICT (slot) DO UPDATE SET item = excluded.item;
+SELECT * FROM rack;
+DROP TABLE rack;
+```
 
 When an index includes `numeric` or `numeric[]` without a fixed scale, it stores
 one extra field per row for equality searches. A lookup must supply every search key.
@@ -58,8 +70,10 @@ null tests, boolean flags and supported integer and text comparisons with
 For case-insensitive searches on ASCII letters, index `lower(name)` and
 query `lower(name) = 'lima'`. Use a unique index to reject names that
 differ only in case. The expression can be `lower` or `upper` on one text
-column. You can choose `DESC` or `NULLS NOT DISTINCT`. Filters, extra key
-columns and `INCLUDE` are unsupported for these expressions.
+column. You can choose `DESC` or `NULLS NOT DISTINCT` and add a filter.
+Use the same filter in the conflict target. The matching conditions can
+appear in a different order. LemmaDB does not infer that one inequality
+implies another. Extra keys and `INCLUDE` are unsupported on expressions.
 
 ```sql run
 CREATE TABLE colors (name text);
@@ -458,8 +472,13 @@ DROP SCHEMA shipments CASCADE;
 DROP ROLE packer, dispatcher;
 ```
 
-Schema grant options, changing the owner of `public` and revoking
-`PUBLIC` usage of `public` are unsupported.
+To let a role pass on a schema privilege, add `WITH GRANT OPTION`.
+Use `GRANTED BY` to name the grantor. Revoking the option keeps the
+privilege itself. If other grants depend on it, `RESTRICT` refuses the
+change and `CASCADE` removes grants that lose their last source of authority.
+
+Changing the owner of `public` and revoking its default `USAGE` from
+`PUBLIC` are unsupported.
 
 Use `public` for functions and types. Dropping `public` with `CASCADE` clears
 its contents and leaves the schema available. Identifiers cannot contain U+001F.
@@ -1038,7 +1057,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger` lists user row triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For enums in `public`, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` links keys to indexes, columns to sequences, enums to schemas and array types to enums. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. Tables created by a role show that role as owner until ownership changes. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger` lists user row triggers. `pg_description` is empty. `pg_inherits` links each range partition to its parent. For tables and views, `pg_class.reltype` links to the composite row type in `pg_type`. Its `typarray` identifies the array type. Use names for long-lived references because a rewrite or compaction can change local type numbers. Standalone composite types are unsupported. For enums in `public`, `pg_type` lists the type and its array type. `pg_enum` lists labels and sort positions. Sort by `enumsortorder` to get the labels in order. A dump preserves their order and can renumber their positions. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -1304,7 +1323,7 @@ Each of these is refused by name:
 | `CREATE TEMP VIEW a AS SELECT 1` | A view with a name that no other session uses, and `DROP VIEW` at the end |
 | `CREATE VIEW a AS SELECT * FROM city WITH CHECK OPTION` | Leave out `WITH CHECK OPTION`, since nobody writes to a view |
 | `CREATE INDEX ON city (length(name))` | Store the length in a separate column and index it |
-| `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. `INCLUDE` on unique indexes, other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
+| `CREATE INDEX CONCURRENTLY ON city (people DESC)` | `CREATE INDEX ON city (people DESC)`. All columns can use `DESC NULLS FIRST` or all can use `ASC NULLS LAST`. The same tree supports both directions. Other `WHERE` predicates, `COLLATE` and classes such as `text_pattern_ops` are missing too |
 | `CREATE TABLE a (b interval PRIMARY KEY)` | Use a separate key. Indexes also exclude `bpchar` without a length and arrays of these types |
 | `CREATE TABLE a (b interval day to second)` | `interval`, which keeps every part, and six digits of a second |
 | `CREATE TABLE a (b jsonb PRIMARY KEY)` | A column of its own for what you look for, such as `id bigint PRIMARY KEY`. An index can't hold a `jsonb`, also not one with `USING gin` |
@@ -1358,7 +1377,6 @@ These behaviors can differ from PostgreSQL.
 | The number of a table, an index or a constraint in the catalog, its `oid` | Is the next free one, and stays the same after a `RENAME` | Follows from the name. So it is the same after a restart, a `VACUUM` or an `ALTER TABLE`, and also if a table is dropped and made again. A `RENAME` gives another one |
 | A column that was renamed, in the rows of `pg_attribute` for its indexes | Still has the old name there | Has the new one |
 | The numbers of columns, `attnum` and `ordinal_position`, once one before them was dropped | Leave out the number of the one that is gone | Go on without a gap |
-| The type of a table's rows in the catalog | Is in `pg_type` by the name of the table, and `reltype` in `pg_class` is its number | Isn't there, and `reltype` is 0 |
 | How many dimensions a column's array has in the catalog, its `attndims` | As many as its definition says, such as 2 for `int[][]`, and 0 in a table that is made with `AS` | Always 1. Neither database lets that decide what the column can keep |
 | A `CHECK`, or an expression in a `DEFAULT`, in the catalog | Has a cast for each value that changes its type, and parentheses around each part | Stands there as it was written, so `price > 0` isn't `price > (0)::numeric`, and `1 + 2 * 3` isn't `1 + (2 * 3)` |
 | The query of a view in the catalog | Is written anew, with a line for each part | Stands on one line, and says of each table which columns the view knows, as in `FROM public.city AS city (id, name)`. If somebody runs that text again after the table has got another column, a `*` in it means that one too |
