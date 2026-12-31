@@ -39,6 +39,7 @@ mod define;
 mod domains;
 mod dump;
 pub use dump::dump;
+mod composite;
 mod enums;
 mod eval;
 mod foreign;

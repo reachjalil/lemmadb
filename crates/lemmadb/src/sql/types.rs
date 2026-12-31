@@ -82,6 +82,8 @@ pub enum Type {
     Uuid,
     /// Catalog row of a named enum in this database.
     Enum(u32),
+    /// Catalog row of a standalone composite type.
+    Composite(u32),
     Int4Range,
     NumRange,
     DateRange,
@@ -224,6 +226,7 @@ impl Type {
     pub fn array(self) -> Type {
         let place = |kind: Type| TYPES.iter().position(|(other, ..)| *other == kind);
         match self {
+            Type::Composite(id) => Type::Array(Element { place: u8::MAX - 1, modifier: id as i32 }),
             Type::Enum(id) => Type::Array(Element { place: u8::MAX, modifier: id as i32 }),
             Type::Array(_) => self,
             _ => {
@@ -236,6 +239,9 @@ impl Type {
     /// The type of the entries of an array
     pub fn element(self) -> Option<Type> {
         let Type::Array(Element { place, modifier }) = self else { return None };
+        if place == u8::MAX - 1 {
+            return Some(Type::Composite(modifier as u32));
+        }
         if place == u8::MAX {
             return Some(Type::Enum(modifier as u32));
         }
@@ -258,6 +264,7 @@ impl Type {
             Type::Numeric(_) if modifier > 4 => {
                 Type::Numeric(Some((((modifier - 4) >> 16) as u16, ((modifier - 4) << 21 >> 21) as i16)))
             }
+            Type::Array(element) if element.place >= u8::MAX - 1 => self,
             Type::Array(element) if !self.is_vector() => Type::Array(Element { modifier, ..element }),
             _ => self,
         }
@@ -271,7 +278,7 @@ impl Type {
     /// The type without the length of a varchar or a char, and without the digits of a numeric or a timestamp
     pub fn plain(self) -> Type {
         match self {
-            _ if matches!(self.each(), Type::Enum(_)) => self,
+            _ if matches!(self.each(), Type::Enum(_) | Type::Composite(_)) => self,
             Type::Array(_) if self.is_vector() => self,
             Type::Array(element) => Type::Array(Element { modifier: -1, ..element }),
             _ => self.entry().0,
@@ -284,7 +291,7 @@ impl Type {
             Type::Bit(Some(length)) | Type::Varbit(Some(length)) => length as i32,
             Type::Varchar(Some(most)) | Type::Char(Some(most)) => (most as i32).saturating_add(4),
             Type::Numeric(Some((precision, scale))) => (i32::from(precision) << 16 | i32::from(scale) & 0x7ff) + 4,
-            Type::Array(element) if element.place == u8::MAX => -1,
+            Type::Array(element) if element.place >= u8::MAX - 1 => -1,
             Type::Array(element) => element.modifier.max(-1),
             _ => self.places().map_or(-1, i32::from),
         }
@@ -308,6 +315,9 @@ impl Type {
 
     /// The name that PostgreSQL shows in its messages, such as `character varying`.
     pub fn name(self) -> &'static str {
+        if matches!(self.each(), Type::Composite(_)) {
+            return if self.each() == self { "record" } else { "record[]" };
+        }
         if matches!(self.each(), Type::Enum(_)) {
             return if self.each() == self { "enum" } else { "enum[]" };
         }
@@ -320,7 +330,7 @@ impl Type {
 
     /// The number of the type in PostgreSQL's catalog, which drivers go by.
     pub fn oid(self) -> u32 {
-        if let Type::Enum(id) = self.each() {
+        if let Type::Enum(id) | Type::Composite(id) = self.each() {
             return 16384u32.wrapping_add(id.wrapping_mul(2)).wrapping_add(u32::from(self != self.each()));
         }
         let (_, own, array, ..) = self.entry();
@@ -356,6 +366,7 @@ impl Type {
         match self {
             Type::Array(_) => -1,
             Type::Enum(_) => 4,
+            Type::Composite(_) => -1,
             _ => self.entry().3,
         }
     }
@@ -432,6 +443,7 @@ impl Type {
             | Type::Void
             | Type::Record => self.fits(Value::Text(text.into()))?,
             Type::Enum(_) => return Err(Error::unsupported("enum input without a catalog")),
+            Type::Composite(_) => return Err(Error::unsupported("composite input without a catalog")),
             Type::Bit(_) | Type::Varbit(_) => self.fits(bits::parse(text)?)?,
             Type::Bytea => Value::Text(parse_bytes(text)?),
             _ if self.bound().is_some() => ranges::parse(self, text, style)?,
@@ -571,6 +583,7 @@ impl Type {
             }
             (Type::Bytea, Value::Text(bytes)) => format!("\\x{}", hex(bytes)),
             (_, Value::Text(bytes)) if self.bound().is_some() => ranges::print(self, bytes, style)?,
+            (Type::Composite(_), Value::Text(bytes)) => super::composite::print(bytes, style)?,
             (Type::Enum(_), Value::Text(bytes)) => String::from_utf8(bytes.get(4..)?.to_vec()).ok()?,
             (Type::Uuid, Value::Text(bytes)) => print_uuid(bytes),
             (Type::Interval, _) => Interval::of(value).print(style.look),
@@ -593,6 +606,7 @@ impl Type {
     /// Reads a value in PostgreSQL's binary format.
     pub fn receive(self, bytes: &[u8]) -> Result<Value, Error> {
         self.fits(match self {
+            Type::Composite(_) => return Err(Error::unsupported("composite input without a catalog")),
             Type::Bool => Value::Flag(exactly(bytes)? != [0]),
             Type::Int2 => Value::Int(i16::from_be_bytes(exactly(bytes)?).into()),
             Type::Int4 | Type::Date => Value::Int(i32::from_be_bytes(exactly(bytes)?).into()),

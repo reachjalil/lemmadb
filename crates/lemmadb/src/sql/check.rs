@@ -212,6 +212,10 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             }
             continue;
         }
+        if text_at(row, 0) == "composite" {
+            check_schema(&super::composite::definition(row)?.name)?;
+            continue;
+        }
         if super::enums::is_enum(text_at(row, 0)) {
             check_schema(&super::enums::definition(*id, row)?.name)?;
             continue;
@@ -250,6 +254,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "ordered-enum"
                         | "schema-enum"
                         | "schema-ordered-enum"
+                        | "composite"
                         | "function"
                         | "function-signature"
                         | "function-read"

@@ -443,6 +443,7 @@ impl Work<'_> {
             let candidate = join(&schema, &name.text);
             if row_named(self.turn.view(), self.transaction.xid, &candidate).is_some()
                 || self.implied(&candidate).is_some()
+                || self.is_composite(&candidate)
             {
                 return candidate;
             }
@@ -603,6 +604,13 @@ impl Work<'_> {
                 }
                 function.name.schema = Some(new.to_owned());
                 function.row()
+            } else if kind == "composite" {
+                let mut shape = super::composite::definition(&row)?;
+                if shape.name.schema.as_deref() != Some(old) {
+                    continue;
+                }
+                shape.name.schema = Some(new.to_owned());
+                shape.row()
             } else if super::enums::is_enum(kind) {
                 let mut labels = super::enums::definition(id, &row)?;
                 if labels.name.schema.as_deref() != Some(old) {

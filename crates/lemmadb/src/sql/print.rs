@@ -315,6 +315,18 @@ impl Display for Statement {
                 super::domains::Change::Move(change) => write!(out, "ALTER DOMAIN {name} {change}"),
                 super::domains::Change::Drop => write!(out, "DROP DOMAIN {name}"),
             },
+            Statement::AlterComposite(name, action) => {
+                write!(out, "ALTER TYPE {name} ")?;
+                match action {
+                    Attribute::Add(field, kind) => write!(out, "ADD ATTRIBUTE {field} {kind}"),
+                    Attribute::Rename(field, new) => write!(out, "RENAME ATTRIBUTE {field} TO {new}"),
+                    Attribute::Change(field, kind) => write!(out, "ALTER ATTRIBUTE {field} TYPE {kind}"),
+                }
+            }
+            Statement::Composite(name, fields) => {
+                let fields = fields.iter().map(|(field, kind)| format!("{field} {kind}")).collect::<Vec<_>>();
+                write!(out, "CREATE TYPE {name} AS ({})", list(&fields))
+            }
             Statement::Enum(name, action) => match action {
                 EnumAction::Create(labels) => {
                     let labels = labels.iter().map(|label| literal(label)).collect::<Vec<_>>().join(", ");
@@ -1047,6 +1059,7 @@ impl Display for Expr {
             Node::Call(call) => call.fmt(out),
             Node::Query(select) => write!(out, "({select})"),
             Node::Exists(select) => write!(out, "EXISTS ({select})"),
+            Node::Row(all) => write!(out, "ROW({})", list(all)),
             Node::Array(all) => write!(out, "ARRAY[{}]", list(all)),
             Node::ArrayQuery(select) => write!(out, "ARRAY({select})"),
             Node::At(array, all) => {

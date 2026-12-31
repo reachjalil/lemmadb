@@ -259,6 +259,9 @@ impl Work<'_> {
 
     pub fn enum_type(&mut self, name: &Name) -> Result<Type, Error> {
         let found = self.type_entry(name)?;
+        if found.as_ref().is_some_and(|(_, row)| text_at(row, 0) == "composite") {
+            return Err(Error::unsupported("a column of a composite type").at(name.at));
+        }
         let Some((id, _)) = found.filter(|(_, row)| is_enum(text_at(row, 0))) else {
             return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at));
         };
@@ -296,6 +299,12 @@ impl Work<'_> {
     }
 
     pub(super) fn type_label(&self, kind: Type) -> String {
+        if let Type::Composite(id) = kind.each()
+            && let Ok(shape) = self.shape(id)
+        {
+            let suffix = if kind.element().is_some() { "[]" } else { "" };
+            return format!("{}{suffix}", self.type_display(&shape.name));
+        }
         if let Type::Enum(id) = kind.each()
             && let Ok(labels) = self.read_labels(id)
         {
@@ -341,7 +350,11 @@ impl Work<'_> {
             }
             error
         })?;
-        let row = if is_domain {
+        let row = if text_at(&row, 0) == "composite" {
+            let mut shape = super::composite::definition(&row)?;
+            shape.name = new;
+            shape.row()
+        } else if is_domain {
             let (_, domain) = super::domains::definition(&row)?;
             self.move_type_columns(&old, &new, Some(&domain))?;
             let row = domain.row(&new);
@@ -458,7 +471,18 @@ impl Work<'_> {
             }
             return self.tagged("CREATE TYPE");
         }
-        let Some((id, row)) = self.type_entry(name)?.filter(|(_, row)| is_enum(text_at(row, 0))) else {
+        let found = self.type_entry(name)?;
+        if let Some((id, row)) = &found
+            && text_at(row, 0) == "composite"
+        {
+            let shape = super::composite::definition(row)?;
+            if matches!(action, EnumAction::Drop(_)) {
+                self.drop_type(*id, &shape.name)?;
+                return self.tagged("DROP TYPE");
+            }
+            return Err(Error::new("42809", format!("{} is not an enum", self.type_display(&shape.name))));
+        }
+        let Some((id, row)) = found.filter(|(_, row)| is_enum(text_at(row, 0))) else {
             if matches!(action, EnumAction::Drop(true)) {
                 self.notices.push(Error::new("00000", format!("type \"{}\" does not exist, skipping", name.shown())));
                 return self.tagged("DROP TYPE");

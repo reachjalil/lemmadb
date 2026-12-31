@@ -1409,7 +1409,19 @@ impl<'a, 'w> Binder<'a, 'w> {
             Node::Case(operand, arms, otherwise) => {
                 self.without_rows("CASE", |binder| binder.case(operand.as_deref(), arms, otherwise.as_deref(), at))
             }
+            Node::Row(_) => Err(Error::unsupported("a row without a composite type").at(at)),
             Node::NamedCast(inner, name) => {
+                if let Some((id, row)) = self.work.type_entry(name)?
+                    && super::catalog::text_at(&row, 0) == "composite"
+                {
+                    if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
+                        return Err(Error::unsupported("a composite type in a stored expression").at(at));
+                    }
+                    if id > 1_000_000_000 {
+                        return Err(Error::unsupported("more composite type identifiers"));
+                    }
+                    return self.composite(inner, id as u32, at);
+                }
                 if let Some((_, resolved, domain)) = self.work.domain(name)? {
                     if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
                         return Err(Error::unsupported("a domain cast in a stored expression").at(at));
@@ -1449,6 +1461,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             }
             Node::IsNull(inner, not) => {
                 let inner = self.expr(inner)?;
+                if matches!(inner.kind, Type::Composite(_)) {
+                    return truth(Exp::Call(Op::RowNull(*not), vec![inner.exp]));
+                }
                 check_row(inner.kind).map_err(|error| error.at(inner.at))?;
                 unless(*not, Exp::Call(Op::IsNull, vec![self.any(inner)?.exp]))
             }
@@ -2487,6 +2502,10 @@ impl<'a, 'w> Binder<'a, 'w> {
             if let Some(value) = domain {
                 return Ok(Typed::new(Exp::value(value), Type::Regtype, at));
             }
+            if matches!(it.kind.each(), Type::Composite(_)) {
+                let name = self.work.type_label(it.kind);
+                return Ok(Typed::new(Exp::value(named_number(it.kind.oid(), &name)), Type::Regtype, at));
+            }
             if let Type::Enum(id) = it.kind.each() {
                 let enum_name = self.work.labels(id)?.name;
                 let mut name = self.work.type_display(&enum_name);
@@ -2804,6 +2823,9 @@ impl<'a, 'w> Binder<'a, 'w> {
             };
             return Ok((*what, self.convert_all(args, wanted)?, wanted, kind));
         }
+        if matches!(name, "min" | "max") && kinds.iter().any(|kind| matches!(kind.each(), Type::Composite(_))) {
+            return Err(no_function(shown, &args, at));
+        }
         let (what, wanted, kind) = match (name, &kinds[..]) {
             ("min" | "max", [kind])
                 if kind.bound().is_none()
@@ -2872,7 +2894,11 @@ fn common_type(args: &[Typed], operator: &str, at: usize, work: &Work) -> Result
 
 /// Refuses a row where its fields would count. It is only there as a text.
 fn check_row(kind: Type) -> Result<(), Error> {
-    if kind.each() == Type::Record { Err(Error::unsupported("a row as a value")) } else { Ok(()) }
+    if matches!(kind.each(), Type::Record | Type::Composite(_)) {
+        Err(Error::unsupported("a row as a value"))
+    } else {
+        Ok(())
+    }
 }
 
 /// PostgreSQL can't compare values of type `json` or `void`, and so neither sort them nor find equal ones. `what` is an
@@ -2998,6 +3024,7 @@ fn name_of<'e>(expr: &'e Expr, names: &'e [(usize, String)]) -> Option<(&'e str,
         Node::Column(_, name) => return Some((&name.text, true)),
         Node::Call(call) => return Some((&call.name.text, true)),
         Node::Exists(_) => return Some(("exists", true)),
+        Node::Row(_) => return Some(("row", true)),
         Node::Array(_) | Node::ArrayQuery(_) => return Some(("array", true)),
         Node::At(array, _) => return name_of(array, names),
         Node::Field(_, name) => return Some((&name.text, true)),

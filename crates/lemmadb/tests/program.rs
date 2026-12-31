@@ -526,3 +526,23 @@ fn an_enum_dump_restores_rows_defaults_and_order() {
         assert_eq!(answer.text(row, 0).as_deref(), label);
     }
 }
+
+#[test]
+fn composite_dump_keeps_field_names_modifiers_and_schema() {
+    let source = folder("composite-source");
+    let target = folder("composite-target");
+    let db = Database::open(&source).unwrap();
+    let mut me = db.connect();
+    me.run("CREATE SCHEMA stock; CREATE TYPE stock.sku AS (id int, cost numeric(5,2))").unwrap();
+    me.run("ALTER TYPE stock.sku RENAME ATTRIBUTE id TO \"Code\"").unwrap();
+    me.run("VACUUM").unwrap();
+    let mut sql = Vec::new();
+    lemmadb::sql::dump(&source, &mut sql).unwrap();
+    let (_, errors, status) = run(&[target.to_str().unwrap()], sql);
+    assert_eq!(status, 0, "{errors}");
+    let db = Database::open(target).unwrap();
+    let mut other = db.connect();
+    let answer = &other.run("SELECT (p).\"Code\",(p).cost FROM (SELECT (7,1.349)::stock.sku AS p) s").unwrap()[0];
+    assert_eq!(answer.text(0, 0).as_deref(), Some("7"));
+    assert_eq!(answer.text(0, 1).as_deref(), Some("1.35"));
+}

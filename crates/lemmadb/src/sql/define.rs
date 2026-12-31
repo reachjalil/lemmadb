@@ -161,7 +161,7 @@ fn check_not_system(name: &Name) -> Result<(), Error> {
 
 /// The number of something in the catalog follows from its name, so a table that kept one would be wrong after a RENAME.
 fn check_kind(name: &Name, kind: Type) -> Result<(), Error> {
-    if kind.each().is_reg() || matches!(kind.each(), Type::Enum(_)) || kind.is_vector() {
+    if kind.each().is_reg() || matches!(kind.each(), Type::Enum(_) | Type::Composite(_)) || kind.is_vector() {
         return Err(Error::unsupported(format!("a column of type {kind}")).at(name.at));
     }
     Ok(())
@@ -435,6 +435,7 @@ impl Work<'_> {
         is_own
             || name == SCHEMA_NAME
             || named.is_some_and(|(_, row)| text_at(&row, 2) != table.name)
+            || self.is_composite(name)
             || table.counts_with(name).is_some()
             || self.implied(name).is_some_and(|other| other.name != table.name)
     }
@@ -748,8 +749,10 @@ impl Work<'_> {
         let mut shown = Vec::new();
         for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
             let kind = text_at(&row, 0);
-            let object = if super::domains::is_domain(kind) || super::enums::is_enum(kind) {
-                let name = if super::domains::is_domain(kind) {
+            let object = if kind == "composite" || super::domains::is_domain(kind) || super::enums::is_enum(kind) {
+                let name = if kind == "composite" {
+                    super::composite::definition(&row)?.name
+                } else if super::domains::is_domain(kind) {
                     super::domains::definition(&row)?.0
                 } else {
                     super::enums::definition(id, &row)?.name
@@ -865,7 +868,9 @@ impl Work<'_> {
             None => return Err(Error::new("3F000", "no schema has been selected to create in").at(name.at)),
         }
         let name = &name.text[..];
-        if row_named(self.turn.view(), self.transaction.xid, &super::enums::key(name)).is_some() {
+        if let Some((_, row)) = row_named(self.turn.view(), self.transaction.xid, &super::enums::key(name))
+            && text_at(&row, 0) != "composite"
+        {
             let name = super::schema::bare(name);
             return Err(Error::new("42710", format!("type \"{name}\" already exists")).hint(
                 "A relation has an associated type of the same name, so you must use a name that doesn't conflict with any existing type."
@@ -1381,6 +1386,10 @@ impl Work<'_> {
 
     /// What DROP says about a name that no relation of its sort has
     fn no_such(&mut self, name: &Name, what: &str, if_exists: bool) -> Result<(), Error> {
+        if self.is_composite(&self.sought(name)) {
+            return Err(Error::new("42809", format!("\"{}\" is not a {what}", name.text))
+                .hint("Use DROP TYPE to remove a type."));
+        }
         let sort = self.sort(&self.sought(name));
         let name = &name.text;
         if let Some(sort) = sort.filter(|sort| *sort != what) {
@@ -1546,6 +1555,9 @@ impl Work<'_> {
                 && let Some(name) = part.columns.iter().find_map(|c| c.domain.as_ref())
             {
                 if self.domain(name)?.is_none() {
+                    if self.type_entry(name)?.is_some_and(|(_, row)| text_at(&row, 0) == "composite") {
+                        return Err(Error::unsupported("a column of a composite type").at(name.at));
+                    }
                     if self.type_entry(name)?.is_some_and(|(_, row)| super::enums::is_enum(text_at(&row, 0))) {
                         continue;
                     }

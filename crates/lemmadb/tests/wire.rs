@@ -2168,3 +2168,18 @@ fn binary_timetz_carries_local_microseconds_and_seconds_west() {
     assert_eq!(client.ask(&explicit), ["1", "2", "D 10:10:00+10", "C SELECT 1", "Z I"]);
     client.query("DROP TABLE clock_samples");
 }
+
+#[test]
+fn composite_result_has_a_type_and_length_for_each_field() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TYPE sample_pair AS (x int, y text)");
+    let ask = [
+        parse("", "SELECT ROW($1,$2)::sample_pair", &[]),
+        bind("", "", &[0], &[Some(b"7"), None], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    let row = "D [0, 0, 0, 2, 0, 0, 0, 23, 0, 0, 0, 4, 0, 0, 0, 7, 0, 0, 0, 25, 255, 255, 255, 255]";
+    assert_eq!(client.ask(&ask), ["1", "2", row, "C SELECT 1", "Z I"]);
+    client.query("DROP TYPE sample_pair");
+}

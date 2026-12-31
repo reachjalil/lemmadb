@@ -4784,3 +4784,59 @@ fn list_partitions_preserve_membership_and_indexes_across_restart() {
     run(&mut a, "ALTER TABLE bins.items ATTACH PARTITION bins.chosen FOR VALUES IN ('a''b',NULL)");
     assert_eq!(rows(&mut a, "SELECT count(*) FROM bins.items"), "3");
 }
+
+#[test]
+fn standalone_types_keep_their_identity_and_do_not_replace_table_rows() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE SCHEMA stock; CREATE TABLE inventory(q int); CREATE TYPE stock.sku AS (id int,descr text)");
+    let id = rows(&mut me, "SELECT 'stock.sku'::regtype::oid");
+    run(&mut me, "BEGIN; ALTER TYPE stock.sku ADD ATTRIBUTE cost numeric(5,2); ROLLBACK");
+    assert_eq!(rows(&mut me, "SELECT (ROW(4,'nuts')::stock.sku).descr"), "nuts");
+    run(&mut me, "ALTER SCHEMA stock RENAME TO store; ALTER TYPE store.sku RENAME TO item");
+    run(
+        &mut me,
+        "ALTER TYPE store.item RENAME ATTRIBUTE descr TO label; ALTER TYPE store.item ADD ATTRIBUTE cost numeric(5,2)",
+    );
+    assert_eq!(rows(&mut me, "SELECT 'store.item'::regtype::oid"), id);
+    run(&mut me, "ALTER TYPE store.item ALTER ATTRIBUTE id TYPE bigint");
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        assert_eq!(rows(&mut other, "SELECT ((4,'x',2.456)::store.item).cost"), "2.46");
+        assert_eq!(rows(&mut other, "SELECT pg_typeof(((4,'x',1)::store.item).id)"), "bigint");
+        assert_eq!(
+            rows(&mut other, "SELECT relkind FROM pg_class WHERE relname IN ('inventory','item') ORDER BY relname"),
+            "r\nc"
+        );
+        assert!(error(&mut other, "DROP SCHEMA store").starts_with("2BP01 "));
+        run(&mut other, "DROP SCHEMA store CASCADE");
+        assert_eq!(rows(&mut other, "SELECT to_regtype('store.item') IS NULL"), "t");
+        run(&mut other, "INSERT INTO inventory VALUES (1)");
+    }
+}
+
+#[test]
+fn unsupported_composite_dependencies_fail_before_publication() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE TYPE pair AS (x int,y text)");
+    for stmt in [
+        "CREATE TABLE t(p pair)",
+        "CREATE VIEW v AS SELECT ROW(1,'y')::pair AS p",
+        "CREATE TABLE t AS SELECT ROW(1,'y')::pair AS p",
+        "CREATE TYPE nested AS (p pair)",
+        "ALTER TYPE pair ADD ATTRIBUTE another pair",
+        "SELECT ROW(1,'x')::pair = ROW(1,'x')::pair",
+        "ALTER TYPE pair DROP ATTRIBUTE y",
+    ] {
+        assert!(error(&mut me, stmt).starts_with("0A000 "), "{stmt}");
+    }
+    assert_eq!(rows(&mut me, "SELECT (ROW(4,'x')::pair).x"), "4");
+    run(&mut me, "DROP TYPE pair; CREATE TABLE t(i int)");
+    let copy = reopened(&db);
+    assert_eq!(rows(&mut copy.connect(), "SELECT to_regtype('pair') IS NULL"), "t");
+}
