@@ -429,8 +429,24 @@ impl Rules {
             let show = |(column, value): (&ast::ColumnDef, &Value)| {
                 clipped(column.kind.print_in(value, work.context.style.get()))
             };
-            let values: Vec<String> = table.columns.iter().zip(row).map(show).collect();
-            Error::new(code, message).detail(format!("Failing row contains ({}).", values.join(", ")))
+            let error = Error::new(code, message);
+            let columns = table.columns.iter().zip(row);
+            if work.require(table, "SELECT").is_ok() {
+                let values: Vec<String> = columns.map(show).collect();
+                return error.detail(format!("Failing row contains ({}).", values.join(", ")));
+            }
+            let mut names = Vec::new();
+            let mut values = Vec::new();
+            for (at, (column, value)) in columns.enumerate() {
+                if work.require_columns(table, "SELECT", &[at]).is_ok() {
+                    names.push(column.name.text.clone());
+                    values.push(show((column, value)));
+                }
+            }
+            if names.is_empty() {
+                return error;
+            }
+            error.detail(format!("Failing row contains ({}) = ({}).", names.join(", "), values.join(", ")))
         };
         for (column, value) in table.columns.iter().zip(row) {
             if column.not_null && is_null(value) {
@@ -937,15 +953,7 @@ impl<'a> Work<'a> {
 
     fn bind_insert(&mut self, insert: &ast::Insert) -> Result<Insert, Error> {
         let target = self.claimed_table(&insert.table)?;
-        self.require(&target, "INSERT")?;
-        if let Some(conflict) = &insert.conflict {
-            if conflict.update.is_some() {
-                self.require(&target, "UPDATE")?;
-            }
-            if conflict.constraint.is_some() || !conflict.columns.is_empty() {
-                self.check_read(&target)?;
-            }
-        }
+        self.require_columns(&target, "INSERT", &[])?;
         if target.view.is_some() {
             return Err(self.cannot_write(&insert.table, &target, "insert into"));
         }
@@ -996,6 +1004,7 @@ impl<'a> Work<'a> {
                 Supply::Query(Box::new(query))
             }
         };
+        self.require_columns(table, "INSERT", &targets)?;
         check_identities(table, &targets, &insert.rows, insert.overriding.is_some())?;
         if insert.overriding == Some(false) {
             // An identity gets its number, whatever the statement says.
@@ -1022,7 +1031,7 @@ impl<'a> Work<'a> {
         let returning = self.bind_returning(table, alias, &insert.returning)?;
         let update = conflict.iter().filter_map(|conflict| conflict.update.as_ref());
         let update = update.flat_map(|(set, filter)| values(set).chain(filter));
-        let asks = self.write_reads(table, update.chain(returning.iter().flat_map(|(_, items)| items)))?;
+        let asks = asks(update.chain(returning.iter().flat_map(|(_, items)| items)))?;
         self.work_out(&mut fills)?;
         if let Some(Conflict { update: Some((set, _)), .. }) = &mut conflict {
             self.work_out(set)?;
@@ -1116,11 +1125,16 @@ impl<'a> Work<'a> {
         } else {
             table.indexes.iter().find(same).map(|index| index.number)
         };
+        if let Some(key) = index.and_then(|n| table.indexes.iter().find(|i| i.number == n)) {
+            self.require_columns(table, "SELECT", &key.columns)?;
+        }
         let is_lost = index.is_none() && !columns.is_empty();
         let Some((set, filter)) = &conflict.update else { return Ok(Conflict { index, is_lost, update: None }) };
         let excluded = source(table, None, table.columns.len());
         let excluded = Source { name: "excluded".to_string(), schema: "", ..excluded };
-        let sources = [source(table, alias, 0), excluded];
+        let mut sources = [source(table, alias, 0), excluded];
+        self.protect(table, &mut sources[0])?;
+        self.protect(table, &mut sources[1])?;
         let set = self.bind_set(table, &sources, set)?;
         let mut binder = Binder::new(&sources, self, "WHERE");
         let filter = filter.as_ref().map(|filter| binder.condition(filter, "WHERE")).transpose()?;
@@ -1165,6 +1179,7 @@ impl<'a> Work<'a> {
             };
             all.push((column, fill));
         }
+        self.require_columns(table, "UPDATE", &all.iter().map(|(i, _)| *i).collect::<Vec<_>>())?;
         in_order(&mut all);
         Ok(all)
     }
@@ -1179,11 +1194,16 @@ impl<'a> Work<'a> {
         returning: &[Item],
     ) -> Result<Change, Error> {
         let target = self.claimed_table(name)?;
-        self.require(&target, if set.is_some() { "UPDATE" } else { "DELETE" })?;
+        if set.is_some() {
+            self.require_columns(&target, "UPDATE", &[])?;
+        } else {
+            self.require(&target, "DELETE")?;
+        }
         let mut conditions = Vec::new();
         let mut mapped;
         let mut set = set;
         let mut visible = source(&target, alias.as_ref(), 0);
+        self.protect(&target, &mut visible)?;
         let rules = if let Some(select) = &target.view {
             let what = if set.is_some() { "update" } else { "delete from" };
             if super::view::unwritable(select).is_some() || joined.is_some() {
@@ -1226,11 +1246,12 @@ impl<'a> Work<'a> {
         let mut sources = vec![visible];
         let joined = if let Some((name, alias)) = joined {
             let other = self.table(name)?;
-            self.check_read(&other)?;
+            self.require_columns(&other, "SELECT", &[])?;
             if other.view.is_some() || other.sequence.is_some() || name.text == SCHEMA_NAME {
                 return Err(Error::unsupported("a joined write from a view, sequence or catalog"));
             }
-            let right = source(&other, alias.as_ref(), table.columns.len());
+            let mut right = source(&other, alias.as_ref(), table.columns.len());
+            self.protect(&other, &mut right)?;
             if right.name == sources[0].name {
                 return Err(Error::new("42712", format!("table name \"{}\" specified more than once", right.name)));
             }
@@ -1253,7 +1274,7 @@ impl<'a> Work<'a> {
         let mut set = set.map(|set| self.bind_set(table, &sources, set)).transpose()?;
         let filters = conditions.iter().map(|it| &it.exp);
         let new = set.iter().flat_map(values).chain(returning.iter().flat_map(|(_, items)| items));
-        let asks = self.write_reads(table, filters.chain(new))?;
+        let asks = asks(filters.chain(new))?;
         set.iter_mut().try_for_each(|set| self.work_out(set))?;
         let label = labelled(&table.name, &sources[0].name);
         if joined.is_some() && asks {
@@ -1262,27 +1283,13 @@ impl<'a> Work<'a> {
         Ok(Change { rules, label, conditions, set, returning, asks, joined })
     }
 
-    /// Reading a target column in a filter, assignment or RETURNING needs SELECT.
-    fn write_reads<'e>(&self, table: &Table, items: impl Iterator<Item = &'e Exp>) -> Result<bool, Error> {
-        let mut reads = false;
-        let check = self.context.settings.borrow().selected_role().is_some();
-        let result = asks(items.inspect(|item| {
-            if check && !reads {
-                reads = item.has(&|part| matches!(part,Exp::Column(i) if *i<table.columns.len()));
-            }
-        }))?;
-        if reads {
-            self.check_read(table)?;
-        }
-        Ok(result)
-    }
-
     fn bind_returning(&mut self, table: &Table, alias: Option<&Name>, items: &[Item]) -> Result<Returning, Error> {
         if items.is_empty() {
             return Ok(None);
         }
         let columns = fields(columns_of(table, self.number(table)), 0);
-        let sources = [Source { columns, ..source(table, alias, 0) }];
+        let mut sources = [Source { columns, ..source(table, alias, 0) }];
+        self.protect(table, &mut sources[0])?;
         self.returning_from(&sources, items)
     }
 
@@ -1357,10 +1364,11 @@ impl<'a> Work<'a> {
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }
-            Ready::Other(Statement::CreateRole(name, inherit)) => self.create_role(name, *inherit),
+            Ready::Other(Statement::CreateRole(name, inherit, login)) => self.create_role(name, *inherit, *login),
+            Ready::Other(Statement::AlterRole(name, inherit, login)) => self.alter_role(name, *inherit, *login),
             Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
-            Ready::Other(Statement::TableGrant(tables, roles, rights, grant)) => {
-                self.grant_tables(tables, roles, rights, *grant)
+            Ready::Other(Statement::TableGrant(tables, roles, rights, sequence, grant)) => {
+                self.grant_tables(tables, roles, rights, *sequence, *grant)
             }
             Ready::Other(Statement::Membership(roles, members, options, grant)) => {
                 self.grant_roles(roles, members, *options, *grant)

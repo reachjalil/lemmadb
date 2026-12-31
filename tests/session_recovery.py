@@ -263,6 +263,92 @@ def table_privileges(server):
                 yield (inherit1, set1, inherit2, set2, mode), result(client.ask(sql)[0])
 
 
+def login_privileges(server):
+    """Connect as the member. Check the login's own rights after each role change."""
+    with closing(server.connect()) as owner:
+        owner.rows("GRANT USAGE ON SCHEMA public TO PUBLIC; CREATE ROLE note_readers; CREATE ROLE no_access; "
+                   "CREATE ROLE member_login LOGIN NOINHERIT; CREATE TABLE notes(id int,body text); "
+                   "INSERT INTO notes VALUES (1,'kept'); GRANT SELECT(id) ON notes TO note_readers; "
+                   "GRANT note_readers TO member_login")
+        membership = ("SELECT pg_has_role('note_readers','MEMBER'),pg_has_role('note_readers','USAGE'),"
+                      "pg_has_role('note_readers','SET')")
+        with closing(server.connect(user="member_login")) as member:
+            for step, sql in enumerate([
+                "SELECT current_user,session_user,current_role",
+                "SELECT rolcanlogin,rolinherit FROM pg_roles WHERE rolname=current_user",
+                "SELECT has_table_privilege('notes','SELECT'), has_column_privilege('notes','id','SELECT')",
+                "SELECT id FROM notes", "SET ROLE note_readers", "SELECT current_user,session_user",
+                "SELECT id FROM notes", "SELECT body FROM notes", "RESET ROLE", "SELECT id FROM notes",
+                "SET ROLE no_access", "SET ROLE postgres", "RESET ROLE", "BEGIN", "SET LOCAL ROLE note_readers",
+                "SELECT id FROM notes", "ROLLBACK", "SELECT id FROM notes", "SET ROLE member_login",
+                "DISCARD ALL", "SELECT body FROM notes", membership,
+            ]):
+                yield ("login", step, sql), result(member.ask(sql)[0])
+
+            owner.rows("GRANT note_readers TO member_login WITH INHERIT TRUE, SET FALSE")
+            for step, sql in enumerate([
+                "SELECT id FROM notes", "SET ROLE note_readers", "RESET ROLE", "SELECT body FROM notes",
+                "SELECT has_column_privilege('member_login','notes','id','SELECT')", membership,
+            ]):
+                yield ("inherit", step, sql), result(member.ask(sql)[0])
+
+
+def scoped_privileges(server):
+    """Combine independent rights, revoke them under prepared queries and restart."""
+    rights = ["SELECT(id)", "SELECT(n)", "INSERT(id)", "INSERT(n)", "UPDATE(id)", "UPDATE(n)"]
+    queries = [
+        "SELECT * FROM parts", "SELECT count(*) FROM parts", "SELECT id FROM parts",
+        "SELECT id FROM parts WHERE n=1", "SELECT id FROM parts FOR SHARE",
+        "SELECT n FROM parts ORDER BY id", "INSERT INTO parts(id) VALUES (2)",
+        "INSERT INTO parts VALUES(2,3) RETURNING id", "INSERT INTO parts DEFAULT VALUES",
+        "INSERT INTO parts VALUES (1,3) ON CONFLICT (id) DO UPDATE SET n=excluded.n",
+        "UPDATE parts SET n=2", "UPDATE parts SET n=n+1 WHERE id=1",
+        "UPDATE parts SET id=2 RETURNING n", "DELETE FROM parts",
+    ]
+    with closing(server.connect()) as a, closing(server.connect()) as b:
+        a.rows("CREATE TABLE parts(id int PRIMARY KEY, n int); INSERT INTO parts VALUES (1,1); "
+               "CREATE SEQUENCE serial_number; CREATE ROLE staff; CREATE USER operator_role; "
+               "GRANT staff TO operator_role")
+        b.rows("SET ROLE operator_role")
+        for mask in product([False, True], repeat=len(rights)):
+            picked = ", ".join(compress(rights, mask))
+            a.rows("REVOKE ALL ON parts FROM staff")
+            if picked:
+                a.rows(f"GRANT {picked} ON parts TO staff")
+            for sql in queries:
+                b.rows("BEGIN")
+                yield ("column", picked, sql), result(b.ask(sql)[0])
+                b.rows("ROLLBACK")
+
+        a.rows("SELECT setval('serial_number',1)")
+        for mask in product([False, True], repeat=3):
+            picked = ", ".join(compress(["USAGE", "SELECT", "UPDATE"], mask))
+            a.rows("REVOKE ALL ON SEQUENCE serial_number FROM staff")
+            if picked:
+                a.rows(f"GRANT {picked} ON SEQUENCE serial_number TO staff")
+            for sql in ("SELECT nextval('serial_number')", "SELECT setval('serial_number',20)",
+                        "SELECT currval('serial_number')", "SELECT lastval()", "SELECT last_value FROM serial_number"):
+                yield ("sequence", picked, sql), result(b.ask(sql)[0])
+        b.rows("PREPARE visible AS SELECT n FROM parts; PREPARE advance AS SELECT nextval('serial_number')")
+        for action in ("GRANT", "REVOKE"):
+            direction = "TO" if action == "GRANT" else "FROM"
+            a.rows(f"{action} SELECT(n) ON parts {direction} staff; "
+                   f"{action} ALL ON SEQUENCE serial_number {direction} staff")
+            for statement in ("EXECUTE visible", "EXECUTE advance"):
+                yield (action, statement), result(b.ask(statement)[0])
+        a.rows("GRANT USAGE ON SEQUENCE serial_number TO staff")
+        a.rows("VACUUM")
+        a.rows("BEGIN; REVOKE SELECT(id) ON parts FROM staff; ALTER ROLE operator_role NOLOGIN; "
+               "REVOKE USAGE ON SEQUENCE serial_number FROM staff")
+        server.kill()
+    server.start()
+    with closing(server.connect()) as fresh:
+        for sql in ("SELECT rolcanlogin FROM pg_roles WHERE rolname='operator_role'", "SET ROLE operator_role",
+                    "SELECT id FROM parts", "SELECT n FROM parts", "SELECT last_value FROM serial_number",
+                    "SELECT has_sequence_privilege('serial_number','USAGE')"):
+            yield ("permissions after restart", sql), result(fresh.ask(sql)[0])
+
+
 def deferred_keys(server):
     """Check the final committed rows across two sessions and a lost transaction."""
     with closing(server.connect()) as a, closing(server.connect()) as b:
@@ -388,6 +474,8 @@ def check(server):
         results.update(changed_rows(server))
         results.update(updated_twice(server))
         results.update(table_privileges(server))
+        results.update(scoped_privileges(server))
+        results.update(login_privileges(server))
         results.update(deferred_keys(server))
         recover(server)
         lost_reply(server)

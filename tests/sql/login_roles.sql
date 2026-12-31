@@ -1,0 +1,15 @@
+CREATE ROLE author LOGIN NOINHERIT;
+CREATE USER reviewer;
+CREATE ROLE publisher;
+SELECT rolname, rolcanlogin, rolinherit FROM pg_roles WHERE rolname IN ('author','reviewer','publisher') ORDER BY rolname;
+SELECT usename FROM pg_user WHERE usename IN ('author','reviewer','publisher') ORDER BY usename;
+ALTER ROLE author INHERIT;
+ALTER USER reviewer NOLOGIN;
+BEGIN;
+ALTER ROLE author NOLOGIN;
+SELECT rolcanlogin FROM pg_roles WHERE rolname='author';
+ROLLBACK;
+SELECT rolname, rolcanlogin, rolinherit FROM pg_roles WHERE rolname IN ('author','reviewer') ORDER BY rolname;
+CREATE ROLE repeated LOGIN NOLOGIN;
+DROP USER reviewer;
+DROP ROLE publisher, author;

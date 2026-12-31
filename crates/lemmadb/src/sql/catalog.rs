@@ -243,9 +243,9 @@ impl Kept {
         let mut rows = db.scan(xid, SCHEMA).unwrap_or_default();
         let roles = rows
             .iter()
-            .filter(|(_, row)| matches!(text_at(row, 0), "role" | "role-noinherit"))
+            .filter(|(_, row)| matches!(text_at(row, 0), "role" | "role-noinherit" | "login-role" | "login-noinherit"))
             .filter_map(|(_, row)| super::roles::definition(row).ok())
-            .map(|(name, inherit)| (name.text, inherit))
+            .map(|(name, inherit, login)| (name.text, inherit, login))
             .collect();
         let memberships = rows
             .iter()
@@ -253,7 +253,17 @@ impl Kept {
             .filter_map(|(_, row)| super::roles::membership(row).ok())
             .collect();
         rows.retain(|(_, row)| {
-            !matches!(text_at(row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit" | "membership")
+            !matches!(
+                text_at(row, 0),
+                "enum"
+                    | "function"
+                    | "domain"
+                    | "role"
+                    | "role-noinherit"
+                    | "login-role"
+                    | "login-noinherit"
+                    | "membership"
+            )
         });
         rows.sort_unstable_by(in_order);
         let (mut tables, mut unread) = (Vec::new(), None);
@@ -305,7 +315,15 @@ impl Table {
         let mut create = match statement(own)? {
             Some(Statement::CreateTable(create)) if create.name.text == name => create,
             Some(Statement::CreateSequence(create)) if create.name.text == name => {
-                return Sequence::read(&create, number_at(own, 3)).map(Table::of);
+                let mut table = Table::of(Sequence::read(&create, number_at(own, 3))?);
+                for (_, row) in &rows[1..] {
+                    let grant = super::roles::permission(row)?;
+                    if !grant.sequence {
+                        return Err(wrong());
+                    }
+                    table.grants.push(grant);
+                }
+                return Ok(table);
             }
             Some(Statement::CreateView(create)) if create.name.text == name => {
                 let columns = create.columns.into_iter().map(|name| ColumnDef::new(name, Type::Unknown)).collect();
@@ -366,8 +384,17 @@ impl Table {
                 deferred = true;
                 continue;
             }
-            if matches!(text_at(row, 0), "reader" | "table-grant") {
-                grants.push(super::roles::permission(row)?);
+            if matches!(text_at(row, 0), "reader" | "table-grant" | "column-grant" | "sequence-grant") {
+                let grant = super::roles::permission(row)?;
+                if grant.sequence
+                    || grant
+                        .column
+                        .as_ref()
+                        .is_some_and(|name| !create.columns.iter().any(|col| col.name.text == *name))
+                {
+                    return Err(wrong());
+                }
+                grants.push(grant);
                 continue;
             }
             if text_at(row, 0) == "range-child" {
@@ -458,7 +485,9 @@ impl Table {
         let own =
             |statement: Statement| entry("table", &self.name, &self.name, self.number, Some(statement.to_string()));
         if let Some(sequence) = &self.sequence {
-            return vec![own(Statement::CreateSequence(sequence.definition()))];
+            let mut entries = vec![own(Statement::CreateSequence(sequence.definition()))];
+            entries.extend(self.grants.iter().map(|grant| grant.row(&self.name)));
+            return entries;
         }
         let named = |text: &str| Name::new(text, 0);
         if let Some(select) = &self.view {

@@ -168,7 +168,17 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
     let mut catalog = old.scan(xid, SCHEMA).unwrap_or_default();
     // They keep their order, in which messages name views that depend on each other.
     for (_, row) in catalog.iter().filter(|(_, row)| {
-        matches!(text_at(row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit" | "membership")
+        matches!(
+            text_at(row, 0),
+            "enum"
+                | "function"
+                | "domain"
+                | "role"
+                | "role-noinherit"
+                | "login-role"
+                | "login-noinherit"
+                | "membership"
+        )
     }) {
         copy.put(SCHEMA, lemmadb_core::lemma_row::copy_row(row))?;
     }
@@ -191,6 +201,8 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                     | "range-child"
                     | "reader"
                     | "table-grant"
+                    | "column-grant"
+                    | "sequence-grant"
                     | "deferred-key"
                     | "constraint-options"
             ) {

@@ -422,7 +422,7 @@ pub fn bind(work: &mut Work, select: &Select, open: bool) -> Result<(Query, Vec<
         }
         if work.context.settings.borrow().selected_role().is_some() {
             let table = work.table(name)?;
-            work.require(&table, "UPDATE")?;
+            work.require_columns(&table, "UPDATE", &[])?;
         }
         if work.claim_mode(work.sought(name), crate::tables::Mode::Rows)?.is_empty() {
             work.table(name)?;
@@ -712,10 +712,16 @@ pub fn outputs(binder: &mut Binder, items: &[Item]) -> Result<Vec<(String, Typed
                 return Err(Error::new("42601", "SELECT * with no tables specified is not valid").at(star.at));
             }
             Item::All(star) => {
-                all.extend(binder.sources.iter().flat_map(Source::seen).map(|column| column.output(star.at)));
+                for column in binder.sources.iter().flat_map(Source::seen) {
+                    all.push(column.output(star.at)?);
+                }
             }
             Item::AllOf(name) => match binder.sources.iter().find(|source| source.is(name)) {
-                Some(source) => all.extend(source.columns.iter().map(|column| column.output(name.at))),
+                Some(source) => {
+                    for column in &source.columns {
+                        all.push(column.output(name.at)?);
+                    }
+                }
                 None if binder.is_around(name) => {
                     let what = format!("{}.* of a table outside of the query", name.text);
                     return Err(Error::unsupported(what).at(name.at));

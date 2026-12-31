@@ -294,9 +294,9 @@ impl Client {
         if let Some(passwords) = &place.passwords {
             self.authenticate(&hello.user, passwords)?;
         }
-        let sql = hello.connect(connect, &self.input.get_ref().stream, place.number as i32)?;
+        let mut sql = hello.connect(connect, &self.input.get_ref().stream, place.number as i32)?;
         self.authenticated(&hello);
-        sql.check_login()?;
+        sql.check_login(place.passwords.as_ref().is_some_and(|p| p.require_roles))?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
         self.welcome(sql.settings(), listed.key);

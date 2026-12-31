@@ -1,0 +1,212 @@
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE ROLE counter;
+CREATE ROLE worker;
+GRANT counter TO worker;
+CREATE SEQUENCE ticket;
+CREATE TABLE numbered(id serial PRIMARY KEY, label text);
+GRANT INSERT, SELECT ON numbered TO counter;
+SELECT nextval('ticket');
+ nextval 
+---------
+       1
+(1 row)
+
+SET ROLE worker;
+SELECT pg_sequence_last_value('ticket'::regclass);
+ pg_sequence_last_value 
+------------------------
+                       
+(1 row)
+
+SELECT last_value FROM pg_sequences WHERE sequencename='ticket';
+ last_value 
+------------
+           
+(1 row)
+
+SELECT nextval('ticket') WHERE false;
+ nextval 
+---------
+(0 rows)
+
+SELECT nextval('ticket');
+ERROR:  42501: permission denied for sequence ticket
+SELECT currval('ticket');
+ERROR:  42501: permission denied for sequence ticket
+SELECT lastval();
+ERROR:  42501: permission denied for sequence ticket
+SELECT setval('ticket',9);
+ERROR:  42501: permission denied for sequence ticket
+SELECT last_value FROM ticket;
+ERROR:  42501: permission denied for sequence ticket
+INSERT INTO numbered(label) VALUES ('a');
+ERROR:  42501: permission denied for sequence numbered_id_seq
+RESET ROLE;
+GRANT USAGE ON SEQUENCE ticket, numbered_id_seq TO counter;
+SELECT has_sequence_privilege('worker','ticket','USAGE'),has_sequence_privilege('worker','ticket','UPDATE');
+ has_sequence_privilege | has_sequence_privilege 
+------------------------+------------------------
+ t                      | f
+(1 row)
+
+SET ROLE worker;
+SELECT pg_sequence_last_value('ticket'::regclass);
+ pg_sequence_last_value 
+------------------------
+                      1
+(1 row)
+
+SELECT last_value FROM pg_sequences WHERE sequencename='ticket';
+ last_value 
+------------
+          1
+(1 row)
+
+SELECT currval('ticket');
+ currval 
+---------
+       1
+(1 row)
+
+SELECT nextval('ticket');
+ nextval 
+---------
+       2
+(1 row)
+
+SELECT lastval();
+ lastval 
+---------
+       2
+(1 row)
+
+SELECT setval('ticket',9);
+ERROR:  42501: permission denied for sequence ticket
+SELECT last_value FROM ticket;
+ERROR:  42501: permission denied for sequence ticket
+INSERT INTO numbered(label) VALUES ('b') RETURNING *;
+ id | label 
+----+-------
+  1 | b
+(1 row)
+
+RESET ROLE;
+REVOKE USAGE ON SEQUENCE ticket FROM counter;
+GRANT SELECT ON SEQUENCE ticket TO worker;
+SET ROLE worker;
+SELECT last_value FROM ticket;
+ last_value 
+------------
+          2
+(1 row)
+
+SELECT nextval('ticket');
+ERROR:  42501: permission denied for sequence ticket
+SELECT currval('ticket');
+ currval 
+---------
+       2
+(1 row)
+
+SELECT setval('ticket',9);
+ERROR:  42501: permission denied for sequence ticket
+RESET ROLE;
+REVOKE SELECT ON SEQUENCE ticket FROM worker;
+GRANT UPDATE ON SEQUENCE ticket TO counter;
+SET ROLE worker;
+SELECT setval('ticket',9);
+ setval 
+--------
+      9
+(1 row)
+
+SELECT pg_sequence_last_value('ticket'::regclass);
+ pg_sequence_last_value 
+------------------------
+                       
+(1 row)
+
+SELECT last_value FROM pg_sequences WHERE sequencename='ticket';
+ last_value 
+------------
+           
+(1 row)
+
+SELECT currval('ticket');
+ERROR:  42501: permission denied for sequence ticket
+SELECT nextval('ticket');
+ nextval 
+---------
+      10
+(1 row)
+
+SELECT lastval();
+ERROR:  42501: permission denied for sequence ticket
+RESET ROLE;
+GRANT ALL ON SEQUENCE ticket TO counter;
+ALTER SEQUENCE ticket INCREMENT BY 2;
+ALTER SEQUENCE ticket RENAME TO number_pool;
+SET ROLE worker;
+SELECT nextval('number_pool');
+ nextval 
+---------
+      12
+(1 row)
+
+SELECT currval('number_pool');
+ currval 
+---------
+      12
+(1 row)
+
+RESET ROLE;
+BEGIN;
+REVOKE ALL ON SEQUENCE number_pool FROM counter;
+SET LOCAL ROLE worker;
+SELECT nextval('number_pool');
+ERROR:  42501: permission denied for sequence number_pool
+ROLLBACK;
+SET ROLE worker;
+SELECT nextval('number_pool');
+ nextval 
+---------
+      14
+(1 row)
+
+RESET ROLE;
+REVOKE USAGE ON SEQUENCE numbered_id_seq FROM counter;
+SET ROLE worker;
+INSERT INTO numbered(label) VALUES ('c');
+ERROR:  42501: permission denied for sequence numbered_id_seq
+RESET ROLE;
+GRANT USAGE ON SEQUENCE numbered TO worker;
+ERROR:  42809: "numbered" is not a sequence
+SELECT has_sequence_privilege('worker','numbered','SELECT');
+ERROR:  42809: "numbered" is not a sequence
+GRANT USAGE ON numbered TO worker;
+ERROR:  0LP01: invalid privilege type USAGE for table
+GRANT SELECT ON SEQUENCE number_pool TO worker;
+DROP ROLE worker;
+ERROR:  2BP01: role "worker" cannot be dropped because some objects depend on it
+DETAIL:  privileges for sequence number_pool
+REVOKE SELECT ON SEQUENCE number_pool FROM worker;
+GRANT DELETE ON SEQUENCE number_pool TO worker;
+ERROR:  0LP01: invalid privilege type DELETE for sequence
+REVOKE ALL ON SEQUENCE number_pool FROM counter;
+GRANT ALL ON number_pool TO worker;
+SELECT has_sequence_privilege('worker','number_pool','USAGE');
+ has_sequence_privilege 
+------------------------
+ t
+(1 row)
+
+REVOKE ALL ON number_pool FROM worker;
+SELECT has_sequence_privilege('worker','number_pool','USAGE');
+ has_sequence_privilege 
+------------------------
+ f
+(1 row)
+
+DROP TABLE numbered;
+DROP SEQUENCE number_pool;
+DROP ROLE worker, counter;

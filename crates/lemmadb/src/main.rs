@@ -40,7 +40,7 @@ says more about the server.
 ";
 
 const SERVE_HELP: &str = "\
-  lemmadb serve FOLDER [--listen 127.0.0.1:5432] [--password-file PATH]
+  lemmadb serve FOLDER [--listen 127.0.0.1:5432] [--password-file PATH [--login-roles]]
   lemmadb serve FOLDER --listen ADDRESS --anyone
 
 Serves the database in this folder over PostgreSQL's protocol, up to 100 clients at once:
@@ -52,11 +52,13 @@ every name reaches it, and from then on all other names are other databases. CRE
 DATABASE makes one, in FOLDER/databases, and DROP DATABASE deletes one. `postgres` is
 always there.
 
-By default any user name will do. With --password-file PATH the server reads one
+By default the server trusts the supplied name. With --password-file PATH it reads one
 user:password per line at startup. Use printable ASCII passwords and keep the file
 private. SCRAM-SHA-256 checks the password before the client can open a database.
-Every authenticated user can read and change everything. There is no TLS, so queries
-and results travel in plain text. With passwords only loopback addresses are allowed.
+Add --login-roles to require a LOGIN role in the requested database for every user
+except postgres. Without this flag, names outside the role catalog have full access.
+There is no TLS. Queries and results travel in plain text. A password file requires
+a loopback address.
 
 Without a password file, --anyone lets the server listen on any address. Anyone who
 can connect can read and change everything. Use this only for a container whose port
@@ -81,13 +83,22 @@ fn main() -> ExitCode {
         ["serve", folder, "--listen", address] if is_folder(folder) => serve(folder, address, false, None),
         ["serve", folder, "--listen", address, "--anyone"] if is_folder(folder) => serve(folder, address, true, None),
         ["serve", folder, "--password-file", path] if is_folder(folder) => {
-            serve(folder, "127.0.0.1:5432", false, Some(path))
+            serve(folder, "127.0.0.1:5432", false, Some((path, false)))
         }
         ["serve", folder, "--listen", address, "--password-file", path]
         | ["serve", folder, "--password-file", path, "--listen", address]
             if is_folder(folder) =>
         {
-            serve(folder, address, false, Some(path))
+            serve(folder, address, false, Some((path, false)))
+        }
+        ["serve", folder, "--password-file", path, "--login-roles"] if is_folder(folder) => {
+            serve(folder, "127.0.0.1:5432", false, Some((path, true)))
+        }
+        ["serve", folder, "--listen", address, "--password-file", path, "--login-roles"]
+        | ["serve", folder, "--password-file", path, "--listen", address, "--login-roles"]
+            if is_folder(folder) =>
+        {
+            serve(folder, address, false, Some((path, true)))
         }
         ["dump", folder] if is_folder(folder) => dump(Path::new(folder)),
         ["inspect", folder] if is_folder(folder) => inspect(folder),
@@ -180,7 +191,7 @@ fn start_shell(folder: &str, sql: Option<&str>) -> io::Result<bool> {
     }
 }
 
-fn serve(folder: &str, address: &str, for_anyone: bool, file: Option<&str>) -> io::Result<bool> {
+fn serve(folder: &str, address: &str, for_anyone: bool, file: Option<(&str, bool)>) -> io::Result<bool> {
     let wrong = |error| io::Error::other(format!("{address}: {error}"));
     let addresses: Vec<SocketAddr> = address.to_socket_addrs().map_err(wrong)?.collect();
     if !for_anyone && addresses.iter().any(|address| !address.ip().is_loopback()) {
@@ -192,7 +203,11 @@ fn serve(folder: &str, address: &str, for_anyone: bool, file: Option<&str>) -> i
              in this mode. Use 127.0.0.1 or [::1], or see `lemmadb serve --help` for a container."
         )));
     }
-    let passwords = file.map(|path| lemmadb::wire::Passwords::read(Path::new(path))).transpose()?;
+    let passwords = file
+        .map(|(path, strict)| {
+            lemmadb::wire::Passwords::read(Path::new(path)).map(|p| if strict { p.with_login_roles() } else { p })
+        })
+        .transpose()?;
     let db = open(folder, true)?;
     // Only now, so that nobody connects and waits in silence while the log is read.
     let listener = TcpListener::bind(&addresses[..]).map_err(|error| match error.kind() {

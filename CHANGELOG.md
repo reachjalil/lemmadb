@@ -22,10 +22,12 @@ of those before it, from 0.1.0 on.
 - Add a foreign key or `CHECK` with `NOT VALID` to enforce it on new writes.
   Run `VALIDATE CONSTRAINT` once older rows meet the rule. Composite foreign
   keys accept `MATCH FULL`.
-- Database-local `NOLOGIN` roles can inherit table read and write privileges.
-  Memberships track `INHERIT` and `SET` separately. Trusted logins can use
-  `SET ROLE` or `SET LOCAL ROLE` and regain full access with `RESET ROLE`.
-  Older readers refuse logs with new decimal keys, constraint options or grants.
+- Grant privileges on individual columns and sequences. Memberships track
+  `INHERIT` and `SET` separately. `RESET ROLE` restores the login's privileges.
+- `CREATE USER` and `CREATE ROLE ... LOGIN` allow a database role to log in.
+  Use `--password-file users --login-roles` to require a password and a matching
+  login role in each database. The `postgres` account remains the owner.
+  Older readers refuse logs with new decimal keys, constraint options, grants or login roles.
 - For `<@` and `@>`, an untyped container beside a scalar can mean a range or a
   multirange. LemmaDB now reports the ambiguity with SQLSTATE `42725`.
 

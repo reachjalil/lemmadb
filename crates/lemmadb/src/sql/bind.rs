@@ -187,25 +187,29 @@ pub struct Field {
     pub is_merged: bool,
     /// Set once somebody uses it, if that matters
     pub is_used: Option<Rc<Cell<bool>>>,
+    pub denied: Option<Rc<str>>,
     /// The table that it comes from and its place there, as in [`Column`]
     pub origin: (u32, u16),
 }
 
 impl Field {
     pub fn new(name: String, kind: Type, exp: Exp) -> Field {
-        Field { name, kind, exp, is_merged: false, is_used: None, origin: (0, 0) }
+        Field { name, kind, exp, is_merged: false, is_used: None, denied: None, origin: (0, 0) }
     }
 
     /// What it is, for somebody who uses it
-    fn using(&self) -> (Exp, Type) {
+    fn using(&self) -> Result<(Exp, Type), Error> {
+        if let Some(table) = &self.denied {
+            return Err(super::roles::denied(table));
+        }
         self.is_used.iter().for_each(|is_used| is_used.set(true));
-        (self.exp.clone(), self.kind)
+        Ok((self.exp.clone(), self.kind))
     }
 
     /// The same as an entry of a select list, for a `*` at this place
-    pub fn output(&self, at: usize) -> (String, Typed) {
-        let (exp, kind) = self.using();
-        (self.name.clone(), Typed { exp, kind, at })
+    pub fn output(&self, at: usize) -> Result<(String, Typed), Error> {
+        let (exp, kind) = self.using()?;
+        Ok((self.name.clone(), Typed { exp, kind, at }))
     }
 }
 
@@ -2789,7 +2793,7 @@ fn find(sources: &[Source], table: Option<&Name>, name: &Name, at: usize) -> Res
     for source in sources.iter().filter(|source| table.is_none_or(|table| source.is(table))) {
         let is_other = found.is_some();
         for column in source.columns.iter().filter(is_it) {
-            if found.replace(column.using()).is_some() {
+            if found.replace(column.using()?).is_some() {
                 let (code, what, name) = match table {
                     Some(table) if is_other => ("42P09", "table", table),
                     _ => ("42702", "column", name),

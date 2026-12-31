@@ -12,10 +12,18 @@ by the server's account (`chmod 600 users`). Restart the server to pick up chang
 
 SCRAM-SHA-256 checks the password before the client can open a database or learn its name. The password stays off
 the wire. The server keeps a salt and two keys per user. Protect these too, since someone with the keys can try
-passwords offline. Every user who gets in can read and change all databases. There is no TLS or channel binding.
+passwords offline. There is no TLS or channel binding.
 Queries and results travel in plain text. The server accepts a password file only on a loopback address.
 
-Without the file, anyone who can connect can read and change everything. Use `--anyone` only for a container
+For separate login privileges, start with `lemmadb serve shop --password-file users --login-roles`.
+Include `postgres` in the file. This account has full access. Use it to create a `LOGIN` role for each
+other user in each database they need. A name must match the file and the database. Disabling login
+blocks new connections. It leaves existing sessions open.
+
+Without `--login-roles`, a name absent from the database's role catalog gets full access.
+This includes a dropped role whose name remains in the password file. Only use that mode with trusted clients.
+
+Without the file, anyone who can connect can choose an unrestricted name. Use `--anyone` only for a container
 whose published port is limited to this machine. The shell reads the files directly and never asks for a password.
 
 ## Report a problem
@@ -33,9 +41,8 @@ vulnerability**, or write to hello@lemmadb.com. Say what you did, what happened,
 
 What doesn't count, because it is known:
 
-- Every accepted login has full database access. A session can use a local `NOLOGIN` role to limit
-  reads and writes and can return to its original privileges with `RESET ROLE`. Only give trusted users a login.
-  Connections still lack encryption.
+- Connections lack encryption. Without `--login-roles`, names outside the SQL catalog have full access.
+  Login roles and grants cover a subset of PostgreSQL privileges. Keep this preview on a trusted machine.
 - Whoever can write to a database's folder can change what is in it. The checksums find accidents, and not
   somebody who computes new ones.
 - A large query can use up the memory. It can also take long, and everybody else waits until it has ended. There is no

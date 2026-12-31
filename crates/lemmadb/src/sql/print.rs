@@ -110,13 +110,31 @@ impl Display for Statement {
             Statement::Savepoint(name) => write!(out, "SAVEPOINT {name}"),
             Statement::RollbackTo(name) => write!(out, "ROLLBACK TO SAVEPOINT {name}"),
             Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
-            Statement::CreateRole(name, inherit) => {
-                write!(out, "CREATE ROLE {name} NOLOGIN{}", when(!inherit, " NOINHERIT"))
+            Statement::CreateRole(name, inherit, login) => {
+                write!(out, "CREATE ROLE {name} {}LOGIN{}", when(!login, "NO"), when(!inherit, " NOINHERIT"))
+            }
+            Statement::AlterRole(name, inherit, login) => {
+                write!(out, "ALTER ROLE {name}")?;
+                if let Some(inherit) = inherit {
+                    write!(out, " {}INHERIT", when(!inherit, "NO"))?;
+                }
+                if let Some(login) = login {
+                    write!(out, " {}LOGIN", when(!login, "NO"))?;
+                }
+                Ok(())
             }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
-            Statement::TableGrant(tables, roles, rights, grant) => {
+            Statement::TableGrant(tables, roles, rights, sequence, grant) => {
                 let (verb, to) = if *grant { ("GRANT", "TO") } else { ("REVOKE", "FROM") };
-                write!(out, "{verb} {} ON TABLE {} {to} {}", rights.join(", "), list(tables), list(roles))
+                let kind = if *sequence { "SEQUENCE" } else { "TABLE" };
+                let rights = rights
+                    .iter()
+                    .map(|item| match &item.column {
+                        Some(name) => format!("{} ({name})", item.right),
+                        None => item.right.to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                write!(out, "{verb} {} ON {kind} {} {to} {}", rights.join(", "), list(tables), list(roles))
             }
             Statement::Membership(roles, members, options, grant) => {
                 if *grant {

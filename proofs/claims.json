@@ -1097,16 +1097,16 @@
       "id": "sql-deferred-roles",
       "area": "sql",
       "label": "tested",
-      "says": "Foreign keys can wait for commit. Foreign keys and checks can validate old rows later. Local NOLOGIN roles can inherit read and write grants.",
-      "means": "PostgreSQL 19 comparisons cover deferred checks, MATCH FULL, NOT VALID, validation, rollback, nested memberships and revocation between sessions. Trusted logins can regain full access with RESET ROLE.",
+      "says": "Foreign keys can wait for commit. Foreign keys and checks can validate old rows later. Local login roles and groups can inherit table, column and sequence grants.",
+      "means": "PostgreSQL 19 comparisons cover deferred checks, MATCH FULL, NOT VALID, validation, rollback, nested memberships and revocation between sessions. RESET ROLE restores the login. Strict password-file mode requires a LOGIN role in the target database except for postgres.",
       "theorems": [],
-      "tests": ["tests/sql/foreign_keys.sql", "tests/sql/roles.sql", "tests/sql/grants.sql", "tests/sql/validate_fk.sql", "tests/sql/validate_check.sql", "tests/dump.py", "tests/session_recovery.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
+      "tests": ["tests/sql/foreign_keys.sql", "tests/sql/roles.sql", "tests/sql/grants.sql", "tests/sql/column_rights.sql", "tests/sql/sequence_rights.sql", "tests/sql/login_roles.sql", "tests/login.py", "tests/sql/validate_fk.sql", "tests/sql/validate_check.sql", "tests/dump.py", "tests/session_recovery.py", "crates/lemmadb/tests/sql.rs", "sql-scripts"]
     },
     {
       "id": "sql-schemas",
       "area": "sql",
       "label": "missing",
-      "says": "Statement triggers, functions with subqueries, schemas besides public, CREATE USER and column grants are missing.",
+      "says": "Statement triggers, functions with subqueries, schemas besides public, SQL password changes and grant delegation are missing.",
       "means": "Each of them is refused by its name with SQLSTATE 0A000, and never taken and then left undone.",
       "theorems": [],
       "tests": ["crates/lemmadb/tests/missing.rs"]

@@ -86,7 +86,7 @@ fn shared(sources: &mut [Source], name: &str, side: &str) -> Result<Typed, Error
         return Err(Error::new("42702", message));
     }
     column.is_merged = true;
-    Ok(column.output(0).1)
+    Ok(column.output(0)?.1)
 }
 
 /// The column that is this in a row of all sources, and its table
@@ -148,7 +148,11 @@ fn named(work: &mut Work, name: &Name) -> Result<(Reads, Vec<Column>), Error> {
         return Ok((from, system.columns.clone()));
     }
     let table = work.table(name).map_err(|error| work.no_relation(name, error))?;
-    work.check_read(&table)?;
+    if table.sequence.is_some() {
+        work.require_sequence(&table, None)?;
+    } else {
+        work.require_columns(&table, "SELECT", &[])?;
+    }
     let columns = columns_of(&table, work.number(&table));
     Ok(match &table.sequence {
         Some(_) if work.context.views.is_making() => {
@@ -471,6 +475,9 @@ impl Tables {
         let is_value = matches!(&from, Reads::Call(calls, false) if calls.len() == 1);
         let mut source =
             Source { name: name.to_string(), hidden, schema: "", is_filled: false, is_value, key, columns };
+        if let Reads::Table(table) = &from {
+            work.protect(table, &mut source)?;
+        }
         if let Some(relation) = relation.filter(|_| !matches!(from, Reads::With(..))) {
             let schema = system(relation).map_or("public", |system| system.names().0);
             if alias.is_none() {

@@ -1,0 +1,42 @@
+CREATE ROLE author LOGIN NOINHERIT;
+CREATE USER reviewer;
+CREATE ROLE publisher;
+SELECT rolname, rolcanlogin, rolinherit FROM pg_roles WHERE rolname IN ('author','reviewer','publisher') ORDER BY rolname;
+  rolname  | rolcanlogin | rolinherit 
+-----------+-------------+------------
+ author    | t           | f
+ publisher | f           | t
+ reviewer  | t           | t
+(3 rows)
+
+SELECT usename FROM pg_user WHERE usename IN ('author','reviewer','publisher') ORDER BY usename;
+ usename  
+----------
+ author
+ reviewer
+(2 rows)
+
+ALTER ROLE author INHERIT;
+ALTER USER reviewer NOLOGIN;
+BEGIN;
+ALTER ROLE author NOLOGIN;
+SELECT rolcanlogin FROM pg_roles WHERE rolname='author';
+ rolcanlogin 
+-------------
+ f
+(1 row)
+
+ROLLBACK;
+SELECT rolname, rolcanlogin, rolinherit FROM pg_roles WHERE rolname IN ('author','reviewer') ORDER BY rolname;
+ rolname  | rolcanlogin | rolinherit 
+----------+-------------+------------
+ author   | t           | t
+ reviewer | f           | t
+(2 rows)
+
+CREATE ROLE repeated LOGIN NOLOGIN;
+ERROR:  42601: conflicting or redundant options
+LINE 1: CREATE ROLE repeated LOGIN NOLOGIN;
+                                   ^
+DROP USER reviewer;
+DROP ROLE publisher, author;

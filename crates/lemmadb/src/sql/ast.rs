@@ -77,9 +77,10 @@ pub enum Statement {
     /// `SET TRANSACTION`, or `SET SESSION CHARACTERISTICS AS TRANSACTION` if the flag is set
     SetModes(Vec<Mode>, bool),
     SetConstraints(Vec<Name>, bool),
-    CreateRole(Name, bool),
+    CreateRole(Name, bool, bool),
+    AlterRole(Name, Option<bool>, Option<bool>),
     DropRoles(Vec<Name>, bool),
-    TableGrant(Vec<Name>, Vec<Name>, Vec<&'static str>, bool),
+    TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, bool),
     Membership(Vec<Name>, Vec<Name>, MembershipOptions, bool),
     PublicUsage,
     Commit,
@@ -185,8 +186,9 @@ impl Statement {
             }
             Statement::AttachPartition(..) => ("ALTER", "table"),
             Statement::CreateRole(..) => ("CREATE", "role"),
+            Statement::AlterRole(..) => ("ALTER", "role"),
             Statement::DropRoles(..) => ("DROP", "role"),
-            Statement::TableGrant(_, _, _, false) | Statement::Membership(_, _, _, false) => {
+            Statement::TableGrant(_, _, _, _, false) | Statement::Membership(_, _, _, false) => {
                 return Some("REVOKE".into());
             }
             Statement::TableGrant(..) | Statement::Membership(..) | Statement::PublicUsage => {
@@ -227,6 +229,14 @@ pub struct MembershipOptions {
     pub set: Option<bool>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Privilege {
+    pub right: &'static str,
+    pub column: Option<Name>,
+}
+
+pub const SEQUENCE_RIGHTS: [&str; 3] = ["USAGE", "SELECT", "UPDATE"];
+pub const COLUMN_RIGHTS: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "REFERENCES"];
 pub const TABLE_RIGHTS: [&str; 8] =
     ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
 

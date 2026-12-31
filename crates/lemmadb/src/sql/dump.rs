@@ -58,7 +58,10 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     for (_, row) in rows {
         if text_at(&row, 0) == "membership" {
             memberships.push(text_at(&row, 4).to_string());
-        } else if matches!(text_at(&row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit") {
+        } else if matches!(
+            text_at(&row, 0),
+            "enum" | "function" | "domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
+        ) {
             objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {
             let name = text_at(&row, 1);
@@ -114,7 +117,14 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
     for row in table.entries() {
         if matches!(
             text_at(&row, 0),
-            "before-row" | "domain-column" | "reader" | "table-grant" | "deferred-key" | "constraint-options"
+            "before-row"
+                | "domain-column"
+                | "reader"
+                | "table-grant"
+                | "column-grant"
+                | "sequence-grant"
+                | "deferred-key"
+                | "constraint-options"
         ) {
             continue;
         }
@@ -328,7 +338,7 @@ pub fn dump(folder: &Path, out: &mut dyn Write) -> Result<(), Error> {
     }
     counters(out, &db, &all)?;
     views(out, &tables)?;
-    for table in ordinary() {
+    for table in tables.values() {
         for permission in &table.grants {
             let grant = permission.sql(Name::known(&table.name));
             writeln!(out, "{grant};")?;

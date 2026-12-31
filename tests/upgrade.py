@@ -267,6 +267,10 @@ def new_catalog_entries(old, new):
     cases = [
         ("CREATE TABLE p (n numeric PRIMARY KEY); INSERT INTO p VALUES (1.00)", "p_pkey"),
         ("CREATE TABLE p (n int PRIMARY KEY); CREATE TABLE c (n int REFERENCES p DEFERRABLE)", "deferred-key:"),
+        ("CREATE TABLE p (n int); CREATE USER new_login", "role:"),
+        ("CREATE TABLE p (n int); CREATE ROLE reader; GRANT SELECT(n) ON p TO reader", "role:"),
+        ("CREATE TABLE p (n int); CREATE ROLE reader; CREATE SEQUENCE seq; "
+         "GRANT USAGE ON SEQUENCE seq TO reader", "role:"),
         ("CREATE TABLE p (n int); CREATE ROLE reader; GRANT SELECT ON p TO reader", "role:"),
         ("CREATE TABLE p (n int PRIMARY KEY); CREATE TABLE c (n int); "
          "ALTER TABLE c ADD FOREIGN KEY (n) REFERENCES p NOT VALID", "constraint-options:"),

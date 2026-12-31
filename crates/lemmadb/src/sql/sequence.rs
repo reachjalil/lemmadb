@@ -366,23 +366,38 @@ pub fn not_sequence(name: &str) -> Error {
 
 /// What statements ask of sequences
 impl Work<'_> {
-    /// The sequence with this name. If the statement `takes` a number, nobody can change it before the transaction ends.
-    /// One that is refused gets none, and doesn't wait for whoever changes it.
-    fn sequence(&mut self, name: &Name, takes: bool) -> Result<Sequence, Error> {
-        self.resolve_sequence(name, takes, false)
+    /// Reading the sequence relation requires SELECT. Functions have their own rules.
+    pub fn require_sequence(&self, table: &Table, ask: Option<Ask>) -> Result<(), Error> {
+        let allowed = self.permitted(table, |grant| match ask {
+            Some(Ask::Next) => matches!(grant.right, "USAGE" | "UPDATE"),
+            Some(Ask::Set) => grant.right == "UPDATE",
+            Some(Ask::Current | Ask::Last) => matches!(grant.right, "SELECT" | "USAGE"),
+            None => grant.right == "SELECT",
+        })?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::new("42501", format!("permission denied for sequence {}", table.name)))
+        }
     }
 
-    fn resolve_sequence(&mut self, name: &Name, takes: bool, identity: bool) -> Result<Sequence, Error> {
+    fn sequence(&mut self, name: &Name, takes: bool) -> Result<Sequence, Error> {
+        self.resolve_sequence(name, takes, None)
+    }
+
+    fn resolve_sequence(&mut self, name: &Name, takes: bool, ask: Option<Ask>) -> Result<Sequence, Error> {
         let takes = takes && !self.is_refused;
         let known = self.asked.iter().filter(|it| it.takes >= takes).filter_map(|it| it.sequence.as_ref());
-        if let Some(known) = known.into_iter().find(|it| it.name == self.sought(name)) {
+        if (ask.is_none() || self.context.settings.borrow().selected_role().is_none())
+            && let Some(known) = known.into_iter().find(|it| it.name == self.sought(name))
+        {
             return Ok(known.clone());
         }
         let mut claimed = String::new();
         loop {
             let table = self.table(name)?;
-            if !identity && self.context.settings.borrow().selected_role().is_some() {
-                return Err(Error::new("42501", format!("permission denied for sequence {}", name.text)));
+            if let Some(ask) = ask {
+                self.require_sequence(&table, Some(ask))?;
             }
             let sequence = table.sequence.clone().ok_or_else(|| not_sequence(&name.text))?;
             if !takes || sequence.table == claimed {
@@ -455,11 +470,21 @@ impl Work<'_> {
     pub fn next_number(&mut self, table: &Table, at: usize) -> Result<Exp, Error> {
         let sequence = match (table.counting(at), table.columns[at].called()) {
             (Some(sequence), _) => sequence,
-            (None, Some(name)) => self.resolve_sequence(&Name::known(name), true, table.columns[at].is_identity())?,
+            (None, Some(name)) => self.resolve_sequence(
+                &Name::known(name),
+                true,
+                (!table.columns[at].is_identity()).then_some(Ask::Next),
+            )?,
             _ => return Err(internal("a column counts without a sequence")),
         };
-        if self.context.settings.borrow().selected_role().is_some() && !table.columns[at].is_identity() {
-            return Err(Error::new("42501", format!("permission denied for sequence {}", sequence.name)));
+        if table.counting(at).is_some()
+            && self.context.settings.borrow().selected_role().is_some()
+            && !table.columns[at].is_identity()
+        {
+            return Ok(Exp::Failed(Box::new(Error::new(
+                "42501",
+                format!("permission denied for sequence {}", sequence.name),
+            ))));
         }
         let (is_same, column) = (sequence.range.kind == table.columns[at].kind, &table.columns[at]);
         let place = Exp::value(self.place(Some(sequence), Phase::Writes, true)?);
@@ -494,12 +519,22 @@ impl Work<'_> {
             None => None,
         };
         let sequence = match &name {
-            Some(name) => Some(self.sequence(name, takes)?),
+            Some(name) => match self.resolve_sequence(name, takes, Some(ask)) {
+                Ok(found) => Some(found),
+                // An expression in a row the query never produces must not raise a permission error.
+                Err(e) if e.code == "42501" => return Ok(Exp::Failed(Box::new(e))),
+                Err(e) => return Err(e),
+            },
             None => {
                 // Somebody can have dropped the latest one.
                 let latest = self.known.given.borrow().latest.as_deref().map(Name::known);
-                if latest.is_some_and(|name| self.sequence(&name, false).is_err()) {
-                    self.known.given.get_mut().latest = None;
+                if let Some(name) = latest {
+                    match self.resolve_sequence(&name, false, Some(Ask::Last)) {
+                        Err(e) if e.code == "42P01" => self.known.given.get_mut().latest = None,
+                        Err(e) if e.code == "42501" => return Ok(Exp::Failed(Box::new(e))),
+                        Err(e) => return Err(e),
+                        Ok(_) => {}
+                    }
                 }
                 None
             }
@@ -620,6 +655,9 @@ impl Work<'_> {
     /// Writes the definition of a sequence in the place of these rows, with a new counter that begins like this.
     fn put_sequence(&mut self, old: Entries, sequence: Sequence, state: State) -> Result<Counter, Error> {
         let mut table = Table::of(sequence.clone());
+        if !old.is_empty() {
+            table.grants = self.kept().read(&old)?.grants.clone();
+        }
         self.make(&mut table)?;
         let sequence = Sequence { counter: (table.number, 0), ..sequence };
         if state != (sequence.range.start, true) {

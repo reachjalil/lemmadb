@@ -99,6 +99,8 @@ const DEFAULT_READ_ONLY: &str = "default_transaction_read_only";
 /// The settings of a session that aren't what they are for everybody at first
 #[derive(Clone, Default)]
 pub struct Settings {
+    /// The session itself has catalog privileges, even after RESET ROLE.
+    pub(super) restricted: bool,
     now: BTreeMap<String, String>,
     /// Those that the client asked for as it connected, which RESET goes back to
     start: BTreeMap<String, String>,
@@ -114,7 +116,7 @@ pub struct Settings {
 
 impl PartialEq for Settings {
     fn eq(&self, other: &Settings) -> bool {
-        (&self.now, &self.start) == (&other.now, &other.start)
+        (&self.now, &self.start, self.restricted) == (&other.now, &other.start, other.restricted)
     }
 }
 
@@ -365,10 +367,13 @@ impl Settings {
         self.now.get(name).map_or(first, |value| value)
     }
 
-    /// The trusted login keeps its own access. A selected role starts with no table privileges.
     pub(super) fn selected_role(&self) -> Option<&str> {
-        let role = self.now.get(ROLE)?;
-        (role != "none" && Some(role) != self.start.get(USER)).then_some(role)
+        let login = self.start.get(USER)?;
+        match self.now.get(ROLE) {
+            Some(role) if role != "none" && role != login => Some(role),
+            _ if self.restricted => Some(login),
+            _ => None,
+        }
     }
 
     pub(super) fn select_role(&mut self, role: &str, local: bool) {

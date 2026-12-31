@@ -1,0 +1,183 @@
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE ROLE writers;
+CREATE ROLE editor;
+GRANT writers TO editor;
+CREATE TABLE posts(id int PRIMARY KEY, title text, note text);
+INSERT INTO posts VALUES (1,'old','private');
+GRANT SELECT(id, title), INSERT(id,title), UPDATE(title), REFERENCES(id) ON posts TO writers;
+SELECT has_table_privilege('editor','posts','SELECT'), has_any_column_privilege('editor','posts','SELECT'),
+       has_column_privilege('editor','posts','title','SELECT'), has_column_privilege('editor','posts',3::smallint,'SELECT'),
+       has_column_privilege('editor','posts','id','REFERENCES');
+ has_table_privilege | has_any_column_privilege | has_column_privilege | has_column_privilege | has_column_privilege 
+---------------------+--------------------------+----------------------+----------------------+----------------------
+ f                   | t                        | t                    | f                    | t
+(1 row)
+
+PREPARE labels AS SELECT title FROM posts ORDER BY id;
+SET ROLE editor;
+SELECT id, title FROM posts;
+ id | title 
+----+-------
+  1 | old
+(1 row)
+
+SELECT * FROM posts;
+ERROR:  42501: permission denied for table posts
+SELECT count(*) FROM posts;
+ count 
+-------
+     1
+(1 row)
+
+SELECT id FROM posts WHERE note IS NULL;
+ERROR:  42501: permission denied for table posts
+SELECT count(note) FROM posts;
+ERROR:  42501: permission denied for table posts
+SELECT id FROM posts GROUP BY id, note;
+ERROR:  42501: permission denied for table posts
+SELECT title FROM (SELECT note, title FROM posts) p;
+ERROR:  42501: permission denied for table posts
+SELECT t FROM (posts AS p(i,t,n) CROSS JOIN (SELECT 1 AS x) q) AS combined;
+  t  
+-----
+ old
+(1 row)
+
+SELECT n FROM (posts AS p(i,t,n) CROSS JOIN (SELECT 1 AS x) q) AS combined;
+ERROR:  42501: permission denied for table posts
+SELECT p.id FROM posts p WHERE EXISTS (SELECT 1 FROM posts q WHERE p.note=q.title);
+ERROR:  42501: permission denied for table posts
+SELECT title FROM posts ORDER BY note;
+ERROR:  42501: permission denied for table posts
+SELECT a.t FROM posts AS a(i,t,n) WHERE i=1;
+  t  
+-----
+ old
+(1 row)
+
+SELECT a.n FROM posts AS a(i,t,n);
+ERROR:  42501: permission denied for table posts
+SELECT a.id FROM posts a JOIN posts b USING (note);
+ERROR:  42501: permission denied for table posts
+SELECT id FROM posts p WHERE EXISTS (SELECT 1 WHERE p.note IS NULL);
+ERROR:  42501: permission denied for table posts
+SELECT note FROM posts WHERE false;
+ERROR:  42501: permission denied for table posts
+INSERT INTO posts(id,title) VALUES (2,'new') RETURNING title;
+ title 
+-------
+ new
+(1 row)
+
+INSERT INTO posts(id,note) VALUES(3,'secret');
+ERROR:  42501: permission denied for table posts
+INSERT INTO posts VALUES (4,'short');
+INSERT INTO posts DEFAULT VALUES;
+ERROR:  23502: null value in column "id" of relation "posts" violates not-null constraint
+DETAIL:  Failing row contains (id, title) = (null, null).
+SCHEMA NAME:  public
+TABLE NAME:  posts
+COLUMN NAME:  id
+UPDATE posts SET note='hidden';
+ERROR:  42501: permission denied for table posts
+UPDATE posts SET title='new' WHERE id=1 RETURNING note;
+ERROR:  42501: permission denied for table posts
+UPDATE posts SET title=note;
+ERROR:  42501: permission denied for table posts
+UPDATE posts SET title='ok' WHERE id=1 RETURNING id,title;
+ id | title 
+----+-------
+  1 | ok
+(1 row)
+
+UPDATE posts SET title='no' WHERE note IS NULL;
+ERROR:  42501: permission denied for table posts
+SELECT title FROM posts WHERE id=1 FOR UPDATE;
+ title 
+-------
+ ok
+(1 row)
+
+INSERT INTO posts(id,title) VALUES (1,'again') ON CONFLICT(id) DO UPDATE SET title=excluded.title RETURNING id;
+ id 
+----
+  1
+(1 row)
+
+SELECT id, title FROM posts ORDER BY id;
+ id | title 
+----+-------
+  1 | again
+  2 | new
+  4 | short
+(3 rows)
+
+RESET ROLE;
+BEGIN;
+REVOKE SELECT(title) ON posts FROM writers;
+SET LOCAL ROLE editor;
+EXECUTE labels;
+ERROR:  42501: permission denied for table posts
+ROLLBACK;
+SET ROLE editor;
+EXECUTE labels;
+ title 
+-------
+ again
+ new
+ short
+(3 rows)
+
+RESET ROLE;
+DEALLOCATE labels;
+ALTER TABLE posts RENAME COLUMN title TO label;
+SELECT has_column_privilege('editor','posts','label','UPDATE');
+ has_column_privilege 
+----------------------
+ t
+(1 row)
+
+GRANT SELECT ON posts TO writers;
+REVOKE SELECT(label) ON posts FROM writers;
+SELECT has_column_privilege('editor','posts','label','SELECT');
+ has_column_privilege 
+----------------------
+ t
+(1 row)
+
+REVOKE SELECT ON posts FROM writers;
+SELECT has_column_privilege('editor','posts','id','SELECT');
+ has_column_privilege 
+----------------------
+ f
+(1 row)
+
+ALTER TABLE posts DROP COLUMN label;
+ALTER TABLE posts ADD COLUMN label text;
+SELECT has_column_privilege('editor','posts','label','UPDATE');
+ has_column_privilege 
+----------------------
+ f
+(1 row)
+
+GRANT ALL (note) ON posts TO editor;
+SELECT has_column_privilege('editor','posts','note','UPDATE');
+ has_column_privilege 
+----------------------
+ t
+(1 row)
+
+REVOKE ALL (note) ON posts FROM editor;
+GRANT SELECT(absent) ON posts TO editor;
+ERROR:  42703: column "absent" of relation "posts" does not exist
+GRANT DELETE(id) ON posts TO editor;
+ERROR:  0LP01: invalid privilege type DELETE for column
+CREATE ROLE only_title;
+GRANT SELECT(label) ON posts TO only_title;
+DROP ROLE only_title;
+ERROR:  2BP01: role "only_title" cannot be dropped because some objects depend on it
+DETAIL:  privileges for column label of table posts
+REVOKE SELECT(label) ON posts FROM only_title;
+DROP ROLE only_title;
+DROP TABLE posts;
+DROP ROLE writers, editor;

@@ -16,14 +16,16 @@ GOOD = "the test password"
 WRONG = "another test password"
 
 
-def psql(psql_path, port, password, user="postgres", database="postgres"):
+def psql(psql_path, port, password, user="postgres", database="postgres", sql="SELECT 42"):
     cmd = [psql_path, "-X", "-Atw", "-h", "127.0.0.1", "-p", str(port), "-d", database, "-U", user,
-           "-c", "SELECT 42"]
+           "-v", "ON_ERROR_STOP=1", "-q", "-c", sql]
     return subprocess.run(cmd, env={**ENVIRONMENT, "PGPASSWORD": password}, capture_output=True, text=True, timeout=15)
 
 
-def start(program, folder, passwords, port):
+def start(program, folder, passwords, port, strict=False):
     cmd = [program, "serve", folder, "--listen", f"127.0.0.1:{port}", "--password-file", passwords]
+    if strict:
+        cmd.append("--login-roles")
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
@@ -71,6 +73,64 @@ def refused_logins(port):
     for user, previous in [(b"postgres", known), (b"absent", unknown)]:
         again = login(port, user)
         assert previous[0] != again[0] and previous[1:] == again[1:]
+
+
+def login_roles(program, psql_path, folder):
+    """Authenticate a database role, then check both kinds of reset and live revocation."""
+    passwords = folder / "members"
+    passwords.write_text("".join(f"{user}:{GOOD}\n" for user in ("postgres", "writer", "unknown", "readers")))
+    passwords.chmod(0o600)
+    port = free_port()
+
+    def ask(user, sql="SELECT 42", error=None, database="postgres"):
+        reply = psql(psql_path, port, GOOD, user, database, sql)
+        if error:
+            assert reply.returncode and error in reply.stderr, (user, sql, reply.stdout, reply.stderr)
+        else:
+            assert reply.returncode == 0, (user, sql, reply.stderr)
+        return reply.stdout.strip()
+
+    for restart in (False, True):
+        server = start(program, folder / "restricted", passwords, port, strict=True)
+        try:
+            for _ in range(200):
+                if server.poll() is not None:
+                    raise AssertionError(server.stderr.read())
+                if psql(psql_path, port, GOOD).returncode == 0:
+                    break
+                time.sleep(0.05)
+            if not restart:
+                ask("postgres", "CREATE ROLE readers; CREATE USER writer; CREATE ROLE other; "
+                    "CREATE TABLE posts(id serial PRIMARY KEY, title text, note text); "
+                    "GRANT SELECT(title) ON posts TO readers; GRANT readers TO writer; "
+                    "GRANT INSERT(title) ON posts TO writer; GRANT USAGE ON SEQUENCE posts_id_seq TO writer")
+                ask("postgres", "VACUUM")
+                ask("postgres", "CREATE DATABASE separate_db")
+            ask("readers", error="not permitted to log in")
+            ask("unknown", error='role "unknown" does not exist')
+            ask("writer", database="separate_db", error='role "writer" does not exist')
+            assert ask("writer", "SELECT session_user,current_user,has_column_privilege('posts','note','SELECT')") == "writer|writer|f"
+            assert ask("writer", "SET ROLE readers; SELECT current_user; RESET ROLE; SELECT current_user") == "readers\nwriter"
+            assert ask("writer", "INSERT INTO posts(title) VALUES('ok') RETURNING title") == "ok"
+            ask("writer", "SET ROLE other", "permission denied")
+            ask("writer", "CREATE ROLE elevated", "permission denied")
+            ask("writer", "CREATE DATABASE blocked", "permission denied")
+            for prefix in ("RESET ROLE", "SET ROLE NONE", "RESET ALL", "SET ROLE readers; RESET ROLE",
+                           "BEGIN; SET LOCAL ROLE readers; ROLLBACK"):
+                ask("writer", prefix + "; SELECT note FROM posts", "permission denied for table posts")
+            ask("writer", "DISCARD ALL")
+            ask("writer", "SELECT setval('posts_id_seq',99)", "permission denied for sequence posts_id_seq")
+            if restart:
+                ask("postgres", "ALTER ROLE writer NOLOGIN")
+                ask("writer", error="not permitted to log in")
+                ask("postgres", "ALTER ROLE writer LOGIN; GRANT readers TO writer WITH SET FALSE")
+                ask("writer", "SET ROLE readers", "permission denied")
+                ask("postgres", "DROP TABLE posts; DROP ROLE writer")
+                ask("writer", error='role "writer" does not exist')
+        finally:
+            server.kill()
+            server.wait()
+    print("login restrictions survived resets, a server restart, revocation and a dropped role")
 
 
 def test(program, psql_path, folder, drivers):
@@ -131,4 +191,5 @@ if __name__ == "__main__":
     parser.add_argument("--drivers", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as home:
+        login_roles(lemmadb_program(args.program), postgres_program("psql"), Path(home))
         test(lemmadb_program(args.program), postgres_program("psql"), Path(home), args.drivers)

@@ -338,6 +338,7 @@ impl Draft {
     /// Drops a column with all that it is in, as PostgreSQL does.
     fn drop_column(&mut self, at: usize) {
         let name = self.table.columns.remove(at).name.text;
+        self.table.grants.retain(|grant| grant.column.as_ref() != Some(&name));
         self.fills.remove(at);
         self.table.checks.retain_mut(|check| !uses(&mut check.expr, &name));
         self.table.indexes.retain_mut(|index| {
@@ -1735,6 +1736,11 @@ fn rename_column(table: &mut Table, name: &Name, new: &Name) -> Result<(), Error
     let none = || Error::new("42703", format!("column \"{}\" does not exist", name.text));
     let at = table.column(&name.text).ok_or_else(none)?;
     check_free(table, new)?;
+    for grant in &mut table.grants {
+        if grant.column.as_ref() == Some(&name.text) {
+            grant.column = Some(new.text.clone());
+        }
+    }
     table.columns[at].name = new.clone();
     for check in &mut table.checks {
         check.expr.each(&mut |part| match &mut part.node {

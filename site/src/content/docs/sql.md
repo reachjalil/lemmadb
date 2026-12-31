@@ -952,7 +952,7 @@ SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
 WHERE conrelid = 'city'::regclass ORDER BY conname;
 ```
 
-These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists the login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. User tables still show the current login as their owner. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
+These have the columns that PostgreSQL 19 has, and rows for your tables: `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_index`, `pg_constraint`, `pg_sequence`, `pg_depend`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_sequences`. `pg_depend` only has the links between a key and its index and between a column and its sequence. `pg_database` lists [the databases](/docs/connect#several-databases), and `pg_settings` [the settings](#settings). `pg_user` lists local login roles, the current login and the system owner `postgres`. `pg_roles` also lists local roles and `pg_database_owner`, which owns the public schema. The system schemas belong to `postgres` even when another user connects. User tables still show the current login as their owner. These catalog entries grant no permissions. `pg_type`, `pg_am`, `pg_collation` and `pg_opclass` have PostgreSQL's rows for what LemmaDB has. `pg_proc` only has the functions behind these types, and none that you can call. `pg_trigger`, `pg_enum` and `pg_description` are empty. `pg_inherits` links each range partition to its parent. User-defined enums appear in `lemma_schema` only. `pg_extension` and `pg_available_extensions` have one row, for `plpgsql`, since every database of PostgreSQL has that. Files made there can ask for it with `CREATE EXTENSION IF NOT EXISTS plpgsql`, and you can write simple return blocks in it.
 
 `information_schema` has the same in the words of the SQL standard, which other databases have too:
 
@@ -993,8 +993,14 @@ JDBC asks for the columns of a key or an index with `information_schema._pg_expa
 
 ## Roles
 
-Every accepted login has full access. Use roles to run queries with fewer privileges
-inside a trusted session. Anyone who can issue `RESET ROLE` can return to full access.
+Use [a password file and `--login-roles`](/docs/connect) to require a login role in each
+database. Include `postgres` in the password file and connect as that owner to set up
+the other users. Without `--login-roles`, a name outside the role catalog gets full access.
+
+`CREATE USER reporter` is short for `CREATE ROLE reporter LOGIN`. The password comes
+from the file. `ALTER ROLE reporter NOLOGIN` stops new logins. Existing sessions stay open.
+A login can switch to another role only through memberships that allow `SET`.
+`RESET ROLE` restores the privileges of the original login.
 
 `CREATE ROLE reader` creates a local role that cannot log in. It starts with no access
 to application tables. Run `GRANT SELECT ON city TO reader`, then `SET ROLE reader`.
@@ -1021,11 +1027,18 @@ group's privileges. A new link takes its default from the member's `INHERIT` or
 separately. Inspect them in `pg_auth_members` or with `pg_has_role`.
 
 A write that reads a target column in a filter, assignment or `RETURNING` needs
-`SELECT` too. `TRUNCATE` has its own grant. A table grant gives no rights over a
-`serial` sequence. Use an identity column for automatic numbering.
+`SELECT` too. `TRUNCATE` has its own grant. To limit a writer to specific columns,
+use `GRANT SELECT (id, people), UPDATE (people) ON city TO contributor`. A table
+grant still applies if you revoke just one column. Revoking a privilege on the
+whole table also removes that role's grants for the same privilege on its columns.
 
-Roles belong to one database. Server passwords, login roles, ownership changes,
-column grants, sequence grants and delegation of grants remain unsupported.
+A table grant gives no rights over a `serial` sequence. Grant `USAGE` on the
+sequence separately, for example `GRANT USAGE ON SEQUENCE city_id_seq TO contributor`.
+`nextval` accepts `USAGE` or `UPDATE`. `currval` and `lastval` accept `USAGE` or
+`SELECT`. `setval` requires `UPDATE`. Generating an identity value needs no sequence grant.
+
+Roles belong to one database. SQL password changes, ownership changes and grant
+delegation remain unsupported.
 
 ## Settings
 
@@ -1191,7 +1204,7 @@ Each of these is refused by name:
 | `DO $$ BEGIN END $$` | Send the statements from your program |
 | `COMMENT ON TABLE city IS 'All cities'`, and a `COLLATE` in `CREATE TABLE` | Leave it out |
 
-There are also no statement triggers, no login roles or column grants, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
+There are also no statement triggers, no SQL password changes, no schemas besides `public`, no extensions, and no `LISTEN` and `NOTIFY`.
 
 A function that PostgreSQL has and LemmaDB doesn't, such as `to_char`, is refused by its name too. But a setting that LemmaDB doesn't have, such as `maintenance_work_mem`, is unknown to it (`42704`).
 

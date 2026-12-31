@@ -102,7 +102,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
         if !has_right_kinds(row) || !names.insert(name) {
             return Err(misfit(&format!("\"{name}\" is there twice, or its row has the wrong kinds of values")));
         }
-        if matches!(text_at(row, 0), "role" | "role-noinherit") {
+        if matches!(text_at(row, 0), "role" | "role-noinherit" | "login-role" | "login-noinherit") {
             super::roles::definition(row)?;
             continue;
         }
@@ -113,7 +113,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             }
             continue;
         }
-        if matches!(text_at(row, 0), "reader" | "table-grant") {
+        if matches!(text_at(row, 0), "reader" | "table-grant" | "column-grant" | "sequence-grant") {
             let grant = super::roles::permission(row)?;
             if super::roles::find(db, xid, &grant.role).is_none() {
                 return Err(misfit("a table grant has no role"));
@@ -150,7 +150,17 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
     let (mut named, mut has_nameless) = (
         rows.iter()
             .filter(|(_, row)| {
-                matches!(text_at(row, 0), "enum" | "function" | "domain" | "role" | "role-noinherit" | "membership")
+                matches!(
+                    text_at(row, 0),
+                    "enum"
+                        | "function"
+                        | "domain"
+                        | "role"
+                        | "role-noinherit"
+                        | "login-role"
+                        | "login-noinherit"
+                        | "membership"
+                )
             })
             .count(),
         false,
@@ -200,6 +210,8 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
                 | "range-child"
                 | "reader"
                 | "table-grant"
+                | "column-grant"
+                | "sequence-grant"
                 | "deferred-key"
                 | "constraint-options"
         )

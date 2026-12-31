@@ -60,6 +60,7 @@ impl Keys {
 
 /// A verifier for each user and a secret for making salts for unknown names.
 pub struct Passwords {
+    pub(super) require_roles: bool,
     users: HashMap<String, Keys>,
     secret: Key,
 }
@@ -86,7 +87,13 @@ impl Passwords {
             }
             users.insert(name.to_string(), Keys::new(password.as_bytes(), random()?));
         }
-        Ok(Self { users, secret: random()? })
+        Ok(Self { users, secret: random()?, require_roles: false })
+    }
+
+    /// Require a LOGIN role in each database for every user except postgres.
+    pub fn with_login_roles(mut self) -> Self {
+        self.require_roles = true;
+        self
     }
 
     pub(super) fn begin<'a>(&'a self, user: &str, first: &[u8]) -> io::Result<Option<Exchange<'a>>> {

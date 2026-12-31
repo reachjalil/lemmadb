@@ -403,7 +403,7 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
 /// All tables that a transaction sees, and the numbers of all that they consist of
 #[derive(Clone)]
 pub struct Listing {
-    roles: Vec<(String, bool)>,
+    roles: Vec<(String, bool, bool)>,
     memberships: Vec<super::roles::Membership>,
     tables: Vec<Listed>,
     /// The place of a table and of one of its parts, by the number of that
@@ -565,7 +565,7 @@ impl Listing {
         Listing { tables, places, unread, is_settled, roles: Vec::new(), memberships: Vec::new() }
     }
 
-    pub fn with_roles(mut self, roles: Vec<(String, bool)>, memberships: Vec<super::roles::Membership>) -> Self {
+    pub fn with_roles(mut self, roles: Vec<(String, bool, bool)>, memberships: Vec<super::roles::Membership>) -> Self {
         self.memberships = memberships;
         self.roles = roles;
         self
@@ -697,23 +697,32 @@ impl Listing {
             })),
             "pg_roles" => Box::new(
                 roles(login)
+                    .filter(|(_, name)| !self.roles.iter().any(|(role, ..)| role == name))
                     .map(|(oid, name)| {
                         let can_login = oid != PUBLIC_OWNER;
                         vec![text(name), Value::Flag(true), Value::Flag(can_login), Value::Flag(can_login), int(oid)]
                     })
-                    .chain(self.roles.iter().filter(move |(name, _)| *name != login.user).map(|(name, inherit)| {
+                    .chain(self.roles.iter().map(|(name, inherit, allowed)| {
                         vec![
                             text(name),
                             Value::Flag(*inherit),
                             Value::Flag(false),
-                            Value::Flag(false),
+                            Value::Flag(*allowed),
                             int(role_oid(name)),
                         ]
                     })),
             ),
-            "pg_user" => {
-                Box::new(roles(login).filter(|(id, _)| *id != PUBLIC_OWNER).map(|(id, name)| vec![text(name), int(id)]))
-            }
+            "pg_user" => Box::new(
+                roles(login)
+                    .filter(|(id, name)| *id != PUBLIC_OWNER && !self.roles.iter().any(|(role, ..)| role == name))
+                    .map(|(id, name)| vec![text(name), int(id)])
+                    .chain(
+                        self.roles
+                            .iter()
+                            .filter(|(_, _, yes)| *yes)
+                            .map(|(name, ..)| vec![text(name), int(role_oid(name))]),
+                    ),
+            ),
             "pg_class" => Box::new(parts(RELATIONS).map(move |(it, part)| it.relation(part, login))),
             "pg_constraint" => Box::new(parts(CONSTRAINTS).map(|(it, part)| it.constraint(part, self))),
             "pg_database" => Box::new(databases(login)?.into_iter()),
@@ -1399,7 +1408,11 @@ impl Work<'_> {
                 Some(check_text(written)?.replace("val('public.", if is_seen { "val('" } else { "val('public." }))
             }
             Fact::Last => {
-                let found = self.listed()?.part(first).and_then(|(it, part)| it.sequence(part)?.sequence);
+                let Some((it, part)) = self.listed()?.part(first) else { return Ok(Value::Null) };
+                if !self.permitted(&it.table, |grant| grant.sequence && matches!(grant.right, "SELECT" | "USAGE"))? {
+                    return Ok(Value::Null);
+                }
+                let found = it.sequence(part).and_then(|table| table.sequence);
                 return Ok(match found.map(|sequence| self.row_of(&sequence)) {
                     Some([last, _, Value::Flag(true)]) => last,
                     _ => Value::Null,
@@ -1464,7 +1477,7 @@ impl Work<'_> {
     }
 
     /// Check the requested role, or the effective role when the caller leaves it out.
-    fn may(&self, (_, kind, rights, has_column): &Right, args: &[Value]) -> Result<Value, Error> {
+    fn may(&self, (function, kind, rights, has_column): &Right, args: &[Value]) -> Result<Value, Error> {
         let words = args.iter().map(word).collect::<Result<Vec<_>, _>>()?;
         let at = args.len() - 2 - usize::from(*has_column);
         let settings = self.context.settings.borrow();
@@ -1480,7 +1493,7 @@ impl Work<'_> {
             oid_name = name;
             Some(oid_name.as_str())
         }
-        .filter(|who| *who != self.context.login.user);
+        .filter(|who| *who != "postgres" && (settings.restricted || *who != self.context.login.user));
         if let Some(who) = who
             && super::roles::find(self.turn.view(), self.transaction.xid, who).is_none()
         {
@@ -1524,18 +1537,32 @@ impl Work<'_> {
                 Value::Null
             });
         }
-        let Some((it, _)) = self.listed()?.part(object) else { return Ok(Value::Null) };
-        let allowed = if let Some(who) = who {
-            self.allows(who, &it.table, |right| requested.iter().any(|r| r == right))?
-        } else {
-            true
+        let Some((it, part)) = self.listed()?.part(object) else { return Ok(Value::Null) };
+        if *function == "has_sequence_privilege" && part.what != What::Sequence {
+            return Err(super::sequence::not_sequence(&it.table.name));
+        }
+        let column = match words[at + 1] {
+            _ if !has_column => None,
+            Some(name) => Some(column_of(&it.table, &Name::new(name, 0)).map_err(unplaced)?),
+            None => {
+                let number = number(&args[at + 1]);
+                if !(1..=it.table.columns.len() as i64).contains(&number) {
+                    return Ok(Value::Null);
+                }
+                Some(number as usize - 1)
+            }
         };
-        let exists = match words[at + 1] {
-            _ if !has_column => true,
-            Some(name) => column_of(&it.table, &Name::new(name, 0)).map_err(unplaced).map(|_| true)?,
-            None => (1..=it.table.columns.len() as i64).contains(&number(&args[at + 1])),
-        };
-        Ok(if exists { Value::Flag(allowed) } else { Value::Null })
+        let Some(who) = who else { return Ok(Value::Flag(true)) };
+        let allowed = self.allows(who, &it.table, |grant| {
+            if part.what == What::Sequence && !grant.sequence {
+                return false;
+            }
+            requested.iter().any(|right| right == grant.right)
+                && (grant.column.is_none()
+                    || *function == "has_any_column_privilege"
+                    || column.is_some_and(|i| grant.column.as_ref() == Some(&it.table.columns[i].name.text)))
+        })?;
+        Ok(Value::Flag(allowed))
     }
 
     /// The name of the sequence that is dropped with a column
@@ -1560,15 +1587,20 @@ impl Work<'_> {
     fn role_name(&self, number: u32) -> Option<String> {
         roles(&self.context.login).find(|(id, _)| *id == number).map(|(_, name)| name.to_owned()).or_else(|| {
             if let Some(listing) = &self.listing {
-                return listing.roles.iter().find(|(name, _)| role_oid(name) == number).map(|(name, _)| name.clone());
+                return listing.roles.iter().find(|(name, ..)| role_oid(name) == number).map(|(name, ..)| name.clone());
             }
             self.turn
                 .view()
                 .scan(self.transaction.xid, super::catalog::SCHEMA)?
                 .iter()
-                .filter(|(_, row)| matches!(super::catalog::text_at(row, 0), "role" | "role-noinherit"))
+                .filter(|(_, row)| {
+                    matches!(
+                        super::catalog::text_at(row, 0),
+                        "role" | "role-noinherit" | "login-role" | "login-noinherit"
+                    )
+                })
                 .filter_map(|(_, row)| super::roles::definition(row).ok())
-                .map(|(name, _)| name.text)
+                .map(|(name, ..)| name.text)
                 .find(|name| role_oid(name) == number)
         })
     }

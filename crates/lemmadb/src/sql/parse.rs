@@ -554,24 +554,35 @@ impl Parser<'_> {
         }
     }
 
-    fn table_rights(&mut self) -> Parsed<Vec<&'static str>> {
-        let rights = if self.eat("all") {
-            self.eat("privileges");
-            TABLE_RIGHTS.to_vec()
-        } else {
-            let mut rights = Vec::new();
-            while let Some(right) = TABLE_RIGHTS.iter().find(|word| self.eat(&word.to_ascii_lowercase())) {
-                self.without("(")?;
-                rights.push(*right);
-                if !self.eat(",") {
-                    break;
-                }
-                if self.is("on") {
-                    return Err(self.unexpected());
-                }
+    fn table_rights(&mut self) -> Parsed<Vec<Privilege>> {
+        let mut rights = Vec::new();
+        let words = TABLE_RIGHTS.iter().copied().chain(["USAGE", "ALL"]);
+        while let Some(right) = words.clone().find(|word| self.eat(&word.to_ascii_lowercase())) {
+            if right == "ALL" {
+                self.eat("privileges");
             }
-            rights
-        };
+            if self.eat("(") {
+                let names = self.list(Self::name)?;
+                self.expect(")")?;
+                for column in names {
+                    if right == "ALL" {
+                        for right in COLUMN_RIGHTS {
+                            rights.push(Privilege { right, column: Some(column.clone()) });
+                        }
+                    } else {
+                        rights.push(Privilege { right, column: Some(column) });
+                    }
+                }
+            } else {
+                rights.push(Privilege { right, column: None });
+            }
+            if right == "ALL" || !self.eat(",") {
+                break;
+            }
+            if self.is("on") {
+                return Err(self.unexpected());
+            }
+        }
         Ok(rights)
     }
 
@@ -590,13 +601,16 @@ impl Parser<'_> {
         let start = self.next;
         let rights = self.table_rights()?;
         if options == MembershipOptions::default() && !rights.is_empty() && self.eat("on") {
-            self.without("schema|sequence|function|database|all tables")?;
-            self.eat("table");
+            self.without("schema|function|database|all tables")?;
+            let sequence = self.eat("sequence");
+            if !sequence {
+                self.eat("table");
+            }
             let tables = self.list(Self::table)?;
             self.expect(direction)?;
             let members = self.list(Self::name)?;
             self.without("with grant option|granted by")?;
-            return Ok(Statement::TableGrant(tables, members, rights, grant));
+            return Ok(Statement::TableGrant(tables, members, rights, sequence, grant));
         }
         self.next = start;
         self.without("grant option for|admin option for|usage on|execute on|create on")?;
@@ -627,7 +641,9 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Parsed<Statement> {
-        if self.eat("create role") {
+        let user = self.is("create user|alter user");
+        let alter = self.is("alter role|alter user");
+        if self.eat("create role") || self.eat("create user") || self.eat("alter role") || self.eat("alter user") {
             let name = self.name()?;
             self.eat("with");
             let (mut inherit, mut login) = (None, None);
@@ -637,6 +653,8 @@ impl Parser<'_> {
                     inherit.replace(true)
                 } else if self.eat("noinherit") {
                     inherit.replace(false)
+                } else if self.eat("login") {
+                    login.replace(true)
                 } else if self.eat("nologin") {
                     login.replace(false)
                 } else {
@@ -646,9 +664,15 @@ impl Parser<'_> {
                     return stop(Error::new("42601", "conflicting or redundant options").at(at));
                 }
             }
-            return Ok(Statement::CreateRole(name, inherit.unwrap_or(true)));
+            if alter {
+                if inherit.is_none() && login.is_none() {
+                    return Err(self.unexpected());
+                }
+                return Ok(Statement::AlterRole(name, inherit, login));
+            }
+            return Ok(Statement::CreateRole(name, inherit.unwrap_or(true), login.unwrap_or(user)));
         }
-        if self.eat("drop role") {
+        if self.eat("drop role") || self.eat("drop user") {
             let skip = self.eat("if exists");
             return Ok(Statement::DropRoles(self.list(Self::name)?, skip));
         }

@@ -512,11 +512,16 @@ impl Connection {
         Ok(())
     }
 
-    pub(crate) fn check_login(&self) -> Result<(), Error> {
+    pub(crate) fn check_login(&mut self, strict: bool) -> Result<(), Error> {
         let turn = self.store.look()?;
         let role = &self.login.user;
-        if roles::find(turn.view(), turn.reader(), role).is_some() {
-            return Err(Error::new("28000", format!("role \"{role}\" is not permitted to log in")));
+        match roles::can_login(turn.view(), turn.reader(), role)? {
+            Some(true) => Arc::make_mut(&mut self.settings).restricted = true,
+            Some(false) => return Err(Error::new("28000", format!("role \"{role}\" is not permitted to log in"))),
+            None if strict && role != "postgres" => {
+                return Err(Error::new("28000", format!("role \"{role}\" does not exist")));
+            }
+            None => {}
         }
         Ok(())
     }
