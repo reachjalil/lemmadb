@@ -742,42 +742,63 @@ impl Work<'_> {
         // Each of these goes with its table, so nobody hears of it.
         let owned = self.owned_sequences();
         all.retain(|(_, name)| !owned.contains(name));
-        let mut shown = Vec::new();
-        for (what, name) in &all {
-            // PostgreSQL names a partition separately only when its parent stays.
-            if *what == "table"
-                && let Ok(Some(table)) = self.kept().table(self.turn.view(), self.transaction.xid, name)
-                && table.bound.as_ref().is_some_and(|(_, b)| super::schema::of(&b.parent.text) == schema)
-            {
-                continue;
-            }
-            shown.push(format!("{what} {}", self.described(name)));
-        }
         let mut types = Vec::new();
+        let mut details = Vec::new();
+        let mut shown = Vec::new();
         for (id, row) in self.turn.view().scan(self.transaction.xid, SCHEMA).unwrap_or_default() {
-            if schema != "public" {
-                break;
-            }
-            if text_at(&row, 0) == "domain" {
-                let (name, _) = super::domains::definition(&row)?;
-                shown.push(format!("type {}", self.described(&name.text)));
+            let kind = text_at(&row, 0);
+            let object = if super::domains::is_domain(kind) || super::enums::is_enum(kind) {
+                let name = if super::domains::is_domain(kind) {
+                    super::domains::definition(&row)?.0
+                } else {
+                    super::enums::definition(id, &row)?.name
+                };
+                if name.schema.as_deref().unwrap_or("public") != schema {
+                    continue;
+                }
                 types.push(id);
-            }
-            if text_at(&row, 0) == "function" {
+                let object = format!("type {}", self.type_display(&name));
+                details.push(format!("{object} depends on schema {schema}"));
+                if super::domains::is_domain(kind) {
+                    for (table, at) in self.domain_columns(&name)? {
+                        if super::schema::of(&table) != schema {
+                            if cascades {
+                                return Err(Error::unsupported("dropping a domain column in another schema"));
+                            }
+                            details.push(self.domain_dependency(&name, &table, at)?);
+                        }
+                    }
+                }
+                shown.push(object);
+                continue;
+            } else if kind == "function" && schema == "public" {
                 let function = super::routines::definition(&row)?;
                 let args = function.types().iter().map(|kind| kind.name()).collect::<Vec<_>>().join(",");
-                shown.push(format!("function {}({args})", self.described(&function.name.text)));
                 types.push(id);
-            }
-            if matches!(text_at(&row, 0), "enum" | "ordered-enum") {
-                let name = super::enums::definition(id, &row)?.name;
-                shown.push(format!("type {}", self.described(&name.text)));
-                types.push(id);
-            }
+                format!("function {}({args})", self.described(&function.name.text))
+            } else if kind == "table" {
+                let name = text_at(&row, 1);
+                if super::schema::of(name) != schema || owned.contains(name) {
+                    continue;
+                }
+                let what = sort_of(&row);
+                // PostgreSQL names a partition separately only when its parent stays.
+                if what == "table"
+                    && let Ok(Some(table)) = self.kept().table(self.turn.view(), self.transaction.xid, name)
+                    && table.bound.as_ref().is_some_and(|(_, b)| super::schema::of(&b.parent.text) == schema)
+                {
+                    continue;
+                }
+                format!("{what} {}", self.described(name))
+            } else {
+                continue;
+            };
+            details.push(format!("{object} depends on schema {schema}"));
+            shown.push(object);
         }
-        if !cascades && !shown.is_empty() {
+        if !cascades && !details.is_empty() {
             let error = Error::new("2BP01", format!("cannot drop schema {schema} because other objects depend on it"));
-            let error = error.detail(listed(&shown, |one| format!("{one} depends on schema {schema}")));
+            let error = error.detail(listed(&details, Clone::clone));
             return Err(error.hint("Use DROP ... CASCADE to drop the dependent objects too."));
         }
         // A view can be gone with another one by now, and PostgreSQL says nothing about that.
@@ -823,7 +844,10 @@ impl Work<'_> {
         }
         let name = &name.text[..];
         if row_named(self.turn.view(), self.transaction.xid, &super::enums::key(name)).is_some() {
-            return Err(Error::new("42710", format!("type \"{name}\" already exists")));
+            let name = super::schema::bare(name);
+            return Err(Error::new("42710", format!("type \"{name}\" already exists")).hint(
+                "A relation has an associated type of the same name, so you must use a name that doesn't conflict with any existing type."
+            ));
         }
         if !self.is_taken(&Table::default(), name) {
             return Ok(false);
@@ -962,14 +986,19 @@ impl Work<'_> {
                 return Err(Error::unsupported("identity on a domain column"));
             }
             self.guard_objects()?;
-            let (_, domain) = self
-                .domain(name)?
-                .ok_or_else(|| Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at))?;
+            let Some((_, resolved, domain)) = self.domain(name)? else {
+                if self.type_entry(name)?.is_some_and(|(_, row)| super::enums::is_enum(text_at(&row, 0))) {
+                    return Err(Error::unsupported("an enum column").at(name.at));
+                }
+                return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at));
+            };
             new.kind = domain.base;
             check_kind(&column.name, new.kind)?;
-            if new.default.is_none() {
+            // Older readers need the inherited default stored on public domain columns.
+            if new.default.is_none() && !super::enums::in_schema(&resolved) {
                 new.default = domain.default;
             }
+            new.domain = Some(resolved);
         }
         if column.identity.is_some() {
             let kind = (!column.options.is_empty()).then_some(Counting::As(column.kind));

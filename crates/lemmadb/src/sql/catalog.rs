@@ -291,7 +291,11 @@ impl Kept {
         let types = rows
             .iter()
             .filter_map(|(id, row)| match text_at(row, 0) {
-                "enum" | "ordered-enum" => Some(super::enums::definition(*id, row).map(TypeEntry::Enum)),
+                kind if super::enums::is_enum(kind) => Some(super::enums::definition(*id, row).map(TypeEntry::Enum)),
+                kind if super::domains::is_domain(kind) => Some(
+                    super::domains::definition(row)
+                        .map(|(name, domain)| TypeEntry::Domain(*id, name, Box::new(domain))),
+                ),
                 "table" => Some(Ok(TypeEntry::Relation(text_at(row, 1).to_string()))),
                 _ => None,
             })
@@ -317,8 +321,11 @@ impl Kept {
                 text_at(row, 0),
                 "enum"
                     | "ordered-enum"
+                    | "schema-enum"
+                    | "schema-ordered-enum"
                     | "function"
                     | "domain"
+                    | "schema-domain"
                     | "role"
                     | "role-noinherit"
                     | "login-role"
@@ -431,10 +438,12 @@ impl Table {
             }
             _ => return Err(wrong()),
         };
-        for (_, row) in rows.iter().filter(|(_, row)| text_at(row, 0) == "domain-column") {
+        for (_, row) in rows.iter().filter(|(_, row)| super::domains::is_binding(text_at(row, 0))) {
             let (name, domain) = super::domains::definition(row)?;
             let column = create.columns.get_mut(number_at(row, 3)).ok_or_else(wrong)?;
-            if column.kind != Type::Unknown || column.domain.as_ref().is_none_or(|d| d.text != name.text) {
+            if column.kind != Type::Unknown
+                || column.domain.as_ref().is_none_or(|d| super::schema::physical(d) != super::schema::physical(&name))
+            {
                 return Err(wrong());
             }
             column.kind = domain.base;
@@ -489,7 +498,7 @@ impl Table {
                 index.parent = (!parent.is_empty()).then(|| parent.to_owned());
                 continue;
             }
-            if text_at(row, 0) == "domain-column" {
+            if super::domains::is_binding(text_at(row, 0)) {
                 continue;
             }
             if text_at(row, 0) == "partition-fk" {

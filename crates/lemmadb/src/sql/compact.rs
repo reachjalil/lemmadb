@@ -173,8 +173,11 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
             text_at(row, 0),
             "enum"
                 | "ordered-enum"
+                | "schema-enum"
+                | "schema-ordered-enum"
                 | "function"
                 | "domain"
+                | "schema-domain"
                 | "role"
                 | "role-noinherit"
                 | "login-role"
@@ -207,6 +210,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                 text_at(&row, 0),
                 "before-row"
                     | "domain-column"
+                    | "schema-domain-column"
                     | "partition-index"
                     | "relation-owner"
                     | "partition-fk"

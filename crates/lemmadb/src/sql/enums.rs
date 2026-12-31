@@ -4,6 +4,7 @@
 use super::ast::{EnumAction, Name, Statement};
 use super::catalog::{SCHEMA, entry, misfit, row_named, statement, text_at};
 use super::run::{Row, Work, failure, size_in_log};
+use super::schema::{physical, stored};
 use super::types::Type;
 use crate::{Answer, Error, Value};
 use lemmadb_core::lemma_core::Outcome;
@@ -12,6 +13,14 @@ use std::collections::HashSet;
 // Longer than a SQL identifier. Relation lookups cannot find this namespace.
 pub fn key(name: &str) -> String {
     format!("{:64}{name}", "enum:")
+}
+
+pub(super) fn is_enum(kind: &str) -> bool {
+    matches!(kind, "enum" | "ordered-enum" | "schema-enum" | "schema-ordered-enum")
+}
+
+pub(super) fn in_schema(name: &Name) -> bool {
+    name.schema.is_some() && !name.is_in("public")
 }
 
 pub struct Labels {
@@ -37,7 +46,7 @@ fn validate(labels: &[String]) -> Result<(), Error> {
 }
 
 fn positions(row: &[Value], count: usize) -> Option<Vec<(usize, f32)>> {
-    if text_at(row, 0) == "enum" {
+    if matches!(text_at(row, 0), "enum" | "schema-enum") {
         return Some((0..count).map(|i| (i, (i + 1) as f32)).collect());
     }
     let (_, order) = text_at(row, 4).strip_suffix("*/")?.rsplit_once(" /*")?;
@@ -56,7 +65,7 @@ fn positions(row: &[Value], count: usize) -> Option<Vec<(usize, f32)>> {
 pub(super) fn definition(id: u64, row: &[Value]) -> Result<Labels, Error> {
     if let Some(Statement::Enum(name, EnumAction::Create(labels))) = statement(row)?
         && matches!(row[3], Value::Int(0))
-        && text_at(row, 1) == key(&name.text)
+        && text_at(row, 1) == key(&physical(&name))
         && text_at(row, 2) == text_at(row, 1)
         && validate(&labels).is_ok()
         && let Some(order) = positions(row, labels.len())
@@ -75,16 +84,17 @@ impl Labels {
         Statement::Enum(self.name.clone(), EnumAction::Create(self.labels.clone())).to_string()
     }
 
-    fn row(&self) -> Row {
-        let key = key(&self.name.text);
+    pub(super) fn row(&self) -> Row {
+        let key = key(&physical(&self.name));
+        let named = in_schema(&self.name);
         let mut sql = self.sql();
         if self.order.iter().enumerate().all(|(at, &(i, value))| i == at && value == (at + 1) as f32) {
-            return entry("enum", &key, &key, 0, Some(sql));
+            return entry(if named { "schema-enum" } else { "enum" }, &key, &key, 0, Some(sql));
         }
         // CREATE alone loses fractional positions. Older readers must refuse this kind of entry.
         let order: Vec<_> = self.order.iter().map(|(i, value)| format!("{i}:{value}")).collect();
         sql.push_str(&format!(" /*{}*/", order.join(" ")));
-        entry("ordered-enum", &key, &key, 0, Some(sql))
+        entry(if named { "schema-ordered-enum" } else { "ordered-enum" }, &key, &key, 0, Some(sql))
     }
 
     fn insert(&mut self, at: usize, label: String) -> Result<(), Error> {
@@ -112,7 +122,10 @@ impl Labels {
 
     pub fn value(&self, label: &str, work: &Work) -> Result<Value, Error> {
         let Some(rank) = self.labels.iter().position(|item| item == label) else {
-            return Err(Error::new("22P02", format!("invalid input value for enum {}: \"{label}\"", self.name)));
+            return Err(Error::new(
+                "22P02",
+                format!("invalid input value for enum {}: \"{label}\"", work.type_display(&self.name)),
+            ));
         };
         self.at(rank, work)
     }
@@ -120,18 +133,75 @@ impl Labels {
         work.limits.check()?;
         let label = &self.labels[rank];
         if work.transaction.new_labels.contains(&(self.id, label.to_string())) {
-            return Err(Error::new("55P04", format!("unsafe use of new value \"{label}\" of enum type {}", self.name))
-                .hint("New enum values must be committed before they can be used."));
+            return Err(Error::new(
+                "55P04",
+                format!("unsafe use of new value \"{label}\" of enum type {}", work.type_display(&self.name)),
+            )
+            .hint("New enum values must be committed before they can be used."));
         }
         Ok(Value::Text([&(rank as u32).to_be_bytes()[..], label.as_bytes()].concat()))
     }
 }
 
 impl Work<'_> {
-    pub fn enum_type(&mut self, name: &Name) -> Result<Type, Error> {
+    pub(super) fn new_type_name(&mut self, name: &Name) -> Result<Name, Error> {
+        let full = self.for_create(name).map_err(|error| Error { at: None, ..error })?.text;
+        let xid = self.transaction.xid;
+        if Type::named(&name.text).is_some()
+            || row_named(self.turn.view(), xid, &key(&full)).is_some()
+            || row_named(self.turn.view(), xid, &full).is_some()
+        {
+            return Err(Error::new("42710", format!("type \"{}\" already exists", name.text)));
+        }
+        Ok(stored(&full))
+    }
+
+    /// Resolve types on the search path independently of the relation namespace.
+    fn find_type(&self, name: &Name) -> Option<(u64, Row)> {
+        let db = self.turn.view();
+        let xid = self.transaction.xid;
+        if name.schema.is_some() {
+            return row_named(db, xid, &key(&physical(name)));
+        }
+        for schema in self.path_names() {
+            let full = super::schema::join(&schema, &name.text);
+            if let Some(found) = row_named(db, xid, &key(&full)) {
+                return Some(found);
+            }
+            // A table or view has a composite type with its own name.
+            if row_named(db, xid, &full)
+                .is_some_and(|(_, row)| matches!(super::catalog::sort_of(&row), "table" | "view" | "materialized view"))
+            {
+                break;
+            }
+        }
+        None
+    }
+
+    pub(super) fn type_entry(&mut self, name: &Name) -> Result<Option<(u64, Row)>, Error> {
         self.turn.read_definition(self.transaction.view());
-        let found = row_named(self.turn.view(), self.transaction.xid, &key(&name.text));
-        let Some((id, _)) = found.filter(|_| !name.is_in("pg_catalog")) else {
+        if let Some(schema) = &name.schema
+            && !matches!(schema.as_str(), "public" | "pg_catalog" | "information_schema" | "pg_toast")
+            && !self.has_schema(schema)
+        {
+            return Err(Error::new("3F000", format!("schema \"{schema}\" does not exist")).at(name.at));
+        }
+        self.require_schema_usage(name)?;
+        Ok(self.find_type(name))
+    }
+
+    pub(super) fn type_display(&self, name: &Name) -> String {
+        let bare = Name::new(&name.text, 0);
+        if self.find_type(&bare).is_some_and(|(_, row)| text_at(&row, 1) == key(&physical(name))) {
+            bare.to_string()
+        } else {
+            super::schema::qualified(&physical(name)).to_string()
+        }
+    }
+
+    pub fn enum_type(&mut self, name: &Name) -> Result<Type, Error> {
+        let found = self.type_entry(name)?;
+        let Some((id, _)) = found.filter(|(_, row)| is_enum(text_at(row, 0))) else {
             return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())).at(name.at));
         };
         if id > 1_000_000_000 {
@@ -152,24 +222,16 @@ impl Work<'_> {
     }
 
     pub fn change_enum(&mut self, name: &Name, action: &EnumAction) -> Result<Answer, Error> {
-        if name.schema.is_some() && !name.is_in("public") {
-            return Err(Error::unsupported("functions and types in user schemas"));
-        }
-        let key = key(&name.text);
         let xid = self.transaction.xid;
         self.settle(false)?;
+        self.guard_objects()?;
         self.turn.rest_on_all();
-        let found = row_named(self.turn.view(), xid, &key);
         if let EnumAction::Create(labels) = action {
-            if found.is_some()
-                || Type::named(&name.text).is_some()
-                || row_named(self.turn.view(), xid, &name.text).is_some()
-            {
-                return Err(Error::new("42710", format!("type \"{}\" already exists", name.text)));
-            }
+            let name = self.new_type_name(name)?;
+            let key = key(&physical(&name));
             validate(labels)?;
             let sql = Statement::Enum(name.clone(), EnumAction::Create(labels.clone())).to_string();
-            let row = entry("enum", &key, &key, 0, Some(sql));
+            let row = entry(if in_schema(&name) { "schema-enum" } else { "enum" }, &key, &key, 0, Some(sql));
             definition(0, &row)?;
             self.add_entry(row)?;
             if let Some((id, _)) = row_named(self.turn.view(), xid, &key) {
@@ -177,12 +239,12 @@ impl Work<'_> {
             }
             return self.tagged("CREATE TYPE");
         }
-        let Some((id, row)) = found.filter(|(_, row)| matches!(text_at(row, 0), "enum" | "ordered-enum")) else {
+        let Some((id, row)) = self.type_entry(name)?.filter(|(_, row)| is_enum(text_at(row, 0))) else {
             if matches!(action, EnumAction::Drop(true)) {
-                self.notices.push(Error::new("00000", format!("type \"{}\" does not exist, skipping", name.text)));
+                self.notices.push(Error::new("00000", format!("type \"{}\" does not exist, skipping", name.shown())));
                 return self.tagged("DROP TYPE");
             }
-            return Err(Error::new("42704", format!("type \"{}\" does not exist", name.text)));
+            return Err(Error::new("42704", format!("type \"{}\" does not exist", name.shown())));
         };
         let mut found = definition(id, &row)?;
         let labels = &found.labels;

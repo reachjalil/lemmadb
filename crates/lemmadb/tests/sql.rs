@@ -3513,6 +3513,36 @@ fn enum_definitions_survive_compaction_and_restart() {
 }
 
 #[test]
+fn named_types_keep_their_bindings_across_restart_and_vacuum() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(&mut me, "CREATE SCHEMA stock; CREATE TYPE stock.stage AS ENUM ('a','c')");
+    run(&mut me, "ALTER TYPE stock.stage ADD VALUE 'b' BEFORE 'c'");
+    run(&mut me, "CREATE DOMAIN qty AS int CHECK (VALUE < 0)");
+    run(&mut me, "CREATE DOMAIN stock.qty AS int DEFAULT 4 CHECK (VALUE > 0)");
+    run(&mut me, "SET search_path = stock, public; CREATE TABLE public.cart (n qty); RESET search_path");
+    run(&mut me, "CREATE TABLE stock.items (n stock.qty); INSERT INTO cart DEFAULT VALUES");
+    run(&mut me, "BEGIN; ALTER DOMAIN stock.qty ADD CHECK (VALUE < 5); ROLLBACK");
+    run(&mut me, "INSERT INTO cart VALUES (6)");
+    let query = "SELECT pg_typeof(n), n, enum_range(NULL::stock.stage) FROM cart ORDER BY n";
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        assert_eq!(rows(&mut other, query), "stock.qty|4|{a,b,c}\nstock.qty|6|{a,b,c}");
+        assert!(error(&mut other, "INSERT INTO cart VALUES (-1)").starts_with("23514 "));
+        assert!(error(&mut other, "DROP SCHEMA stock CASCADE").starts_with("0A000 "));
+        assert_eq!(rows(&mut other, "INSERT INTO stock.items DEFAULT VALUES RETURNING n"), "4");
+        run(&mut other, "DROP TABLE cart; DROP SCHEMA stock CASCADE");
+        assert_eq!(rows(&mut other, "SELECT (-2)::qty, to_regtype('stock.stage')"), "-2|");
+        let copy = reopened(&copy);
+        assert_eq!(rows(&mut copy.connect(), "SELECT to_regtype('stock.qty') IS NULL"), "t");
+    }
+}
+
+#[test]
 fn scalar_functions_survive_restart_and_reject_statement_bodies() {
     let db = fresh();
     let mut me = db.connect();

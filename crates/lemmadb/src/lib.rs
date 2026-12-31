@@ -187,8 +187,8 @@ impl Error {
 
     pub(crate) fn domain(mut self, domain: &str, constraint: Option<String>) -> Error {
         self.names = Some(Box::new(Names {
-            schema: "public".into(),
-            domain: Some(domain.to_string()),
+            schema: sql::schema::of(domain).into(),
+            domain: Some(sql::schema::bare(domain).to_string()),
             table: String::new(),
             column: None,
             constraint,

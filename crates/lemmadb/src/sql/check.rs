@@ -177,16 +177,35 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             }
             continue;
         }
-        if text_at(row, 0) == "domain" {
-            super::domains::definition(row)?;
+        let check_schema = |name: &super::ast::Name| {
+            if let Some(schema) = &name.schema
+                && schema != "public"
+                && super::catalog::row_named(db, xid, &super::schema::key(schema)).is_none()
+            {
+                return Err(misfit("missing type namespace"));
+            }
+            Ok(())
+        };
+        if super::domains::is_domain(text_at(row, 0)) {
+            check_schema(&super::domains::definition(row)?.0)?;
             continue;
+        }
+        if super::domains::is_binding(text_at(row, 0)) {
+            let (name, binding) = super::domains::definition(row)?;
+            let key = super::enums::key(&super::schema::physical(&name));
+            let (_, domain) = super::catalog::row_named(db, xid, &key)
+                .filter(|(_, record)| super::domains::is_domain(text_at(record, 0)))
+                .ok_or_else(|| misfit("missing column domain"))?;
+            if super::domains::definition(&domain)?.1.base != binding.base {
+                return Err(misfit("column domain base type changed"));
+            }
         }
         if text_at(row, 0) == "function" {
             super::routines::definition(row)?;
             continue;
         }
-        if matches!(text_at(row, 0), "enum" | "ordered-enum") {
-            super::enums::definition(*id, row)?;
+        if super::enums::is_enum(text_at(row, 0)) {
+            check_schema(&super::enums::definition(*id, row)?.name)?;
             continue;
         }
         if !is_index(row)
@@ -195,6 +214,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                 "table"
                     | "before-row"
                     | "domain-column"
+                    | "schema-domain-column"
                     | "partition-index"
                     | "relation-owner"
                     | "partition-fk"
@@ -214,8 +234,11 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                     text_at(row, 0),
                     "enum"
                         | "ordered-enum"
+                        | "schema-enum"
+                        | "schema-ordered-enum"
                         | "function"
                         | "domain"
+                        | "schema-domain"
                         | "role"
                         | "role-noinherit"
                         | "login-role"
@@ -275,6 +298,7 @@ fn fits(name: &str, rows: &[(u64, Row)], shape: &Shape) -> bool {
             text_at(row, 0),
             "before-row"
                 | "domain-column"
+                | "schema-domain-column"
                 | "partition-index"
                 | "relation-owner"
                 | "partition-fk"

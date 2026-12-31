@@ -496,15 +496,12 @@ impl<'a> Parser<'a> {
         // The only function there that programs call
         let is_expanding =
             matches!(what, Qualified::Function) && name.text == "information_schema" && self.is("_pg_expandarray");
-        if schemas.split('|').all(|schema| schema != name.text) && !is_expanding && !matches!(what, Qualified::Table) {
-            if matches!(what, Qualified::Function | Qualified::Type) {
-                if !matches!(name.text.as_str(), "information_schema" | "pg_toast") {
-                    return stop(Error::new("3F000", format!("schema \"{}\" does not exist", name.text)).at(at));
-                }
-                if matches!(what, Qualified::Type) {
-                    let full = self.take_name(Class::Reserved)?.of(name);
-                    return stop(Error::new("42704", format!("type \"{}\" does not exist", full.shown())).at(at));
-                }
+        if schemas.split('|').all(|schema| schema != name.text)
+            && !is_expanding
+            && !matches!(what, Qualified::Table | Qualified::Type)
+        {
+            if matches!(what, Qualified::Function) && !matches!(name.text.as_str(), "information_schema" | "pg_toast") {
+                return stop(Error::new("3F000", format!("schema \"{}\" does not exist", name.text)).at(at));
             }
             return stop(Error::unsupported("a schema other than public").at(at));
         }
@@ -2359,7 +2356,7 @@ impl Parser<'_> {
         // In quotes or behind a schema, a word such as `integer` names no type, and `char` another one.
         let is_word = !is_quoted && name.schema.is_none();
         let brackets = if self.is("[|array") { "[]" } else { "" };
-        let (shown, is_there) = (name.shown() + brackets, !name.is_in("public"));
+        let (shown, is_there) = (name.shown() + brackets, name.schema.is_none() || name.is_in("pg_catalog"));
         let name = if name.text == "char" && !is_word { "\"char\"" } else { &name.text };
         let is_it = |kind: &Type| is_there && (is_word || short_name(*kind) == name.trim_matches('"'));
         let Some(kind) = Type::named(name).filter(is_it) else {

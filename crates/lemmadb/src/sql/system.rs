@@ -415,6 +415,7 @@ static OWN: LazyLock<Vec<Listed>> = LazyLock::new(|| {
 
 pub(super) enum TypeEntry {
     Enum(super::enums::Labels),
+    Domain(u64, Name, Box<super::domains::Domain>),
     Relation(String),
 }
 
@@ -428,6 +429,7 @@ struct UserType {
     relation: Option<u32>,
     owner: Option<String>,
     labels: Vec<(u32, String, f32)>,
+    domain: Option<Box<super::domains::Domain>>,
 }
 
 impl UserType {
@@ -440,6 +442,7 @@ impl UserType {
             relation: Some(it.parts[0].number),
             owner: it.table.owner.clone(),
             labels: Vec::new(),
+            domain: None,
         }
     }
 
@@ -481,6 +484,9 @@ impl UserType {
             // The file supplies the namespace and owner only for built-in types.
             row[2] = int(namespace_oid(&self.schema));
             row[3] = int(owner);
+            if let Some(domain) = &self.domain {
+                domain_type(&mut row, domain, list, system);
+            }
             row
         };
         [make(false), make(true)]
@@ -499,6 +505,30 @@ impl UserType {
     fn has(&self, oid: u32) -> bool {
         self.oid == oid || self.oid + 1 == oid
     }
+}
+
+/// A domain uses the storage and output routines of its base, with separate input checks.
+fn domain_type(row: &mut Row, domain: &super::domains::Domain, array: bool, system: &System) {
+    let oid = domain.base.oid();
+    let Some(base) = system.rows.iter().find(|row| number(&row[0]) == i64::from(oid)) else { return };
+    if array {
+        if matches!(&base[22], Value::Text(align) if align == b"d") {
+            row[22] = text("d");
+        }
+        row[28] = copy_value(&base[28]);
+        return;
+    }
+    for at in [4, 5, 7, 10, 16, 18, 22, 23, 28] {
+        row[at] = copy_value(&base[at]);
+    }
+    row[6] = text("d");
+    row[15] = named_number(2597, "domain_in");
+    row[17] = named_number(2598, "domain_recv");
+    row[24] = Value::Flag(domain.required);
+    row[25] = int(oid);
+    row[26] = int(domain.base.modifier());
+    row[27] = int(u8::from(domain.base.element().is_some()));
+    row[30] = domain.default.as_ref().map_or(Value::Null, |expr| text(&written(expr, domain.base)));
 }
 
 /// An explicit type can take the name of a previous type's implicit array.
@@ -737,6 +767,19 @@ impl Listing {
                     self.row_types.insert(part.number, oid);
                     self.types.push(item);
                 }
+                TypeEntry::Domain(id, name, domain) => {
+                    self.types.push(UserType {
+                        // Enum and domain definitions share the same catalog row number space.
+                        oid: Type::Enum(id as u32).oid(),
+                        name: name.text,
+                        schema: name.schema.unwrap_or_else(|| "public".into()),
+                        array: String::new(),
+                        relation: None,
+                        owner: None,
+                        labels: Vec::new(),
+                        domain: Some(domain),
+                    });
+                }
                 TypeEntry::Enum(item) => {
                     let oid = Type::Enum(item.id as u32).oid();
                     let labels = item
@@ -753,7 +796,8 @@ impl Listing {
                     self.types.push(UserType {
                         oid,
                         name: item.name.text,
-                        schema: "public".into(),
+                        schema: item.name.schema.unwrap_or_else(|| "public".into()),
+                        domain: None,
                         array: String::new(),
                         relation: None,
                         owner: None,
@@ -893,6 +937,21 @@ impl Listing {
         found
     }
 
+    fn domain_of(&self, column: &ColumnDef) -> Option<&UserType> {
+        let name = column.domain.as_ref()?;
+        let schema = name.schema.as_deref().unwrap_or("public");
+        self.types.iter().find(|t| t.domain.is_some() && t.name == name.text && t.schema == schema)
+    }
+
+    fn domain_links(&self) -> impl Iterator<Item = Row> {
+        self.tables.iter().flat_map(move |it| {
+            it.table.columns.iter().enumerate().filter_map(move |(at, column)| {
+                let domain = self.domain_of(column)?;
+                Some(vec![int(1259), it.number(), int(at + 1), int(1247), int(domain.oid), int(0), text("n")])
+            })
+        })
+    }
+
     /// The rows of a table of the catalog, or those of them that can meet these conditions
     fn rows<'l>(
         &'l self,
@@ -914,11 +973,12 @@ impl Listing {
                 return Ok(Box::new(builtin.chain(self.types.iter().flat_map(|it| it.rows(system, login)))));
             }
             "pg_attrdef" => Box::new(parts(&[What::Default]).map(|(it, part)| it.default(part))),
-            "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part))),
+            "pg_attribute" => Box::new(parts(RELATIONS).flat_map(|(it, part)| it.columns(part, self))),
             "pg_depend" => Box::new(
                 parts(&[What::Key, What::Sequence])
                     .filter_map(|it| self.links(it))
-                    .chain(self.types.iter().flat_map(UserType::links)),
+                    .chain(self.types.iter().flat_map(UserType::links))
+                    .chain(self.domain_links()),
             ),
             "pg_sequence" => Box::new(parts(&[What::Sequence]).filter_map(|(it, part)| it.counts(part))),
             "pg_auth_members" => Box::new(self.memberships.iter().enumerate().map(|(at, link)| {
@@ -1240,7 +1300,7 @@ impl Listed {
     }
 
     /// The columns of a table, of an index or of a sequence
-    fn columns(&self, part: &Part) -> Vec<Row> {
+    fn columns(&self, part: &Part, listing: &Listing) -> Vec<Row> {
         let (is_table, sequence) = (part.what == What::Table, self.sequence(part));
         let table = sequence.as_ref().unwrap_or(&self.table);
         let places = if sequence.is_some() { (0..table.columns.len()).collect() } else { self.places(part) };
@@ -1255,6 +1315,7 @@ impl Listed {
                 _ => "",
             };
             let (oid, length) = system.and_then(|s| s.originals[at]).unwrap_or((column.kind.oid(), column.kind.size()));
+            let domain = listing.domain_of(column);
             let [by_value, align, storage, mut collation] = TRAITS
                 .get(&i64::from(oid))
                 .map_or_else(|| traits(column.kind), |found| found.each_ref().map(copy_value));
@@ -1265,10 +1326,10 @@ impl Listed {
             vec![
                 int(part.number),
                 text(labels.as_ref().map_or(&column.name.text, |names| &names[place as usize - 1])),
-                int(oid),
+                int(domain.map_or(oid, |item| item.oid)),
                 int(length),
                 Value::Int(place),
-                int(column.kind.modifier()),
+                int(if domain.is_some() { -1 } else { column.kind.modifier() }),
                 int(u8::from(column.kind.element().is_some() && part.what != What::View)),
                 by_value,
                 align,
@@ -1628,6 +1689,20 @@ impl Work<'_> {
                     && system(&Name::new(name, 0)).is_none()
             }
         }
+    }
+
+    /// Domains use the base type during evaluation. A direct cast or table column retains its declared name.
+    pub(super) fn domain_value(&mut self, cast: Option<&Name>, origin: (u32, u16)) -> Option<Value> {
+        self.list();
+        let listing = self.listed().ok()?;
+        let number = if let Some(name) = cast {
+            self.named_type(Some(name.schema.as_deref().unwrap_or("public")), &name.text)?
+        } else {
+            let (table, _) = listing.part(origin.0)?;
+            let column = table.table.columns.get(usize::from(origin.1).checked_sub(1)?)?;
+            listing.domain_of(column)?.oid
+        };
+        Some(named_number(number, &self.type_name(number)?))
     }
 
     fn named_type(&self, schema: Option<&str>, name: &str) -> Option<u32> {

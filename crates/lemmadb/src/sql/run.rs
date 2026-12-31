@@ -982,7 +982,13 @@ impl<'a> Work<'a> {
         if definition.identity.is_some() {
             return self.next_number(table, column);
         }
-        let Some(default) = &definition.default else { return Ok(Exp::value(Value::Null)) };
+        let inherited = match (&definition.default, &definition.domain) {
+            (None, Some(name)) => self.stored_domain(name)?.default,
+            _ => None,
+        };
+        let Some(default) = definition.default.as_ref().or(inherited.as_ref()) else {
+            return Ok(Exp::value(Value::Null));
+        };
         let mut binder = Binder::new(&[], self, DEFAULTS);
         let it = binder.expr(default)?;
         binder.assign(it, &definition.name.text, definition.kind, "default expression")

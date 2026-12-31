@@ -1331,11 +1331,11 @@ impl<'a, 'w> Binder<'a, 'w> {
                 self.without_rows("CASE", |binder| binder.case(operand.as_deref(), arms, otherwise.as_deref(), at))
             }
             Node::NamedCast(inner, name) => {
-                if let Some((_, domain)) = self.work.domain(name)? {
+                if let Some((_, resolved, domain)) = self.work.domain(name)? {
                     if matches!(self.place, DEFAULTS | CHECKS) || self.work.context.views.is_making() {
                         return Err(Error::unsupported("a domain cast in a stored expression").at(at));
                     }
-                    let rule = domain.compile(name, self.work)?;
+                    let rule = domain.compile(&resolved, self.work)?;
                     let arg = self.cast(inner, domain.base, at)?;
                     let exp = Exp::Domain(std::rc::Rc::new(rule), Box::new(arg.exp));
                     return Ok(Typed::new(exp, domain.base, at));
@@ -2336,8 +2336,22 @@ impl<'a, 'w> Binder<'a, 'w> {
             if it.exp.has(&|part| matches!(part, Exp::Call(Op::Lock(_), _))) {
                 return Err(Error::unsupported("pg_typeof of an advisory lock").at(at));
             }
+            let domain = match &it.exp {
+                Exp::Domain(rule, _) => self.work.domain_value(Some(&rule.name), (0, 0)),
+                Exp::Column(_) => self
+                    .sources
+                    .iter()
+                    .flat_map(|source| &source.columns)
+                    .find(|field| field.exp == it.exp && field.origin.0 != 0)
+                    .and_then(|field| self.work.domain_value(None, field.origin)),
+                _ => None,
+            };
+            if let Some(value) = domain {
+                return Ok(Typed::new(Exp::value(value), Type::Regtype, at));
+            }
             if let Type::Enum(id) = it.kind.each() {
-                let mut name = self.work.labels(id)?.name.to_string();
+                let enum_name = self.work.labels(id)?.name;
+                let mut name = self.work.type_display(&enum_name);
                 if it.kind.element().is_some() {
                     name.push_str("[]");
                 }

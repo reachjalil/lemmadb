@@ -73,11 +73,11 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
             memberships.push(format!("ALTER ROLE {} PASSWORD NULL", Name::new(role, 0)));
         } else if matches!(text_at(&row, 0), "membership" | "admin-membership") {
             links.push((super::roles::membership(&row)?, text_at(&row, 4).to_owned()));
-        } else if text_at(&row, 0) == "ordered-enum" {
+        } else if super::enums::is_enum(text_at(&row, 0)) {
             objects.push(super::enums::definition(id, &row)?.sql());
         } else if matches!(
             text_at(&row, 0),
-            "enum" | "function" | "domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
+            "function" | "domain" | "schema-domain" | "role" | "role-noinherit" | "login-role" | "login-noinherit"
         ) {
             objects.push(text_at(&row, 4).to_string());
         } else if text_at(&row, 0) == "table" {
@@ -87,7 +87,9 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
         }
     }
     // Role creation must precede password resets and each SET ROLE.
-    objects.sort();
+    // A qualified domain can only be restored after its namespace.
+    objects
+        .sort_by(|a, b| b.starts_with("CREATE SCHEMA ").cmp(&a.starts_with("CREATE SCHEMA ")).then_with(|| a.cmp(b)));
     memberships.sort();
     objects.extend(memberships);
     for (schema, grants) in schema_grants {
@@ -193,6 +195,7 @@ fn definitions(out: &mut dyn Write, table: &Table) -> io::Result<()> {
             text_at(&row, 0),
             "before-row"
                 | "domain-column"
+                | "schema-domain-column"
                 | "partition-index"
                 | "relation-owner"
                 | "partition-fk"

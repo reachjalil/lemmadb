@@ -6,6 +6,12 @@ information_schema.check_constraints 0
 > FROM pg_constraint LEFT JOIN pg_attribute ON contype = 'n' AND attrelid = conrelid AND attnum = ANY (conkey)
 > WHERE contype IN ('c', 'n')
 
+information_schema.column_domain_usage 0
+  domain_catalog sql_identifier, domain_schema sql_identifier, domain_name sql_identifier, table_catalog
+  sql_identifier, table_schema sql_identifier, table_name sql_identifier, column_name sql_identifier
+> SELECT domain_catalog, domain_schema, domain_name, table_catalog, table_schema, table_name, column_name
+> FROM information_schema.columns WHERE domain_name IS NOT NULL
+
 information_schema.column_privileges 0
   grantor sql_identifier, grantee sql_identifier, table_catalog sql_identifier, table_schema sql_identifier,
   table_name sql_identifier, column_name sql_identifier, privilege_type character_data, is_grantable yes_or_no=YES
@@ -23,13 +29,12 @@ information_schema.columns 0
   interval_type character_data=NULL, interval_precision cardinal_number=NULL, character_set_catalog
   sql_identifier=NULL, character_set_schema sql_identifier=NULL, character_set_name sql_identifier=NULL,
   collation_catalog sql_identifier, collation_schema sql_identifier, collation_name sql_identifier, domain_catalog
-  sql_identifier=NULL, domain_schema sql_identifier=NULL, domain_name sql_identifier=NULL, udt_catalog sql_identifier,
-  udt_schema sql_identifier, udt_name sql_identifier, scope_catalog sql_identifier=NULL, scope_schema
-  sql_identifier=NULL, scope_name sql_identifier=NULL, maximum_cardinality cardinal_number=NULL, dtd_identifier
-  sql_identifier, is_self_referencing yes_or_no=NO, is_identity yes_or_no, identity_generation character_data,
-  identity_start character_data, identity_increment character_data, identity_maximum character_data, identity_minimum
-  character_data, identity_cycle yes_or_no, is_generated character_data, generation_expression character_data,
-  is_updatable yes_or_no
+  sql_identifier, domain_schema sql_identifier, domain_name sql_identifier, udt_catalog sql_identifier, udt_schema
+  sql_identifier, udt_name sql_identifier, scope_catalog sql_identifier=NULL, scope_schema sql_identifier=NULL,
+  scope_name sql_identifier=NULL, maximum_cardinality cardinal_number=NULL, dtd_identifier sql_identifier,
+  is_self_referencing yes_or_no=NO, is_identity yes_or_no, identity_generation character_data, identity_start
+  character_data, identity_increment character_data, identity_maximum character_data, identity_minimum character_data,
+  identity_cycle yes_or_no, is_generated character_data, generation_expression character_data, is_updatable yes_or_no
 > SELECT current_database(), relnamespace::regnamespace, relname, attname, attnum,
 >   CASE WHEN attgenerated = '' THEN pg_get_expr(adbin, adrelid) END,
 >   CASE WHEN attnotnull THEN 'NO' ELSE 'YES' END,
@@ -43,14 +48,24 @@ information_schema.columns 0
 >   CASE WHEN t.oid = 1082 THEN 0
 >     WHEN t.oid IN (1083, 1114, 1184, 1186) THEN CASE WHEN atttypmod < 0 THEN 6 ELSE atttypmod & 65535 END END,
 >   CASE attcollation WHEN 950 THEN current_database() END, CASE attcollation WHEN 950 THEN 'pg_catalog' END,
->   CASE attcollation WHEN 950 THEN 'C' END, current_database(), typnamespace::regnamespace, typname, attnum,
+>   CASE attcollation WHEN 950 THEN 'C' END,
+>   CASE WHEN domain_name IS NOT NULL THEN current_database() END, domain_schema, domain_name,
+>   current_database(), typnamespace::regnamespace, typname, attnum,
 >   CASE attidentity WHEN '' THEN 'NO' ELSE 'YES' END,
 >   CASE attidentity WHEN 'a' THEN 'ALWAYS' WHEN 'd' THEN 'BY DEFAULT' END,
 >   seqstart, seqincrement, seqmax, seqmin, CASE WHEN seqcycle THEN 'YES' ELSE 'NO' END,
 >   CASE WHEN attgenerated = '' THEN 'NEVER' ELSE 'ALWAYS' END,
 >   CASE WHEN attgenerated <> '' THEN pg_get_expr(adbin, adrelid) END,
 >   CASE relkind WHEN 'r' THEN 'YES' ELSE 'NO' END
-> FROM pg_class c JOIN pg_attribute ON attrelid = c.oid JOIN pg_type t ON t.oid = atttypid
+> FROM pg_class c JOIN (
+>   SELECT attrelid, attnum, attname, attgenerated, attidentity, attcollation,
+>     attnotnull OR d.typnotnull AS attnotnull,
+>     CASE WHEN d.typtype = 'd' THEN d.typtypmod ELSE a.atttypmod END AS atttypmod,
+>     CASE WHEN d.typtype = 'd' THEN d.typbasetype ELSE a.atttypid END AS base_type,
+>     CASE WHEN d.typtype = 'd' THEN d.typnamespace::regnamespace END AS domain_schema,
+>     CASE WHEN d.typtype = 'd' THEN d.typname END AS domain_name
+>   FROM pg_attribute a JOIN pg_type d ON d.oid = a.atttypid
+> ) attrs ON attrelid = c.oid JOIN pg_type t ON t.oid = base_type
 >   LEFT JOIN pg_attrdef ON adrelid = c.oid AND adnum = attnum
 >   LEFT JOIN (pg_sequence JOIN pg_depend ON objid = seqrelid AND deptype = 'i') ON refobjid = c.oid AND refobjsubid = attnum
 > WHERE relkind IN ('r', 'v')
@@ -70,6 +85,35 @@ information_schema.constraint_table_usage 0
 > SELECT current_database(), relnamespace::regnamespace, relname, current_database(), connamespace::regnamespace, conname
 > FROM pg_constraint JOIN pg_class c ON c.oid = CASE contype WHEN 'f' THEN confrelid ELSE conrelid END
 > WHERE contype IN ('p', 'u', 'f')
+
+information_schema.domain_udt_usage 0
+  udt_catalog sql_identifier, udt_schema sql_identifier, udt_name sql_identifier, domain_catalog sql_identifier,
+  domain_schema sql_identifier, domain_name sql_identifier
+> SELECT udt_catalog, udt_schema, udt_name, domain_catalog, domain_schema, domain_name
+> FROM information_schema.domains
+
+information_schema.domains 0
+  domain_catalog sql_identifier, domain_schema sql_identifier, domain_name sql_identifier, data_type character_data,
+  character_maximum_length cardinal_number, character_octet_length cardinal_number, character_set_catalog
+  sql_identifier=NULL, character_set_schema sql_identifier=NULL, character_set_name sql_identifier=NULL,
+  collation_catalog sql_identifier=NULL, collation_schema sql_identifier=NULL, collation_name sql_identifier=NULL,
+  numeric_precision cardinal_number, numeric_precision_radix cardinal_number, numeric_scale cardinal_number,
+  datetime_precision cardinal_number, interval_type character_data=NULL, interval_precision cardinal_number=NULL,
+  domain_default character_data, udt_catalog sql_identifier, udt_schema sql_identifier, udt_name sql_identifier,
+  scope_catalog sql_identifier=NULL, scope_schema sql_identifier=NULL, scope_name sql_identifier=NULL,
+  maximum_cardinality cardinal_number=NULL, dtd_identifier sql_identifier=1
+> SELECT current_database(), d.typnamespace::regnamespace, d.typname,
+>   CASE WHEN t.typcategory = 'A' THEN 'ARRAY' WHEN t.typnamespace = 11 THEN format_type(t.oid, NULL) ELSE 'USER-DEFINED' END,
+>   CASE WHEN t.oid IN (1042, 1043) AND d.typtypmod > 0 THEN d.typtypmod - 4 END,
+>   CASE WHEN t.oid IN (25, 1042, 1043) THEN CASE WHEN d.typtypmod > 0 THEN (d.typtypmod - 4) * 4 ELSE 1073741824 END END,
+>   CASE t.oid WHEN 21 THEN 16 WHEN 23 THEN 32 WHEN 20 THEN 64 WHEN 700 THEN 24 WHEN 701 THEN 53
+>     WHEN 1700 THEN CASE WHEN d.typtypmod > 0 THEN (d.typtypmod - 4) >> 16 END END,
+>   CASE WHEN t.oid IN (20, 21, 23, 700, 701) THEN 2 WHEN t.oid = 1700 THEN 10 END,
+>   CASE WHEN t.oid IN (20, 21, 23) THEN 0 WHEN t.oid = 1700 AND d.typtypmod > 0 THEN (d.typtypmod - 4) & 2047 END,
+>   CASE WHEN t.oid = 1082 THEN 0
+>     WHEN t.oid IN (1083, 1114, 1184, 1186) THEN CASE WHEN d.typtypmod < 0 THEN 6 ELSE d.typtypmod & 65535 END END,
+>   d.typdefault, current_database(), t.typnamespace::regnamespace, t.typname
+> FROM pg_type d JOIN pg_type t ON d.typbasetype = t.oid WHERE d.typtype = 'd'
 
 information_schema.information_schema_catalog_name 0
   catalog_name sql_identifier
@@ -836,9 +880,8 @@ missing
   information_schema._pg_user_mappings information_schema.administrable_role_authorizations
   information_schema.applicable_roles information_schema.attributes information_schema.character_sets
   information_schema.check_constraint_routine_usage information_schema.collation_character_set_applicability
-  information_schema.collations information_schema.column_column_usage information_schema.column_domain_usage
-  information_schema.column_options information_schema.column_udt_usage information_schema.data_type_privileges
-  information_schema.domain_constraints information_schema.domain_udt_usage information_schema.domains
+  information_schema.collations information_schema.column_column_usage information_schema.column_options
+  information_schema.column_udt_usage information_schema.data_type_privileges information_schema.domain_constraints
   information_schema.element_types information_schema.enabled_roles information_schema.foreign_data_wrapper_options
   information_schema.foreign_data_wrappers information_schema.foreign_server_options
   information_schema.foreign_servers information_schema.foreign_table_options information_schema.foreign_tables
