@@ -519,6 +519,19 @@ def binary_copy(server):
         yield "empty binary", result(client.ask("COPY BINARY received TO STDOUT")[0])
         yield "empty stream", bytes(client.stdout)
         client.rows("DROP TABLE received, to_send")
+        client.rows("CREATE TYPE parcel AS (code integer, note varchar(8), qty numeric(6,2))")
+        client.rows("CREATE TABLE routes(id integer, p parcel); CREATE TABLE loaded(id integer, p parcel)")
+        client.rows("INSERT INTO routes VALUES(1,ROW(4,'blue',35.20)),(2,NULL),(3,ROW(6,NULL,1.23))")
+        yield "export composite", result(client.ask("COPY (SELECT * FROM routes ORDER BY id) TO STDOUT (FORMAT binary)")[0])
+        records = bytes(client.stdout)
+        yield "composite bytes", records
+        load = "COPY loaded FROM STDIN (FORMAT binary)"
+        yield "load composite", result(client.ask(load, stdin=records)[0])
+        yield "read composite", client.rows("SELECT id, (p).code, (p).note, (p).qty FROM loaded ORDER BY id")
+        client.rows("TRUNCATE loaded")
+        yield "truncated composite", result(client.ask(load, stdin=records[:-6])[0])
+        yield "composite rollback", client.rows("SELECT count(*) FROM loaded")
+        client.rows("DROP TABLE loaded, routes; DROP TYPE parcel")
 
 
 def notifications(server):

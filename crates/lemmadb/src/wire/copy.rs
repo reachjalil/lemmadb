@@ -364,7 +364,7 @@ fn binary_header(bytes: &[u8]) -> Result<&[u8], Error> {
     Ok(body.0)
 }
 
-fn binary_row(rest: &mut &[u8], kinds: &[Type]) -> Result<Option<Vec<Value>>, Error> {
+fn binary_row(sql: &super::Connection, rest: &mut &[u8], kinds: &[Type]) -> Result<Option<Vec<Value>>, Error> {
     let mut body = Body(rest);
     let Ok(count) = body.int16() else { return Ok(None) };
     let count = count as i16;
@@ -384,7 +384,7 @@ fn binary_row(rest: &mut &[u8], kinds: &[Type]) -> Result<Option<Vec<Value>>, Er
         row.push(match length {
             -1 => Value::Null,
             ..0 => return Err(bad_copy("invalid field size")),
-            _ => kind.outside().receive(body.take(length as usize).map_err(short)?)?,
+            _ => super::receive_parameter(sql, *kind, body.take(length as usize).map_err(short)?)?,
         });
     }
     *rest = body.0;
@@ -527,7 +527,7 @@ impl Session<'_> {
         write.copy = Some(CopyStep::Row);
         while !tail.is_empty() {
             if opts.binary {
-                let Some(row) = binary_row(&mut tail, &write.params)? else { break };
+                let Some(row) = binary_row(&self.sql, &mut tail, &write.params)? else { break };
                 self.sql.execute(&write, &row).map_err(Stop::Sql)?;
                 count += 1;
                 continue;

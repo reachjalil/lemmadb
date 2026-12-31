@@ -925,6 +925,14 @@ impl<'a> Session<'a> {
     }
 }
 
+/// Bind and binary COPY use the same decoder for each field.
+fn receive_parameter(sql: &Connection, kind: Type, bytes: &[u8]) -> Result<Value, Error> {
+    match kind {
+        Type::Composite(id) => sql.receive_composite(id, bytes),
+        _ => kind.outside().receive(bytes),
+    }
+}
+
 /// The error for a portal that isn't there. A transaction that has failed is the reason then, since that closes them.
 fn no_portal(sql: &Connection, name: &str) -> Error {
     let none = || Error::new("34000", format!("portal \"{name}\" does not exist"));
@@ -1044,11 +1052,7 @@ impl<'a> Body<'a> {
             // As in PostgreSQL, this says whether there is a text, and nothing of what stands in it.
             let mut shown = "";
             let value = if is_binary(&formats, i) {
-                match *kind {
-                    Type::Composite(id) => sql.receive_composite(id, bytes),
-                    _ => kind.outside().receive(bytes),
-                }
-                .map_err(|error| match &error.message[..] {
+                receive_parameter(sql, *kind, bytes).map_err(|error| match &error.message[..] {
                     "incorrect binary data format" => {
                         Error::new("22P03", format!("incorrect binary data format in bind parameter {}", i + 1))
                     }
