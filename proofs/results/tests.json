@@ -2,20 +2,20 @@
   "check": "tests",
   "asks": "Does the Rust around the engine pass its tests?",
   "command": "cargo test --workspace",
-  "commit": "f8e592165aabee4f3b15fe65444de1281140ca96",
-  "date": "2026-12-30T18:13:06Z",
-  "machine": "AMD EPYC 9V74 80-Core Processor, 4 cores, 16 GiB, Linux x86_64",
+  "commit": "2faa715ca78be311d0c49a85fd2542d398dfc33b",
+  "date": "2026-12-31T00:48:09Z",
+  "machine": "AMD EPYC 9V45 96-Core Processor, 4 cores, 16 GiB, Linux x86_64",
   "versions": {
     "rustc": "1.98.0"
   },
-  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52810429328",
+  "run": "https://github.com/reachjalil/lemmadb/actions/runs/52873398913",
   "counts": {
-    "tests": 497
+    "tests": 501
   },
-  "seconds": 169.7,
+  "seconds": 125.3,
   "outcome": "passed",
   "reads": {
-    "files": 111,
-    "sha256": "cb51fd6d2b56a369252095b183753e150c36df0c66e80e75378c34dd0c8432be"
+    "files": 112,
+    "sha256": "db5f6f5d46a5c753447c14057fca18ba2e2018573bd7334c6172527f6b1f67a7"
   }
 }
