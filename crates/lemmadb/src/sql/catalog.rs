@@ -147,12 +147,18 @@ pub(super) const DECIMAL_UNIQUE: &str = "decimal-unique";
 /// Older readers know only non-unique ascending indexes on lower(text).
 pub(super) const EXPRESSION_INDEX: &str = "expression-index";
 
+pub(super) const FILTERED_EXPRESSION: &str = "filtered-expression-index";
+
 impl Table {
     pub(super) fn index_kind(&self, index: &Index) -> &'static str {
-        if let IndexKey::Expression(function) = index.key
-            && (index.unique || index.descending || matches!(function, super::ast::IndexFunction::Upper(_)))
-        {
-            EXPRESSION_INDEX
+        if let IndexKey::Expression(function, ref tests) = index.key {
+            if !tests.is_empty() {
+                FILTERED_EXPRESSION
+            } else if index.unique || index.descending || matches!(function, super::ast::IndexFunction::Upper(_)) {
+                EXPRESSION_INDEX
+            } else {
+                "index"
+            }
         } else if !self.decimal_index(index) {
             "index"
         } else if index.unique {
@@ -164,7 +170,7 @@ impl Table {
 }
 
 pub(super) fn is_index(row: &[Value]) -> bool {
-    matches!(text_at(row, 0), "index" | DECIMAL_INDEX | DECIMAL_UNIQUE | EXPRESSION_INDEX)
+    matches!(text_at(row, 0), "index" | DECIMAL_INDEX | DECIMAL_UNIQUE | EXPRESSION_INDEX | FILTERED_EXPRESSION)
 }
 
 /// The order of rows of the catalog: by table, and there its own first
@@ -174,7 +180,7 @@ fn in_order((_, one): &(u64, Row), (_, other): &(u64, Row)) -> Ordering {
             text_at(row, 2),
             match text_at(row, 0) {
                 "table" => 0,
-                "index" | DECIMAL_INDEX | DECIMAL_UNIQUE | EXPRESSION_INDEX => 1,
+                _ if is_index(row) => 1,
                 _ => 2,
             },
             number_at(row, 3),
@@ -531,16 +537,18 @@ impl Table {
                 {
                     let count = made.include.len();
                     made.columns.extend(made.include);
+                    let tests = || {
+                        made.key
+                            .tests()
+                            .iter()
+                            .map(|(col, t)| Ok((place(col).ok_or_else(wrong)?, t.clone())))
+                            .collect::<Result<Vec<_>, Error>>()
+                    };
                     let key = match made.key {
                         IndexKey::Direct => IndexKey::Direct,
-                        IndexKey::Expression(function) => IndexKey::Expression(function),
+                        IndexKey::Expression(function, _) => IndexKey::Expression(function, tests()?),
                         IndexKey::Hash => IndexKey::Hash,
-                        IndexKey::Filter(tests) => IndexKey::Filter(
-                            tests
-                                .into_iter()
-                                .map(|(col, t)| Ok((place(&col).ok_or_else(wrong)?, t)))
-                                .collect::<Result<Vec<_>, Error>>()?,
-                        ),
+                        IndexKey::Filter(_) => IndexKey::Filter(tests()?),
                         IndexKey::Partial(column, op, n) => IndexKey::Partial(place(&column).ok_or_else(wrong)?, op, n),
                     };
                     (made.columns, made.unique, made.descending, count, key, made.nulls_equal)
@@ -679,13 +687,13 @@ impl Table {
             } else {
                 let (name, table) = (Some(Name::new(super::schema::bare(&index.name), 0)), named(&self.name));
                 let include = columns.split_off(columns.len() - index.included);
+                let tests =
+                    || index.key.tests().iter().map(|(at, t)| (self.columns[*at].name.clone(), t.clone())).collect();
                 let key = match index.key {
                     IndexKey::Direct => IndexKey::Direct,
-                    IndexKey::Expression(function) => IndexKey::Expression(function),
+                    IndexKey::Expression(function, _) => IndexKey::Expression(function, tests()),
                     IndexKey::Hash => IndexKey::Hash,
-                    IndexKey::Filter(ref tests) => IndexKey::Filter(
-                        tests.iter().map(|(at, t)| (self.columns[*at].name.clone(), t.clone())).collect(),
-                    ),
+                    IndexKey::Filter(_) => IndexKey::Filter(tests()),
                     IndexKey::Partial(at, op, n) => IndexKey::Partial(self.columns[at].name.clone(), op, n),
                 };
                 let index = CreateIndex {

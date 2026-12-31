@@ -529,7 +529,7 @@ pub struct Check {
 pub enum IndexKey<C> {
     #[default]
     Direct,
-    Expression(IndexFunction),
+    Expression(IndexFunction, Vec<(C, IndexTest)>),
     Hash,
     /// A comparison between an integer column and a constant.
     Partial(C, Binary, i64),
@@ -560,7 +560,14 @@ impl PartialEq for IndexFunction {
 
 impl<C> IndexKey<C> {
     pub fn function(&self) -> Option<IndexFunction> {
-        if let Self::Expression(function) = self { Some(*function) } else { None }
+        if let Self::Expression(function, _) = self { Some(*function) } else { None }
+    }
+
+    pub(super) fn tests(&self) -> &[(C, IndexTest)] {
+        match self {
+            Self::Expression(_, tests) | Self::Filter(tests) => tests,
+            _ => &[],
+        }
     }
 }
 

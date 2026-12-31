@@ -655,7 +655,7 @@ impl Display for CreateIndex {
         write!(out, "ON {}", self.table)?;
         match &self.key {
             IndexKey::Direct | IndexKey::Filter(_) => write!(out, " ({})", list(&keys))?,
-            IndexKey::Expression(function) => write!(out, " ({}({}){direction})", function.name(), self.columns[0])?,
+            IndexKey::Expression(function, _) => write!(out, " ({}({}){direction})", function.name(), self.columns[0])?,
             IndexKey::Hash => write!(out, " USING hash ({})", self.columns[0])?,
             IndexKey::Partial(column, op, n) => {
                 write!(out, " ({}) WHERE {column} {} {n}", self.columns[0], op.written().0)?
@@ -667,8 +667,8 @@ impl Display for CreateIndex {
         if self.nulls_equal {
             out.write_str(" NULLS NOT DISTINCT")?;
         }
-        if let IndexKey::Filter(tests) = &self.key {
-            write!(out, " WHERE {}", index_predicate(tests, false))?;
+        if !self.key.tests().is_empty() {
+            write!(out, " WHERE {}", index_predicate(self.key.tests(), false))?;
         }
         Ok(())
     }

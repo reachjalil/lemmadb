@@ -3,10 +3,7 @@
 //! The log's checksums find accidents. But somebody can make a log with right ones in which the catalog says one
 //! thing and the engine does another. All that `sql` does rests on the two being the same, so such a log is refused.
 
-use super::catalog::{
-    COUNTERS, DECIMAL_INDEX, DECIMAL_UNIQUE, EXPRESSION_INDEX, SCHEMA, SCHEMA_NAME, Table, is_index, misfit, number_at,
-    rows_of, text_at,
-};
+use super::catalog::{COUNTERS, SCHEMA, SCHEMA_NAME, Table, is_index, misfit, number_at, rows_of, text_at};
 use super::run::Row;
 use crate::log::BEFORE_COMMIT;
 use crate::{Error, Value};
@@ -183,23 +180,21 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::enums::definition(*id, row)?;
             continue;
         }
-        if !matches!(
-            text_at(row, 0),
-            "table"
-                | "index"
-                | DECIMAL_INDEX
-                | DECIMAL_UNIQUE
-                | EXPRESSION_INDEX
-                | "before-row"
-                | "domain-column"
-                | "partition-index"
-                | "relation-owner"
-                | "partition-fk"
-                | "range-child"
-                | "schema-child"
-                | "deferred-key"
-                | "constraint-options"
-        ) {
+        if !is_index(row)
+            && !matches!(
+                text_at(row, 0),
+                "table"
+                    | "before-row"
+                    | "domain-column"
+                    | "partition-index"
+                    | "relation-owner"
+                    | "partition-fk"
+                    | "range-child"
+                    | "schema-child"
+                    | "deferred-key"
+                    | "constraint-options"
+            )
+        {
             return Err(unknown(name));
         }
     }

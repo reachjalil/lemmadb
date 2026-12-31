@@ -1588,7 +1588,7 @@ impl Parser<'_> {
             let name = if key == IndexKey::Direct
                 && let Some((function, name)) = parser.index_expression()?
             {
-                key = IndexKey::Expression(function);
+                key = IndexKey::Expression(function, Vec::new());
                 name
             } else {
                 if parser.is("(") || parser.is_sign(1, "(") {
@@ -1624,7 +1624,11 @@ impl Parser<'_> {
             self.without("nulls not distinct")?;
         }
         self.fill_factor()?;
-        if key == IndexKey::Direct && self.eat("where") {
+        if let IndexKey::Expression(_, tests) = &mut key
+            && self.eat("where")
+        {
+            *tests = self.index_tests()?;
+        } else if key == IndexKey::Direct && self.eat("where") {
             let tests = self.index_tests()?;
             key = match tests.as_slice() {
                 // Keep the original physical encoding for existing integer comparisons.
@@ -1638,7 +1642,7 @@ impl Parser<'_> {
         }
         self.without("where")?;
         if (key == IndexKey::Hash && unique)
-            || (matches!(key, IndexKey::Hash | IndexKey::Expression(_)) && (columns.len() != 1 || !include.is_empty()))
+            || (matches!(key, IndexKey::Hash | IndexKey::Expression(..)) && (columns.len() != 1 || !include.is_empty()))
         {
             return self.refuse("additional options on a computed index");
         }

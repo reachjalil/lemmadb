@@ -123,13 +123,13 @@ impl Table {
             let at = index.columns[0];
             let text = self.columns[at].kind == Type::Text;
             let ok = match index.key {
-                IndexKey::Expression(_) => text,
-                IndexKey::Filter(ref tests) => tests.iter().all(|(at, t)| t.accepts(self.columns[*at].kind)),
+                IndexKey::Expression(..) => text,
+                IndexKey::Filter(_) => true,
                 IndexKey::Partial(test, ..) => integer(test) && (integer(at) || text),
                 IndexKey::Hash => text || integer(at),
                 IndexKey::Direct => self.decimal_index(index),
             };
-            if !ok {
+            if !ok || !index.key.tests().iter().all(|(at, t)| t.accepts(self.columns[*at].kind)) {
                 return Err(Error::unsupported("these column types in a computed index"));
             }
         }
@@ -162,7 +162,8 @@ impl Table {
         for index in self.computed() {
             let value = &row[index.columns[0]];
             let key = match index.key {
-                IndexKey::Expression(function) => function.apply(value),
+                _ if !index.includes(row) => Value::Null,
+                IndexKey::Expression(function, _) => function.apply(value),
                 IndexKey::Partial(at, op, bound) => {
                     let test = &row[at];
                     if matches!(test, Value::Int(_)) && super::eval::holds(op, compare(test, &Value::Int(bound))) {
@@ -171,7 +172,6 @@ impl Table {
                         Value::Null
                     }
                 }
-                IndexKey::Filter(_) if !index.includes(row) => Value::Null,
                 IndexKey::Filter(_) => index.encoded_key(&self.parts_of(index, row)),
                 IndexKey::Hash => bucket(value),
                 IndexKey::Direct => index.encoded_key(&self.parts_of(index, row)),
@@ -190,10 +190,7 @@ impl Table {
 
 impl Index {
     pub(super) fn includes(&self, row: &[Value]) -> bool {
-        match &self.key {
-            IndexKey::Filter(tests) => tests.iter().all(|(at, t)| t.matches(&row[*at])),
-            _ => true,
-        }
+        self.key.tests().iter().all(|(at, t)| t.matches(&row[*at]))
     }
 
     fn encoded_key(&self, parts: &[Value]) -> Value {
@@ -210,9 +207,7 @@ impl Index {
 
     /// An equality lookup. A partial key is safe only if this query also requires its predicate.
     pub(super) fn lookup(&self, table: &Table, exps: &[Exp], work: &Work) -> Option<Value> {
-        if let IndexKey::Filter(tests) = &self.key
-            && !tests.iter().all(|(at, t)| exps.contains(&t.required(*at)))
-        {
+        if !self.key.tests().iter().all(|(at, t)| exps.contains(&t.required(*at))) {
             return None;
         }
         if matches!(self.key, IndexKey::Direct | IndexKey::Filter(_)) {

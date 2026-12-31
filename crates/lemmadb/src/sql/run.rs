@@ -271,9 +271,9 @@ enum Supply {
 }
 
 struct Conflict {
-    parent: Option<String>,
-    /// The engine's number of the index that decides, or `None` for all that are unique
-    index: Option<usize>,
+    parents: Vec<String>,
+    /// Both partial and full indexes can match the same target. An empty list means all unique indexes.
+    indexes: Vec<usize>,
     /// Whether no index has the columns that it names. That is only an error once the statement runs.
     is_lost: bool,
     /// DO UPDATE with its condition, over the row that is there and the new one behind it
@@ -284,10 +284,11 @@ impl Conflict {
     /// Whether a row that has the same key in this index is what ON CONFLICT is about
     fn is_about(&self, index: &Index) -> bool {
         index.unique
-            && self.parent.as_ref().map_or_else(
-                || self.index.is_none_or(|number| number == index.number),
-                |name| index.parent.as_ref() == Some(name),
-            )
+            && if self.parents.is_empty() {
+                self.indexes.is_empty() || self.indexes.contains(&index.number)
+            } else {
+                index.parent.as_ref().is_some_and(|name| self.parents.contains(name))
+            }
     }
 }
 
@@ -405,10 +406,9 @@ fn holder(db: &Db, xid: u64, table: &Table, index: &Index, row: &[Value], own: O
 /// A row with the keys of these indexes and no other. A NULL is never in the way.
 fn only_keys(indexes: &[&Index], row: &[Value]) -> Row {
     let is_key = |column| {
-        indexes.iter().any(|index| {
-            index.columns.contains(&column)
-                || matches!(&index.key,ast::IndexKey::Filter(tests) if tests.iter().any(|(at,_)|*at==column))
-        })
+        indexes
+            .iter()
+            .any(|index| index.columns.contains(&column) || index.key.tests().iter().any(|(at, _)| *at == column))
     };
     (0..row.len()).map(|column| if is_key(column) { copy_value(&row[column]) } else { Value::Null }).collect()
 }
@@ -1146,14 +1146,11 @@ impl<'a> Work<'a> {
             index.unique
                 && !index.exclusion
                 && index.key.function() == conflict.function
-                && match &index.key {
-                    ast::IndexKey::Filter(required) => required.iter().all(|test| tests.contains(test)),
-                    _ => true,
-                }
+                && index.key.tests().iter().all(|test| tests.contains(test))
                 && index.columns.iter().all(|column| columns.contains(column))
                 && columns.iter().all(|column| index.columns.contains(column))
         };
-        let index = if let Some(name) = &conflict.constraint {
+        let matches: Vec<&Index> = if let Some(name) = &conflict.constraint {
             let named =
                 table.indexes.iter().find(|index| index.is_key && super::schema::bare(&index.name) == name.text);
             if !table.has_constraint(&name.text) {
@@ -1167,18 +1164,21 @@ impl<'a> Work<'a> {
             if key.exclusion && conflict.update.is_some() {
                 return Err(Error::new("42809", "ON CONFLICT DO UPDATE not supported with exclusion constraints"));
             }
-            Some(key.number)
+            vec![key]
         } else {
-            table.indexes.iter().find(same).map(|index| index.number)
+            table.indexes.iter().filter(same).collect()
         };
-        if let Some(key) = index.and_then(|n| table.indexes.iter().find(|i| i.number == n)) {
+        if let Some(key) = matches.first() {
             self.require_columns(table, "SELECT", &key.columns)?;
+            if !tests.is_empty() {
+                self.require_columns(table, "SELECT", &tests.iter().map(|(at, _)| *at).collect::<Vec<_>>())?;
+            }
         }
-        let parent =
-            table.range.and_then(|_| table.indexes.iter().find(|i| Some(i.number) == index).map(|i| i.name.clone()));
-        let is_lost = index.is_none() && !columns.is_empty();
+        let parents = if table.range.is_some() { matches.iter().map(|i| i.name.clone()).collect() } else { Vec::new() };
+        let indexes = matches.iter().map(|i| i.number).collect();
+        let is_lost = matches.is_empty() && !columns.is_empty();
         let Some((set, filter)) = &conflict.update else {
-            return Ok(Conflict { parent, index, is_lost, update: None });
+            return Ok(Conflict { parents, indexes, is_lost, update: None });
         };
         let excluded = source(table, None, table.columns.len());
         let excluded = Source { name: "excluded".to_string(), schema: "".into(), ..excluded };
@@ -1188,7 +1188,7 @@ impl<'a> Work<'a> {
         let set = self.bind_set(table, &sources, set)?;
         let mut binder = Binder::new(&sources, self, "WHERE");
         let filter = filter.as_ref().map(|filter| binder.condition(filter, "WHERE")).transpose()?;
-        Ok(Conflict { parent, index, is_lost, update: Some((set, filter)) })
+        Ok(Conflict { parents, indexes, is_lost, update: Some((set, filter)) })
     }
 
     fn bind_set(&mut self, table: &Table, sources: &[Source], set: &[Assign]) -> Result<Set, Error> {
@@ -2264,9 +2264,15 @@ impl Insert {
         if let Some(conflict) = &self.conflict {
             let what = if conflict.update.is_some() { "UPDATE" } else { "NOTHING" };
             lines.push(format!("  Conflict Resolution: {what}"));
-            let index = table.indexes.iter().find(|index| Some(index.number) == conflict.index);
-            lines
-                .extend(index.map(|index| format!("  Conflict Arbiter Indexes: {}", super::schema::bare(&index.name))));
+            if !conflict.indexes.is_empty() {
+                let names = table
+                    .indexes
+                    .iter()
+                    .filter(|i| conflict.indexes.contains(&i.number))
+                    .map(|i| super::schema::bare(&i.name))
+                    .collect::<Vec<_>>();
+                lines.push(format!("  Conflict Arbiter Indexes: {}", names.join(", ")));
+            }
         }
         lines
     }

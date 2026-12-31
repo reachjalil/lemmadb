@@ -1342,17 +1342,19 @@ impl Listed {
     fn key_text(&self, part: &Part, at: usize) -> String {
         let column = self.names(&[at]);
         match self.table.indexes[part.at].key {
-            IndexKey::Expression(function) => format!("{}({column})", function.name()),
+            IndexKey::Expression(function, _) => format!("{}({column})", function.name()),
             _ => column,
         }
     }
 
     fn index_filter(&self, part: &Part) -> Option<String> {
         match self.table.indexes[part.at].key {
-            IndexKey::Filter(ref tests) => Some(super::print::index_predicate(
-                &tests.iter().map(|(at, t)| (self.table.columns[*at].name.clone(), t.clone())).collect::<Vec<_>>(),
-                true,
-            )),
+            IndexKey::Filter(ref tests) | IndexKey::Expression(_, ref tests) if !tests.is_empty() => {
+                Some(super::print::index_predicate(
+                    &tests.iter().map(|(at, t)| (self.table.columns[*at].name.clone(), t.clone())).collect::<Vec<_>>(),
+                    true,
+                ))
+            }
             IndexKey::Partial(at, op, n) => {
                 let bound = if i32::try_from(n).is_err() {
                     format!("'{n}'::bigint")

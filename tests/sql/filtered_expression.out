@@ -1,0 +1,222 @@
+CREATE TABLE tags (id int PRIMARY KEY, label text, live bool, removed int);
+INSERT INTO tags VALUES (1, 'Tea', true, NULL), (2, 'TEA', false, NULL),
+  (3, 'tea', true, 7), (4, 'tEa', NULL, NULL), (5, NULL, true, NULL), (6, NULL, true, NULL);
+CREATE UNIQUE INDEX live_tag ON tags (lower(label)) WHERE live AND removed IS NULL;
+CREATE INDEX old_tag ON tags (upper(label) DESC) WHERE removed > 0;
+CREATE UNIQUE INDEX all_live ON tags (lower(label)) WHERE live;
+ERROR:  23505: could not create unique index "all_live"
+DETAIL:  Key (lower(label))=(tea) is duplicated.
+SCHEMA NAME:  public
+TABLE NAME:  tags
+CONSTRAINT NAME:  all_live
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename='tags' ORDER BY indexname;
+ indexname |                                                 indexdef                                                  
+-----------+-----------------------------------------------------------------------------------------------------------
+ live_tag  | CREATE UNIQUE INDEX live_tag ON public.tags USING btree (lower(label)) WHERE (live AND (removed IS NULL))
+ old_tag   | CREATE INDEX old_tag ON public.tags USING btree (upper(label) DESC) WHERE (removed > 0)
+ tags_pkey | CREATE UNIQUE INDEX tags_pkey ON public.tags USING btree (id)
+(3 rows)
+
+SELECT pg_get_expr(indexprs, indrelid), pg_get_expr(indpred, indrelid)
+  FROM pg_index WHERE indrelid='tags'::regclass AND indpred IS NOT NULL ORDER BY 1;
+ pg_get_expr  |         pg_get_expr          
+--------------+------------------------------
+ lower(label) | (live AND (removed IS NULL))
+ upper(label) | (removed > 0)
+(2 rows)
+
+SELECT id FROM tags WHERE lower(label)='tea' ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+(4 rows)
+
+SELECT id FROM tags WHERE live AND lower(label)='tea' ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+SELECT id FROM tags WHERE live AND lower(label)='tea' AND removed IS NULL;
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM tags WHERE 'TEA'=upper(label) AND removed>0;
+ id 
+----
+  3
+(1 row)
+
+UPDATE tags SET live=true WHERE id=2;
+ERROR:  23505: duplicate key value violates unique constraint "live_tag"
+DETAIL:  Key (lower(label))=(tea) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  tags
+CONSTRAINT NAME:  live_tag
+UPDATE tags SET removed=NULL WHERE id=3;
+ERROR:  23505: duplicate key value violates unique constraint "live_tag"
+DETAIL:  Key (lower(label))=(tea) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  tags
+CONSTRAINT NAME:  live_tag
+INSERT INTO tags VALUES (7,'TEA',true,NULL) ON CONFLICT (lower(label)) DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO tags VALUES (7,'TEA',true,NULL) ON CONFLICT (lower(label)) WHERE live DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO tags VALUES (7,'TEA',true,NULL) ON CONFLICT (label) WHERE live AND removed IS NULL DO NOTHING;
+ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+INSERT INTO tags VALUES (7,'TEA',true,NULL) ON CONFLICT (lower(label)) WHERE removed IS NULL AND live DO NOTHING RETURNING *;
+ id | label | live | removed 
+----+-------+------+---------
+(0 rows)
+
+INSERT INTO tags VALUES (7,'TEA',false,NULL) ON CONFLICT (lower(label)) WHERE live AND removed IS NULL DO NOTHING RETURNING *;
+ id | label | live | removed 
+----+-------+------+---------
+  7 | TEA   | f    |        
+(1 row)
+
+INSERT INTO tags VALUES (8,'TEA',true,NULL) ON CONFLICT ((lower(label))) WHERE live AND removed IS NULL
+  DO UPDATE SET label=excluded.label, removed=9 RETURNING *;
+ id | label | live | removed 
+----+-------+------+---------
+  1 | TEA   | t    |       9
+(1 row)
+
+INSERT INTO tags VALUES (8,'TEA',true,NULL) ON CONFLICT DO NOTHING RETURNING *;
+ id | label | live | removed 
+----+-------+------+---------
+  8 | TEA   | t    |        
+(1 row)
+
+BEGIN;
+INSERT INTO tags VALUES (9,NULL,true,NULL) ON CONFLICT (lower(label)) WHERE live AND removed IS NULL DO NOTHING RETURNING *;
+ id | label | live | removed 
+----+-------+------+---------
+  9 |       | t    |        
+(1 row)
+
+UPDATE tags SET live=false WHERE id=8;
+UPDATE tags SET live=true WHERE id=2;
+SELECT id FROM tags WHERE lower(label)='tea' AND live AND removed IS NULL;
+ id 
+----
+  2
+(1 row)
+
+ROLLBACK;
+REINDEX INDEX live_tag;
+ALTER TABLE tags RENAME COLUMN removed TO retired;
+SELECT pg_get_indexdef('live_tag'::regclass);
+                                              pg_get_indexdef                                              
+-----------------------------------------------------------------------------------------------------------
+ CREATE UNIQUE INDEX live_tag ON public.tags USING btree (lower(label)) WHERE (live AND (retired IS NULL))
+(1 row)
+
+SELECT id FROM tags WHERE lower(label)='tea' AND live AND retired IS NULL;
+ id 
+----
+  8
+(1 row)
+
+ALTER TABLE tags DROP COLUMN retired;
+SELECT indexname FROM pg_indexes WHERE tablename='tags' ORDER BY indexname;
+ indexname 
+-----------
+ tags_pkey
+(1 row)
+
+DROP TABLE tags;
+CREATE TABLE entry (id int, code text, kind text);
+INSERT INTO entry VALUES (1,NULL,'on'), (2,NULL,'off'), (3,NULL,NULL);
+CREATE UNIQUE INDEX active_code ON entry (upper(code)) NULLS NOT DISTINCT WHERE kind='on';
+INSERT INTO entry VALUES (4,NULL,'off') ON CONFLICT (upper(code)) WHERE kind='on' DO NOTHING RETURNING *;
+ id | code | kind 
+----+------+------
+  4 |      | off
+(1 row)
+
+INSERT INTO entry VALUES (5,NULL,'on');
+ERROR:  23505: duplicate key value violates unique constraint "active_code"
+DETAIL:  Key (upper(code))=(null) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  entry
+CONSTRAINT NAME:  active_code
+INSERT INTO entry VALUES (5,NULL,'on') ON CONFLICT (upper(code)) WHERE kind='on' DO UPDATE SET code='A' RETURNING *;
+ id | code | kind 
+----+------+------
+  1 | A    | on
+(1 row)
+
+INSERT INTO entry VALUES (5,NULL,'on');
+UPDATE entry SET kind='on' WHERE id=2;
+ERROR:  23505: duplicate key value violates unique constraint "active_code"
+DETAIL:  Key (upper(code))=(null) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  entry
+CONSTRAINT NAME:  active_code
+INSERT INTO entry VALUES (6,'a','on') ON CONFLICT (upper(code)) WHERE kind='on' DO NOTHING RETURNING *;
+ id | code | kind 
+----+------+------
+(0 rows)
+
+SELECT * FROM entry ORDER BY id;
+ id | code | kind 
+----+------+------
+  1 | A    | on
+  2 |      | off
+  3 |      | 
+  4 |      | off
+  5 |      | on
+(5 rows)
+
+DROP TABLE entry;
+CREATE TABLE names (name text, enabled bool);
+CREATE UNIQUE INDEX active_name ON names(lower(name)) WHERE enabled;
+CREATE UNIQUE INDEX every_name ON names(lower(name));
+INSERT INTO names VALUES ('Oak',false);
+INSERT INTO names VALUES ('OAK',false) ON CONFLICT (lower(name)) WHERE enabled DO NOTHING RETURNING *;
+ name | enabled 
+------+---------
+(0 rows)
+
+INSERT INTO names VALUES ('oak',true) ON CONFLICT (lower(name)) WHERE enabled DO UPDATE SET enabled=true RETURNING *;
+ name | enabled 
+------+---------
+ Oak  | t
+(1 row)
+
+SELECT * FROM names;
+ name | enabled 
+------+---------
+ Oak  | t
+(1 row)
+
+DROP TABLE names;
+CREATE TABLE records (title text, visible bool);
+CREATE UNIQUE INDEX visible_title ON records(lower(title)) WHERE visible;
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+CREATE ROLE tag_writer;
+GRANT INSERT, SELECT(title) ON records TO tag_writer;
+SET ROLE tag_writer;
+INSERT INTO records VALUES ('One', true) ON CONFLICT (lower(title)) WHERE visible DO NOTHING;
+ERROR:  42501: permission denied for table records
+RESET ROLE;
+GRANT SELECT(visible) ON records TO tag_writer;
+SET ROLE tag_writer;
+INSERT INTO records VALUES ('Two', true) ON CONFLICT (lower(title)) WHERE visible DO NOTHING;
+RESET ROLE;
+SELECT * FROM records ORDER BY title;
+ title | visible 
+-------+---------
+ Two   | t
+(1 row)
+
+DROP TABLE records;
+DROP ROLE tag_writer;

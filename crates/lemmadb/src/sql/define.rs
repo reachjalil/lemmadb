@@ -352,7 +352,7 @@ impl Draft {
         self.fills.remove(at);
         self.table.checks.retain_mut(|check| !uses(&mut check.expr, &name));
         self.table.indexes.retain_mut(|index| {
-            if let IndexKey::Filter(tests) = &mut index.key {
+            if let IndexKey::Filter(tests) | IndexKey::Expression(_, tests) = &mut index.key {
                 for (test, _) in tests {
                     if *test == at {
                         return false;
@@ -1075,7 +1075,7 @@ impl Work<'_> {
         };
         let key = match &create.key {
             IndexKey::Direct => IndexKey::Direct,
-            IndexKey::Expression(function) => IndexKey::Expression(*function),
+            IndexKey::Expression(function, tests) => IndexKey::Expression(*function, old.index_tests(tests)?),
             IndexKey::Hash => IndexKey::Hash,
             IndexKey::Filter(tests) => IndexKey::Filter(old.index_tests(tests)?),
             IndexKey::Partial(column, op, n) => {

@@ -3632,6 +3632,32 @@ fn unique_expression_keys_wait_for_writers_and_survive_recovery() {
 }
 
 #[test]
+fn a_partial_expression_key_waits_only_for_rows_in_its_filter() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE items(id int, label text, live bool, deleted int)");
+    run(&mut a, "CREATE UNIQUE INDEX folded ON items(lower(label)) WHERE live AND deleted IS NULL");
+    run(&mut a, "BEGIN; INSERT INTO items VALUES(1,'Tea',true,NULL)");
+    run(&mut b, "INSERT INTO items VALUES(2,'TEA',false,NULL),(3,'tea',true,1)");
+    let add = "INSERT INTO items VALUES(4,'TEA',true,NULL) ON CONFLICT (lower(label)) WHERE live AND deleted IS NULL DO NOTHING";
+    assert_eq!(waits(&mut b, add, || drop(run(&mut a, "COMMIT"))), Ok("INSERT 0 0".into()));
+    run(&mut a, "VACUUM");
+    let db = reopened(&db);
+    let mut c = db.connect();
+    let all = "SELECT id FROM items WHERE lower(label)='tea'";
+    let live = format!("{all} AND live AND deleted IS NULL");
+    assert!(rows(&mut c, &format!("EXPLAIN {live}")).contains("Index Scan using folded"));
+    assert_eq!(rows(&mut c, &live), "1");
+    assert_eq!(rows(&mut c, &format!("{all} AND live ORDER BY id")), "1\n3");
+    assert_eq!(rows(&mut c, &format!("{all} ORDER BY id")), "1\n2\n3");
+    assert!(error(&mut c, "UPDATE items SET live=true WHERE id=2").starts_with("23505 "));
+    run(&mut c, "BEGIN; UPDATE items SET deleted=1 WHERE id=1; UPDATE items SET live=true WHERE id=2");
+    assert_eq!(rows(&mut c, &live), "2");
+    run(&mut c, "ROLLBACK");
+    assert_eq!(rows(&mut c, &live), "1");
+}
+
+#[test]
 fn computed_index_scans_follow_snapshots_and_rebuilds() {
     let db = fresh();
     let mut a = db.connect();
