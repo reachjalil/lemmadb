@@ -1200,7 +1200,8 @@ impl<'a> Work<'a> {
                 self.require_columns(table, "SELECT", &tests.iter().map(|(at, _)| *at).collect::<Vec<_>>())?;
             }
         }
-        let parents = if table.range.is_some() { matches.iter().map(|i| i.name.clone()).collect() } else { Vec::new() };
+        let parents =
+            if table.partition_key.is_some() { matches.iter().map(|i| i.name.clone()).collect() } else { Vec::new() };
         let indexes = matches.iter().map(|i| i.number).collect();
         let is_lost = matches.is_empty() && !columns.is_empty();
         let Some((set, filter)) = &conflict.update else {
@@ -1520,6 +1521,7 @@ impl<'a> Work<'a> {
             }
             Ready::Other(Statement::SetConstraints(names, deferred)) => self.set_constraints(names, *deferred),
             Ready::Other(Statement::CreateTemp(create, action)) => self.create_temp(create, *action),
+            Ready::Other(Statement::DetachPartition(parent, name)) => self.detach_partition(parent, name),
             Ready::Other(Statement::AttachPartition(name, bounds)) => self.attach_partition(name, bounds),
             Ready::Other(Statement::CreatePartition(name, skip, bounds)) => self.create_partition(name, *skip, bounds),
             Ready::Other(Statement::CreateTable(create)) => self.create_table(create),
@@ -2006,7 +2008,7 @@ impl<'a> Work<'a> {
         let mut done = Vec::new();
         let root = &change.rules.table;
         let event = if change.set.is_some() { Event::Update } else { Event::Delete };
-        let tables = if root.range.is_some() { root.children.as_slice() } else { std::slice::from_ref(root) };
+        let tables = if root.partition_key.is_some() { root.children.as_slice() } else { std::slice::from_ref(root) };
         // Read every child before changing any row. Joined inputs may include the parent itself.
         let mut inputs = Vec::new();
         for table in tables {

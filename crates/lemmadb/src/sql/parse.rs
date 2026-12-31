@@ -1760,6 +1760,34 @@ impl Parser<'_> {
     }
 
     fn partition_bounds(&mut self, parent: Name) -> Parsed<Bounds> {
+        let at = self.at();
+        if self.eat("default") {
+            return Ok(Bounds { parent, at, values: PartitionValues::Default, low_at: at, high_at: at });
+        }
+        let keyword = self.word(2).at;
+        if self.eat("for values in") {
+            let entries = self.tuple(|p| {
+                let at = p.at();
+                let node = if p.eat("null") {
+                    Node::Null
+                } else if p.eat("true") {
+                    Node::Bool(true)
+                } else if p.eat("false") {
+                    Node::Bool(false)
+                } else if p.word(0).kind == Kind::Text {
+                    Node::Text(p.string_literal()?)
+                } else if p.word(0).kind == Kind::Number || p.is("-|+") {
+                    Node::Int(p.long()?)
+                } else {
+                    return p.refuse("nonliteral list partition bounds");
+                };
+                if !p.is(",|)") {
+                    return p.refuse("nonliteral list partition bounds");
+                }
+                Ok(Expr { node, at })
+            })?;
+            return Ok(Bounds { parent, at: keyword, values: PartitionValues::List(entries), low_at: at, high_at: at });
+        }
         if !self.eat("for values from (") {
             return self.refuse("partitions without integer range bounds");
         }
@@ -1769,7 +1797,7 @@ impl Parser<'_> {
         let high_at = self.at();
         let high = self.partition_value()?;
         self.expect(")")?;
-        Ok(Bounds { parent, low, high, low_at, high_at })
+        Ok(Bounds { parent, at: keyword, values: PartitionValues::Range(low, high), low_at, high_at })
     }
 
     fn create_table(&mut self) -> Parsed<Statement> {
@@ -1789,7 +1817,7 @@ impl Parser<'_> {
         let mut table = CreateTable {
             name,
             if_not_exists,
-            range: None,
+            partition: None,
             columns: vec![],
             keys: vec![],
             checks: vec![],
@@ -1798,8 +1826,12 @@ impl Parser<'_> {
         if !self.eat("( )") {
             self.tuple(|parser| parser.column_or_constraint(&mut table))?;
         }
-        if self.eat("partition by range (") {
-            table.range = Some(self.name()?);
+        if self.eat("partition by range (|partition by list (") {
+            let by = if self.words[self.next - 2].text == "list" { PartitionBy::List } else { PartitionBy::Range };
+            if self.is_sign(1, "(") {
+                return self.refuse("partition key expressions");
+            }
+            table.partition = Some((by, self.name()?));
             if self.is(",") {
                 return self.refuse("multiple partition keys");
             }
@@ -1851,6 +1883,11 @@ impl Parser<'_> {
         self.eat(what);
         let if_exists = self.eat("if exists");
         let name = self.only_table()?;
+        if what == "table" && !if_exists && self.eat("detach partition") {
+            let child = self.table()?;
+            self.without("concurrently|finalize")?;
+            return Ok(Statement::DetachPartition(name, child));
+        }
         if what == "table" && !if_exists && self.eat("attach partition") {
             let child = self.table()?;
             return Ok(Statement::AttachPartition(child, self.partition_bounds(name)?));
@@ -1980,7 +2017,7 @@ impl Parser<'_> {
             let if_not_exists = self.eat("if not exists");
             let mut part = CreateTable {
                 name: table.clone(),
-                range: None,
+                partition: None,
                 if_not_exists,
                 columns: vec![],
                 keys: vec![],

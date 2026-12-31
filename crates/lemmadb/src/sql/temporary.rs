@@ -505,7 +505,7 @@ impl Work<'_> {
         if name.text == SCHEMA_NAME || super::system::system(name).is_some() {
             return Err(Error::unsupported("a temporary table with a catalog name"));
         }
-        if create.range.is_some() {
+        if create.partition.is_some() {
             return Err(Error::unsupported("temporary partitions"));
         }
         if create.keys.iter().any(|k| k.exclusion)

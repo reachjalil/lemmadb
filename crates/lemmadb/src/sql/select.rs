@@ -1276,7 +1276,7 @@ impl Work<'_> {
         most: usize,
     ) -> Result<Vec<(u64, Row)>, Error> {
         let mut exps: Vec<Exp> = conditions.iter().map(|condition| shifted(&condition.exp, first)).collect();
-        if table.range.is_some() {
+        if table.partition_key.is_some() {
             let mut rows = Vec::new();
             for child in &table.children {
                 if rows.len() >= most {
@@ -1768,7 +1768,7 @@ impl Work<'_> {
     /// What to ask the engine for, for each row on the left, if an index finds that. `None` if it would read the whole
     /// table for one of them.
     fn lookups(&self, query: &Query, at: usize, table: &Table, left: &[Row]) -> Result<Option<Vec<Pred>>, Error> {
-        if table.temporary() || table.range.is_some() {
+        if table.temporary() || table.partition_key.is_some() {
             return Ok(None);
         }
         let (Input { label, first, .. }, conditions) = (&query.inputs[at], query.conditions(at, &BEFORE));
@@ -2324,7 +2324,7 @@ impl Work<'_> {
     pub fn locked_rows(&mut self, query: &Query, lock: &Locking) -> Result<Vec<Row>, Error> {
         let [input] = &query.inputs[..] else { unreachable!() };
         let Reads::Table(table) = &input.from else { unreachable!() };
-        if table.range.is_some() {
+        if table.partition_key.is_some() {
             return Err(Error::unsupported("row locking on partitioned tables"));
         }
         let mut offset = count(&query.offset, "2201X", "OFFSET", self)?.unwrap_or(0);
@@ -2420,7 +2420,7 @@ impl Work<'_> {
         let [Input { from: Reads::Table(table), .. }] = &query.inputs[..] else { return None };
         if table.number == super::catalog::SCHEMA
             || table.temporary()
-            || table.range.is_some()
+            || table.partition_key.is_some()
             || !query.asked.borrow().is_empty()
         {
             return None;

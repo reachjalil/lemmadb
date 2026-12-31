@@ -322,7 +322,7 @@ pg_class 1259
   smallint, relchecks smallint, relhasrules boolean=f, relhastriggers boolean, relhassubclass boolean, relrowsecurity
   boolean=f, relforcerowsecurity boolean=f, relispopulated boolean=t, relreplident "char", relispartition boolean,
   relrewrite oid=0, relfrozenxid xid=0, relminmxid xid=0, relacl aclitem[]=NULL, reloptions text[]=NULL, relpartbound
-  pg_node_tree=NULL
+  pg_node_tree
 
 pg_collation 3456
   oid oid, collname name, collnamespace oid=11, collowner oid=10, collprovider "char", collisdeterministic boolean=t,

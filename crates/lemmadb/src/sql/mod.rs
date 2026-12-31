@@ -616,6 +616,7 @@ impl Connection {
                         | Statement::CreateTable(..)
                         | Statement::CreatePartition(..)
                         | Statement::AttachPartition(..)
+                        | Statement::DetachPartition(..)
                         | Statement::CreateSequence(..)
                         | Statement::CreateView(..)
                         | Statement::Function(..)

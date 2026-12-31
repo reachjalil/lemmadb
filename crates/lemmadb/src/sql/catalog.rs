@@ -71,7 +71,8 @@ pub struct Table {
     pub partition_fk: bool,
     pub owner: Option<String>,
     pub temp_owner: Option<String>,
-    pub range: Option<usize>,
+    pub partition_key: Option<usize>,
+    pub partition_by: super::ast::PartitionBy,
     pub bound: Option<(usize, super::ast::Bounds)>,
     /// Populated only when binding a parent against a statement's snapshot.
     pub children: Vec<Arc<Table>>,
@@ -163,7 +164,7 @@ const PARTITION_EXPRESSION: &str = "partition-expression-index";
 impl Table {
     pub(super) fn index_kind(&self, index: &Index) -> &'static str {
         if let IndexKey::Expression(_, ref tests) = index.key {
-            if self.range.is_some() || index.parent.is_some() {
+            if self.partition_key.is_some() || index.parent.is_some() {
                 PARTITION_EXPRESSION
             } else if index.columns.len() > 1 {
                 COMPOSITE_EXPRESSION
@@ -503,7 +504,8 @@ impl Table {
             key.parent = Name::new(super::schema::physical(&key.parent), 0);
         }
         let place = |name: &Name| create.columns.iter().position(|column| column.name == *name);
-        let range = create.range.as_ref().map(|key| place(key).ok_or_else(wrong)).transpose()?;
+        let partition_key = create.partition.as_ref().map(|(_, key)| place(key).ok_or_else(wrong)).transpose()?;
+        let partition_by = create.partition.as_ref().map(|(by, _)| *by).unwrap_or_default();
         let mut bound = None;
         let mut indexes: Vec<Index> = Vec::new();
         let mut linked = std::collections::HashSet::new();
@@ -519,7 +521,7 @@ impl Table {
                 let parent = text_at(row, 4);
                 if text_at(row, 1) != partition_marker(&index.name)
                     || !linked.insert(at)
-                    || parent.is_empty() != range.is_some()
+                    || parent.is_empty() != partition_key.is_some()
                 {
                     return Err(wrong());
                 }
@@ -569,16 +571,17 @@ impl Table {
                 grants.push(grant);
                 continue;
             }
-            if matches!(text_at(row, 0), "range-child" | "schema-child") {
+            if matches!(text_at(row, 0), "list-child" | "range-child" | "schema-child") {
                 let Some(Statement::CreatePartition(child, false, mut bounds)) = statement(row)? else {
                     return Err(wrong());
                 };
                 let at = number_at(row, 3);
-                if range.is_some()
+                if partition_key.is_some()
                     || bound.is_some()
                     || super::schema::physical(&child) != name
                     || at >= create.columns.len()
-                    || bounds.low >= bounds.high
+                    || !bounds.valid(create.columns[at].kind)
+                    || bounds.is_list() != (text_at(row, 0) == "list-child")
                 {
                     return Err(wrong());
                 }
@@ -644,8 +647,8 @@ impl Table {
                 nulls_equal,
             });
         }
-        if (range.is_some() && linked.len() != indexes.len())
-            || (range.is_none() && bound.is_none() && !linked.is_empty())
+        if (partition_key.is_some() && linked.len() != indexes.len())
+            || (partition_key.is_none() && bound.is_none() && !linked.is_empty())
         {
             return Err(wrong());
         }
@@ -664,7 +667,8 @@ impl Table {
         triggers.sort_by(|(a, _), (b, _)| a.name.text.cmp(&b.name.text));
         Ok(Table {
             partition_fk,
-            range,
+            partition_key,
+            partition_by,
             bound,
             name,
             number,
@@ -719,7 +723,7 @@ impl Table {
             });
         }
         let mut create = CreateTable {
-            range: self.range.map(|at| self.columns[at].name.clone()),
+            partition: self.partition_key.map(|at| (self.partition_by, self.columns[at].name.clone())),
             name,
             if_not_exists: false,
             columns,
@@ -784,7 +788,7 @@ impl Table {
             entries.push(entry(kind, &index.name, &self.name, at, text));
         }
         for (at, index) in self.indexes.iter().enumerate() {
-            if self.range.is_some() || index.parent.is_some() {
+            if self.partition_key.is_some() || index.parent.is_some() {
                 entries.push(entry(
                     "partition-index",
                     &partition_marker(&index.name),
@@ -803,7 +807,7 @@ impl Table {
             }
         }
         // Earlier readers must not enforce a reference against an empty root.
-        if !self.foreign.is_empty() && (self.partition_fk || self.bound.is_some() || self.range.is_some()) {
+        if !self.foreign.is_empty() && (self.partition_fk || self.bound.is_some() || self.partition_key.is_some()) {
             let marker = format!("{:64}{}", "partition-fk:", self.name);
             entries.push(entry("partition-fk", &marker, &self.name, 0, None));
         }
@@ -817,13 +821,19 @@ impl Table {
         entries.extend(self.grants.iter().map(|grant| grant.row(&self.name)));
         entries.extend(self.triggers.iter().map(|(trigger, on)| trigger.entry(&self.name, *on)));
         if let Some((at, bounds)) = &self.bound {
-            let key = format!("{:64}{}", "range-child:", self.name);
+            let label = if bounds.is_list() { "list-child:" } else { "range-child:" };
+            let key = format!("{label:64}{}", self.name);
             let child = named(&self.name);
             let mut bounds = bounds.clone();
             bounds.parent = named(&bounds.parent.text);
             // Earlier readers would match a qualified parent to a table in public.
-            let kind =
-                if child.schema.is_some() || bounds.parent.schema.is_some() { "schema-child" } else { "range-child" };
+            let kind = if bounds.is_list() {
+                "list-child"
+            } else if child.schema.is_some() || bounds.parent.schema.is_some() {
+                "schema-child"
+            } else {
+                "range-child"
+            };
             let sql = Statement::CreatePartition(child, false, bounds).to_string();
             entries.push(entry(kind, &key, &self.name, *at, Some(sql)));
         }

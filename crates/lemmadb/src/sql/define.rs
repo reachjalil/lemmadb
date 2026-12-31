@@ -549,7 +549,7 @@ impl Work<'_> {
         let (had, has) = (shapes(old), shapes(&draft.table));
         // The engine makes an index at once and for everybody, so this has to be all that the transaction does.
         let can_add = self.is_alone
-            && old.range.is_none()
+            && old.partition_key.is_none()
             && draft.table.bound.is_none()
             && draft.table.foreign == old.foreign
             && self.turn.can_add_index(old.number);
@@ -911,7 +911,7 @@ impl Work<'_> {
         }
         let (name, keys, checks) = (create.name.clone(), Vec::new(), Vec::new());
         let table = self.checked(
-            &CreateTable { range: None, name, if_not_exists: false, columns, keys, checks, foreign: Vec::new() },
+            &CreateTable { partition: None, name, if_not_exists: false, columns, keys, checks, foreign: Vec::new() },
             false,
         )?;
         let rows = if create.is_empty { Vec::new() } else { self.query(query)? };
@@ -950,7 +950,7 @@ impl Work<'_> {
         // PostgreSQL looks at the columns of the keys before all else.
         keys.iter().try_for_each(|key| key_columns(&table, key).map(|_| ()))?;
         check_columns(&table)?;
-        table.set_range(create)?;
+        table.set_partition(create)?;
         table.columns.iter().try_for_each(|column| check_not_system(&column.name))?;
         table.columns.clear();
         create.columns.iter().try_for_each(|column| self.push_column(&mut table, column))?;
@@ -1078,7 +1078,7 @@ impl Work<'_> {
         if !old.indexes.iter().any(|item| item.name == name) {
             return Err(Error::new("42809", format!("\"{name}\" is not an index")));
         }
-        if old.range.is_some() {
+        if old.partition_key.is_some() {
             if !self.is_alone {
                 return Err(Error::new("25001", "REINDEX INDEX cannot run inside a transaction block"));
             }
@@ -1516,7 +1516,7 @@ impl Work<'_> {
             self.write_definition(entries, &table)?;
             return self.tagged(&tag);
         }
-        if old.range.is_none()
+        if old.partition_key.is_none()
             || name != old.name
             || !alter.actions.iter().all(|action| match action {
                 Action::Add(part) => {

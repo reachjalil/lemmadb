@@ -138,7 +138,7 @@ impl Work<'_> {
         if !temp_self && parent.name != table.name {
             self.require_columns(parent, "REFERENCES", &columns(parent, &key.referenced)?)?;
         }
-        table.partition_fk |= parent.range.is_some() || parent.bound.is_some();
+        table.partition_fk |= parent.partition_key.is_some() || parent.bound.is_some();
         table.foreign.push(key);
         Ok(())
     }
@@ -146,7 +146,7 @@ impl Work<'_> {
     /// Read the new definition and rows together, including defaults and any references to the table itself.
     pub fn validate_foreign(&mut self, name: &str, names: &[String]) -> Result<(), Error> {
         let table = self.related(name)?;
-        if table.range.is_some() {
+        if table.partition_key.is_some() {
             let root = self.with_children(table, true)?;
             for leaf in &root.children {
                 self.validate_foreign(&leaf.name, names)?;
@@ -229,18 +229,15 @@ impl Work<'_> {
                 .then_some(())
                 .ok_or_else(missing);
         }
-        let parent = if let Some(at) = parent.range {
+        let parent = if let Some(at) = parent.partition_key {
             let pos = key
                 .referenced
                 .iter()
                 .position(|n| n == &parent.columns[at].name)
                 .ok_or_else(|| internal("missing partition column"))?;
             let listing = self.kept().list(self.turn.view(), self.transaction.xid);
-            let leaf = listing
-                .partitions(&parent.name)?
-                .into_iter()
-                .find(|p| p.bound.as_ref().is_some_and(|(_, b)| b.accepts(&row[local[pos]])))
-                .ok_or_else(missing)?;
+            let leaves = listing.partitions(&parent.name)?;
+            let leaf = super::partition::destination(&leaves, &row[local[pos]]).ok_or_else(missing)?;
             let current = self.related(&leaf.name)?;
             if current.number != leaf.number || current.bound != leaf.bound {
                 return Err(failure(Outcome::Conflict));
@@ -380,16 +377,18 @@ impl Work<'_> {
         let subset = columns(child, &key.delete_columns)?;
         let changed = if new.is_none() && !subset.is_empty() { &subset } else { &local };
         // PostgreSQL fires the root UPDATE trigger when the new key crosses a
-        // range boundary. A delete or an in-place update fires the leaf trigger.
-        let moved = parent.bound.as_ref().is_some_and(|(at, bounds)| {
-            bounds.parent.text == key.parent.text && new.is_some_and(|row| !bounds.accepts(&row[*at]))
-        });
+        // partition boundary. A delete or an in-place update fires the leaf trigger.
+        let moved = if let (Some((at, bounds)), Some(row)) = (&parent.bound, new) {
+            bounds.parent.text == key.parent.text && !bounds.fits(&row[*at], self)?
+        } else {
+            false
+        };
         let reported = if moved { &key.parent.text } else { &parent.name };
         let mut constraint = key.name.text.clone();
         if key.parent.text != *reported {
             let listing = self.kept().list(self.turn.view(), self.transaction.xid);
             let mut leaves = listing.partitions(&key.parent.text)?;
-            leaves.sort_by_key(|p| p.bound.as_ref().map(|(_, b)| b.low));
+            super::partition::order_partitions(&mut leaves);
             let at = leaves
                 .iter()
                 .position(|p| p.name == parent.name)
@@ -411,7 +410,7 @@ impl Work<'_> {
                 return Err(Error::unsupported("statement triggers on cascading foreign key changes"));
             }
         }
-        let tables = if root.range.is_some() { root.children.as_slice() } else { std::slice::from_ref(&root) };
+        let tables = if root.partition_key.is_some() { root.children.as_slice() } else { std::slice::from_ref(&root) };
         for child in tables {
             for id in self.matching_children(child, fits, mode, error)? {
                 self.limits.check()?;
@@ -837,7 +836,7 @@ impl Work<'_> {
                 if let Some((_, bounds)) = &table.bound {
                     refs.extend(self.children(&bounds.parent.text)?);
                 }
-                if table.range.is_some() {
+                if table.partition_key.is_some() {
                     let listing = self.kept().list(self.turn.view(), self.transaction.xid);
                     for partition in listing.partitions(&parent)? {
                         if all.iter().all(|n| n.text != partition.name) {

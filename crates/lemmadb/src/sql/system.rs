@@ -145,6 +145,8 @@ pub enum Fact {
     Published,
     /// `pg_get_serial_sequence`
     Sequence,
+    PartitionKey,
+    PartitionRoot,
     /// `pg_get_triggerdef`
     Trigger,
     /// `format_type`
@@ -1160,6 +1162,26 @@ impl Listing {
                     .chain(self.domain_constraints().map(|constraint| constraint.row())),
             ),
             "pg_database" => Box::new(databases(login)?.into_iter()),
+            "pg_partitioned_table" => Box::new(parts(&[What::Table]).filter_map(move |(it, _)| {
+                let at = it.table.partition_key?;
+                let kind = it.table.columns[at].kind;
+                let default = self.tables.iter().find(|child| {
+                    child.table.is_default_partition()
+                        && child.table.bound.as_ref().is_some_and(|(_, b)| b.parent.text == it.table.name)
+                });
+                let strategy = if it.table.partition_by == super::ast::PartitionBy::List { "l" } else { "r" };
+                let [_, _, _, collation] = traits(kind);
+                Some(vec![
+                    it.number(),
+                    text(strategy),
+                    int(1),
+                    default.map_or(int(0), Listed::number),
+                    vector(vec![int(at + 1)]),
+                    vector(vec![class(kind, 403)]),
+                    vector(vec![collation]),
+                    Value::Null,
+                ])
+            })),
             "pg_inherits" => {
                 let mut rows = Vec::new();
                 for child in &self.tables {
@@ -1460,9 +1482,9 @@ impl Listed {
     }
 
     fn relation(&self, part: &Part, login: &Login, listing: &Listing) -> Row {
-        let letter = if self.table.range.is_some() && part.what == What::Table {
+        let letter = if self.table.partition_key.is_some() && part.what == What::Table {
             "p"
-        } else if self.table.range.is_some() && part.what == What::Index {
+        } else if self.table.partition_key.is_some() && part.what == What::Index {
             "I"
         } else if self.table.materialized {
             "m"
@@ -1505,6 +1527,11 @@ impl Listed {
                 is_table && self.table.bound.is_some()
                     || part.what == What::Index && self.table.indexes[part.at].parent.is_some(),
             ),
+            self.table
+                .bound
+                .as_ref()
+                .filter(|_| is_table)
+                .map_or(Value::Null, |(at, b)| text(&b.catalog_text(self.table.columns[*at].kind))),
         ]
     }
 
@@ -1725,7 +1752,7 @@ impl Listed {
             .join(", ");
         let method = if index.key == IndexKey::Hash { "hash" } else { "btree" };
         let filter = self.index_filter(part).map_or(String::new(), |test| format!(" WHERE {test}"));
-        let only = if self.table.range.is_some() { "ONLY " } else { "" };
+        let only = if self.table.partition_key.is_some() { "ONLY " } else { "" };
         format!("CREATE {unique}INDEX {name} ON {only}{schema}{table} USING {method} ({keys}){include}{nulls}{filter}")
     }
 
@@ -2258,6 +2285,30 @@ impl Work<'_> {
                 Err(error) if !["0A000", "42601"].contains(&error.code) => None,
                 found => return found,
             },
+            Fact::PartitionKey => part()?.and_then(|(it, part)| {
+                let at = it.table.partition_key?;
+                let by = if it.table.partition_by == super::ast::PartitionBy::List { "LIST" } else { "RANGE" };
+                (part.what == What::Table).then(|| format!("{by} ({})", it.table.columns[at].name))
+            }),
+            Fact::PartitionRoot => {
+                let Value::Text(kept) = &args[0] else { return Ok(Value::Null) };
+                let listing = self.listed()?;
+                let Some((it, part)) = listing.part(number_in(kept)) else { return Ok(Value::Null) };
+                let parent = match part.what {
+                    What::Table => it.table.bound.as_ref().map(|(_, b)| &b.parent.text),
+                    What::Index => it.table.indexes[part.at].parent.as_ref(),
+                    _ => return Ok(Value::Null),
+                };
+                let oid = if let Some(name) = parent {
+                    let Some((_, root)) = listing.named(name) else { return Ok(Value::Null) };
+                    root.number
+                } else if it.table.partition_key.is_some() {
+                    part.number
+                } else {
+                    return Ok(Value::Null);
+                };
+                return Ok(named_number(oid, &self.name_of(oid, Type::Regclass)?));
+            }
             Fact::Trigger => self.listed()?.tables.iter().find_map(|it| {
                 let name = &it.table.name;
                 let (trigger, _) = it

@@ -4663,3 +4663,54 @@ fn zoned_clocks_keep_offsets_precision_and_index_order_on_reopen() {
         assert!(error(&mut other, "SELECT '01:00+00'::timetz AT TIME ZONE INTERVAL '16 hours'").starts_with("0A000 "));
     }
 }
+
+#[test]
+fn list_partitions_lock_the_default_and_reject_an_old_write_snapshot() {
+    let db = fresh();
+    let (mut a, mut b) = (db.connect(), db.connect());
+    run(&mut a, "CREATE TABLE items(k text, n int, UNIQUE(k,n)) PARTITION BY LIST(k)");
+    run(&mut a, "CREATE TABLE rest PARTITION OF items DEFAULT");
+    run(&mut a, "BEGIN; INSERT INTO rest VALUES ('x',1)");
+    let add = "CREATE TABLE chosen PARTITION OF items FOR VALUES IN ('x',NULL)";
+    let failed = waits(&mut b, add, || drop(run(&mut a, "COMMIT"))).unwrap_err();
+    assert!(failed.starts_with("23514 "), "{failed}");
+    run(&mut a, "DELETE FROM items");
+    run(&mut a, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM items"), "0");
+    run(&mut b, add);
+    assert!(error(&mut a, "INSERT INTO items VALUES ('x',2)").starts_with("40001 "));
+    run(&mut a, "ROLLBACK");
+    run(&mut a, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM rest"), "0");
+    run(&mut b, "CREATE TABLE another PARTITION OF items FOR VALUES IN ('y')");
+    assert!(error(&mut a, "INSERT INTO rest VALUES ('y',2)").starts_with("40001 "));
+    run(&mut a, "ROLLBACK");
+    run(&mut a, "INSERT INTO items VALUES('y',2), ('x',3), ('z',4),(NULL,5)");
+    assert_eq!(rows(&mut a, "SELECT n FROM rest"), "4");
+    assert_eq!(rows(&mut a, "SELECT n FROM chosen ORDER BY n"), "3\n5");
+}
+
+#[test]
+fn list_partitions_preserve_membership_and_indexes_across_restart() {
+    let db = fresh();
+    let mut a = db.connect();
+    run(&mut a, "CREATE SCHEMA bins; CREATE TABLE bins.items(k varchar(8), n int, UNIQUE(k,n)) PARTITION BY LIST(k)");
+    run(&mut a, "CREATE TABLE bins.rest PARTITION OF bins.items DEFAULT");
+    run(&mut a, "CREATE TABLE bins.chosen PARTITION OF bins.items FOR VALUES IN ('a''b',NULL)");
+    run(&mut a, "INSERT INTO bins.items VALUES('a''b',1), (NULL,2), ('rest',3)");
+    run(&mut a, "VACUUM");
+    let again = reopened(&db);
+    let mut a = again.connect();
+    assert_eq!(rows(&mut a, "SELECT n FROM bins.chosen ORDER BY n"), "1\n2");
+    assert_eq!(rows(&mut a, "SELECT n FROM bins.rest"), "3");
+    assert!(error(&mut a, "INSERT INTO bins.items VALUES('a''b',1)").starts_with("23505 "));
+    assert!(error(&mut a, "INSERT INTO bins.rest VALUES(NULL,4)").starts_with("23514 "));
+    run(&mut a, "ALTER TABLE bins.items DETACH PARTITION bins.chosen");
+    let detached = reopened(&again);
+    let mut a = detached.connect();
+    assert_eq!(rows(&mut a, "SELECT n FROM bins.items"), "3");
+    assert_eq!(rows(&mut a, "SELECT n FROM bins.chosen ORDER BY n"), "1\n2");
+    assert!(error(&mut a, "INSERT INTO bins.chosen VALUES('a''b',1)").starts_with("23505 "));
+    run(&mut a, "ALTER TABLE bins.items ATTACH PARTITION bins.chosen FOR VALUES IN ('a''b',NULL)");
+    assert_eq!(rows(&mut a, "SELECT count(*) FROM bins.items"), "3");
+}

@@ -213,11 +213,9 @@ impl Display for Statement {
             Statement::CreateTable(create) => create.fmt(out),
             Statement::CreatePartition(name, skip, bounds) => write!(
                 out,
-                "CREATE TABLE {}{name} PARTITION OF {} FOR VALUES FROM ({}) TO ({})",
+                "CREATE TABLE {}{name} PARTITION OF {} {bounds}",
                 when(*skip, "IF NOT EXISTS "),
-                bounds.parent,
-                bounds.low,
-                bounds.high
+                bounds.parent
             ),
             Statement::CreateTemp(create, action) => {
                 out.write_str(&create.to_string().replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))?;
@@ -346,11 +344,10 @@ impl Display for Statement {
                 let temp = when(create.temporary, "TEMP ");
                 write!(out, "CREATE {or}{temp}{materialized}VIEW {}{columns} AS {}", create.name, create.select)
             }
-            Statement::AttachPartition(name, bounds) => write!(
-                out,
-                "ALTER TABLE {} ATTACH PARTITION {name} FOR VALUES FROM ({}) TO ({})",
-                bounds.parent, bounds.low, bounds.high
-            ),
+            Statement::AttachPartition(name, bounds) => {
+                write!(out, "ALTER TABLE {} ATTACH PARTITION {name} {bounds}", bounds.parent)
+            }
+            Statement::DetachPartition(parent, name) => write!(out, "ALTER TABLE {parent} DETACH PARTITION {name}"),
             Statement::AlterTable(alter) => alter.fmt(out),
             Statement::Drop(drop) => drop.fmt(out),
             Statement::CreateSchema(name, lenient, owner) => {
@@ -446,13 +443,24 @@ impl Display for Statement {
     }
 }
 
+impl Display for Bounds {
+    fn fmt(&self, out: &mut Formatter<'_>) -> Result {
+        match &self.values {
+            PartitionValues::Range(low, high) => write!(out, "FOR VALUES FROM ({low}) TO ({high})"),
+            PartitionValues::List(values) => write!(out, "FOR VALUES IN ({})", list(values)),
+            PartitionValues::Default => out.write_str("DEFAULT"),
+        }
+    }
+}
+
 impl Display for CreateTable {
     fn fmt(&self, out: &mut Formatter<'_>) -> Result {
         let mut parts: Vec<String> = self.columns.iter().map(ColumnDef::to_string).collect();
         parts.extend(self.constraints(false));
         write!(out, "CREATE TABLE {}{} ({})", when(self.if_not_exists, "IF NOT EXISTS "), self.name, list(&parts))?;
-        if let Some(key) = &self.range {
-            write!(out, " PARTITION BY RANGE ({key})")?;
+        if let Some((by, key)) = &self.partition {
+            let by = if *by == PartitionBy::List { "LIST" } else { "RANGE" };
+            write!(out, " PARTITION BY {by} ({key})")?;
         }
         Ok(())
     }

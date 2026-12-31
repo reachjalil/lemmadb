@@ -107,6 +107,7 @@ pub enum Statement {
     CreateTable(CreateTable),
     CreatePartition(Name, bool, Bounds),
     AttachPartition(Name, Bounds),
+    DetachPartition(Name, Name),
     CreateTemp(CreateTable, OnCommit),
     CreateTableAs(CreateTableAs),
     CreateIndex(CreateIndex),
@@ -205,7 +206,7 @@ impl Statement {
             Statement::CreateTable(_) | Statement::CreatePartition(..) | Statement::CreateTemp(..) => {
                 ("CREATE", "table")
             }
-            Statement::AttachPartition(..) => ("ALTER", "table"),
+            Statement::AttachPartition(..) | Statement::DetachPartition(..) => ("ALTER", "table"),
             Statement::CreateRole(..) => ("CREATE", "role"),
             Statement::AlterRole(..) => ("ALTER", "role"),
             Statement::DropRoles(..) => ("DROP", "role"),
@@ -344,7 +345,7 @@ pub enum Isolation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateTable {
-    pub range: Option<Name>,
+    pub partition: Option<(PartitionBy, Name)>,
     pub name: Name,
     pub if_not_exists: bool,
     pub columns: Vec<ColumnDef>,
@@ -355,18 +356,32 @@ pub struct CreateTable {
     pub foreign: Vec<ForeignKey>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PartitionBy {
+    #[default]
+    Range,
+    List,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartitionValues {
+    Range(i64, i64),
+    List(Vec<Expr>),
+    Default,
+}
+
 #[derive(Clone, Debug)]
 pub struct Bounds {
     pub parent: Name,
-    pub low: i64,
-    pub high: i64,
+    pub values: PartitionValues,
+    pub at: usize,
     pub low_at: usize,
     pub high_at: usize,
 }
 
 impl PartialEq for Bounds {
     fn eq(&self, other: &Self) -> bool {
-        (&self.parent, self.low, self.high) == (&other.parent, other.low, other.high)
+        self.parent == other.parent && self.values == other.values
     }
 }
 
