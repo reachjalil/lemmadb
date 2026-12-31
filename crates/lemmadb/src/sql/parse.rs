@@ -172,7 +172,18 @@ const NEEDS_AS: &str = "array|as|char|character|create|day|except|fetch|filter|f
 /// What can stand behind the SELECT that a query begins with, also if that one is in parentheses
 const BEHIND: &str = "except|fetch|for|intersect|limit|offset|order|union";
 
-/// Where types and functions can be. Nobody can make one, so there is none in `public`.
+/// PostgreSQL quotes table names in cross-database errors. For types it omits the position,
+/// and for collations it points at COLLATE.
+#[derive(Clone, Copy)]
+enum Qualified {
+    Table,
+    Column,
+    Type,
+    Function,
+    Collation(usize),
+}
+
+/// Where types and functions can be.
 const OWN: &str = "pg_catalog|public";
 
 /// Where tables can be: those that somebody has made, and the two schemas of the catalog
@@ -436,7 +447,7 @@ impl<'a> Parser<'a> {
 
     /// The name of a table or an index. There is only one schema for them.
     fn table(&mut self) -> Parsed<Name> {
-        self.name_in("public", Class::Name)
+        self.name_in("public", Qualified::Table)
     }
 
     /// How many names with points between them come next. A `*` can be the last one.
@@ -445,38 +456,57 @@ impl<'a> Parser<'a> {
         1 + (0..).step_by(2).take_while(|at| self.is_sign(at + 1, ".") && is_part(at + 2)).count()
     }
 
-    /// Goes behind the name of the database, if it stands in front of a name that has this many parts without it. Gives
-    /// the place where the whole name begins.
-    fn pass_database(&mut self, most: usize, quote: &str) -> Parsed<usize> {
+    /// Skip the current database when it qualifies a name. Return the start of the whole name.
+    fn pass_database(&mut self, what: Qualified) -> Parsed<usize> {
+        let most = if matches!(what, Qualified::Column) { 3 } else { 2 };
         let (at, count) = (self.at(), self.parts());
         if count <= most || !self.is_name(Class::Name) {
             return Ok(at);
         }
         let all: Vec<&str> = (0..count).map(|part| &self.word(2 * part).text[..]).collect();
         let shown = all.join(".");
+        let locate = |error: Error| match what {
+            Qualified::Type => error,
+            Qualified::Collation(place) => error.at(place),
+            _ => error.at(at),
+        };
         if count > most + 1 {
             let message = format!("improper qualified name (too many dotted names): {shown}");
-            return stop(Error::new("42601", message).at(at));
+            return stop(locate(Error::new("42601", message)));
         }
         if all[0] != self.database {
+            let quote = if matches!(what, Qualified::Table) { "\"" } else { "" };
             let message = format!("cross-database references are not implemented: {quote}{shown}{quote}");
-            return stop(Error::new("0A000", message).at(at));
+            return stop(locate(Error::new("0A000", message)));
         }
         self.next += 2;
         Ok(at)
     }
 
     /// A name that can have one of these schemas in front of it
-    fn name_in(&mut self, schemas: &str, most: Class) -> Parsed<Name> {
-        // Only for a table PostgreSQL puts the name in quotes.
-        let at = self.pass_database(2, if schemas.starts_with("public") { "\"" } else { "" })?;
+    fn name_in(&mut self, schemas: &str, what: Qualified) -> Parsed<Name> {
+        let at = self.pass_database(what)?;
+        let most = match what {
+            Qualified::Type | Qualified::Function => Class::Function,
+            _ => Class::Name,
+        };
         let name = Name { at, ..self.take_name(most)? };
         if !self.eat(".") {
             return Ok(name);
         }
         // The only function there that programs call
-        let is_expanding = name.text == "information_schema" && self.is("_pg_expandarray");
+        let is_expanding =
+            matches!(what, Qualified::Function) && name.text == "information_schema" && self.is("_pg_expandarray");
         if schemas.split('|').all(|schema| schema != name.text) && !is_expanding {
+            if matches!(what, Qualified::Function | Qualified::Type) {
+                if !matches!(name.text.as_str(), "information_schema" | "pg_toast") {
+                    return stop(Error::new("3F000", format!("schema \"{}\" does not exist", name.text)).at(at));
+                }
+                if matches!(what, Qualified::Type) {
+                    let full = self.take_name(Class::Reserved)?.of(name);
+                    return stop(Error::new("42704", format!("type \"{}\" does not exist", full.shown())).at(at));
+                }
+            }
             return stop(Error::unsupported("a schema other than public").at(at));
         }
         Ok(self.take_name(Class::Reserved)?.of(name))
@@ -484,7 +514,7 @@ impl<'a> Parser<'a> {
 
     /// The table in front of a column or of `*`, which can have a schema in front of it too
     fn owner(&mut self) -> Parsed<Option<Name>> {
-        let at = self.pass_database(3, "")?;
+        let at = self.pass_database(Qualified::Column)?;
         let mut owner: Option<Name> = None;
         while self.is_sign(1, ".") && self.is_name(if owner.is_some() { Class::Reserved } else { Class::Name }) {
             let name = Name { at, ..self.take_name(Class::Reserved)? };
@@ -1914,7 +1944,7 @@ impl Parser<'_> {
                 Ok(kind) => kind,
                 Err(error) if error.code == "42704" && !self.is("[|array") => {
                     self.next = start;
-                    domain = Some(self.name_in(OWN, Class::Function)?);
+                    domain = Some(self.name_in(OWN, Qualified::Type)?);
                     Type::Unknown
                 }
                 Err(error) => return Err(error),
@@ -2039,7 +2069,7 @@ impl Parser<'_> {
         let is_quoted = self.word(0).kind == Kind::Quoted;
         let name = match LONG_TYPES.iter().find(|name| self.eat(name)) {
             Some(name) => Name::new(*name, at),
-            None => self.name_in(OWN, Class::Function)?,
+            None => self.name_in(OWN, Qualified::Type)?,
         };
         // In quotes or behind a schema, a word such as `integer` names no type, and `char` another one.
         let is_word = !is_quoted && name.schema.is_none();
@@ -2314,7 +2344,8 @@ impl Parser<'_> {
             return Ok(Item::All(Name::new("*", at)));
         }
         let start = self.next;
-        if let Some(table) = self.owner()?
+        if self.is_sign(2 * (self.parts() - 1), "*")
+            && let Some(table) = self.owner()?
             && self.eat("*")
         {
             return Ok(Item::AllOf(table));
@@ -2403,7 +2434,7 @@ impl Parser<'_> {
         } else if is_lateral || self.opens_call() || self.is(BARE) || self.is(VALUES) {
             From::Call(self.called()?, self.eat("with ordinality"))
         } else {
-            let table = self.name_in(SCHEMAS, Class::Name)?;
+            let table = self.name_in(SCHEMAS, Qualified::Table)?;
             // With the tables that inherit from it, of which there are none here
             self.eat("*");
             From::Table(table)
@@ -2937,7 +2968,7 @@ impl Parser<'_> {
             Ok(kind) => self.node(at, Node::Cast(inner, kind)),
             Err(error) if error.code == "42704" && !self.is("[|array") => {
                 self.next = start;
-                let name = self.name_in(OWN, Class::Function)?;
+                let name = self.name_in(OWN, Qualified::Type)?;
                 self.node(at, Node::NamedCast(inner, name))
             }
             Err(error) => Err(error),
@@ -2959,7 +2990,7 @@ impl Parser<'_> {
     fn collate(&mut self, left: Expr) -> Parsed<Expr> {
         let at = self.at();
         self.expect("collate")?;
-        let name = self.name_in("pg_catalog", Class::Name)?;
+        let name = self.name_in("pg_catalog", Qualified::Collation(at))?;
         if !ORDERS.contains(&&name.text[..]) {
             return stop(Error::unsupported(format!("the collation \"{}\"", name.text)).at(name.at));
         }
@@ -3300,7 +3331,7 @@ impl Parser<'_> {
         if !self.opens_call() {
             return self.column_of_table();
         }
-        let name = self.name_in(OWN, Class::Function)?;
+        let name = self.name_in(OWN, Qualified::Function)?;
         self.call(name)
     }
 
@@ -3382,7 +3413,7 @@ impl Parser<'_> {
 
     /// Whether a type comes next, and then a text. The type can have numbers behind it, as in `varchar(2) 'abc'`.
     fn is_literal(&self) -> bool {
-        let short = if self.is_sign(1, ".") { 3 } else { 1 };
+        let short = 2 * self.parts() - 1;
         let mut end = LONG_TYPES.iter().find(|name| self.is(name)).map_or(short, |name| name.split(' ').count());
         if self.is_sign(end, "(") && self.word(end + 1).kind == Kind::Number {
             let is_inside = |at: &usize| self.word(*at).kind == Kind::Number || self.is_sign(*at, ",");

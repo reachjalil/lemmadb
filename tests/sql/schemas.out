@@ -434,6 +434,46 @@ SELECT shop.pg_catalog.lower('A');
 ERROR:  0A000: cross-database references are not implemented: shop.pg_catalog.lower
 LINE 1: SELECT shop.pg_catalog.lower('A');
                ^
+SELECT a.shop.pg_catalog.lower('A');
+ERROR:  42601: improper qualified name (too many dotted names): a.shop.pg_catalog.lower
+LINE 1: SELECT a.shop.pg_catalog.lower('A');
+               ^
+SELECT postgres.pg_catalog.int4 '1';
+ int4 
+------
+    1
+(1 row)
+
+SELECT shop.pg_catalog.int4 '1';
+ERROR:  0A000: cross-database references are not implemented: shop.pg_catalog.int4
+SELECT 1::shop.pg_catalog.int4;
+ERROR:  0A000: cross-database references are not implemented: shop.pg_catalog.int4
+SELECT CAST(42 AS shop.public.t);
+ERROR:  0A000: cross-database references are not implemented: shop.public.t
+SELECT 1::shop.public.t[];
+ERROR:  0A000: cross-database references are not implemented: shop.public.t
+SELECT 1::a.shop.public.t;
+ERROR:  42601: improper qualified name (too many dotted names): a.shop.public.t
+SELECT 1::nosuch.t;
+ERROR:  3F000: schema "nosuch" does not exist
+LINE 1: SELECT 1::nosuch.t;
+                  ^
+SELECT nosuch.f(1);
+ERROR:  3F000: schema "nosuch" does not exist
+LINE 1: SELECT nosuch.f(1);
+               ^
+SELECT 1::information_schema.nosuch;
+ERROR:  42704: type "information_schema.nosuch" does not exist
+LINE 1: SELECT 1::information_schema.nosuch;
+                  ^
+SELECT 'a' COLLATE shop.pg_catalog."C";
+ERROR:  0A000: cross-database references are not implemented: shop.pg_catalog.C
+LINE 1: SELECT 'a' COLLATE shop.pg_catalog."C";
+                   ^
+CREATE TABLE c (a shop.public.t);
+ERROR:  0A000: cross-database references are not implemented: shop.public.t
+ALTER TABLE t ALTER COLUMN id TYPE shop.public.t;
+ERROR:  0A000: cross-database references are not implemented: shop.public.t
 INSERT INTO shop.public.t VALUES (1);
 ERROR:  0A000: cross-database references are not implemented: "shop.public.t"
 LINE 1: INSERT INTO shop.public.t VALUES (1);

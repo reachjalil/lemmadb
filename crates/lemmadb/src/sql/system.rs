@@ -1110,7 +1110,7 @@ fn written(expr: &Expr, kind: Type) -> String {
 }
 
 /// Whether PostgreSQL keeps a default for a column. It does for a `serial` one.
-fn is_filled(column: &ColumnDef) -> bool {
+pub(super) fn is_filled(column: &ColumnDef) -> bool {
     let is_other = |expr: &Expr| !is_only_null(expr, column.kind);
     column.generated.is_some()
         || column.identity == Some(Identity::Serial)

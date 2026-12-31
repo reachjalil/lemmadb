@@ -1451,9 +1451,10 @@ impl Work<'_> {
             "must be declared NOT NULL before identity can be added"
         } else if column.is_identity() {
             "is already an identity column"
-        } else if column.identity.is_some() || column.default.is_some() {
+        } else if super::system::is_filled(&column) {
             "already has a default value"
         } else {
+            column.default = None;
             column.identity = Some(identity);
             table.columns[at] = column;
             return Ok(());
