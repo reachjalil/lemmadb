@@ -377,8 +377,14 @@ impl Work<'_> {
         let mode = if matches!(action, NoAction | Restrict) { RowMode::KeyShare } else { RowMode::Update };
         let subset = columns(child, &key.delete_columns)?;
         let changed = if new.is_none() && !subset.is_empty() { &subset } else { &local };
-        let mut diagnostic = key.clone();
-        if key.parent.text != parent.name {
+        // PostgreSQL fires the root UPDATE trigger when the new key crosses a
+        // range boundary. A delete or an in-place update fires the leaf trigger.
+        let moved = parent.bound.as_ref().is_some_and(|(at, bounds)| {
+            bounds.parent.text == key.parent.text && new.is_some_and(|row| !bounds.accepts(&row[*at]))
+        });
+        let reported = if moved { &key.parent.text } else { &parent.name };
+        let mut constraint = key.name.text.clone();
+        if key.parent.text != *reported {
             let listing = self.kept().list(self.turn.view(), self.transaction.xid);
             let mut leaves = listing.partitions(&key.parent.text)?;
             leaves.sort_by_key(|p| p.bound.as_ref().map(|(_, b)| b.low));
@@ -386,11 +392,11 @@ impl Work<'_> {
                 .iter()
                 .position(|p| p.name == parent.name)
                 .ok_or_else(|| internal("missing referenced partition"))?;
-            diagnostic.name.text = format!("{}_{}", key.name.text, at + 1);
+            constraint = format!("{}_{}", key.name.text, at + 1);
         }
         let error = |work: &Self| {
             let shown = key_text(parent, &remote, old, work.context.style.get());
-            blocked(parent, child, &diagnostic, &shown, action == Restrict)
+            blocked(reported, child, &constraint, &shown, action == Restrict)
         };
         let root = self.with_children(child.clone(), true)?;
         let tables = if root.range.is_some() { root.children.as_slice() } else { std::slice::from_ref(&root) };
@@ -451,12 +457,11 @@ pub(super) fn truncate_error(parent: &str, name: &str) -> Error {
     Error::new("0A000", msg).detail(detail).hint(hint)
 }
 
-fn blocked(parent: &Table, child: &Table, key: &ForeignKey, shown: &str, restrict: bool) -> Error {
+fn blocked(parent: &str, child: &Table, name: &str, shown: &str, restrict: bool) -> Error {
     let (code, setting, still) = if restrict { ("23001", "RESTRICT setting of ", "") } else { ("23503", "", "still ") };
-    let name = &key.name.text;
     let msg = format!(
         "update or delete on table \"{}\" violates {setting}foreign key constraint \"{name}\" on table \"{}\"",
-        parent.name, child.name
+        parent, child.name
     );
     let detail = format!("Key {shown} is {still}referenced from table \"{}\".", child.name);
     child.local_error(Error::new(code, msg).detail(detail).constraint(&child.name, name))

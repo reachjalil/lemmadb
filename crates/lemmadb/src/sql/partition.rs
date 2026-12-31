@@ -5,7 +5,7 @@ use super::ast::{Bounds, CreateTable, Name};
 use super::catalog::{Index, Table, misfit};
 use super::define::no_relation;
 use super::define::{Draft, free_name, joined};
-use super::run::{Row, Work, clipped};
+use super::run::{Work, clipped};
 use crate::{Answer, Error, Type, Value};
 use std::sync::Arc;
 
@@ -58,13 +58,22 @@ impl Table {
             return Err(Error::unsupported("noninteger partition keys"));
         }
         if create.keys.iter().any(|key| key.exclusion)
-            || !create.checks.is_empty()
-            || create
-                .columns
-                .iter()
-                .any(|c| c.identity.is_some() || c.generated.is_some() || c.domain.is_some() || c.default.is_some())
+            || create.columns.iter().any(|c| c.identity.is_some() || c.generated.is_some() || c.domain.is_some())
         {
-            return Err(Error::unsupported("constraints, defaults or computed columns on partitioned tables"));
+            return Err(Error::unsupported(
+                "exclusions, identities, domains or computed columns on partitioned tables",
+            ));
+        }
+        // Sequence defaults need a separate restore step after all tables exist.
+        for expr in self.columns.iter_mut().filter_map(|c| c.default.as_mut()) {
+            let mut counts = false;
+            expr.each(&mut |part| {
+                counts |=
+                    matches!(&part.node, super::ast::Node::Call(call) if super::parse::asks_sequence(&call.name.text))
+            });
+            if counts {
+                return Err(Error::unsupported("sequence defaults on partitioned tables"));
+            }
         }
         self.range = Some(at);
         Ok(())
@@ -77,7 +86,7 @@ impl Table {
         Ok(())
     }
 
-    pub(super) fn route(self: &Arc<Self>, row: &Row, work: &Work) -> Result<&Arc<Self>, Error> {
+    pub(super) fn route(self: &Arc<Self>, row: &[Value], work: &Work) -> Result<&Arc<Self>, Error> {
         if let Some(at) = self.range {
             return self
                 .children
@@ -169,6 +178,7 @@ impl Work<'_> {
         for child in &children {
             if child.bound.as_ref().map(|pair| pair.0) != Some(at)
                 || child.columns != table.columns
+                || child.checks != table.checks
                 || child.foreign != table.foreign
                 || child.range.is_some()
             {
@@ -216,6 +226,7 @@ impl Work<'_> {
         let mut table = Table {
             name: name.text.clone(),
             columns: parent.columns.clone(),
+            checks: parent.checks.clone(),
             foreign: parent.foreign.clone(),
             bound: Some((at, bounds.clone())),
             ..Table::default()
@@ -273,7 +284,7 @@ impl Work<'_> {
             || child.sequence.is_some()
             || child.indexes.iter().any(|i| i.is_key && !parent.indexes.iter().any(|p| i.matches_parent(p)))
             || !child.triggers.is_empty()
-            || !child.checks.is_empty()
+            || child.checks != parent.checks
             || !child.foreign.is_empty()
         {
             return Err(Error::unsupported("attaching a table with a different definition"));

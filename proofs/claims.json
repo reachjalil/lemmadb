@@ -1107,9 +1107,9 @@
       "area": "sql",
       "label": "tested",
       "says": "Range partitions maintain child indexes and foreign keys. Temporary foreign keys and commit actions belong to one session.",
-      "means": "Direct column indexes on single integer ranges, parent key checks, attachment, rollback, duplicate rows, upserts and restart. Foreign keys cover row moves, attached rows, deferred checks and cascades. Two logins can use the same temporary table and index names independently.",
+      "means": "Direct column indexes on single integer ranges, parent key checks, attachment, rollback, duplicate rows, upserts and restart. Partitions inherit checks and non-sequence defaults. Foreign keys cover row moves, attached rows, deferred checks and cascades. Two logins can use the same temporary table and index names independently.",
       "theorems": [],
-      "tests": ["tests/sql/partition_indexes.sql", "tests/sql/partition_fk.sql", "tests/sql/partition_fk_more.sql", "tests/sql/partition_fk_actions.sql", "tests/sql/temporary_keys.sql", "tests/sql/temp_fk.sql", "tests/sql/temp_fk_actions.sql", "tests/sql/temp_fk_alter.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
+      "tests": ["tests/sql/partition_indexes.sql", "tests/sql/partition_fk.sql", "tests/sql/partition_fk_more.sql", "tests/sql/partition_fk_actions.sql", "tests/sql/partition_fk_defaults.sql", "tests/sql/partition_checks.sql", "tests/sql/temporary_keys.sql", "tests/sql/temp_fk.sql", "tests/sql/temp_fk_actions.sql", "tests/sql/temp_fk_alter.sql", "tests/session_recovery.py", "tests/dump.py", "sql-scripts"]
     },
     {
       "id": "sql-schemas",

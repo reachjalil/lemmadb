@@ -1,0 +1,63 @@
+CREATE TABLE branches (id int PRIMARY KEY) PARTITION BY RANGE(id);
+CREATE TABLE small PARTITION OF branches FOR VALUES FROM (0) TO (10);
+CREATE TABLE large PARTITION OF branches FOR VALUES FROM (10) TO (20);
+INSERT INTO branches VALUES(0),(2),(13);
+CREATE TABLE stock(id int PRIMARY KEY,b int REFERENCES branches ON UPDATE RESTRICT) PARTITION BY RANGE(id);
+CREATE TABLE shelf PARTITION OF stock FOR VALUES FROM (0) TO (20);
+INSERT INTO stock VALUES(1,13);
+UPDATE branches SET id=3 WHERE id=13;
+ERROR:  23001: update or delete on table "branches" violates RESTRICT setting of foreign key constraint "stock_b_fkey" on table "stock"
+DETAIL:  Key (id)=(13) is referenced from table "stock".
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_b_fkey
+UPDATE branches SET id=14 WHERE id=13;
+ERROR:  23001: update or delete on table "large" violates RESTRICT setting of foreign key constraint "stock_b_fkey_2" on table "stock"
+DETAIL:  Key (id)=(13) is referenced from table "stock".
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_b_fkey_2
+DELETE FROM branches WHERE id=13;
+ERROR:  23503: update or delete on table "large" violates foreign key constraint "stock_b_fkey_2" on table "stock"
+DETAIL:  Key (id)=(13) is still referenced from table "stock".
+SCHEMA NAME:  public
+TABLE NAME:  stock
+CONSTRAINT NAME:  stock_b_fkey_2
+DROP TABLE stock;
+CREATE TABLE cargo(id int PRIMARY KEY, b int DEFAULT 0 REFERENCES branches ON UPDATE SET DEFAULT ON DELETE SET DEFAULT, note text DEFAULT 'new') PARTITION BY RANGE(id);
+CREATE TABLE cargo_low PARTITION OF cargo FOR VALUES FROM (0) TO (10);
+CREATE TABLE cargo_high PARTITION OF cargo FOR VALUES FROM (10) TO (20);
+INSERT INTO cargo(id,b) VALUES(1,13),(12,2);
+INSERT INTO cargo_low(id) VALUES(4);
+UPDATE branches SET id=3 WHERE id=13;
+SELECT * FROM cargo ORDER BY id;
+ id | b | note 
+----+---+------
+  1 | 0 | new
+  4 | 0 | new
+ 12 | 2 | new
+(3 rows)
+
+DELETE FROM branches WHERE id=2;
+SELECT * FROM cargo ORDER BY id;
+ id | b | note 
+----+---+------
+  1 | 0 | new
+  4 | 0 | new
+ 12 | 0 | new
+(3 rows)
+
+DELETE FROM branches WHERE id=0;
+ERROR:  23503: update or delete on table "small" violates foreign key constraint "cargo_b_fkey_1" on table "cargo"
+DETAIL:  Key (id)=(0) is still referenced from table "cargo".
+SCHEMA NAME:  public
+TABLE NAME:  cargo
+CONSTRAINT NAME:  cargo_b_fkey_1
+SELECT * FROM branches ORDER BY id;
+ id 
+----
+  0
+  3
+(2 rows)
+
+DROP TABLE cargo,branches;

@@ -155,8 +155,10 @@ tables you attach later. A foreign key can also reference the parent. If a
 cascading update changes the partition key, LemmaDB moves the row to the
 matching partition. If no partition accepts it, the statement fails.
 
-Triggers, check constraints, defaults, generated columns, row locks on the
-parent and nested partitions are unsupported.
+New partitions inherit `CHECK` constraints and column defaults. A table you
+attach must already have the same checks and defaults. Triggers, defaults
+that call sequences, generated columns, row locks on the parent and nested
+partitions are unsupported.
 
 ### Temporary tables
 

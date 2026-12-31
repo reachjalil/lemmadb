@@ -429,6 +429,7 @@ impl Rules {
     /// Checks a row before it goes into the table.
     fn check(&self, row: &[Value], work: &Work) -> Result<(), Error> {
         let table = &self.table;
+        let relation = || table.route(row, work).map(|t| &t.name);
         for (at, rule) in &self.domains {
             rule.check(&row[*at], work)?;
         }
@@ -457,17 +458,19 @@ impl Rules {
         };
         for (column, value) in table.columns.iter().zip(row) {
             if column.not_null && is_null(value) {
-                let what = format!("null value in column \"{}\" of relation \"{}\"", column.name.text, table.name);
+                let relation = relation()?;
+                let what = format!("null value in column \"{}\" of relation \"{}\"", column.name.text, relation);
                 let error = refuse("23502", format!("{what} violates not-null constraint"));
-                return Err(error.column(&table.name, &column.name.text));
+                return Err(error.column(relation, &column.name.text));
             }
         }
         for (check, exp) in table.checks.iter().zip(&self.checks) {
             // NULL is fine, and only a plain no isn't.
             if let Value::Flag(false) = exp.eval(row, work)? {
-                let what = format!("new row for relation \"{}\"", table.name);
+                let relation = relation()?;
+                let what = format!("new row for relation \"{relation}\"");
                 let error = refuse("23514", format!("{what} violates check constraint \"{}\"", check.name.text));
-                return Err(error.constraint(&table.name, &check.name.text));
+                return Err(error.constraint(relation, &check.name.text));
             }
         }
         Ok(())

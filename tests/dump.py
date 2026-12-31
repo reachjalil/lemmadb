@@ -123,7 +123,8 @@ def stored_expressions(program, args):
     psql = postgres_program("psql", args.bin)
     with LemmaDB(program) as source, LemmaDB(program) as copy, Postgres(args.bin) as pg:
         load(psql, source, """
-            CREATE TABLE ranges (id int PRIMARY KEY, label text) PARTITION BY RANGE(id);
+            CREATE TABLE ranges (id int PRIMARY KEY, label text DEFAULT 'four', CONSTRAINT positive CHECK (id>0))
+              PARTITION BY RANGE(id);
             CREATE TABLE first_range PARTITION OF ranges FOR VALUES FROM (1) TO (8);
             CREATE INDEX by_label ON ranges(label);
             CREATE INDEX local_id ON first_range(id);
@@ -182,6 +183,8 @@ def stored_expressions(program, args):
                 INSERT INTO ranges VALUES(3,'skip') ON CONFLICT(id) DO NOTHING;
                 UPDATE ranges SET id=4 WHERE id=3;
                 SELECT n FROM low_links;
+                INSERT INTO ranges(id) VALUES(5);
+                SELECT label FROM ranges WHERE id=5;
                 SELECT doubled FROM multiples;
                 SELECT doubled FROM summary;
                 BEGIN;
@@ -210,7 +213,7 @@ def stored_expressions(program, args):
             """
             said, ok = run(psql, target, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", sql=query)
             assert ok and said.strip().splitlines() == [
-                "3", "first_range_label_idx", "first_range_pkey", "local_id", "4",
+                "3", "first_range_label_idx", "first_range_pkey", "local_id", "4", "four",
                 "12", "12", "t", "editors|f|f", "1|sent", "f|1", "sent|2", "t|t", "report_reader|1.00", "f|t", "f", "f", "t", "2|4|done", "4|8|done"
             ], said
 

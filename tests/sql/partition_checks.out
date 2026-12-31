@@ -1,0 +1,39 @@
+CREATE TABLE shipments(id int PRIMARY KEY, amount int DEFAULT 1, CONSTRAINT positive CHECK(amount > 0)) PARTITION BY RANGE(id);
+CREATE TABLE recent PARTITION OF shipments FOR VALUES FROM (0) TO (10);
+INSERT INTO shipments(id) VALUES (2);
+INSERT INTO shipments VALUES(3,0);
+ERROR:  23514: new row for relation "recent" violates check constraint "positive"
+DETAIL:  Failing row contains (3, 0).
+SCHEMA NAME:  public
+TABLE NAME:  recent
+CONSTRAINT NAME:  positive
+INSERT INTO recent VALUES(6,0);
+ERROR:  23514: new row for relation "recent" violates check constraint "positive"
+DETAIL:  Failing row contains (6, 0).
+SCHEMA NAME:  public
+TABLE NAME:  recent
+CONSTRAINT NAME:  positive
+UPDATE shipments SET amount=-1 WHERE id=2;
+ERROR:  23514: new row for relation "recent" violates check constraint "positive"
+DETAIL:  Failing row contains (2, -1).
+SCHEMA NAME:  public
+TABLE NAME:  recent
+CONSTRAINT NAME:  positive
+SELECT * FROM shipments ORDER BY id;
+ id | amount 
+----+--------
+  2 |      1
+(1 row)
+
+CREATE TABLE archived(id int PRIMARY KEY, amount int DEFAULT 1, CONSTRAINT positive CHECK(amount > 0));
+INSERT INTO archived(id) VALUES(12);
+ALTER TABLE shipments ATTACH PARTITION archived FOR VALUES FROM (10) TO (20);
+UPDATE shipments SET id=15 WHERE id=2;
+SELECT * FROM shipments ORDER BY id;
+ id | amount 
+----+--------
+ 12 |      1
+ 15 |      1
+(2 rows)
+
+DROP TABLE shipments;

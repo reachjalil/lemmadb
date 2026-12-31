@@ -7,7 +7,8 @@ of those before it, from 0.1.0 on.
 ## Unreleased
 
 - A foreign key can reference a range-partitioned table or apply to its
-  partitions. Cascading updates can move rows between ranges. After using
+  partitions. Cascading updates can move rows between ranges. Partitions
+  inherit checks and defaults that do not call sequences. After using
   these keys, open the database with a version that understands them.
 - Temporary tables can reference each other in one session. Deferred checks
   run at commit, and a rollback restores the rows and constraints together.
