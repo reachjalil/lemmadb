@@ -45,7 +45,7 @@ fn salted(password: &[u8], salt: &[u8; 16]) -> Key {
     result
 }
 
-struct Keys {
+pub(super) struct Keys {
     salt: [u8; 16],
     stored: Key,
     server: Key,
@@ -56,6 +56,42 @@ impl Keys {
         let key = salted(password, &salt);
         Self { salt, stored: hash(&hmac(&key, b"Client Key")), server: hmac(&key, b"Server Key") }
     }
+}
+
+impl Keys {
+    fn display(&self) -> String {
+        format!("SCRAM-SHA-256${ITERATIONS}:{}${}:{}", base64(&self.salt), base64(&self.stored), base64(&self.server))
+    }
+
+    pub(super) fn read(s: &str) -> Option<Self> {
+        let (salt, keys) = s.strip_prefix("SCRAM-SHA-256$4096:")?.split_once('$')?;
+        let (stored, server) = keys.split_once(':')?;
+        let value = Self {
+            salt: from_base64(salt).ok()?.try_into().ok()?,
+            stored: from_base64(stored).ok()?.try_into().ok()?,
+            server: from_base64(server).ok()?.try_into().ok()?,
+        };
+        (value.display() == s).then_some(value)
+    }
+}
+
+pub(crate) fn valid(s: &str) -> bool {
+    s.is_empty() || Keys::read(s).is_some()
+}
+
+pub(crate) fn encode(value: &str) -> Result<String, crate::Error> {
+    if value.starts_with("SCRAM-SHA-256$") {
+        return Keys::read(value)
+            .map(|v| v.display())
+            .ok_or_else(|| crate::Error::unsupported("this SCRAM verifier format"));
+    }
+    if value.len() == 35 && value.starts_with("md5") && value[3..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(crate::Error::unsupported("MD5 password verifiers"));
+    }
+    if !value.bytes().all(|b| (32..=126).contains(&b)) {
+        return Err(crate::Error::unsupported("passwords outside printable ASCII"));
+    }
+    Ok(Keys::new(value.as_bytes(), random()?).display())
 }
 
 /// A verifier for each user and a secret for making salts for unknown names.
@@ -96,10 +132,15 @@ impl Passwords {
         self
     }
 
-    pub(super) fn begin<'a>(&'a self, user: &str, first: &[u8]) -> io::Result<Option<Exchange<'a>>> {
+    pub(super) fn begin<'a>(
+        &'a self,
+        user: &str,
+        first: &[u8],
+        sql: Option<Option<&'a Keys>>,
+    ) -> io::Result<Option<Exchange<'a>>> {
         // Repeat the salt for an unknown name just as we do for a known one.
         let other = hmac(&self.secret, user.as_bytes());
-        let keys = self.users.get(user);
+        let keys = sql.unwrap_or_else(|| self.users.get(user));
         let salt = keys.map_or(&other[..16], |k| k.salt.as_slice());
         let nonce = base64(&random::<18>()?);
         Ok(Exchange::start(first, keys, salt, &nonce))

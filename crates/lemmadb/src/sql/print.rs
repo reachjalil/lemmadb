@@ -110,10 +110,16 @@ impl Display for Statement {
             Statement::Savepoint(name) => write!(out, "SAVEPOINT {name}"),
             Statement::RollbackTo(name) => write!(out, "ROLLBACK TO SAVEPOINT {name}"),
             Statement::Release(name) => write!(out, "RELEASE SAVEPOINT {name}"),
-            Statement::CreateRole(name, inherit, login) => {
-                write!(out, "CREATE ROLE {name} {}LOGIN{}", when(!login, "NO"), when(!inherit, " NOINHERIT"))
+            Statement::CreateRole(name, inherit, login, password) => {
+                write!(
+                    out,
+                    "CREATE ROLE {name} {}LOGIN{}{}",
+                    when(!login, "NO"),
+                    when(!inherit, " NOINHERIT"),
+                    when(password.is_some(), " PASSWORD NULL")
+                )
             }
-            Statement::AlterRole(name, inherit, login) => {
+            Statement::AlterRole(name, inherit, login, password) => {
                 write!(out, "ALTER ROLE {name}")?;
                 if let Some(inherit) = inherit {
                     write!(out, " {}INHERIT", when(!inherit, "NO"))?;
@@ -121,7 +127,7 @@ impl Display for Statement {
                 if let Some(login) = login {
                     write!(out, " {}LOGIN", when(!login, "NO"))?;
                 }
-                Ok(())
+                out.write_str(when(password.is_some(), " PASSWORD NULL"))
             }
             Statement::DropRoles(names, skip) => write!(out, "DROP ROLE {}{}", when(*skip, "IF EXISTS "), list(names)),
             Statement::TableGrant(tables, roles, rights, sequence, action) => {

@@ -1367,8 +1367,12 @@ impl<'a> Work<'a> {
                 let rows = lines.into_iter().map(|line| vec![Value::Text(line.into())]).collect();
                 Ok(self.answer("EXPLAIN".to_string(), Some(columns.clone()), rows))
             }
-            Ready::Other(Statement::CreateRole(name, inherit, login)) => self.create_role(name, *inherit, *login),
-            Ready::Other(Statement::AlterRole(name, inherit, login)) => self.alter_role(name, *inherit, *login),
+            Ready::Other(Statement::CreateRole(name, inherit, login, password)) => {
+                self.create_role(name, *inherit, *login, password.as_ref())
+            }
+            Ready::Other(Statement::AlterRole(name, inherit, login, password)) => {
+                self.alter_role(name, *inherit, *login, password.as_ref())
+            }
             Ready::Other(Statement::DropRoles(names, skip)) => self.drop_roles(names, *skip),
             Ready::Other(Statement::TableGrant(tables, roles, rights, sequence, grant)) => {
                 self.grant_tables(tables, roles, rights, *sequence, *grant)

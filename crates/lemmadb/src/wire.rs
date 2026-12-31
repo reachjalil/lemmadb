@@ -8,7 +8,7 @@
 //! SCRAM checks passwords when configured. Connections have no encryption, so use a loopback address.
 
 mod copy;
-mod scram;
+pub(crate) mod scram;
 pub use scram::Passwords;
 
 use crate::sql::types::{Style, check_text};
@@ -290,13 +290,23 @@ impl Client {
         if place.is_full {
             return Err(Error::new("53300", "sorry, too many clients already").into());
         }
-        // Connecting can open a database or tell a stranger the names of the others.
+        let strict = place.passwords.as_ref().is_some_and(|p| p.require_roles);
+        // A database verifier has priority over the file. Defer errors until authentication
+        // and never create a database just to look up a role.
+        let early = strict && hello.user != "postgres";
+        let pending = early.then(|| hello.open(connect, &self.input.get_ref().stream, place.number as i32, true));
+        let verifier =
+            pending.as_ref().and_then(|result| result.as_ref().ok()).map(Connection::verifier).transpose()?.flatten();
         if let Some(passwords) = &place.passwords {
-            self.authenticate(&hello.user, passwords)?;
+            self.authenticate(&hello.user, passwords, verifier.as_deref())?;
         }
-        let mut sql = hello.connect(connect, &self.input.get_ref().stream, place.number as i32)?;
+        let mut sql = match pending {
+            Some(result) => result?,
+            None => hello.open(connect, &self.input.get_ref().stream, place.number as i32, false)?,
+        };
+        hello.configure(&mut sql)?;
         self.authenticated(&hello);
-        sql.check_login(place.passwords.as_ref().is_some_and(|p| p.require_roles))?;
+        sql.check_login(strict, verifier.as_deref())?;
         let listed = Listed::new(&place.tokens, place.number, sql.cancel_token());
         self.wait_for(None)?;
         self.welcome(sql.settings(), listed.key);
@@ -322,10 +332,12 @@ impl Client {
         self.bytes(length - 4)
     }
 
-    fn authenticate(&mut self, user: &str, passwords: &Passwords) -> Result<(), Stop> {
+    fn authenticate(&mut self, user: &str, passwords: &Passwords, verifier: Option<&str>) -> Result<(), Stop> {
         let failed = || Error::new("28P01", format!("password authentication failed for user \"{user}\""));
         self.sasl(10, b"SCRAM-SHA-256\0\0")?;
-        let exchange = passwords.begin(user, &self.password()?)?.ok_or_else(failed)?;
+        let stored = verifier.map(scram::Keys::read);
+        let exchange =
+            passwords.begin(user, &self.password()?, stored.as_ref().map(Option::as_ref))?.ok_or_else(failed)?;
         self.sasl(11, exchange.challenge.as_bytes())?;
         let signature = exchange.finish(&self.password()?).ok_or_else(failed)?;
         self.sasl(12, signature.as_bytes())?;
@@ -451,9 +463,18 @@ impl Hello {
     }
 
     /// A session with the settings that the client asks for.
-    fn connect(&self, connect: &Connect, socket: &Arc<TcpStream>, pid: i32) -> Result<Connection, Error> {
+    fn open(
+        &self,
+        connect: &Connect,
+        socket: &Arc<TcpStream>,
+        pid: i32,
+        lookup_only: bool,
+    ) -> Result<Connection, Error> {
         let last = |wanted| self.settings.iter().rfind(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
-        let mut sql = connect(Login { pid, ..Login::new(&self.user, last("database")) }, socket)?;
+        connect(Login { pid, lookup_only, ..Login::new(&self.user, last("database")) }, socket)
+    }
+    fn configure(&self, sql: &mut Connection) -> Result<(), Error> {
+        let last = |wanted| self.settings.iter().rfind(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
         // As in PostgreSQL these come first, so a setting with a place of its own goes before them.
         for (name, value) in switches(last("options").unwrap_or_default())? {
             sql.configure(&name, &value)?;
@@ -465,7 +486,7 @@ impl Hello {
                 _ => sql.configure(name, value)?,
             }
         }
-        Ok(sql)
+        Ok(())
     }
 }
 

@@ -106,6 +106,10 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
             super::roles::definition(row)?;
             continue;
         }
+        if text_at(row, 0) == "role-password" {
+            super::roles::check_password(db, xid, row)?;
+            continue;
+        }
         if text_at(row, 0) == "membership" {
             let link = super::roles::membership(row)?;
             if [&link.group, &link.member].iter().any(|name| super::roles::find(db, xid, name).is_none()) {
@@ -162,6 +166,7 @@ fn check_rows(db: &Db, xid: u64, shapes: &[Shape]) -> Result<bool, Error> {
                         | "login-role"
                         | "login-noinherit"
                         | "membership"
+                        | "role-password"
                 )
             })
             .count(),

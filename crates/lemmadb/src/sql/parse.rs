@@ -659,7 +659,7 @@ impl Parser<'_> {
         if self.eat("create role") || self.eat("create user") || self.eat("alter role") || self.eat("alter user") {
             let name = self.name()?;
             self.eat("with");
-            let (mut inherit, mut login) = (None, None);
+            let (mut inherit, mut login, mut password) = (None, None, None);
             while !self.at_end() && !self.is(";") {
                 let at = self.at();
                 let old = if self.eat("inherit") {
@@ -670,6 +670,9 @@ impl Parser<'_> {
                     login.replace(true)
                 } else if self.eat("nologin") {
                     login.replace(false)
+                } else if self.eat("encrypted password") || self.eat("password") {
+                    let plain = if self.eat("null") { None } else { Some(self.string_literal()?) };
+                    password.replace(Password(plain)).map(|_| true)
                 } else {
                     return self.refuse("these role options");
                 };
@@ -678,12 +681,12 @@ impl Parser<'_> {
                 }
             }
             if alter {
-                if inherit.is_none() && login.is_none() {
+                if inherit.is_none() && login.is_none() && password.is_none() {
                     return Err(self.unexpected());
                 }
-                return Ok(Statement::AlterRole(name, inherit, login));
+                return Ok(Statement::AlterRole(name, inherit, login, password));
             }
-            return Ok(Statement::CreateRole(name, inherit.unwrap_or(true), login.unwrap_or(user)));
+            return Ok(Statement::CreateRole(name, inherit.unwrap_or(true), login.unwrap_or(user), password));
         }
         if self.eat("drop role") || self.eat("drop user") {
             let skip = self.eat("if exists");

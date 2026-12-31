@@ -1,4 +1,5 @@
 //! Database-local roles and relation privileges. Server authentication stays with the login.
+use super::ast::Password;
 use super::ast::{
     COLUMN_RIGHTS, GrantAction, MembershipOptions, Name, Privilege, SEQUENCE_RIGHTS, Statement, TABLE_RIGHTS,
 };
@@ -11,6 +12,53 @@ use std::sync::Arc;
 
 fn key(role: &str) -> String {
     format!("{:64}{role}", "role:")
+}
+
+fn password_key(role: &str) -> String {
+    format!("{:64}{role}", "password:")
+}
+
+pub fn verifier(db: &Db, xid: u64, role: &str) -> Result<Option<String>, Error> {
+    let Some((_, row)) = row_named(db, xid, &password_key(role)) else { return Ok(None) };
+    check_password(db, xid, &row)?;
+    Ok(Some(text_at(&row, 4).to_owned()))
+}
+
+pub fn check_password(db: &Db, xid: u64, row: &Row) -> Result<(), Error> {
+    let name = text_at(row, 1);
+    let role = name.get(64..).ok_or_else(|| misfit("invalid password record"))?;
+    if text_at(row, 0) != "role-password"
+        || name != password_key(role)
+        || text_at(row, 2) != name
+        || find(db, xid, role).is_none()
+        || !crate::wire::scram::valid(text_at(row, 4))
+    {
+        return Err(misfit("invalid password record"));
+    }
+    Ok(())
+}
+
+impl Work<'_> {
+    fn clear_password(&mut self, role: &str) -> Result<(), Error> {
+        if let Some((id, _)) = row_named(self.turn.view(), self.transaction.xid, &password_key(role)) {
+            self.drop_entry(id)?;
+        }
+        Ok(())
+    }
+
+    fn set_password(&mut self, role: &Name, password: &Password) -> Result<(), Error> {
+        let key = password_key(&role.text);
+        let verifier = match password.0.as_deref() {
+            None => None,
+            Some("") => {
+                self.notices.push(Error::new("00000", "empty string is not a valid password, clearing password"));
+                None
+            }
+            Some(value) => Some(crate::wire::scram::encode(value)?),
+        };
+        self.clear_password(&role.text)?;
+        self.add_entry(entry("role-password", &key, &key, 0, verifier))
+    }
 }
 
 fn role_tag(inherit: bool, login: bool) -> &'static str {
@@ -33,11 +81,11 @@ pub fn find(db: &Db, xid: u64, role: &str) -> Option<u64> {
 }
 
 pub fn definition(row: &[Value]) -> Result<(Name, bool, bool), Error> {
-    if let Some(Statement::CreateRole(name, inherit, login)) = statement(row)?
+    if let Some(Statement::CreateRole(name, inherit, login, None)) = statement(row)?
         && text_at(row, 0) == role_tag(inherit, login)
         && text_at(row, 1) == key(&name.text)
         && text_at(row, 2) == text_at(row, 1)
-        && Statement::CreateRole(name.clone(), inherit, login).to_string() == text_at(row, 4)
+        && Statement::CreateRole(name.clone(), inherit, login, None).to_string() == text_at(row, 4)
     {
         return Ok((name, inherit, login));
     }
@@ -196,7 +244,13 @@ pub fn denied(table: &str) -> Error {
 }
 
 impl Work<'_> {
-    pub fn create_role(&mut self, name: &Name, inherit: bool, login: bool) -> Result<Answer, Error> {
+    pub fn create_role(
+        &mut self,
+        name: &Name,
+        inherit: bool,
+        login: bool,
+        password: Option<&Password>,
+    ) -> Result<Answer, Error> {
         self.guard_objects()?;
         let role = &name.text;
         if role.starts_with("pg_") || matches!(role.as_str(), "public" | "none") {
@@ -209,22 +263,34 @@ impl Work<'_> {
             return Err(Error::new("42710", format!("role \"{role}\" already exists")));
         }
         self.put_role(name, inherit, login)?;
+        if let Some(password) = password {
+            self.set_password(name, password)?;
+        }
         self.tagged("CREATE ROLE")
     }
 
-    pub fn alter_role(&mut self, name: &Name, inherit: Option<bool>, login: Option<bool>) -> Result<Answer, Error> {
+    pub fn alter_role(
+        &mut self,
+        name: &Name,
+        inherit: Option<bool>,
+        login: Option<bool>,
+        password: Option<&Password>,
+    ) -> Result<Answer, Error> {
         self.guard_objects()?;
         let (id, row) = row_named(self.turn.view(), self.transaction.xid, &key(&name.text))
             .ok_or_else(|| Error::new("42704", format!("role \"{}\" does not exist", name.text)))?;
         let (_, was, allowed) = definition(&row)?;
         self.drop_entry(id)?;
         self.put_role(name, inherit.unwrap_or(was), login.unwrap_or(allowed))?;
+        if let Some(password) = password {
+            self.set_password(name, password)?;
+        }
         self.tagged("ALTER ROLE")
     }
 
     fn put_role(&mut self, name: &Name, inherit: bool, login: bool) -> Result<(), Error> {
         let key = key(&name.text);
-        let sql = Statement::CreateRole(name.clone(), inherit, login).to_string();
+        let sql = Statement::CreateRole(name.clone(), inherit, login, None).to_string();
         self.add_entry(entry(role_tag(inherit, login), &key, &key, 0, Some(sql)))
     }
 
@@ -267,6 +333,7 @@ impl Work<'_> {
                     return Err(Error::new("2BP01", msg).detail(format!("privileges for {object}")));
                 }
             }
+            self.clear_password(role)?;
             self.drop_entry(id)?;
         }
         self.tagged("DROP ROLE")

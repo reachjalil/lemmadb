@@ -178,6 +178,7 @@ fn copy(old: &Db, xid: u64, kept: &mut Kept) -> Result<(Vec<u8>, usize, Vec<Copi
                 | "login-role"
                 | "login-noinherit"
                 | "membership"
+                | "role-password"
         )
     }) {
         copy.put(SCHEMA, lemmadb_core::lemma_row::copy_row(row))?;

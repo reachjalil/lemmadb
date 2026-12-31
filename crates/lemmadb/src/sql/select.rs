@@ -1284,6 +1284,12 @@ impl Work<'_> {
             }
             return Ok(rows);
         }
+        if table.number == super::catalog::SCHEMA {
+            // Hide verifier rows before any expression or predicate can inspect a value.
+            let rows = self.turn.view().scan(self.transaction.xid, table.number).unwrap_or_default();
+            let visible = rows.into_iter().filter(|(_, row)| super::catalog::text_at(row, 0) != "role-password");
+            return self.kept_rows(visible, |(_, row)| row, &exps, most);
+        }
         if table.temporary() {
             self.step(|| scan_lines(label, &[], (Vec::new(), conditions.to_vec())));
             return self.kept_rows(self.known.temporary.rows(&table.name), |(_, row)| row, &exps, most);
@@ -2409,7 +2415,11 @@ impl Work<'_> {
     /// The only table of a query, and all of its conditions in the engine's words, if it has them
     fn question<'t>(&self, query: &'t Query, more: Option<Pred>) -> Option<(&'t Table, Pred)> {
         let [Input { from: Reads::Table(table), .. }] = &query.inputs[..] else { return None };
-        if table.temporary() || table.range.is_some() || !query.asked.borrow().is_empty() {
+        if table.number == super::catalog::SCHEMA
+            || table.temporary()
+            || table.range.is_some()
+            || !query.asked.borrow().is_empty()
+        {
             return None;
         }
         let mut all = query.conditions.iter().map(|it| pred(&it.exp, self)).collect::<Option<Vec<_>>>()?;

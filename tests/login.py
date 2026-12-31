@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import secrets
 from pathlib import Path
 import socket
 import subprocess
@@ -90,6 +91,16 @@ def login_roles(program, psql_path, folder):
             assert reply.returncode == 0, (user, sql, reply.stderr)
         return reply.stdout.strip()
 
+    first, changed = secrets.token_hex(16), secrets.token_hex(16)
+
+    def checked(user, password, sql="SELECT current_user", *, denied=False):
+        reply = psql(psql_path, port, password, user, "postgres", sql)
+        if denied:
+            assert reply.returncode and "password authentication failed" in reply.stderr
+        else:
+            assert reply.returncode == 0
+        return reply.stdout.strip()
+
     for restart in (False, True):
         server = start(program, folder / "restricted", passwords, port, strict=True)
         try:
@@ -104,8 +115,26 @@ def login_roles(program, psql_path, folder):
                     "CREATE TABLE posts(id serial PRIMARY KEY, title text, note text); "
                     "GRANT SELECT(title) ON posts TO readers; GRANT readers TO writer; "
                     "GRANT INSERT(title) ON posts TO writer; GRANT USAGE ON SEQUENCE posts_id_seq TO writer")
+                checked("postgres", GOOD, f"CREATE USER local_writer PASSWORD '{first}'")
+                assert checked("local_writer", first) == "local_writer"
+                checked("local_writer", first, f"BEGIN; ALTER USER local_writer PASSWORD '{changed}'; ROLLBACK")
+                assert checked("local_writer", first) == "local_writer"
+                checked("local_writer", first, f"ALTER USER local_writer PASSWORD '{changed}'")
+                checked("local_writer", first, denied=True)
                 ask("postgres", "VACUUM")
                 ask("postgres", "CREATE DATABASE separate_db")
+            assert checked("local_writer", changed) == "local_writer"
+            if restart:
+                ask("postgres", "ALTER ROLE local_writer PASSWORD NULL")
+                checked("local_writer", changed, denied=True)
+                ask("postgres", "DROP ROLE local_writer")
+                checked("local_writer", changed, denied=True)
+                checked("postgres", GOOD, f"CREATE USER unknown WITH ENCRYPTED PASSWORD '{first}'")
+                checked("unknown", GOOD, denied=True)
+                assert checked("unknown", first) == "unknown"
+                ask("postgres", "ALTER ROLE unknown PASSWORD NULL")
+                checked("unknown", GOOD, denied=True)
+                ask("postgres", "DROP USER unknown")
             ask("readers", error="not permitted to log in")
             ask("unknown", error='role "unknown" does not exist')
             ask("writer", database="separate_db", error='role "writer" does not exist')
@@ -130,6 +159,12 @@ def login_roles(program, psql_path, folder):
         finally:
             server.kill()
             server.wait()
+        log = (folder / "restricted" / "log").read_bytes()
+        assert first.encode() not in log and changed.encode() not in log
+        if not restart:
+            dumped = subprocess.check_output([program, "dump", folder / "restricted"])
+            assert b"ALTER ROLE local_writer PASSWORD NULL" in dumped
+            assert b"SCRAM-SHA-256" not in dumped and changed.encode() not in dumped
     print("login restrictions survived resets, a server restart, revocation and a dropped role")
 
 

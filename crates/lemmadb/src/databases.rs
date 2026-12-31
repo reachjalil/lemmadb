@@ -148,7 +148,7 @@ impl Databases {
     }
 
     fn connect(self: &Arc<Self>, mut login: Login, socket: &Arc<TcpStream>) -> Result<Connection, Error> {
-        let (seat, folder) = self.seat(&login.database)?;
+        let (seat, folder) = self.seat(&login.database, login.lookup_only)?;
         let mut home = seat.home.lock().unwrap_or_else(PoisonError::into_inner);
         // If somebody has dropped it since, opening it would make an empty one.
         seat.check()?;
@@ -164,7 +164,7 @@ impl Databases {
     }
 
     /// Finds the database with this name, and counts the session there before it is open.
-    fn seat(self: &Arc<Self>, name: &str) -> Result<(Arc<Seat>, PathBuf), Error> {
+    fn seat(self: &Arc<Self>, name: &str, lookup_only: bool) -> Result<(Arc<Seat>, PathBuf), Error> {
         if TEMPLATES.contains(&name) {
             return Err(Error::new("55000", format!("database \"{name}\" is not currently accepting connections")));
         }
@@ -172,7 +172,7 @@ impl Databases {
         let folder = match self.find(&names, name)? {
             Some(folder) => folder,
             None if names.first.is_none() => self.folder.clone(),
-            None if name == ALWAYS => self.make(&mut names, name)?,
+            None if name == ALWAYS && !lookup_only => self.make(&mut names, name)?,
             None => return Err(self.unknown(&names, name)),
         };
         let is_settled = AtomicBool::new(names.first.is_some() || folder != self.folder);

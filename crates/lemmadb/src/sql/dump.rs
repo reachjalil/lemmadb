@@ -56,7 +56,11 @@ fn tables(db: &Database, objects: &mut Vec<String>) -> Result<Tables, Error> {
     let mut tables = Tables::new();
     let mut memberships = Vec::new();
     for (_, row) in rows {
-        if text_at(&row, 0) == "membership" {
+        if text_at(&row, 0) == "role-password" {
+            // Restoring a dump must not reactivate a superseded password from a file.
+            let role = text_at(&row, 1).get(64..).ok_or_else(|| Error::new("XX001", "invalid password record"))?;
+            memberships.push(format!("ALTER ROLE {} PASSWORD NULL", Name::new(role, 0)));
+        } else if text_at(&row, 0) == "membership" {
             memberships.push(text_at(&row, 4).to_string());
         } else if matches!(
             text_at(&row, 0),

@@ -1,0 +1,12 @@
+CREATE ROLE reset_login LOGIN PASSWORD NULL;
+BEGIN;
+ALTER USER reset_login PASSWORD NULL;
+ALTER ROLE reset_login NOLOGIN;
+ROLLBACK;
+SELECT rolname,rolcanlogin FROM pg_roles WHERE rolname='reset_login';
+CREATE USER another_login WITH PASSWORD NULL;
+SET ROLE reset_login;
+ALTER ROLE reset_login PASSWORD NULL;
+ALTER ROLE another_login PASSWORD NULL;
+RESET ROLE;
+DROP USER reset_login, another_login;

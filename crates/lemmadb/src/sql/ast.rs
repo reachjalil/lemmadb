@@ -77,8 +77,8 @@ pub enum Statement {
     /// `SET TRANSACTION`, or `SET SESSION CHARACTERISTICS AS TRANSACTION` if the flag is set
     SetModes(Vec<Mode>, bool),
     SetConstraints(Vec<Name>, bool),
-    CreateRole(Name, bool, bool),
-    AlterRole(Name, Option<bool>, Option<bool>),
+    CreateRole(Name, bool, bool, Option<Password>),
+    AlterRole(Name, Option<bool>, Option<bool>, Option<Password>),
     DropRoles(Vec<Name>, bool),
     TableGrant(Vec<Name>, Vec<Name>, Vec<Privilege>, bool, GrantAction),
     Membership(Vec<Name>, Vec<Name>, MembershipOptions, bool),
@@ -219,6 +219,16 @@ impl Statement {
             _ => return None,
         };
         Some(format!("{verb} {}", what.to_uppercase()))
+    }
+}
+
+/// A SQL password is input only. Never include it in a printed statement or diagnostics.
+#[derive(Clone, PartialEq)]
+pub struct Password(pub Option<String>);
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password(REDACTED)")
     }
 }
 

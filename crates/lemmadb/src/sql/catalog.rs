@@ -263,6 +263,7 @@ impl Kept {
                     | "login-role"
                     | "login-noinherit"
                     | "membership"
+                    | "role-password"
             )
         });
         rows.sort_unstable_by(in_order);

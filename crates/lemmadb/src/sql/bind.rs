@@ -51,6 +51,7 @@ pub const OWN_NAME: &str = "lemmadb";
 pub struct Login {
     pub user: String,
     pub database: String,
+    pub lookup_only: bool,
     /// If a server has several databases, the place of the session in this one
     pub seat: Option<Arc<Seat>>,
     /// Which session of the database it is
@@ -65,7 +66,7 @@ impl Login {
     pub fn new(user: &str, database: Option<&str>) -> Login {
         let database = database.filter(|name| !name.is_empty()).unwrap_or(user);
         let (user, database) = (clip(user, LONGEST).to_string(), clip(database, LONGEST).to_string());
-        Login { user, database, seat: None, session: 0, pid: 1 }
+        Login { user, database, lookup_only: false, seat: None, session: 0, pid: 1 }
     }
 
     /// Has to come before the session uses a table, or `closes` one for all others. The first use can give the database

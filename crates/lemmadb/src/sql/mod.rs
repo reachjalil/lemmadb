@@ -516,9 +516,18 @@ impl Connection {
         Ok(())
     }
 
-    pub(crate) fn check_login(&mut self, strict: bool) -> Result<(), Error> {
+    pub(crate) fn verifier(&self) -> Result<Option<String>, Error> {
+        let turn = self.store.look()?;
+        roles::verifier(turn.view(), turn.reader(), &self.login.user)
+    }
+
+    pub(crate) fn check_login(&mut self, strict: bool, authenticated: Option<&str>) -> Result<(), Error> {
         let turn = self.store.look()?;
         let role = &self.login.user;
+        // A password change during the exchange must not admit the old credential.
+        if roles::verifier(turn.view(), turn.reader(), role)?.as_deref() != authenticated {
+            return Err(Error::new("28P01", format!("password authentication failed for user \"{role}\"")));
+        }
         match roles::can_login(turn.view(), turn.reader(), role)? {
             Some(true) => Arc::make_mut(&mut self.settings).restricted = true,
             Some(false) => return Err(Error::new("28000", format!("role \"{role}\" is not permitted to log in"))),
@@ -575,8 +584,17 @@ impl Connection {
             self.start();
         }
         if let Some(what) = statement.definition() {
+            if let Some(who) = self.settings.selected_role()
+                && let Statement::AlterRole(name, None, None, Some(_)) = statement
+                && (name.text != who || self.settings.restricted && who != self.login.user)
+            {
+                return Err(Error::new("42501","permission denied to alter role").detail("To change another role's password, the current user must have the CREATEROLE attribute and the ADMIN option on the role."));
+            }
             if self.settings.selected_role().is_some()
-                && !matches!(statement, Statement::Truncate(..) | Statement::TableGrant(..))
+                && !matches!(
+                    statement,
+                    Statement::Truncate(..) | Statement::TableGrant(..) | Statement::AlterRole(_, None, None, Some(_))
+                )
             {
                 if let Statement::CreateTable(create) = statement {
                     return Err(Error::new("42501", "permission denied for schema public").at(create.name.at));
