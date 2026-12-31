@@ -69,7 +69,7 @@ impl Default for Zone {
     }
 }
 
-fn fixed(ahead: i64) -> Zone {
+pub(super) fn fixed(ahead: i64) -> Zone {
     Zone::Fixed(ahead, Short::default())
 }
 

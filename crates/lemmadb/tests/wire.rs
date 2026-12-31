@@ -147,7 +147,7 @@ impl Reader<'_> {
             // How many digits, and how many of them are behind the point
             (1231 | 1700, most) => format!("({},{})", most >> 16, most & 0x7ff),
             // Time precision and bit string length use the number as it stands.
-            (1114 | 1115 | 1184 | 1185 | 1560..=1563, most) => format!("({})", most + 4),
+            (1083 | 1114 | 1115 | 1183..=1185 | 1266 | 1270 | 1560..=1563, most) => format!("({})", most + 4),
             (_, most) => format!("({most})"),
         };
         format!("{name}:{kind}{most}{}", if format == 1 { ":binary" } else { "" })
@@ -1272,11 +1272,10 @@ fn a_timestamp_says_how_many_digits_of_a_second_it_has() {
     assert_eq!(client.ask(&ask), [&types[..], &[row, "C INSERT 0 1", "Z I"]].concat());
 }
 
-/// psycopg sends such a type for a time of day with a zone.
 #[test]
 fn lemmadb_names_the_type_that_a_parameter_cannot_have() {
     let mut client = Client::connect(server());
-    for (oid, name) in [(1266, "timetz"), (2249, "record"), (2287, "with OID 2287"), (600, "with OID 600")] {
+    for (oid, name) in [(2249, "record"), (2287, "with OID 2287"), (600, "with OID 600")] {
         let refused = format!("E ERROR 0A000 a parameter of the type {name} is not supported by LemmaDB yet");
         assert_eq!(client.ask(&[parse("", "SELECT $1", &[oid]), sync()]), [&refused, "Z I"]);
     }
@@ -2148,4 +2147,24 @@ fn binary_bit_strings_pack_high_bits_first() {
     assert_eq!(client.ask(&ask), ["1", "t 1560 1562", "T k:1560(3) v:1562(9)", "2", row, "C INSERT 0 1", "Z I"]);
     assert_eq!(client.query("SELECT * FROM bit_masks")[1], "D 101|101010101");
     client.query("DROP TABLE bit_masks");
+}
+
+#[test]
+fn binary_timetz_carries_local_microseconds_and_seconds_west() {
+    let mut client = Client::connect(server());
+    client.query("CREATE TABLE clock_samples (t timetz(3))");
+    let bytes = [0, 0, 0, 8, 0x85, 0x87, 0xae, 0, 0xff, 0xff, 0x73, 0x60];
+    let ask = [
+        parse("", "INSERT INTO clock_samples VALUES ($1) RETURNING t", &[]),
+        describe(b'S', ""),
+        bind("", "", &[1], &[Some(&bytes)], &[1]),
+        execute("", 0),
+        sync(),
+    ];
+    let row = "D [0, 0, 0, 8, 133, 135, 174, 0, 255, 255, 115, 96]";
+    assert_eq!(client.ask(&ask), ["1", "t 1266", "T t:1266(3)", "2", row, "C INSERT 0 1", "Z I"]);
+    assert_eq!(client.query("SELECT t FROM clock_samples")[1], "D 10:10:00+10");
+    let explicit = [parse("", "SELECT $1", &[1266]), bind("", "", &[1], &[Some(&bytes)], &[]), execute("", 0), sync()];
+    assert_eq!(client.ask(&explicit), ["1", "2", "D 10:10:00+10", "C SELECT 1", "Z I"]);
+    client.query("DROP TABLE clock_samples");
 }

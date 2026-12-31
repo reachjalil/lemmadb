@@ -110,7 +110,7 @@ fn names_and_numbers() {
         assert_eq!((array.oid(), array.size()), (of_array, -1));
         assert_eq!(Type::from_oid(of_array), Some(if kind == Type::Unknown { kind } else { array }));
     }
-    for name in ["circle", "jsonpath", "timetz", "", "INT"] {
+    for name in ["circle", "jsonpath", "point", "", "INT"] {
         assert_eq!(Type::named(name), None, "{name}");
     }
     for (kind, shown) in [
@@ -462,6 +462,7 @@ fn any_bytes() {
                 Err(error) if kind.bound().is_some() => {
                     assert!(["08P01", "22P03", "22000", "22003", "22008"].contains(&error.code), "{kind} {error}")
                 }
+                Err(error) if kind == TIMETZ => assert!(["22008", "22009"].contains(&error.code), "{error}"),
                 Err(error) if kind == NUMERIC || kind.is_bits() => {
                     assert!(["08P01", "22P03"].contains(&error.code), "{error}")
                 }
@@ -525,6 +526,7 @@ fn arrays_sort_by_their_entries() {
             Type::DateRange => &["empty", "[2020-01-01,2021-01-02)", "(,2000-01-01]"],
             Type::Uuid => &["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-00000000ff00"],
             Type::Date | TIMESTAMP | TIMESTAMPTZ => &["-infinity", "1999-12-31", "2000-01-01", "infinity"],
+            TIMETZ => &["00:30+01", "13:00+01", "12:00+00", "11:00-01", "24:00-12"],
             TIME => &["00:00", "00:00:00.000001", "00:00:01", "12:00", "24:00"],
             Type::Interval => &["-infinity", "-1 day", "0", "30 days", "1 mon", "24:00", "1 day", "infinity"],
             Type::Int2 | Type::Int4 | Type::Int8 => &["0", "1", "-1", "2", "-32768", "32767", "255", "256"],
@@ -710,5 +712,29 @@ fn bit_strings_keep_prefix_order_and_exact_bit_counts() {
         for bad in [&[0xff; 4][..], &[0, 0, 0, 9, 1], &[0, 0, 0, 0, 1]] {
             assert!(kind.receive(bad).is_err());
         }
+    }
+}
+
+#[test]
+fn times_with_offsets_sort_by_utc_then_seconds_west() {
+    let mut dice = Dice(607);
+    let mut values = vec![];
+    for _ in 0..512 {
+        let local = dice.between(0, DAY);
+        let west = dice.between(-57599, 57599);
+        let bytes = [&local.to_be_bytes()[..], &(west as i32).to_be_bytes()].concat();
+        let value = TIMETZ.receive(&bytes).unwrap();
+        assert_eq!(TIMETZ.send(&value).unwrap(), bytes);
+        values.push(((local + west * SECOND, west), value));
+    }
+    for west in [-43200, -3600, 0, 3600, 43200] {
+        let utc = DAY / 2;
+        let local = utc - west * SECOND;
+        values.push(((utc, west), Value::Int(Clock { local, west }.keep(None).unwrap())));
+    }
+    check(TIMETZ, &values);
+    for (local, west, code) in [(-1, 0i32, "22008"), (DAY + 1, 0, "22008"), (0, -57600, "22009"), (0, 57600, "22009")] {
+        let bytes = [&local.to_be_bytes()[..], &west.to_be_bytes()].concat();
+        assert_eq!(TIMETZ.receive(&bytes).err().map(|error| error.code), Some(code));
     }
 }

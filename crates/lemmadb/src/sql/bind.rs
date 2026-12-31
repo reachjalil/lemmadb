@@ -20,7 +20,7 @@ use super::system::{self, Fact};
 use super::types::array::{Array, DEEPEST, too_deep};
 use super::types::ranges::Action as RangeAction;
 use super::types::{
-    Math, NAMES, NUMERIC, OIDS, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, check_text, from_float, named_number,
+    Math, NAMES, NUMERIC, OIDS, Style, TIME, TIMESTAMP, TIMESTAMPTZ, TIMETZ, Type, check_text, from_float, named_number,
 };
 use super::view::Views;
 use super::with::WithQuery;
@@ -307,7 +307,7 @@ const FUNCTIONS: &[Function] = &[
     ("bitle", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::LessEqual)),
     ("bitlt", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::Less)),
     ("bitne", &[Bit(None), Bit(None)], Bool, Op::Compare(Binary::NotEqual)),
-    ("bit_send", &[Bit(None)], Bytea, Op::BitSend),
+    ("bit_send", &[Bit(None)], Bytea, Op::Send(Bit(None))),
     ("bitand", &[Bit(None), Bit(None)], Bit(None), Op::Math(Math::And, Bit(None))),
     ("bitcat", &[Varbit(None), Varbit(None)], Varbit(None), Op::Join),
     ("bitnot", &[Bit(None)], Bit(None), Op::Math(Math::Not, Bit(None))),
@@ -336,12 +336,14 @@ const FUNCTIONS: &[Function] = &[
     ("current_schemas", &[Bool], NAMES, Op::System(Fact::Path)),
     ("current_setting", &[Text], Text, Op::Setting),
     ("current_setting", &[Text, Bool], Text, Op::Setting),
+    ("current_time", &[], TIMETZ, Op::Known),
     ("current_timestamp", &[], TIMESTAMPTZ, Op::Known),
     ("current_user", &[], Type::Name, Op::Known),
     ("user", &[], Type::Name, Op::Known),
     ("currval", &[Text], Int8, Op::Count(Ask::Current)),
     ("date_part", &[Text, Date], Float8, Op::Part(Date)),
     ("date_part", &[Text, TIME], Float8, Op::Part(TIME)),
+    ("date_part", &[Text, TIMETZ], Float8, Op::Part(TIMETZ)),
     ("date_part", &[Text, TIMESTAMP], Float8, Op::Part(TIMESTAMP)),
     ("date_part", &[Text, TIMESTAMPTZ], Float8, Op::Part(TIMESTAMPTZ)),
     ("date_part", &[Text, Interval], Float8, Op::Part(Interval)),
@@ -353,6 +355,7 @@ const FUNCTIONS: &[Function] = &[
     ("encode", &[Bytea, Text], Text, Op::Encode),
     ("extract", &[Text, Date], NUMERIC, Op::Extract(Date)),
     ("extract", &[Text, TIME], NUMERIC, Op::Extract(TIME)),
+    ("extract", &[Text, TIMETZ], NUMERIC, Op::Extract(TIMETZ)),
     ("extract", &[Text, TIMESTAMP], NUMERIC, Op::Extract(TIMESTAMP)),
     ("extract", &[Text, TIMESTAMPTZ], NUMERIC, Op::Extract(TIMESTAMPTZ)),
     ("extract", &[Text, Interval], NUMERIC, Op::Extract(Interval)),
@@ -529,10 +532,11 @@ const FUNCTIONS: &[Function] = &[
     ("timezone", &[Text, TIMESTAMPTZ], TIMESTAMP, Op::Zone(TIMESTAMPTZ)),
     ("timezone", &[Interval, TIMESTAMP], TIMESTAMPTZ, Op::Missing),
     ("timezone", &[Interval, TIMESTAMPTZ], TIMESTAMP, Op::Missing),
-    // These give a time with a time zone.
-    ("timezone", &[TIME], TIME, Op::Missing),
-    ("timezone", &[Text, TIME], TIME, Op::Missing),
-    ("timezone", &[Interval, TIME], TIME, Op::Missing),
+    ("timezone", &[TIMETZ], TIMETZ, Op::Zone(TIMETZ)),
+    ("timezone", &[Text, TIMETZ], TIMETZ, Op::Zone(TIMETZ)),
+    ("timezone", &[Interval, TIMETZ], TIMETZ, Op::ZoneInterval),
+    ("timetz", &[TIMETZ, Int4], TIMETZ, Op::Missing),
+    ("timetz_send", &[TIMETZ], Bytea, Op::Send(TIMETZ)),
     ("to_hex", &[Int4], Text, Op::Hex(Int4)),
     ("to_hex", &[Int8], Text, Op::Hex(Int8)),
     ("to_regclass", &[Text], Regclass, Op::System(Fact::Number(Regclass))),
@@ -552,7 +556,7 @@ const FUNCTIONS: &[Function] = &[
     ("varbitlt", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::Less)),
     ("varbitne", &[Varbit(None), Varbit(None)], Bool, Op::Compare(Binary::NotEqual)),
     ("varbit", &[Varbit(None), Int4, Bool], Varbit(None), Op::Missing),
-    ("varbit_send", &[Varbit(None)], Bytea, Op::BitSend),
+    ("varbit_send", &[Varbit(None)], Bytea, Op::Send(Varbit(None))),
     ("upper", &[Text], Text, Op::Upper),
     ("version", &[], Text, Op::Known),
     ("width_bucket", &[Float8, Float8, Float8, Int4], Int4, Op::Bucket(Float8)),
@@ -737,13 +741,22 @@ fn widens(from: Type, to: Type) -> bool {
     };
     let is_same = from == to || from.is_bits() && to.is_bits() || from.is_text() && to.is_text() && to != Letter;
     let is_for_key = is_key(to) && (INTEGERS.contains(&from) || from == Oid || is_key(from) && to == Oid);
-    let orders: [&[Type]; 3] =
-        [&[Int2, Int4, Int8, NUMERIC, Float4, Float8], &[Date, TIMESTAMP, TIMESTAMPTZ], &[TIME, Interval]];
+    let orders: [&[Type]; 4] = [
+        &[Int2, Int4, Int8, NUMERIC, Float4, Float8],
+        &[Date, TIMESTAMP, TIMESTAMPTZ],
+        &[TIME, Interval],
+        &[TIME, TIMETZ],
+    ];
     is_same || is_for_key || orders.into_iter().any(goes)
 }
 
 /// The operators on times: the types of both sides, and that of the result
-const ON_TIMES: [(Type, Math, Type, Type); 26] = [
+const ON_TIMES: [(Type, Math, Type, Type); 31] = [
+    (Date, Math::Plus, TIMETZ, TIMESTAMPTZ),
+    (TIMETZ, Math::Plus, Date, TIMESTAMPTZ),
+    (TIMETZ, Math::Plus, Interval, TIMETZ),
+    (Interval, Math::Plus, TIMETZ, TIMETZ),
+    (TIMETZ, Math::Minus, Interval, TIMETZ),
     (Date, Math::Plus, Int4, Date),
     (Int4, Math::Plus, Date, Date),
     (Date, Math::Plus, Interval, TIMESTAMP),
@@ -792,7 +805,8 @@ fn can_store(from: Type, to: Type) -> bool {
     let (from, to) = each(from, to);
     let is_json = |kind: Type| matches!(kind, Type::Json | Type::Jsonb);
     let is_alike = from.is_number() && to.is_number() || from.is_time() && to.is_time() || is_json(from) && is_json(to);
-    let has_clock = matches!(from, Interval | Timestamp(_) | Timestamptz(_)) && to.plain() == TIME;
+    let has_clock = matches!(from, Interval | Timestamp(_) | Timestamptz(_) | Type::Timetz(_)) && to.plain() == TIME
+        || matches!(from, Timestamptz(_)) && to.plain() == TIMETZ;
     let is_shown = to.is_text() && (to != Letter || from.is_text() && from != Type::Name);
     widens(from, to) || is_alike || has_clock || is_shown || is_key(from) && matches!(to, Int4 | Int8)
 }
@@ -1985,7 +1999,8 @@ impl<'a, 'w> Binder<'a, 'w> {
     }
 
     fn math(&mut self, math: Math, sign: &str, left: Typed, right: Typed, at: usize) -> Result<Typed, Error> {
-        if [left.kind, right.kind].iter().any(|kind| kind.is_time() || [TIME, Interval].contains(&kind.plain())) {
+        if [left.kind, right.kind].iter().any(|kind| kind.is_time() || [TIME, TIMETZ, Interval].contains(&kind.plain()))
+        {
             return self.on_times(math, sign, left, right, at);
         }
         let missing = || no_operator(Some(&left), sign, &right, at);
@@ -2038,7 +2053,9 @@ impl<'a, 'w> Binder<'a, 'w> {
         let (one, other) = (wanted(*one), wanted(*other));
         let mut args = vec![self.convert(left, one)?.exp, self.convert(right, other)?.exp];
         // The interval stands on the right, except beside a number.
-        let is_behind = one == Interval && ![Interval, Float8].contains(&other) || [Int4, Float8].contains(&one);
+        let is_behind = one == Date && other == TIMETZ
+            || one == Interval && ![Interval, Float8].contains(&other)
+            || [Int4, Float8].contains(&one);
         let of = if is_behind { other } else { one };
         if is_behind {
             args.swap(0, 1);
@@ -2507,7 +2524,7 @@ impl<'a, 'w> Binder<'a, 'w> {
         }
         Ok(match op {
             // The day and the time are those of the session's zone.
-            Op::Known if kind.is_time() || kind == TIME => {
+            Op::Known if kind.is_time() || matches!(kind, TIME | TIMETZ) => {
                 Typed::new(Exp::value(self.known(name)), TIMESTAMPTZ, at).cast(kind, false)
             }
             Op::Known => Typed::new(Exp::value(self.known(name)), kind, at),
@@ -2587,9 +2604,13 @@ impl<'a, 'w> Binder<'a, 'w> {
     fn known(&self, name: &str) -> Value {
         let login = &self.work.context.login;
         match name {
-            "now" | "transaction_timestamp" | "current_timestamp" | "localtimestamp" | "localtime" | "current_date" => {
-                Value::Int(self.work.context.style.get().now)
-            }
+            "now"
+            | "transaction_timestamp"
+            | "current_time"
+            | "current_timestamp"
+            | "localtimestamp"
+            | "localtime"
+            | "current_date" => Value::Int(self.work.context.style.get().now),
             "statement_timestamp" => Value::Int(self.work.context.style.get().came),
             "pi" => Value::Int(from_float(PI)),
             "version" => Value::Text(format!("PostgreSQL {SERVER_VERSION}").into()),
@@ -3007,6 +3028,7 @@ pub fn short_name(kind: Type) -> &'static str {
         Char(_) => "bpchar",
         Letter => "char",
         Type::Time(_) => "time",
+        Type::Timetz(_) => "timetz",
         Timestamp(_) => "timestamp",
         Timestamptz(_) => "timestamptz",
         Type::Array(_) if !kind.is_vector() => short_name(kind.each()),

@@ -1272,7 +1272,7 @@ fn check_values(types: &[Type], values: &[Value]) -> Result<(), Error> {
                 kind.parse(&kind.print(value).unwrap_or_default()).is_ok_and(|same| compare(&same, value) == 1)
             }
             Value::Text(bytes) => *kind == Type::Bytea || *kind == Type::Uuid && bytes.len() == 16,
-            Value::Int(_) => matches!(kind.size(), 2 | 4 | 8),
+            Value::Int(_) => matches!(kind, Type::Timetz(_)) || matches!(kind.size(), 2 | 4 | 8),
         };
         if !is_right {
             return Err(Error::new("42804", format!("parameter ${} is not a value of type {}", at + 1, own.name())));

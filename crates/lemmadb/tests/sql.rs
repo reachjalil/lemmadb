@@ -4635,3 +4635,31 @@ fn bit_columns_keep_width_defaults_and_indexes_on_reopen() {
         assert_eq!(rows(&mut other, "SELECT b FROM masks WHERE k=B'011'"), "1010");
     }
 }
+
+#[test]
+fn zoned_clocks_keep_offsets_precision_and_index_order_on_reopen() {
+    let db = fresh();
+    let mut me = db.connect();
+    run(
+        &mut me,
+        "SET TIME ZONE 'UTC'; CREATE TABLE ticks (t time(2) with time zone PRIMARY KEY, d timetz DEFAULT '13:00')",
+    );
+    run(&mut me, "INSERT INTO ticks(t) VALUES ('11:00-01'),('12:00+00'),('13:00+01'),('23:59:59.996+04:30')");
+    run(&mut me, "BEGIN; UPDATE ticks SET t = t + interval '1 hour'; ROLLBACK");
+    for compact in [false, true] {
+        if compact {
+            run(&mut me, "VACUUM");
+        }
+        let copy = reopened(&db);
+        let mut other = copy.connect();
+        run(&mut other, "SET TIME ZONE INTERVAL '-04:00' HOUR TO MINUTE");
+        assert_eq!(
+            rows(&mut other, "SELECT t FROM ticks ORDER BY t"),
+            "13:00:00+01\n12:00:00+00\n11:00:00-01\n24:00:00+04:30"
+        );
+        assert_eq!(rows(&mut other, "SELECT d FROM ticks WHERE t='13:00+01'"), "13:00:00+00");
+        assert_eq!(rows(&mut other, "INSERT INTO ticks(t) VALUES ('08:00') RETURNING t,d"), "08:00:00-04|13:00:00+00");
+        assert!(error(&mut other, "INSERT INTO ticks(t) VALUES ('11:00:00.004-01')").starts_with("23505 "));
+        assert!(error(&mut other, "SELECT '01:00+00'::timetz AT TIME ZONE INTERVAL '16 hours'").starts_with("0A000 "));
+    }
+}

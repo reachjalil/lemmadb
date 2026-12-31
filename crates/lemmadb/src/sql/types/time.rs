@@ -4,7 +4,7 @@ use super::date_reader::{Said, read, read_time};
 use super::interval::{Interval, Look, unit_name};
 use super::numeric::{self, Numeric};
 use super::zone::Zone;
-use super::{Math, TIMESTAMP, TIMESTAMPTZ, Type, float::short, to_float, trim};
+use super::{Clock, Math, TIMESTAMP, TIMESTAMPTZ, Type, float::short, to_float, trim};
 use crate::{Error, Value};
 use std::ops::RangeInclusive;
 
@@ -71,6 +71,11 @@ impl Type {
         let number = match self {
             Type::Date => Some(days),
             Type::Time(_) => Some(micros),
+            Type::Timetz(_) => {
+                let local = local.ok_or_else(|| self.wrong_time(FIELD, text))?;
+                let west = (moment - local) / SECOND;
+                return Clock { local: micros, west }.keep(None);
+            }
             Type::Timestamp(_) => local,
             _ => local.and(Some(moment)),
         };
@@ -104,6 +109,7 @@ impl Type {
             Type::Date => (value, 0),
             // 24:00 is still the same day.
             Type::Time(_) => (0, value),
+            Type::Timetz(_) => (0, Clock::of(value).local),
             _ => (local.div_euclid(DAY), local.rem_euclid(DAY)),
         }
     }
@@ -116,7 +122,9 @@ impl Type {
         let local = if self == Type::Date { midnight(value)? } else { self.zone(session).local(value) };
         Ok(match to {
             Type::Date => day_of(local),
+            Type::Time(_) if matches!(self, Type::Timetz(_)) => Clock::of(value).local,
             Type::Time(_) => local.rem_euclid(DAY),
+            Type::Timetz(_) => Clock { local: local.rem_euclid(DAY), west: -session.ahead(value) }.keep(None)?,
             _ => to.zone(session).moment(local),
         })
     }
@@ -279,10 +287,12 @@ impl Type {
         let is_of_clock = matches!(unit, "microseconds" | "milliseconds" | "second" | "minute" | "hour");
         let is_of_zone = matches!(unit, "timezone" | "timezone_hour" | "timezone_minute");
         let (days, clock) = self.day_and_clock(value, zone);
-        let part = whole_part(unit, days, clock, zone.ahead(value));
+        let ahead = if matches!(self, Type::Timetz(_)) { -Clock::of(value).west } else { zone.ahead(value) };
+        let part = whole_part(unit, days, clock, ahead);
         let has_it = match self {
             Type::Date => !is_of_clock && !is_of_zone,
             Type::Time(_) => is_of_clock,
+            Type::Timetz(_) => is_of_clock || is_of_zone,
             _ => !is_of_zone || matches!(self, Type::Timestamptz(_)),
         };
         if unit == "julian" {
@@ -306,6 +316,7 @@ impl Type {
         let number = match unit {
             "milliseconds" => second * 1e3 + fraction / 1e3,
             "second" => second + fraction / 1e6,
+            "epoch" if matches!(self, Type::Timetz(_)) => Clock::of(value).utc() as f64 / 1e6,
             "epoch" => since(self.epoch()) / 1e6,
             _ => self.whole(name, value, zone)? as f64,
         };
@@ -324,6 +335,7 @@ impl Type {
         let (places, units) = match unit {
             "milliseconds" if self != Type::Date => (3, clock),
             "second" if self != Type::Date => (6, clock),
+            "epoch" if matches!(self, Type::Timetz(_)) => (6, i128::from(Clock::of(value).utc())),
             "epoch" if self == Type::Date => (0, i128::from((value - EPOCH) * (DAY / SECOND))),
             "epoch" => {
                 let units = i128::from(value) - i128::from(self.epoch());
@@ -443,6 +455,20 @@ impl Type {
     pub(crate) fn on_times(self, math: Math, a: &Value, b: &Value, session: Zone) -> Result<Value, Error> {
         let (one, other) = (|| Interval::of(a), || Interval::of(b));
         Ok(match (math, a, b) {
+            (_, Value::Int(at), Value::Int(day)) if matches!(self, Type::Timetz(_)) => {
+                let midnight = midnight(*day)?;
+                if Type::Date.is_infinite(*day) {
+                    Value::Int(midnight)
+                } else {
+                    let moment = midnight.checked_add(Clock::of(*at).utc()).filter(|it| MOMENTS.contains(it));
+                    Value::Int(moment.ok_or_else(|| TIMESTAMPTZ.out_of_range())?)
+                }
+            }
+            (_, Value::Int(at), _) if matches!(self, Type::Timetz(_)) => {
+                let clock = Clock::of(*at);
+                let Value::Int(local) = on_clock(math, clock.local, b)? else { return Ok(Value::Null) };
+                Value::Int(Clock { local, ..clock }.keep(None)?)
+            }
             (_, Value::Int(at), _) if !self.is_time() => on_clock(math, *at, b)?,
             (Math::Negate, ..) => one().negated()?.keep(),
             (Math::Plus, Value::Int(at), _) => Value::Int(self.later(*at, other(), session)?),

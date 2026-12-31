@@ -9,7 +9,7 @@ pub use super::lex::Ending;
 use super::lex::{Class, Kind, LONGEST, Word, class, clip, words};
 use super::sequence::check_counts;
 use super::types::interval::Interval;
-use super::types::{Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, Zone};
+use super::types::{Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, TIMETZ, Type, Zone};
 use crate::Error;
 use std::mem;
 
@@ -143,20 +143,20 @@ const CLAUSES: &str = "collate|concurrently|deferrable|for key share|\
     with (|with ties|within group|without oids";
 
 /// Where a value could stand
-const VALUES: &str = "all (|any (|current_time|grouping (|json (|json_array (|\
+const VALUES: &str = "all (|any (|grouping (|json (|json_array (|\
     json_arrayagg (|json_exists (|json_object (|json_objectagg (|json_query (|json_scalar (|json_serialize (|\
     json_value (|merge_action (|normalize (|operator (|row (|some (|\
     system_user|treat (|xmlconcat (|xmlelement (|xmlexists (|xmlforest (|xmlparse (|xmlpi (|xmlroot (|\
     xmlserialize (";
 
 /// Functions without brackets. `current_schema` takes both.
-pub(super) const BARE: &str = "current_date|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_role|current_user|session_user|user";
+pub(super) const BARE: &str = "current_date|current_time|current_timestamp|localtime|localtimestamp|current_catalog|current_schema|current_role|current_user|session_user|user";
 
 const TYPES: &str = "aclitem|box|cid|cidr|circle|datemultirange|\
     inet|int8multirange|jsonpath|line|lseg|\
     macaddr|macaddr8|money|national|nchar|nummultirange|path|pg_lsn|pg_snapshot|\
     point|polygon|refcursor|regcollation|regconfig|regdictionary|regoper|regoperator|\
-    regprocedure|tid|timetz|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
+    regprocedure|tid|tsmultirange|tsquery|tsrange|tstzmultirange|tstzrange|\
     tsvector|txid_snapshot|void|xid|xid8|xml";
 
 /// The fields that an interval can have
@@ -2398,7 +2398,7 @@ impl Parser<'_> {
                 _ => kind,
             });
         }
-        if [TIME, TIMESTAMP, TIMESTAMPTZ].contains(&kind) {
+        if [TIME, TIMETZ, TIMESTAMP, TIMESTAMPTZ].contains(&kind) {
             return Ok(kind.keeping(self.places()?));
         }
         if kind == NUMERIC {
@@ -2441,13 +2441,11 @@ impl Parser<'_> {
     /// What can stand behind the words `time` and `timestamp`
     fn time(&mut self, mut kind: Type) -> Parsed<Type> {
         let places = if self.is("(") { Some(self.places()?) } else { None };
-        if kind == TIME && self.is("with time zone") {
-            return self.refuse("a time with a time zone");
-        }
         if self.eat("with time zone") {
-            kind = TIMESTAMPTZ;
+            kind = if kind == TIME { TIMETZ } else { TIMESTAMPTZ };
+        } else {
+            self.eat("without time zone");
         }
-        self.eat("without time zone");
         Ok(places.map_or(kind, |places| kind.keeping(places)))
     }
 
@@ -2811,7 +2809,7 @@ impl Parser<'_> {
 
     /// A call in FROM. An expression that only begins like one can't stand there.
     fn called(&mut self) -> Parsed<Box<Call>> {
-        if self.is("cast (|current_timestamp (|localtime (|localtimestamp (") {
+        if self.is("cast (|current_time (|current_timestamp (|localtime (|localtimestamp (") {
             return self.refuse("CAST in FROM");
         }
         let start = self.next;
@@ -3727,6 +3725,7 @@ impl Parser<'_> {
         let at = self.at();
         let name = self.take_name(Class::Reserved)?;
         let kind = match &name.text[..] {
+            "current_time" if self.is("(") => TIMETZ,
             "current_timestamp" if self.is("(") => TIMESTAMPTZ,
             "localtime" if self.is("(") => TIME,
             "localtimestamp" if self.is("(") => TIMESTAMP,

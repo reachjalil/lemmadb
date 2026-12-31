@@ -21,6 +21,7 @@
 //! | `interval` | bytes | [`interval`] has the length first, and then the months and the days |
 //! | `oid` | an integer | the same order |
 //! | `regclass` and its kind | the 4 bytes of the number, and the name behind them | the number decides |
+//! | time with time zone | an integer | UTC microseconds first, then the signed offset in seconds west |
 //! | bit, bit varying | a byte per digit | the first unequal digit decides, then the length |
 //! | enum | 4 bytes of rank followed by the label | changing the order rewrites affected rows and indexes |
 //! | `json` | its bytes | nothing compares it, in PostgreSQL either |
@@ -36,6 +37,7 @@ pub mod json;
 pub mod numeric;
 pub(crate) mod ranges;
 mod time;
+pub(crate) mod timetz;
 mod zone;
 
 use crate::{Error, Value};
@@ -48,6 +50,7 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 use std::{fmt, mem, str};
+use timetz::Clock;
 
 pub use float::{Math, from_float, to_float};
 pub use time::{DAY, EPOCH, date_of, days_of, moment};
@@ -92,6 +95,8 @@ pub enum Type {
     Date,
     /// A time of day. The number says how many digits of a second it keeps.
     Time(Option<u8>),
+    /// A clock time with its own offset in seconds
+    Timetz(Option<u8>),
     /// A date and a time of day, with the same number
     Timestamp(Option<u8>),
     /// A moment, which each session shows in its own time zone
@@ -128,8 +133,9 @@ pub struct Element {
 
 /// A `numeric` that doesn't say how many digits it may have
 pub const NUMERIC: Type = Type::Numeric(None);
-/// The three that keep each microsecond
+/// The time types at full microsecond precision
 pub const TIME: Type = Type::Time(None);
+pub const TIMETZ: Type = Type::Timetz(None);
 pub const TIMESTAMP: Type = Type::Timestamp(None);
 pub const TIMESTAMPTZ: Type = Type::Timestamptz(None);
 
@@ -154,7 +160,7 @@ const fn list(oid: u32, modifier: i32) -> Type {
 
 /// Each type with its number, the number of its array and its size in PostgreSQL's catalog, and its names. Messages use
 /// the first one.
-const TYPES: [(Type, u32, u32, i16, &[&str]); 37] = [
+const TYPES: [(Type, u32, u32, i16, &[&str]); 38] = [
     (Type::Bool, 16, 1000, 1, &["boolean", "bool"]),
     (Type::Bytea, 17, 1001, -1, &["bytea"]),
     (Type::Letter, 18, 1002, 1, &["\"char\""]),
@@ -193,6 +199,7 @@ const TYPES: [(Type, u32, u32, i16, &[&str]); 37] = [
     (Type::Int4MultiRange, 4451, 6150, -1, &["int4multirange"]),
     (Type::Bit(None), 1560, 1561, -1, &["bit"]),
     (Type::Varbit(None), 1562, 1563, -1, &["bit varying", "varbit"]),
+    (TIMETZ, 1266, 1270, 12, &["time with time zone", "timetz"]),
 ];
 
 /// What messages call an array of each type in the table
@@ -238,7 +245,9 @@ impl Type {
     /// The type with the length or the digits that this [`Type::modifier`] stands for
     pub fn with(self, modifier: i32) -> Type {
         match self {
-            Type::Time(_) | Type::Timestamp(_) | Type::Timestamptz(_) if (0..=6).contains(&modifier) => {
+            Type::Time(_) | Type::Timetz(_) | Type::Timestamp(_) | Type::Timestamptz(_)
+                if (0..=6).contains(&modifier) =>
+            {
                 self.keeping(modifier as u8)
             }
             Type::Bit(_) if modifier > 0 => Type::Bit(Some(modifier as u32)),
@@ -375,13 +384,18 @@ impl Type {
 
     /// How many digits of a second a time keeps, if it says
     pub fn places(self) -> Option<u8> {
-        if let Type::Time(places) | Type::Timestamp(places) | Type::Timestamptz(places) = self { places } else { None }
+        if let Type::Time(places) | Type::Timetz(places) | Type::Timestamp(places) | Type::Timestamptz(places) = self {
+            places
+        } else {
+            None
+        }
     }
 
     /// The same type of time, but one that keeps only so many digits of a second
     pub fn keeping(self, places: u8) -> Type {
         match self {
             Type::Time(_) => Type::Time(Some(places)),
+            Type::Timetz(_) => Type::Timetz(Some(places)),
             Type::Timestamp(_) => Type::Timestamp(Some(places)),
             Type::Timestamptz(_) => Type::Timestamptz(Some(places)),
             _ => self,
@@ -424,7 +438,7 @@ impl Type {
             Type::Uuid => Value::Text(parse_uuid(text).ok_or_else(invalid)?),
             Type::Json => json::check(text).map(|()| Value::Text(text.into()))?,
             Type::Jsonb => json::parse(text)?,
-            Type::Date | Type::Time(_) | Type::Timestamp(_) | Type::Timestamptz(_) => {
+            Type::Date | Type::Time(_) | Type::Timetz(_) | Type::Timestamp(_) | Type::Timestamptz(_) => {
                 self.fits(Value::Int(self.parse_time(text, style)?))?
             }
             Type::Interval => Interval::parse(text, style)?.keep(),
@@ -535,6 +549,7 @@ impl Type {
             (Type::Date | Type::Timestamp(_) | Type::Timestamptz(_), Value::Int(number)) => {
                 self.print_time(*number, style)
             }
+            (Type::Timetz(_), Value::Int(number)) => Clock::of(*number).print(),
             (Type::Time(_), Value::Int(number)) => time::print_clock(*number as u64, 2),
             (_, Value::Int(number)) => number.to_string(),
             (Type::Numeric(_), Value::Text(_)) => self.number(value).to_string(),
@@ -594,6 +609,7 @@ impl Type {
             _ if self.bound().is_some() => ranges::receive(self, bytes)?,
             Type::Uuid => Value::Text(exactly::<16>(bytes)?.to_vec()),
             Type::Interval => Interval::receive(exactly(bytes)?).keep(),
+            Type::Timetz(_) => Value::Int(Clock::receive(bytes)?),
             Type::Bit(_) | Type::Varbit(_) => bits::receive(bytes)?,
             Type::Bytea => Value::Text(bytes.to_vec()),
             Type::Json => return self.parse(check_text(bytes)?),
@@ -625,6 +641,7 @@ impl Type {
             (Type::Array(_), _) => Array::of(value).send(self.each()),
             (Type::Bit(_) | Type::Varbit(_), Value::Text(bytes)) => bits::send(bytes),
             (Type::Interval, _) => Interval::of(value).send(),
+            (Type::Timetz(_), Value::Int(number)) => Clock::of(*number).send(),
             (Type::Letter, Value::Text(bytes)) => vec![bytes.first().copied().unwrap_or(0)],
             (_, Value::Text(bytes)) if self.bound().is_some() => ranges::send(bytes)?.to_vec(),
             (_, Value::Text(bytes)) if self.is_reg() => number_in(bytes).to_be_bytes().to_vec(),
@@ -703,6 +720,9 @@ impl Type {
     /// refused, while a `name` and a `"char"` are always cut, and a `time(n)` or a `timestamp(n)` is rounded.
     pub fn fits(self, value: Value) -> Result<Value, Error> {
         let value = match (self.places(), value) {
+            (places, Value::Int(number)) if matches!(self, Type::Timetz(_)) => {
+                Value::Int(Clock::of(number).keep(places)?)
+            }
             (Some(places), Value::Int(number)) if !self.is_infinite(number) => Value::Int(time::round(number, places)),
             (_, value) => value,
         };

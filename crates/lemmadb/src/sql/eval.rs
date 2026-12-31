@@ -19,8 +19,9 @@ use super::text::{at_place, encoding, formatted, like_escape, quoted_text, trans
 use super::types::array::Array;
 use super::types::interval::Interval;
 use super::types::json::{Kept, Node, Part, write};
+use super::types::timetz::Clock as ZonedClock;
 use super::types::{
-    Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, Type, Zone, check_text, float, from_float, hex, moment,
+    Math, NUMERIC, Style, TIME, TIMESTAMP, TIMESTAMPTZ, TIMETZ, Type, Zone, check_text, float, from_float, hex, moment,
     number_in, numeric, since_epoch, to_float,
 };
 use crate::store::Limits;
@@ -170,6 +171,7 @@ pub enum Op {
     Begin(Type),
     /// `AT TIME ZONE`, for a value of this type
     Zone(Type),
+    ZoneInterval,
     /// `age`, since today began or since the second argument
     Age(Type),
     /// `justify_days`, `justify_hours`, or both
@@ -201,7 +203,7 @@ pub enum Op {
     BitCountBytes,
     BitOctets,
     BitPlace,
-    BitSend,
+    Send(Type),
     Substring,
     Left,
     Right,
@@ -339,7 +341,9 @@ impl Exp {
         let Some(values) = args.iter().map(value).collect::<Option<Vec<_>>>() else { return self };
         // What these give goes by the settings that the session has when the statement runs, or by its definitions. Or it
         // can be much larger than the arguments, and then the limits of the statement have to hold.
-        let is_moment = |kind: &Type| matches!(kind.each(), Type::Timestamptz(_) | Type::Interval | Type::DateRange);
+        let is_moment = |kind: &Type| {
+            matches!(kind.each(), Type::Timetz(_) | Type::Timestamptz(_) | Type::Interval | Type::DateRange)
+        };
         let has_now = |kind: Type| kind.is_time() || kind.plain() == TIME;
         let has_to_wait = match op {
             // These have their own NULL and short-circuit rules in Op::call. Folding
@@ -362,7 +366,7 @@ impl Exp {
             | Op::QueueUsage
             | Op::Count(_)
             | Op::Lock(_) => true,
-            Op::Show(_) | Op::Pattern(_) => true,
+            Op::Show(_) | Op::Pattern(_) | Op::Zone(TIMETZ) | Op::ZoneInterval => true,
             Op::Cast(_, Type::Enum(_), _) => true,
             Op::Cast(_, to, _) if matches!(to.each(), Type::Bit(Some(_))) => true,
             Op::Cast(from, to, _) if to.is_text() && (from.each().is_time() || from.each() == Type::Bytea) => true,
@@ -556,7 +560,7 @@ impl Op {
                 let other = if let [Int(b)] = more { to_float(*b) } else { 0.0 };
                 kind.fits(Int(from_float(float::call(math, to_float(*a), other)?)))?
             }
-            (Op::Math(math, kind @ (Type::Interval | TIME | TIMESTAMP | TIMESTAMPTZ)), [a, more @ ..]) => {
+            (Op::Math(math, kind @ (Type::Interval | TIME | TIMETZ | TIMESTAMP | TIMESTAMPTZ)), [a, more @ ..]) => {
                 kind.on_times(math, a, more.first().unwrap_or(&Null), style.zone)?
             }
             (Op::Age(kind), [Int(from)]) => {
@@ -612,6 +616,12 @@ impl Op {
                     if let [Text(zone)] = zone { style.zone.cutting(check_text(zone)?, *moment)? } else { style.zone };
                 kind.fits(Int(kind.begin(&check_text(name)?.to_ascii_lowercase(), *moment, zone)?))?
             }
+            (Op::Zone(TIMETZ), [Int(number)]) => ZonedClock::of(*number).in_zone(style.zone.ahead(style.now))?,
+            (Op::Zone(TIMETZ), [Text(name), Int(number)]) => {
+                let zone = style.zone.named(check_text(name)?, style.now)?;
+                ZonedClock::of(*number).in_zone(zone.ahead(style.now))?
+            }
+            (Op::ZoneInterval, [interval, Int(number)]) => ZonedClock::of(*number).in_interval(interval, style)?,
             (Op::Zone(TIMESTAMP), [Text(name), Int(local)]) => {
                 let zone = style.zone.named(check_text(name)?, style.zone.moment(*local))?;
                 TIMESTAMPTZ.fits(Int(zone.moment(*local)))?
@@ -637,7 +647,7 @@ impl Op {
             (Op::BitCountBytes, [Text(bytes)]) => Int(bytes.iter().map(|byte| i64::from(byte.count_ones())).sum()),
             (Op::BitOctets, [Text(bits)]) => Int(bits.len().div_ceil(8) as i64),
             (Op::BitPlace, [Text(bits), Int(index), new @ ..]) => super::types::bits::at(bits, *index, new)?,
-            (Op::BitSend, [Text(bits)]) => Text(super::types::bits::send(bits)),
+            (Op::Send(kind), [value]) => Text(kind.send(value).unwrap_or_default()),
             (Op::Size(unit), [Text(it)]) => Int(it.len() as i64 * unit),
             (Op::Bucket(kind), _) => bucket(kind, args)?,
             (Op::Hex(Type::Int4), [Int(it)]) => Text(format!("{:x}", *it as i32).into()),
@@ -982,7 +992,13 @@ pub(super) fn cast(value: &Value, from: Type, to: Type, asked: bool, style: Styl
         }
         (Value::Int(it), _, Float4) => Ok(Value::Int(from_float((*it as f32).into()))),
         (Value::Int(it), _, Float8) => Ok(Value::Int(from_float(*it as f64))),
-        _ if from.plain() != to.plain() && [from.plain(), to.plain()].contains(&TIME) => {
+        (Value::Int(local), Type::Time(_), Type::Timetz(places)) => {
+            let west = -style.zone.ahead(style.now);
+            Ok(Value::Int(ZonedClock { local: *local, west }.keep(places)?))
+        }
+        _ if from.plain() != to.plain()
+            && [from.plain(), to.plain()].into_iter().any(|it| matches!(it, TIME | TIMETZ)) =>
+        {
             to.fits(from.turn_clock(to, value, style.zone)?)
         }
         (Value::Int(it), ..) if from.is_time() => to.fits(Value::Int(from.turn(to, *it, style.zone)?)),

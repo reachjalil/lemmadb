@@ -50,7 +50,8 @@ pub(super) fn read_time(text: &str, style: Style) -> Read<(i64, i64, Option<Said
     let is_divided =
         |(date, time): &(&str, &str)| date.contains(['-', '/', '.']) && !date.contains(':') && has_colon(time);
     let (date, time) = text.split_once(' ').filter(is_divided).map_or((None, text), |(date, time)| (Some(date), time));
-    let day = date.map_or(Ok(0), |date| Ok(read(date, style)?.0))?;
+    let today = style.zone.local(style.now).div_euclid(DAY);
+    let day = date.map_or(Ok(today), |date| Ok(read(date, style)?.0))?;
     let mut it = pieces(time, style, Some(day))?;
     if date.is_none()
         && let Some(Said::Name(name)) = it.zone
